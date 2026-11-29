@@ -79,6 +79,55 @@ impl CausticSettings {
         (if self.light_tracing { 2 } else { 0 }) | (if self.photon_mapping { 4 } else { 0 })
     }
 }
+/// A rectangular output within a fixed full-frame image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderRegion {
+    /// Left edge in full-frame pixels, starting at zero.
+    pub x: u32,
+    /// Top edge in full-frame pixels, starting at zero.
+    pub y: u32,
+    /// Positive width. The right edge must fit within the full frame.
+    pub width: u32,
+    /// Positive height. The bottom edge must fit within the full frame.
+    pub height: u32,
+}
+impl RenderRegion {
+    pub(crate) fn fits(self, [width, height]: [u32; 2]) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|end| end <= width)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|end| end <= height)
+    }
+    pub(crate) fn size(self) -> [u32; 2] {
+        [self.width, self.height]
+    }
+    pub(crate) fn sampling_bounds(self, [width, height]: [u32; 2]) -> [u32; 4] {
+        // Cover motion searches and spatial filters. Keep all storage in full
+        // coordinates so denoising tiles and post pyramids retain their phase.
+        const MARGIN: u32 = 128;
+        [
+            self.x.saturating_sub(MARGIN),
+            self.y.saturating_sub(MARGIN),
+            (self.x + self.width + MARGIN).min(width),
+            (self.y + self.height + MARGIN).min(height),
+        ]
+    }
+    fn crop<T: Copy>(self, pixels: Vec<T>, stride: u32) -> Vec<T> {
+        let mut result = Vec::with_capacity((self.width * self.height * 4) as usize);
+        for y in self.y..self.y + self.height {
+            let start = ((y * stride + self.x) * 4) as usize;
+            result.extend_from_slice(&pixels[start..start + (self.width * 4) as usize]);
+        }
+        result
+    }
+}
+
 /// Per-render execution and image-quality settings. Defaults match the browser library.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderSettings {
@@ -129,6 +178,13 @@ pub struct RenderSettings {
     pub allow_multiple_samples_per_frame: bool,
     /// Size of the image. Default `Scale(1.0)`.
     pub size: RenderSize,
+    /// Fixed output rectangle in top-left full-frame coordinates. Default None
+    /// (whole frame). Requires fixed dimensions, render-resolution AOVs and
+    /// disabled caustic estimators. Uses the full-frame camera and sample
+    /// sequence. The renderer traces extra context for filters and motion.
+    /// Frame buffers remain full size, and filtering near missing context can
+    /// differ from filtering a full-frame render.
+    pub region: Option<RenderRegion>,
     /// Random sequence seed. Default 12345.
     pub seed: u32,
     /// Adapts the scale of a [`RenderSize::Scale`] render to frame timing, between
@@ -211,6 +267,7 @@ impl Default for RenderSettings {
             batch_samples: false,
             allow_multiple_samples_per_frame: false,
             size: RenderSize::Scale(1.),
+            region: None,
             seed: 12345,
             adaptive_resolution: None,
         }
@@ -226,6 +283,17 @@ impl RenderSettings {
         }
         if self.aovs & !3711 != 0 || self.aov_samples == 0 {
             return invalid("Invalid AOV mask or sample cap");
+        }
+        if let Some(region) = self.region {
+            let RenderSize::Fixed { width, height } = self.size else {
+                return invalid("A region requires fixed dimensions");
+            };
+            if !region.fits([width, height]) {
+                return invalid("A region must fit inside the full render dimensions");
+            }
+            if self.caustics.flags() != 0 || self.aov_resolution != AovResolution::Render {
+                return invalid("A region requires render-resolution AOVs and disabled caustics");
+            }
         }
         if self.capture_reflections && self.aov_resolution == AovResolution::Display {
             return invalid("Reflection capture requires render-resolution AOVs");
@@ -443,6 +511,20 @@ pub struct Image {
     /// Exact RGBA32UI ID pixels for `PixelKind::Id`; otherwise None.
     pub id_data: Option<Vec<u32>>,
 }
+impl Image {
+    pub(super) fn crop(mut self, region: Option<RenderRegion>) -> Self {
+        if let Some(region) = region.filter(|region| region.size() != [self.width, self.height]) {
+            debug_assert!(region.fits([self.width, self.height]));
+            if let Some(ids) = self.id_data.take() {
+                self.id_data = Some(region.crop(ids, self.width));
+            } else {
+                self.data = region.crop(self.data, self.width);
+            }
+            [self.width, self.height] = region.size();
+        }
+        self
+    }
+}
 /// When a render filters its complete samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DenoiseSchedule {
@@ -617,6 +699,7 @@ pub(super) struct TargetKey {
     scene: u64,
     camera: u64,
     size: [u32; 2],
+    region: Option<RenderRegion>,
     quality: u32,
     settings: L0Settings,
     alpha_blend_strategy: AlphaBlendStrategy,
@@ -829,6 +912,9 @@ impl RenderState {
 
     pub(super) fn aov_samples_for_display(&self) -> u32 {
         self.aov.as_ref().map_or(0, |a| a.samples)
+    }
+    pub(super) fn published_region(&self) -> Option<RenderRegion> {
+        self.published.as_ref().and_then(|key| key.region)
     }
     pub(super) fn published_size(&self) -> [u32; 2] {
         self.published.as_ref().map_or([0; 2], |k| k.size)
@@ -1092,6 +1178,7 @@ fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
         scene: state.scene_revision,
         camera: state.camera_revision,
         size: render.image_size(state.display.size),
+        region: render.settings.region,
         quality: render.settings.quality(),
         alpha_blend_strategy: render.settings.alpha_blend_strategy,
         settings: render.target_settings(render.settings.max_samples, 0),
@@ -1498,6 +1585,7 @@ fn target_step(
                 .as_ref()
                 .map(|plan| (plan.counts.as_ref(), plan.tile)),
             pixel_list: key.sample_tiles.as_ref().is_some_and(|plan| plan.compact),
+            region: key.region,
             center_material: key.center_material,
         },
     ));
@@ -3076,6 +3164,9 @@ impl Render {
             })?;
             let render = state.renders.get_mut(&id).unwrap();
             if let Some(plan) = &sample_tiles {
+                if key.region.is_some() {
+                    return Err(error(Status::InvalidArgument, "A region cannot be combined with adaptive sample targets"));
+                }
                 let [columns, rows] = key.size.map(|edge| edge.div_ceil(plan.tile));
                 // Per-pixel targets are an experimental supplement and allow
                 // zero, up to 64 samples. Tiles keep the geometry plan range.
@@ -3411,10 +3502,11 @@ impl Render {
                 if render.busy
                     || render.job.is_some()
                     || render.settings.aov_resolution == AovResolution::Display
+                    || key.region.is_some()
                 {
                     return Err(error(
                         Status::InvalidState,
-                        "Use a dedicated render at the geometry size",
+                        "Use a dedicated full-frame render at the geometry size",
                     ));
                 }
                 key.center_material = true;
@@ -3585,6 +3677,7 @@ impl Render {
                 raw: true,
                 check_camera: true,
                 size,
+                region: r.published_region(),
                 samples: r.samples,
                 sample_tiles: r
                     .published
@@ -3654,6 +3747,7 @@ impl Render {
                     .as_ref()
                     .ok_or_else(|| error(Status::InvalidState, "AOV output is not ready"))?
                     .read(code)
+                    .map(|image| image.crop(render.published_region()))
                     .map_err(|e| error(Status::Error, e.to_string()));
             }
             let render = &state.renders[&id];
@@ -3688,7 +3782,8 @@ impl Render {
                                 flip_rows(&pixels, width, height)
                             },
                             id_data: None,
-                        });
+                        }
+                        .crop(render.published_region()));
                     }
                 }
             }
@@ -3709,7 +3804,8 @@ impl Render {
                 height,
                 data: flip_rows(&data, width, height),
                 id_data: None,
-            })
+            }
+            .crop(render.published_region()))
         });
         #[cfg(test)]
         if kind == PixelKind::Hdr {
@@ -4037,6 +4133,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
                         && published.settings == key.settings
                         && published.capture_reflections == key.capture_reflections
                         && published.center_material == key.center_material
+                        && published.region == key.region
                         && published.sample_tiles == key.sample_tiles
                 });
         if retained_graph {
@@ -4111,6 +4208,58 @@ fn refine_one(state: &mut State, id: u64) -> Result<()> {
         state.renders.get_mut(&id).unwrap().adapt_resolution();
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn fixed_region_validation_and_top_first_readback() {
+    let region = RenderRegion {
+        x: 2,
+        y: 1,
+        width: 2,
+        height: 1,
+    };
+    let mut settings = RenderSettings {
+        region: Some(region),
+        ..Default::default()
+    };
+    assert!(settings.validate().is_err());
+    settings.size = RenderSize::Fixed {
+        width: 5,
+        height: 3,
+    };
+    settings.validate().unwrap();
+    settings.aov_resolution = AovResolution::Display;
+    assert!(settings.validate().is_err());
+    settings.aov_resolution = AovResolution::Render;
+    settings.caustics.light_tracing = true;
+    assert!(settings.validate().is_err());
+    settings.caustics.light_tracing = false;
+    settings.region = Some(RenderRegion {
+        x: u32::MAX,
+        ..region
+    });
+    assert!(settings.validate().is_err());
+    for exact_ids in [false, true] {
+        let mut image = Image {
+            width: 5,
+            height: 3,
+            data: Vec::new(),
+            id_data: None,
+        };
+        if exact_ids {
+            image.id_data = Some((0..60).collect());
+        } else {
+            image.data = (0..60).map(|i| i as f32).collect();
+        }
+        let output = image.crop(Some(region));
+        assert_eq!([output.width, output.height], [2, 1]);
+        if exact_ids {
+            assert_eq!(output.id_data.unwrap(), (28..36).collect::<Vec<_>>());
+        } else {
+            assert_eq!(output.data, (28..36).map(|i| i as f32).collect::<Vec<_>>());
+        }
+    }
 }
 
 #[cfg(test)]

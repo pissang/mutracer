@@ -720,6 +720,7 @@ fn render_settings(options: &MtRenderOptions) -> Result<RenderSettings> {
         batch_samples: false,
         allow_multiple_samples_per_frame: options.allow_multiple_samples_per_frame != 0,
         size,
+        region: None,
         seed: options.seed,
         adaptive_resolution: (options.adaptive_target_frame_ms != 0.
             || options.adaptive_min_scale != 0.)
@@ -1548,8 +1549,32 @@ pub unsafe extern "C" fn mt_render_set_options(
     capacity: usize,
 ) -> i32 {
     call(error_out, capacity, || {
-        let settings = render_settings(unsafe { record(options)? })?;
-        render_of(handle)?.set_settings(settings)
+        let mut settings = render_settings(unsafe { record(options)? })?;
+        let render = render_of(handle)?;
+        settings.region = render.settings()?.region;
+        render.set_settings(settings)
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_render_set_region(
+    handle: u64,
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || {
+        let render = render_of(handle)?;
+        let mut settings = render.settings()?;
+        settings.region = ([x, y, width, height] != [0; 4]).then_some(RenderRegion {
+            x,
+            y,
+            width,
+            height,
+        });
+        render.set_settings(settings)
     })
 }
 #[unsafe(no_mangle)]

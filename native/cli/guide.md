@@ -42,6 +42,23 @@ For a procedural scene, use the [Node frontend](../../cli/README.md) or the
 [Python API](../python/README.md). They accept the same render and display
 settings as [shot JSON](schema/shot.md#output-and-animation).
 
+### Capture a region of a procedural shot
+
+```sh
+mutracer-js capture shot.mjs --size 1280x720 --frames 110-131 \
+  --region 570,510,140,110 -o sphere-frames
+```
+
+`--size` gives the full frame. The region is `x,y,width,height` in integer
+pixels from its top-left. The default is the whole frame. PNGs and pixel
+sidecars contain the requested rectangle, with the full-frame camera and
+sample sequence. The renderer also traces surrounding pixels for filtering.
+
+A region saves beauty tracing time. AOV, denoising and temporal buffers retain
+their full-frame memory cost. Filtered pixels can differ when motion or
+filter context extends outside the traced area. Regional capture requires
+disabled caustic estimators and fixed samples per pixel.
+
 ## Cost, progress and resume
 
 Work scales with pixels × samples × frames and varies with material and light

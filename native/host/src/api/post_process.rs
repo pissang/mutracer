@@ -104,6 +104,7 @@ impl Drop for PostProcessSubscription {
 }
 #[derive(Default)]
 pub(super) struct OutputState {
+    regional: Option<wgpu::Texture>,
     pub(super) epoch: u64,
     pub(super) latest: Option<(DisplaySettings, Option<wgpu::Texture>)>,
     // Per output size, the second image exists only when consecutive passes
@@ -254,12 +255,13 @@ impl Display {
         } else {
             r.presented_samples()
         };
-        let size = if aov_kind.is_some() {
+        let mut size = if aov_kind.is_some() {
             r.published_size()
         } else {
             r.capture.as_ref().unwrap().size
         };
-        let original = if let Some(kind) = aov_kind {
+        let region = r.published_region().filter(|region| region.size() != size);
+        let mut original = if let Some(kind) = aov_kind {
             match r.visualize_aov(kind, &settings.aov, hdr) {
                 Ok(image) => image,
                 Err(e)
@@ -275,7 +277,7 @@ impl Display {
             let capture = r.capture.as_mut().unwrap();
             if hdr {
                 capture.compose_hdr(&settings.composition())
-            } else if passes.is_empty() {
+            } else if passes.is_empty() && region.is_none() {
                 capture.compose_with(&settings.composition());
                 capture.texture.clone()
             } else {
@@ -287,6 +289,32 @@ impl Display {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
+        if let Some(region) = region {
+            size = region.size();
+            let gpu = &self.engine.inner.gpu;
+            if r.output.regional.as_ref().is_none_or(|texture| {
+                [texture.width(), texture.height()] != size || texture.format() != original.format()
+            }) {
+                r.output.regional =
+                    Some(crate::display::image(&gpu.device, size, original.format()));
+            }
+            let target = r.output.regional.as_ref().unwrap();
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    origin: wgpu::Origin3d {
+                        x: region.x,
+                        y: region.y,
+                        z: 0,
+                    },
+                    ..original.as_image_copy()
+                },
+                target.as_image_copy(),
+                target.size(),
+            );
+            gpu.queue.submit([encoder.finish()]);
+            original = target.clone();
+        }
         let epoch = r.output.epoch;
         let display_size = state.display.size;
         let limit = self
@@ -405,8 +433,11 @@ impl Display {
             .renders
             .get_mut(&selected)
             .ok_or_else(|| error(Status::InvalidHandle, "Render is disposed"))?;
-        let premultiplied = !hdr && aov_kind.is_none() && (passes.is_empty() || failure.is_some());
-        if failure.is_some() && !hdr && aov_kind.is_none() {
+        let premultiplied = region.is_none()
+            && !hdr
+            && aov_kind.is_none()
+            && (passes.is_empty() || failure.is_some());
+        if failure.is_some() && premultiplied {
             // Keep native presentation bit-identical to the unfiltered path,
             // including premultiplication before RGBA8 quantization.
             let capture = r.capture.as_mut().unwrap();

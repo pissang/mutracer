@@ -76,8 +76,8 @@ pub use render::{
     AdaptiveResolution, AlphaBlendStrategy, AovResolution, CancelToken, CausticSettings,
     CommitKind, ConvergeOptions, ConvergeProgress, ConvergeResult, ConvergeStage,
     DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport, DenoiseSchedule, DenoiserOptions,
-    Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions, Render, RenderSettings, RenderSize,
-    RenderStatus, SampleEvent, SamplingPattern,
+    Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions, Render, RenderRegion, RenderSettings,
+    RenderSize, RenderStatus, SampleEvent, SamplingPattern,
 };
 pub use render_loop::{
     LoopRender, LoopSubscription, LoopSync, RenderLoop, RenderLoopOptions, RenderLoopStatus,

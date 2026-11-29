@@ -116,7 +116,7 @@ function args() {
       'seed-value': {type: 'string'}, 'sample-stride': {type: 'string'},
       'reflection-motion': {type: 'string'}, 'history-radius': {type: 'string'},
       'post-radius': {type: 'string'}, 'timing-only': {type: 'boolean'},
-      'context': {type: 'string'}, 'sample-budget': {type: 'string'},
+      'context': {type: 'string'}, 'sample-budget': {type: 'string'}, region: {type: 'string'},
       'artifact-scan': {type: 'boolean'},
       'sample-floor': {type: 'string'}, 'save-geometry': {type: 'boolean'},
       'supplement-goal': {type: 'string'}, 'supplement-cap': {type: 'string'},
@@ -129,7 +129,7 @@ function args() {
   if (values.help) return {};
   const [command, file] = positionals;
   if (positionals.length !== 2 || !['validate','still','preview','render','capture'].includes(command)) {
-    throw new Error('Usage: mutracer-js validate|still|preview|render SHOT.mjs [-o FILE]');
+    throw new Error('Usage: mutracer-js validate|still|preview|render|capture SHOT.mjs [-o FILE]');
   }
   if (command !== 'validate' && !values.output) throw new Error('Specify -o FILE.');
   return {command, file: resolve(file), values};
@@ -203,7 +203,7 @@ function options(input, command, values) {
   if (denoise === 'temporal' && (preview || sampleSequence !== 'frame')) {
     throw new Error('Temporal rendering requires stride 1 and output.sampleSequence set to frame.');
   }
-  const experimentalKeys = ['seed-value','sample-stride','reflection-motion','history-radius','post-radius','timing-only','context','sample-budget','sample-floor','save-geometry','artifact-scan','supplement-goal','supplement-cap','supplement-map','supplement-mode','supplement-dispatch','supplement-radius','supplement-region','supplement-hold','supplement-estimate','supplement-feather'];
+  const experimentalKeys = ['seed-value','sample-stride','reflection-motion','history-radius','post-radius','timing-only','context','region','sample-budget','sample-floor','save-geometry','artifact-scan','supplement-goal','supplement-cap','supplement-map','supplement-mode','supplement-dispatch','supplement-radius','supplement-region','supplement-hold','supplement-estimate','supplement-feather'];
   const experimental = command === 'capture';
   if (!experimental && experimentalKeys.some(key => values[key] !== undefined)) {
     throw new Error('Experimental options require the capture command.');
@@ -236,6 +236,18 @@ function options(input, command, values) {
   }
   if (!Number.isFinite(sampleFloor) || sampleFloor <= 0) throw new Error('Sample floor must be positive.');
   const supplement = supplementOptions(values, denoise, tracer, temporal, sampleBudget);
+  let region;
+  if (values.region !== undefined) {
+    if (!/^\d+,\d+,\d+,\d+$/.test(values.region)) throw new Error('Use --region x,y,width,height.');
+    const [x,y,width,height] = values.region.split(',').map(Number);
+    if (!width || !height || x + width > w || y + height > h) {
+      throw new Error('The capture region must fit inside the full frame.');
+    }
+    if (sampleBudget !== undefined || supplement) {
+      throw new Error('--region cannot be combined with adaptive or supplemental sampling.');
+    }
+    region = [x,y,width,height];
+  }
   const strideMinimum = supplement ? (sampleBudget === undefined ? spp : Math.max(spp, offlineSampleCap)) + supplement.cap :
     sampleBudget === undefined ? spp : Math.max(spp, offlineSampleCap);
   const sequenceStride = values['sample-stride'] === undefined ? (sampleBudget === undefined && !supplement ? undefined : Math.max(32, strideMinimum)) :
@@ -247,7 +259,7 @@ function options(input, command, values) {
   return {duration, fps, first, last, time, sampleBudget, sampleFloor, stride: preview ? 2 : 1,
     supplementMap: supplement?.map,
     settings: {size:[w,h], spp, seed, denoise, seedValue, sampleSequenceOffset:offset, tracer,
-      sampleSequence, ...(experimental && {experimentalCapture:true}),
+      sampleSequence, ...(experimental && {experimentalCapture:true}), ...(region && {region}),
       ...(supplement && {experimentalSupplement: {goal:supplement.goal, cap:supplement.cap, mode:supplement.mode, compact:supplement.compact, radius:supplement.radius, hold:supplement.hold, sparse:supplement.sparse}}),
       ...(values['artifact-scan'] && {experimentalScan:true}),
       ...(sequenceStride !== undefined && {experimentalSequenceStride: sequenceStride}),
@@ -433,6 +445,9 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
   if (!worker.info.capabilities.includes('experimental-capture')) {
     throw new Error('Build the native worker with experimental capture support.');
   }
+  if (opts.settings.region && !worker.info.capabilities.includes('capture-region')) {
+    throw new Error('Build the native worker with region capture support.');
+  }
   const {settings, fps, duration, first, last} = opts;
   const scan = !!values['artifact-scan'];
   if (scan && !worker.info.capabilities.includes('experimental-artifact-scan')) {
@@ -479,8 +494,9 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
   async function saveInput(index) {
     if (!save(index) || values['timing-only']) return;
     const {header,bytes} = await worker.request('capture', scan ? {scan:true} : {});
-    const length = settings.size[0] * settings.size[1] * 16;
-    if (header.type !== 'capture' || bytes?.length !== length * 2) throw new NativeError('Invalid capture readback.');
+    const [width,height] = settings.region ? settings.region.slice(2) : settings.size;
+    const length = width * height * 16;
+    if (header.size?.[0] !== width || header.size?.[1] !== height || header.type !== 'capture' || bytes?.length !== length * 2) throw new NativeError('Invalid capture readback.');
     materials[index] = shot.materialsByMeshName;
     if (scan) aovNames[index] = shot.aovNames;
     await Promise.all([
@@ -545,8 +561,9 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
 async function main() {
   const {command,file,values} = args();
   if (!command) {
-    console.log('Usage: mutracer-js validate|still|preview|render SHOT.mjs [-o FILE] [--size WxH] [--spp N] [--frames N|A-B]\n' +
-      'Frame indices are zero-based. Ranges are inclusive. By default, use the whole shot.');
+    console.log('Usage: mutracer-js validate|still|preview|render|capture SHOT.mjs [-o FILE] [--size WxH] [--spp N] [--frames N|A-B]\n' +
+      'Frame indices are zero-based. Ranges are inclusive. By default, use the whole shot.\n' +
+      'capture --region x,y,width,height selects a top-left rectangle within --size.');
     return;
   }
   const url = pathToFileURL(file);

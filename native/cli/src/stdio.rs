@@ -77,6 +77,7 @@ enum SupplementMode {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Overrides {
     size: Option<[u32; 2]>,
+    region: Option<[u32; 4]>,
     spp: Option<u32>,
     denoise: Option<Denoise>,
     temporal: Option<crate::temporal::Config>,
@@ -275,6 +276,7 @@ struct Session {
 struct Stream {
     filter: mutracer_native::api::TemporalDenoiser,
     config: crate::temporal::Config,
+    region: Option<mutracer_native::api::RenderRegion>,
     settings: Settings,
     last: u32,
     last_time: f64,
@@ -507,7 +509,7 @@ impl Session {
                 reply(
                     writer,
                     json!({"type":"ok","id":id,"protocol":1,"shotVersion":1,"descriptorVersions":[8],
-                    "capabilities":["shot-json","descriptor-v8","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","descriptor-camera","experimental-capture","experimental-sample-tiles","experimental-artifact-scan"],
+                    "capabilities":["shot-json","descriptor-v8","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","descriptor-camera","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
                     "maxHeaderBytes":MAX_HEADER,"maxPayloadBytes":MAX_PAYLOAD,"build":env!("MUTRACER_CLI_BUILD_ID")}),
                     None,
                 )
@@ -801,6 +803,36 @@ impl Session {
                     ));
                 }
                 let supplement = overrides.experimental_supplement;
+                let region = overrides.region.map(|[x, y, width, height]| {
+                    mutracer_native::api::RenderRegion {
+                        x,
+                        y,
+                        width,
+                        height,
+                    }
+                });
+                if let Some(region) = region {
+                    let [width, height] = settings.size;
+                    if !overrides.experimental_capture
+                        || bytes.is_some()
+                        || supplement.is_some()
+                        || overrides.experimental_geometry
+                    {
+                        return Err(invalid(
+                            "/settings/region",
+                            "A region requires capture without adaptive or supplemental sampling",
+                        ));
+                    }
+                    settings
+                        .render
+                        .apply(mutracer_native::api::RenderSettings {
+                            size: mutracer_native::api::RenderSize::Fixed { width, height },
+                            region: Some(region),
+                            ..Default::default()
+                        })
+                        .validate()
+                        .map_err(|e| invalid("/settings/region", &e.message))?;
+                }
                 // Geometry-planned base tiles may precede past-half selection.
                 let tiled_base =
                     bytes.is_some() && supplement.is_none_or(|s| s.mode == SupplementMode::Past);
@@ -908,6 +940,7 @@ impl Session {
                         s.flushing
                             || s.settings != settings
                             || s.config != config
+                            || s.region != region
                             || s.planar != overrides.experimental_planar
                             || s.sample_tiles != sample_tiles
                             || s.supplement != supplement
@@ -979,8 +1012,9 @@ impl Session {
                     if overrides.experimental_scan {
                         mask |= PixelKind::Motion.aov_mask();
                     }
-                    if options.aovs & mask != mask {
+                    if options.aovs & mask != mask || options.region != region {
                         options.aovs |= mask;
+                        options.region = region;
                         renderer
                             .render
                             .set_settings(options)
@@ -1057,6 +1091,7 @@ impl Session {
                         self.temporal = Some(Stream {
                             filter,
                             config: config.clone(),
+                            region,
                             settings,
                             last: frame,
                             last_time: f64::NEG_INFINITY,

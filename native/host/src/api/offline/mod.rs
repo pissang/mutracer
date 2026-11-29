@@ -35,6 +35,7 @@ pub enum TemporalSpatial {
 pub struct OfflineFrame {
     pub index: u32,
     size: [u32; 2],
+    region: Option<super::RenderRegion>,
     gpu: GpuDevice,
     accumulated: Resource,
     denoised: Resource,
@@ -72,7 +73,8 @@ impl OfflineFrame {
             height: self.size[1],
             data,
             id_data: None,
-        })
+        }
+        .crop(self.region))
     }
 }
 pub(super) struct Capture {
@@ -80,6 +82,7 @@ pub(super) struct Capture {
     pub reflections: Option<(wgpu::Buffer, wgpu::Buffer)>,
     pub check_camera: bool,
     pub size: [u32; 2],
+    pub region: Option<super::RenderRegion>,
     pub samples: u32,
     pub sample_tiles: Option<super::render::OfflineSampleTiles>,
     pub camera: [f32; 20],
@@ -131,6 +134,7 @@ pub struct TemporalDenoiser {
     /// Estimate the past half on every second pixel in each direction.
     supplement_sparse: bool,
     passes: Option<Passes>,
+    region: Option<super::RenderRegion>,
     oidn: Option<crate::oidn_webgpu::Denoiser>,
     display: Option<crate::display::Display>,
     frames: BTreeMap<u32, State>,
@@ -169,6 +173,7 @@ impl TemporalDenoiser {
             supplement_held: None,
             supplement_sparse: false,
             passes: None,
+            region: None,
             oidn: None,
             display: None,
             frames: Default::default(),
@@ -503,12 +508,16 @@ impl TemporalDenoiser {
     }
 
     fn insert_capture(&mut self, index: u32, capture: Capture) -> Result<()> {
+        if self.count > 0 && self.region != capture.region {
+            return Err("Temporal frame region changed within a shot".into());
+        }
         self.prepare(
             capture.size,
             capture.revisions.len(),
             capture.sample_tiles.as_ref().map_or(0, |plan| plan.tile),
         )?;
         self.failed = true;
+        self.region = capture.region;
         let p = self.passes.as_ref().unwrap();
         let i = self.count;
         let base = capture
@@ -759,6 +768,7 @@ impl TemporalDenoiser {
             self.finished.push_back(OfflineFrame {
                 index: f.frame,
                 size: p.size,
+                region: self.region,
                 gpu: p.gpu.clone(),
                 accumulated: f.accumulated.take().unwrap(),
                 denoised,

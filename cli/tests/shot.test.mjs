@@ -30,6 +30,13 @@ test('a single frame index selects the same work as an inclusive one-frame range
   assert.equal(range.pixelSamples,single.pixelSamples);
 });
 
+test('capture rejects malformed and out-of-frame regions', async () => {
+  const file = fileURLToPath(new URL('../examples/gltf-animation.js',import.meta.url));
+  const args = [binary,'capture',file,'-o',join(tmpdir(),'mutracer-invalid-region'),'--size','64x48','--region'];
+  await assert.rejects(run(process.execPath,[...args,'12,6,4']), /Use --region x,y,width,height/);
+  await assert.rejects(run(process.execPath,[...args,'60,6,5,4']), /capture region must fit/);
+});
+
 test('unsupported materials report the originating object', {skip: !native}, async () => {
   const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
   try {

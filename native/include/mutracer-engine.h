@@ -449,6 +449,15 @@ int32_t mt_render_create(mt_engine engine, const mt_render_options *options, mt_
 /* Renders owned by a render loop return MT_ERROR_INVALID_STATE. */
 int32_t mt_render_destroy(mt_render render, char *error, size_t capacity);
 int32_t mt_render_set_options(mt_render render, const mt_render_options *options, char *error, size_t capacity);
+/* Select an output rectangle in top-left full-frame pixels. Pass four zeros
+ * for the default whole frame. The rectangle persists across set_options.
+ * Requires fixed dimensions, render-resolution AOVs and disabled caustics.
+ * Both edges must be positive and the rectangle must fit in the frame.
+ * Invalid combinations return MT_ERROR_INVALID_ARGUMENT without changing settings.
+ * The next refine or engine update applies the change. Readback and display
+ * use the rectangle. Render memory remains full size, and tracing can include
+ * surrounding pixels for filtering. There are no borrowed inputs. */
+int32_t mt_render_set_region(mt_render render, uint32_t x, uint32_t y, uint32_t width, uint32_t height, char *error, size_t capacity);
 int32_t mt_render_get_options(mt_render render, mt_render_options *output, char *error, size_t capacity);
 /* 1 selects 1, 4 or 8 candidates from the sampled lights after each lighting edit.
  * 0 (default) uses direct_light_candidates. Applies at the next update or render.
