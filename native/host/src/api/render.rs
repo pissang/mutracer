@@ -107,16 +107,31 @@ impl RenderRegion {
     pub(crate) fn size(self) -> [u32; 2] {
         [self.width, self.height]
     }
-    pub(crate) fn sampling_bounds(self, [width, height]: [u32; 2]) -> [u32; 4] {
-        // Cover motion searches and spatial filters. Keep all storage in full
-        // coordinates so denoising tiles and post pyramids retain their phase.
+    pub(crate) fn window(self, [width, height]: [u32; 2]) -> RenderWindow {
         const MARGIN: u32 = 128;
-        [
-            self.x.saturating_sub(MARGIN),
-            self.y.saturating_sub(MARGIN),
-            (self.x + self.width + MARGIN).min(width),
-            (self.y + self.height + MARGIN).min(height),
-        ]
+        const TILE_ALIGNMENT: u32 = 16;
+        // Preserve the phase of both the spatial tiles and the 24-pixel
+        // coarsest cell in temporal display motion estimation.
+        const ORIGIN_ALIGNMENT: u32 = 48;
+        let left = self.x.saturating_sub(MARGIN) / ORIGIN_ALIGNMENT * ORIGIN_ALIGNMENT;
+        let top = self.y.saturating_sub(MARGIN) / ORIGIN_ALIGNMENT * ORIGIN_ALIGNMENT;
+        let end = |edge: u32, limit| {
+            edge.saturating_add(MARGIN)
+                .div_ceil(TILE_ALIGNMENT)
+                .saturating_mul(TILE_ALIGNMENT)
+                .min(limit)
+        };
+        let right = end(self.x + self.width, width);
+        let bottom = end(self.y + self.height, height);
+        RenderWindow {
+            raster: [left, height - bottom, width, height],
+            size: [right - left, bottom - top],
+            crop: Self {
+                x: self.x - left,
+                y: self.y - top,
+                ..self
+            },
+        }
     }
     fn crop<T: Copy>(self, pixels: Vec<T>, stride: u32) -> Vec<T> {
         let mut result = Vec::with_capacity((self.width * self.height * 4) as usize);
@@ -125,6 +140,25 @@ impl RenderRegion {
             result.extend_from_slice(&pixels[start..start + (self.width * 4) as usize]);
         }
         result
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderWindow {
+    /// Bottom-first origin followed by the full raster dimensions.
+    pub(crate) raster: [u32; 4],
+    pub(crate) size: [u32; 2],
+    pub(crate) crop: RenderRegion,
+}
+impl RenderWindow {
+    /// Top-first origin followed by the full raster dimensions.
+    pub(crate) fn display_raster(self) -> [u32; 4] {
+        [
+            self.raster[0],
+            self.raster[3] - self.raster[1] - self.size[1],
+            self.raster[2],
+            self.raster[3],
+        ]
     }
 }
 
@@ -182,8 +216,9 @@ pub struct RenderSettings {
     /// (whole frame). Requires fixed dimensions, render-resolution AOVs and
     /// disabled caustic estimators. Uses the full-frame camera and sample
     /// sequence. The renderer traces extra context for filters and motion.
-    /// Frame buffers remain full size, and filtering near missing context can
-    /// differ from filtering a full-frame render.
+    /// Beauty, AOV, denoising, and temporal buffers use the padded region size.
+    /// OIDN and temporal stabilization can differ from a full-frame crop
+    /// because they use the local input and available motion history.
     pub region: Option<RenderRegion>,
     /// Random sequence seed. Default 12345.
     pub seed: u32,
@@ -699,7 +734,7 @@ pub(super) struct TargetKey {
     scene: u64,
     camera: u64,
     size: [u32; 2],
-    region: Option<RenderRegion>,
+    window: Option<RenderWindow>,
     quality: u32,
     settings: L0Settings,
     alpha_blend_strategy: AlphaBlendStrategy,
@@ -913,8 +948,11 @@ impl RenderState {
     pub(super) fn aov_samples_for_display(&self) -> u32 {
         self.aov.as_ref().map_or(0, |a| a.samples)
     }
+    pub(super) fn published_window(&self) -> Option<RenderWindow> {
+        self.published.as_ref().and_then(|key| key.window)
+    }
     pub(super) fn published_region(&self) -> Option<RenderRegion> {
-        self.published.as_ref().and_then(|key| key.region)
+        self.published_window().map(|window| window.crop)
     }
     pub(super) fn published_size(&self) -> [u32; 2] {
         self.published.as_ref().map_or([0; 2], |k| k.size)
@@ -1174,11 +1212,16 @@ pub(super) fn readiness(state: &State, id: u64) -> Readiness {
 
 fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
     state.scene.as_ref()?;
+    let full_size = render.image_size(state.display.size);
+    let window = render
+        .settings
+        .region
+        .map(|region| region.window(full_size));
     Some(TargetKey {
         scene: state.scene_revision,
         camera: state.camera_revision,
-        size: render.image_size(state.display.size),
-        region: render.settings.region,
+        size: window.map_or(full_size, |window| window.size),
+        window,
         quality: render.settings.quality(),
         alpha_blend_strategy: render.settings.alpha_blend_strategy,
         settings: render.target_settings(render.settings.max_samples, 0),
@@ -1585,7 +1628,7 @@ fn target_step(
                 .as_ref()
                 .map(|plan| (plan.counts.as_ref(), plan.tile)),
             pixel_list: key.sample_tiles.as_ref().is_some_and(|plan| plan.compact),
-            region: key.region,
+            window: key.window,
             center_material: key.center_material,
         },
     ));
@@ -1830,7 +1873,12 @@ fn render_query_aovs(
             vec![0; 64]
         } else {
             query
-                .metadata(&render.aov_camera, layout.size, mask & 64 != 0)
+                .metadata(
+                    &render.aov_camera,
+                    layout.size,
+                    mask & 64 != 0,
+                    render.published_window(),
+                )
                 .map_err(|e| error(Status::Error, e.to_string()))?
         };
         render.aov = Some(
@@ -1888,6 +1936,8 @@ fn capture(render: &mut RenderState) -> Result<bool> {
         render.jnlm,
     )) {
         Ok(true) => {
+            let window = render.published_window();
+            render.capture.as_mut().unwrap().set_window(window);
             render.needs_capture = false;
             render.capture_key = render.published.clone();
             render.captured = render.samples;
@@ -3164,7 +3214,7 @@ impl Render {
             })?;
             let render = state.renders.get_mut(&id).unwrap();
             if let Some(plan) = &sample_tiles {
-                if key.region.is_some() {
+                if key.window.is_some() {
                     return Err(error(Status::InvalidArgument, "A region cannot be combined with adaptive sample targets"));
                 }
                 let [columns, rows] = key.size.map(|edge| edge.div_ceil(plan.tile));
@@ -3502,7 +3552,7 @@ impl Render {
                 if render.busy
                     || render.job.is_some()
                     || render.settings.aov_resolution == AovResolution::Display
-                    || key.region.is_some()
+                    || key.window.is_some()
                 {
                     return Err(error(
                         Status::InvalidState,
@@ -3635,13 +3685,20 @@ impl Render {
             };
             let (raw, size, _) = context_result(context::denoise_buffers(r.context))?;
             let [color, albedo, normal] = raw;
+            let full = r
+                .published_window()
+                .map_or(size, |w| [w.raster[2], w.raster[3]]);
             let packed = context_result(crate::scene::prepare_camera(
                 &r.aov_camera,
-                size[0],
-                size[1],
+                full[0],
+                full[1],
             ))?;
             let layout: Vec<f32> = bytemuck::pod_collect_to_vec(&packed);
-            let vp = glam::Mat4::from_cols_slice(&layout[..16]).inverse();
+            let vp = if r.published_window().is_some() {
+                aov.view_projection()
+            } else {
+                glam::Mat4::from_cols_slice(&layout[..16]).inverse()
+            };
             let proj = vp * glam::Mat4::from_cols_slice(&layout[16..32]);
             let mut camera = [0.; 20];
             camera[..16].copy_from_slice(&vp.to_cols_array());
@@ -3677,7 +3734,7 @@ impl Render {
                 raw: true,
                 check_camera: true,
                 size,
-                region: r.published_region(),
+                window: r.published_window(),
                 samples: r.samples,
                 sample_tiles: r
                     .published
@@ -4133,7 +4190,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
                         && published.settings == key.settings
                         && published.capture_reflections == key.capture_reflections
                         && published.center_material == key.center_material
-                        && published.region == key.region
+                        && published.window == key.window
                         && published.sample_tiles == key.sample_tiles
                 });
         if retained_graph {
@@ -4260,6 +4317,48 @@ fn fixed_region_validation_and_top_first_readback() {
             assert_eq!(output.data, (28..36).map(|i| i as f32).collect::<Vec<_>>());
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn render_window_aligns_padding_and_keeps_requested_top_first_crop() {
+    let region = RenderRegion {
+        x: 472,
+        y: 485,
+        width: 478,
+        height: 195,
+    };
+    let window = region.window([1280, 720]);
+
+    assert_eq!(window.size, [752, 384]);
+    assert_eq!(window.raster, [336, 0, 1280, 720]);
+    assert_eq!(window.display_raster(), [336, 336, 1280, 720]);
+    assert_eq!(
+        window.crop,
+        RenderRegion {
+            x: 136,
+            y: 149,
+            ..region
+        }
+    );
+
+    let edge_region = RenderRegion {
+        x: 618,
+        y: 470,
+        width: 23,
+        height: 9,
+    };
+    let edge_window = edge_region.window([641, 479]);
+    assert_eq!(edge_window.raster, [480, 0, 641, 479]);
+    assert_eq!(edge_window.size, [161, 143]);
+    assert_eq!(
+        edge_window.crop,
+        RenderRegion {
+            x: 138,
+            y: 134,
+            ..edge_region
+        }
+    );
 }
 
 #[cfg(test)]

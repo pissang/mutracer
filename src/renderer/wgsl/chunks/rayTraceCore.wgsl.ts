@@ -22,6 +22,7 @@ export default function rayTraceCore({
   hasCoatNormals = false,
   hasSceneAlpha = true,
   cameraProjectionInverse = false,
+  rasterWindow = cameraProjectionInverse,
   analyticLightStorage = false,
   caustics = false,
   radianceOutputs = false,
@@ -35,6 +36,7 @@ export default function rayTraceCore({
   hasCoatNormals?: boolean;
   hasSceneAlpha?: boolean;
   cameraProjectionInverse?: boolean;
+  rasterWindow?: boolean;
   analyticLightStorage?: boolean;
   caustics?: boolean;
   radianceOutputs?: boolean;
@@ -287,7 +289,7 @@ struct CameraUniform {
   viewProjectionInv: mat4x4<f32>,
   viewInv: mat4x4<f32>,
   apertureRadius: f32,
-  focusDistance: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,\n  rasterWindow: vec4f,' : ''}
+  focusDistance: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,' : ''}${rasterWindow ? '\n  rasterWindow: vec4f,' : ''}
 };
 
 struct RayTraceUniform {

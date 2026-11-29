@@ -11,6 +11,9 @@ pub(crate) struct Sources {
     pub frame_resolve: String,
     pub oidn_composition: [String; 2],
     pub oidn_display: String,
+    pub region_display: [String; 2],
+    pub region_composition: [String; 2],
+    pub region_composition_hdr: [String; 2],
     pub bloom_levels: usize,
     pub bloom_plan: Vec<(usize, usize, usize, usize, f32, f32)>,
     /// EASU color, area downsample, guided detail, albedo guides, tone table and albedo fit.

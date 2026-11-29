@@ -1490,9 +1490,13 @@ impl PreparedState {
         camera: &[u8],
         size: [u32; 2],
         capture_positions: bool,
+        window: Option<crate::api::RenderWindow>,
     ) -> Result<Vec<u32>> {
         let mut input: Vec<u8> = bytemuck::cast_slice(&size).to_vec();
         input.extend_from_slice(camera);
+        if let Some(window) = window {
+            input.extend_from_slice(bytemuck::cast_slice(&window.raster));
+        }
         if capture_positions {
             input.extend_from_slice(&1u32.to_le_bytes());
         }
@@ -1525,6 +1529,7 @@ impl PreparedState {
             frame_inputs,
             false,
             false,
+            None,
         )
     }
     pub(super) fn target_with_reflections(
@@ -1539,6 +1544,7 @@ impl PreparedState {
         frame_inputs: bool,
         capture_reflections: bool,
         center_material: bool,
+        window: Option<crate::api::RenderWindow>,
     ) -> Result<TargetPacket> {
         if camera.len() != cam::WORDS * WORD_BYTES {
             return Err("Camera descriptor must contain exactly 128 bytes".into());
@@ -1568,6 +1574,9 @@ impl PreparedState {
             u32::from(center_material),
         ]));
         input.extend_from_slice(camera);
+        if let Some(window) = window {
+            input.extend_from_slice(bytemuck::cast_slice(&window.raster));
+        }
         let state = self.clone();
         let packet = runtime::call_with_loss(loss, move || {
             native_step(mt_core_scene_target, &input, state.token)
@@ -1587,7 +1596,7 @@ impl PreparedState {
         } else {
             0
         };
-        if camera != 144
+        if camera != if window.is_some() { 160 } else { 144 }
             || trace != crate::layout::ray_uniform::BYTES
             || packet.len() != header + camera + trace + shader + extra
         {

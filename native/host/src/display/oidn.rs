@@ -117,7 +117,8 @@ impl Display {
         let shown = self.using_denoised;
         self.using_denoised = false;
         let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-        let effects = effects.get_or_insert_with(|| Effects::new(&self.gpu.device));
+        let effects =
+            effects.get_or_insert_with(|| Effects::new(&self.gpu.device, self.window.is_some()));
         effects.prepare_composition(&self.gpu.device, sources, false);
         let filter = self.oidn.as_ref().unwrap();
         effects.compose(self, settings, false, &filter.composed);
@@ -145,7 +146,7 @@ impl Display {
         let filter = self.oidn.as_ref().unwrap();
         let device = &self.gpu.device;
         let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-        let effects = effects.get_or_insert_with(|| Effects::new(device));
+        let effects = effects.get_or_insert_with(|| Effects::new(device, self.window.is_some()));
         effects.prepare_composition(device, &postprocess::sources()?.oidn_composition, false);
         effects.compose(self, settings, false, &filter.composed);
         let view = filter.composed.create_view(&Default::default());

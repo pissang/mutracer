@@ -4,12 +4,16 @@ import type Camera from '../scene/Camera.js';
 type Size = {width: number; height: number};
 export type OutputCrop = Size & {x?: number; y?: number};
 
-/** Origin in the full ray grid (bottom row first), with a top-first output crop. */
-export interface RasterWindow extends Size {
+/** Local origin in the full ray grid, counted from the bottom row. */
+export interface RasterProjection extends Size {
   x: number;
   y: number;
   fullWidth: number;
   fullHeight: number;
+}
+
+/** The projection window and requested top-first output crop. */
+export interface RasterWindow extends RasterProjection {
   crop: RenderRegion;
 }
 
@@ -39,7 +43,7 @@ export function rasterWindow(full: Size, region: Readonly<RenderRegion>, margin:
 }
 
 /** Map full-frame clip coordinates to the local grid used by motion and history. */
-export function windowProjection(camera: Camera, window: RasterWindow) {
+export function windowProjection(camera: Camera, window: RasterProjection) {
   const matrix = camera.getProjectionMatrix(window.fullWidth / window.fullHeight);
   const sx = window.fullWidth / window.width, sy = window.fullHeight / window.height;
   const tx = sx - 1 - 2 * window.x / window.width, ty = sy - 1 - 2 * window.y / window.height;

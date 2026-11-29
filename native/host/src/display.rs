@@ -104,6 +104,7 @@ pub struct Display {
     pub(super) owner: u64,
     pub texture: wgpu::Texture,
     pub size: [u32; 2],
+    window: Option<crate::api::RenderWindow>,
     linear: wgpu::Buffer,
     raw: wgpu::Buffer,
     normal: wgpu::Buffer,
@@ -249,10 +250,18 @@ impl Display {
             image_revision: 0,
             denoise_revision: 0,
             oidn: None,
+            window: None,
             jnlm_options: None,
             jnlm: Default::default(),
         }
     }
+    pub(crate) fn set_window(&mut self, window: Option<crate::api::RenderWindow>) {
+        if self.window != window {
+            self.window = window;
+            *self.effects.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     pub(super) fn capture(
         &mut self,
         source: &wgpu::Buffer,
@@ -584,7 +593,8 @@ impl Display {
         }
         let target = self.composed_hdr.as_ref().unwrap();
         let mut slot = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-        let effects = slot.get_or_insert_with(|| effects::Effects::new(&self.gpu.device));
+        let effects = slot
+            .get_or_insert_with(|| effects::Effects::new(&self.gpu.device, self.window.is_some()));
         if !self
             .oidn
             .as_ref()
@@ -708,7 +718,9 @@ impl Display {
                 *slot = Some(jnlm::Jnlm::new(&self.gpu, self.size, options));
             }
             let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-            let effects = effects.get_or_insert_with(|| effects::Effects::new(&self.gpu.device));
+            let effects = effects.get_or_insert_with(|| {
+                effects::Effects::new(&self.gpu.device, self.window.is_some())
+            });
             slot.as_mut()
                 .unwrap()
                 .compose(self, settings, premultiply, effects, target)
@@ -722,7 +734,9 @@ impl Display {
             || settings.output >= 3
         {
             let mut slot = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-            let effects = slot.get_or_insert_with(|| effects::Effects::new(&self.gpu.device));
+            let effects = slot.get_or_insert_with(|| {
+                effects::Effects::new(&self.gpu.device, self.window.is_some())
+            });
             effects.compose(self, settings, premultiply, target);
             return;
         }

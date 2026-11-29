@@ -235,7 +235,12 @@ export function postprocessParameters(): Uint8Array {
   return new TextEncoder().encode(JSON.stringify({
     temporal: {capture:captureWGSL, window:mixedWindowWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
       captureReflections: createCaptureReflectionsWGSL(true),
+      captureReflectionsRegion: createCaptureReflectionsWGSL(true, true),
       windowReflections: createMixedWindowWGSL(false, true),
+      windowReflectionsRegion: createMixedWindowWGSL(false, true, undefined, false, false, true),
+      windowGuidesReflectionsRegion: createMixedWindowWGSL(true, true, undefined, false, false, true),
+      windowReflectionsRegionScan: createMixedWindowWGSL(false, true, undefined, true, false, true),
+      windowGuidesReflectionsRegionScan: createMixedWindowWGSL(true, true, undefined, true, false, true),
       windowTiles: createMixedWindowWGSL(false, false, 4),
       windowReflectionsTiles: createMixedWindowWGSL(false, true, 4),
       windowTiles1: createMixedWindowWGSL(false, false, 1, false, true),
@@ -257,6 +262,9 @@ export function postprocessParameters(): Uint8Array {
     bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
     normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve,
     oidn_composition: [nativeDisplayEffectsShader(false, 'linear'), nativeDisplayEffectsShader(false, 'albedo')],
+    region_display: [nativeDisplayEffectsShader(false, 'display', true), nativeDisplayEffectsShader(true, 'display', true)],
+    region_composition: [nativeDisplayEffectsShader(false, 'linear', true), nativeDisplayEffectsShader(false, 'albedo', true)],
+    region_composition_hdr: [nativeDisplayEffectsShader(true, 'linear', true), nativeDisplayEffectsShader(true, 'albedo', true)],
     oidn_display: nativeOidnDisplayShader,
     bloom_levels: BLOOM_LEVELS, bloom_plan: BLOOM_PLAN,
     // The Web EASU pass: color, area downsample, guided detail, albedo guides, tone table, albedo fit.

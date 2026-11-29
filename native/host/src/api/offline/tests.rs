@@ -98,7 +98,7 @@ fn frozen_offline_replay() {
                     check_camera: j["frameSequence"].is_number(),
                     size,
                     sample_tiles: None,
-                    region: None,
+                    window: None,
                     samples: j["samples"].as_u64().unwrap() as u32,
                     camera,
                     display,
@@ -480,7 +480,20 @@ fn window_guides_match_web_packed_guides() {
         ..Default::default()
     };
     let plan = options.plan(size, 0, &gpu.device.limits()).unwrap();
-    let passes = Passes::new(gpu.clone(), size, plan, 0, false, true, false, false, 0, false).unwrap();
+    let passes = Passes::new(
+        gpu.clone(),
+        size,
+        plan,
+        0,
+        false,
+        true,
+        false,
+        false,
+        0,
+        false,
+        false,
+    )
+    .unwrap();
     let mut camera = [0.; 20];
     for i in [0, 5, 10, 15, 18] {
         camera[i] = 1.;
@@ -556,7 +569,20 @@ fn supplement_samples_join_only_their_own_center() {
         ..Default::default()
     };
     let plan = options.plan(size, 0, &gpu.device.limits()).unwrap();
-    let passes = Passes::new(gpu.clone(), size, plan, 0, false, false, false, false, 0, true).unwrap();
+    let passes = Passes::new(
+        gpu.clone(),
+        size,
+        plan,
+        0,
+        false,
+        false,
+        false,
+        false,
+        0,
+        true,
+        false,
+    )
+    .unwrap();
     let mut camera = [0.; 20];
     for i in [0, 5, 10, 15, 18] {
         camera[i] = 1.;
@@ -668,7 +694,20 @@ fn reflection_window_accumulates_a_translating_highlight_in_both_directions() {
         ..Default::default()
     };
     let plan = options.plan(size, 0, &gpu.device.limits()).unwrap();
-    let passes = Passes::new(gpu.clone(), size, plan, 0, false, false, true, false, 0, false).unwrap();
+    let passes = Passes::new(
+        gpu.clone(),
+        size,
+        plan,
+        0,
+        false,
+        false,
+        true,
+        false,
+        0,
+        false,
+        false,
+    )
+    .unwrap();
     let mut camera = [0.; 20];
     for i in [0, 5, 10, 15, 18] {
         camera[i] = 1.;
@@ -798,6 +837,7 @@ fn curved_mirror_window(
         reflection_motion,
         false,
         0,
+        false,
         false,
     )
     .unwrap();
@@ -1056,7 +1096,7 @@ fn offline_window_rejects_unexplained_bright_history_behind_foreground() {
                     size,
                     samples: 3,
                     sample_tiles: None,
-                    region: None,
+                    window: None,
                     camera,
                     display: Default::default(),
                     revisions: Vec::new(),

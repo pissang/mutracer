@@ -14,6 +14,7 @@ pub(super) fn uniform(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
     buffer
 }
 pub(super) struct Effects {
+    region: bool,
     pipeline: wgpu::ComputePipeline,
     normalize: wgpu::ComputePipeline,
     hdr_pipeline: Option<wgpu::ComputePipeline>,
@@ -31,10 +32,18 @@ pub(super) struct Effects {
     pub(super) bloom_runs: u32,
 }
 impl Effects {
-    pub fn new(device: &wgpu::Device) -> Self {
+    pub fn new(device: &wgpu::Device, region: bool) -> Self {
+        let source = if region {
+            crate::postprocess::sources()
+                .expect("regional display shaders")
+                .region_display[0]
+                .as_str()
+        } else {
+            include_str!("../display-effects.wgsl")
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shared Web display effects"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../display-effects.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline = |entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -47,6 +56,7 @@ impl Effects {
             })
         };
         Self {
+            region,
             pipeline: pipeline("main"),
             normalize: pipeline("normalize"),
             hdr_pipeline: None,
@@ -79,6 +89,16 @@ impl Effects {
             [&mut self.linear_hdr_pipeline, &mut self.guide_hdr_pipeline]
         } else {
             [&mut self.linear_pipeline, &mut self.guide_pipeline]
+        };
+        let sources = if self.region {
+            let regional = crate::postprocess::sources().expect("regional display shaders");
+            if hdr {
+                &regional.region_composition_hdr
+            } else {
+                &regional.region_composition
+            }
+        } else {
+            sources
         };
         for (slot, source) in slots.into_iter().zip(sources) {
             if slot.is_none() {
@@ -143,9 +163,17 @@ impl Effects {
         let linear = target.format() == wgpu::TextureFormat::Rgba32Float;
         let hdr = target.format() == wgpu::TextureFormat::Rgba16Float;
         if hdr && self.hdr_pipeline.is_none() {
+            let source = if self.region {
+                crate::postprocess::sources()
+                    .expect("regional display shaders")
+                    .region_display[1]
+                    .as_str()
+            } else {
+                include_str!("../display-hdr.wgsl")
+            };
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("HDR display composition"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../display-hdr.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
             });
             self.hdr_pipeline = Some(device.create_compute_pipeline(
                 &wgpu::ComputePipelineDescriptor {
@@ -204,6 +232,13 @@ impl Effects {
             0,
             0,
         ]);
+        if let Some(window) = display.window {
+            words.extend(
+                window
+                    .display_raster()
+                    .map(|value| (value as f32).to_bits()),
+            );
+        }
         let params = uniform(device, &words);
         let mut encoder = device.create_command_encoder(&Default::default());
         if enabled {

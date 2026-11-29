@@ -793,7 +793,9 @@ impl Session {
                     .or_else(|| defaults.map(|o| o.temporal.clone()))
                     .unwrap_or_default();
                 config.validate("/settings/temporal", defaults.map(|o| o.duration), fps)?;
-                config.check_budget(settings, "/settings/temporal")?;
+                if overrides.region.is_none() {
+                    config.check_budget(settings, "/settings/temporal")?;
+                }
                 if overrides.experimental_planar
                     && (settings.denoise != Denoise::Temporal || !config.options.reflection_motion)
                 {

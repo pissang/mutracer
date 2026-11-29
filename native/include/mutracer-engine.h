@@ -455,8 +455,9 @@ int32_t mt_render_set_options(mt_render render, const mt_render_options *options
  * Both edges must be positive and the rectangle must fit in the frame.
  * Invalid combinations return MT_ERROR_INVALID_ARGUMENT without changing settings.
  * The next refine or engine update applies the change. Readback and display
- * use the rectangle. Render memory remains full size, and tracing can include
- * surrounding pixels for filtering. There are no borrowed inputs. */
+ * use the rectangle. The camera and sampling use the full-frame grid. Image
+ * buffers and filters use the region plus automatic context. OIDN and temporal
+ * stabilization can differ from a full-frame crop when run on regional input. */
 int32_t mt_render_set_region(mt_render render, uint32_t x, uint32_t y, uint32_t width, uint32_t height, char *error, size_t capacity);
 int32_t mt_render_get_options(mt_render render, mt_render_options *output, char *error, size_t capacity);
 /* 1 selects 1, 4 or 8 candidates from the sampled lights after each lighting edit.

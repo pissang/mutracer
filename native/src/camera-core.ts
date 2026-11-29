@@ -3,6 +3,7 @@ import {CAMERA as C} from './layout.js';
 import Camera from '../../src/scene/Camera.js';
 import { mat4 } from '../../src/math.js';
 import { packCameraUniform } from '../../src/renderer/cameraUniform.js';
+import type {RasterProjection} from '../../src/renderer/rasterWindow.js';
 import { cameraApertureRadius } from '../../src/renderer/cameraLens.js';
 
 // Decode the raw Camera[32] record. Full commits and partial camera updates use
@@ -18,9 +19,9 @@ export function decodeCamera(bytes: Uint8Array): Camera {
   camera.transform = f.slice(C.TRANSFORM, C.TRANSFORM + 16);
   return camera;
 }
-export function sceneCameraParameters(bytes: Uint8Array, width: number, height: number): Uint8Array {
+export function sceneCameraParameters(bytes: Uint8Array, width: number, height: number, raster?: RasterProjection): Uint8Array {
   const camera = decodeCamera(bytes);
-  const inverse = new Float64Array(16); mat4.invert(inverse, matrixStorage(camera.getProjectionMatrix(width / height)));
+  const inverse = new Float64Array(16); mat4.invert(inverse, matrixStorage(camera.getProjectionMatrix(raster ? raster.fullWidth / raster.fullHeight : width / height)));
   mat4.mul(inverse, matrixStorage(camera.transform), inverse);
-  return new Uint8Array(packCameraUniform(new Float32Array(inverse), new Float32Array(camera.transform), cameraApertureRadius(camera), camera.focusDistance).buffer);
+  return new Uint8Array(packCameraUniform(new Float32Array(inverse), new Float32Array(camera.transform), cameraApertureRadius(camera), camera.focusDistance, undefined, raster).buffer);
 }

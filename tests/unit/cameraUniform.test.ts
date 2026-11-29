@@ -41,6 +41,18 @@ describe('shared native/browser camera block', () => {
     expect([...packCameraUniform(inverse, world, .025, 7.5, projectionInverse).slice(52)]).toEqual([0, 0, 0, 0]);
   });
 
+  it('packs the native window after the unchanged full-frame camera block', () => {
+    vi.stubGlobal('GPUShaderStage', {VERTEX: 1, FRAGMENT: 2, COMPUTE: 4});
+    const base = packCameraUniform(inverse, world, .025, 7.5);
+    const window = {x: 48, y: 32, fullWidth: 640, fullHeight: 480, width: 192, height: 128};
+    const regional = packCameraUniform(inverse, world, .025, 7.5, undefined, window);
+    const layout = makeShaderDataDefinitions(rayTraceCore({rasterWindow: true})).structs.CameraUniform;
+    expect(regional.byteLength).toBe(layout.size);
+    expect(layout.fields.rasterWindow.offset).toBe(base.byteLength);
+    expect(regional.slice(0, base.length)).toEqual(base);
+    expect([...regional.slice(base.length)]).toEqual([48, 32, 640, 480]);
+  });
+
   it('translates in world space and preserves the lens parameters', () => {
     const base = packCameraUniform(inverse, world, .025, 7.5);
     const actual = new Float32Array(cameraParameters(new Uint8Array(base.buffer), .7, .2, -.4).buffer);

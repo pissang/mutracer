@@ -30,6 +30,7 @@ pub(super) struct Passes {
     pub material_capacity: u32,
     accumulate_guides: bool,
     reflection_motion: bool,
+    off_axis: bool,
     /// Sample tile edge in pixels, or zero for uniform sampling.
     pub sample_tile: u32,
     supplement_dump: Option<std::path::PathBuf>,
@@ -53,6 +54,7 @@ impl Passes {
         planar_reflections: bool,
         sample_tile: u32,
         supplement: bool,
+        off_axis: bool,
     ) -> Result<Self> {
         let shaders = &crate::postprocess::sources()?.temporal;
         let pixels = u64::from(size[0]) * u64::from(size[1]);
@@ -72,6 +74,7 @@ impl Passes {
             material_capacity: materials.max(1) as u32,
             accumulate_guides,
             reflection_motion,
+            off_axis,
             sample_tile,
             supplement_dump: supplement
                 .then(|| std::env::var_os("MUTRACER_SUPPLEMENT_DUMP"))
@@ -137,12 +140,8 @@ impl Passes {
                 "reflectedTotal",
                 pass.bytes * if pass.diagnostic.is_some() { 3 } else { 1 },
             );
-            names.push("captureReflections");
-            names.push(if accumulate_guides {
-                "windowGuidesReflections"
-            } else {
-                "windowReflections"
-            });
+            names.push(reflection_capture_kernel(off_axis));
+            names.push(reflection_kernel(accumulate_guides, off_axis));
         }
         if sample_tile > 0 {
             let bytes = (u64::from(size[0].div_ceil(sample_tile))
@@ -254,7 +253,7 @@ impl Passes {
             // the entry point does not read them. Match the explicit browser layouts.
             let explicit = post_layout(device, name);
             let mut constants = Vec::new();
-            if name == "captureReflections" {
+            if name == reflection_capture_kernel(off_axis) {
                 if planar_reflections {
                     constants.push(("EXPERIMENTAL_PLANAR_REFLECTIONS", 1.0));
                 }
@@ -452,7 +451,7 @@ impl Passes {
     ) {
         let [w, h] = self.size;
         self.image_pass(
-            "captureReflections",
+            reflection_capture_kernel(self.off_axis),
             &[w, h, index % self.plan.slots(), samples],
             &[
                 &Resource::Buffer(radiance),
@@ -593,8 +592,7 @@ impl Passes {
             }
         } else {
             match (self.accumulate_guides, reflections) {
-                (true, true) => "windowGuidesReflections",
-                (false, true) => "windowReflections",
+                (guides, true) => reflection_kernel(guides, self.off_axis),
                 (true, false) => "windowGuides",
                 (false, false) => "window",
             }
@@ -1018,11 +1016,29 @@ fn sparse_kernel(name: &str) -> &'static str {
     }
 }
 
+fn reflection_capture_kernel(off_axis: bool) -> &'static str {
+    if off_axis {
+        "captureReflectionsRegion"
+    } else {
+        "captureReflections"
+    }
+}
+
+fn reflection_kernel(guides: bool, off_axis: bool) -> &'static str {
+    match (guides, off_axis) {
+        (false, false) => "windowReflections",
+        (true, false) => "windowGuidesReflections",
+        (false, true) => "windowReflectionsRegion",
+        (true, true) => "windowGuidesReflectionsRegion",
+    }
+}
 fn scan_kernel(name: &str) -> Option<&'static str> {
     Some(match name {
         "window" => "windowScan",
         "windowGuides" => "windowGuidesScan",
         "windowReflections" => "windowReflectionsScan",
+        "windowReflectionsRegion" => "windowReflectionsRegionScan",
+        "windowGuidesReflectionsRegion" => "windowGuidesReflectionsRegionScan",
         "windowGuidesReflections" => "windowGuidesReflectionsScan",
         "windowTiles" => "windowTilesScan",
         "windowReflectionsTiles" => "windowReflectionsTilesScan",

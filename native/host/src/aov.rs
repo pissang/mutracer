@@ -201,8 +201,14 @@ impl Query {
             size: [target.width, target.height],
         })
     }
-    pub(crate) fn metadata(&self, camera: &[u8], size: [u32; 2], motion: bool) -> Result<Vec<u32>> {
-        self.retained.aov_metadata(camera, size, motion)
+    pub(crate) fn metadata(
+        &self,
+        camera: &[u8],
+        size: [u32; 2],
+        motion: bool,
+        window: Option<crate::api::RenderWindow>,
+    ) -> Result<Vec<u32>> {
+        self.retained.aov_metadata(camera, size, motion, window)
     }
     pub(crate) fn size(&self) -> [u32; 2] {
         self.size
@@ -322,6 +328,10 @@ pub(crate) struct Output {
     borrow_pipelines: HashMap<bool, (wgpu::ComputePipeline, wgpu::RenderPipeline)>,
 }
 impl Output {
+    pub(crate) fn view_projection(&self) -> glam::Mat4 {
+        glam::Mat4::from_cols_slice(bytemuck::cast_slice(&self.current_words[..16]))
+    }
+
     /// `words` is the camera/identity metadata; compact layouts ignore it.
     pub(crate) fn new(
         query: &Query,

@@ -1572,6 +1572,20 @@ impl GpuScene {
             .as_ref()
             .map(|p| caustics::State::extend_scene(&self.scene, p))
             .unwrap_or_else(|| self.scene.clone());
+        let camera_bytes = packet.camera.len() as u64;
+        if camera_bytes != 144 {
+            let layout = &mut target_scene.bind_groups[layout::group::FRAME].layout;
+            let entry = layout
+                .iter_mut()
+                .find(|entry| entry.binding == layout::frame_binding::CAMERA as u32)
+                .ok_or("Missing camera binding")?;
+            if let wgpu::BindingType::Buffer {
+                min_binding_size, ..
+            } = &mut entry.ty
+            {
+                *min_binding_size = wgpu::BufferSize::new(camera_bytes);
+            }
+        }
         if caustic_guard.is_some() {
             target_scene.bind_groups[layout::group::OUTPUT]
                 .layout
@@ -1655,7 +1669,7 @@ impl GpuScene {
         let mut buffers = HashMap::new();
         let mut clear = Vec::new();
         for (id, bytes) in [
-            (res::CAMERA, 144),
+            (res::CAMERA, camera_bytes),
             (res::TRACE_UNIFORM, layout::ray_uniform::BYTES as u64),
             (res::COLOR, pixels * 16),
             (res::NORMAL, pixels * 16),

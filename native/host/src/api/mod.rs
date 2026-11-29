@@ -54,6 +54,7 @@ pub mod vulkan_export;
 pub mod d3d12_export;
 mod post_process;
 mod render;
+pub(crate) use render::RenderWindow;
 mod render_loop;
 mod surface;
 

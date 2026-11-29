@@ -45,13 +45,13 @@ ${composeDefine}
 
 // Share the browser's layer composition and sRGB display transfer.
 import {createComposeMain, createCompositeDenoiseColorMain, createCompositeDenoiseAlbedoMain} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
-export function nativeDisplayEffectsShader(hdr = false, output: 'display' | 'linear' | 'albedo' = 'display'): string {
-  const main = createComposeMain('srgb');
+export function nativeDisplayEffectsShader(hdr = false, output: 'display' | 'linear' | 'albedo' = 'display', region = false): string {
+  const main = createComposeMain('srgb', region);
   return `
 struct Params {
   size: vec2u, samples: f32, exposure: f32,
   toneMode: u32, outputKind: u32, flags: u32, originalSamples: f32,
-  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec4u
+  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec4u${region ? ', raster: vec4f' : ''}
 }
 struct ShadowCatcherAccumulation { mask: vec4f, background: vec4f, moments: vec4f }
 @group(0) @binding(0) var<storage, read> filtered: array<vec4f>;
@@ -121,7 +121,7 @@ fn normalize(@builtin(global_invocation_id) id: vec3u) {
 fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= params.size)) { return; }
   let uv = vec2i(id.xy);
-  toneMappingParams = vec4f(f32(params.toneMode), params.effects.x, 0.0, 0.0);
+${region ? '  let rasterWindow = params.raster;\n' : ''}  toneMappingParams = vec4f(f32(params.toneMode), params.effects.x, 0.0, 0.0);
   colorGradingParams = params.grading;
   let bloomIntensity = params.effects.y;
   let exposure = params.exposure;

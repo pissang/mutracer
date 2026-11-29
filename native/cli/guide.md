@@ -54,10 +54,11 @@ pixels from its top-left. The default is the whole frame. PNGs and pixel
 sidecars contain the requested rectangle, with the full-frame camera and
 sample sequence. The renderer also traces surrounding pixels for filtering.
 
-A region saves beauty tracing time. AOV, denoising and temporal buffers retain
-their full-frame memory cost. Filtered pixels can differ when motion or
-filter context extends outside the traced area. Regional capture requires
-disabled caustic estimators and fixed samples per pixel.
+Image buffers, denoising and temporal history cover the region plus its
+context, so smaller regions can save memory and time. OIDN and temporal
+stabilization use the regional input and available motion history. Their
+output can differ from a full-frame crop. Regional capture requires disabled
+caustic estimators and fixed samples per pixel.
 
 ## Cost, progress and resume
 

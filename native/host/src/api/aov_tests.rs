@@ -1716,6 +1716,7 @@ fn aov_targets_use_the_requested_sampling_variant_and_reuse_it() {
                     &descriptor[camera_offset..camera_offset + 128],
                     query.size(),
                     true,
+                    None,
                 )
                 .unwrap();
             let layout = crate::aov::Layout {

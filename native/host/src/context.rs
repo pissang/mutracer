@@ -391,7 +391,7 @@ pub(crate) struct OfflineTarget<'a> {
     /// Per-tile sample targets and the tile edge in pixels (4, or 1 for per-pixel targets).
     pub(crate) sample_tiles: Option<(&'a [u32], u32)>,
     pub(crate) pixel_list: bool,
-    pub(crate) region: Option<crate::api::RenderRegion>,
+    pub(crate) window: Option<crate::api::RenderWindow>,
     pub(crate) center_material: bool,
 }
 /// Links context `handle` to the scene of context `owner` as a render target
@@ -439,6 +439,7 @@ pub(crate) fn set_target(
                 false,
                 capture_reflections,
                 offline.center_material,
+                offline.window,
             )
             .map_err(rejected)
     }));
@@ -472,20 +473,9 @@ pub(crate) fn set_target(
         let previous = current.target.take();
         current.job = None;
         current.failed = true;
-        let bounds = offline
-            .region
-            .map(|region| region.sampling_bounds(size))
-            .filter(|bounds| *bounds != [0, 0, size[0], size[1]]);
         let mut target = scene.target_with_list(packet, size, previous, offline.pixel_list)?;
         if let Some((tiles, tile)) = offline.sample_tiles {
             scene.set_sample_tiles(&mut target, tiles, tile)?;
-        } else if let Some([left, top, right, bottom]) = bounds {
-            let [width, height] = size;
-            let mut tiles = vec![0; (width * height) as usize];
-            for y in top..bottom {
-                tiles[(y * width + left) as usize..(y * width + right) as usize].fill(16384);
-            }
-            scene.set_sample_tiles(&mut target, &tiles, 1)?;
         }
         current.target = Some(target);
         current.link = Some(Link {

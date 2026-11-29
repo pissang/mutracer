@@ -82,7 +82,7 @@ pub(super) struct Capture {
     pub reflections: Option<(wgpu::Buffer, wgpu::Buffer)>,
     pub check_camera: bool,
     pub size: [u32; 2],
-    pub region: Option<super::RenderRegion>,
+    pub window: Option<super::RenderWindow>,
     pub samples: u32,
     pub sample_tiles: Option<super::render::OfflineSampleTiles>,
     pub camera: [f32; 20],
@@ -134,7 +134,7 @@ pub struct TemporalDenoiser {
     /// Estimate the past half on every second pixel in each direction.
     supplement_sparse: bool,
     passes: Option<Passes>,
-    region: Option<super::RenderRegion>,
+    raster_window: Option<super::RenderWindow>,
     oidn: Option<crate::oidn_webgpu::Denoiser>,
     display: Option<crate::display::Display>,
     frames: BTreeMap<u32, State>,
@@ -173,7 +173,7 @@ impl TemporalDenoiser {
             supplement_held: None,
             supplement_sparse: false,
             passes: None,
-            region: None,
+            raster_window: None,
             oidn: None,
             display: None,
             frames: Default::default(),
@@ -370,7 +370,13 @@ impl TemporalDenoiser {
     pub fn cut(&mut self) {
         self.epoch += 1;
     }
-    fn prepare(&mut self, size: [u32; 2], materials: usize, sample_tile: u32) -> Result<()> {
+    fn prepare(
+        &mut self,
+        size: [u32; 2],
+        materials: usize,
+        sample_tile: u32,
+        off_axis: bool,
+    ) -> Result<()> {
         let mut options = self.options;
         if sample_tile > 0 {
             if options.accumulate_guides {
@@ -435,6 +441,7 @@ impl TemporalDenoiser {
                     self.planar_reflections,
                     sample_tile,
                     self.supplement,
+                    off_axis,
                 )?;
                 let spatial = match &self.spatial {
                     TemporalSpatial::Oidn(weights) => Some((
@@ -508,16 +515,23 @@ impl TemporalDenoiser {
     }
 
     fn insert_capture(&mut self, index: u32, capture: Capture) -> Result<()> {
-        if self.count > 0 && self.region != capture.region {
+        if self.count > 0 && self.raster_window != capture.window {
             return Err("Temporal frame region changed within a shot".into());
         }
+        if capture.window.is_some() && self.supplement {
+            return Err("Supplemental sampling requires full-frame temporal capture".into());
+        }
+        let off_axis = capture
+            .window
+            .is_some_and(|w| w.size != [w.raster[2], w.raster[3]]);
         self.prepare(
             capture.size,
             capture.revisions.len(),
             capture.sample_tiles.as_ref().map_or(0, |plan| plan.tile),
+            off_axis,
         )?;
         self.failed = true;
-        self.region = capture.region;
+        self.raster_window = capture.window;
         let p = self.passes.as_ref().unwrap();
         let i = self.count;
         let base = capture
@@ -694,6 +708,7 @@ impl TemporalDenoiser {
                     p.pack(i, f.samples, &acc, &packed);
                     let [color, albedo, normal] = packed;
                     let display = self.display.as_mut().unwrap();
+                    display.set_window(self.raster_window);
                     display.capture(
                         color.buffer(),
                         normal.buffer(),
@@ -768,7 +783,7 @@ impl TemporalDenoiser {
             self.finished.push_back(OfflineFrame {
                 index: f.frame,
                 size: p.size,
-                region: self.region,
+                region: self.raster_window.map(|window| window.crop),
                 gpu: p.gpu.clone(),
                 accumulated: f.accumulated.take().unwrap(),
                 denoised,
@@ -816,6 +831,7 @@ impl TemporalDenoiser {
         self.flushing = false;
         self.epoch = 0;
         self.passes = None;
+        self.raster_window = None;
         self.display = None;
         self.oidn = None;
         Ok(None)

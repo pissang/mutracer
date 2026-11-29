@@ -1,3 +1,4 @@
+import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
 import {attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
 import {compactKernelEnabled, rememberCompactJobs, releaseCompactKernel} from './compact-kernel.js';
@@ -239,11 +240,17 @@ export function acceptSceneLighting(token: number): Uint8Array {
   pendingLighting.delete(token);
   return new Uint8Array(new Uint32Array([1, 0, 0, 0]).buffer);
 }
+function readRasterWindow(bytes: Uint8Array, offset: number, width: number, height: number): RasterProjection | undefined {
+  if (bytes.byteLength < offset + 16) return undefined;
+  const u = new Uint32Array(bytes.buffer, bytes.byteOffset + offset, 4);
+  return {x:u[0], y:u[1], fullWidth:u[2], fullHeight:u[3], width, height};
+}
 /**
  * One render target of a retained scene, without preparing the scene again.
  * Input: render settings record, then width, height, quality flags, production shader id,
  * camera flag (0 = the descriptor camera), alpha strategy, reflection capture,
- * center material capture and one camera record.
+ * center material capture and one camera record. A regional target appends the
+ * bottom-first raster origin and full dimensions.
  * Output: version 1, shader byte length, then the camera uniform, the trace uniform (the
  * scene's current one with this target's fields) and, when sampling, bevel samples or
  * alpha strategy need a variant, the specialized production shader.
@@ -253,12 +260,15 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const state = retainedScenes.get(token);
     if (!state) throw new Error('No retained scene');
     const settingsBytes = S.WORDS * WORD_BYTES;
-    if (bytes.byteLength !== settingsBytes + 8 * WORD_BYTES + C.WORDS * WORD_BYTES) throw new Error('Invalid target request');
+    const cameraOffset = settingsBytes + 8 * WORD_BYTES;
+    const rasterOffset = cameraOffset + C.WORDS * WORD_BYTES;
+    if (bytes.byteLength !== rasterOffset && bytes.byteLength !== rasterOffset + 16) throw new Error('Invalid target request');
     const configuration = decodeSceneConfiguration(bytes.subarray(0, settingsBytes));
     const u = new Uint32Array(bytes.buffer, bytes.byteOffset + settingsBytes, 8);
     const [width, height, qualityFlags, shaderId] = [u[0], u[1], u[2], u[3]];
     if (!width || !height || u[5] > 1 || u[6] > 1 || u[7] > 1 || (shaderId !== RESOURCE.SOFTWARE_SHADER && shaderId !== RESOURCE.HWRT_SHADER)) throw new Error('Invalid target request');
-    const camera = sceneCameraParameters(bytes.subarray(settingsBytes + 8 * WORD_BYTES), width, height);
+    const raster = readRasterWindow(bytes, rasterOffset, width, height);
+    const camera = sceneCameraParameters(bytes.subarray(cameraOffset, rasterOffset), width, height, raster);
     const rt = makeRayTraceUniform();
     new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
     writeTargetTrace(rt.views, configuration, width, height, qualityFlags, state.autoCandidates);
@@ -271,6 +281,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const centerMaterialAov = u[7] === 1;
     const frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs);
+    if (raster) frameFeatures.rasterWindow = true;
     if (radianceOutputs) frameFeatures.radianceOutputs = true;
     if (centerMaterialAov) frameFeatures.centerMaterialAov = true;
     const targetConstants: Record<string,boolean|number>={...constants, SAMPLING_PATTERN:configuration.sampling.code,BEVEL_SAMPLES:configuration.bevelSamples};
@@ -291,7 +302,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       frameFeatures.photonDirectSubset=frameFeatures.photonMapping&&!frameFeatures.lightTracing;
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
-    const variant=radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
+    const variant=!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,frameFeatures,configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,frameFeatures,true,
         shaderId===RESOURCE.HWRT_SHADER?nativeIntersections(frameFeatures,state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'',false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
@@ -2031,10 +2042,11 @@ const aovCaches = new Map<number, {primitives: AovPrimitiveCache;
 export function sceneAovParameters(bytes: Uint8Array, token: number): Uint8Array {
   try {
     const state=retainedScenes.get(token);
-    if(!state || (bytes.byteLength!==136 && bytes.byteLength!==140)) throw new Error('Invalid AOV request');
+    if(!state || ![136,140,152,156].includes(bytes.byteLength)) throw new Error('Invalid AOV request');
     const u=new Uint32Array(bytes.buffer,bytes.byteOffset,2);
     const camera=decodeCamera(bytes.subarray(8,136));
-    const capturePositions=bytes.byteLength===140;
+    const raster=readRasterWindow(bytes,136,u[0],u[1]);
+    const capturePositions=bytes.byteLength===140 || bytes.byteLength===156;
     let cache=aovCaches.get(token);
     if(!cache){cache={primitives:new AovPrimitiveCache(),signatures:new Map()};aovCaches.set(token,cache);}
     let primitiveIds: Uint32Array;
@@ -2050,7 +2062,8 @@ export function sceneAovParameters(bytes: Uint8Array, token: number): Uint8Array
     } else {
       primitiveIds=cache.primitives.get({blases:state.blases,geometries:state.prepared.geometries},state.tlas);
     }
-    const packed=packAovScene({...state.prepared, instances:state.instances, blases:state.blases},state.tlas,camera,u[0],u[1],new AovHistory(),primitiveIds);
+    const packed=packAovScene({...state.prepared, instances:state.instances, blases:state.blases},state.tlas,camera,u[0],u[1],new AovHistory(),primitiveIds,true,
+      raster && windowProjection(camera,raster));
     const words=packed.words, floats=new Float32Array(words.buffer);
     floats.set(packed.frame.viewProjection);
     // Content revisions survive full publications. Hash shared geometry once,
