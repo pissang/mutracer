@@ -66,11 +66,21 @@ parallax grows from 0.25 to 2 pixels. For smooth, opaque dielectrics, the center
 ray records the roughness and Fresnel strength of the narrower contributing
 base or coat lobe. The window compares the reflected world-space directions
 at corresponding surface points. Divergence reduces the reflected
-surface-motion weight. The virtual tap uses the same confidence at small
-parallax and requires consistent reflector and endpoint IDs near an optical
-silhouette. The diffuse and transmitted residual and auxiliary guides keep
-their surface weights. With reflection motion disabled the window captures
+surface-motion weight. At small parallax the virtual tap starts with the same
+angular confidence and requires consistent reflector and endpoint IDs near
+an optical silhouette. The diffuse and transmitted residual and auxiliary
+guides keep their surface weights. With reflection motion disabled the window captures
 combined color and uses the surface weights.
+
+A finite endpoint close to the reflector can stay aligned within the same
+pixel footprint while the surface's reflected rays diverge. A validated
+virtual tap with strong surface-footprint support can recover up to three
+quarters of the weight lost to the angular penalty. The reduction
+fades out as endpoint distance increases from 3% to 20% of reflector depth
+or as the two landings separate from 0.15 to 0.5 pixels. The existing
+virtual chain, endpoint, silhouette and lighting checks still govern reuse.
+It reuses the captured endpoint distance and existing landing coordinates.
+
 The roughness-dependent weight follows the approach described in
 [Fast Denoising with Self-Stabilizing Recurrent Blurs, slide 58](https://developer.download.nvidia.com/video/gputechconf/gtc/2020/presentations/s22699-fast-denoising-with-self-stabilizing-recurrent-blurs.pdf).
 
