@@ -423,7 +423,7 @@ fn accumulateReflection(
     virtualW *= lighting;
   ` : 'virtualW *= lightingConfidence(x,virtualTap,true);'}${sampleTiles ?
     ' virtualW *= sampleWeight(virtualTap,p.source,fullCoverage(x,virtualTap));' : ''} }
-${diagnostics ? `  if (weight>0.) { diagnosticTap(index,1u); }
+${diagnostics ? `  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(index,13u,tap.recovered); }
   let hasEndpoint = distanceCode(record)!=0u && dominant>.01;
   if (hasEndpoint && surfaceWeight+virtualW>0.) { diagnosticTap(index,2u); }
   diagnosticReason(index,6u,hasEndpoint && (isMetal || glossyDielectric) && fade<.95 && trust>.05);

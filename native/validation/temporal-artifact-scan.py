@@ -32,7 +32,7 @@ REASONS = (
     'roughness-limited radius', 'local lighting', 'bright foreground silhouette',
     'reflection cone transition', 'curvature trust', 'virtual correspondence',
     'reflection silhouette', 'glossy dielectric view change', 'partial or recovered coverage',
-    'reflected local lighting',
+    'reflected local lighting', 'accepted 3x3 recovery', 'nearest surface depth', 'nearest surface normal',
 )
 REFLECTION_CHECKS = frozenset(REASONS[i] for i in (6, 7, 8, 9, 10, 12))
 
