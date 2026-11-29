@@ -365,6 +365,15 @@ depth within 1.5% and circle-of-confusion difference within 0.5 px. The symmetri
 window samples the landing normal from the same-ID footprint as the motion.
 The post and sparkle passes also trace consecutive motion.
 
+The radiance lookup uses the nearest validated source texel. Fractional
+footprint coverage modulates the vote at silhouettes. The same sampling
+rule applies to the surface and virtual-image landings when
+[reflection motion](./temporal-reflection-motion.md#visibility-and-weights)
+is enabled. Bilinear radiance reconstruction shares source samples among
+neighboring output pixels. The resulting spatial noise correlation can
+reduce OIDN effectiveness even when the scene-linear reconstruction error
+falls.
+
 Intermediate visibility can reduce sample count even when both endpoints are
 visible. The earlier prototype projected stored world positions straight to
 the endpoint. The chain preserves correspondence with moving and deforming
