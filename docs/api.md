@@ -128,8 +128,8 @@ WebGL context loss also reports `devicelost` with reason `webglcontextlost` and
 ## Render
 
 `new Render(engine, options?)` creates one independent accumulation. All renders
-use the engine's committed scene/camera. Options are mutable except fixed
-constructor dimensions. Image-quality changes restart only this render;
+use the engine's committed scene/camera. Fixed dimensions and the region are
+set at construction. Image-quality changes restart only this render;
 budget and display changes retain samples. Batch assignments use
 `Object.assign(render, settings)` with `RenderSettings`, or constructor options.
 `maxSamples` changes restart accumulation only with `samplingPattern: 'zsobol'`;
@@ -149,7 +149,8 @@ other sequences retain their completed samples.
 | `alphaBlendStrategy` | `'stochastic'` | WebGPU primary BLEND policy; ignored on WebGL |
 | `transmissiveOutputAlphaMin` | `1` | Path-depth alpha rule over transparent backgrounds; changes restart this render |
 | `resolutionScale` | `1` | Relative to display canvas; exclusive with fixed width/height |
-| `width` / `height` | undefined | Paired fixed constructor dimensions; `toBlob`, `readPixels` and the getters return exactly this size |
+| `width` / `height` | undefined | Paired fixed dimensions of the full frame |
+| `region` | undefined | Integer `{x, y, width, height}` rectangle inside a fixed frame, measured from its top-left. See [render a region](./progressive-rendering.md#render-a-region) |
 | `adaptiveResolution` | `false` | `{targetFrameMs, minScale}` for scale-based renders; both required, positive, minScale ≤ resolutionScale |
 | `timeBudgetMs` / `maxTiles` | `21` / `Infinity` | Target tile time / maximum tile grid size per sample (rounded up to a rectangular grid); fewer tiles make larger tiles, without limiting work per frame or call |
 | `batchSamples` | `false` | Let one refine submit several samples within an estimated timeBudgetMs; one sample or tile can exceed it; see [sample batching](./progressive-rendering.md#sample-batching). `allowMultipleSamplesPerFrame` is a deprecated alias |

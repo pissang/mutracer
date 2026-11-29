@@ -102,7 +102,7 @@ fn gradeColor(inputColor: vec3f) -> vec3f {
 }
 `;
 
-export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb'): string {
+export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb', region = false): string {
   return /* wgsl */ `
 
 var finalColor = load_colorTex(uv, 0);
@@ -113,7 +113,7 @@ if (bloomIntensity > 0.0) {
 }
 
 var gradedColor = gradeColor(finalColor.rgb * exposure);
-let vignetteEdge = smoothstep(0.2, 0.72, distance(vec2f(uv) / vec2f(colorTexRegion()), vec2f(0.5)));
+let vignetteEdge = smoothstep(0.2, 0.72, distance(${region ? 'select(vec2f(uv) / vec2f(colorTexRegion()), (vec2f(uv) + rasterWindow.xy) / max(rasterWindow.zw, vec2f(1.0)), rasterWindow.z > 0.0)' : 'vec2f(uv) / vec2f(colorTexRegion())'}, vec2f(0.5)));
 gradedColor *= 1.0 - toneMappingParams.y * vignetteEdge;
 let hdrOutput = hdrOutputEnabled > 0.5;
 if (!hdrOutput) {

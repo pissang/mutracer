@@ -199,11 +199,12 @@ export const outputFragment = new FragmentShader({
   uniforms: {
     colorTex: Shader.uniform('sampler2D'),
     colorDenoisedTex: Shader.uniform('sampler2D'),
+    sourceRect: Shader.uniform('vec4', [1, 1, 0, 0]),
     denoisedPercent: Shader.uniform('float', 0)
   },
   main: glsl`
 void main() {
-  vec2 uv = v_Texcoord;
+  vec2 uv = v_Texcoord * sourceRect.xy + sourceRect.zw;
   vec4 color = mix(
     sample_colorTex(uv),
     sample_colorDenoisedTex(uv),

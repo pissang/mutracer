@@ -36,14 +36,14 @@ export function aovInstanceOrder(tlas: FlattendBVH): Uint32Array {
   return order;
 }
 export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: Camera,
-  width: number, height: number, history: AovHistory, primitiveIds?: Uint32Array, includePrimitives = true): {words: Uint32Array; frame: AovFrameSnapshot} {
+  width: number, height: number, history: AovHistory, primitiveIds?: Uint32Array, includePrimitives = true, projectionMatrix = camera.getProjectionMatrix(width / height)): {words: Uint32Array; frame: AovFrameSnapshot} {
   const order = aovInstanceOrder(tlas);
   const instances = source.instances;
   const geometryVersions = history.captureDeformation ? new Map(source.geometries.map(g => [geometryId(g), g.version])) : undefined;
   const geometryPositions = history.captureDeformation ? new Map(source.geometries.map(g => [geometryId(g), g.position.array])) : undefined;
   const frame: AovFrameSnapshot = {width, height, viewProjection: new Float32Array(16), instances: [], geometryPositions, geometryVersions};
   const view = mat4.create(); mat4.invert(view, camera.transform);
-  mat4.mul(frame.viewProjection, camera.getProjectionMatrix(width / height), view);
+  mat4.mul(frame.viewProjection, projectionMatrix, view);
   const eye = new Float32Array([camera.transform[12],camera.transform[13],camera.transform[14],1]);
   const length = Math.hypot(camera.transform[8],camera.transform[9],camera.transform[10]);
   const forward = new Float32Array([-camera.transform[8]/length,-camera.transform[9]/length,-camera.transform[10]/length,0]);
@@ -80,7 +80,7 @@ export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: 
   const previous = history.previous(frame);
   if (previous) floats.set(previous.viewProjection);
   words[16] = materialOffset; words[17] = primitiveOffset;
-  const projection = new Float32Array(Array.from(camera.getProjectionMatrix(width/height)));
+  const projection = new Float32Array(Array.from(projectionMatrix));
   let projectionHash=2166136261;
   for (const word of new Uint32Array(projection.buffer)) projectionHash=Math.imul(projectionHash^word,16777619)>>>0;
   words[18]=projectionHash;

@@ -1,1 +1,1 @@
-export { default } from './sobol.wgsl.js';
+export { default, sobolWgsl } from './sobol.wgsl.js';

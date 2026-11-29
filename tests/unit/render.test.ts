@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import Render from '../../src/Render';
+import Render, {type RenderOptions} from '../../src/Render';
 import { cameraFocalLength } from '../../src/renderer/cameraLens';
 import { renderFixture } from '../helpers/renderPipeline';
 
@@ -36,6 +36,42 @@ describe('independent Render', () => {
     expect([pixels.width, pixels.height, pixels.data.length]).toEqual([1000, 390, 1000 * 390 * 4]);
     expect([...pixels.data.subarray(0, 2)]).toEqual([4, 5]);
     expect([...pixels.data.subarray(-4, -2)]).toEqual([1003, 394]);
+    engine.dispose();
+  });
+
+  it('rejects regions without compatible, enclosing fixed dimensions', async () => {
+    const {engine} = renderFixture();
+    const region = {x: 5, y: 7, width: 9, height: 11};
+    for (const options of [
+      {region}, {width: 100, height: 100, resolutionScale: 1, region},
+      {width: 100, height: 100, region: {...region, x: -1}},
+      {width: 100, height: 100, region: {...region, y: 7.5}},
+      {width: 100, height: 100, region: {...region, width: 96}},
+      {width: 100, height: 100, region: {...region, height: 0}},
+      {width: 100, height: 100, aovResolution: 'display', region},
+      {width: 100, height: 100, adaptiveResolution: {targetFrameMs: 30, minScale: .5}, region},
+      {width: 100, height: 100, caustics: {photonMapping: true}, region},
+    ]) expect(() => new Render(engine, options as RenderOptions)).toThrow();
+    const render = new Render(engine, {width: 100, height: 100, region});
+    region.x = 0;
+    expect(render.region!.x).toBe(5);
+    await expect(render.converge({samples: 8, adaptiveSampling: {}})).rejects.toThrow('offline adaptive sampling');
+    engine.dispose();
+  });
+
+  it('reads an off-center crop on the aligned full-frame grid', async () => {
+    const {engine, targets} = renderFixture({backend: 'webgpu'});
+    const region = {x: 51, y: 28, width: 10, height: 20};
+    const render = new Render(engine, {width: 117, height: 89, region});
+    render.refine();
+    const target = targets[0];
+    const width = 32, height = 48;
+    const data = Float32Array.from({length: width * height * 4}, (_, i) => i);
+    target.readOutput = vi.fn(async () => ({width, height, data}));
+    const pixels = await render.readPixels('hdr');
+    expect([pixels.width, pixels.height]).toEqual([10, 20]);
+    expect([...pixels.data.subarray(0, 4)]).toEqual([1952, 1953, 1954, 1955]);
+    expect([...pixels.data.subarray(-4)]).toEqual([4420, 4421, 4422, 4423]);
     engine.dispose();
   });
 

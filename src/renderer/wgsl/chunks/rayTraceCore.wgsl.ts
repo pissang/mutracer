@@ -287,7 +287,7 @@ struct CameraUniform {
   viewProjectionInv: mat4x4<f32>,
   viewInv: mat4x4<f32>,
   apertureRadius: f32,
-  focusDistance: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,' : ''}
+  focusDistance: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,\n  rasterWindow: vec4f,' : ''}
 };
 
 struct RayTraceUniform {

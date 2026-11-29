@@ -1,3 +1,4 @@
+import type {OutputCrop, RasterWindow} from './rasterWindow.js';
 import type {SurfaceHit} from './surfaceHit.js';
 import type {PostProcess} from '../Display.js';
 import type Render from '../Render.js';
@@ -218,7 +219,7 @@ export interface RenderPasses {
   trace(camera: Camera, maxSamples: number): boolean;
   drawPostProcess(): void;
   /** Apply display-only passes to the last composed image; absent on WebGL. */
-  applyPostProcesses?(passes: readonly PostProcess[], render: Render, options?: readonly import('../Display.js').PostProcessOptions[], crop?: {width: number; height: number}): void;
+  applyPostProcesses?(passes: readonly PostProcess[], render: Render, options?: readonly import('../Display.js').PostProcessOptions[], crop?: OutputCrop): void;
   getAovTexture?(kind: 'diffuseColor' | 'specularColor' | 'depth'): GPUTexture | undefined;
   getOutputTexture?(kind: 'hdr' | 'display'): GPUTexture | undefined;
   /** Configure deterministic headless batches used by offline frame export. */
@@ -242,7 +243,7 @@ export interface RenderPasses {
   /** Enables extended-range float canvas presentation when the host supports it. */
   setHDROutputEnabled?(enabled: boolean): boolean;
   setToneMappingParams(params: ToneMappingParams): boolean;
-  setSize(width: number, height: number): void;
+  setSize(width: number, height: number, raster?: RasterWindow): void;
   /**
    * Denoises the current image with an explicitly selected built-in or custom filter. Resolves whether the result is now displayed.
    */

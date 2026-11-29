@@ -20,7 +20,7 @@ import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '..
 import rayTraceCoreWgsl from './chunks/rayTraceCore.wgsl.js';
 import { createMaterialBufferWgsl } from './chunks/materialBuffer.wgsl.js';
 import createIntersectionWgsl from './chunks/intersect.wgsl.js';
-import randomWgsl from './chunks/random.wgsl.js';
+import randomWgsl, {sobolWgsl} from './chunks/random.wgsl.js';
 import randWgsl from './chunks/rand.wgsl.js';
 import { createSampleMaterialWgsl } from './chunks/sampleMaterial.wgsl.js';
 import {createSampleLightWgsl} from './chunks/sampleLight.wgsl.js';
@@ -238,7 +238,14 @@ ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.indepen
 
 ${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints })}
 ${randWgsl}
-${randomWgsl}
+${options.cameraProjectionInverse ? /* wgsl */ `
+fn rasterSize(local: vec2f) -> vec2f {
+  return select(local, cameraUniform.rasterWindow.zw, cameraUniform.rasterWindow.z > 0.0);
+}
+fn rasterPixel(local: vec2u) -> vec2u {
+  return local + vec2u(cameraUniform.rasterWindow.xy);
+}
+` + sobolWgsl('u32(rasterSize(rtUniform.outputSize).x)') : randomWgsl}
 ${envMapWgsl}
 
 ${samplingWgsl}${indexedJitter ? haltonWgsl : ''}
@@ -264,7 +271,7 @@ fn lightCandidateRandom(salt: u32) -> f32 {
   // Preserve the legacy sequential RNG draw in the random sampling mode so
   // subsequent path samples retain their stream; selection uses the hash.
   if (SAMPLING_PATTERN == 2) { _ = rand(); }
-  let pixelID = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+  let pixelID = samplingPixel.x + samplingPixel.y * ${options.cameraProjectionInverse ? "u32(rasterSize(rtUniform.outputSize).x)" : "u32(rtUniform.outputSize.x)"};
   let key = sampleSeed(sampleSeed(pixelID, pixelSampleIndex), rtUniform.sequenceSeed);
   let dimension = sampleSeed(samplingBounce, salt) ^ 0xa511e9b3u;
   return f32(sampleHash(key ^ dimension) >> 8u) * (1.0 / 16777216.0);
@@ -1214,13 +1221,15 @@ ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   // Match WebGL's rasterized v_Texcoord, whose sample is at the center of
   // each pixel. Keeping the same origin is material relevant: a half-pixel
   // shift moves a narrow metal highlight across several pixels.
-  let uv = (vec2<f32>(f32(coord.x), f32(coord.y)) + vec2f(0.5)) / outputSize;
+${options.cameraProjectionInverse ? `  let rayPixel = rasterPixel(coord);
+  let raySize = rasterSize(outputSize);
+` : ''}  let uv = (vec2<f32>(f32(${options.cameraProjectionInverse ? 'rayPixel' : 'coord'}.x), f32(${options.cameraProjectionInverse ? 'rayPixel' : 'coord'}.y)) + vec2f(0.5)) / ${options.cameraProjectionInverse ? 'raySize' : 'outputSize'};
 
-  samplingPixel = coord;
+  samplingPixel = ${options.cameraProjectionInverse ? 'rayPixel' : 'coord'};
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
-${cameraJitterWgsl('outputSize', indexedJitter, !!inputHooks?.uniformJitter)}
-  rng_initialize(coord, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
+${cameraJitterWgsl(options.cameraProjectionInverse ? 'raySize' : 'outputSize', indexedJitter, !!inputHooks?.uniformJitter)}
+  rng_initialize(${options.cameraProjectionInverse ? 'rayPixel' : 'coord'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
   var cam = initCameraRay(uv + jitter);
 
   if (cameraUniform.apertureRadius > 0.0) {
@@ -1303,7 +1312,7 @@ ${radianceOutputs ? `  if (!outAux.isShadowCatcher) {
   // It has no effect on the beauty entry point or its bindings.
   // Gate optional material layers on scene-level feature flags so drivers can
   // skip the unused BSDF lobes.
-  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov));
+  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.cameraProjectionInverse) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, options.cameraProjectionInverse));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,
     USE_BACKGROUND_MAP: 2,

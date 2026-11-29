@@ -1,5 +1,5 @@
 import { zSobolPackedPermutations, sobolD1Steps } from '../../sampling.js';
-export default /* wgsl */ `
+export const sobolWgsl = (pixelStride = "u32(rtUniform.outputSize.x)") => /* wgsl */ `
 const CAMERA_PIXEL = 0u;
 const CAMERA_LENS = 1u;
 const CAMERA_WAVELENGTH = 2u;
@@ -106,7 +106,7 @@ var<private> cachedSampleSeed: u32;
 var<private> cachedSample: vec2f;
 fn prepareStructuredSample(dim: u32) {
 
-  let pixelID = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+  let pixelID = samplingPixel.x + samplingPixel.y * ${pixelStride};
   let key = vec4u(dim, pixelSampleIndex, pixelID, rtUniform.sequenceSeed);
   if (cachedSampleValid && all(cachedSampleKey == key) && cachedSampleLog == rtUniform.zSobolLogSPP) { return; }
   cachedSampleKey = key; cachedSampleLog = rtUniform.zSobolLogSPP;
@@ -160,10 +160,12 @@ fn hashedSample(slot: u32) -> f32 {
   hashedCounter += 1u;
   if (SAMPLING_PATTERN == 2) { return EPS + (1.0 - 2.0*EPS)*rand(); }
   // Variable-count traversal has no spatial ZSobol ordering to preserve.
-  let pixelID = samplingPixel.x + samplingPixel.y * u32(rtUniform.outputSize.x);
+  let pixelID = samplingPixel.x + samplingPixel.y * ${pixelStride};
   let seed = sampleSeed(sampleSeed(pixelID, dim), rtUniform.sequenceSeed);
   let i = owen(pixelSampleIndex, sampleSeed(seed, 0u));
   let x = reverseBits(lkPermute(i, sampleSeed(seed, 1u)));
   return EPS + (1.0 - 2.0*EPS) * (f32(x >> 8u) * (1.0 / 16777216.0));
 }
 `;
+
+export default sobolWgsl();

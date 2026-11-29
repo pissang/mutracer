@@ -136,7 +136,7 @@ fn packReflectionMetadata(raw: vec4u) -> u32 {
 `;
 export const captureReflectionsWGSL = createCaptureReflectionsWGSL();
 
-export function reflectionWindowWGSL(binding: number, sampleTiles = false, diagnostics = false) {
+export function reflectionWindowWGSL(binding: number, sampleTiles = false, diagnostics = false, offAxis = false) {
   return /* wgsl */ `
 @group(0) @binding(${binding}) var reflected: texture_2d_array<f32>;
 @group(0) @binding(${binding + 1}) var endpoints: texture_2d_array<u32>;
@@ -306,7 +306,15 @@ fn viewPoint(at: vec2i, depth: f32) -> vec3f {
   let vp = cameras[p.current].vp;
   let perspective = dot(vec3f(vp[0].w,vp[1].w,vp[2].w),vec3f(vp[0].w,vp[1].w,vp[2].w)) > 1e-12;
   let scale = select(1.,depth,perspective)/cameras[p.current].lens.x;
-  return vec3f((vec2f(at)-.5*vec2f(p.size))*vec2f(1,-1)*scale,depth);
+${offAxis ? `  // The full-frame optical center can lie outside this storage window.
+  var center = .5*vec2f(p.size);
+  if (perspective) {
+    let forward = normalize(vec3f(vp[0].w,vp[1].w,vp[2].w));
+    let shift = vec2f(dot(vec3f(vp[0].x,vp[1].x,vp[2].x), forward),
+      dot(vec3f(vp[0].y,vp[1].y,vp[2].y), forward));
+    center *= 1. + shift*vec2f(1,-1);
+  }
+  return vec3f((vec2f(at)-center)*vec2f(1,-1)*scale,depth);` : '  return vec3f((vec2f(at)-.5*vec2f(p.size))*vec2f(1,-1)*scale,depth);'}
 }
 
 // Signed normal curvature along one screen axis, from the center normals and

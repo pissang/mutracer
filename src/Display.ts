@@ -143,10 +143,10 @@ export default class Display {
     this._configure(render);
     target.drawPostProcess();
     if (this._postProcesses.length && this.engine.backend === 'webgl') this.warnPostProcess();
-    try { target.applyPostProcesses?.(this._postProcesses.map(entry => entry.pass), render, this._postProcesses.map(entry => entry.options), exporting ? render._exportCrop : undefined); }
+    try { target.applyPostProcesses?.(this._postProcesses.map(entry => entry.pass), render, this._postProcesses.map(entry => entry.options), exporting ? render._exportCrop : render._regionCrop); }
     catch (error) {
       // Preserve the pre-chain export crop even when a callback or size fails.
-      target.applyPostProcesses?.([], render, [], exporting ? render._exportCrop : undefined);
+      target.applyPostProcesses?.([], render, [], exporting ? render._exportCrop : render._regionCrop);
       this.engine._notifyError(error);
     }
     return target;

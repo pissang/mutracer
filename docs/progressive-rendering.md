@@ -172,6 +172,37 @@ input revisions change during a convergence task, the task rejects. Only that
 render rejects `refine()` while convergence is running; other renders remain
 usable.
 
+### Render a region
+
+Pass the full image dimensions and a rectangle in top-left pixel coordinates.
+
+```ts
+const detail = new Render(engine, {
+  width: 1280,
+  height: 720,
+  region: { x: 570, y: 510, width: 140, height: 110 },
+});
+await detail.converge({ samples: 64 });
+const hdr = await detail.readPixels('hdr');
+const png = await engine.display.toBlob(detail);
+```
+
+The camera keeps its full-frame framing and depth of field. With the same
+render settings and sample sequence, raw HDR matches the corresponding
+full-frame pixels on WebGPU and WebGL 2. Dimensions, pixel readback, presentation,
+export and WebGPU temporal frame output use the region. Display passes may
+resize the cropped image.
+
+Regions require fixed dimensions and render-resolution AOVs. Offline adaptive
+sampling and caustic estimators are incompatible with a region. WebGPU allocates
+regional render buffers. WebGL 2 keeps full-frame buffers and limits tracing to
+the region and its filter context.
+
+The renderer adds context for filtering. Denoising, temporal accumulation
+and bloom can differ from a crop of a filtered full-frame render. OIDN results can depend on its input extent, and motion
+can take history outside the available region. Use a full-frame render when you need the exact filtered
+full-frame result.
+
 ## Options and ownership
 
 - RenderLoop: preview/final selection, syncs, idleMs and coalesceSceneUpdates.
@@ -193,8 +224,8 @@ only renders it created; dispose supplied renders, syncs and controls yourself.
 
 The default render scale is 1 and adaptive resolution is disabled. Alternatively,
 provide both fixed width and height at construction; fixed dimensions cannot be
-changed through `resolutionScale`. `width` and `height` report the actual GPU
-image, including WebGPU's 16-pixel alignment. See [API options](api.md).
+changed through `resolutionScale`. For scale-based renders, `width` and `height`
+include WebGPU's target alignment. See [API options](api.md).
 
 Keep the display canvas at the viewport's drawing-buffer size and set
 `resolutionScale` on each render independently. Lowering final's scale does not

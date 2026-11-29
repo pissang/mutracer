@@ -31,7 +31,7 @@ describe('unified editing query generation', () => {
         const parsed = makeShaderDataDefinitions(compact);
         expect(Object.keys(parsed.entryPoints).sort()).toEqual(['aovTrace', 'aovTraceCenter', 'depthQuery', 'main']);
         expect(parsed.uniforms.rtUniform.size).toBe(makeRayTraceUniform(true).buffer.byteLength);
-        expect(parsed.uniforms.cameraUniform.size).toBe(208);
+        expect(parsed.uniforms.cameraUniform.size).toBe(224);
         const values = makeShaderDataDefinitions(full.replace(/struct\s+\w+\s*\{[^}]*\}/g, text => text.replace(/\bbool\b/g, 'u32')));
         expect(values.structs.SurfaceInteraction.size).toBe(272);
         expect(values.structs.OpenPbrPreparedBsdf.size).toBe(736);

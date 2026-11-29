@@ -26,14 +26,19 @@ describe('shared native/browser camera block', () => {
     const projectionInverse = new Float32Array(16);
     mat4.invert(projectionInverse, projection);
     const legacy = packCameraUniform(inverse, world, .025, 7.5);
-    const browser = packCameraUniform(inverse, world, .025, 7.5, projectionInverse);
+    const raster = {x: 48, y: 32, fullWidth: 640, fullHeight: 480, width: 192, height: 128,
+      crop: {x: 3, y: 5, width: 180, height: 116}};
+    const browser = packCameraUniform(inverse, world, .025, 7.5, projectionInverse, raster);
     const layouts = [false, true].map(cameraProjectionInverse =>
       makeShaderDataDefinitions(rayTraceCore({cameraProjectionInverse})).structs.CameraUniform);
     expect(legacy.byteLength).toBe(layouts[0].size);
     expect(browser.byteLength).toBe(layouts[1].size);
     expect(layouts[1].fields.projectionInv.offset).toBe(legacy.byteLength);
     expect(browser.slice(0, 36)).toEqual(legacy);
-    expect(browser.slice(36)).toEqual(projectionInverse);
+    expect(browser.slice(36, 52)).toEqual(projectionInverse);
+    expect(layouts[1].fields.rasterWindow.offset).toBe(52 * Float32Array.BYTES_PER_ELEMENT);
+    expect([...browser.slice(52)]).toEqual([48, 32, 640, 480]);
+    expect([...packCameraUniform(inverse, world, .025, 7.5, projectionInverse).slice(52)]).toEqual([0, 0, 0, 0]);
   });
 
   it('translates in world space and preserves the lens parameters', () => {

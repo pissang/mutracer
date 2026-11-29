@@ -1,3 +1,4 @@
+import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
 import {materialGraphConstants} from './materialGraph/lazy.js';
 import {EDITING_MAP_CAPACITY, universalEditingConstants} from './wgpuEditingVariant.js';
@@ -297,6 +298,7 @@ class WGPURayTracePass {
   private _device!: GPUDevice;
   private _rayTracePipeline?: GPUComputePipeline;
   private _targetAspect = 1;
+  private _raster?: RasterWindow;
   private _width: number = 0;
   private _height: number = 0;
 
@@ -558,7 +560,7 @@ class WGPURayTracePass {
     if (_textureSelection.support) this._bindless = new WGPUBindlessTextures(device);
 
     this._uniforms = {
-      cameraUniform: this._uniformBuffer(52 * 4),
+      cameraUniform: this._uniformBuffer(56 * 4),
       rtUniform: this._uniformBuffer(this._rtUniform.buffer.byteLength),
       analyticLights: this._storageBuffer(PIXELS_PER_LIGHT * 4 * 4)
     };
@@ -1601,11 +1603,12 @@ class WGPURayTracePass {
       // Only the center pass reads primitive IDs and compact display AOVs skip
       // it; building the map walks every BVH leaf on the main thread.
       const primitiveIds = compact ? undefined : this._aovPrimitiveCache.get(this._preparedMeshData, this._tlas, this._blasBase / 16);
-      const packed = packAovScene(this._preparedMeshData, this._tlas, camera, state.width, state.height, state.history, primitiveIds, false);
+      const packed = packAovScene(this._preparedMeshData, this._tlas, camera, state.width, state.height, state.history, primitiveIds, false,
+        this._raster && windowProjection(camera, this._raster));
       state.frame = packed.frame; state.setScene(packed.words, primitiveIds);
     }
     this._device.queue.writeBuffer(this._uniforms.rtUniform, 0, this._rtUniform.buffer);
-    this._device.queue.writeBuffer(this._uniforms.cameraUniform, 0, packCameraUniform(this._viewProjInv, this._cameraWorld, this._apertureRadius, this._focusDistance, this._projectionInv));
+    this._device.queue.writeBuffer(this._uniforms.cameraUniform, 0, packCameraUniform(this._viewProjInv, this._cameraWorld, this._apertureRadius, this._focusDistance, this._projectionInv, this._raster));
     const device = this._device;
     const run = (pipeline: GPUComputePipeline, sample: number) => {
       // A fresh uniform for each queued dispatch keeps batch samples independent.
@@ -3257,8 +3260,9 @@ class WGPURayTracePass {
     );
   }
 
-  setSize(width: number, height: number, targetAspect = width / height) {
-    this._targetAspect = targetAspect;
+  setSize(width: number, height: number, targetAspect = width / height, raster?: RasterWindow) {
+    this._raster = raster;
+    this._targetAspect = raster ? raster.fullWidth / raster.fullHeight : targetAspect;
     this._width = width;
     this._height = height;
 
@@ -3319,7 +3323,7 @@ class WGPURayTracePass {
       this._uniforms.cameraUniform,
       0,
       packCameraUniform(this._viewProjInv, this._cameraWorld,
-        this._apertureRadius, this._focusDistance, this._projectionInv)
+        this._apertureRadius, this._focusDistance, this._projectionInv, this._raster)
     );
   }
 

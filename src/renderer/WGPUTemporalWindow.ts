@@ -35,7 +35,7 @@ export class DirectWindowGPU {
     this.params = d.createBuffer({label: 'Direct window parameters', size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   }
 
-  static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false, sampleTileSize?: number) {
+  static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false, sampleTileSize?: number, offAxis = false) {
     const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize);
     const device = history.device;
     try {
@@ -43,7 +43,7 @@ export class DirectWindowGPU {
         const module = device.createShaderModule({label: 'Direct temporal window', code});
         return device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
       };
-      window.pipeline = await createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize));
+      window.pipeline = await createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await createPipeline(createMixedWindowWGSL(accumulateGuides));
       return window;
     } catch (error) { window.dispose(); throw error; }

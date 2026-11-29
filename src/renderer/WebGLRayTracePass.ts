@@ -1,3 +1,4 @@
+import type {RasterWindow} from './rasterWindow.js';
 import {loadMaterialGraphRuntime, getMaterialGraphRuntime} from './materialGraph/lazy.js';
 import {invalidateInstanceTransformRanges, canSkipInstanceRefit} from './instanceTransformChanges.js';
 import {materialNeedsVertexTangents, meshesNeedGeneratedTangents} from './tangentRequirements.js';
@@ -257,6 +258,7 @@ class WebGLRayTracePass {
   private readonly _depthPass: WebGLFullQuadPass<never, 'depth'>;
   private readonly _depthAbort = new AbortController();
   private _depthAspect = 1;
+  private _raster?: RasterWindow;
   private _hasShadowCatcher = false;
   private _spectral = false;
   private _shareSpectralPrefix = true;
@@ -336,11 +338,14 @@ class WebGLRayTracePass {
     disableShadowCatcher = false
   ) {
     if (!this.prepare()) return;
-    const options = {
-      clear,
-      blend: !clear,
-      scissor: tile
-    };
+    const raster = this._raster;
+    const x = raster ? Math.max(tile.x, raster.x) : tile.x;
+    const y = raster ? Math.max(tile.y, raster.y) : tile.y;
+    const width = raster ? Math.min(tile.x + tile.width, raster.x + raster.width) - x : tile.width;
+    const height = raster ? Math.min(tile.y + tile.height, raster.y + raster.height) - y : tile.height;
+    // An empty first tile must still clear accumulation left by a prior render.
+    if (!clear && (width <= 0 || height <= 0)) return;
+    const options = {clear, blend: !clear, scissor: {x, y, width: Math.max(0, width), height: Math.max(0, height)}};
     this._mainPass.createPass({} as Record<never, WebGLTexture2D>, undefined, options);
     if (this._hasShadowCatcher && !disableShadowCatcher) {
       this._shadowCatcherPass.createPass(
@@ -1007,7 +1012,8 @@ class WebGLRayTracePass {
     );
   }
 
-  setSize(width: number, height: number, targetAspect = width / height) {
+  setSize(width: number, height: number, targetAspect = width / height, raster?: RasterWindow) {
+    this._raster = raster;
     this._depthAspect = targetAspect;
     this._tracePasses.forEach((pass) => {
       pass.setSize(pass === this._depthPass ? DEPTH_SAMPLE_GRID : width,
@@ -1227,7 +1233,8 @@ class WebGLRayTracePass {
   renderAovs(state: WebGLAov, camera: Camera, width: number, height: number, samples: number, cap: number, kinds: readonly AovKind[], sequenceOffset = 0) {
     if (!this.prepareAovs(state,camera,width,height,kinds)) return false;
     if (!kinds.length || !this._preparedMeshData || !this._tlas) return true;
-    if (!state.centerReady) {this._aovCenter.createPass({}, {...state.center!, ...state.primary});state.centerReady=true;state.history.accept(state.frame!);}
+    const options = {scissor: this._raster};
+    if (!state.centerReady) {this._aovCenter.createPass({}, {...state.center!, ...state.primary}, options);state.centerReady=true;state.history.accept(state.frame!);}
     const target=Math.min(samples,cap);
     if ((aovMask(kinds) & AOV_ACCUMULATED_MASK) === 0) state.samples = target;
     while(state.samples<target){
@@ -1235,7 +1242,7 @@ class WebGLRayTracePass {
       this._aovPass.setUniform('aovMask',aovMask(kinds));
       this._aovPass.setUniform('aovSample',state.samples);
       this._aovPass.setUniform('sampleCount',state.samples+sequenceOffset);
-      this._aovPass.createPass({previousGeometry:previous.geometry,previousPosition:previous.position,previousDiffuse:previous.diffuse,previousSpecular:previous.specular},output);
+      this._aovPass.createPass({previousGeometry:previous.geometry,previousPosition:previous.position,previousDiffuse:previous.diffuse,previousSpecular:previous.specular},output,options);
       state.samples++;
     }
     return true;

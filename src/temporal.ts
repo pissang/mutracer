@@ -228,7 +228,7 @@ export class TemporalDenoiser {
       if (!metadata.camera) throw new Error('Temporal push requires a completed converge call.');
       const needsTiles = this.sampleTileSize !== undefined;
       if (needsTiles !== !!metadata.sampleTiles) throw new Error('The render and temporal window must use the same offline sampling mode.');
-      // The renderer may pad the capture grid while presenting a center crop.
+      // Capture includes the spatial context discarded by presentation.
       const captureWidth = metadata.captureWidth ?? render.width;
       const captureHeight = metadata.captureHeight ?? render.height;
       const auto = this.activeOptions.historyInvalidation === 'auto';
@@ -239,7 +239,7 @@ export class TemporalDenoiser {
         throw new Error('Temporal frame dimensions changed within a shot.');
       }
       if (!this.replay) {
-        const replay = new Render(this.engine, {width: render.width, height: render.height, maxSamples: 1});
+        const replay = render._createTemporalReplay();
         try {
           await replay.converge({samples: 1, camera: metadata.camera});
           this.replay = replay;
@@ -424,7 +424,8 @@ export class TemporalDenoiser {
     this.history = await TemporalHistoryGPU.create(device, width, height, temporalHistorySlots(this.activeOptions),
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
-    this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max, accumulateGuides, this.sampleTileSize);
+    this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
+      accumulateGuides, this.sampleTileSize, !!this.attached?._temporalMetadata.projection);
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);

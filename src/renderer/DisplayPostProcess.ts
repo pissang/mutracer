@@ -1,3 +1,4 @@
+import type {OutputCrop} from './rasterWindow.js';
 import type { PostProcess, PostProcessContext, PostProcessOptions } from '../Display.js';
 import {textureBytes} from './gpuMemory.js';
 
@@ -16,7 +17,7 @@ export class DisplayPostProcess {
   }
   dispose() { this.reset(); this.retire([...this.textures.values()].flat()); this.textures.clear(); }
   run(input: GPUTexture, passes: readonly PostProcess[], render: PostProcessContext['render'], display: Size = input,
-    options: readonly PostProcessOptions[] = [], crop?: Size) {
+    options: readonly PostProcessOptions[] = [], crop?: OutputCrop) {
     this.reset();
     const cropped = crop && (crop.width !== input.width || crop.height !== input.height);
     if (!passes.length && !cropped) return;
@@ -50,7 +51,7 @@ export class DisplayPostProcess {
     try {
       if (cropped) {
         const output = acquire(crop, previous);
-        encoder.copyTextureToTexture({texture: input, origin: {x: Math.floor((input.width-crop.width)/2), y: Math.floor((input.height-crop.height)/2)}}, {texture: output}, crop);
+        encoder.copyTextureToTexture({texture: input, origin: {x: crop.x ?? Math.floor((input.width-crop.width)/2), y: crop.y ?? Math.floor((input.height-crop.height)/2)}}, {texture: output}, crop);
         previous = output;
       }
       for (let index = 0; index < passes.length; index++) {

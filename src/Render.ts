@@ -18,6 +18,7 @@ import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './re
 import {expandOfflineSampleTiles, type OfflineAdaptiveSamplingOptions, type OfflineSampleTiles, type OfflineVarianceHistory} from './renderer/OfflineAdaptiveSampling.js';
 import { nextPreviewScale } from './renderer/util.js';
 import {scheduleFrame} from './util/frame.js';
+import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
 
 /** Complete-sample notification, including the backend's measured sample time. */
 export interface SampleEvent { samples: number; isFirstFrame: boolean; frameTimeMs: number; }
@@ -118,10 +119,22 @@ export interface RenderSettings {
   /** Single-level fallback on the same engine. Default null. */ fallback?: Render | null;
   /** Denoising configuration. Default null. */ denoiser?: DenoiserOptions | null;
 }
+/** Rectangle in full-frame pixels, measured from the top-left corner. */
+export interface RenderRegion {
+  /** Left edge in pixels, an integer >= 0. Required. */ x: number;
+  /** Top edge in pixels, an integer >= 0. Required. */ y: number;
+  /** Width in pixels, a positive integer. Required. */ width: number;
+  /** Height in pixels, a positive integer. Required. */ height: number;
+}
 /** Constructor options: fixed dimensions and canvas-relative scale are mutually exclusive. */
 export type RenderOptions = RenderSettings & (
-  | { /** Fixed width in pixels, paired with height. */ width: number; /** Fixed height in pixels, paired with width. */ height: number; resolutionScale?: never }
-  | { /** Canvas-relative resolution scale. Default 1. */ resolutionScale?: number; width?: never; height?: never }
+  | {
+    /** Full frame width in pixels, paired with height. */ width: number;
+    /** Full frame height in pixels, paired with width. */ height: number;
+    /** Sub-window to return; defaults to undefined (the full frame). */ region?: RenderRegion;
+    resolutionScale?: never;
+  }
+  | { /** Canvas-relative resolution scale. Default 1. */ resolutionScale?: number; width?: never; height?: never; region?: never }
 );
 /** Deterministic offline execution options. */
 export interface ConvergeOptions {
@@ -250,6 +263,11 @@ export default class Render {
   }
   private _denoiserReady: Promise<void> = Promise.resolve();
   private _fixed?: {width: number; height: number};
+  /** Fixed output rectangle in full-frame pixels. Default undefined (the full frame). */
+  get region(): Readonly<RenderRegion> | undefined { return this._region; }
+  private readonly _region?: Readonly<RenderRegion>;
+  private _regionReplay = false;
+  private _raster?: ReturnType<typeof rasterWindow>;
   private _target?: RenderTarget;
   private _status: RenderStatus = 'preparing';
   private _disposed = false;
@@ -298,7 +316,11 @@ export default class Render {
       if ('resolutionScale' in options || !Number.isInteger(options.width) || !Number.isInteger(options.height) || options.width! < 1 || options.height! < 1) throw new Error('Provide positive integer width and height, or resolutionScale, exclusively.');
       this._fixed = {width: options.width!, height: options.height!};
     }
-    const {width: _width, height: _height, resolutionScale, fallback, denoiser, allowMultipleSamplesPerFrame, ...settings} = options;
+    const {width: _width, height: _height, resolutionScale, region, fallback, denoiser, allowMultipleSamplesPerFrame, ...settings} = options;
+    if (region !== undefined) {
+      if (!this._fixed) throw new Error('region requires fixed width and height.');
+      this._region = validateRegion(region, this._fixed);
+    }
     Object.assign(this, settings);
     if (settings.batchSamples === undefined && allowMultipleSamplesPerFrame !== undefined) this.batchSamples = allowMultipleSamplesPerFrame;
     if (resolutionScale !== undefined) this.resolutionScale = resolutionScale;
@@ -307,8 +329,8 @@ export default class Render {
     engine._register(this);
     if (denoiser) void this.setDenoiser(denoiser).catch(error => this._engine._notifyError(error));
   }
-  /** Output width: exact for fixed renders; otherwise the target width, or the requested width before allocation. */ get width() { return this._fixed?.width ?? (this._target?.getMemory().width || this._size().width); }
-  /** Output height: exact for fixed renders; otherwise the target height, or the requested height before allocation. */ get height() { return this._fixed?.height ?? (this._target?.getMemory().height || this._size().height); }
+  /** Output width: the region width or fixed width, otherwise the current target width. */ get width() { return this._region?.width ?? this._fixed?.width ?? (this._target?.getMemory().width || this._size().width); }
+  /** Output height: the region height or fixed height, otherwise the current target height. */ get height() { return this._region?.height ?? this._fixed?.height ?? (this._target?.getMemory().height || this._size().height); }
   /** Complete beauty samples since the last restart; stale engine inputs report 0. Default 0. */
   get samples() { return this._current ? this._target?.getTotalSamplesRendered() ?? 0 : 0; }
   /** Whether complete beauty samples reached maxSamples. Default false. */ get converged() { return this.samples >= this.maxSamples; }
@@ -319,13 +341,18 @@ export default class Render {
   private get _current() { const inputs = this._engine._inputs; return inputs.scene === this._input.scene && inputs.camera === this._input.camera && !this._disposed; }
   /** @internal */ get _complete() { return this._current && !!this._target?.presentationComplete && !this._target.isFirstFrame() && this.samples > 0; }
   /** @internal */ get _presentable() { return this._complete && (!this._denoisePending || this._denoisedSamples > 0 || (this._schedule() === 'converged' && this.maxSamples > 1)); }
-  /** @internal Fixed export crop, applied before display passes. */ get _exportCrop() { return this._fixed; }
+  /** @internal Fixed export crop, applied before display passes. */ get _exportCrop() { return this._regionCrop ?? this._fixed; }
+  /** @internal Explicit crop used for on-screen region presentation. */
+  get _regionCrop() {
+    if (!this._raster) return undefined;
+    return this._engine.backend === 'webgl' ? this._region : this._raster.crop;
+  }
   /** @internal */ get _output() { if (this._disposed) throw new Error('Render is disposed.'); return this._target; }
   /** @internal Reads packed pixel-center AOV records for offline geometry prediction. */
   async _readOfflineGeometry() {
     const target = this._target;
     const camera = this._engine._inputs.value;
-    if (!target?.readOfflineGeometry || !camera || !this._current || !this._fixed) {
+    if (this._region || !target?.readOfflineGeometry || !camera || !this._current || !this._fixed) {
       throw new Error('Offline geometry requires a current fixed-size WebGPU render.');
     }
     const {width: stride, height: rows} = target.getMemory();
@@ -379,10 +406,21 @@ export default class Render {
       this.restart();
     };
   }
+  /** @internal Creates a presentation target with the same spatial context as a temporal capture. */
+  _createTemporalReplay() {
+    const replay = new Render(this._engine, {...(this._fixed ?? {width: this.width, height: this.height}),
+      region: this._region, maxSamples: 1});
+    replay._regionReplay = true;
+    return replay;
+  }
   /** @internal */ get _temporalMetadata() {
     const memory = this._target?.getMemory();
     const camera = this._current && !this._busy ? this._lastConvergeCamera : undefined;
-    return {camera, targetCamera: camera && this._targetCamera(camera),
+    const targetCamera = camera && this._targetCamera(camera);
+    const raster = this._raster;
+    const offAxis = raster && (raster.width !== raster.fullWidth || raster.height !== raster.fullHeight);
+    const projection = targetCamera && offAxis ? windowProjection(targetCamera, raster) : undefined;
+    return {camera, targetCamera, projection,
       captureWidth: memory?.width, captureHeight: memory?.height,
       sampleSequenceOffset: this._lastSequenceOffset, samples: this.samples, sampleTiles: this._lastSampleTiles,
       frameSequence: this._temporalFrameSequence, scene: this._engine.scene, cameraSource: this._engine.camera,
@@ -451,6 +489,7 @@ export default class Render {
   private _validate() {
     aovMask(this.aovs);
     if (this.aovResolution !== 'render' && this.aovResolution !== 'display') throw new Error('Unknown aovResolution.');
+    if (this._region && (this.caustics?.photonMapping || this.caustics?.lightTracing)) throw new Error('region cannot be combined with caustic estimators.');
     if (this.aovResolution === 'display' && this._fixed) throw new Error('aovResolution display requires a scale-based render.');
     if (this.aovResolution === 'display' && this._denoiserOptions?.type === 'custom' && this._denoiserOptions.aovs?.length) throw new Error('Custom denoiser AOV inputs require aovResolution render.');
     if (!Number.isInteger(this.aovSamples) || this.aovSamples < 1) throw new Error('aovSamples must be a positive integer.');
@@ -459,7 +498,17 @@ export default class Render {
     const adaptive = this.adaptiveResolution;
     if (adaptive && (this._fixed || !Number.isFinite(adaptive.targetFrameMs) || adaptive.targetFrameMs <= 0 || !Number.isFinite(adaptive.minScale) || adaptive.minScale <= 0 || adaptive.minScale > this._resolutionScale)) throw new Error('adaptiveResolution requires a scale-based render with positive targetFrameMs and minScale <= resolutionScale.');
   }
-  private _size() {
+  private _size(): {width: number; height: number} | ReturnType<typeof rasterWindow> {
+    if (this._region && this._fixed) {
+      const denoiser = this._denoiserOptions;
+      let margin = 0;
+      if (this._temporalAovs || this._regionReplay || denoiser?.type === 'oidn' || denoiser?.type === 'custom') margin = 128;
+      else if (denoiser?.type === 'jnlm') {
+        const {searchRadius, patchRadius, iterations} = {...DEFAULT_JNLM_OPTIONS, ...denoiser};
+        margin = 1 + (2 ** iterations - 1) * (searchRadius + patchRadius);
+      }
+      return rasterWindow(this._fixed, this._region, margin, this._engine.backend === 'webgpu' ? WEBGPU_RASTER_ALIGNMENT : 1);
+    }
     if (this._fixed) return this._fixed;
     const scale = this.adaptiveResolution ? Math.min(this._adaptiveScale, this._resolutionScale) : this._resolutionScale;
     return {width: Math.max(1, Math.round(this._engine.display.canvas.width * scale)), height: Math.max(1, Math.round(this._engine.display.canvas.height * scale))};
@@ -469,7 +518,10 @@ export default class Render {
    * pixels so the requested centered rectangle keeps its framing and square pixels.
    */
   private _targetCamera(camera: Camera) {
-    const memory = this._target?.getMemory(), fixed = this._fixed;
+    const memory = this._raster
+      ? {width: this._raster.fullWidth, height: this._raster.fullHeight}
+      : this._target?.getMemory();
+    const fixed = this._fixed;
     if (!memory || !fixed || (memory.width === fixed.width && memory.height === fixed.height)) return camera;
     const scaleX = memory.width / fixed.width, scaleY = memory.height / fixed.height;
     const widened = camera.clone();
@@ -488,10 +540,12 @@ export default class Render {
   }
   /** @internal Crops a target-sized RGBA image to a fixed render's requested rectangle. */
   _cropOutput<T extends Float32Array | Uint32Array>(image: {width: number; height: number; data: T}): {width: number; height: number; data: T} {
-    const fixed = this._fixed;
+    const fixed = this._exportCrop;
     if (!fixed || !image.width || (image.width === fixed.width && image.height === fixed.height)) return image;
     const {width, height} = fixed, data = new (image.data.constructor as new (length: number) => T)(width * height * 4);
-    const left = (image.width - width) >> 1, top = (image.height - height) >> 1;
+    const crop = this._regionCrop;
+    const left = crop?.x ?? Math.floor((image.width - width) / 2);
+    const top = crop?.y ?? Math.floor((image.height - height) / 2);
     for (let y = 0; y < height; y++) {
       const start = ((y + top) * image.width + left) * 4;
       data.set(image.data.subarray(start, start + width * 4) as T, y * width * 4);
@@ -514,7 +568,8 @@ export default class Render {
     const target = this._target ??= this._engine._createTarget();
     if (!target) return;
     const settings = this._settings(sampleCap), size = this._size();
-    const key = imageSettingsKey(settings, size);
+    const raster = 'fullWidth' in size ? size : undefined;
+    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '');
     const inputs = this._engine._inputs;
     target.setTemporalReflections?.(this._temporalReflections);
     target.configure(settings); target.activate();
@@ -525,7 +580,9 @@ export default class Render {
       this._lastConvergeCamera = undefined;
       this._cancelDenoise(); target.restartSamples();
       this._sampleStart = this._frameStart = undefined; this._frameTime = 0;
-      target.setSize(size.width, size.height);
+      if (raster) target.setSize(size.width, size.height, raster);
+      else target.setSize(size.width, size.height);
+      this._raster = raster;
       this._input = {scene: inputs.scene, camera: inputs.camera, settings: key};
     }
     target.setOnSampleRendered((samples, isFirstFrame, frameTimeMs) => {
@@ -867,6 +924,7 @@ export default class Render {
   }
   private async _converge(options: ConvergeOptions, sampleTiles?: OfflineSampleTiles): Promise<ConvergeResult> {
     if (this._busy) throw new Error('Converge is already running on this render.');
+    if (this._region && (options.adaptiveSampling || sampleTiles)) throw new Error('region cannot be combined with offline adaptive sampling.');
     if (this._disposed) throw new Error('Render is disposed.');
     const inputs = this._engine._inputs;
     const deviceGeneration = this._engine._deviceGeneration;

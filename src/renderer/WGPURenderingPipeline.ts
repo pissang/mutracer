@@ -1,3 +1,4 @@
+import {WEBGPU_RASTER_ALIGNMENT, type RasterWindow} from './rasterWindow.js';
 import {oidnHighlightWGSL} from './wgsl/oidnHighlight.wgsl.js';
 import type {DisplayParityAccumulation, DisplayParityGPUAccumulation, DisplayParityTarget} from './displayParityDiagnostics.js';
 import {hdrResolveWGSL, TONE_MAPPING_MODES} from './wgsl/compose.frag.wgsl.js';
@@ -26,7 +27,7 @@ import { WGPUFullQuadPass } from './WGPUFullQuadPass.js';
 import WGPURayTracePass from './WGPURayTracePass.js';
 import type {MaterialTextureSelection} from './wgpuBindless.js';
 import {
-  composeMain,
+  composeMain, createComposeMain,
   composeDefine,
   compositeDenoiseOutputMain,
   compositeDenoiseDisplayMain,
@@ -333,11 +334,12 @@ output.color = color;
   readbackPass.setOutputParams({ color: { format: 'rgba32float' } });
 
   let hdrPeakMeter: WGPUHDRPeakMeter | undefined;
-  const composePass = scratch.get('composePass', () => new WGPUFullQuadPass('compose', device, {
+  const getComposePass = (regional: boolean) => scratch.get(regional ? 'composePassRegion' : 'composePass', () => new WGPUFullQuadPass('compose', device, {
     textureWillBeRead: true,
-    fsMain: composeMain + compositeDenoiseOutputMain,
+    fsMain: (regional ? createComposeMain('srgb', true) : composeMain) + compositeDenoiseOutputMain,
     fsDefine: composeDefine,
     uniforms: [
+      ...(regional ? [{label: 'rasterWindow', type: 'vec4f' as const, data: [0, 0, 0, 0]}] : []),
       {
         label: 'exposure',
         type: 'f32',
@@ -394,6 +396,7 @@ output.color = color;
       'bloomTex'
     ]
   }));
+  let composePass = getComposePass(false);
   let composeColorFormat: GPUTextureFormat = 'rgba8unorm';
   composePass.setOutputParams({
     color: {
@@ -468,7 +471,7 @@ output.color = color;
     const encoder = device.createCommandEncoder();
     rayTracePass.setSampleCount(sampleCount + sampleSequenceOffset);
     rayTracePass.setSampleSequenceOffset(sampleSequenceOffset);
-    _updateSeed(renderWidth, renderHeight);
+    _updateSeed(rasterWindow?.fullWidth ?? renderWidth, rasterWindow?.fullHeight ?? renderHeight);
     const activeTimeQuery = timeQuery;
     const isUnmapped = activeTimeQuery?.resultBuffer.mapState === 'unmapped';
     // Timestamps are attributed to the graph variant that traced them (upgrade verification).
@@ -610,6 +613,8 @@ output.color = color;
   function prepareComposition() {
     composePass.setSize(renderWidth, renderHeight);
     composePass.setOutputParams({ color: { format: composeColorFormat }, denoiseColor: { format: 'rgba32float' }, denoiseAlbedo: { format: 'rgba8unorm' } });
+    const raster = rasterWindow;
+    if (raster) composePass.setUniform('rasterWindow', [raster.x, raster.fullHeight - raster.y - raster.height, raster.fullWidth, raster.fullHeight]);
     composePass.setUniform('exposure', exposure);
     composePass.setUniform('toneMappingParams', [toneMappingMode, vignette]);
     composePass.setUniform('colorGradingParams', [contrast, saturation, temperature, tint]);
@@ -1058,20 +1063,22 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     return Math.ceil(a / b) * b;
   }
 
+  let rasterWindow: RasterWindow | undefined;
+
   function _applyRenderResolution() {
     if (!screenWidth || !screenHeight) return;
     rayTracePass.useTarget(targetKey, temporalReflections);
     const scale = 1;
     const nextRenderWidth = roundUp(
       Math.max(1, Math.round(screenWidth * scale)),
-      16
+      WEBGPU_RASTER_ALIGNMENT
     );
     const nextRenderHeight = roundUp(
       Math.max(1, Math.round(screenHeight * scale)),
-      16
+      WEBGPU_RASTER_ALIGNMENT
     );
     if (nextRenderWidth === renderWidth && nextRenderHeight === renderHeight) {
-      rayTracePass.setSize(nextRenderWidth, nextRenderHeight, screenWidth / screenHeight);
+      rayTracePass.setSize(nextRenderWidth, nextRenderHeight, screenWidth / screenHeight, rasterWindow);
       return;
     }
 
@@ -1089,7 +1096,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     renderHeight = nextRenderHeight;
     (tileRenderWithPredict || tileRender).setSize(renderWidth, renderHeight);
     // Projection follows the displayed canvas, independent of preview/texture alignment.
-    rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight);
+    rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight, rasterWindow);
     rayTraceOutputPass.setSize(renderWidth, renderHeight);
     composePass.setSize(renderWidth, renderHeight);
     compositeDenoiseDisplayPass.setSize(renderWidth, renderHeight);
@@ -1102,10 +1109,12 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     isFirstFrame = true;
   }
 
-  function setSize(width: number, height: number) {
-    if (width === screenWidth && height === screenHeight) {
+  function setSize(width: number, height: number, raster?: RasterWindow) {
+    if (width === screenWidth && height === screenHeight && raster === rasterWindow) {
       return;
     }
+    if (!!raster !== !!rasterWindow) composePass = getComposePass(!!raster);
+    rasterWindow = raster;
     screenWidth = width;
     screenHeight = height;
     invalidateTilePrediction();
@@ -1729,7 +1738,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 
   function activate() {
     rayTracePass.useTarget(targetKey, temporalReflections);
-    if (renderWidth && renderHeight) rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight);
+    if (renderWidth && renderHeight) rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight, rasterWindow);
     if (execution) {
       rayTracePass.setClamping(execution.clamping);
       rayTracePass.setTransmissiveOutputAlphaMin(execution.transmissiveOutputAlphaMin);
@@ -1740,7 +1749,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     cancelDenoise(); clearDenoisedOutput();
     setSize(width, height);
     rayTracePass.useTarget(targetKey, temporalReflections);
-    rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight);
+    rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight, rasterWindow);
     return sampledOutput = rayTracePass.getOutputBuffer();
   }
 

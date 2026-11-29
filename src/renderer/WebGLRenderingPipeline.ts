@@ -1,3 +1,4 @@
+import type {RasterWindow} from './rasterWindow.js';
 import type {DisplayParityAccumulation, DisplayParityTarget} from './displayParityDiagnostics.js';
 import {displayAovKind, DEFAULT_AOV_DISPLAY, type AovDisplayOptions} from './aovDisplay.js';
 import {WebGLAov} from './WebGLAov.js';
@@ -143,6 +144,8 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
   // Keep the last denoised image visible while while-converging batches
   // accumulate (see RenderingPipeline.setPreserveDenoisedOutput).
   let preserveDenoisedOutput = false;
+
+  let rasterWindow: RasterWindow | undefined;
 
   function updateSeed(useJitter: boolean) {
     const sequenceSample = sampleCount + sampleSequenceOffset;
@@ -371,7 +374,7 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
     const scale = 1;
     const nextWidth = Math.max(1, Math.round(screenWidth * scale));
     const nextHeight = Math.max(1, Math.round(screenHeight * scale));
-    rayTracePass.setSize(nextWidth, nextHeight, screenWidth / screenHeight);
+    rayTracePass.setSize(nextWidth, nextHeight, screenWidth / screenHeight, rasterWindow);
     if (nextWidth === renderWidth && nextHeight === renderHeight) return;
     renderWidth = nextWidth;
     renderHeight = nextHeight;
@@ -385,10 +388,11 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
 
   }
 
-  function setSize(width: number, height: number) {
-    width = Math.max(1, width);
-    height = Math.max(1, height);
-    if (width === screenWidth && height === screenHeight) return;
+  function setSize(width: number, height: number, raster?: RasterWindow) {
+    width = Math.max(1, raster?.fullWidth ?? width);
+    height = Math.max(1, raster?.fullHeight ?? height);
+    if (width === screenWidth && height === screenHeight && raster === rasterWindow) return;
+    rasterWindow = raster;
     screenWidth = width;
     screenHeight = height;
 
@@ -406,7 +410,7 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
 
   function activate() {
     rayTracePass.useTarget(targetKey);
-    rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight);
+    rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight, rasterWindow);
     if (execution) {
       rayTracePass.setQuality(execution);
       rayTracePass.setClamping(execution.clamping);
@@ -446,6 +450,12 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
 
         outputPass.setSize(renderer.canvas.width, renderer.canvas.height);
       }
+      const raster = rasterWindow;
+      const crop = raster?.crop;
+      outputPass.setUniform('sourceRect', raster && crop ? [
+        crop.width / renderWidth, crop.height / renderHeight,
+        (raster.x + crop.x) / renderWidth, (raster.y + raster.height - crop.y - crop.height) / renderHeight
+      ] : [1, 1, 0, 0]);
       outputPass.setUniform('denoisedPercent', 0);
       outputPass.createPass({ colorTex: presentationTexture, colorDenoisedTex: presentationTexture });
     },
