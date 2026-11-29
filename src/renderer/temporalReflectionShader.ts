@@ -398,7 +398,17 @@ fn accumulateReflection(
   // footprint. In that case a changing view still limits optical confidence.
   let footprint = max(.5,cameras[p.current].lens.x*roughness*roughness);
   let reliableParallax = smoothstep(footprint,2.*footprint,length(parallax));
-  let opticalConfidence = select(mix(surfaceConfidence,1.,reliableParallax),1.,!glossyDielectric || roughness >= .15);
+  var opticalConfidence = select(mix(surfaceConfidence,1.,reliableParallax),1.,!glossyDielectric || roughness >= .15);
+  // A near endpoint can remain aligned within both pixel footprints even
+  // when the reflected rays at the surface have rotated substantially.
+  let code = distanceCode(record);
+  if (opticalConfidence<1. && validation.x>0. && weight>0. && tap.support>=.95 &&
+      code>0u && code<65535u) {
+    let reach = exp2((f32(code)-1.)/256.-120.);
+    let close = 1.-smoothstep(.03,.20,reach/surface(x,p.current,0u).w);
+    let coincident = 1.-smoothstep(.15,.50,length(parallax));
+    opticalConfidence = mix(opticalConfidence,1.,.75*close*coincident);
+  }
   let amount = dominant*validation.x*opticalConfidence;
   let reflectedSurface = reflectedSurfaceRgb(tap.at,surfaceRgb);
   let srcEndpoint = endpoint(tap.at,p.source);

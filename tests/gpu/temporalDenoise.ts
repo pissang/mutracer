@@ -626,8 +626,9 @@ async function exerciseGlossyAcceptance(device: GPUDevice) {
     id.set([1, 2, 3, 0], i * 4);
   }
   const window = await createTestWindow(device, size, size, 2, false, undefined, true);
-  async function upload(frame: number, slide: number, gloss: number) {
+  async function upload(frame: number, slide: number, gloss: number, reach = 0, endpoint = 1) {
     const centerRecords = new Float32Array(pixels * 24);
+    const recordWords = new Uint32Array(centerRecords.buffer);
     const hdr = new Float32Array(pixels * 4), motion = new Float32Array(pixels * 4);
     const reflected = new Float32Array(pixels * 4);
     for (let i = 0; i < pixels; i++) {
@@ -635,12 +636,17 @@ async function exerciseGlossyAcceptance(device: GPUDevice) {
       hdr.set(frame === 0 ? [9, 7, 0, 1] : [1, 1, 0, 1], i * 4);
       reflected.set(frame === 0 ? [8, 0, 0, 0] : [0, 0, 0, 0], i * 4);
       motion.set([slide, 0, 1, 3], i * 4);
+      const at = (2 * pixels + i) * 8;
+      recordWords[at] = endpoint;
+      centerRecords[at + 2] = reach;
+      recordWords[at + 3] = 0x3c002800; // Half-float roughness 1/32 and cosine 1.
+      centerRecords.set([slide, 0, slide, 0], at + 4);
     }
     await window.upload(frame, {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1},
       {centerRecords, centerNormal, roughness, albedo, hdr, motion, id, reflected});
   }
-  async function resolve(slide: number, gloss: number) {
-    await upload(1, slide, gloss);
+  async function resolve(slide: number, gloss: number, reach = 0) {
+    await upload(1, slide, gloss, reach);
     const color = new Float32Array(await window.read(await window.filter(1, [0], true)));
     return color.slice(4 * (size * 4 + 4), 4 * (size * 4 + 4) + 2);
   }
@@ -654,7 +660,17 @@ async function exerciseGlossyAcceptance(device: GPUDevice) {
     check(glossy[0] === 1, 'A sliding narrow coat accepted a stale highlight');
     check(Math.abs(glossy[1] - 65 / 17) < 1e-5, 'Reflected motion reduced diffuse history');
     check(broad[0] === stationary[0], 'A broad lobe lost its surface history');
-    return {stationary: [...stationary], glossy: [...glossy], broad: [...broad]};
+    await upload(0, 0, narrowCoat, .02);
+    const coincident = await resolve(1, narrowCoat, .02);
+    check(coincident[0] > glossy[0], 'A validated close endpoint lost coincident reflection history');
+    check(coincident[1] === glossy[1], 'Coincident reflection changed surface residual history');
+    await upload(0, 0, narrowCoat, .02, 2);
+    const differentEndpoint = await resolve(1, narrowCoat, .02);
+    check(differentEndpoint[0] === glossy[0], 'Coincident fallback reused a different endpoint');
+    await upload(0, 0, narrowCoat, 1);
+    const distant = await resolve(1, narrowCoat, 1);
+    check(distant[0] === glossy[0], 'A distant endpoint reduced the angular penalty');
+    return {stationary: [...stationary], glossy: [...glossy], broad: [...broad], coincident: [...coincident]};
   } finally { window.dispose(); }
 }
 
