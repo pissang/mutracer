@@ -1,6 +1,16 @@
+// A cropped projection keeps its principal point in full-frame coordinates.
+const opticalCenterWGSL = /* wgsl */ `
+fn opticalCenter(vp: mat4x4f, size: vec2u) -> vec2f {
+  let forward = normalize(vec3f(vp[0].w, vp[1].w, vp[2].w));
+  let shift = vec2f(dot(vec3f(vp[0].x, vp[1].x, vp[2].x), forward),
+    dot(vec3f(vp[0].y, vp[1].y, vp[2].y), forward));
+  return .5*vec2f(size)*(1. + shift*vec2f(1,-1));
+}
+`;
+
 // The native trace outputs are bottom-first. Store the reflection data on the
 // same top-first capture grid as the A2 window and its motion field.
-export const createCaptureReflectionsWGSL = (planarExperiment = false) => /* wgsl */ `
+export const createCaptureReflectionsWGSL = (planarExperiment = false, offAxis = false) => /* wgsl */ `
 ${planarExperiment ? 'override EXPERIMENTAL_PLANAR_REFLECTIONS: bool = false;\n// Diagnostic: a positive value replaces the sample count of the alignment cost.\noverride EXPERIMENTAL_ALIGNMENT_SAMPLES: f32 = 0.;\n' : ''}struct Params { size: vec2u, slot: u32, samples: u32 }
 struct Record { endpoint: vec4u, motion: vec4f }
 @group(0) @binding(0) var<uniform> p: Params;
@@ -12,7 +22,7 @@ struct Record { endpoint: vec4u, motion: vec4f }
 @group(0) @binding(6) var endpointOut: texture_storage_2d_array<rgba32uint, write>;
 struct CameraData { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(7) var<storage, read> cameraData: array<CameraData>;
-
+${offAxis ? opticalCenterWGSL : ''}
 fn centerIndex(at: vec2i) -> u32 {
   return u32(at.x) + p.size.x*(p.size.y-1u-u32(at.y));
 }
@@ -73,7 +83,7 @@ ${planarExperiment ? '  if (EXPERIMENTAL_PLANAR_REFLECTIONS) { return vec3f(plan
   var incidence=vec2f(1,0);
   if (dot(planeNormal,planeNormal)>1e-8) { incidence=normalize(planeNormal); }
   let incidence2=incidence*incidence;
-  let projected=(vec2f(pixel)+.5-.5*vec2f(p.size))/camera.lens.x;
+  let projected=(vec2f(pixel)+.5-${offAxis ? 'opticalCenter(vp,p.size)' : '.5*vec2f(p.size)'})/camera.lens.x;
   let eyeRange=depth*sqrt(1.+dot(projected,projected));
   let reach=select(eyeRange,distance*eyeRange/(eyeRange+distance),distance>0.);
   let curvature=vec2f(dot(k,incidence2),dot(k,incidence2.yx));
@@ -306,24 +316,27 @@ fn viewPoint(at: vec2i, depth: f32) -> vec3f {
   let vp = cameras[p.current].vp;
   let perspective = dot(vec3f(vp[0].w,vp[1].w,vp[2].w),vec3f(vp[0].w,vp[1].w,vp[2].w)) > 1e-12;
   let scale = select(1.,depth,perspective)/cameras[p.current].lens.x;
-${offAxis ? `  // The full-frame optical center can lie outside this storage window.
-  var center = .5*vec2f(p.size);
-  if (perspective) {
-    let forward = normalize(vec3f(vp[0].w,vp[1].w,vp[2].w));
-    let shift = vec2f(dot(vec3f(vp[0].x,vp[1].x,vp[2].x), forward),
-      dot(vec3f(vp[0].y,vp[1].y,vp[2].y), forward));
-    center *= 1. + shift*vec2f(1,-1);
-  }
+${offAxis ? `  var center = .5*vec2f(p.size);
+  if (perspective) { center = opticalCenter(vp,p.size); }
   return vec3f((vec2f(at)-center)*vec2f(1,-1)*scale,depth);` : '  return vec3f((vec2f(at)-.5*vec2f(p.size))*vec2f(1,-1)*scale,depth);'}
 }
 
-// Signed normal curvature along one screen axis, from the center normals and
+${offAxis ? opticalCenterWGSL : ''}// Signed normal curvature along one screen axis, from the center normals and
 // depths of neighbors on the same surface. Shading normals are used, so normal
 // maps count as curvature, as they do for the reflected image.
 fn axisCurvature(x: vec2i, axis: vec2i, id: vec3u, revision: u32) -> f32 {
   let vp = cameras[p.current].vp;
-  let right = normalize(vec3f(vp[0].x,vp[1].x,vp[2].x));
-  let up = normalize(vec3f(vp[0].y,vp[1].y,vp[2].y));
+${offAxis ? `  var xAxis = vec3f(vp[0].x,vp[1].x,vp[2].x);
+  var yAxis = vec3f(vp[0].y,vp[1].y,vp[2].y);
+  let perspective = vec3f(vp[0].w,vp[1].w,vp[2].w);
+  if (dot(perspective,perspective) > 1e-12) {
+    let forward = normalize(perspective);
+    xAxis -= dot(xAxis,forward)*forward;
+    yAxis -= dot(yAxis,forward)*forward;
+  }
+  let right = normalize(xAxis);
+  let up = normalize(yAxis);` : `  let right = normalize(vec3f(vp[0].x,vp[1].x,vp[2].x));
+  let up = normalize(vec3f(vp[0].y,vp[1].y,vp[2].y));`}
   let basis = mat3x3f(right,up,normalize(cross(up,right)));
   var ends = array<vec2i,2>(x,x);
   for (var side=0; side<2; side++) {

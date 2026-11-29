@@ -1,4 +1,4 @@
-import {captureReflectionsWGSL} from './temporalReflectionShader.js';
+import {captureReflectionsWGSL, createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
 import type {TemporalCaptureInput} from './accumulationTarget.js';
 import {captureWGSL} from './temporalCaptureShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
@@ -34,9 +34,9 @@ export class TemporalHistoryGPU {
   private customGuides?: {albedo: GPUBuffer; normal: GPUBuffer}[];
 
   static async create(device: GPUDevice, width: number, height: number, capacity: number,
-    guideCapacity: number, custom: boolean, reflections = false) {
+    guideCapacity: number, custom: boolean, reflections = false, offAxis = false) {
     const history = new TemporalHistoryGPU(device, width, height, capacity, guideCapacity);
-    try { await history.init(custom, reflections); return history; }
+    try { await history.init(custom, reflections, offAxis); return history; }
     catch (error) { history.dispose(); throw error; }
   }
 
@@ -60,7 +60,7 @@ export class TemporalHistoryGPU {
     return buffer;
   }
 
-  private async init(custom: boolean, reflections: boolean) {
+  private async init(custom: boolean, reflections: boolean, offAxis: boolean) {
     const d = this.device;
     this.surface = this.texture('Temporal surface history', this.capacity * 2);
     this.motion = this.texture('Temporal motion and surface flags', this.capacity, 'rgba32float');
@@ -90,7 +90,8 @@ export class TemporalHistoryGPU {
         radiance: this.texture('Temporal reflected radiance', this.capacity),
         endpoint: this.texture('Temporal reflection endpoints and motion', this.capacity, 'rgba32uint')
       };
-      this.reflectionPipeline = await createPipeline('Temporal reflection capture', captureReflectionsWGSL);
+      this.reflectionPipeline = await createPipeline('Temporal reflection capture',
+        offAxis ? createCaptureReflectionsWGSL(false, true) : captureReflectionsWGSL);
     }
   }
 
