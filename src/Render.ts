@@ -18,7 +18,7 @@ import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './re
 import {expandOfflineSampleTiles, type OfflineAdaptiveSamplingOptions, type OfflineSampleTiles, type OfflineVarianceHistory} from './renderer/OfflineAdaptiveSampling.js';
 import { nextPreviewScale } from './renderer/util.js';
 import {scheduleFrame} from './util/frame.js';
-import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
+import {rasterWindow, validateRegion, windowProjection} from './renderer/rasterWindow.js';
 
 /** Complete-sample notification, including the backend's measured sample time. */
 export interface SampleEvent { samples: number; isFirstFrame: boolean; frameTimeMs: number; }
@@ -508,7 +508,7 @@ export default class Render {
         const {searchRadius, patchRadius, iterations} = {...DEFAULT_JNLM_OPTIONS, ...denoiser};
         margin = 1 + (2 ** iterations - 1) * (searchRadius + patchRadius);
       }
-      return rasterWindow(this._fixed, this._region, margin, this._engine.backend === 'webgpu' ? WEBGPU_RASTER_ALIGNMENT : 1);
+      return rasterWindow(this._fixed, this._region, margin, this._engine.backend ?? 'webgl');
     }
     if (this._fixed) return this._fixed;
     const scale = this.adaptiveResolution ? Math.min(this._adaptiveScale, this._resolutionScale) : this._resolutionScale;

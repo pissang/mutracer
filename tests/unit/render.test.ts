@@ -66,13 +66,13 @@ describe('independent Render', () => {
     const render = new Render(engine, {width: 117, height: 89, region});
     render.refine();
     const target = targets[0];
-    const width = 32, height = 48;
+    const width = 32, height = 64;
     const data = Float32Array.from({length: width * height * 4}, (_, i) => i);
     target.readOutput = vi.fn(async () => ({width, height, data}));
     const pixels = await render.readPixels('hdr');
     expect([pixels.width, pixels.height]).toEqual([10, 20]);
-    expect([...pixels.data.subarray(0, 4)]).toEqual([1952, 1953, 1954, 1955]);
-    expect([...pixels.data.subarray(-4)]).toEqual([4420, 4421, 4422, 4423]);
+    expect([...pixels.data.subarray(0, 4)]).toEqual([4000, 4001, 4002, 4003]);
+    expect([...pixels.data.subarray(-4)]).toEqual([6468, 6469, 6470, 6471]);
     engine.dispose();
   });
 

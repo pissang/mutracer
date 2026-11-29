@@ -18,6 +18,9 @@ export interface RasterWindow extends RasterProjection {
 }
 
 export const WEBGPU_RASTER_ALIGNMENT = 16;
+// Keep the phase of the 16-pixel tiles and the coarsest display motion grid
+// (3 pixels at 1/8 resolution). Match native RenderRegion::window.
+const WEBGPU_REGION_ORIGIN_ALIGNMENT = 48;
 
 export function validateRegion(region: RenderRegion, full: Size): Readonly<RenderRegion> {
   if (!region || ![full.width, full.height, region.x, region.y, region.width, region.height].every(Number.isSafeInteger) ||
@@ -28,9 +31,11 @@ export function validateRegion(region: RenderRegion, full: Size): Readonly<Rende
   return Object.freeze({x: region.x, y: region.y, width: region.width, height: region.height});
 }
 
-export function rasterWindow(full: Size, region: Readonly<RenderRegion>, margin: number, alignment: number): RasterWindow {
+export function rasterWindow(full: Size, region: Readonly<RenderRegion>, margin: number, backend: 'webgpu' | 'webgl'): RasterWindow {
+  const alignment = backend === 'webgpu' ? WEBGPU_RASTER_ALIGNMENT : 1;
+  const originAlignment = backend === 'webgpu' ? WEBGPU_REGION_ORIGIN_ALIGNMENT : 1;
   const roundUp = (value: number) => Math.ceil(value / alignment) * alignment;
-  const roundDown = (value: number) => Math.floor(value / alignment) * alignment;
+  const roundDown = (value: number) => Math.floor(value / originAlignment) * originAlignment;
   const fullWidth = roundUp(full.width), fullHeight = roundUp(full.height);
   const left = region.x + Math.floor((fullWidth - full.width) / 2);
   const top = region.y + Math.floor((fullHeight - full.height) / 2);
