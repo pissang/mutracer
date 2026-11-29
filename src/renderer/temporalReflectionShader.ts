@@ -1,9 +1,9 @@
-// A cropped projection keeps its principal point in full-frame coordinates.
+// Locate the full-frame principal point on the cropped grid.
 const opticalCenterWGSL = /* wgsl */ `
 fn opticalCenter(vp: mat4x4f, size: vec2u) -> vec2f {
-  let forward = normalize(vec3f(vp[0].w, vp[1].w, vp[2].w));
-  let shift = vec2f(dot(vec3f(vp[0].x, vp[1].x, vp[2].x), forward),
-    dot(vec3f(vp[0].y, vp[1].y, vp[2].y), forward));
+  let w = vec3f(vp[0].w, vp[1].w, vp[2].w);
+  let shift = vec2f(dot(vec3f(vp[0].x, vp[1].x, vp[2].x), w),
+    dot(vec3f(vp[0].y, vp[1].y, vp[2].y), w)) / dot(w,w);
   return .5*vec2f(size)*(1. + shift*vec2f(1,-1));
 }
 `;

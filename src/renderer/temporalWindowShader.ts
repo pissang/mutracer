@@ -162,11 +162,13 @@ fn viewRay(q: vec2f, frame: u32) -> vec3f {
   let right = vec3f(vp[0].x,vp[1].x,vp[2].x);
   let up = vec3f(vp[0].y,vp[1].y,vp[2].y);
   let perspective = vec3f(vp[0].w,vp[1].w,vp[2].w);
-  if (dot(perspective,perspective) < 1e-12) { return normalize(cross(up,right)); }
-  let forward = normalize(perspective);
+  let wSquared = dot(perspective,perspective);
+  if (wSquared < 1e-12) { return normalize(cross(up,right)); }
+  // Reconstruct a direction with clip-space w = 1 before normalizing it.
+  let forward = perspective/wSquared;
   let offset = vec2f(dot(right,forward),dot(up,forward));
-  let xAxis = right-offset.x*forward;
-  let yAxis = up-offset.y*forward;
+  let xAxis = right-offset.x*perspective;
+  let yAxis = up-offset.y*perspective;
   let ndc = (2.*(q+.5)/vec2f(p.size)-1.)*vec2f(1.,-1.)-offset;
   return normalize(forward+ndc.x*xAxis/dot(xAxis,xAxis)+ndc.y*yAxis/dot(yAxis,yAxis));
 }

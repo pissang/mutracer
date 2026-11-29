@@ -350,9 +350,10 @@ export default class Render {
   /** @internal */ get _output() { if (this._disposed) throw new Error('Render is disposed.'); return this._target; }
   /** @internal Reads packed pixel-center AOV records for offline geometry prediction. */
   async _readOfflineGeometry() {
+    if (this._region) throw new Error('Offline geometry is not supported for render regions.');
     const target = this._target;
     const camera = this._engine._inputs.value;
-    if (this._region || !target?.readOfflineGeometry || !camera || !this._current || !this._fixed) {
+    if (!target?.readOfflineGeometry || !camera || !this._current || !this._fixed) {
       throw new Error('Offline geometry requires a current fixed-size WebGPU render.');
     }
     const {width: stride, height: rows} = target.getMemory();

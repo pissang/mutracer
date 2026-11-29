@@ -198,10 +198,10 @@ sampling and caustic estimators are incompatible with a region. WebGPU allocates
 regional render buffers. WebGL 2 keeps full-frame buffers and limits tracing to
 the region and its filter context.
 
-The renderer adds context for filtering. Denoising, temporal accumulation
-and bloom can differ from a crop of a filtered full-frame render. OIDN results can depend on its input extent, and motion
-can take history outside the available region. Use a full-frame render when you need the exact filtered
-full-frame result.
+Denoising, temporal accumulation and bloom can differ from a crop of a filtered
+full-frame render. OIDN results can depend on its input extent, and motion can
+take history outside the available region. Use a full-frame render when you need
+the exact filtered full-frame result.
 
 ## Options and ownership
 

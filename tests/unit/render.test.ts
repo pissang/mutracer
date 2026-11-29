@@ -56,6 +56,7 @@ describe('independent Render', () => {
     region.x = 0;
     expect(render.region!.x).toBe(5);
     await expect(render.converge({samples: 8, adaptiveSampling: {}})).rejects.toThrow('offline adaptive sampling');
+    await expect(render._readOfflineGeometry()).rejects.toThrow('Offline geometry is not supported for render regions.');
     engine.dispose();
   });
 
