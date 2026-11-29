@@ -111,7 +111,8 @@ impl RenderRegion {
         const MARGIN: u32 = 128;
         const TILE_ALIGNMENT: u32 = 16;
         // Preserve the phase of both the spatial tiles and the 24-pixel
-        // coarsest cell in temporal display motion estimation.
+        // coarsest cell in temporal display motion estimation. Match
+        // WEBGPU_REGION_ORIGIN_ALIGNMENT in src/renderer/rasterWindow.ts.
         const ORIGIN_ALIGNMENT: u32 = 48;
         let left = self.x.saturating_sub(MARGIN) / ORIGIN_ALIGNMENT * ORIGIN_ALIGNMENT;
         let top = self.y.saturating_sub(MARGIN) / ORIGIN_ALIGNMENT * ORIGIN_ALIGNMENT;
@@ -151,6 +152,24 @@ pub(crate) struct RenderWindow {
     pub(crate) crop: RenderRegion,
 }
 impl RenderWindow {
+    /// Maps local clip coordinates into the full raster used by primary rays.
+    pub(crate) fn local_to_full_clip(self) -> glam::Mat4 {
+        let [x, y, full_width, full_height] = self.raster.map(|n| n as f32);
+        let [width, height] = self.size.map(|n| n as f32);
+        let mut clip = glam::Mat4::from_scale(glam::Vec3::new(
+            width / full_width,
+            height / full_height,
+            1.,
+        ));
+        clip.w_axis = glam::Vec4::new(
+            (width + 2. * x) / full_width - 1.,
+            (height + 2. * y) / full_height - 1.,
+            0.,
+            1.,
+        );
+        clip
+    }
+
     /// Top-first origin followed by the full raster dimensions.
     pub(crate) fn display_raster(self) -> [u32; 4] {
         [
@@ -2275,6 +2294,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                         context: render.context,
                         size,
                         camera: &render.aov_camera,
+                        window: key.window,
                         settings: &key.settings,
                         quality: key.quality,
                         alpha: key.alpha_blend_strategy as u32,
@@ -3527,10 +3547,9 @@ impl Render {
                 super::OutputKind::Hdr => Ok(Some(capture.hdr_texture())),
                 super::OutputKind::Display => match &render.output.latest {
                     None => Ok(None),
-                    Some((settings, image)) => {
-                        Ok(Some(image.clone().unwrap_or_else(|| {
-                            capture.compose_straight(&settings.composition())
-                        })))
+                    Some((_, Some(image))) => Ok(Some(image.clone())),
+                    Some((settings, None)) => {
+                        context_result(capture.compose_straight(&settings.composition())).map(Some)
                     }
                 },
             }

@@ -451,17 +451,18 @@ impl Display {
         self.samples = self.original_samples;
         self.using_denoised = false;
     }
-    /// Compatibility helper for the original opaque Reinhard preview in EV.
-    pub fn compose(&self, exposure: f32) {
+    /// Updates the opaque Reinhard preview with exposure in EV.
+    pub fn compose(&self, exposure: f32) -> Result<()> {
         self.compose_with(&Settings {
             tone_mapping: 3,
             exposure: 2f32.powf(exposure),
             preserve_alpha: false,
             ..Settings::default()
-        });
+        })
     }
-    pub fn compose_with(&self, settings: &Settings) {
-        self.compose_inner(settings, true);
+    /// Updates the presentation texture using premultiplied alpha.
+    pub fn compose_with(&self, settings: &Settings) -> Result<()> {
+        self.compose_inner(settings, true)
     }
     // Metal exports match L1 CPU HDR readback exactly, including its f32 mean
     // and opaque-background rules. These are immutable captured GPU buffers.
@@ -543,7 +544,7 @@ impl Display {
         self.gpu.queue.submit([encoder.finish()]);
         texture.clone()
     }
-    pub(crate) fn compose_straight(&mut self, settings: &Settings) -> wgpu::Texture {
+    pub(crate) fn compose_straight(&mut self, settings: &Settings) -> Result<wgpu::Texture> {
         if self.composed.is_none() {
             let texture = image(&self.gpu.device, self.size, wgpu::TextureFormat::Rgba8Unorm);
             let group = self
@@ -580,10 +581,10 @@ impl Display {
             self.composed = Some((texture, group));
         }
         let (texture, group) = self.composed.as_ref().unwrap();
-        self.compose_into(settings, false, group, texture);
-        texture.clone()
+        self.compose_into(settings, false, group, texture)?;
+        Ok(texture.clone())
     }
-    pub(crate) fn compose_hdr(&mut self, settings: &Settings) -> wgpu::Texture {
+    pub(crate) fn compose_hdr(&mut self, settings: &Settings) -> Result<wgpu::Texture> {
         if self.composed_hdr.is_none() {
             self.composed_hdr = Some(image(
                 &self.gpu.device,
@@ -593,8 +594,8 @@ impl Display {
         }
         let target = self.composed_hdr.as_ref().unwrap();
         let mut slot = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-        let effects = slot
-            .get_or_insert_with(|| effects::Effects::new(&self.gpu.device, self.window.is_some()));
+        let effects =
+            effects::Effects::get_or_create(&mut slot, &self.gpu.device, self.window.is_some())?;
         if !self
             .oidn
             .as_ref()
@@ -610,13 +611,12 @@ impl Display {
                 }
                 slot.as_mut()
                     .unwrap()
-                    .compose(self, settings, false, effects, target)
-                    .expect("HDR JNLM guide capture");
+                    .compose(self, settings, false, effects, target)?;
             } else {
-                effects.compose(self, settings, false, target);
+                effects.compose(self, settings, false, target)?;
             }
         }
-        target.clone()
+        Ok(target.clone())
     }
     fn shown(&self, settings: &Settings) -> Option<&Denoised> {
         self.denoised
@@ -676,8 +676,8 @@ impl Display {
                 ],
             })
     }
-    fn compose_inner(&self, settings: &Settings, premultiply: bool) {
-        self.compose_into(settings, premultiply, &self.group, &self.texture);
+    fn compose_inner(&self, settings: &Settings, premultiply: bool) -> Result<()> {
+        self.compose_into(settings, premultiply, &self.group, &self.texture)
     }
     fn reset_effects(&mut self) {
         if let Some(effects) = self
@@ -695,16 +695,16 @@ impl Display {
         premultiply: bool,
         group: &wgpu::BindGroup,
         target: &wgpu::Texture,
-    ) {
+    ) -> Result<()> {
         if self.samples == 0 {
-            return;
+            return Ok(());
         }
         if self
             .oidn
             .as_ref()
             .is_some_and(|o| o.present(self, settings, premultiply, target))
         {
-            return;
+            return Ok(());
         }
         if let Some(options) = self
             .jnlm_options
@@ -718,14 +718,15 @@ impl Display {
                 *slot = Some(jnlm::Jnlm::new(&self.gpu, self.size, options));
             }
             let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-            let effects = effects.get_or_insert_with(|| {
-                effects::Effects::new(&self.gpu.device, self.window.is_some())
-            });
+            let effects = effects::Effects::get_or_create(
+                &mut effects,
+                &self.gpu.device,
+                self.window.is_some(),
+            )?;
             slot.as_mut()
                 .unwrap()
-                .compose(self, settings, premultiply, effects, target)
-                .expect("JNLM stable guide capture");
-            return;
+                .compose(self, settings, premultiply, effects, target)?;
+            return Ok(());
         }
         if settings.vignette != 0.
             || settings.bloom_intensity > 0.
@@ -734,11 +735,12 @@ impl Display {
             || settings.output >= 3
         {
             let mut slot = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-            let effects = slot.get_or_insert_with(|| {
-                effects::Effects::new(&self.gpu.device, self.window.is_some())
-            });
-            effects.compose(self, settings, premultiply, target);
-            return;
+            let effects = effects::Effects::get_or_create(
+                &mut slot,
+                &self.gpu.device,
+                self.window.is_some(),
+            )?;
+            return effects.compose(self, settings, premultiply, target);
         }
         #[cfg(test)]
         effects_tests::record_order(if settings.output == 0 || settings.output == 3 {
@@ -774,14 +776,15 @@ impl Display {
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
         }
         self.gpu.queue.submit([encoder.finish()]);
+        Ok(())
     }
     /// Export the same composition with straight PNG alpha, then restore the
     /// premultiplied texture expected by egui. Call between presentation frames.
     pub fn read_rgba(&self, settings: &Settings) -> Result<Vec<u8>> {
-        self.compose_inner(settings, false);
+        self.compose_inner(settings, false)?;
         let result = self.read_texture();
-        self.compose_with(settings);
-        result
+        let restored = self.compose_with(settings);
+        result.and_then(|image| restored.map(|()| image))
     }
     fn read_texture(&self) -> Result<Vec<u8>> {
         self.read_image(&self.texture)
@@ -1075,7 +1078,7 @@ mod tests {
             })
             .collect();
         display.upload(&pixels).unwrap();
-        display.compose(0.5);
+        display.compose(0.5).unwrap();
         let read = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 512,

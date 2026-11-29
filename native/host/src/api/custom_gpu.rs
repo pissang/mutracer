@@ -123,13 +123,14 @@ impl DenoiseFrameStatus {
 /// An owned snapshot on the rendering device. Buffers hold per-sample averaged
 /// linear RGBA32F color/coverage and the existing normal/albedo guides. They are
 /// immutable after publication; do not destroy or write through their handles.
-/// This mode has no camera jitter/depth/motion or optical-path claims.
+/// The optional temporal frame provides its own camera metadata and guides.
 pub struct GpuDenoiseInput {
     /// Present only in TemporalGpu mode. Guides describe a separate one-sample frame.
     pub temporal: Option<super::TemporalFrame>,
     /// Declared normalized AOV snapshots; empty unless requested by the filter.
     pub aovs: Vec<super::GpuAov>,
     pub id: DenoiseFrameId,
+    /// Buffer dimensions in pixels, including regional padding.
     pub size: [u32; 2],
     pub samples: u32,
     pub buffers: DenoiseBuffers,

@@ -1,4 +1,5 @@
 use super::{Display, Settings, bloom::Bloom, image};
+use crate::Result;
 pub(super) fn uniform(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Display pass parameters"),
@@ -32,12 +33,20 @@ pub(super) struct Effects {
     pub(super) bloom_runs: u32,
 }
 impl Effects {
-    pub fn new(device: &wgpu::Device, region: bool) -> Self {
+    pub(super) fn get_or_create<'a>(
+        slot: &'a mut Option<Self>,
+        device: &wgpu::Device,
+        region: bool,
+    ) -> Result<&'a mut Self> {
+        Ok(match slot {
+            Some(effects) => effects,
+            None => slot.insert(Self::new(device, region)?),
+        })
+    }
+
+    fn new(device: &wgpu::Device, region: bool) -> Result<Self> {
         let source = if region {
-            crate::postprocess::sources()
-                .expect("regional display shaders")
-                .region_display[0]
-                .as_str()
+            crate::postprocess::sources()?.region_display[0].as_str()
         } else {
             include_str!("../display-effects.wgsl")
         };
@@ -55,7 +64,7 @@ impl Effects {
                 cache: None,
             })
         };
-        Self {
+        Ok(Self {
             region,
             pipeline: pipeline("main"),
             normalize: pipeline("normalize"),
@@ -77,21 +86,21 @@ impl Effects {
             revision: 0,
             #[cfg(test)]
             bloom_runs: 0,
-        }
+        })
     }
     pub(super) fn prepare_composition(
         &mut self,
         device: &wgpu::Device,
         sources: &[String; 2],
         hdr: bool,
-    ) {
+    ) -> Result<()> {
         let slots = if hdr {
             [&mut self.linear_hdr_pipeline, &mut self.guide_hdr_pipeline]
         } else {
             [&mut self.linear_pipeline, &mut self.guide_pipeline]
         };
         let sources = if self.region {
-            let regional = crate::postprocess::sources().expect("regional display shaders");
+            let regional = crate::postprocess::sources()?;
             if hdr {
                 &regional.region_composition_hdr
             } else {
@@ -118,6 +127,7 @@ impl Effects {
                 );
             }
         }
+        Ok(())
     }
     pub fn reset(&mut self) {
         self.key = None;
@@ -128,16 +138,16 @@ impl Effects {
         settings: &Settings,
         premultiply: bool,
         target: &wgpu::Texture,
-    ) {
-        self.compose_inner(display, settings, premultiply, target, false, false);
+    ) -> Result<()> {
+        self.compose_inner(display, settings, premultiply, target, false, false)
     }
     pub(super) fn compose_guide(
         &mut self,
         display: &Display,
         settings: &Settings,
         target: &wgpu::Texture,
-    ) {
-        self.compose_inner(display, settings, false, target, true, false);
+    ) -> Result<()> {
+        self.compose_inner(display, settings, false, target, true, false)
     }
     pub(super) fn compose_filter(
         &mut self,
@@ -146,8 +156,8 @@ impl Effects {
         target: &wgpu::Texture,
         guide: bool,
         hdr: bool,
-    ) {
-        self.compose_inner(display, settings, false, target, guide, hdr);
+    ) -> Result<()> {
+        self.compose_inner(display, settings, false, target, guide, hdr)
     }
     fn compose_inner(
         &mut self,
@@ -157,17 +167,14 @@ impl Effects {
         target: &wgpu::Texture,
         guide: bool,
         filter_hdr: bool,
-    ) {
+    ) -> Result<()> {
         let gpu = &display.gpu;
         let device = &gpu.device;
         let linear = target.format() == wgpu::TextureFormat::Rgba32Float;
         let hdr = target.format() == wgpu::TextureFormat::Rgba16Float;
         if hdr && self.hdr_pipeline.is_none() {
             let source = if self.region {
-                crate::postprocess::sources()
-                    .expect("regional display shaders")
-                    .region_display[1]
-                    .as_str()
+                crate::postprocess::sources()?.region_display[1].as_str()
             } else {
                 include_str!("../display-hdr.wgsl")
             };
@@ -384,6 +391,7 @@ impl Effects {
             pass.dispatch_workgroups(display.size[0].div_ceil(8), display.size[1].div_ceil(8), 1);
         }
         gpu.queue.submit([encoder.finish()]);
+        Ok(())
     }
 }
 #[cfg(test)]

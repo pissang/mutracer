@@ -1578,6 +1578,30 @@ pub unsafe extern "C" fn mt_render_set_region(
     })
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_render_get_region(
+    handle: u64,
+    x: *mut u32,
+    y: *mut u32,
+    width: *mut u32,
+    height: *mut u32,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || {
+        if [x, y, width, height].iter().any(|output| output.is_null()) {
+            return Err(invalid("Missing render region output"));
+        }
+        let values = render_of(handle)?
+            .settings()?
+            .region
+            .map_or([0; 4], |r| [r.x, r.y, r.width, r.height]);
+        for (output, value) in [x, y, width, height].into_iter().zip(values) {
+            unsafe { output.write(value) };
+        }
+        Ok(())
+    })
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_render_get_options(
     handle: u64,
     output: *mut MtRenderOptions,
@@ -2683,6 +2707,67 @@ mod tests {
             .parse()
             .unwrap()
     }
+    #[test]
+    fn render_region_abi_round_trips_and_rejects_null_outputs() {
+        let _test = crate::abi_test_lock();
+        let Some(engine) = super::super::tests::software_engine(Backend::Software) else {
+            return;
+        };
+        let engine_handle = register_engine(engine.clone(), None).unwrap();
+        let mut options = render_options(&RenderSettings {
+            size: RenderSize::Fixed {
+                width: 64,
+                height: 48,
+            },
+            ..Default::default()
+        });
+        let mut handle = 0;
+        let no_error = std::ptr::null_mut();
+        assert_eq!(
+            unsafe { mt_render_create(engine_handle, &options, &mut handle, no_error, 0) },
+            0
+        );
+        let get_region = |values: &mut [u32; 4], null_index| {
+            let mut outputs = values.each_mut().map(std::ptr::from_mut);
+            if let Some(i) = null_index {
+                outputs[i] = std::ptr::null_mut();
+            }
+            let [x, y, width, height] = outputs;
+            unsafe { mt_render_get_region(handle, x, y, width, height, no_error, 0) }
+        };
+        let mut values = [u32::MAX; 4];
+        assert_eq!(get_region(&mut values, None), 0);
+        assert_eq!(values, [0; 4]);
+        for i in 0..4 {
+            values = [u32::MAX; 4];
+            assert_eq!(
+                get_region(&mut values, Some(i)),
+                Status::InvalidArgument as i32
+            );
+            assert_eq!(values, [u32::MAX; 4]);
+        }
+        assert_eq!(
+            unsafe { mt_render_set_region(handle, 2, 3, 17, 29, no_error, 0) },
+            0
+        );
+        options.max_samples += 1;
+        assert_eq!(
+            unsafe { mt_render_set_options(handle, &options, no_error, 0) },
+            0
+        );
+        assert_eq!(get_region(&mut values, None), 0);
+        assert_eq!(values, [2, 3, 17, 29]);
+        assert_eq!(
+            unsafe { mt_render_set_region(handle, 0, 0, 0, 0, no_error, 0) },
+            0
+        );
+        assert_eq!(get_region(&mut values, None), 0);
+        assert_eq!(values, [0; 4]);
+        assert_eq!(unsafe { mt_render_destroy(handle, no_error, 0) }, 0);
+        assert_eq!(get_region(&mut values, None), Status::InvalidHandle as i32);
+        assert_eq!(unsafe { mt_engine_destroy(engine_handle, no_error, 0) }, 0);
+    }
+
     #[test]
     fn render_backend_selection_keeps_the_standalone_oidn_contract() {
         let _test = crate::abi_test_lock();

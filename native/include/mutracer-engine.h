@@ -459,6 +459,11 @@ int32_t mt_render_set_options(mt_render render, const mt_render_options *options
  * buffers and filters use the region plus automatic context. OIDN and temporal
  * stabilization can differ from a full-frame crop when run on regional input. */
 int32_t mt_render_set_region(mt_render render, uint32_t x, uint32_t y, uint32_t width, uint32_t height, char *error, size_t capacity);
+/* Writes the configured rectangle in top-left full-frame pixels. The default
+ * whole frame returns four zeros. A NULL coordinate or size output returns
+ * MT_ERROR_INVALID_ARGUMENT without writing any output. */
+int32_t mt_render_get_region(mt_render render, uint32_t *x, uint32_t *y, uint32_t *width, uint32_t *height,
+  char *error, size_t capacity);
 int32_t mt_render_get_options(mt_render render, mt_render_options *output, char *error, size_t capacity);
 /* 1 selects 1, 4 or 8 candidates from the sampled lights after each lighting edit.
  * 0 (default) uses direct_light_candidates. Applies at the next update or render.
@@ -500,7 +505,9 @@ int32_t mt_render_set_denoiser(mt_render render, const mt_render_denoiser *denoi
 
 /* Custom filters replace built-in denoisers. Worker inputs/output are linear RGBA32F,
  * bottom row first, raw per-sample color (including background) + path coverage
- * alpha; normal/albedo are L0 guides. count is floats (width*height*4).
+ * alpha. The normal and albedo arrays are L0 guides. Width and height describe
+ * the supplied input and output buffers in pixels, including regional padding.
+ * count is the number of floats per color or guide array (width * height * 4).
  * Fill every output float; return 0, or a nonzero error and a bounded UTF-8
  * message. Input, output, error and cancel pointers expire on callback return.
  * Inputs are copied on the GPU and read back on the worker. C callbacks receive CPU memory;

@@ -69,7 +69,9 @@ pub enum Projection {
     Orthographic,
 }
 
-/// Column-major, unjittered matrices. Native camera clip Z is [-1, 1].
+/// Column-major, unjittered matrices. `view` maps world to camera space.
+/// Projection covers the input buffer, including regional padding.
+/// Native camera clip Z is [-1, 1].
 #[derive(Clone, Debug)]
 pub struct CameraSnapshot {
     pub view: [f32; 16],
@@ -127,9 +129,11 @@ pub struct FrameMetadata {
     pub seed: u32,
     pub sample_index: u32,
     pub sample_count: u32,
-    /// Offset from pixel centers, input pixels, x right and y down.
+    /// Offset from pixel centers in input pixels, x right and y down.
     pub jitter_pixels: [f32; 2],
+    /// Width and height of the supplied buffers in pixels, including regional padding.
     pub input_extent: [u32; 2],
+    /// Output buffer dimensions in pixels, equal to `input_extent`.
     pub output_extent: [u32; 2],
     pub camera: CameraSnapshot,
     pub delta_seconds: f32,

@@ -2,7 +2,7 @@
 use super::display::{Display, DisplaySettings, Presented, Selection, select};
 use super::engine::{Engine, Inner};
 use super::render::{Render, display_readiness};
-use super::{Result, Status, error};
+use super::{Result, Status, context_result, error};
 use std::sync::{Arc, Mutex, Weak};
 
 /// Borrowed GPU image to inspect. There is no default; select a kind explicitly.
@@ -276,12 +276,12 @@ impl Display {
         } else {
             let capture = r.capture.as_mut().unwrap();
             if hdr {
-                capture.compose_hdr(&settings.composition())
+                context_result(capture.compose_hdr(&settings.composition()))?
             } else if passes.is_empty() && region.is_none() {
-                capture.compose_with(&settings.composition());
+                context_result(capture.compose_with(&settings.composition()))?;
                 capture.texture.clone()
             } else {
-                capture.compose_straight(&settings.composition())
+                context_result(capture.compose_straight(&settings.composition()))?
             }
         };
         let format = if hdr {
@@ -441,7 +441,7 @@ impl Display {
             // Keep native presentation bit-identical to the unfiltered path,
             // including premultiplication before RGBA8 quantization.
             let capture = r.capture.as_mut().unwrap();
-            capture.compose_with(&settings.composition());
+            context_result(capture.compose_with(&settings.composition()))?;
             image = capture.texture.clone();
         }
         if !hdr {

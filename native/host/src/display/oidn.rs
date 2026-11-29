@@ -113,17 +113,19 @@ impl Display {
             self.oidn = Some(Filter::new(self)?);
         }
         let sources = &postprocess::sources()?.oidn_composition;
+        let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
+        let effects =
+            Effects::get_or_create(&mut effects, &self.gpu.device, self.window.is_some())?;
+        effects.prepare_composition(&self.gpu.device, sources, false)?;
         // Progressive filtering always snapshots raw composition, never its previous output.
         let shown = self.using_denoised;
         self.using_denoised = false;
-        let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-        let effects =
-            effects.get_or_insert_with(|| Effects::new(&self.gpu.device, self.window.is_some()));
-        effects.prepare_composition(&self.gpu.device, sources, false);
         let filter = self.oidn.as_ref().unwrap();
-        effects.compose(self, settings, false, &filter.composed);
-        effects.compose_guide(self, settings, &filter.albedo);
+        let composed = effects
+            .compose(self, settings, false, &filter.composed)
+            .and_then(|()| effects.compose_guide(self, settings, &filter.albedo));
         self.using_denoised = shown;
+        composed?;
         Ok([filter.composed.clone(), filter.albedo.clone()])
     }
     pub(crate) fn compose_oidn_output(
@@ -135,6 +137,10 @@ impl Display {
         if self.oidn.is_none() {
             self.oidn = Some(Filter::new(self)?);
         }
+        let device = &self.gpu.device;
+        let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
+        let effects = Effects::get_or_create(&mut effects, device, self.window.is_some())?;
+        effects.prepare_composition(device, &postprocess::sources()?.oidn_composition, false)?;
         // The offline frame keeps its capture only for this composition.
         // Use the same coverage and layers without retaining a viewer snapshot.
         let mut resolved = self.gpu.device.create_command_encoder(&Default::default());
@@ -144,11 +150,7 @@ impl Display {
         self.using_denoised = true;
         self.denoise_revision += 1;
         let filter = self.oidn.as_ref().unwrap();
-        let device = &self.gpu.device;
-        let mut effects = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-        let effects = effects.get_or_insert_with(|| Effects::new(device, self.window.is_some()));
-        effects.prepare_composition(device, &postprocess::sources()?.oidn_composition, false);
-        effects.compose(self, settings, false, &filter.composed);
+        effects.compose(self, settings, false, &filter.composed)?;
         let view = filter.composed.create_view(&Default::default());
         let inputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Collect OIDN display-linear output"),

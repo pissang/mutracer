@@ -49,6 +49,7 @@ pub(crate) struct Request<'a> {
     pub context: u64,
     pub size: [u32; 2],
     pub camera: &'a [u8],
+    pub window: Option<RenderWindow>,
     pub settings: &'a crate::settings::RenderSettings,
     pub quality: u32,
     pub alpha: u32,
@@ -94,7 +95,7 @@ impl State {
     pub fn produce(&mut self, request: Request<'_>) -> crate::Result<TemporalFrame> {
         self.history.resize(request.size);
         let (snapshot, retained) = crate::context::temporal_query(request.context)?;
-        let packet = retained.target(
+        let packet = retained.target_with_reflections(
             request.settings,
             request.size,
             request.quality,
@@ -103,6 +104,9 @@ impl State {
             request.camera,
             &snapshot.gpu.loss,
             true,
+            false,
+            false,
+            request.window,
         )?;
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
         if self.producer.is_none() || self.source != source {
@@ -120,19 +124,25 @@ impl State {
         // loses precision, especially with small near planes. Pack the same
         // lens with an identity view through the shared camera implementation.
         // Cache it across ordinary camera movement; do not duplicate TS math.
+        let full_size = request
+            .window
+            .map_or(request.size, |window| [window.raster[2], window.raster[3]]);
         let mut lens = raw;
         lens.world_matrix = glam::Mat4::IDENTITY.to_cols_array();
         if self
             .projection
             .as_ref()
-            .is_none_or(|(camera, size, _)| *camera != lens || *size != request.size)
+            .is_none_or(|(camera, size, _)| *camera != lens || *size != full_size)
         {
             let packed =
-                crate::scene::prepare_camera(&lens.to_bytes(), request.size[0], request.size[1])?;
+                crate::scene::prepare_camera(&lens.to_bytes(), full_size[0], full_size[1])?;
             let values: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(&packed[..64]);
-            self.projection = Some((lens, request.size, glam::Mat4::from_cols_slice(&values)));
+            self.projection = Some((lens, full_size, glam::Mat4::from_cols_slice(&values)));
         }
-        let projection_inverse = self.projection.as_ref().unwrap().2;
+        let mut projection_inverse = self.projection.as_ref().unwrap().2;
+        if let Some(window) = request.window {
+            projection_inverse *= window.local_to_full_clip();
+        }
         let camera = frame::CameraSnapshot {
             view: view.to_cols_array(),
             projection: projection_inverse.inverse().to_cols_array(),
@@ -166,7 +176,7 @@ impl State {
             pre_exposure: 1.,
             capabilities: Default::default(),
         };
-        let words = retained.aov_metadata(request.camera, request.size, false, None)?;
+        let words = retained.aov_metadata(request.camera, request.size, false, request.window)?;
         if let Some(previous) = self.history.previous_snapshot() {
             let old = &previous.geometry.aov_words;
             let mut topology = std::collections::HashMap::new();
@@ -194,6 +204,7 @@ impl State {
             geometry,
             &packet.camera,
             &packet.trace,
+            request.window,
         )?;
         let receipt = self
             .history

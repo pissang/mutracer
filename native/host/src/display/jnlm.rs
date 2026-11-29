@@ -207,9 +207,9 @@ impl Jnlm {
                     &self.composition
                 },
                 hdr,
-            );
-            effects.compose_filter(display, settings, &self.composed, false, hdr);
-            effects.compose_filter(display, settings, &self.albedo_texture, true, hdr);
+            )?;
+            effects.compose_filter(display, settings, &self.composed, false, hdr)?;
+            effects.compose_filter(display, settings, &self.albedo_texture, true, hdr)?;
             let params = |pass: u32| {
                 let words = self.parameters[pass as usize];
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

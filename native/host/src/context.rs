@@ -3051,7 +3051,7 @@ mod tests {
                 0
             );
         }
-        display.compose(0.);
+        display.compose(0.).unwrap();
         assert_eq!(display.read_linear().unwrap(), before);
     }
     #[test]

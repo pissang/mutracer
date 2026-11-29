@@ -106,13 +106,13 @@ fn display_parity_matrix() {
         take_order();
         let hdr = row["hdr"].as_bool().unwrap();
         let bytes = if hdr {
-            read_half(&gpu, &display.compose_hdr(&settings))
+            read_half(&gpu, &display.compose_hdr(&settings).unwrap())
                 .iter()
                 .flatten()
                 .flat_map(|v| (*v as f32).to_le_bytes())
                 .collect::<Vec<_>>()
         } else {
-            display.compose_inner(&settings, false);
+            display.compose_inner(&settings, false).unwrap();
             display.read_texture().unwrap()
         };
         let trace = take_order();
@@ -194,7 +194,7 @@ fn display_parity_scene_denoise_corrects_catcher_layers() {
     display.upload(&[0.2, 0.1, 0.05, 0.5].repeat(64)).unwrap();
     let filtered = display.read_rgba(&settings).unwrap();
     take_order();
-    display.compose_inner(&settings, false);
+    display.compose_inner(&settings, false).unwrap();
     assert!(take_order().contains(&"CorrectLayers:SceneLinear".into()));
     display.original();
     put(&gpu, &display.linear, &[6.4, 3.2, 1.6, 16.].repeat(64));
@@ -222,7 +222,7 @@ fn display_parity_hdr_retains_completed_display_linear_result() {
     put(&gpu, &filtered, &[0.25, 0.125, 0.0625, 0.6].repeat(64));
     let settings = Settings::default();
     display.upload_display_oidn(&filtered, settings).unwrap();
-    let hdr = read_half(&gpu, &display.compose_hdr(&settings));
+    let hdr = read_half(&gpu, &display.compose_hdr(&settings).unwrap());
     for p in hdr {
         for (a, b) in p.into_iter().zip([0.25, 0.125, 0.0625, 0.6]) {
             assert!((a - b).abs() < 0.001, "{a} != {b}");

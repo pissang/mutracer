@@ -46,7 +46,7 @@ fn reference_display_capture() {
     let save = |name: &str, display: &mut Display| {
         let mut hdr = Vec::new();
         let mut rgba = Vec::new();
-        hdr = read_half(&gpu, &display.compose_hdr(&settings));
+        hdr = read_half(&gpu, &display.compose_hdr(&settings).unwrap());
         rgba = display.read_rgba(&settings).unwrap();
         std::fs::create_dir_all(&directory).unwrap();
         let root = std::path::Path::new(&directory);

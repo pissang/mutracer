@@ -1,6 +1,7 @@
 //! Initial real 1-spp producer. Directional reflectance uses an opt-in numerical
 //! baseline; optical branch records remain unverified.
 use super::*;
+use crate::api::RenderWindow;
 use crate::{CachedPipeline, GpuScene, Result, compile_pipeline, layout, storage_layout};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -106,6 +107,7 @@ impl FrameProducer {
             geometry,
             camera,
             trace,
+            None,
         )
     }
     pub fn produce_snapshot(
@@ -116,11 +118,12 @@ impl FrameProducer {
         geometry: GeometrySnapshot,
         camera: &[u8],
         trace: &[u8],
+        window: Option<RenderWindow>,
     ) -> Result<(Arc<GpuFrame>, ProducerDependency)> {
         metadata.validate()?;
         scene.gpu.loss.check()?;
         if self.device != scene.gpu.frame_device
-            || camera.len() != 144
+            || camera.len() != if window.is_some() { 160 } else { 144 }
             || trace.len() != crate::layout::ray_uniform::BYTES
         {
             return Err("Frame producer device/camera/trace mismatch".into());
@@ -129,12 +132,28 @@ impl FrameProducer {
             return Err("Frame producer requires the actual pinhole camera".into());
         }
         let packed: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(camera);
+        let size = metadata.input_extent;
+        let mut actual_inverse = glam::Mat4::from_cols_slice(&packed[..16]);
+        let mut raster_size = size;
+        if let Some(window) = window {
+            if window.size != size || packed[36..40] != window.raster.map(|n| n as f32) {
+                return Err("Frame camera raster does not match the input window".into());
+            }
+            actual_inverse *= window.local_to_full_clip();
+            raster_size = [window.raster[2], window.raster[3]];
+        }
         let expected_inverse = glam::Mat4::from_cols_array(&metadata.camera.view_inverse)
             * glam::Mat4::from_cols_array(&metadata.camera.projection_inverse);
-        for (actual, expected) in packed[..16]
-            .iter()
+        for (actual, expected) in actual_inverse
+            .to_cols_array()
+            .into_iter()
             .zip(expected_inverse.to_cols_array())
-            .chain(packed[16..32].iter().zip(metadata.camera.view_inverse))
+            .chain(
+                packed[16..32]
+                    .iter()
+                    .copied()
+                    .zip(metadata.camera.view_inverse),
+            )
         {
             if !actual.is_finite() || (actual - expected).abs() > 2e-5 * expected.abs().max(1.) {
                 return Err("Frame camera metadata does not match the actual primary ray".into());
@@ -158,7 +177,6 @@ impl FrameProducer {
         metadata.capabilities.specular_distance = Support::Unverified;
         metadata.capabilities.glass = GlassCapabilities::default();
         let gpu = &scene.gpu;
-        let size = metadata.input_extent;
         let pixels = size[0] as u64 * size[1] as u64;
         if pixels * size_of::<FramePixelRecord>() as u64
             > gpu.device.limits().max_storage_buffer_binding_size as u64
@@ -189,13 +207,14 @@ impl FrameProducer {
         word(u::SAMPLE_COUNT, 0f32.to_bits());
         word(u::SAMPLE_SEQUENCE_OFFSET, metadata.sample_index);
         word(u::SEQUENCE_SEED, metadata.seed);
+        // Rays normalize full-raster coordinates. One local pixel has the same pitch.
         word(
             u::JITTER,
-            (metadata.jitter_pixels[0] / size[0] as f32).to_bits(),
+            (metadata.jitter_pixels[0] / raster_size[0] as f32).to_bits(),
         );
         word(
             u::JITTER + 4,
-            (-metadata.jitter_pixels[1] / size[1] as f32).to_bits(),
+            (-metadata.jitter_pixels[1] / raster_size[1] as f32).to_bits(),
         );
         for (i, value) in [1f32, 1.0, 0.0, 0.0].iter().enumerate() {
             word(u::SCALE_OFFSET + i * 4, value.to_bits());

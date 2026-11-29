@@ -20,7 +20,7 @@ pub struct DenoiseInput {
     pub aovs: Vec<DenoiseAov>,
     /// Normalized AOV buffers when Cpu mode requests `gpu_inputs`; otherwise empty.
     pub aov_buffers: Vec<GpuAov>,
-    /// Width and height in pixels.
+    /// Buffer dimensions in pixels, including regional padding.
     pub size: [u32; 2],
     /// RGBA color, `width * height * 4` floats.
     pub color: Vec<f32>,

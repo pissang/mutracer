@@ -626,6 +626,186 @@ fn accepted_temporal_frames(backend: Backend) {
     );
 }
 
+#[test]
+#[ignore = "requires real GPU"]
+fn regional_temporal_gpu_filter_matches_full_frame_projection_and_motion() {
+    use std::sync::{Arc, Mutex};
+
+    struct Frame {
+        metadata: TemporalMetadata,
+        motion: Vec<[f32; 2]>,
+        validity: Vec<u32>,
+        center: glam::Vec3,
+        has_previous: bool,
+    }
+    struct Filter {
+        engine: Engine,
+        frames: Arc<Mutex<Vec<Frame>>>,
+        origin: [u32; 2],
+    }
+    impl CustomDenoiser for Filter {
+        fn input_mode(&self) -> DenoiseInputMode {
+            DenoiseInputMode::TemporalGpu
+        }
+        fn denoise(
+            &self,
+            mut input: DenoiseInput,
+            _: CancelToken,
+        ) -> std::result::Result<DenoiseOutput, String> {
+            let resident = input.resident.take().unwrap();
+            let frame = resident.temporal.as_ref().unwrap();
+            let metadata = frame.metadata().clone();
+            let [width, height] = input.size;
+            assert_eq!(metadata.input_extent, input.size);
+            assert_eq!(metadata.output_extent, input.size);
+            assert_eq!(resident.size, input.size);
+            let gpu = &self.engine.inner.gpu;
+            let read = |kind| {
+                let guide = frame.guide(kind).unwrap();
+                assert_eq!([guide.width(), guide.height()], input.size);
+                crate::test_support::read_texture(gpu, guide)
+            };
+            let motion = bytemuck::pod_collect_to_vec(&read(TemporalGuide::Motion));
+            let validity = bytemuck::pod_collect_to_vec(&read(TemporalGuide::Validity));
+            let records = crate::hit_diagnostics::read_raw(gpu, frame.pixel_records()).unwrap();
+            let [left, top] = self.origin;
+            let x = (REGION.x + REGION.width / 2 - left) as usize;
+            let y = (height - 1 - (REGION.y + REGION.height / 2 - top)) as usize;
+            let offset = (y * width as usize + x) * size_of::<crate::layout::FramePixelRecord>()
+                + std::mem::offset_of!(crate::layout::FramePixelRecord, position_depth);
+            let center =
+                glam::Vec3::from_array(bytemuck::pod_read_unaligned(&records[offset..offset + 12]));
+            self.frames.lock().unwrap().push(Frame {
+                metadata,
+                motion,
+                validity,
+                center,
+                has_previous: frame.previous_metadata().is_some(),
+            });
+            let output = resident.buffers.color.clone();
+            resident.submit([], output).map(DenoiseOutput::Resident)
+        }
+    }
+
+    const FULL: [u32; 2] = [400, 368];
+    const REGION: RenderRegion = RenderRegion {
+        x: 186,
+        y: 178,
+        width: 47,
+        height: 45,
+    };
+    let _guard = crate::abi_test_lock();
+    let backend = aov_test_backend();
+    let engine = aov_engine(backend);
+    let scene = tests::lit_scene();
+    engine.set_scene(&scene).unwrap();
+    let frames = [(); 2].map(|_| Arc::new(Mutex::new(Vec::new())));
+    let [left, top, _, _] = REGION.window(FULL).display_raster();
+    assert_eq!([left, top], [48, 48]);
+    let renders = [(None, [0, 0]), (Some(REGION), [left, top])]
+        .into_iter()
+        .zip(&frames)
+        .map(|((region, origin), frames)| {
+            let render = Render::new(
+                &engine,
+                RenderSettings {
+                    size: RenderSize::Fixed {
+                        width: FULL[0],
+                        height: FULL[1],
+                    },
+                    region,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            render
+                .set_custom_denoiser(
+                    Some(Arc::new(Filter {
+                        engine: engine.clone(),
+                        frames: frames.clone(),
+                        origin,
+                    })),
+                    DenoiseSchedule::Converged,
+                )
+                .unwrap();
+            render
+        })
+        .collect::<Vec<_>>();
+    let mut camera = Camera::from_bytes(&scene[162 * 4..194 * 4]).unwrap();
+    for dx in [0., 0.05] {
+        camera.world_matrix[12] += dx;
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        for render in &renders {
+            render.converge(ConvergeOptions::new(1)).unwrap();
+            assert_eq!(render.backend().unwrap().0, backend);
+        }
+    }
+
+    let full = frames[0].lock().unwrap();
+    let local = frames[1].lock().unwrap();
+    assert_eq!((full.len(), local.len()), (2, 2));
+    let project = |meta: &TemporalMetadata, point: glam::Vec3| {
+        let view = glam::Mat4::from_cols_array(&meta.camera.view);
+        let projection = glam::Mat4::from_cols_array(&meta.camera.projection);
+        let clip = projection * view * point.extend(1.);
+        let ndc = clip.truncate() / clip.w;
+        let size = glam::Vec2::from_array(meta.input_extent.map(|n| n as f32));
+        (
+            (ndc.truncate() * glam::Vec2::new(0.5, -0.5) + 0.5) * size,
+            ndc,
+        )
+    };
+    for (index, (a, b)) in full.iter().zip(local.iter()).enumerate() {
+        assert_eq!(a.has_previous, index > 0);
+        assert_eq!(a.has_previous, b.has_previous);
+        assert_eq!(a.metadata.input_extent, FULL);
+        assert_eq!(b.metadata.input_extent, [320, 304]);
+        assert_eq!(a.metadata.jitter_pixels, b.metadata.jitter_pixels);
+        assert_eq!(a.metadata.camera.view, b.metadata.camera.view);
+        assert_eq!(
+            a.metadata.camera.view_inverse,
+            b.metadata.camera.view_inverse
+        );
+        assert!(a.center.abs_diff_eq(b.center, 1e-6));
+        let (full_pixel, _) = project(&a.metadata, a.center);
+        let (local_pixel, ndc) = project(&b.metadata, a.center);
+        let offset = glam::Vec2::new(left as f32, top as f32);
+        assert!(full_pixel.abs_diff_eq(local_pixel + offset, 1e-4));
+
+        let center = glam::Vec2::new(
+            (REGION.x + REGION.width / 2) as f32 + 0.5,
+            (REGION.y + REGION.height / 2) as f32 + 0.5,
+        );
+        let jitter = glam::Vec2::from_array(b.metadata.jitter_pixels);
+        assert!(local_pixel.abs_diff_eq(center + jitter - offset, 1e-4));
+        let world = glam::Mat4::from_cols_array(&b.metadata.camera.view_inverse);
+        let inverse = glam::Mat4::from_cols_array(&b.metadata.camera.projection_inverse);
+        let point = world * inverse * ndc.extend(1.);
+        assert!(a.center.abs_diff_eq(point.truncate() / point.w, 1e-4));
+
+        let local_width = b.metadata.input_extent[0];
+        let mut moving = 0;
+        let mut max_difference = 0.0f32;
+        for y in REGION.y..REGION.y + REGION.height {
+            for x in REGION.x..REGION.x + REGION.width {
+                let i = (y * FULL[0] + x) as usize;
+                let j = ((y - top) * local_width + x - left) as usize;
+                assert_eq!(a.validity[i], b.validity[j], "validity at ({x}, {y})");
+                let a_motion = glam::Vec2::from_array(a.motion[i]);
+                let b_motion = glam::Vec2::from_array(b.motion[j]);
+                max_difference = max_difference.max((a_motion - b_motion).abs().max_element());
+                moving += usize::from(a.validity[i] & 2 != 0 && a_motion.length() > 0.5);
+            }
+        }
+        assert!(max_difference < 1e-4, "motion difference {max_difference}");
+        if index == 1 {
+            assert!(moving > 1_000, "only {moving} valid moving pixels");
+        }
+        println!("frame {index}: {moving} moving pixels, max motion error {max_difference} px");
+    }
+}
+
 struct RejectTemporal {
     calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     resets: std::sync::Arc<std::sync::Mutex<Vec<Vec<TemporalResetReason>>>>,
