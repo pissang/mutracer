@@ -298,6 +298,20 @@ fn endpointInterior(at: vec2i, slot: u32, id: vec3u, revision: u32, record: vec4
   return true;
 }
 
+// Both probes must miss the reflector on at least one axis. At the raster
+// boundary, skip axes where one side of the reflector is unknown.
+fn thinPrimary(at: vec2i, slot: u32, object: u32) -> bool {
+  let directions = array<vec2i, 4>(vec2i(12,0),vec2i(0,12),vec2i(12,12),vec2i(12,-12));
+  for (var i = 0u; i < 4u; i++) {
+    let a = at-directions[i];
+    let b = at+directions[i];
+    if (any(a < vec2i(0)) || any(b < vec2i(0)) ||
+        any(a >= vec2i(p.size)) || any(b >= vec2i(p.size))) { continue; }
+    if (ident(a,slot).x != object && ident(b,slot).x != object) { return true; }
+  }
+  return false;
+}
+
 // Debug counts pack four eight-bit bins in each lane. A window has at most 64 neighbors.
 fn countReflectionTap(index: u32, reason: u32) {
   if ((p.mode&32u)==0u) { return; }
@@ -430,16 +444,20 @@ fn accumulateReflection(
   var validation = virtualWeight(x,land,q.z,record);
   let virtualTap = vec2i(floor(land.xy+0.5));
   let isMetal = metallic > METALLIC_THRESHOLD;
-  if (glossyDielectric && roughness < .15 && trust > 0. && validation.x > 0. &&
-      (surfaceConfidence < .95 || length(parallax) > .15) &&
-      (!endpointInterior(x,p.current,id,revision,record) ||
-       !endpointInterior(virtualTap,p.source,id,revision,record))) {
+  let opticalSilhouette = glossyDielectric && roughness < .15 && trust > 0. && validation.x > 0. &&
+    (surfaceConfidence < .95 || length(parallax) > .15) &&
+    (!endpointInterior(x,p.current,id,revision,record) ||
+     !endpointInterior(virtualTap,p.source,id,revision,record));
+  if (opticalSilhouette && (thinPrimary(x,p.current,id.x) || thinPrimary(virtualTap,p.source,id.x))) {
     validation = vec2f(0.,OPTICAL_SILHOUETTE);
   }
   // At small parallax the projected separation can be inside the lobe's
   // footprint. In that case a changing view still limits optical confidence.
   let footprint = max(.5,cameras[p.current].lens.x*roughness*roughness);
-  let reliableParallax = smoothstep(footprint,2.*footprint,length(parallax));
+  // A smooth dielectric can start using virtual history before the
+  // landings are a full lobe footprint apart.
+  let earlyParallax = glossyDielectric && !isMetal && roughness > 0. && roughness < .15;
+  let reliableParallax = smoothstep(select(footprint,.5,earlyParallax),2.*footprint,length(parallax));
   var opticalConfidence = select(mix(surfaceConfidence,1.,reliableParallax),1.,!glossyDielectric || roughness >= .15);
   // A near endpoint can remain aligned within both pixel footprints even
   // when the reflected rays at the surface have rotated substantially.
@@ -494,8 +512,46 @@ ${diagnostics ? `  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
     if (virtualW > 0. && endpointEligible(virtualTap,p.source)) { virtualW *= shrink; }
   }
 `}  total[index] += vec4f((surfaceRgb-reflectedSurface)*weight,weight);
-  reflectedTotal[index] += vec4f(reflectedSurface*surfaceWeight +
-    reflection(virtualTap,p.source)*virtualW,surfaceWeight+virtualW);
+
+  var surfaceHistoryRgb = reflectedSurface;
+  var virtualHistoryRgb = reflection(virtualTap,p.source);
+  // Reconstruct the previous weights for the restoration test. The virtual
+  // reference weight is measured before adaptive tile weighting.
+  let oldReliability = smoothstep(footprint,2.*footprint,length(parallax));
+  var oldOptical = select(mix(surfaceConfidence,1.,oldReliability),1.,!glossyDielectric || roughness >= .15);
+  if (oldOptical < 1. && validation.x > 0. && weight > 0. && tap.support >= .95 &&
+      code > 0u && code < 65535u) {
+    let reach = exp2((f32(code)-1.)/256.-120.);
+    let close = 1.-smoothstep(.03,.20,reach/surface(x,p.current,0u).w);
+    let coincident = 1.-smoothstep(.15,.50,length(parallax));
+    oldOptical = mix(oldOptical,1.,.75*close*coincident);
+  }
+  let oldAmount = dominant*validation.x*oldOptical;
+  let oldFallback = mix(1.,(1.-oldAmount)*(1.-mismatch)*fallback,trust);
+  var oldSurfaceW = select(weight*min(surfaceConfidence,oldFallback),0.,opticalSilhouette);
+  var oldVirtualW = select(tent*oldAmount*trust,0.,opticalSilhouette);
+  if (oldSurfaceW > 0.) { oldSurfaceW *= lightingConfidence(x,tap.at,true); }
+  if (oldVirtualW > 0.) { oldVirtualW *= lightingConfidence(x,virtualTap,true); }
+  let surfaceRestored = oldSurfaceW == 0. && surfaceWeight > 0.;
+  let virtualRestored = oldVirtualW == 0. && virtualW > 0.;
+  if (surfaceRestored || virtualRestored) {
+    var lo = reflection(x,p.current);
+    var hi = lo;
+    for (var dy = -1; dy <= 1; dy++) {
+      for (var dx = -1; dx <= 1; dx++) {
+        let at = x+vec2i(dx,dy);
+        if (any(at < vec2i(0)) || any(at >= vec2i(p.size))) { continue; }
+        if (!sameMaterial(at,p.current,id,revision) || any(endpoint(at,p.current).xy != record.xy)) { continue; }
+        let rgb = reflection(at,p.current);
+        lo = min(lo,rgb);
+        hi = max(hi,rgb);
+      }
+    }
+    if (surfaceRestored) { surfaceHistoryRgb = clamp(surfaceHistoryRgb,lo,hi); }
+    if (virtualRestored) { virtualHistoryRgb = clamp(virtualHistoryRgb,lo,hi); }
+  }
+  reflectedTotal[index] += vec4f(surfaceHistoryRgb*surfaceWeight +
+    virtualHistoryRgb*virtualW,surfaceWeight+virtualW);
   if ((p.mode&32u)!=0u) {
     let offset = p.size.x*p.size.y;
     countReflectionTap(index, u32(validation.y));

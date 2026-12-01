@@ -67,10 +67,26 @@ ray records the roughness and Fresnel strength of the narrower contributing
 base or coat lobe. The window compares the reflected world-space directions
 at corresponding surface points. Divergence reduces the reflected
 surface-motion weight. At small parallax the virtual tap starts with the same
-angular confidence and requires consistent reflector and endpoint IDs near
-an optical silhouette. The diffuse and transmitted residual and auxiliary
-guides keep their surface weights. With reflection motion disabled the window captures
-combined color and uses the surface weights.
+angular confidence. The diffuse and transmitted residual and auxiliary
+guides keep their surface weights. With reflection motion disabled the window
+uses surface weights for combined color.
+
+On WebGPU a smooth nonmetallic dielectric with nonzero effective roughness
+starts the parallax transition at half a pixel. The projected lobe footprint
+still sets the end of the transition. The endpoint-interior hard rejection
+applies when the current reflector or the source at the virtual landing is
+thin on screen. Along at least one of four axes, both probes 12 pixels from
+the landing must miss the primary object. The regular checks on the
+virtual motion chain still apply.
+
+The window evaluates the previous optical and silhouette weights to find
+taps that now contribute from a previously zero weight. It clamps only that
+tap's reflected RGB to the current 3×3 range for the same primary identity,
+material revision and endpoint identity. Surface and virtual taps qualify
+independently. Retaining history at reflected edges reduces flicker, while
+the clamp limits stale colors and the thin-reflector gate protects geometry
+such as table legs. The clamp uses existing data. Endpoint coverage would
+need additional capture and history storage and gave little improvement.
 
 A finite endpoint close to the reflector can stay aligned within the same
 pixel footprint while the surface's reflected rays diverge. A validated
@@ -79,7 +95,6 @@ quarters of the weight lost to the angular penalty. The reduction
 fades out as endpoint distance increases from 3% to 20% of reflector depth
 or as the two landings separate from 0.15 to 0.5 pixels. The existing
 virtual chain, endpoint, silhouette and lighting checks still govern reuse.
-It reuses the captured endpoint distance and existing landing coordinates.
 
 The roughness-dependent weight follows the approach described in
 [Fast Denoising with Self-Stabilizing Recurrent Blurs, slide 58](https://developer.download.nvidia.com/video/gputechconf/gtc/2020/presentations/s22699-fast-denoising-with-self-stabilizing-recurrent-blurs.pdf).

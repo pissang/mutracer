@@ -63,7 +63,9 @@ independent noise. The example advances by its samples-per-frame count.
 Smooth metals blend in more surface history as roughness increases. Near
 mirrors use mostly the current frame where reflection history is unavailable.
 With `reflectionMotion` enabled, highlight stabilization also follows reflected
-motion. Above 16 samples per frame, the offline window relies more on the
+motion. On WebGPU, smooth dielectric reflections can use more history near
+reflected edges. This reduces flicker and can leave a brief trail in moving
+reflections. Above 16 samples per frame, the offline window relies more on the
 current frame for reflections of smooth, opaque objects. Moving reflections
 can retain more noise where motion is uncertain.
 [Reflection motion design](technical/temporal-reflection-motion.md)

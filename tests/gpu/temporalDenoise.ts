@@ -725,8 +725,91 @@ async function exerciseGlossyAcceptance(device: GPUDevice) {
     await upload(0, 0, narrowCoat, 1);
     const distant = await resolve(1, narrowCoat, 1);
     check(distant[0] === glossy[0], 'A distant endpoint reduced the angular penalty');
-    return {stationary: [...stationary], glossy: [...glossy], broad: [...broad], coincident: [...coincident]};
+    return {stationary: [...stationary], glossy: [...glossy], broad: [...broad], coincident: [...coincident],
+      silhouette: await exerciseReflectionSilhouette(device)};
   } finally { window.dispose(); }
+}
+
+async function exerciseReflectionSilhouette(device: GPUDevice) {
+  const size = 40, center = 20, pixels = size * size;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const metadata = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixed = await createTestWindow(device, size, size, 2, false, undefined, true);
+  const adaptive = await createTestWindow(device, size, size, 2, false, size, true);
+  const readCenter = async (window: typeof fixed) => {
+    const out = new Float32Array(await window.read(await window.filter(1, [0], true, 1)));
+    const offset = (center * size + center) * 4;
+    return [...out.subarray(offset, offset + 3)];
+  };
+  async function render(window: typeof fixed, edge: boolean, thin: boolean, slide: number) {
+    for (const frame of [0, 1]) {
+      const centerRecords = new Float32Array(pixels * 24);
+      const recordWords = new Uint32Array(centerRecords.buffer);
+      const centerNormal = new Float32Array(pixels * 4), roughness = new Float32Array(pixels * 4);
+      const albedo = new Float32Array(pixels * 4), motion = new Float32Array(pixels * 4);
+      const hdr = new Float32Array(pixels * 4), reflected = new Float32Array(pixels * 4);
+      const id = new Uint32Array(pixels * 4);
+      for (let i = 0; i < pixels; i++) {
+        const x = i % size;
+        const current = frame === 1;
+        const differentEndpoint = current && edge && x === center - 1;
+        const object = thin && Math.abs(x - center) >= 8 ? 2 : 1;
+        const gloss = (16 << 8) | 10;
+        const rgb = current ? [differentEndpoint ? 32 : x === center + 1 ? 4 : 2, 0,
+          differentEndpoint ? 32 : x === center + 1 ? 4 : 2] :
+          x === center + slide ? [16, 0, 0] : [0, 0, 16];
+        id.set([object, 2, 3, 0], i * 4);
+        centerNormal.set([0, 0, 1, 1], i * 4);
+        roughness.set([.45, 0, 0, 1], i * 4);
+        albedo.set([.5, .5, .5, 1], i * 4);
+        motion.set([current ? slide : 0, 0, 1, 3], i * 4);
+        hdr.set([rgb[0], current ? 1 : 7, rgb[2], 1], i * 4);
+        reflected.set([...rgb, 0], i * 4);
+        centerRecords.set([0, 0, 1, 1, 0, 0, 0, 1 + gloss], (pixels + i) * 8);
+        const endpoint = (2 * pixels + i) * 8;
+        recordWords[endpoint] = differentEndpoint ? 2 : 1;
+        centerRecords[endpoint + 2] = 1;
+        recordWords[endpoint + 3] = 0x3c002800; // Half-float roughness 1/32 and cosine 1.
+        centerRecords.set([current ? slide + 1 : 0, 0, current ? slide : 0, 0], endpoint + 4);
+      }
+      await window.upload(frame, metadata, {centerRecords, centerNormal, roughness, albedo, hdr, motion, id, reflected});
+    }
+    if (window === adaptive) {
+      for (const frame of [0, 1]) {
+        window.setSampleTiles(frame, {width: size, height: size, tileSize: size, baseSamples: 3,
+          targets: new Uint32Array([3])});
+      }
+    }
+    return readCenter(window);
+  }
+  try {
+    const recovered = await render(fixed, true, false, 1);
+    const thin = await render(fixed, true, true, 1);
+    const continuous = await render(fixed, false, false, 1);
+    const bothRoutes = await render(fixed, true, false, 0);
+    const uniformTiles = await render(adaptive, true, false, 1);
+    adaptive.setSampleTiles(0, {width: size, height: size, tileSize: size, baseSamples: 3,
+      targets: new Uint32Array([6])});
+    const extraTiles = await readCenter(adaptive);
+    check(recovered[0] === 2 && recovered[2] > 2 && recovered[2] < 4,
+      `A recovered virtual tap did not use the same-endpoint clamp: ${recovered}`);
+    check(thin[0] === 2 && thin[2] === 2, `A thin reflector accepted silhouette history: ${thin}`);
+    check(continuous[0] < 2 && continuous[2] > 4, `An already accepted virtual tap was clamped: ${continuous}`);
+    check(bothRoutes[0] > 2 && bothRoutes[0] < 4 && bothRoutes[2] > 2 && bothRoutes[2] < 4,
+      `The restored surface and virtual taps did not independently carry their clamped colors: ${bothRoutes}`);
+    check(recovered[1] === 3 && recovered[1] === thin[1] && recovered[1] === continuous[1],
+      `Reflection silhouette handling changed diffuse residual history: ${recovered}, ${thin}, ${continuous}`);
+    check(uniformTiles.every((v, channel) => v === recovered[channel]),
+      `Uniform sample tiles changed reflection restoration: ${uniformTiles}, ${recovered}`);
+    const fixedVirtualWeight = (recovered[2] - 2) / (4 - recovered[2]);
+    const expectedBlue = (2 + 8 * fixedVirtualWeight) / (1 + 2 * fixedVirtualWeight);
+    check(extraTiles[0] === 2 && extraTiles[1] === 4 && Math.abs(extraTiles[2] - expectedBlue) < 1e-5,
+      `Adaptive extra samples changed the clamp or the restored tap vote: ${extraTiles}`);
+    return {recovered, thin, continuous, bothRoutes, uniformTiles, extraTiles};
+  } finally {
+    adaptive.dispose();
+    fixed.dispose();
+  }
 }
 
 async function exerciseOfflineSampleWeights(device: GPUDevice) {
