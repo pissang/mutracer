@@ -501,6 +501,9 @@ with the next eligible plan after an out-of-memory error.
 
 ## Lessons for evaluation
 
+Later flicker and ghosting work, including the rejected approaches, is
+summarized in [Flicker and ghosting findings](./temporal-flicker-ghosting.md).
+
 - Derive a precision gate from the error that the accepted result already
   carried. A tighter threshold without that basis, such as 0.05 px for chain
   landings, blocked a correspondence four times more accurate than the

@@ -96,6 +96,23 @@ fades out as endpoint distance increases from 3% to 20% of reflector depth
 or as the two landings separate from 0.15 to 0.5 pixels. The existing
 virtual chain, endpoint, silhouette and lighting checks still govern reuse.
 
+Reflections of smooth, opaque objects converge quickly, so at high sample
+counts full-weight history mostly blurs them and darkens their highlights.
+The capture marks an endpoint as eligible when it is an opaque, non-transmissive
+standard material whose effective roughness is at most 0.12; a clear coat
+contributes its roughness in proportion to its weight. Each history slot keeps
+one bit per pixel for this, allocated on the first frame above 16 samples.
+Above 16 samples in the source frame, a surface or virtual tap is scaled by
+`16/spp` when the reflector has nonzero roughness and both the current pixel
+and the tap's source pixel are eligible. The history then keeps a constant
+effective sample count while the current frame grows. Adaptive tile weighting
+is applied separately.
+
+On reflectors with roughness up to 0.12 and a finite endpoint, the sparkle
+veto also checks the virtual-image landing in neighboring frames. A reflected
+highlight that moves with the virtual image is then confirmed as a glint
+instead of being clamped as an isolated impulse.
+
 The roughness-dependent weight follows the approach described in
 [Fast Denoising with Self-Stabilizing Recurrent Blurs, slide 58](https://developer.download.nvidia.com/video/gputechconf/gtc/2020/presentations/s22699-fast-denoising-with-self-stabilizing-recurrent-blurs.pdf).
 
