@@ -4,8 +4,8 @@ import {createCaptureReflectionsWGSL} from '../../src/renderer/temporalReflectio
 import {createMixedWindowWGSL} from '../../src/renderer/temporalWindowShader';
 import {createVetoShader} from '../../src/renderer/temporalSparkleShader';
 
-beforeEach(() => vi.stubGlobal('GPUShaderStage', {COMPUTE: 4}));
-afterEach(() => vi.unstubAllGlobals());
+beforeEach(() => { vi.stubGlobal('GPUShaderStage', {COMPUTE: 4}); });
+afterEach(() => { vi.unstubAllGlobals(); });
 
 it.each([false, true])('gives endpoint eligibility its own binding with adaptive tiles (guides=%s)', guides => {
   const shader = makeShaderDataDefinitions(createMixedWindowWGSL(guides, true, 16, false, false, false, true));
