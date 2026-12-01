@@ -387,12 +387,13 @@ fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
     Ok(())
 }
 #[derive(Default)]
-pub(crate) struct OfflineTarget<'a> {
+pub(crate) struct TargetOptions<'a> {
     /// Per-tile sample targets and the tile edge in pixels (4, or 1 for per-pixel targets).
     pub(crate) sample_tiles: Option<(&'a [u32], u32)>,
     pub(crate) pixel_list: bool,
     pub(crate) window: Option<crate::api::RenderWindow>,
     pub(crate) center_material: bool,
+    pub(crate) reflected_metal_guides: bool,
 }
 /// Links context `handle` to the scene of context `owner` as a render target
 /// with its own size, settings, quality flags and camera, restarting its
@@ -407,7 +408,7 @@ pub(crate) fn set_target(
     alpha_blend_strategy: u32,
     camera: &[u8; 128],
     capture_reflections: bool,
-    offline: OfflineTarget<'_>,
+    options: TargetOptions<'_>,
 ) -> Result<()> {
     let snapshot = with_registry(|registry| {
         let (current, source) = target_contexts(registry, handle, owner)?;
@@ -438,8 +439,8 @@ pub(crate) fn set_target(
                 &loss,
                 false,
                 capture_reflections,
-                offline.center_material,
-                offline.window,
+                options.center_material,
+                options.window,
             )
             .map_err(rejected)
     }));
@@ -455,7 +456,7 @@ pub(crate) fn set_target(
             ));
         }
         let scene = ready(source)?;
-        let packet = packet
+        let mut packet = packet
             .unwrap_or_else(|_| {
                 current.failed = true;
                 Err(fail(
@@ -469,12 +470,17 @@ pub(crate) fn set_target(
                 }
                 error
             })?;
+        // The Rust render owns denoiser selection. Patch the shared AOT trace
+        // template before the target caches it for all sampling paths.
+        let offset = layout::ray_uniform::REFLECTED_METAL_GUIDES;
+        packet.trace[offset..offset + 4]
+            .copy_from_slice(&u32::from(options.reflected_metal_guides).to_le_bytes());
         current.publication = Arc::new(());
         let previous = current.target.take();
         current.job = None;
         current.failed = true;
-        let mut target = scene.target_with_list(packet, size, previous, offline.pixel_list)?;
-        if let Some((tiles, tile)) = offline.sample_tiles {
+        let mut target = scene.target_with_list(packet, size, previous, options.pixel_list)?;
+        if let Some((tiles, tile)) = options.sample_tiles {
             scene.set_sample_tiles(&mut target, tiles, tile)?;
         }
         current.target = Some(target);

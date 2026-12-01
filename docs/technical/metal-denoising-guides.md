@@ -25,11 +25,10 @@ denoisers, no denoiser and WebGL keep the original rule: a metal up to
 roughness 0.02 passes the next guide through untinted, rougher metals keep their
 own (see [JNLM](#jnlm)). `RayTraceUniform.reflectedMetalGuides` (a WebGL uniform
 of the same name) selects the rule at run time, so switching does not compile a
-shader; zero is the original rule, which also keeps hosts that never set it,
-such as the native SDK, unchanged. A render restarts accumulation when its rule
-changes. Restarting only the guides would need their own sample count: they are
-normalized by the beauty's count, and normals share storage with the variance
-moments.
+shader. Zero selects the original rule. The native SDK sets the same field
+from its built-in or offline temporal spatial denoiser. A render restarts
+accumulation when its rule changes, since the guides use the beauty's sample
+count and normals share storage with the variance moments.
 
 For a surface with `baseMetalness > 0.98` and transmission at most 0.5:
 

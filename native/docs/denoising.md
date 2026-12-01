@@ -1,13 +1,16 @@
 # Denoising
 
-Denoising never changes a render's accumulation: raw HDR and guide readback keep
-following the samples. Output can differ from the browser library's denoisers.
+Raw HDR and guide readback show the accumulated samples. Denoised output can
+differ from the browser library's denoisers.
 
 ## Denoise a render
 
 Set a built-in backend with `Render::set_denoiser` / `mt_render_set_denoiser`, or a
 [custom filter](#custom-denoisers). The schedule (`DenoiseSchedule` /
 `mt_denoise_schedule`) is Converged (default), Progressive or EverySample.
+See [`Render::set_denoiser`](../host/src/api/render.rs) and
+[`mt_render_set_denoiser`](../include/mutracer-engine.h) for when switching
+denoisers restarts accumulation.
 
 - `converge` denoises after its last sample and waits for the result.
 - With Progressive and EverySample, sampling pauses while a filter runs and the
@@ -176,7 +179,9 @@ matching AMD HIP runtime; see
 
 Create a Rust `TemporalDenoiser` on the render's engine and enable
 `TemporalDenoiser::AOVS` at render resolution. For each frame, update the
-scene, converge with a fresh sample range, and call `push(index, &render)`.
+scene, converge with a fresh sample range using
+[`TemporalDenoiser::converge`](../host/src/api/offline/mod.rs), and call
+`push(index, &render)`.
 Drain ready frames after each push. At the end, call `flush()` until it
 returns `None`. Each `OfflineFrame` keeps its original index. Read the
 denoised image with `read_pixels(false)` or pre-spatial HDR with

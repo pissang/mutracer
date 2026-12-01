@@ -3,7 +3,7 @@ mod gpu;
 mod plan;
 use self::gpu::{Passes, Resource};
 pub use self::plan::{HistoryInvalidation, HistoryRadius, TemporalOptions, TemporalPlan};
-use super::{DisplaySettings, Engine, Image, Render};
+use super::{ConvergeOptions, ConvergeResult, DisplaySettings, Engine, Image, Render, Status};
 use crate::{GpuDevice, Result};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -475,7 +475,57 @@ impl TemporalDenoiser {
         }
         Err("Temporal GPU allocation failed after reducing the plan".into())
     }
-    /// Push a converged render from this engine. Index gaps start a new history epoch.
+    /// Converges a render on the same engine for a subsequent [`Self::push`].
+    /// Uses the temporal stream's spatial filter to select the guides and
+    /// skips the render's own denoiser. See [`Render::converge`] for sampling
+    /// options and errors. A render on a different engine returns
+    /// [`Status::InvalidArgument`].
+    pub fn converge(
+        &self,
+        render: &Render,
+        options: ConvergeOptions,
+    ) -> super::Result<ConvergeResult> {
+        let oidn = self.guide_rule(render)?;
+        render.converge_inner(options, None, Some(oidn))
+    }
+
+    #[doc(hidden)]
+    pub fn experimental_converge_tiles(
+        &self,
+        render: &Render,
+        options: ConvergeOptions,
+        tiles: Vec<u32>,
+    ) -> super::Result<ConvergeResult> {
+        let oidn = self.guide_rule(render)?;
+        render.converge_tiles(options, tiles, Some(oidn))
+    }
+
+    #[doc(hidden)]
+    pub fn experimental_converge_pixels(
+        &self,
+        render: &Render,
+        options: ConvergeOptions,
+        base: u32,
+        targets: Vec<u32>,
+        compact: bool,
+    ) -> super::Result<ConvergeResult> {
+        let oidn = self.guide_rule(render)?;
+        render.converge_pixels(options, base, targets, compact, Some(oidn))
+    }
+
+    fn guide_rule(&self, render: &Render) -> super::Result<bool> {
+        if !Arc::ptr_eq(&self.engine.inner, &render.engine().inner) {
+            return Err(super::error(
+                Status::InvalidArgument,
+                "Temporal convergence needs a render on the same engine",
+            ));
+        }
+        Ok(matches!(self.spatial, TemporalSpatial::Oidn(_)))
+    }
+
+    /// Pushes a converged render from this engine, using its sampled guides.
+    /// Use [`Self::converge`] before pushing to select guides for this stream.
+    /// Index gaps start a new history epoch.
     pub fn push(&mut self, index: u32, render: &Render) -> Result<()> {
         self.check_push()?;
         let capture = super::checked_gpu(&self.engine.inner.gpu, "temporal input capture", || {

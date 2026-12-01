@@ -23,6 +23,13 @@ fn adaptive_preview_includes_filter_latency_before_the_next_camera() {
         },
     )
     .unwrap();
+    render
+        .set_denoiser(Some(DenoiserOptions {
+            backend: crate::oidn_webgpu::BACKEND,
+            schedule: DenoiseSchedule::EverySample,
+            ..Default::default()
+        }))
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while render.samples() == 0 {
         render.refine().unwrap();
@@ -47,11 +54,6 @@ fn adaptive_preview_includes_filter_latency_before_the_next_camera() {
         .with(|state, id| {
             let r = state.renders.get_mut(&id).unwrap();
             r.adaptive.frame.as_mut().unwrap().elapsed_ms = 1.;
-            r.denoise.options = Some(DenoiserOptions {
-                backend: crate::oidn_webgpu::BACKEND,
-                schedule: DenoiseSchedule::EverySample,
-                ..Default::default()
-            });
             r.denoise.worker = Some((1, receive));
             Ok(())
         })
@@ -97,6 +99,17 @@ fn adaptive_oidn_feedback_waits_for_gpu_completion_and_excludes_later_idle() {
         },
     )
     .unwrap();
+    render
+        .set_denoiser(Some(DenoiserOptions {
+            backend: crate::oidn_webgpu::BACKEND,
+            library: Some(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../oidn/weights/rt_hdr_alb_nrm_small.tza"),
+            ),
+            schedule: DenoiseSchedule::EverySample,
+            ..Default::default()
+        }))
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(30);
     while render.samples() == 0 {
         render.refine().unwrap();
@@ -116,17 +129,6 @@ fn adaptive_oidn_feedback_waits_for_gpu_completion_and_excludes_later_idle() {
                 .unwrap()
                 .elapsed_ms)
         })
-        .unwrap();
-    render
-        .set_denoiser(Some(DenoiserOptions {
-            backend: crate::oidn_webgpu::BACKEND,
-            library: Some(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../oidn/weights/rt_hdr_alb_nrm_small.tza"),
-            ),
-            schedule: DenoiseSchedule::EverySample,
-            ..Default::default()
-        }))
         .unwrap();
     while !render.denoise_current().unwrap() {
         assert!(Instant::now() < deadline);

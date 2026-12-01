@@ -87,6 +87,7 @@ fn install_input(render: &Render, size: [u32; 2], images: &[Vec<f32>; 3]) {
                         .collect::<Vec<_>>(),
                 );
             }
+            cancel_denoise(r);
             r.needs_capture = true;
             assert!(capture(r)?);
             Ok(())
@@ -132,6 +133,12 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
         },
     )
     .unwrap();
+    let options = DenoiserOptions {
+        backend: DENOISE_OIDN_WEBGPU,
+        max_tile_size: 512,
+        ..Default::default()
+    };
+    render.set_denoiser(Some(options.clone())).unwrap();
     render.converge(ConvergeOptions::new(1)).unwrap();
     assert_eq!(render.backend().unwrap().0, backend);
     // Both paths consume these exact same immutable means. No resampling or clamp
@@ -141,12 +148,6 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
     assert_eq!(raw, images[0]);
     let raw_guides =
         [PixelKind::Albedo, PixelKind::Normal].map(|k| render.read_pixels(k).unwrap().data);
-    let options = DenoiserOptions {
-        backend: DENOISE_OIDN_WEBGPU,
-        max_tile_size: 512,
-        ..Default::default()
-    };
-    render.set_denoiser(Some(options.clone())).unwrap();
     finish_filter(&render);
     let hdr_filtered = render.read_pixels(PixelKind::Denoised).unwrap().data;
     let before = engine.display().read_rgba8(&render).unwrap().2;
@@ -328,6 +329,13 @@ fn viewer_display_oidn_models_keep_alpha_and_reject_stale_color_settings() {
         },
     )
     .unwrap();
+    render
+        .set_viewer_denoiser(Some(DenoiserOptions {
+            backend: DENOISE_OIDN_WEBGPU,
+            max_tile_size: 512,
+            ..Default::default()
+        }))
+        .unwrap();
     render.converge(ConvergeOptions::new(1)).unwrap();
     install_input(&render, size, &images);
     let raw = render.read_pixels(PixelKind::Hdr).unwrap().data;

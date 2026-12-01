@@ -500,7 +500,8 @@ typedef struct mt_render_denoiser {
 } mt_render_denoiser;
 MT_ENGINE_LAYOUT(mt_render_denoiser, 16 + sizeof(void *));
 int32_t mt_render_denoiser_default(mt_render_denoiser *output);
-/* Replaces the denoiser; NULL disables denoising. Default none. */
+/* Replaces the denoiser; NULL disables denoising. Default none.
+ * Entering or leaving OIDN restarts accumulation at the next update or render. */
 int32_t mt_render_set_denoiser(mt_render render, const mt_render_denoiser *denoiser, char *error, size_t capacity);
 
 /* Custom filters replace built-in denoisers. Worker inputs/output are linear RGBA32F,

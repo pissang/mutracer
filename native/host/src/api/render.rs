@@ -759,6 +759,7 @@ pub(super) struct TargetKey {
     alpha_blend_strategy: AlphaBlendStrategy,
     camera_override: Option<[u8; 128]>,
     capture_reflections: bool,
+    reflected_metal_guides: bool,
     sample_tiles: Option<OfflineSampleTiles>,
     center_material: bool,
 }
@@ -911,6 +912,12 @@ struct Denoise {
     /// Samples of the denoised image and its pixels, bottom row first like L0.
     denoised: Option<(u32, DenoisedImage)>,
     failed: bool,
+}
+
+impl Denoise {
+    fn reflected_metal_guides(&self) -> bool {
+        self.options.is_some() && self.custom.0.is_none()
+    }
 }
 
 pub(super) struct RenderState {
@@ -1246,6 +1253,7 @@ fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
         settings: render.target_settings(render.settings.max_samples, 0),
         camera_override: None,
         capture_reflections: render.settings.capture_reflections,
+        reflected_metal_guides: render.denoise.reflected_metal_guides(),
         sample_tiles: None,
         center_material: false,
     })
@@ -1641,7 +1649,7 @@ fn target_step(
         key.alpha_blend_strategy as u32,
         &camera,
         key.capture_reflections,
-        context::OfflineTarget {
+        context::TargetOptions {
             sample_tiles: key
                 .sample_tiles
                 .as_ref()
@@ -1649,6 +1657,7 @@ fn target_step(
             pixel_list: key.sample_tiles.as_ref().is_some_and(|plan| plan.compact),
             window: key.window,
             center_material: key.center_material,
+            reflected_metal_guides: key.reflected_metal_guides,
         },
     ));
     if result.is_err() {
@@ -2082,6 +2091,13 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     let Some(options) = render.denoise.options.clone() else {
         return Ok(());
     };
+    if !render
+        .published
+        .as_ref()
+        .is_some_and(|key| key.reflected_metal_guides == render.denoise.reflected_metal_guides())
+    {
+        return Ok(());
+    }
     if options.backend == crate::oidn_webgpu::BACKEND {
         state
             .gpu
@@ -2864,6 +2880,7 @@ impl Render {
     /// Replaces the denoiser; `None` disables denoising. Default none. A loaded
     /// OIDN device is kept while the library and backend stay the same;
     /// oidn-webgpu reuses its resources while weights, tiling and size stay the same.
+    /// Entering or leaving OIDN restarts accumulation at the next update or render.
     pub fn set_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
         self.set_denoiser_domain(options, false)
     }
@@ -3150,20 +3167,30 @@ impl Render {
     /// Renders exactly `options.samples` samples, blocking until they complete.
     /// Uses the scene and camera committed by [`Engine::update`] when convergence
     /// begins, waiting for preparation as needed. New input commits interrupt convergence.
-    /// Progress callbacks may use the API; refine on this render is rejected meanwhile.
+    /// Entering or leaving OIDN during convergence returns [`Status::InvalidState`].
+    /// Progress callbacks may use the API. Refinement on this render is rejected meanwhile.
     /// Sampling recovery follows [`Render::refine`]. On an observed Metal queue,
     /// a failed surface AOV, display capture or GPU denoising submission returns
     /// [`Status::ContextFailed`].
     pub fn converge(&self, options: ConvergeOptions) -> Result<ConvergeResult> {
-        self.converge_inner(options, None)
+        self.converge_inner(options, None, None)
     }
 
     /// Converge using top-first 4×4 tile counts in 3..=8. The max is the dispatch count.
     #[doc(hidden)]
     pub fn experimental_converge_tiles(
         &self,
+        options: ConvergeOptions,
+        tiles: Vec<u32>,
+    ) -> Result<ConvergeResult> {
+        self.converge_tiles(options, tiles, None)
+    }
+
+    pub(super) fn converge_tiles(
+        &self,
         mut options: ConvergeOptions,
         tiles: Vec<u32>,
+        offline_oidn: Option<bool>,
     ) -> Result<ConvergeResult> {
         let plan = OfflineSampleTiles {
             base: options.samples,
@@ -3172,7 +3199,7 @@ impl Render {
             compact: false,
         };
         options.samples = plan.counts.iter().copied().max().unwrap_or(0);
-        self.converge_inner(options, Some(plan))
+        self.converge_inner(options, Some(plan), offline_oidn)
     }
 
     /// Experimental per-pixel sample targets, top row first. `base` is the
@@ -3183,10 +3210,21 @@ impl Render {
     #[doc(hidden)]
     pub fn experimental_converge_pixels(
         &self,
+        options: ConvergeOptions,
+        base: u32,
+        targets: Vec<u32>,
+        compact: bool,
+    ) -> Result<ConvergeResult> {
+        self.converge_pixels(options, base, targets, compact, None)
+    }
+
+    pub(super) fn converge_pixels(
+        &self,
         mut options: ConvergeOptions,
         base: u32,
         targets: Vec<u32>,
         compact: bool,
+        offline_oidn: Option<bool>,
     ) -> Result<ConvergeResult> {
         let plan = OfflineSampleTiles {
             base,
@@ -3195,13 +3233,14 @@ impl Render {
             compact,
         };
         options.samples = plan.counts.iter().copied().max().unwrap_or(0);
-        self.converge_inner(options, Some(plan))
+        self.converge_inner(options, Some(plan), offline_oidn)
     }
 
-    fn converge_inner(
+    pub(super) fn converge_inner(
         &self,
         mut options: ConvergeOptions,
         sample_tiles: Option<OfflineSampleTiles>,
+        offline_oidn: Option<bool>,
     ) -> Result<ConvergeResult> {
         self.engine.poll_device();
         if !(1..=MAX_TOTAL_SAMPLES).contains(&options.samples) {
@@ -3249,7 +3288,7 @@ impl Render {
                     || !matches!(plan.tile, 1 | 4)
                     || plan.counts.len() != (columns * rows) as usize
                     || plan.counts.iter().any(|n| !range.contains(n))
-                    || render.denoise.options.is_some()
+                    || (offline_oidn.is_none() && render.denoise.options.is_some())
                     || render.settings.caustics != CausticSettings::default()
                 {
                     return Err(error(
@@ -3259,13 +3298,21 @@ impl Render {
                 }
             }
             key.sample_tiles = sample_tiles;
+            key.reflected_metal_guides = offline_oidn.unwrap_or(key.reflected_metal_guides);
             render.busy = true;
             cancel_denoise(render);
             key.settings = render.target_settings(options.samples, options.sample_sequence_offset);
             key.camera_override = options.camera.map(|c| c.to_bytes());
             Ok(key)
         })?;
-        let result = self.run_converge(&mut options, key, started, timeout, batch);
+        let result = self.run_converge(
+            &mut options,
+            key,
+            started,
+            timeout,
+            batch,
+            offline_oidn.is_some(),
+        );
         let _ = self.with(|state, id| {
             if let Err(e) = &result {
                 if e.status == Status::ContextFailed {
@@ -3320,10 +3367,11 @@ impl Render {
         started: Instant,
         timeout: Duration,
         batch: u32,
+        offline: bool,
     ) -> Result<ConvergeResult> {
         let target = options.samples;
         let cancel = options.cancel.clone();
-        let check = |state: &State| -> Result<()> {
+        let check = |state: &State, id: u64| -> Result<()> {
             if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
                 return Err(error(Status::Cancelled, "Convergence cancelled"));
             }
@@ -3336,11 +3384,19 @@ impl Render {
                     "Engine inputs changed during converge",
                 ));
             }
+            if !offline
+                && state.renders[&id].denoise.reflected_metal_guides() != key.reflected_metal_guides
+            {
+                return Err(error(
+                    Status::InvalidState,
+                    "Denoiser guide rule changed during converge",
+                ));
+            }
             Ok(())
         };
         // Commit (blocking through full preparation), then restart the accumulation.
         self.with(|state, id| {
-            check(state)?;
+            check(state, id)?;
             let render = state.renders.get_mut(&id).unwrap();
             if let Some(flight) = render.job.as_mut() {
                 flight.cancelled = true;
@@ -3375,7 +3431,7 @@ impl Render {
         loop {
             let (samples, done) = wake.during(|| {
                 self.with(|state, id| {
-                    check(state)?;
+                    check(state, id)?;
                     let render = state.renders.get_mut(&id).unwrap();
                     if let Some(event) = observe(render)? {
                         state.sample_events.push((id, event));
@@ -3426,7 +3482,7 @@ impl Render {
         }
         loop {
             let captured = self.with(|state, id| {
-                check(state)?;
+                check(state, id)?;
                 super::checked_gpu(&self.engine.inner.gpu, "display capture", || {
                     capture(state.renders.get_mut(&id).unwrap())
                 })
@@ -3437,7 +3493,7 @@ impl Render {
             std::thread::sleep(Duration::from_micros(200));
         }
         let filtering = self.with(|state, id| Ok(state.renders[&id].denoise.options.is_some()))?;
-        if filtering {
+        if !offline && filtering {
             if let Some(progress) = options.on_progress.as_mut() {
                 progress(ConvergeProgress {
                     stage: ConvergeStage::Denoising,
@@ -3448,7 +3504,7 @@ impl Render {
             loop {
                 self.engine.poll_device();
                 let done = self.with(|state, id| {
-                    check(state)?;
+                    check(state, id)?;
                     super::checked_gpu(&self.engine.inner.gpu, "converge denoising", || {
                         denoise(state, id, true)
                     })?;
@@ -3905,7 +3961,8 @@ impl Render {
     /// denoised image is of the current samples. Needs a denoiser
     /// ([`Render::set_denoiser`] or [`Render::set_custom_denoiser`]). CPU filter
     /// input readback and first-use GPU filter preparation may block; the call
-    /// does not wait for filtering to complete.
+    /// does not wait for filtering to complete. After the guide rule changes,
+    /// returns false until the render has sampled with the new rule.
     pub fn denoise_current(&self) -> Result<bool> {
         self.with(|state, id| {
             if state.renders[&id].denoise.options.is_none() || !collect(state, id)? {
@@ -4208,6 +4265,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
                         && published.alpha_blend_strategy == key.alpha_blend_strategy
                         && published.settings == key.settings
                         && published.capture_reflections == key.capture_reflections
+                        && published.reflected_metal_guides == key.reflected_metal_guides
                         && published.center_material == key.center_material
                         && published.window == key.window
                         && published.sample_tiles == key.sample_tiles
@@ -4378,6 +4436,98 @@ fn render_window_aligns_padding_and_keeps_requested_top_first_crop() {
             ..edge_region
         }
     );
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires a real GPU"]
+fn denoiser_guide_rule_restarts_only_when_oidn_selection_changes() {
+    use super::tests::{finish, lit_scene};
+    use super::{Backend, EngineOptions, JnlmOptions, TemporalDenoiser, TemporalSpatial};
+
+    let _test = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Software,
+    })
+    .unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            size: RenderSize::Fixed {
+                width: 16,
+                height: 12,
+            },
+            max_samples: 2,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let oidn = DenoiserOptions {
+        backend: DENOISE_OIDN_WEBGPU,
+        ..Default::default()
+    };
+    let assert_published = |samples, reflected| {
+        assert_eq!(render.samples(), samples);
+        let state = engine.lock();
+        let key = state.renders[&render.id()].published.as_ref().unwrap();
+        assert_eq!(key.reflected_metal_guides, reflected);
+    };
+
+    assert_eq!(finish(&render), RenderStatus::Finished);
+    render
+        .set_jnlm_display_filter(Some(JnlmOptions::default()))
+        .unwrap();
+    engine.update().unwrap();
+    assert_published(2, false);
+
+    render.set_denoiser(Some(oidn.clone())).unwrap();
+    assert!(!render.denoise_current().unwrap());
+    engine.update().unwrap();
+    assert_published(0, true);
+    assert_eq!(finish(&render), RenderStatus::Finished);
+
+    for (backend, library, schedule) in [
+        (1, None, DenoiseSchedule::Converged),
+        (
+            DENOISE_OIDN_WEBGPU,
+            Some("different-weights.tza".into()),
+            DenoiseSchedule::Progressive,
+        ),
+    ] {
+        render
+            .set_denoiser(Some(DenoiserOptions {
+                backend,
+                library,
+                schedule,
+                ..Default::default()
+            }))
+            .unwrap();
+        engine.update().unwrap();
+        assert_published(2, true);
+    }
+
+    render.set_denoiser(None).unwrap();
+    engine.update().unwrap();
+    assert_published(0, false);
+    assert_eq!(finish(&render), RenderStatus::Finished);
+    render.set_jnlm_display_filter(None).unwrap();
+    engine.update().unwrap();
+    assert_published(2, false);
+
+    let temporal =
+        TemporalDenoiser::new(&engine, Default::default(), TemporalSpatial::Oidn(None)).unwrap();
+    temporal.converge(&render, ConvergeOptions::new(2)).unwrap();
+    assert_published(2, true);
+    assert!(render.denoise_report().is_none());
+
+    render.set_denoiser(Some(oidn)).unwrap();
+    let temporal =
+        TemporalDenoiser::new(&engine, Default::default(), TemporalSpatial::None).unwrap();
+    temporal.converge(&render, ConvergeOptions::new(2)).unwrap();
+    assert_published(2, false);
+    assert!(render.denoise_report().is_none());
 }
 
 #[cfg(test)]

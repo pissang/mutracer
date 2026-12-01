@@ -375,6 +375,7 @@ fn supplement_frame(
             base_max,
             targets,
             supplement.compact,
+            &stream.filter,
         )?;
     }
     let trace_ms = traced.elapsed().as_secs_f64() * 1000.;
@@ -1071,13 +1072,6 @@ impl Session {
                 let mut supplement_report = None;
                 let image = if settings.denoise == Denoise::Temporal {
                     let base_started = Instant::now();
-                    match (supplement, &need_map) {
-                        (Some(s), Some(map)) if s.mode == SupplementMode::History => {
-                            let counts = map.iter().map(|&n| settings.spp + u32::from(n)).collect();
-                            renderer.converge_pixels(settings, frame, 0, settings.spp, counts)?
-                        }
-                        _ => renderer.converge_with_tiles(settings, frame, tiles)?,
-                    }
                     if self.temporal.is_none() {
                         let mut filter = config
                             .start_with_planar(&renderer.engine, overrides.experimental_planar)?;
@@ -1105,6 +1099,18 @@ impl Session {
                         });
                     }
                     let stream = self.temporal.as_mut().unwrap();
+                    match (supplement, &need_map) {
+                        (Some(s), Some(map)) if s.mode == SupplementMode::History => {
+                            let counts = map.iter().map(|&n| settings.spp + u32::from(n)).collect();
+                            renderer.converge_pixels(settings, frame, counts, &stream.filter)?;
+                        }
+                        _ => renderer.converge_with_tiles(
+                            settings,
+                            frame,
+                            tiles,
+                            Some(&stream.filter),
+                        )?,
+                    }
                     if config.cuts_at(frame, stream.last_time, t) {
                         stream.filter.cut();
                     }

@@ -517,13 +517,14 @@ impl Renderer {
         }
     }
     pub fn converge(&self, settings: Settings, frame: u32) -> Result<()> {
-        self.converge_with_tiles(settings, frame, None)
+        self.converge_with_tiles(settings, frame, None, None)
     }
     pub fn converge_with_tiles(
         &self,
         settings: Settings,
         frame: u32,
         tiles: Option<Vec<u32>>,
+        temporal: Option<&api::TemporalDenoiser>,
     ) -> Result<()> {
         let mut options = self
             .render
@@ -538,10 +539,13 @@ impl Renderer {
         }
         let mut converge = api::ConvergeOptions::new(settings.spp);
         converge.sample_sequence_offset = settings.offset(frame, "/output")?;
-        if let Some(tiles) = tiles {
-            self.render.experimental_converge_tiles(converge, tiles)
-        } else {
-            self.render.converge(converge)
+        match (temporal, tiles) {
+            (Some(filter), Some(tiles)) => {
+                filter.experimental_converge_tiles(&self.render, converge, tiles)
+            }
+            (Some(filter), None) => filter.converge(&self.render, converge),
+            (None, Some(tiles)) => self.render.experimental_converge_tiles(converge, tiles),
+            (None, None) => self.render.converge(converge),
         }
         .map_err(|e| Error::gpu(e.to_string()))?;
         if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
@@ -564,11 +568,10 @@ impl Renderer {
         &self,
         settings: Settings,
         frame: u32,
-        extra: u32,
-        base: u32,
         targets: Vec<u32>,
+        temporal: &api::TemporalDenoiser,
     ) -> Result<()> {
-        converge_pixels(&self.render, settings, frame, extra, base, targets, false)
+        converge_pixels(&self.render, settings, frame, 0, targets, false, temporal)
     }
 
     /// A render on this engine for experimental supplemental samples. It keeps
@@ -610,8 +613,9 @@ impl Renderer {
         offset: u32,
         targets: Vec<u32>,
         compact: bool,
+        temporal: &api::TemporalDenoiser,
     ) -> Result<()> {
-        converge_pixels(render, settings, frame, offset, settings.spp, targets, compact)
+        converge_pixels(render, settings, frame, offset, targets, compact, temporal)
     }
 
     pub(crate) fn graph_warnings(&self, targets: &[MaterialGraphTarget]) -> Vec<Warning> {
@@ -638,9 +642,9 @@ fn converge_pixels(
     settings: Settings,
     frame: u32,
     extra: u32,
-    base: u32,
     targets: Vec<u32>,
     compact: bool,
+    temporal: &api::TemporalDenoiser,
 ) -> Result<()> {
     let mut options = render.settings().map_err(|e| Error::gpu(e.to_string()))?;
     let seed = settings.seed(frame);
@@ -650,13 +654,13 @@ fn converge_pixels(
             .set_settings(options)
             .map_err(|e| Error::gpu(e.to_string()))?;
     }
-    let mut converge = api::ConvergeOptions::new(base);
+    let mut converge = api::ConvergeOptions::new(settings.spp);
     converge.sample_sequence_offset = settings
         .offset(frame, "/output")?
         .checked_add(extra)
         .ok_or_else(|| Error::validation("/output", "Sample sequence offset overflows", ""))?;
-    render
-        .experimental_converge_pixels(converge, base, targets, compact)
+    temporal
+        .experimental_converge_pixels(render, converge, settings.spp, targets, compact)
         .map_err(|e| Error::gpu(e.to_string()))?;
     Ok(())
 }
@@ -708,7 +712,7 @@ pub fn still(args: Still, worker: bool) -> Result<()> {
             .configure_capture(&renderer.render, settings.denoise)?;
         let mut stream = input.shot.output.temporal.start(&renderer.engine)?;
         renderer.prepare_shot(&mut input, settings, args.t, None)?;
-        renderer.converge(settings, frame)?;
+        renderer.converge_with_tiles(settings, frame, None, Some(&stream))?;
         crate::temporal::push(&mut stream, frame, &renderer.render)?;
         let finished = crate::temporal::flush(&mut stream)?
             .ok_or_else(|| Error::gpu("Missing still frame"))?;
@@ -1054,7 +1058,7 @@ fn temporal_sequence(
             f64::from(i) / f64::from(settings.fps),
             None,
         )?;
-        renderer.converge(settings, i)?;
+        renderer.converge_with_tiles(settings, i, None, Some(&stream))?;
         if config.cuts_at(
             i,
             (f64::from(i) - 1.) / f64::from(settings.fps),

@@ -279,7 +279,11 @@ fn render_offline_sequence() {
         } else {
             (1 << 22) + i * 1024 + if spp == 256 { 1 << 22 } else { 0 }
         };
-        render.converge(options).unwrap();
+        if control.is_some() {
+            render.converge(options).unwrap();
+        } else {
+            denoiser.converge(&render, options).unwrap();
+        }
         if control.is_some() {
             std::fs::write(
                 output.join(format!("frame_{i:04}.png")),
