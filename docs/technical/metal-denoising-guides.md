@@ -33,8 +33,6 @@ guide = mix(own guide, guide of the next guide-setting hit, w)
   metals before it.
 - The blended normal is normalized; if it nearly cancels, the first blending
   metal's own normal is used.
-- Paths that end before a guide-setting hit (miss, depth limit, roulette) keep
-  the first-hit guide.
 - Dielectrics, partly metallic surfaces and glass are unchanged.
 
 The blend state lives in `RayTraceAuxiliary` next to the guides, so alpha
@@ -63,6 +61,10 @@ small.
 
 ## Limits
 
+- A path that ends before the next guide-setting hit (it reaches the
+  environment, Russian roulette ends it, or the depth limit marks the guide as
+  sampled) drops the shares blended so far and keeps the first-hit guide: the
+  primary surface's own, untinted base color and normal.
 - Reflected guides change with the sampled reflection direction, so a rough
   metal at partial weight has a noisier guide than its own.
 - Where a metal reflects a surface facing back at it (a head-on view of a ball
