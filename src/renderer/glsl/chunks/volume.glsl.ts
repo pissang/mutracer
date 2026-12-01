@@ -180,6 +180,7 @@ ${sharePrefix ? /* glsl */ `  int spSlot = spCall++;
         outAux.albedo = mat.transmissionWeight > 0.5 ? vec3(1.0) : mat.baseColor;
         outAux.normal = dot(si.normal, si.position - vec3(viewInv[3])) > 0.0 ? -si.normal : si.normal;
         si.albedoSampled = mat.transmissionWeight > 0.5;
+        resetMetalGuide(outAux);
       }
     }
 ${sharePrefix ? /* glsl */ `    query = true;

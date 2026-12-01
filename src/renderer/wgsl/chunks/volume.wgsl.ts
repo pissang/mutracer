@@ -212,6 +212,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
         (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
         (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
         si.albedoSampled = ma.transmissionWeight > 0.5;
+        resetMetalGuide(outAux);
       }
     }
     query = true;
@@ -294,6 +295,7 @@ fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> 
     (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
     (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
     si.albedoSampled = ma.transmissionWeight > 0.5;
+    resetMetalGuide(outAux);
   }
   if (si.hit && ma.materialType == SHADOW_CATCHER) {
     (*outAux).albedo = vec3f(1.0);
@@ -304,10 +306,12 @@ fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> 
   if (si.hit) { maximum = distance(si.position, ray.o); }
   let originalAux = *outAux;
   let guideTr = ${hasVolumeNoise ? 'select(1.0, 0.0, volumeHasDensity(ray, maximum))' : 'volumeTransmittance(ray, maximum)'};
-  // Rough surfaces/glass already have a stable fallback. Delta and coverage
-  // paths need their ordinary continuation even when volumes scatters before it.
+  // Rough surfaces/glass already have a stable fallback. Coverage paths and
+  // metals that blend in their reflected guide need their ordinary
+  // continuation even when volumes scatters before it; the replay without
+  // volumes applies the same metal guide blend as the surface integrator.
   let replayGuides = guideTr < 1.0 && si.hit && !si.albedoSampled &&
-    (ma.alpha < 1.0 || (ma.specularRoughness <= 0.02 && ma.baseMetalness > 0.98));
+    (ma.alpha < 1.0 || metalGuideWeight(ma.specularRoughness, ma.baseMetalness) > 0.0);
   let wavelengthSample = sample1D(CAMERA_WAVELENGTH);
   let rng = s0; let counter = hashedCounter;
   let single = rtUniform.dispersionWavelengths == 1;

@@ -70,6 +70,12 @@ culled single-sided backfaces in front of a lit, shadowed quad in several
 traversal orders and expects the HDR, guides and depth of the quad alone; it
 sets `window.backfaceResult` with any failures.
 
+[`gpu/metalGuides.html`](./gpu/metalGuides.html) (and `?webgl`) renders metal
+spheres of several roughness values inside a one-color box and checks the
+denoising guide albedo and normal against the
+[metal guide rule](../docs/technical/metal-denoising-guides.md); it sets
+`window.metalGuideResult` with any failures.
+
 [`gpu/shaderSource.html`](./gpu/shaderSource.html) exposes
 `shaderSourceTests.capture(layout, postProcess)` for before/after comparisons.
 It uses four OpenPBR layer materials, four background configurations, Sobol

@@ -137,7 +137,30 @@ struct RayTraceAuxiliary {
   bool isBlank;
   // The primary ray hit a shadow catcher, whose sample the catcher pass owns.
   bool isShadowCatcher;
+  // Guide search through near-specular metals (docs/technical/metal-denoising-guides.md):
+  // F0 tint of the metals passed so far, the share still owed to the next
+  // guide-setting hit, the guides already blended in, and the first blending
+  // metal's own normal as a fallback.
+  vec3 guideTint;
+  float guideRemain;
+  vec3 guideBlendAlbedo;
+  vec3 guideBlendNormal;
+  vec3 guideOwnNormal;
 };
+
+void resetMetalGuide(inout RayTraceAuxiliary aux) {
+  aux.guideTint = vec3(1.0);
+  aux.guideRemain = 1.0;
+  aux.guideBlendAlbedo = vec3(0.0);
+  aux.guideBlendNormal = vec3(0.0);
+  aux.guideOwnNormal = vec3(0.0);
+}
+
+// Share of a metal's guide taken from the surface it reflects: 1 for
+// near-mirrors, fading to its own guide between roughness 0.08 and 0.20.
+float metalGuideWeight(float roughness, float metalness) {
+  return metalness > 0.98 ? 1.0 - smoothstep(0.08, 0.20, roughness) : 0.0;
+}
 
 ${sharePrefix ? spectralPrefixGlsl + prefixCheckpoint('spSurface', surfacePrefix) : ''}void ${sharePrefix ? 'shadeSurfaceVertex' : 'bounce'}(inout Path path, inout int depth, inout SurfaceInteraction si, inout OpenPbrResolvedMaterial mat, inout RayTraceAuxiliary outAux${sharePrefix ? ', out bool sampleIgnored' : ''}) {${sharePrefix ? '\n  sampleIgnored = false;' : ''}
   samplingBounce = uint(max(depth, 0));
@@ -254,16 +277,36 @@ ${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
   if (!si.albedoSampled && !sampleIgnored) {
     // Select denoising guides.
     if ((mat.materialType == STANDARD || mat.materialType == UNLIT) &&
-      !(mat.transmissionWeight > 0.5 ||
-        (mat.specularRoughness <= 0.02 && mat.baseMetalness > 0.98))) {
+      !(mat.transmissionWeight > 0.5)) {
       // Alpha-blended decals can be skipped stochastically. In that case keep
       // looking for the first useful rough-surface guide behind the decal,
       // even though it is reached after depth zero.
-      outAux.albedo = mat.baseColor;
-      outAux.normal = dot(si.normal, si.position - vec3(viewInv[3])) > 0.0
+      vec3 ownNormal = dot(si.normal, si.position - vec3(viewInv[3])) > 0.0
         ? -si.normal
         : si.normal;
-      si.albedoSampled = true;
+      float w = metalGuideWeight(mat.specularRoughness, mat.baseMetalness);
+      if (w <= 0.0 && outAux.guideRemain >= 1.0) {
+        outAux.albedo = outAux.guideTint * mat.baseColor;
+        outAux.normal = ownNormal;
+        si.albedoSampled = true;
+      } else {
+        if (w < 1.0) {
+          if (outAux.guideRemain >= 1.0) outAux.guideOwnNormal = ownNormal;
+          float share = outAux.guideRemain * (1.0 - w);
+          outAux.guideBlendAlbedo += share * outAux.guideTint * mat.baseColor;
+          outAux.guideBlendNormal += share * ownNormal;
+          outAux.guideRemain *= w;
+        }
+        if (w > 0.0) {
+          // The reflected guide is seen through this metal's F0.
+          outAux.guideTint *= mat.specularWeight * mat.baseWeight * mat.baseColor;
+        } else {
+          vec3 n = outAux.guideBlendNormal;
+          outAux.albedo = outAux.guideBlendAlbedo;
+          outAux.normal = dot(n, n) > 1e-8 ? normalize(n) : outAux.guideOwnNormal;
+          si.albedoSampled = true;
+        }
+      }
     }
     if (depth > 4) {
       si.albedoSampled = true;
@@ -560,6 +603,7 @@ vec4 integrateOnePath(SurfaceInteraction si, Ray ray, OpenPbrResolvedMaterial ma
       ? -backSi.normal
       : backSi.normal;
     backSi.albedoSampled = backMat.transmissionWeight > 0.5;
+    resetMetalGuide(backAux);
   }
   vec4 back = integrateOnePathSample(backSi, backRay, backMat, backAux);
   if (coverage <= 0.0) {
@@ -610,6 +654,7 @@ ${sharePrefix ? '  if (spChannel == 1) {\n' : ''}  intersectScene(ray, si, false
 
   // Keep a clean first-hit fallback for denoising. Glass retains this stable
   // guide; other delta paths may replace it at their first non-delta hit.
+  resetMetalGuide(outAux);
   if (si.hit && (mat.materialType == STANDARD || mat.materialType == UNLIT)) {
     outAux.albedo = mat.transmissionWeight > 0.5 ? vec3(1.0) : mat.baseColor;
     outAux.normal = dot(si.normal, si.position - vec3(viewInv[3])) > 0.0
