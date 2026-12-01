@@ -91,6 +91,8 @@ export default function createRayTraceFragmentShader(...options: unknown[]) {
     projectionInv: Shader.uniform('mat4'),
     viewInv: Shader.uniform('mat4'),
     transmissiveOutputAlphaMin: Shader.uniform('float'),
+    // Selects the OIDN metal guide rule (docs/technical/metal-denoising-guides.md).
+    reflectedMetalGuides: Shader.uniform('bool', false),
     openPbrEnergyLut: Shader.uniform('sampler2D'),
 
     viewportSize: Shader.uniform('vec2'),
@@ -156,10 +158,13 @@ void resetMetalGuide(inout RayTraceAuxiliary aux) {
   aux.guideOwnNormal = vec3(0.0);
 }
 
-// Share of a metal's guide taken from the surface it reflects: 1 for
-// near-mirrors, fading to its own guide between roughness 0.08 and 0.20.
+// Share of a metal's guide taken from the surface it reflects. The OIDN rule
+// is 1 for near-mirrors and fades to the metal's own guide between roughness
+// 0.08 and 0.20; the original rule passes through only mirrors up to 0.02.
 float metalGuideWeight(float roughness, float metalness) {
-  return metalness > 0.98 ? 1.0 - smoothstep(0.08, 0.20, roughness) : 0.0;
+  if (!(metalness > 0.98)) return 0.0;
+  if (!reflectedMetalGuides) return roughness <= 0.02 ? 1.0 : 0.0;
+  return 1.0 - smoothstep(0.08, 0.20, roughness);
 }
 
 ${sharePrefix ? spectralPrefixGlsl + prefixCheckpoint('spSurface', surfacePrefix) : ''}void ${sharePrefix ? 'shadeSurfaceVertex' : 'bounce'}(inout Path path, inout int depth, inout SurfaceInteraction si, inout OpenPbrResolvedMaterial mat, inout RayTraceAuxiliary outAux${sharePrefix ? ', out bool sampleIgnored' : ''}) {${sharePrefix ? '\n  sampleIgnored = false;' : ''}
@@ -298,8 +303,8 @@ ${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
           outAux.guideRemain *= w;
         }
         if (w > 0.0) {
-          // The reflected guide is seen through this metal's F0.
-          outAux.guideTint *= mat.specularWeight * mat.baseWeight * mat.baseColor;
+          // The OIDN rule sees the reflected guide through this metal's F0.
+          if (reflectedMetalGuides) outAux.guideTint *= mat.specularWeight * mat.baseWeight * mat.baseColor;
         } else {
           vec3 n = outAux.guideBlendNormal;
           outAux.albedo = outAux.guideBlendAlbedo;

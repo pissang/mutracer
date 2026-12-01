@@ -15,6 +15,8 @@ function makeRayTraceUniformCore(RayTraceUniformValues: ArrayBuffer) {
   const RayTraceUniformViews = {
     outputSize: new Float32Array(RayTraceUniformValues, 0, 2),
     sampleCount: new Float32Array(RayTraceUniformValues, 8, 1),
+    // Zero keeps the original metal guide rule, also for hosts that never set it.
+    reflectedMetalGuides: new Uint32Array(RayTraceUniformValues, 12, 1),
     scaleOffset: new Float32Array(RayTraceUniformValues, 16, 4),
     lightsCount: new Int32Array(RayTraceUniformValues, 32, 1),
     transmissiveOutputAlphaMin: new Float32Array(RayTraceUniformValues, 36, 1),

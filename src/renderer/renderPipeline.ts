@@ -15,6 +15,8 @@ export interface TraceSettings {
   caustics?: import('../Render.js').CausticSettings;
   alphaBlendStrategy: AlphaBlendStrategy; samplingPattern: SamplingPattern; maxSamples: number;
   timeBudgetMs: number; maxTiles: number; batchSamples: boolean;
+  /** Metal guide rule: true blends near-specular metals toward their reflection (OIDN); default false. */
+  reflectedMetalGuides?: boolean;
 }
 export interface DisplaySettings {
   toneMapping: ToneMappingParams;

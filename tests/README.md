@@ -72,8 +72,8 @@ sets `window.backfaceResult` with any failures.
 
 [`gpu/metalGuides.html`](./gpu/metalGuides.html) (and `?webgl`) renders metal
 spheres of several roughness values inside a one-color box and checks the
-denoising guide albedo and normal against the
-[metal guide rule](../docs/technical/metal-denoising-guides.md); it sets
+denoising guide albedo and normal against both
+[metal guide rules](../docs/technical/metal-denoising-guides.md); it sets
 `window.metalGuideResult` with any failures.
 
 [`gpu/shaderSource.html`](./gpu/shaderSource.html) exposes

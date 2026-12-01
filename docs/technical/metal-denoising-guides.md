@@ -19,6 +19,18 @@ at roughness 0.04 still had a flat guide.
 
 ## Rule
 
+The rule below applies when OIDN filters the render: the render's own OIDN
+denoiser, or the spatial OIDN of an attached temporal denoiser. JNLM, custom
+denoisers, no denoiser and WebGL keep the original rule: a metal up to
+roughness 0.02 passes the next guide through untinted, rougher metals keep their
+own (see [JNLM](#jnlm)). `RayTraceUniform.reflectedMetalGuides` (a WebGL uniform
+of the same name) selects the rule at run time, so switching does not compile a
+shader; zero is the original rule, which also keeps hosts that never set it,
+such as the native SDK, unchanged. A render restarts accumulation when its rule
+changes. Restarting only the guides would need their own sample count: they are
+normalized by the beauty's count, and normals share storage with the variance
+moments.
+
 For a surface with `baseMetalness > 0.98` and transmission at most 0.5:
 
 ```
@@ -58,6 +70,18 @@ the frame-difference gain without raising HDR error, with less guide noise than
 a hard switch at 0.20. The F0 tint keeps a colored metal's guide close to its
 color instead of the reflected surfaces' color; its effect on image error was
 small.
+
+## JNLM
+
+JNLM keeps the original rule. On the chrome ball of the promotional shot, the
+reflected guides made JNLM clearly worse at 16 and 3 spp on both backends: the
+frame-to-frame difference inside the ball rose by several code values (most at
+3 spp, where the display error against the reference also rose by about a
+sixth), and only the silhouette improved. JNLM weighs neighbors by relative albedo
+and normal differences and remodulates its result by the albedo guide. Reflected
+guides vary with the sampled reflection direction, so at low sample counts they
+both stop JNLM from averaging and carry their noise back into the color. OIDN
+was trained with noisy guides and does not show this.
 
 ## Limits
 

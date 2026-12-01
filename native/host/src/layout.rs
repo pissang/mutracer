@@ -307,6 +307,7 @@ pub mod format {
 pub mod ray_uniform {
     pub const OUTPUT_SIZE: usize = 0;
     pub const SAMPLE_COUNT: usize = 8;
+    pub const REFLECTED_METAL_GUIDES: usize = 12;
     pub const SCALE_OFFSET: usize = 16;
     pub const LIGHTS_COUNT: usize = 32;
     pub const TRANSMISSIVE_OUTPUT_ALPHA_MIN: usize = 36;

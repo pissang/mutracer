@@ -247,7 +247,8 @@ export default class Render {
    * Replaces the denoising configuration; null disables denoising. Invalid options throw synchronously
    * before replacing any state. Resolves when the filter is ready to use (after OIDN weights load) or this
    * configuration is replaced; rejects when loading fails. An equal configuration returns the current
-   * promise without reloading.
+   * promise without reloading. OIDN uses different metal denoising guides, so switching between OIDN and
+   * another type or null restarts accumulation; other changes keep the samples.
    */
   setDenoiser(options: DenoiserOptions | null): Promise<void> {
     if (options !== null) validateDenoiserOptions(options);
@@ -298,6 +299,7 @@ export default class Render {
   private _filterPending?: Promise<void>;
   private _temporalAovs?: readonly AovKind[];
   private _temporalReflections = false;
+  private _temporalReflectedGuides = false;
   private _lastConvergeCamera?: Camera;
   private _lastSequenceOffset?: number;
   private _lastSampleTiles?: OfflineSampleTiles;
@@ -395,15 +397,17 @@ export default class Render {
     this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline);
   }
   /** @internal Register hidden AOV inputs without changing Render.aovs. */
-  _attachTemporal(aovs: readonly AovKind[], reflectionMotion = false) {
+  _attachTemporal(aovs: readonly AovKind[], reflectionMotion = false, oidn = false) {
     if (this._temporalAovs) throw new Error('This render is already attached to a temporal denoiser.');
     const request = this._temporalAovs = Object.freeze([...aovs]);
     this._temporalReflections = reflectionMotion;
+    this._temporalReflectedGuides = oidn;
     this.restart();
     return () => {
       if (this._temporalAovs !== request) return;
       this._temporalAovs = undefined;
       this._temporalReflections = false;
+      this._temporalReflectedGuides = false;
       this.restart();
     };
   }
@@ -561,7 +565,17 @@ export default class Render {
     }
     settings.batchSamples = this._refineOptions?.batchSamples ?? settings.batchSamples;
     settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(this._temporalAovs ?? [])])];
+    settings.reflectedMetalGuides = this._reflectedMetalGuides();
     return settings;
+  }
+  /**
+   * @internal Guides follow the denoiser that filters this render's samples: an
+   * attached temporal denoiser, otherwise this render's own. Only OIDN uses
+   * reflected metal guides; JNLM and custom filters keep the original rule.
+   */
+  _reflectedMetalGuides() {
+    if (this._engine.backend !== 'webgpu') return false;
+    return this._temporalAovs ? this._temporalReflectedGuides : this._denoiserOptions?.type === 'oidn';
   }
   private _synchronize(sampleCap = this.maxSamples, offline = false) {
     this._validate();
@@ -570,7 +584,8 @@ export default class Render {
     if (!target) return;
     const settings = this._settings(sampleCap), size = this._size();
     const raster = 'fullWidth' in size ? size : undefined;
-    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '');
+    // A guide rule change restarts accumulation so the two rules never mix.
+    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '') + (settings.reflectedMetalGuides ? ':reflected-guides' : '');
     const inputs = this._engine._inputs;
     target.setTemporalReflections?.(this._temporalReflections);
     target.configure(settings); target.activate();

@@ -1,9 +1,12 @@
 # Denoising
 
 MuTracer has two built-in denoisers that use albedo and normal guides.
-Smooth metals and mirrors (roughness below 0.20) take their guides from the
-surface they reflect, tinted by the metal color, so reflections stay sharp after
-denoising ([design note](./technical/metal-denoising-guides.md)).
+With OIDN, smooth metals and mirrors (roughness below 0.20) take their guides
+from the surface they reflect, tinted by the metal color, so reflections stay
+sharp after denoising. JNLM, custom denoisers and no denoiser keep the metal's
+own guide above roughness 0.02. Switching between OIDN and any other choice
+restarts accumulation; an attached temporal denoiser's spatial denoiser decides
+for its render ([design note](./technical/metal-denoising-guides.md)).
 
 - **JNLM**: a built-in joint non-local means filter, on WebGPU and
   WebGL 2. It needs no weight download. WebGPU downloads the filter on first use,

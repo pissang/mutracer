@@ -369,10 +369,13 @@ fn resetMetalGuide(aux: ptr<function, RayTraceAuxiliary>) {
   (*aux).guideOwnNormal = vec3f(0.0);
 }
 
-// Share of a metal's guide taken from the surface it reflects: 1 for
-// near-mirrors, fading to its own guide between roughness 0.08 and 0.20.
+// Share of a metal's guide taken from the surface it reflects. The OIDN rule
+// is 1 for near-mirrors and fades to the metal's own guide between roughness
+// 0.08 and 0.20; the original rule passes through only mirrors up to 0.02.
 fn metalGuideWeight(roughness: f32, metalness: f32) -> f32 {
-  return select(0.0, 1.0 - smoothstep(0.08, 0.20, roughness), metalness > 0.98);
+  if (!(metalness > 0.98)) { return 0.0; }
+  if (rtUniform.reflectedMetalGuides == 0u) { return select(0.0, 1.0, roughness <= 0.02); }
+  return 1.0 - smoothstep(0.08, 0.20, roughness);
 }
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
@@ -534,8 +537,10 @@ ${queryPoints ? /* wgsl */ `  }
             (*outAux).guideRemain *= w;
           }
           if (w > 0.0) {
-            // The reflected guide is seen through this metal's F0.
-            (*outAux).guideTint *= (*ma).specularWeight * (*ma).baseWeight * (*ma).baseColor;
+            // The OIDN rule sees the reflected guide through this metal's F0.
+            if (rtUniform.reflectedMetalGuides != 0u) {
+              (*outAux).guideTint *= (*ma).specularWeight * (*ma).baseWeight * (*ma).baseColor;
+            }
           } else {
             let n = (*outAux).guideBlendNormal;
             (*outAux).albedo = (*outAux).guideBlendAlbedo;

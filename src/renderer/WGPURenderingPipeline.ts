@@ -1742,6 +1742,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     if (execution) {
       rayTracePass.setClamping(execution.clamping);
       rayTracePass.setTransmissiveOutputAlphaMin(execution.transmissiveOutputAlphaMin);
+      rayTracePass.setReflectedMetalGuides(!!execution.reflectedMetalGuides);
     }
   }
 

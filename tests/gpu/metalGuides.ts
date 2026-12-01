@@ -6,8 +6,9 @@ import {
 
 // A metal sphere inside a closed one-color box, so every reflection direction
 // has a known guide.
-// The guide of a near-specular metal is blended toward the reflected surface's
-// guide, tinted by the metal's F0: w = 1 - smoothstep(0.08, 0.20, roughness).
+// With OIDN, the guide of a near-specular metal is blended toward the reflected
+// surface's guide, tinted by the metal's F0: w = 1 - smoothstep(0.08, 0.20,
+// roughness). Other denoisers pass untinted through mirrors up to 0.02 only.
 const size = 3;
 type Color = [number, number, number];
 const back: Color = [.2, .5, .8];
@@ -46,6 +47,10 @@ export async function capture() {
   const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
   const width = 8;
   const render = new Render(engine, {width, height: width, bounces: 2, bevel: false});
+  // Selects the rule directly: this page checks guides, not OIDN, and WebGL has
+  // no OIDN to select the reflected rule otherwise.
+  let reflected = false;
+  (render as unknown as {_reflectedMetalGuides(): boolean})._reflectedMetalGuides = () => reflected;
   // The central pixels see only the sphere; reflections near the center return
   // to the wall behind the camera.
   const camera = new Camera({projection: 'orthographic', left: -.25, right: .25, bottom: -.25, top: .25});
@@ -57,7 +62,9 @@ export async function capture() {
   const results: Record<string, {albedo: number[]; normal: number[]; expectedAlbedo: number[]}> = {};
   try {
     const info = await engine.init();
-    for (const test of cases) {
+    for (const rule of ['reflected', 'original'] as const) for (const test of cases) {
+      reflected = rule === 'reflected';
+      const name = `${rule} ${test.name}`;
       const metalness = test.metalness ?? 1;
       const sphere = new Mesh(createSphereGeometry(), new OpenPBRMaterial({
         baseColor: gold, baseMetalness: metalness, specularRoughness: test.roughness, specularWeight: test.specularWeight
@@ -67,8 +74,8 @@ export async function capture() {
       await render.converge({samples: 16, sampleSequenceOffset: 0});
       const albedo = (await render.readPixels('albedo')).data;
       const normal = (await render.readPixels('normal')).data;
-      const w = metalness > .98 ? 1 - smoothstep(.08, .2, test.roughness) : 0;
-      const f0 = gold.map(c => c * test.specularWeight);
+      const w = !(metalness > .98) ? 0 : reflected ? 1 - smoothstep(.08, .2, test.roughness) : +(test.roughness <= .02);
+      const f0 = reflected ? gold.map(c => c * test.specularWeight) : [1, 1, 1];
       const expectedAlbedo = gold.map((c, i) => (1 - w) * c + w * f0[i] * back[i]);
       // Rough reflections sampled below the horizon end the path and keep the
       // sphere's own guide, so blended cases get a looser tolerance.
@@ -77,13 +84,13 @@ export async function capture() {
       const a = [...albedo.slice(center, center + 3)];
       // The normal readback stores n * 0.5 + 0.5.
       const n = [...normal.slice(center, center + 3)].map(v => v * 2 - 1);
-      results[test.name] = {albedo: a, normal: n, expectedAlbedo};
-      a.forEach((v, i) => { if (!(Math.abs(v - expectedAlbedo[i]) <= tolerance)) failures.push(`${test.name} albedo[${i}] = ${v}, expected ${expectedAlbedo[i]}`); });
+      results[name] = {albedo: a, normal: n, expectedAlbedo};
+      a.forEach((v, i) => { if (!(Math.abs(v - expectedAlbedo[i]) <= tolerance)) failures.push(`${name} albedo[${i}] = ${v}, expected ${expectedAlbedo[i]}`); });
       // Mirrors take the normal of the wall behind the camera; rough metals and
       // dielectrics keep their own, which faces the camera.
       const expectedZ = w >= 1 ? -1 : w <= 0 ? 1 : undefined;
-      if (expectedZ !== undefined && !(Math.abs(n[2] - expectedZ) <= .02)) failures.push(`${test.name} normal.z = ${n[2]}, expected ${expectedZ}`);
-      if (!(Math.hypot(...n) > .5)) failures.push(`${test.name} normal is degenerate: ${n}`);
+      if (expectedZ !== undefined && !(Math.abs(n[2] - expectedZ) <= .02)) failures.push(`${name} normal.z = ${n[2]}, expected ${expectedZ}`);
+      if (!(Math.hypot(...n) > .5)) failures.push(`${name} normal is degenerate: ${n}`);
     }
     return {backend: engine.backend, adapter: info.adapterName, failures, results};
   } finally {

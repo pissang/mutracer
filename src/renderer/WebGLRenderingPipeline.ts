@@ -415,6 +415,7 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
       rayTracePass.setQuality(execution);
       rayTracePass.setClamping(execution.clamping);
       rayTracePass.setTransmissiveOutputAlphaMin(execution.transmissiveOutputAlphaMin);
+      rayTracePass.setReflectedMetalGuides(!!execution.reflectedMetalGuides);
       rayTracePass.setBevelSamples(execution.bevelSamples);
       rayTracePass.setSamplingPattern(execution.samplingPattern, execution.maxSamples);
     }

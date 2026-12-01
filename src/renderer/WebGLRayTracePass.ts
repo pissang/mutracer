@@ -236,6 +236,7 @@ class WebGLRayTracePass {
 
   private _invalid = false;
   private _transmissiveAlphaMin = 1;
+  private _reflectedMetalGuides = false;
 
   private _mainPass: WebGLFullQuadPass<
     never,
@@ -439,6 +440,11 @@ class WebGLRayTracePass {
         : [0, 0, 0, 0]
     );
     this._groundedBackgroundCenter.set(grounded?.center ?? [0, 0]);
+  }
+
+  /** Selects the OIDN metal guide rule; false keeps the original rule. */
+  setReflectedMetalGuides(enabled: boolean) {
+    this._reflectedMetalGuides = enabled;
   }
 
   setTransmissiveOutputAlphaMin(transmissiveAlphaMin: number) {
@@ -1161,6 +1167,7 @@ class WebGLRayTracePass {
         'transmissiveOutputAlphaMin',
         Math.max(Math.min(1, this._transmissiveAlphaMin), 0)
       );
+      pass.setUniform('reflectedMetalGuides', this._reflectedMetalGuides);
 
       pass.setUniform('lightsTex', this._lightTex);
       pass.setUniform('iesProfileData', this._iesProfileTex);

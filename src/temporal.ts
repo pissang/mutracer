@@ -195,7 +195,8 @@ export class TemporalDenoiser {
     if (this.attached === render) throw new Error('This render is already attached.');
     if (render.denoiser) console.warn('The attached render has its own denoiser; temporal capture ignores that result.');
     const custom = this.activeOptions.denoiser?.type === 'custom' ? this.activeOptions.denoiser.aovs ?? [] : [];
-    const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, ...custom])] as any, usesTemporalReflectionWindow(this.activeOptions));
+    const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, ...custom])] as any, usesTemporalReflectionWindow(this.activeOptions),
+      this.activeOptions.denoiser?.type === 'oidn');
     this.attached = render;
     this.detachRender = () => {
       if (this.attached !== render) return;

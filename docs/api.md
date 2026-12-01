@@ -187,7 +187,7 @@ See [caustic path-length limits](./caustics.md#limits) when comparing renderers.
 | `whenReadyToRefine()` | Deprecated; use `refineUntil`. Wait for WebGPU sampling capacity and return `true` if sampling was queued; return `false` immediately with no sampling, on WebGL, or for only denoising, display or offline convergence work; submits no work; throws after disposal |
 | `converged` | `samples >= maxSamples`, independently of filtering |
 | `status` | Preparing, compiling, converging, denoising, finished or error |
-| `setDenoiser(options)` | Replace the denoiser configuration; resolves when the filter is ready |
+| `setDenoiser(options)` | Replace the denoiser configuration; resolves when the filter is ready. Switching between OIDN and another choice restarts accumulation |
 | `restart()` | Discard this accumulation |
 | `dispose()` | Release this render and its denoiser lease |
 

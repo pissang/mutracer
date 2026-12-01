@@ -3338,6 +3338,11 @@ class WGPURayTracePass {
   setSampleCount(sampleCount: number) {
     this._rtUniform.views.sampleCount[0] = sampleCount;
   }
+  /** Selects the OIDN metal guide rule; false keeps the original rule. */
+  setReflectedMetalGuides(enabled: boolean) {
+    this._rtUniform.views.reflectedMetalGuides[0] = enabled ? 1 : 0;
+  }
+
   setTransmissiveOutputAlphaMin(transmissiveAlphaMin: number) {
     this._rtUniform.views.transmissiveOutputAlphaMin[0] = transmissiveAlphaMin;
     const changed = this._transmissiveAlphaMin !== transmissiveAlphaMin;

@@ -64,6 +64,7 @@ const mocks = vi.hoisted(() => {
     getTargetMemoryBytes() { return 0; }
     releaseTarget() {}
     setTransmissiveOutputAlphaMin() {}
+    setReflectedMetalGuides() {}
     useTarget() {}
     setQuality(_options: {caustics?: {photonMapping?: boolean | object}}) {}
     updatePipeline() {}

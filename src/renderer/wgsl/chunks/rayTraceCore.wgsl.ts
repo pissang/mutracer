@@ -295,6 +295,8 @@ struct CameraUniform {
 struct RayTraceUniform {
   outputSize: vec2f,
   sampleCount: f32,
+  // Nonzero selects the OIDN metal guide rule (docs/technical/metal-denoising-guides.md).
+  reflectedMetalGuides: u32,
   scaleOffset: vec4f,
   lightsCount: i32,
   transmissiveOutputAlphaMin: f32,
