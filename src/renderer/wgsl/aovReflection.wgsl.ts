@@ -1,6 +1,8 @@
+import {reflectionEndpointEligibleBit} from '../temporalReflectionLayout.js';
+
 // Center-ray records for the offline window. The previous rigid transforms and
 // stable identities come from the same AOV metadata as surface motion.
-export function aovReflectionWgsl(hasCoatNormals: boolean) {
+export function aovReflectionWgsl(hasCoatNormals: boolean, endpointEligibility = false) {
   return /* wgsl */ `
 // Tangent-plane image construction from MuTracer's DLSS integration (ec0f0c3c).
 fn reflectionImage(point: vec3f, normal: vec3f, endpoint: vec3f) -> vec3f {
@@ -49,7 +51,13 @@ ${hasCoatNormals ? `  if (material.coatNormalEnabled) { n = normalize(mix(n, coa
     distanceToHit = distance(si.position, hit.position);
     record.identity = vec4u(aovScene[offset], aovScene[offset+1u], 0u, record.identity.w);
     endpoint = vec4f(hit.position, 1.0);
-    endpointValid = aovScene[offset+2u] != 0u && aovScene[offset+3u] == 0u;
+${endpointEligibility ? `    let endpointCoat = clamp(reflectedMaterial.coatWeight*(1.-reflectedMaterial.coatRoughness),0.,1.);
+    let endpointRoughness = mix(reflectedMaterial.specularRoughness,reflectedMaterial.coatRoughness,endpointCoat);
+    if (reflectedMaterial.materialType == STANDARD && reflectedMaterial.alpha >= .999 &&
+        reflectedMaterial.transmissionWeight < .001 && endpointRoughness <= .12) {
+      record.identity.w |= ${reflectionEndpointEligibleBit};
+    }
+` : ''}    endpointValid = aovScene[offset+2u] != 0u && aovScene[offset+3u] == 0u;
     if (endpointValid) { priorEndpoint = aovMatrix(offset+4u) * endpoint; }
   } else {
     record.identity = vec4u(vec2u(0xffffffffu), 0u, record.identity.w);

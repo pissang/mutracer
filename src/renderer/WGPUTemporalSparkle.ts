@@ -1,7 +1,7 @@
 import type {TemporalPostGPU} from './WGPUTemporalPost.js';
-import {vetoShader} from './temporalSparkleShader.js';
-export async function createSparklePost(device:GPUDevice) {
-  const module=device.createShaderModule({label:'Direct window impulse correction',code:vetoShader});
+import {createVetoShader, vetoShader} from './temporalSparkleShader.js';
+export async function createSparklePost(device:GPUDevice, reflectionMotion = false) {
+  const module=device.createShaderModule({label:'Direct window impulse correction',code:reflectionMotion ? createVetoShader(false, true) : vetoShader});
   const errors=(await module.getCompilationInfo()).messages.filter(message=>message.type==='error');
   if (errors.length) throw Error(errors.map(message=>message.message).join('\n'));
   const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}});
@@ -15,6 +15,7 @@ export async function createSparklePost(device:GPUDevice) {
       const history = post.history;
       device.queue.writeBuffer(params,0,new Uint32Array([post.width,post.height,post.slot(frame),post.capacity,past,future,post.materialCapacity+1,history.slot(frame)]));
       const resources=[params,history.surface,history.id,post.display,post.blurred,history.meta,post.output,history.motion,post.changedMaterials];
+      if (reflectionMotion) resources.push(history.reflections!.endpoint,history.reflections!.radiance);
       const group=device.createBindGroup({
         layout:pipeline.getBindGroupLayout(0),
         entries:resources.map((value,binding)=>({

@@ -2,7 +2,7 @@ import {aovReflectionWgsl} from './aovReflection.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation. Storage usage remains four scene + three AOV buffers.
-export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false) { return /* wgsl */ `
+export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false) { return /* wgsl */ `
 override AOV_REFLECTANCE: bool = true;
 override AOV_PRIMARY: bool = false;
 struct AovAccumulation {
@@ -135,7 +135,7 @@ ${cameraWindow ? `  let rayPixel = rasterPixel(id.xy);
   }
   aovAccum[index].position += vec4f(si.position, 1.0);
 }
-${reflections ? aovReflectionWgsl(coatNormals) : ''}@compute @workgroup_size(8, 8)
+${reflections ? aovReflectionWgsl(coatNormals, endpointEligibility) : ''}@compute @workgroup_size(8, 8)
 fn aovTraceCenter(@builtin(global_invocation_id) id: vec3u) {
   let size = aovParameters.xy;
   if (any(id.xy >= size)) { return; }

@@ -1,4 +1,5 @@
-import {captureReflectionsWGSL, createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
+import {createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
+import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from './temporalReflectionLayout.js';
 import type {TemporalCaptureInput} from './accumulationTarget.js';
 import {captureWGSL} from './temporalCaptureShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
@@ -21,7 +22,9 @@ export class TemporalHistoryGPU {
   private guidePipeline!: GPUComputePipeline;
   private idPipeline!: GPUComputePipeline;
   private reflectionPipeline?: GPUComputePipeline;
-  reflections?: {radiance: GPUTexture; endpoint: GPUTexture};
+  reflections?: {radiance: GPUTexture; endpoint: GPUTexture; eligibility?: GPUBuffer};
+  private eligibleReflectionPipeline?: GPUComputePipeline;
+  private readonly eligibilitySlots = new Set<number>();
   private params!: GPUBuffer;
   surface!: GPUTexture;
   motion!: GPUTexture;
@@ -34,14 +37,14 @@ export class TemporalHistoryGPU {
   private customGuides?: {albedo: GPUBuffer; normal: GPUBuffer}[];
 
   static async create(device: GPUDevice, width: number, height: number, capacity: number,
-    guideCapacity: number, custom: boolean, reflections = false, offAxis = false) {
-    const history = new TemporalHistoryGPU(device, width, height, capacity, guideCapacity);
-    try { await history.init(custom, reflections, offAxis); return history; }
+    guideCapacity: number, custom: boolean, reflections = false, offAxis = false, endpointEligibility = false) {
+    const history = new TemporalHistoryGPU(device, width, height, capacity, guideCapacity, offAxis);
+    try { await history.init(custom, reflections, endpointEligibility); return history; }
     catch (error) { history.dispose(); throw error; }
   }
 
   private constructor(readonly device: GPUDevice, readonly width: number, readonly height: number,
-    readonly capacity: number, readonly guideCapacity: number) {
+    readonly capacity: number, readonly guideCapacity: number, private readonly offAxis: boolean) {
     this.bytes = width * height * 16;
   }
 
@@ -60,7 +63,12 @@ export class TemporalHistoryGPU {
     return buffer;
   }
 
-  private async init(custom: boolean, reflections: boolean, offAxis: boolean) {
+  private createPipeline(label: string, code: string) {
+    const module = this.device.createShaderModule({label, code});
+    return this.device.createComputePipelineAsync({label, layout: 'auto', compute: {module, entryPoint: 'main'}});
+  }
+
+  private async init(custom: boolean, reflections: boolean, endpointEligibility: boolean) {
     const d = this.device;
     this.surface = this.texture('Temporal surface history', this.capacity * 2);
     this.motion = this.texture('Temporal motion and surface flags', this.capacity, 'rgba32float');
@@ -78,22 +86,45 @@ export class TemporalHistoryGPU {
         normal: this.buffer('Temporal custom normal guide', this.bytes),
       }));
     }
-    const createPipeline = async (label: string, code: string) => {
-      const module = d.createShaderModule({label, code});
-      return d.createComputePipelineAsync({label, layout: 'auto', compute: {module, entryPoint: 'main'}});
-    };
-    this.capturePipeline = await createPipeline('Temporal history capture', captureWGSL);
-    this.guidePipeline = await createPipeline('Temporal guide capture', snapshot);
-    this.idPipeline = await createPipeline('Temporal ID capture', idSnapshot);
+    this.capturePipeline = await this.createPipeline('Temporal history capture', captureWGSL);
+    this.guidePipeline = await this.createPipeline('Temporal guide capture', snapshot);
+    this.idPipeline = await this.createPipeline('Temporal ID capture', idSnapshot);
     if (reflections) {
       this.reflections = {
         radiance: this.texture('Temporal reflected radiance', this.capacity),
         endpoint: this.texture('Temporal reflection endpoints and motion', this.capacity, 'rgba32uint')
       };
-      this.reflectionPipeline = await createPipeline('Temporal reflection capture',
-        offAxis ? createCaptureReflectionsWGSL(false, true) : captureReflectionsWGSL);
+      this.reflectionPipeline = await this.createPipeline('Temporal reflection capture',
+        createCaptureReflectionsWGSL(false, this.offAxis, false, true));
+      if (endpointEligibility) await this.enableEndpointEligibility();
     }
   }
+
+  get endpointEligibilityBytes() { return reflectionEndpointSlotBytes(this.width * this.height) * this.capacity; }
+
+  async enableEndpointEligibility() {
+    const reflections = this.reflections;
+    if (!reflections || reflections.eligibility) return;
+    const pipeline = await this.createPipeline('Temporal reflection capture with endpoint eligibility',
+      createCaptureReflectionsWGSL(false, this.offAxis, true));
+    const device = this.device;
+    device.pushErrorScope('out-of-memory');
+    const label = 'Temporal reflection endpoint eligibility';
+    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
+    let eligibility: GPUBuffer | undefined;
+    try {
+      eligibility = device.createBuffer({label, size: this.endpointEligibilityBytes, usage});
+    } finally {
+      const error = await device.popErrorScope();
+      if (error) { eligibility?.destroy(); throw error; }
+    }
+    if (!eligibility) return;
+    this.resources.set(eligibility, this.endpointEligibilityBytes);
+    reflections.eligibility = eligibility;
+    this.eligibleReflectionPipeline = pipeline;
+  }
+
+  hasEndpointEligibility(frame: number) { return this.eligibilitySlots.has(this.slot(frame)); }
 
   slot(frame: number) { return frame % this.capacity; }
   guideSlot(frame: number) { return frame % this.guideCapacity; }
@@ -103,9 +134,14 @@ export class TemporalHistoryGPU {
     const d = this.device;
     if (this.reflections && !reflection) throw new Error('Temporal capture is missing reflection inputs.');
     const slot = this.slot(frame), guideSlot = this.guideSlot(frame);
+    const eligibility = (reflection?.samples ?? 0) > reflectionEndpointShrinkSamples ? this.reflections?.eligibility : undefined;
     const encoder = d.createCommandEncoder({label: 'Clear temporal overflow and copy custom guides'});
     const overflowBytes = temporalOverflowBuckets * temporalOverflowEntryBytes;
     encoder.clearBuffer(this.overflow, slot * overflowBytes, overflowBytes);
+    if (eligibility) {
+      const stride = reflectionEndpointSlotBytes(this.width * this.height);
+      encoder.clearBuffer(eligibility, slot * stride, stride);
+    }
     const custom = this.customGuides?.[guideSlot];
     if (custom) {
       encoder.copyBufferToBuffer(buffers.albedo, 0, custom.albedo, 0, this.bytes);
@@ -117,17 +153,19 @@ export class TemporalHistoryGPU {
       [centerRecords ?? buffers.centerDepth, buffers.centerNormal, buffers.roughness, buffers.albedo, buffers.color,
         buffers.motion, this.surface, this.raw, this.motion, this.overflow, this.material]);
     d.queue.writeBuffer(this.meta, slot * 80, new Float32Array([
-      ...Array.from(meta.viewProjection), this.height * meta.projection[5] * 0.5, meta.apertureRadius, meta.focusDistance, 0,
+      ...Array.from(meta.viewProjection), this.height * meta.projection[5] * 0.5, meta.apertureRadius, meta.focusDistance, eligibility ? reflection!.samples : 0,
     ]));
     if (this.reflections && reflection) {
-      this.dispatch(this.reflectionPipeline!, [slot, reflection.samples],
+      this.dispatch(eligibility ? this.eligibleReflectionPipeline! : this.reflectionPipeline!, [slot, reflection.samples],
         [reflection.radiance, reflection.albedo, reflection.records, buffers.color,
-          this.reflections.radiance, this.reflections.endpoint, this.meta]);
+          this.reflections.radiance, this.reflections.endpoint, this.meta, ...(eligibility ? [eligibility] : [])]);
     }
     const revisionTable = await this.revisions.write(revisionEntries);
     this.dispatch(this.idPipeline, [slot, 0, 0, 0, 0, revisionEntries.length], [buffers.id, revisionTable, this.id]);
     this.dispatch(this.guidePipeline, [guideSlot * 2, 0, 0, 0], [buffers.albedo, this.guides]);
     this.dispatch(this.guidePipeline, [guideSlot * 2 + 1, 0, 0, 0], [buffers.normal, this.guides]);
+    if (eligibility) this.eligibilitySlots.add(slot);
+    else this.eligibilitySlots.delete(slot);
     this.frames.set(slot, frame);
     this.guideFrames.set(guideSlot, frame);
   }

@@ -1,4 +1,5 @@
 import type {NormalizedTemporalOptions} from './options.js';
+import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
 import {temporalMaterialBytes} from '../renderer/temporalKernels.js';
 
 export interface TemporalMemoryPlan {
@@ -40,6 +41,10 @@ export function usesTemporalReflectionWindow(options: NormalizedTemporalOptions)
   return options.reflectionMotion && options.mode === 'offline';
 }
 
+export function usesReflectionEndpointEligibility(options: NormalizedTemporalOptions, samples: number) {
+  return usesTemporalReflectionWindow(options) && samples > reflectionEndpointShrinkSamples;
+}
+
 export function temporalGuideSlots(options: NormalizedTemporalOptions) {
   // The guide window addresses both textures with the same frame slot.
   if (usesTemporalGuideWindow(options)) return temporalHistorySlots(options);
@@ -47,7 +52,7 @@ export function temporalGuideSlots(options: NormalizedTemporalOptions) {
 }
 
 /** Exact allocation estimate for the GPU resources owned by temporal history, window and post stages. */
-export function estimateTemporalMemory(width: number, height: number, options: NormalizedTemporalOptions, materialCount=0) {
+export function estimateTemporalMemory(width: number, height: number, options: NormalizedTemporalOptions, materialCount=0, samples=0) {
   const pixels = width * height;
   const historySlots = temporalHistorySlots(options);
   const guideSlots = temporalGuideSlots(options);
@@ -67,7 +72,8 @@ export function estimateTemporalMemory(width: number, height: number, options: N
   const changedMaterialIds = options.postRadius > 0 ? postSlots * Math.max(8, (materialCount + 1) * 4) : 0;
   // Two history textures, one window sum, the extended center AOV and the beauty sum.
   const reflection = usesTemporalReflectionWindow(options) ? pixels * (24 * historySlots + 64) : 0;
-  return history + window + reflection + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
+  const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
+  return history + window + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
 
 const scales = [2, 4, 8] as const;
@@ -76,7 +82,7 @@ function gridScratchBytes(width: number, height: number) {
   return grids.reduce((sum, scale) => sum + ceilDiv(width, scale * 3) * ceilDiv(height, scale * 3) * 8, 0);
 }
 
-function layerLimits(width: number, height: number, options: NormalizedTemporalOptions, limits: TemporalMemoryLimits, materialCount: number) {
+function layerLimits(width: number, height: number, options: NormalizedTemporalOptions, limits: TemporalMemoryLimits, materialCount: number, samples: number) {
   if (width > limits.maxTextureDimension2D || height > limits.maxTextureDimension2D) return false;
   const history = temporalHistorySlots(options);
   const post = postHistorySlots(options);
@@ -89,7 +95,8 @@ function layerLimits(width: number, height: number, options: NormalizedTemporalO
   const revisionTable = Math.max(8, materialCount * 8);
   const changedMaterialIds = options.postRadius > 0 ? post * Math.max(8, (materialCount + 1) * 4) : 0;
   const buffers = [image, overflow, history * 80, image / 4, ceilDiv(pixels, 64) * 4, revisionTable, changedMaterialIds,
-    ...(post ? grids : []), ...(usesTemporalReflectionWindow(options) ? [pixels * 96] : [])];
+    ...(post ? grids : []), ...(usesTemporalReflectionWindow(options) ? [pixels * 96] : []),
+    ...(usesReflectionEndpointEligibility(options, samples) ? [reflectionEndpointSlotBytes(pixels) * history] : [])];
   return buffers.every(size => Number.isSafeInteger(size) &&
     size <= Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize));
 }
@@ -118,14 +125,14 @@ function candidates(options: NormalizedTemporalOptions) {
 }
 
 /** Select the first quality tier that fits the budget and the device's live layer/buffer limits. */
-export function planTemporalMemory(width: number, height: number, options: NormalizedTemporalOptions, limits: TemporalMemoryLimits, materialCount=0): TemporalMemoryPlan {
+export function planTemporalMemory(width: number, height: number, options: NormalizedTemporalOptions, limits: TemporalMemoryLimits, materialCount=0, samples=0): TemporalMemoryPlan {
   if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) throw new RangeError('Temporal dimensions must be positive integers.');
   const tiers = candidates(options);
   let minimum = Infinity;
   for (const candidate of tiers) {
-    const bytes = estimateTemporalMemory(width, height, candidate, materialCount);
+    const bytes = estimateTemporalMemory(width, height, candidate, materialCount, samples);
     minimum = Math.min(minimum, bytes);
-    if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
+    if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount, samples) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
       return Object.freeze({historyRadius: candidate.historyRadius, postRadius: candidate.postRadius, bytes});
     }
   }
@@ -134,14 +141,14 @@ export function planTemporalMemory(width: number, height: number, options: Norma
 }
 
 export function nextTemporalMemoryPlan(width: number, height: number, options: NormalizedTemporalOptions,
-  current: TemporalMemoryPlan, limits: TemporalMemoryLimits, materialCount=0): TemporalMemoryPlan | undefined {
+  current: TemporalMemoryPlan, limits: TemporalMemoryLimits, materialCount=0, samples=0): TemporalMemoryPlan | undefined {
   const tiers = candidates(options);
   const index = tiers.findIndex(candidate => candidate.historyRadius.min === current.historyRadius.min &&
     candidate.historyRadius.max === current.historyRadius.max && candidate.postRadius === current.postRadius);
   if (index < 0) return undefined;
   for (const candidate of tiers.slice(index + 1)) {
-    const bytes = estimateTemporalMemory(width, height, candidate, materialCount);
-    if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
+    const bytes = estimateTemporalMemory(width, height, candidate, materialCount, samples);
+    if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount, samples) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
       return Object.freeze({historyRadius: candidate.historyRadius, postRadius: candidate.postRadius, bytes});
     }
   }

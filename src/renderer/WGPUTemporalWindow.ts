@@ -9,13 +9,14 @@ export class DirectWindowGPU {
   readonly guides?: {albedo: GPUBuffer; normal: GPUBuffer};
   private readonly params: GPUBuffer;
   private pipeline!: GPUComputePipeline;
+  private endpointEligibilityPipeline?: GPUComputePipeline;
   private cameraCutPipeline?: GPUComputePipeline;
   private readonly reflectionSum?: GPUBuffer;
   private readonly experimentBuffer?: GPUBuffer;
   private readonly tilesPerFrame: number;
 
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
-    accumulateGuides: boolean, private readonly sampleTileSize?: number) {
+    accumulateGuides: boolean, private readonly sampleTileSize?: number, private readonly offAxis = false) {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
@@ -36,17 +37,24 @@ export class DirectWindowGPU {
   }
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false, sampleTileSize?: number, offAxis = false) {
-    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize);
-    const device = history.device;
+    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis);
     try {
-      const createPipeline = (code: string) => {
-        const module = device.createShaderModule({label: 'Direct temporal window', code});
-        return device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
-      };
-      window.pipeline = await createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
-      if (history.reflections || sampleTileSize) window.cameraCutPipeline = await createPipeline(createMixedWindowWGSL(accumulateGuides));
+      window.pipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
+      if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
+      if (history.reflections?.eligibility) await window.enableEndpointEligibility();
       return window;
     } catch (error) { window.dispose(); throw error; }
+  }
+
+  private createPipeline(code: string) {
+    const device = this.history.device;
+    const module = device.createShaderModule({label: 'Direct temporal window', code});
+    return device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
+  }
+
+  async enableEndpointEligibility() {
+    this.endpointEligibilityPipeline ??= await this.createPipeline(
+      createMixedWindowWGSL(!!this.guides, true, this.sampleTileSize, false, false, this.offAxis, true));
   }
 
   get capacity() { return this.history.capacity; }
@@ -75,7 +83,10 @@ export class DirectWindowGPU {
       resources.push(h.reflections.radiance, h.reflections.endpoint, this.reflectionSum!);
     }
     if (this.experimentBuffer && includeMaterialRevisions) resources.push(this.experimentBuffer);
-    const pipeline = includeMaterialRevisions ? this.pipeline : this.cameraCutPipeline ?? this.pipeline;
+    const eligibility = includeMaterialRevisions && h.hasEndpointEligibility(current) ? h.reflections?.eligibility : undefined;
+    if (eligibility) resources.push(eligibility);
+    const pipeline = eligibility ? this.endpointEligibilityPipeline! :
+      includeMaterialRevisions ? this.pipeline : this.cameraCutPipeline ?? this.pipeline;
     const group = d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: resources.map((resource, binding) => ({
       binding, resource: resource instanceof GPUBuffer ? {buffer: resource} : resource.createView({dimension: '2d-array'}),
     }))});

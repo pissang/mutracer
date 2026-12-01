@@ -14,7 +14,7 @@ import {createOIDNFilter, type OIDNFilter} from './oidn.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {hasEmissionStep} from './temporal/emission.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
-import {nextTemporalMemoryPlan, planTemporalMemory, temporalGuideSlots, temporalHistorySlots, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
+import {nextTemporalMemoryPlan, planTemporalMemory, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 
 const CAPTURE_AOVS = ['centerPosition', 'centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
@@ -234,7 +234,7 @@ export class TemporalDenoiser {
       const auto = this.activeOptions.historyInvalidation === 'auto';
       const revisionEntries = auto ? this.engine._temporalMaterialRevisionEntries : [];
       const emissions = auto && this.activeOptions.mode === 'offline' ? this.engine._temporalEmissions : undefined;
-      await this.ensureResources(captureWidth, captureHeight, revisionEntries.length);
+      await this.ensureResources(captureWidth, captureHeight, revisionEntries.length, metadata.samples);
       if (captureWidth !== this.history!.width || captureHeight !== this.history!.height) {
         throw new Error('Temporal frame dimensions changed within a shot.');
       }
@@ -360,7 +360,8 @@ export class TemporalDenoiser {
 
   private assertAlive() { if (this.disposed) throw new Error('Temporal denoiser is disposed.'); }
   private revisionMaterialCapacity = 0;
-  private async ensureResources(width: number, height: number, materialCount=0) {
+  private async ensureResources(width: number, height: number, materialCount: number, samples: number) {
+    const endpointEligibility = usesReflectionEndpointEligibility(this.activeOptions, samples);
     if (this.history) {
       const nextCapacity=Math.max(1,materialCount);
       if(nextCapacity>this.revisionMaterialCapacity){
@@ -374,6 +375,18 @@ export class TemporalDenoiser {
         this.revisionMaterialCapacity=nextCapacity;
         await this.post?.ensureMaterialCapacity(materialCount);
       }
+      if (endpointEligibility && !this.history.reflections?.eligibility) {
+        const extra = this.history.endpointEligibilityBytes;
+        const bytes = this._plan!.bytes + extra;
+        const {maxBufferSize, maxStorageBufferBindingSize} = this.history.device.limits;
+        if (extra > Math.min(maxBufferSize, maxStorageBufferBindingSize) ||
+            (this.options.memoryBudget !== undefined && bytes > this.options.memoryBudget)) {
+          throw new RangeError(`Temporal memory budget or device limits cannot fit reflection endpoint eligibility (${bytes} bytes).`);
+        }
+        await this.window!.enableEndpointEligibility();
+        await this.history.enableEndpointEligibility();
+        this._plan = Object.freeze({...this._plan!, bytes});
+      }
       return;
     }
     const device = this.engine.device!;
@@ -386,13 +399,13 @@ export class TemporalDenoiser {
       this.watchedDevice = device;
       void device.lost.then(() => { this.deviceLost = true; });
     }
-    let candidate = planTemporalMemory(width, height, this.options, device.limits, materialCount);
+    let candidate = planTemporalMemory(width, height, this.options, device.limits, materialCount, samples);
     let retried = false;
     for (;;) {
       this.activeOptions = Object.freeze({...this.options, historyRadius: candidate.historyRadius, postRadius: candidate.postRadius});
       device.pushErrorScope('out-of-memory');
       let allocationError: unknown;
-      try { await this.allocateResources(width, height, materialCount); }
+      try { await this.allocateResources(width, height, materialCount, endpointEligibility); }
       catch (error) { allocationError = error; }
       let scopedError: GPUError | null;
       try { scopedError = await device.popErrorScope(); }
@@ -410,27 +423,27 @@ export class TemporalDenoiser {
       }
       this.releaseResources();
       if ((!scopedError && !isOutOfMemory(error)) || retried) { this.activeOptions = this.options; throw error; }
-      const next = nextTemporalMemoryPlan(width, height, this.options, candidate, device.limits, materialCount);
+      const next = nextTemporalMemoryPlan(width, height, this.options, candidate, device.limits, materialCount, samples);
       if (!next) { this.activeOptions = this.options; throw error; }
       retried = true; candidate = next;
     }
   }
 
-  private async allocateResources(width: number, height: number, materialCount=0) {
+  private async allocateResources(width: number, height: number, materialCount: number, endpointEligibility: boolean) {
     const device = this.engine.device!;
     const {historyRadius, denoiser} = this.activeOptions;
     const accumulateGuides = usesTemporalGuideWindow(this.activeOptions);
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
     this.history = await TemporalHistoryGPU.create(device, width, height, temporalHistorySlots(this.activeOptions),
-      temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis);
+      temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
       accumulateGuides, this.sampleTileSize, offAxis);
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);
-      if (this.activeOptions.stabilizeSparkle) this.sparkle = await createSparklePost(device);
+      if (this.activeOptions.stabilizeSparkle) this.sparkle = await createSparklePost(device, reflections);
     }
     if (this.activeOptions.denoiser?.type === 'oidn') {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;

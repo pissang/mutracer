@@ -62,9 +62,11 @@ independent noise. The example advances by its samples-per-frame count.
 
 Smooth metals blend in more surface history as roughness increases. Near
 mirrors use mostly the current frame where reflection history is unavailable.
-With `reflectionMotion` enabled, moving highlights may retain more noise where
-the reflection changes or motion is uncertain. The option adds capture and
-window processing. [Reflection motion design](technical/temporal-reflection-motion.md)
+With `reflectionMotion` enabled, highlight stabilization also follows reflected
+motion. Above 16 samples per frame, the offline window relies more on the
+current frame for reflections of smooth, opaque objects. Moving reflections
+can retain more noise where motion is uncertain.
+[Reflection motion design](technical/temporal-reflection-motion.md)
 
 The default offline latency is 19 frames. Inspect `latency` and, after the
 first `push`, `plan` for the effective radii and GPU byte estimate.
@@ -72,7 +74,8 @@ The default offline plan budgets about 2.86 GB at 720p and 6.43 GB at
 1080p. At 720p with a maximum history radius of 16, setting
 `accumulateGuides: true` adds about 265 MB. At the same size and radius,
 `reflectionMotion: true` adds about 789 MB, including its render inputs.
-Other renderer and OIDN allocations are additional.
+The first frame above 16 samples adds about 3.63 MiB to that plan for the
+rest of the shot. Other renderer and OIDN allocations are additional.
 
 ## Limits and workflows
 

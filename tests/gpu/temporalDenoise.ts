@@ -222,7 +222,7 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
   const mirror = new THREE.Mesh(new THREE.PlaneGeometry(8, 8),
     new THREE.MeshStandardMaterial({metalness: 1, roughness: 0.02, color: 0xffffff}));
   const receiver = new THREE.Mesh(new THREE.PlaneGeometry(16, 16),
-    new THREE.MeshStandardMaterial({emissive: 0xe08040, emissiveIntensity: 2}));
+    new THREE.MeshStandardMaterial({emissive: 0xe08040, emissiveIntensity: 2, roughness: .08}));
   receiver.position.z = 6;
   receiver.rotation.y = Math.PI;
   scene.add(mirror, receiver);
@@ -284,7 +284,9 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
     }
     const after = await plainHdr();
     check(outputs === 2 && before.every((v,i) => Object.is(v,after[i])), 'Reflection motion changed a separate render target');
-    return {valid, outputs};
+    detach();
+    const adaptive = await exerciseReflectionEndpointEligibility(engine, render);
+    return {valid, outputs, adaptive};
   } finally {
     detach();
     temporal.dispose();
@@ -292,6 +294,59 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
     plain.dispose();
     sync.dispose();
   }
+}
+
+async function exerciseReflectionEndpointEligibility(engine: Engine, render: Render) {
+  const options = {reflectionMotion: true, historyRadius: 1, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
+  const temporal = new TemporalDenoiser(engine, options);
+  const tileSize = 16, width = render.width, height = render.height, baseSamples = 16;
+  temporal._configureOfflineSampling({tileSize});
+  temporal.attach(render);
+  let outputs = 0;
+  const inspect = temporal as unknown as {history: TemporalHistoryGPU; window: DirectWindowGPU;};
+  try {
+    const push = async (index: number, high: boolean) => {
+      const targets = new Uint32Array([16, high ? 32 : 16, 16, high ? 32 : 16]);
+      render.maxSamples = high ? 32 : 16;
+      const result = await render._convergeWithSampleTiles({samples: render.maxSamples, sampleSequenceOffset: 64*index},
+        {width, height, tileSize, baseSamples, targets});
+      check(result.averageSamplesPerPixel === (high ? 24 : 16), 'Adaptive tiles did not use the expected sample counts');
+      await temporal.push(render);
+      for await (const frame of temporal.drain()) {
+        check((await frame.readPixels('accumulated')).data.every(Number.isFinite), 'The adaptive reflection window produced invalid HDR');
+        outputs++;
+      }
+    };
+    await push(0, false);
+    check(!inspect.history.reflections?.eligibility, 'A 16-spp capture allocated endpoint eligibility');
+    const lowBytes = temporal.plan!.bytes;
+    await push(1, true);
+    const {history, window} = inspect;
+    const buffer = history.reflections?.eligibility;
+    const slotBytes = width * height / 8;
+    check(buffer && buffer.size === slotBytes * history.capacity, 'Endpoint eligibility did not allocate one bit per pixel per slot');
+    check(temporal.plan!.bytes - lowBytes === buffer.size, 'The live memory plan missed endpoint eligibility');
+    const tileBuffer = (window as unknown as {experimentBuffer: GPUBuffer}).experimentBuffer;
+    const sampleTiles = new Uint32Array(await window.read(tileBuffer));
+    check(sampleTiles.slice(5, 10).join() === '16,16,32,16,32', 'Adaptive weights lost the current tile counts');
+    const bits = new Uint32Array(await window.read(buffer));
+    const slotWords = slotBytes / 4;
+    check(bits.slice(slotWords, 2 * slotWords).every(word => word === 0xffffffff), 'Opaque smooth mirror endpoints did not set eligibility bits');
+    check(bits.slice(0, slotWords).every(word => word === 0), 'Reflection capture wrote to the wrong history slot');
+    await push(2, true);
+    await push(3, true);
+    await push(4, false); // Reuses the first high-spp slot without writing its old bits.
+    check(!history.hasEndpointEligibility(4), 'A low-spp frame reused the previous occupant’s eligibility');
+    const reused = new Uint32Array(await window.read(buffer));
+    check(reused.slice(slotWords, 2 * slotWords).every((word, i) => word === bits[slotWords + i]),
+      'Low-spp capture wrote endpoint eligibility');
+    for await (const frame of temporal.flush()) {
+      check((await frame.readPixels('accumulated')).data.every(Number.isFinite), 'The adaptive reflection tail produced invalid HDR');
+      outputs++;
+    }
+    check(outputs === 5, 'Adaptive reflection capture lost output frames');
+    return {bitmapBytes: slotBytes * history.capacity, lowBytes, averageSamples: 24, outputs};
+  } finally { temporal.dispose(); }
 }
 
 async function exercisePaddedPresentation(engine: Engine) {

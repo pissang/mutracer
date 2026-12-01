@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {normalizeTemporalOptions} from '../../src/temporal/options';
-import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
+import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory, temporalHistorySlots, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
 
 const limits = {maxTextureDimension2D: 16384, maxTextureArrayLayers: 2048,
   maxBufferSize: 2 ** 40, maxStorageBufferBindingSize: 2 ** 40};
@@ -102,6 +102,19 @@ describe('temporal memory planner', () => {
     const next = nextTemporalMemoryPlan(32, 24, options, first, limits);
     expect(next?.historyRadius).toEqual({min: 8, max: 8});
     expect(next?.postRadius).toBe(3);
+  });
+
+  it('budgets a word-aligned endpoint bitmap per history slot only above 16 spp', () => {
+    const options = normalizeTemporalOptions({reflectionMotion: true});
+    const slots = temporalHistorySlots(options);
+    const bytes = (w: number, h: number, spp: number) => estimateTemporalMemory(w, h, options, 0, spp);
+    expect(bytes(1280, 720, 16)).toBe(bytes(1280, 720, 1));
+    expect(bytes(1280, 720, 64) - bytes(1280, 720, 16)).toBe(3_801_600);
+    expect(bytes(1280, 720, 256)).toBe(bytes(1280, 720, 64));
+    expect(bytes(9, 5, 17) - bytes(9, 5, 16)).toBe(8 * slots);
+    const budget = {...options, memoryBudget: bytes(1280, 720, 16)};
+    expect(planTemporalMemory(1280, 720, budget, limits, 0, 16).historyRadius.max).toBe(16);
+    expect(planTemporalMemory(1280, 720, budget, limits, 0, 17).historyRadius.max).toBe(8);
   });
 
   it('accounts for reflection motion history, capture and scratch only offline', () => {

@@ -1,3 +1,110 @@
+import {reflectionEndpointBitmapWGSL, reflectionEndpointEligibleBit, reflectionEndpointShrinkSamples} from './temporalReflectionLayout.js';
+
+// Shared by reflection accumulation and post-denoise highlight support.
+// The caller supplies the history textures, camera ring and material identity check.
+export const virtualReflectionMotionWGSL = /* wgsl */ `
+fn reflectionModel(at: vec2i, frame: u32) -> f32 {
+  return textureLoad(reflected,at,i32(frame),0).a;
+}
+
+fn modelTrust(model: f32) -> f32 {
+  return select(select(-model,0.,model < -1.),1.,model >= 0.);
+}
+
+fn endpoint(at: vec2i, frame: u32) -> vec4u {
+  return textureLoad(endpoints,at,i32(frame),0);
+}
+fn distanceCode(record: vec4u) -> u32 { return record.w & 65535u; }
+fn roughnessCosine(record: vec4u) -> vec2f {
+  return vec2f((vec2u(record.w)>>vec2u(16u,24u)) & vec2u(255u))/255.;
+}
+
+fn virtualStep(q: vec2f, frame: u32, id: vec3u, revision: u32, key: vec2u) -> vec4f {
+  if (!inFrame(q)) { return vec4f(0); }
+  let origin = vec2i(floor(q));
+  let phase = fract(q);
+  var motion = vec2f(0); var support = 0.; var confidence = 0.;
+  for (var dy=0; dy<2; dy++) { for (var dx=0; dx<2; dx++) {
+    let at = min(origin+vec2i(dx,dy),vec2i(p.size)-1);
+    let record = endpoint(at,frame);
+    if (!sameMaterial(at,frame,id,revision) || any(record.xy!=key)) { continue; }
+    let delta = unpack2x16float(record.z);
+    let trust = modelTrust(reflectionModel(at,frame));
+    if (trust <= 0. || any(abs(delta) >= vec2f(p.size))) { continue; }
+    let w = select(1.-phase.x,phase.x,dx==1)*select(1.-phase.y,phase.y,dy==1);
+    support += w;
+    confidence += w*trust;
+    motion += w*delta;
+  }}
+  return vec4f(motion/max(support,1e-6),support,confidence/max(support,1e-6));
+}
+
+fn reflectionAgreement(a: vec4u, b: vec4u) -> f32 {
+  let d0 = distanceCode(a);
+  let d1 = distanceCode(b);
+  if (d0 == 0u || d1 == 0u) { return 0.; }
+  let ra = roughnessCosine(a).x;
+  let rb = roughnessCosine(b).x;
+  let roughness = exp(-8.*abs(ra*ra-rb*rb));
+  if (d0 == 65535u || d1 == 65535u) { return select(0.,roughness,d0==d1); }
+  let error = 1.-exp2(-abs(f32(d1)-f32(d0))/256.);
+  return roughness * (1.-smoothstep(.08,.35,error));
+}
+
+fn invertVirtualStep(q: vec2f, seed: vec2f, frame: u32, id: vec3u, revision: u32, key: vec2u) -> vec4f {
+  var guess = seed;
+  for (var iteration=0; iteration<4; iteration++) {
+    let m = virtualStep(guess,frame,id,revision,key);
+    if (m.z < .5) { return vec4f(0,0,0,4); }
+    guess = q-m.xy;
+  }
+  let check = virtualStep(guess,frame,id,revision,key);
+  if (check.z < .5) { return vec4f(0,0,0,4); }
+  if (distance(guess+check.xy,q) > .25) { return vec4f(0,0,0,5); }
+  return vec4f(guess,min(check.z,check.w),0);
+}
+
+fn virtualLanding(x: vec2i, id: vec3u, revision: u32, record: vec4u, surfaceQ: vec2f, current: u32, deltaFrame: i32) -> vec4f {
+  let count = arrayLength(&cameras);
+  let signDelta = select(-1,1,deltaFrame>0);
+  var q = vec2f(x);
+  var frame = current;
+  var confidence = 1.;
+  for (var step=0; step<abs(deltaFrame); step++) {
+    let next = u32((i32(frame)+signDelta+i32(count))%i32(count));
+    if (signDelta < 0) {
+      let m = virtualStep(q,frame,id,revision,record.xy);
+      if (m.z < .5) { return vec4f(0,0,0,3); }
+      q += m.xy;
+      confidence = min(confidence,min(m.z,m.w));
+    } else {
+      let surfaceSeed = q+(surfaceQ-vec2f(x))/f32(deltaFrame);
+      let previousMotion = virtualStep(q,frame,id,revision,record.xy);
+      let starting = select(surfaceSeed,q-previousMotion.xy,previousMotion.z>=.5);
+      var inverted = invertVirtualStep(q,starting,next,id,revision,record.xy);
+      // This alternative only seeds the inverse. The later endpoint and the
+      // residual of its actual virtual motion still have to agree.
+      if (inverted.z <= 0. && distance(starting,surfaceSeed) > .5) {
+        inverted = invertVirtualStep(q,surfaceSeed,next,id,revision,record.xy);
+      }
+      if (inverted.z <= 0.) { return inverted; }
+      q = inverted.xy;
+      confidence = min(confidence,inverted.z);
+    }
+    if (!inFrame(q)) { return vec4f(0,0,0,6); }
+    let candidate = vec2i(floor(q+0.5));
+    if (!sameMaterial(candidate,next,id,revision)) { return vec4f(0,0,0,7); }
+    let prior = endpoint(candidate,next);
+    if (any(prior.xy != record.xy)) { return vec4f(0,0,0,8); }
+    // Test the reflected path on intermediate frames, including the landing.
+    confidence = min(confidence,reflectionAgreement(record,prior));
+    if (confidence <= 0.) { return vec4f(0,0,0,9); }
+    frame = next;
+  }
+  return vec4f(q,confidence,0);
+}
+`;
+
 // Locate the full-frame principal point on the cropped grid.
 const opticalCenterWGSL = /* wgsl */ `
 fn opticalCenter(vp: mat4x4f, size: vec2u) -> vec2f {
@@ -10,7 +117,7 @@ fn opticalCenter(vp: mat4x4f, size: vec2u) -> vec2f {
 
 // The native trace outputs are bottom-first. Store the reflection data on the
 // same top-first capture grid as the A2 window and its motion field.
-export const createCaptureReflectionsWGSL = (planarExperiment = false, offAxis = false) => /* wgsl */ `
+export const createCaptureReflectionsWGSL = (planarExperiment = false, offAxis = false, endpointEligibility = false, markedRecords = endpointEligibility) => /* wgsl */ `
 ${planarExperiment ? 'override EXPERIMENTAL_PLANAR_REFLECTIONS: bool = false;\n// Diagnostic: a positive value replaces the sample count of the alignment cost.\noverride EXPERIMENTAL_ALIGNMENT_SAMPLES: f32 = 0.;\n' : ''}struct Params { size: vec2u, slot: u32, samples: u32 }
 struct Record { endpoint: vec4u, motion: vec4f }
 @group(0) @binding(0) var<uniform> p: Params;
@@ -22,7 +129,10 @@ struct Record { endpoint: vec4u, motion: vec4f }
 @group(0) @binding(6) var endpointOut: texture_storage_2d_array<rgba32uint, write>;
 struct CameraData { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(7) var<storage, read> cameraData: array<CameraData>;
-${offAxis ? opticalCenterWGSL : ''}
+${endpointEligibility ? /* wgsl */ `
+@group(0) @binding(8) var<storage, read_write> endpointEligibilityBits: array<atomic<u32>>;
+${reflectionEndpointBitmapWGSL}
+` : ''}${offAxis ? opticalCenterWGSL : ''}
 fn centerIndex(at: vec2i) -> u32 {
   return u32(at.x) + p.size.x*(p.size.y-1u-u32(at.y));
 }
@@ -72,7 +182,7 @@ ${planarExperiment ? '  if (EXPERIMENTAL_PLANAR_REFLECTIONS) { return vec3f(plan
   let ky=axisCurvature(pixel,vec2i(0,1),key,position);
   let k=vec2f(kx.x,ky.x);
   let parallax=planar-surfaceMotion;
-  let lobes=unpack2x16float(record.endpoint.w);
+  let lobes=unpack2x16float(record.endpoint.w${markedRecords ? ` & ~${reflectionEndpointEligibleBit}` : ''});
   let cosine=lobes.y;
   let vp=camera.vp;
   let wAxis=vec3f(vp[0].w,vp[1].w,vp[2].w);
@@ -125,7 +235,7 @@ fn packReflectionMetadata(raw: vec4u) -> u32 {
   let logarithm = clamp(log2(max(distance, exp2(-120.))),-120.,120.);
   let finiteDistance = 1u + u32(round((logarithm+120.)*256.));
   let depth = select(select(finiteDistance,65535u,distance<0.),0u,raw.z==0u);
-  let lobes = vec2u(round(clamp(unpack2x16float(raw.w),vec2f(0),vec2f(1))*255.));
+  let lobes = vec2u(round(clamp(unpack2x16float(raw.w${markedRecords ? ` & ~${reflectionEndpointEligibleBit}` : ''}),vec2f(0),vec2f(1))*255.));
   return depth | (lobes.x<<16u) | (lobes.y<<24u);
 }
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g:vec3u) {
@@ -140,26 +250,30 @@ fn packReflectionMetadata(raw: vec4u) -> u32 {
   textureStore(radianceOut,vec2i(g.xy),i32(p.slot),vec4f(select(vec3f(0),reflected,finite),corrected.z));
   // Keep invalid motion outside the viewport, including after conversion to half.
   let displacement = pack2x16float(clamp(corrected.xy,vec2f(-65504),vec2f(65504)));
-  textureStore(endpointOut,vec2i(g.xy),i32(p.slot),
+${endpointEligibility ? /* wgsl */ `  if ((record.endpoint.w & ${reflectionEndpointEligibleBit}) != 0u) {
+    atomicOr(&endpointEligibilityBits[endpointBitmapWord(targetIndex,p.slot)],endpointBitmapMask(targetIndex));
+  }
+` : ''}  textureStore(endpointOut,vec2i(g.xy),i32(p.slot),
     vec4u(record.endpoint.xy,displacement,packReflectionMetadata(record.endpoint)));
 }
 `;
 export const captureReflectionsWGSL = createCaptureReflectionsWGSL();
 
-export function reflectionWindowWGSL(binding: number, sampleTiles = false, diagnostics = false, offAxis = false) {
+export function reflectionWindowWGSL(binding: number, sampleTiles = false, diagnostics = false, offAxis = false, endpointEligibilityBinding?: number) {
   return /* wgsl */ `
 @group(0) @binding(${binding}) var reflected: texture_2d_array<f32>;
 @group(0) @binding(${binding + 1}) var endpoints: texture_2d_array<u32>;
 @group(0) @binding(${binding + 2}) var<storage, read_write> reflectedTotal: array<vec4f>;
 const OPTICAL_SILHOUETTE = 14.;
-
-fn reflectionModel(at: vec2i, frame: u32) -> f32 {
-  return textureLoad(reflected,at,i32(frame),0).a;
+${virtualReflectionMotionWGSL}
+${endpointEligibilityBinding === undefined ? '' : /* wgsl */ `
+@group(0) @binding(${endpointEligibilityBinding}) var<storage, read> endpointEligibilityBits: array<u32>;
+${reflectionEndpointBitmapWGSL}
+fn endpointEligible(at: vec2i, slot: u32) -> bool {
+  let pixel = u32(at.y)*p.size.x+u32(at.x);
+  return (endpointEligibilityBits[endpointBitmapWord(pixel,slot)] & endpointBitmapMask(pixel)) != 0u;
 }
-
-fn modelTrust(model: f32) -> f32 {
-  return select(select(-model,0.,model < -1.),1.,model >= 0.);
-}
+`}
 
 fn reflection(at: vec2i, frame: u32) -> vec3f {
   return textureLoad(reflected,at,i32(frame),0).rgb;
@@ -169,46 +283,6 @@ fn reflectedSurfaceRgb(at: vec2i, surfaceRgb: vec3f) -> vec3f {
   let srcHdr = radiance(at,p.source);
   let positiveSurface = max(surfaceRgb,vec3f(0.));
   return min(positiveSurface,reflection(at,p.source)*(positiveSurface/max(srcHdr,vec3f(1e-12))));
-}
-
-fn endpoint(at: vec2i, frame: u32) -> vec4u {
-  return textureLoad(endpoints,at,i32(frame),0);
-}
-fn distanceCode(record: vec4u) -> u32 { return record.w & 65535u; }
-fn roughnessCosine(record: vec4u) -> vec2f {
-  return vec2f((vec2u(record.w)>>vec2u(16u,24u)) & vec2u(255u))/255.;
-}
-
-fn virtualStep(q: vec2f, frame: u32, id: vec3u, revision: u32, key: vec2u) -> vec4f {
-  if (!inFrame(q)) { return vec4f(0); }
-  let origin = vec2i(floor(q));
-  let phase = fract(q);
-  var motion = vec2f(0); var support = 0.; var confidence = 0.;
-  for (var dy=0; dy<2; dy++) { for (var dx=0; dx<2; dx++) {
-    let at = min(origin+vec2i(dx,dy),vec2i(p.size)-1);
-    let record = endpoint(at,frame);
-    if (!sameMaterial(at,frame,id,revision) || any(record.xy!=key)) { continue; }
-    let delta = unpack2x16float(record.z);
-    let trust = modelTrust(reflectionModel(at,frame));
-    if (trust <= 0. || any(abs(delta) >= vec2f(p.size))) { continue; }
-    let w = select(1.-phase.x,phase.x,dx==1)*select(1.-phase.y,phase.y,dy==1);
-    support += w;
-    confidence += w*trust;
-    motion += w*delta;
-  }}
-  return vec4f(motion/max(support,1e-6),support,confidence/max(support,1e-6));
-}
-
-fn reflectionAgreement(a: vec4u, b: vec4u) -> f32 {
-  let d0 = distanceCode(a);
-  let d1 = distanceCode(b);
-  if (d0 == 0u || d1 == 0u) { return 0.; }
-  let ra = roughnessCosine(a).x;
-  let rb = roughnessCosine(b).x;
-  let roughness = exp(-8.*abs(ra*ra-rb*rb));
-  if (d0 == 65535u || d1 == 65535u) { return select(0.,roughness,d0==d1); }
-  let error = 1.-exp2(-abs(f32(d1)-f32(d0))/256.);
-  return roughness * (1.-smoothstep(.08,.35,error));
 }
 
 // Near an optical silhouette the center reflection and jittered rays can
@@ -231,59 +305,6 @@ fn countReflectionTap(index: u32, reason: u32) {
   var bins = bitcast<vec4u>(reflectedTotal[offset]);
   bins[reason/4u] += 1u << (8u*(reason%4u));
   reflectedTotal[offset] = bitcast<vec4f>(bins);
-}
-
-fn invertVirtualStep(q: vec2f, seed: vec2f, frame: u32, id: vec3u, revision: u32, key: vec2u) -> vec4f {
-  var guess = seed;
-  for (var iteration=0; iteration<4; iteration++) {
-    let m = virtualStep(guess,frame,id,revision,key);
-    if (m.z < .5) { return vec4f(0,0,0,4); }
-    guess = q-m.xy;
-  }
-  let check = virtualStep(guess,frame,id,revision,key);
-  if (check.z < .5) { return vec4f(0,0,0,4); }
-  if (distance(guess+check.xy,q) > .25) { return vec4f(0,0,0,5); }
-  return vec4f(guess,min(check.z,check.w),0);
-}
-
-fn virtualLanding(x: vec2i, id: vec3u, revision: u32, record: vec4u, surfaceQ: vec2f) -> vec4f {
-  let count = arrayLength(&cameras);
-  let signDelta = select(-1,1,p.delta>0);
-  var q = vec2f(x);
-  var frame = p.current;
-  var confidence = 1.;
-  for (var step=0; step<abs(p.delta); step++) {
-    let next = u32((i32(frame)+signDelta+i32(count))%i32(count));
-    if (signDelta < 0) {
-      let m = virtualStep(q,frame,id,revision,record.xy);
-      if (m.z < .5) { return vec4f(0,0,0,3); }
-      q += m.xy;
-      confidence = min(confidence,min(m.z,m.w));
-    } else {
-      let surfaceSeed = q+(surfaceQ-vec2f(x))/f32(p.delta);
-      let previousMotion = virtualStep(q,frame,id,revision,record.xy);
-      let starting = select(surfaceSeed,q-previousMotion.xy,previousMotion.z>=.5);
-      var inverted = invertVirtualStep(q,starting,next,id,revision,record.xy);
-      // This alternative only seeds the inverse. The later endpoint and the
-      // residual of its actual virtual motion still have to agree.
-      if (inverted.z <= 0. && distance(starting,surfaceSeed) > .5) {
-        inverted = invertVirtualStep(q,surfaceSeed,next,id,revision,record.xy);
-      }
-      if (inverted.z <= 0.) { return inverted; }
-      q = inverted.xy;
-      confidence = min(confidence,inverted.z);
-    }
-    if (!inFrame(q)) { return vec4f(0,0,0,6); }
-    let candidate = vec2i(floor(q+0.5));
-    if (!sameMaterial(candidate,next,id,revision)) { return vec4f(0,0,0,7); }
-    let prior = endpoint(candidate,next);
-    if (any(prior.xy != record.xy)) { return vec4f(0,0,0,8); }
-    // Test the reflected path on intermediate frames, including the landing.
-    confidence = min(confidence,reflectionAgreement(record,prior));
-    if (confidence <= 0.) { return vec4f(0,0,0,9); }
-    frame = next;
-  }
-  return vec4f(q,confidence,0);
 }
 
 fn virtualWeight(x: vec2i, landing: vec4f, surfaceDepth: f32, record: vec4u) -> vec2f {
@@ -397,7 +418,7 @@ fn accumulateReflection(
   let validDelta = distanceCode(record) != 0u && all(abs(delta) < vec2f(p.size));
   var land = vec4f(0,0,0,2);
   if (distanceCode(record) != 0u && dominant > 0.01 && hitCoverage(x,p.current)>.94) {
-    land = virtualLanding(x,id,revision,record,q.xy);
+    land = virtualLanding(x,id,revision,record,q.xy,p.current,p.delta);
   }
   // The image parallax is the gap between the planar and the surface landing.
   // Without a landing, extrapolate the current frame's virtual motion.
@@ -463,7 +484,16 @@ ${diagnostics ? `  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
   diagnosticReason(index,9u,validation.y==OPTICAL_SILHOUETTE);
   diagnosticReason(index,10u,glossyDielectric && surfaceConfidence<.95);
   diagnosticReason(index,12u,reflectedLightingLimited);
-` : ''}  total[index] += vec4f((surfaceRgb-reflectedSurface)*weight,weight);
+` : ''}${endpointEligibilityBinding === undefined ? '' : /* wgsl */ `  // Use the source frame's global convergence target. Adaptive tile
+  // weighting already accounts for extra local votes; endpoint shrink is
+  // a shot-level sample budget rule, independent of tile allocation.
+  let sourceSamples = cameras[p.source].lens.w;
+  if (sourceSamples > ${reflectionEndpointShrinkSamples}. && roughness > 0. && endpointEligible(x,p.current)) {
+    let shrink = ${reflectionEndpointShrinkSamples}./sourceSamples;
+    if (surfaceWeight > 0. && endpointEligible(tap.at,p.source)) { surfaceWeight *= shrink; }
+    if (virtualW > 0. && endpointEligible(virtualTap,p.source)) { virtualW *= shrink; }
+  }
+`}  total[index] += vec4f((surfaceRgb-reflectedSurface)*weight,weight);
   reflectedTotal[index] += vec4f(reflectedSurface*surfaceWeight +
     reflection(virtualTap,p.source)*virtualW,surfaceWeight+virtualW);
   if ((p.mode&32u)!=0u) {

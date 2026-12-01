@@ -1,4 +1,5 @@
 import {temporalMetadataWGSL, temporalPostSurfaceWGSL} from './temporalKernels.js';
+import {virtualReflectionMotionWGSL} from './temporalReflectionShader.js';
 
 
 // The OIDN snapshots in the post ring hold floating-point sRGB codes (0–255).
@@ -19,7 +20,7 @@ struct Camera { vp: mat4x4f, lens: vec4f }
 ${temporalMetadataWGSL}
 ${temporalPostSurfaceWGSL}
 fn luminance(rgb: vec3f) -> f32 { return dot(rgb, vec3f(.2126,.7152,.0722)); }
-fn inside(q:vec2f)->bool{return all(q>=vec2f(0))&&all(q<=vec2f(p.size)-1.0);}
+fn inFrame(q:vec2f)->bool{return all(q>=vec2f(0))&&all(q<=vec2f(p.size)-1.0);}
 fn nearestPixel(q:vec2f)->vec2i{return clamp(vec2i(floor(q+.5)),vec2i(0),vec2i(p.size)-1);}
 fn materialChanged(id:u32,slot:u32)->bool{
   let row=slot*p.revisionStride;let count=changedMaterials[row];var low=0u;var high=count;
@@ -31,7 +32,7 @@ fn materialChanged(id:u32,slot:u32)->bool{
   return false;
 }
 fn motionAt(q:vec2f,slot:u32,id:vec3u,revision:u32)->vec4f{
-  if(!inside(q)){return vec4f(0);}let origin=vec2i(floor(q));let phase=fract(q);var value=vec4f(0);var total=0.;
+  if(!inFrame(q)){return vec4f(0);}let origin=vec2i(floor(q));let phase=fract(q);var value=vec4f(0);var total=0.;
   for(var dy=0;dy<2;dy++){for(var dx=0;dx<2;dx++){
     let at=origin+vec2i(dx,dy);let identity=textureLoad(ids,at,i32(slot),0);if(any(at>=vec2i(p.size))||any(identity.xyz!=id)||identity.w!=revision){continue;}
     let m=motionSample(at, slot);if(m.w!=3.){continue;}
@@ -52,7 +53,7 @@ fn trace(dt:i32,x:vec2f,id:vec3u,revision:u32)->vec4f{
       if(edge.w!=3.||length(next+edge.xy-q)>=.05){return vec4f(q,depth,0);}
       depth+=postSurface(nearestPixel(next),later,1).x-edge.z;
     }
-    if(!inside(next)){return vec4f(q,depth,0);}let dstAt=nearestPixel(next);
+    if(!inFrame(next)){return vec4f(q,depth,0);}let dstAt=nearestPixel(next);
     let dstId=textureLoad(ids,dstAt,i32(dst),0);if(any(dstId.xyz!=id)||dstId.w!=revision||dot(normal,postSurface(dstAt,dst,2).xyz)<.95){return vec4f(q,depth,0);}
     q=next;normal=postSurface(dstAt,dst,2).xyz;
   }return vec4f(q,depth,1);
@@ -74,7 +75,16 @@ const startPostWGSL = /* wgsl */ `
 `;
 
 // Compile the reference estimator separately for pixel-exact A/B comparisons.
-export const createVetoShader = (diagnostics = false) => /* wgsl */ `${postBindings}
+export const createVetoShader = (diagnostics = false, reflectionMotion = false) => /* wgsl */ `${postBindings}
+${reflectionMotion ? /* wgsl */ `
+@group(0) @binding(9) var endpoints: texture_2d_array<u32>;
+@group(0) @binding(10) var reflected: texture_2d_array<f32>;
+fn sameMaterial(at: vec2i, slot: u32, id: vec3u, revision: u32) -> bool {
+  let key = textureLoad(ids,at,i32(slot),0);
+  return all(key.xyz==id) && key.w==revision;
+}
+${virtualReflectionMotionWGSL}
+` : ''}
 fn glintSupport(q: vec2f, slot: u32, currentY: f32, contrast: f32) -> f32 {
   let near=vec2i(floor(q+.5));
   var peak=0.;
@@ -125,7 +135,15 @@ ${diagnostics ? startPostWGSL.replace('  let pos=', '  output[index+p.size.x*p.s
     // moving highlight can veto correction, but cannot supply color/history.
     if(abs(dt)==1 && contrast>3.){
       supported=max(supported,glintSupport(q,slot,currentY,contrast));
-    }
+${reflectionMotion ? /* wgsl */ `      let record = endpoint(x,p.geometrySlot);
+      let roughness = roughnessCosine(record).x;
+      if (roughness > 0. && roughness <= .12 && distanceCode(record) > 0u) {
+        let landing = virtualLanding(x,id,revision,record,q,p.geometrySlot,dt);
+        if (landing.z > 0.) {
+          supported = max(supported,glintSupport(landing.xy,slot,currentY,contrast));
+        }
+      }
+` : ''}    }
     let origin=vec2i(floor(q));
     let phase=fract(q);
     var witness=0.;
