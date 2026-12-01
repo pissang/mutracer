@@ -515,40 +515,43 @@ ${diagnostics ? `  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
 
   var surfaceHistoryRgb = reflectedSurface;
   var virtualHistoryRgb = reflection(virtualTap,p.source);
-  // Reconstruct the previous weights for the restoration test. The virtual
-  // reference weight is measured before adaptive tile weighting.
-  let oldReliability = smoothstep(footprint,2.*footprint,length(parallax));
-  var oldOptical = select(mix(surfaceConfidence,1.,oldReliability),1.,!glossyDielectric || roughness >= .15);
-  if (oldOptical < 1. && validation.x > 0. && weight > 0. && tap.support >= .95 &&
-      code > 0u && code < 65535u) {
-    let reach = exp2((f32(code)-1.)/256.-120.);
-    let close = 1.-smoothstep(.03,.20,reach/surface(x,p.current,0u).w);
-    let coincident = 1.-smoothstep(.15,.50,length(parallax));
-    oldOptical = mix(oldOptical,1.,.75*close*coincident);
-  }
-  let oldAmount = dominant*validation.x*oldOptical;
-  let oldFallback = mix(1.,(1.-oldAmount)*(1.-mismatch)*fallback,trust);
-  var oldSurfaceW = select(weight*min(surfaceConfidence,oldFallback),0.,opticalSilhouette);
-  var oldVirtualW = select(tent*oldAmount*trust,0.,opticalSilhouette);
-  if (oldSurfaceW > 0.) { oldSurfaceW *= lightingConfidence(x,tap.at,true); }
-  if (oldVirtualW > 0.) { oldVirtualW *= lightingConfidence(x,virtualTap,true); }
-  let surfaceRestored = oldSurfaceW == 0. && surfaceWeight > 0.;
-  let virtualRestored = oldVirtualW == 0. && virtualW > 0.;
-  if (surfaceRestored || virtualRestored) {
-    var lo = reflection(x,p.current);
-    var hi = lo;
-    for (var dy = -1; dy <= 1; dy++) {
-      for (var dx = -1; dx <= 1; dx++) {
-        let at = x+vec2i(dx,dy);
-        if (any(at < vec2i(0)) || any(at >= vec2i(p.size))) { continue; }
-        if (!sameMaterial(at,p.current,id,revision) || any(endpoint(at,p.current).xy != record.xy)) { continue; }
-        let rgb = reflection(at,p.current);
-        lo = min(lo,rgb);
-        hi = max(hi,rgb);
-      }
+  // Only optical silhouettes and early parallax can restore a zero-weight tap.
+  // Adaptive tile weighting and endpoint shrink cannot restore a zero weight.
+  if (opticalSilhouette || earlyParallax) {
+    // The virtual reference weight is measured before adaptive tile weighting.
+    let oldReliability = smoothstep(footprint,2.*footprint,length(parallax));
+    var oldOptical = select(mix(surfaceConfidence,1.,oldReliability),1.,!glossyDielectric || roughness >= .15);
+    if (oldOptical < 1. && validation.x > 0. && weight > 0. && tap.support >= .95 &&
+        code > 0u && code < 65535u) {
+      let reach = exp2((f32(code)-1.)/256.-120.);
+      let close = 1.-smoothstep(.03,.20,reach/surface(x,p.current,0u).w);
+      let coincident = 1.-smoothstep(.15,.50,length(parallax));
+      oldOptical = mix(oldOptical,1.,.75*close*coincident);
     }
-    if (surfaceRestored) { surfaceHistoryRgb = clamp(surfaceHistoryRgb,lo,hi); }
-    if (virtualRestored) { virtualHistoryRgb = clamp(virtualHistoryRgb,lo,hi); }
+    let oldAmount = dominant*validation.x*oldOptical;
+    let oldFallback = mix(1.,(1.-oldAmount)*(1.-mismatch)*fallback,trust);
+    var oldSurfaceW = select(weight*min(surfaceConfidence,oldFallback),0.,opticalSilhouette);
+    var oldVirtualW = select(tent*oldAmount*trust,0.,opticalSilhouette);
+    if (oldSurfaceW > 0.) { oldSurfaceW *= lightingConfidence(x,tap.at,true); }
+    if (oldVirtualW > 0.) { oldVirtualW *= lightingConfidence(x,virtualTap,true); }
+    let surfaceRestored = oldSurfaceW == 0. && surfaceWeight > 0.;
+    let virtualRestored = oldVirtualW == 0. && virtualW > 0.;
+    if (surfaceRestored || virtualRestored) {
+      var lo = reflection(x,p.current);
+      var hi = lo;
+      for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+          let at = x+vec2i(dx,dy);
+          if (any(at < vec2i(0)) || any(at >= vec2i(p.size))) { continue; }
+          if (!sameMaterial(at,p.current,id,revision) || any(endpoint(at,p.current).xy != record.xy)) { continue; }
+          let rgb = reflection(at,p.current);
+          lo = min(lo,rgb);
+          hi = max(hi,rgb);
+        }
+      }
+      if (surfaceRestored) { surfaceHistoryRgb = clamp(surfaceHistoryRgb,lo,hi); }
+      if (virtualRestored) { virtualHistoryRgb = clamp(virtualHistoryRgb,lo,hi); }
+    }
   }
   reflectedTotal[index] += vec4f(surfaceHistoryRgb*surfaceWeight +
     virtualHistoryRgb*virtualW,surfaceWeight+virtualW);
