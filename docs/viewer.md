@@ -144,9 +144,9 @@ the setting's supported range. Colors use URL-encoded hex, for example
 
 `temporalPreview` (WebGPU) shows camera and animation motion through the
 interactive [temporal denoiser](temporal-denoising.md) at
-`previewMaxResolutionScale`, which trades about 240 MB of GPU memory at a
-640 × 400 preview for steadier motion. Ground shadows are missing from these
-frames and return once the view settles.
+`previewMaxResolutionScale`. The regular preview remains available while
+temporal preview prepares. A 736 × 752 preview needs about 630 MB for temporal
+history and scratch space. Ground shadows return once the view settles.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.
