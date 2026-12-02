@@ -1,6 +1,28 @@
 import { Engine, Render, RenderLoop, type RenderOptions, type RenderLoopOptions } from '@meimu/mutracer';
+import { internalPathGuiding } from '../../../src/renderer/WGPUPathGuiding.js';
 import { NativeRenderHost, NativeRender, NativeLoop } from './NativeRenderHost';
 export const isNative = () => import.meta.env.MODE === 'native';
-export const createRenderEngine = (canvas: HTMLCanvasElement): Engine => isNative() ? new NativeRenderHost(canvas) : new Engine({ canvas, backend: new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'auto', shaderPrefetch: 'editing' });
+export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
+  if (isNative()) return new NativeRenderHost(canvas);
+  const query = new URLSearchParams(location.search);
+  const engine = new Engine({canvas, backend: query.has('webgl') ? 'webgl' : 'auto', shaderPrefetch: 'editing'});
+  if (import.meta.env.DEV) {
+    const grid = query.get('_pathGuiding');
+    if (grid === '4' || grid === '8') {
+      const probability = Number(query.get('_pathGuidingProbability'));
+      const retention = Number(query.get('_pathGuidingRetention') ?? NaN);
+      const cellSize = Number(query.get('_pathGuidingCellSize'));
+      internalPathGuiding.set(engine, {
+        grid: grid === '4' ? 4 : 8,
+        twoLevel: query.get('_pathGuidingTiers') !== '1',
+        bounces: query.get('_pathGuidingBounces') === '1' ? 1 : 2,
+        probability: probability > 0 && probability < 1 ? probability : undefined,
+        retention: retention >= 0 && retention < 1 ? retention : undefined,
+        cellSize: cellSize >= 0.01 && cellSize <= 10 ? cellSize : undefined,
+      });
+    }
+  }
+  return engine;
+}
 export const createRender = (engine: Engine, options: RenderOptions): Render => engine instanceof NativeRenderHost ? new NativeRender(engine, options) : new Render(engine, options);
 export const createRenderLoop = (engine: Engine, options: RenderLoopOptions): RenderLoop => engine instanceof NativeRenderHost ? new NativeLoop(engine, options) : new RenderLoop(engine, options);
