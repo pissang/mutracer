@@ -48,6 +48,7 @@ float volumeDistance(Ray ray, int index, vec2 interval, float opticalTarget) {
   if (density <= 0.0) return INF;
   if (volumeParams[index].y == 0.0) return interval.x + opticalTarget / density;
   if (opticalTarget >= volumeOpticalDepth(ray, index, interval)) return INF;
+  if (opticalTarget == 0.0) return interval.x;
   float k = volumeParams[index].y, s = k * ray.d.y;
   float logA = log(density) - k * (ray.o.y + interval.x * ray.d.y - volumeParams[index].z);
   float logDistance = log(opticalTarget) - logA;
@@ -119,9 +120,7 @@ int sampleVolumeEvent(inout Path path, inout SurfaceInteraction si, float maximu
     if (interval.y <= interval.x || volumeParams[i].x <= 0.0) continue;
     float u = sample1D(bounceDim(BOUNCE_STRIDE - 1u - uint(i)));
     if (resample) u = hashedSample(0xf091u + uint(i));
-    // Undo the surface sampler's endpoint remapping for unbiased free flight.
-    u = clamp((u - EPS) / (1.0 - 2.0 * EPS), 0.0, 1.0 - 1.0 / 16777216.0);
-    float candidate = volumeDistance(path.ray, i, interval, -log(max(1.0 - u, 1e-7)));${hasVolumeNoise ? /* glsl */ `
+    float candidate = volumeDistance(path.ray, i, interval, -log(1.0 - u));${hasVolumeNoise ? /* glsl */ `
     if (volumeModulated(i)) candidate = volumeDeltaDistance(path.ray, i, interval, u, 0xc910u + uint(i) * 256u);` : ''}
     if (candidate < interval.y && candidate < nearest) { nearest = candidate; winner = i; }
   }

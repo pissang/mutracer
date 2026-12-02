@@ -1,9 +1,14 @@
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import {delay, launchChrome} from './reference-runtime.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const server = await createServer({root, server: {host: '127.0.0.1', port: 0}});
+const cacheDir = mkdtempSync(join(tmpdir(), 'mutracer-temporal-denoise-tests-'));
+const server = await createServer({root, cacheDir,
+  server: {host: '127.0.0.1', port: Number(process.env.MUTRACER_GPU_TEST_PORT ?? 0), strictPort: true}});
 let chrome;
 try {
   await server.listen(); chrome = await launchChrome();
@@ -14,4 +19,8 @@ try {
       console.log(JSON.stringify(await page.tab.evaluate('window.runTemporalDenoiseTests()')));
     } finally { await page.close(); }
   }
-} finally { await chrome?.close(); await server.close(); }
+} finally {
+  await chrome?.close();
+  await server.close();
+  rmSync(cacheDir, {recursive: true, force: true});
+}

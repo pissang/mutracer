@@ -15,16 +15,13 @@ float volumeDensityMask(vec3 p, int index) {
   }
   return clamp(mask, 0.0, 1.0);
 }
-float volumeRandom(uint tag) {
-  return clamp((hashedSample(tag) - EPS) / (1.0 - 2.0 * EPS), 0.0, 1.0 - 1.0 / 16777216.0);
-}
 float volumeDeltaDistance(Ray ray, int index, vec2 interval, float firstU, uint tag) {
   float t = interval.x, u = firstU;
   for (int step = 0; step < ${MAX_VOLUME_TRACKING_STEPS}; step++) {
-    t = volumeDistance(ray, index, vec2(t, interval.y), -log(max(1.0 - u, 1e-7)));
+    t = volumeDistance(ray, index, vec2(t, interval.y), -log(1.0 - u));
     if (t >= interval.y) return INF;
-    if (volumeRandom(tag + uint(step) * 2u) < volumeDensityMask(ray.o + t * ray.d, index)) return t;
-    u = volumeRandom(tag + uint(step) * 2u + 1u);
+    if (hashedSample(tag + uint(step) * 2u) < volumeDensityMask(ray.o + t * ray.d, index)) return t;
+    u = hashedSample(tag + uint(step) * 2u + 1u);
   }
   return INF;
 }
@@ -34,13 +31,13 @@ float volumeRecordTransmittance(Ray ray, int index, float maximum, uint tag) {
   if (!volumeModulated(index)) return exp(-volumeOpticalDepth(ray, index, interval));
   float t = interval.x, tr = 1.0;
   for (int step = 0; step < ${MAX_VOLUME_TRACKING_STEPS}; step++) {
-    float u = volumeRandom(tag + uint(step) * 2u);
-    t = volumeDistance(ray, index, vec2(t, interval.y), -log(max(1.0 - u, 1e-7)));
+    float u = hashedSample(tag + uint(step) * 2u);
+    t = volumeDistance(ray, index, vec2(t, interval.y), -log(1.0 - u));
     if (t >= interval.y) return tr;
     tr *= 1.0 - volumeDensityMask(ray.o + t * ray.d, index);
     if (tr < 0.05) {
       float q = min(1.0, tr / 0.05);
-      if (volumeRandom(tag + uint(step) * 2u + 1u) >= q) return 0.0;
+      if (hashedSample(tag + uint(step) * 2u + 1u) >= q) return 0.0;
       tr /= q;
     }
   }

@@ -262,10 +262,8 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
           dot(result.direction, -(*path).ray.d), (*si).mediumAnisotropy);
         return result;
       }
-${pathGuiding ? /* wgsl */ `      let guideRnd = pathGuideDirectionSample();
-      let matRnd = vec3f(EPS + (1.0 - 2.0*EPS) * guideRnd, sample1D(bounceDim(BSDF_LOBE)));
-` : `      let matRnd = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
-`}      discrete = !prepared.material.thinWalled &
+      let matRnd = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
+      discrete = !prepared.material.thinWalled &
         (abs(prepared.material.relativeIor - 1.0) <= 1e-6) &
         (prepared.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6);
       if (discrete) {
@@ -279,8 +277,8 @@ ${pathGuiding ? /* wgsl */ `      let guideRnd = pathGuideDirectionSample();
         var lobe = u32(OPENPBR_LOBE_DIFFUSE);
         // Use locals rather than member pointers for Naga's SPIR-V writer.
         var transmission = false;
-${pathGuiding ? /* wgsl */ `        if (guideProbability > 0.0 && pathGuideSelectionSample() < guideProbability) {
-          lightDir = guideSample(guideSampleSlot, min(guideRnd, vec2f(0.99999994)));
+${pathGuiding ? /* wgsl */ `        if (guideProbability > 0.0 && sample1D(bounceDim(PATH_GUIDE_SELECT)) < guideProbability) {
+          lightDir = guideSample(guideSampleSlot, matRnd.xy);
           // A full-sphere draw outside the BSDF's support is a null event.
           // Resampling it would require a different density.
           if (dot(ffnormal, lightDir) <= 0.0) { return result; }

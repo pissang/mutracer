@@ -87,7 +87,7 @@ async function resolveContract() {
   const atomicPath='/src/renderer/wgsl/chunks/causticAtomic.wgsl.ts';
   const {default:atomic}=await import(/* @vite-ignore */ atomicPath);
   const accumulatePath='/src/renderer/wgsl/causticLight.compute.ts';
-  const {causticAccumulateCompute,causticUnitRandomWgsl}=await import(/* @vite-ignore */ accumulatePath);
+  const {causticAccumulateCompute,causticEmissionRandomWgsl}=await import(/* @vite-ignore */ accumulatePath);
   const splats=device.createBuffer({size:12,usage:GPUBufferUsage.STORAGE});
   const accumulation=device.createBuffer({size:16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
   const shader=`@group(0)@binding(0)var<storage,read_write>splats:array<atomic<u32>>;${atomic}
@@ -103,13 +103,19 @@ async function resolveContract() {
   results.push({name:'photon-float-dynamic-range',value:values});readback.unmap();splats.destroy();accumulation.destroy();readback.destroy();
   const warp=device.createBuffer({size:16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
   const warpRead=device.createBuffer({size:16,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
-  const warpModule=device.createShaderModule({code:`const EPS=.0005;${causticUnitRandomWgsl}
+  const warpModule=device.createShaderModule({code:`
+   fn sample1D(dim:u32)->f32{return f32(dim)/16777216.0;}
+   fn sample2D(dim:u32)->vec2f{return vec2f(sample1D(dim),sample1D(dim+1u));}
+   ${causticEmissionRandomWgsl(true)}
    @group(0)@binding(0)var<storage,read_write>values:array<f32>;
-   @compute @workgroup_size(1)fn main(){values[0]=causticUnitRandom(EPS);values[1]=causticUnitRandom(.5);values[2]=causticUnitRandom(1.0-EPS);values[3]=causticUnitRandom(EPS+(1.0-2.0*EPS)*.25);}`});
+   @compute @workgroup_size(1)fn main(){
+     values[0]=causticEmission1D(0u);values[1]=causticEmission1D(8388608u);
+     let end=causticEmission2D(16777214u);values[2]=end.y;values[3]=end.x;
+   }`});
   const warpPipeline=device.createComputePipeline({layout:'auto',compute:{module:warpModule,entryPoint:'main'}}),warpEncoder=device.createCommandEncoder(),warpPass=warpEncoder.beginComputePass();
   warpPass.setPipeline(warpPipeline);warpPass.setBindGroup(0,device.createBindGroup({layout:warpPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:warp}}]}));warpPass.dispatchWorkgroups(1);warpPass.end();warpEncoder.copyBufferToBuffer(warp,0,warpRead,0,16);device.queue.submit([warpEncoder.finish()]);await warpRead.mapAsync(GPUMapMode.READ);
   const unit=Array.from(new Float32Array(warpRead.getMappedRange()));
-  if(unit[0]!==0||Math.abs(unit[1]-.5)>1e-7||unit[2]<.9999998||unit[2]>=1||Math.abs(unit[3]-.25)>1e-7)throw Error('Emission warp support: '+unit);
+  if(unit[0]!==0||unit[1]!==.5||unit[2]!==1-2**-24||unit[3]!==1-2**-23)throw Error('Emission warp support: '+unit);
   results.push({name:'photon-full-emission-support',value:unit});warpRead.unmap();warpRead.destroy();warp.destroy();
   output.dispose();device.destroy();return results;
 }

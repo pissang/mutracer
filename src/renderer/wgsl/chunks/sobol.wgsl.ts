@@ -13,6 +13,7 @@ const MEDIUM_DISTANCE = 5u;
 const PHASE_DIRECTION = 6u;
 const RUSSIAN_ROULETTE = 7u;
 ${pathGuiding ? '// Slots 0–56 cover the BSDF, media, roulette and up to 16 NEE candidates.\nconst PATH_GUIDE_SELECT = 57u;\n' : ''}const BOUNCE_STRIDE = 64u;
+const ONE_MINUS_EPS = 1.0 - 1.0 / 16777216.0;
 
 // Burley 2020, Practical Hash-based Owen Scrambling, JCGT 9(4).
 // ZSobol digit walk adapted from pbrt-v4 samplers.h (Apache-2.0).
@@ -140,12 +141,12 @@ fn structuredSample(dim: u32) -> vec2f {
     cachedSample.y = f32(y >> 8u) * (1.0 / 16777216.0);
     cachedSampleYValid = true;
   }
-  return EPS + (1.0 - 2.0*EPS) * cachedSample;
+  return cachedSample;
 }
 fn sample1D(dim: u32) -> f32 {
-  if (SAMPLING_PATTERN == 2) { return EPS + (1.0 - 2.0*EPS)*rand(); }
+  if (SAMPLING_PATTERN == 2) { return min(rand(), ONE_MINUS_EPS); }
   prepareStructuredSample(dim);
-  return EPS + (1.0 - 2.0*EPS) * cachedSample.x;
+  return cachedSample.x;
 }
 fn sample2D(dim: u32) -> vec2f {
   if (SAMPLING_PATTERN == 2) {
@@ -154,36 +155,17 @@ fn sample2D(dim: u32) -> vec2f {
   }
   return structuredSample(dim);
 }
-${pathGuiding ? /* wgsl */ `// Guiding PDFs are defined over the full unit interval. Keep the existing
-// EPS remapping for the BSDF, but keep it out of both guide draws.
-fn pathGuideSelectionSample() -> f32 {
-  if (SAMPLING_PATTERN == 2) {
-    pcg4d();
-    return f32(s0.x >> 8u) * (1.0 / 16777216.0);
-  }
-  prepareStructuredSample(bounceDim(PATH_GUIDE_SELECT));
-  return cachedSample.x;
-}
-fn pathGuideDirectionSample() -> vec2f {
-  if (SAMPLING_PATTERN == 2) {
-    let x = rand();
-    let y = rand();
-    return vec2f(x, y);
-  }
-  _ = structuredSample(bounceDim(BSDF_DIRECTION));
-  return cachedSample;
-}
-` : ''}// Variable traversal counts cannot move any of the structured dimensions.
+// Variable traversal counts cannot move any of the structured dimensions.
 fn hashedSample(slot: u32) -> f32 {
   let dim = sampleSeed(sampleSeed(samplingBounce, slot), hashedCounter) | 0x80000000u;
   hashedCounter += 1u;
-  if (SAMPLING_PATTERN == 2) { return EPS + (1.0 - 2.0*EPS)*rand(); }
+  if (SAMPLING_PATTERN == 2) { return min(rand(), ONE_MINUS_EPS); }
   // Variable-count traversal has no spatial ZSobol ordering to preserve.
   let pixelID = samplingPixel.x + samplingPixel.y * ${pixelStride};
   let seed = sampleSeed(sampleSeed(pixelID, dim), rtUniform.sequenceSeed);
   let i = owen(pixelSampleIndex, sampleSeed(seed, 0u));
   let x = reverseBits(lkPermute(i, sampleSeed(seed, 1u)));
-  return EPS + (1.0 - 2.0*EPS) * (f32(x >> 8u) * (1.0 / 16777216.0));
+  return f32(x >> 8u) * (1.0 / 16777216.0);
 }
 `;
 

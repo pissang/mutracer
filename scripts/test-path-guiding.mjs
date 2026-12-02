@@ -7,7 +7,7 @@ import {delay, launchChrome} from './reference-runtime.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cacheDir = mkdtempSync(join(tmpdir(), 'mutracer-path-guiding-tests-'));
-const server = await createServer({root, cacheDir, server: {host: '127.0.0.1', port: 0}});
+const server = await createServer({root, cacheDir, server: {host: '127.0.0.1', port: Number(process.env.MUTRACER_GPU_TEST_PORT ?? 0), strictPort: true}});
 let chrome;
 try {
   await server.listen();
@@ -25,6 +25,13 @@ try {
       const bias = await page.tab.evaluate('window.runPathGuidingBiasTests()');
       console.log(JSON.stringify(bias, null, 2));
       if (bias.results.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false)) process.exitCode = 1;
+    } else if (suite === 'furnace' || suite === 'furnace-baseline') {
+      const rows = [];
+      for (const backend of ['webgpu', 'webgl']) {
+        rows.push(await page.tab.evaluate(`window.runPathGuidingWhiteFurnace('${backend}')`));
+      }
+      console.log(JSON.stringify(rows, null, 2));
+      if (suite === 'furnace' && rows.some(row => !row.passed)) process.exitCode = 1;
     } else if (suite === 'dynamic') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingDynamicTests()'), null, 2));
     } else if (suite === 'limits') {

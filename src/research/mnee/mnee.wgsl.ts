@@ -221,7 +221,7 @@ ${roulette?`  var survivalInverse=1.0;
     reciprocal+=${roulette?'survivalInverse':'1.0'};
 ${roulette?`    if(trial>=64u){
       let t=f32(trial);let continuation=(t/(t+1.0))*(t/(t+1.0));
-      if((sample1D(causticDim(0x40000000u+trial))-EPS)/(1.0-2.0*EPS)>=continuation){break;}
+      if(sample1D(causticDim(0x40000000u+trial))>=continuation){break;}
       survivalInverse=((t+1.0)/64.0)*((t+1.0)/64.0);
     }`:''}
   }

@@ -59,6 +59,7 @@ fn volumeDistance(ray: Ray, volume: VolumeRecord, interval: vec2f, opticalTarget
   if (density <= 0.0) { return INF; }
   if (volume.params.y == 0.0) { return interval.x + opticalTarget / density; }
   if (opticalTarget >= volumeOpticalDepth(ray, volume, interval)) { return INF; }
+  if (opticalTarget == 0.0) { return interval.x; }
   let k = volume.params.y;
   let s = k * ray.d.y;
   let logA = log(density) - k * (ray.o.y + interval.x * ray.d.y - volume.params.z);
@@ -124,11 +125,8 @@ fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
     if (interval.y <= interval.x || volume.params.x <= 0.0) { continue; }
     var u = sample1D(bounceDim(BOUNCE_STRIDE - 1u - u32(i)));
     if (resample) { u = hashedSample(0xf091u + u32(i)); }
-    // The surface sampler avoids endpoints with an EPS remapping. Free-flight
-    // survival needs the full uniform distribution, especially for thin overlaps.
-    u = clamp((u - EPS) / (1.0 - 2.0 * EPS), 0.0, 1.0 - 1.0 / 16777216.0);
-    ${hasVolumeNoise ? /* wgsl */ `var candidate = volumeDistance((*path).ray, volume, interval, -log(max(1.0 - u, 1e-7)));
-    if (volumeModulated(volume)) { candidate = volumeDeltaDistance((*path).ray, volume, interval, u, 0xc910u + u32(i) * 256u); }` : 'let candidate = volumeDistance((*path).ray, volume, interval, -log(max(1.0 - u, 1e-7)));'}
+    ${hasVolumeNoise ? /* wgsl */ `var candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));
+    if (volumeModulated(volume)) { candidate = volumeDeltaDistance((*path).ray, volume, interval, u, 0xc910u + u32(i) * 256u); }` : 'let candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));'}
     if (candidate < interval.y && candidate < nearest) { nearest = candidate; winner = i; }
   }
   if (winner >= 0) {

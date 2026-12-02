@@ -4,6 +4,7 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {root} from './reference-capture.mjs';
 import {archiveName} from '../native/scripts/platform.mjs';
+const browserOnly=process.argv.includes('--browser-only');
 const out=resolve(process.env.MUTRACER_PARITY_OUTPUT??'.cache/display-parity');
 const native=resolve(out,'native');mkdirSync(native,{recursive:true});
 const env={...process.env,MUTRACER_PARITY_OUTPUT:out,MUTRACER_NATIVE_OUTPUT:native,
@@ -19,12 +20,14 @@ function run(name,command,args,extra={}){
 let frozen={status:'skipped',reason:'MUTRACER_OIDN_DISPLAY_INPUT is not set'};
 try{
  run('browser WebGPU and WebGL',process.execPath,['scripts/display-parity.mjs','--browser-only']);
- run('native parity and schedule',process.execPath,['native/scripts/ci.mjs','--only',process.env.MUTRACER_AOT_PREBUILT?'host-tests':'aot-build,host-tests',
+ if(!browserOnly)run('native parity and schedule',process.execPath,['native/scripts/ci.mjs','--only',process.env.MUTRACER_AOT_PREBUILT?'host-tests':'aot-build,host-tests',
   '--gpu-tests','display_parity|display_schedule_event_table','--batch-gpu-tests']);
- run('cross-backend images and traces',process.execPath,['scripts/display-parity.mjs','--compare-only']);
+ run('cross-backend images and traces',process.execPath,['scripts/display-parity.mjs','--compare-only',...(browserOnly?['--skip-native']:[])]);
  run('browser schedule',process.execPath,[process.env.npm_execpath??'node_modules/vitest/vitest.mjs',
   ...(process.env.npm_execpath?['exec','--','vitest']:[]),'run','tests/unit/displaySchedule.test.ts']);
- if(process.env.MUTRACER_OIDN_DISPLAY_INPUT){
+ if(browserOnly){
+  frozen={status:'skipped',reason:'browser-only parity selected'};
+ }else if(process.env.MUTRACER_OIDN_DISPLAY_INPUT){
   const capture=resolve(out,'frozen-native');
   run('native frozen highlight', 'cargo',['test','--locked','--manifest-path','native/host/Cargo.toml','--lib',
    'viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr','--','--ignored','--test-threads=1','--nocapture'],{MUTRACER_TEST_CAPTURE:capture});

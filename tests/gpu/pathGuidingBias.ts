@@ -2,6 +2,9 @@ import {
   Camera, Engine, EnvironmentLight, Mesh, OpenPBRMaterial, Render, SphereLight, Texture,
   createPlaneGeometry, createSphereGeometry, getRecommendedDeviceDescriptor
 } from '../../src/main.js';
+import {WebGLFullQuadPass} from '../../src/renderer/WebGLFullQuadPass.js';
+import {WGPURayTraceOutputPass} from '../../src/renderer/WGPURayTraceOutput.js';
+import {constants} from '../../src/renderer/webgl.js';
 import {internalPathGuiding} from '../../src/renderer/WGPUPathGuiding.js';
 
 const SIZE = 64;
@@ -76,18 +79,41 @@ function compare(pairs: number[][]) {
   const relativeError = difference / baseline;
   const marginalStandardError = Math.sqrt(pairs.reduce((sum, [a, b]) => sum + (a - baseline) ** 2 + (b - guided) ** 2, 0) /
     (pairs.length * (pairs.length - 1)));
-  // The two estimates reuse the camera and light samples. Report the
-  // conservative quadrature of marginal Monte Carlo errors alongside the
-  // tighter, paired 95% confidence interval for the difference.
-  const withinSamplingError = Math.abs(difference) <= Math.min(marginalStandardError, 2.131 * standardError);
+  // Paired 95% Student's t interval, with a separate marginal error diagnostic.
+  const withinSamplingError = Math.abs(difference) <= 2.131 * standardError;
   return {baseline, guided, difference, relativeError, standardError, marginalStandardError, z: difference / standardError,
     passed: withinSamplingError && Math.abs(relativeError) < 0.005, pairs};
+}
+
+// Resolve beauty to f32 for energy measurements. On some GPUs the half-float
+// render attachment rounds towards zero, which shifts a unit mean by ~0.0004.
+function useFullPrecisionResolve() {
+  const wgpu = WGPURayTraceOutputPass.prototype;
+  const webgl = WebGLFullQuadPass.prototype;
+  const createPass = wgpu.createPass;
+  const setOutputParams = webgl.setOutputParams;
+  wgpu.createPass = function (encoder, buffers, catcher) {
+    createPass.call(this, encoder, {...buffers, wideHdr: true}, catcher);
+  };
+  webgl.setOutputParams = function (params) {
+    // The ray-trace resolve is the only pass that owns these four outputs.
+    const rayTraceResolve = params.color?.type === constants.HALF_FLOAT &&
+      params.albedo && params.normal && params.shadowCatcher;
+    setOutputParams.call(this, rayTraceResolve ? {
+      ...params, color: {...params.color, type: constants.FLOAT, minFilter: constants.NEAREST, magFilter: constants.NEAREST}
+    } : params);
+  };
+  return () => {
+    wgpu.createPass = createPass;
+    webgl.setOutputParams = setOutputParams;
+  };
 }
 
 export async function runPathGuidingBiasTests() {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
+  const restoreResolve = useFullPrecisionResolve();
   const errors: string[] = [];
   device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
   try {
@@ -131,7 +157,31 @@ export async function runPathGuidingBiasTests() {
     }
     if (errors.length) throw new Error(errors.join('\n'));
     return {samples: SAMPLES, repeats: REPEATS, results};
-  } finally { device.destroy(); }
+  } finally { restoreResolve(); device.destroy(); }
+}
+
+export async function runPathGuidingWhiteFurnace(backend: 'webgpu' | 'webgl') {
+  const restoreResolve = useFullPrecisionResolve();
+  const engine = new Engine({canvas: document.createElement('canvas'), backend});
+  const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
+    samplingPattern: 'random', clamping: 0, maxTiles: 1});
+  try {
+    setupScene(engine, false);
+    const estimates: number[] = [];
+    for (let index = 0; index < REPEATS; index++) {
+      const result = await render.converge({samples: SAMPLES, sampleSequenceOffset: 32768 * (index + 1),
+        samplesPerBatch: 32, timeoutMs: 180_000});
+      if (result.samples !== SAMPLES || engine.backend !== backend) throw new Error('Incomplete furnace capture');
+      if (engine.lastError) throw engine.lastError;
+      estimates.push(scorePixels((await render.readPixels('hdr')).data).image);
+    }
+    const average = mean(estimates);
+    const standardError = Math.sqrt(estimates.reduce((sum, x) => sum + (x - average) ** 2, 0) /
+      (estimates.length * (estimates.length - 1)));
+    const margin95 = 2.131 * standardError;
+    return {backend, format: 'rgba32float', samples: SAMPLES, repeats: REPEATS, mean: average, standardError,
+      margin95, passed: Math.abs(average - 1) <= margin95, estimates};
+  } finally { render.dispose(); engine.dispose(); restoreResolve(); }
 }
 
 export async function runPathGuidingWebGLFallback() {

@@ -20,10 +20,13 @@ import {wgpuShaderPreamble} from '../wgpuShaderSource.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../WGPUSceneFeatures.js';
 
 export const CAUSTIC_UNIFORM_BYTES = 112;
-export const causticUnitRandomWgsl = /* wgsl */ `
-  fn causticUnitRandom(value:f32)->f32 {
-    return clamp((value-EPS)/(1.0-2.0*EPS),0.0,0.99999994);
-  }
+export const causticEmissionRandomWgsl = (fullRange: boolean) => /* wgsl */ `
+fn causticEmission1D(dim: u32) -> f32 {
+  return ${fullRange ? 'sample1D(dim)' : 'EPS + (1.0 - 2.0 * EPS) * sample1D(dim)'};
+}
+fn causticEmission2D(dim: u32) -> vec2f {
+  return ${fullRange ? 'sample2D(dim)' : 'EPS + (1.0 - 2.0 * EPS) * sample2D(dim)'};
+}
 `;
 
 // Preserve the dormant R1 uniform slot and shader spelling for source parity.
@@ -112,20 +115,8 @@ ${
 `
 }
   @group(3) @binding(2) var causticDistribution:texture_2d<f32>;
-  // Geometric emission PDFs assume the full disk/cone/area support. The generic
-  // BSDF sampler contracts randoms by EPS; undo that contraction for these warps.
-${causticUnitRandomWgsl}
-fn causticEmission1D(dim:u32)->f32{return ${
-      fullEmissionRandom ? 'causticUnitRandom(sample1D(dim))' : 'sample1D(dim)'
-    }
-  ;
-}
-fn causticEmission2D(dim:u32)->vec2f {
-  let value=sample2D(dim);
-  return
-${fullEmissionRandom ? 'vec2f(causticUnitRandom(value.x),causticUnitRandom(value.y))' : 'value'}
-  ;
-}
+  // The diagnostic can restore the old clipped emission draws for comparisons.
+${causticEmissionRandomWgsl(fullEmissionRandom)}
 fn causticLoad(i:u32)->vec4f {
   let width=textureDimensions(causticDistribution).x;
   return textureLoad(causticDistribution,vec2i(vec2u(i%width,i/width)),0);

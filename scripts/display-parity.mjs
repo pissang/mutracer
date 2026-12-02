@@ -7,8 +7,9 @@ const table=JSON.parse(readFileSync(resolve(root,'tests/fixtures/display-order.j
 const server=await serve(root,out,resolve(root,'tests/gpu/displayParity.js'));let chrome;
 try{if(!process.argv.includes('--compare-only')){chrome=await launchChrome();for(const backend of ['webgpu','webgl']){const page=await chrome.page(server.url+(backend==='webgl'?'?webgl':''));try{await ready(page.tab);console.log(await page.tab.evaluate('window.runBenchmark()'));}finally{await page.close();}}}}finally{await chrome?.close();await server.close();}
 if(process.argv.includes('--browser-only'))process.exit(0);
+const backends=process.argv.includes('--skip-native')?['webgpu','webgl']:['native','webgpu','webgl'];
 const traces=[];
-for(const backend of ['native','webgpu','webgl']){
+for(const backend of backends){
  const rows=JSON.parse(readFileSync(resolve(out,backend+'-trace.json')));
  const expectedNames=table.cases.filter(r=>backend!=='webgl'||!r.hdr&&r.webgl!==false).map(r=>r.name);
  if(JSON.stringify(rows.map(r=>r.name))!==JSON.stringify(expectedNames))throw Error(backend+' scenario coverage differs');
@@ -17,7 +18,7 @@ for(const backend of ['native','webgpu','webgl']){
 }
 const results=[];
 for(const row of table.cases){
- const names=row.hdr||row.webgl===false?['native','webgpu']:['native','webgpu','webgl'];
+ const names=backends.filter(backend=>backend!=='webgl'||!row.hdr&&row.webgl!==false);
  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
   const path=b=>resolve(out,b+'-'+row.name+(row.hdr?'.f32':'.rgba8'));
   const a=readFileSync(path(names[i])),b=readFileSync(path(names[j]));if(a.length!==b.length)throw Error('Image sizes differ');
