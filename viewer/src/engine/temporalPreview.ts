@@ -44,8 +44,8 @@ export class TemporalPreview {
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
     const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser]);
-    if (shot === this.shot || this.running || this.disposed) return;
-    if (this.preparation) {
+    if (shot === this.shot || this.disposed) return;
+    if (this.running || this.preparation) {
       this.reset();
       return;
     }
@@ -68,7 +68,8 @@ export class TemporalPreview {
    * Converges, denoises and presents one frame of the committed scene.
    * Resolves true once the frame is on the canvas.
    */
-  async step(config: TemporalPreviewConfig, stage?: (stage: GpuFrameStage) => void): Promise<boolean> {
+  async step(config: TemporalPreviewConfig, stage?: (stage: GpuFrameStage) => void,
+    canPresent?: () => boolean): Promise<boolean> {
     if (this.running || this.preparation || this.disposed || !this.temporal) return false;
     const temporal = this.temporal;
     if (this.cutPending) {
@@ -83,23 +84,26 @@ export class TemporalPreview {
       render.clamping = config.clamping;
       render.caustics = config.caustics;
       // Independent sequences let the history average noise across frames.
-      const sampleSequenceOffset = this.frame++ * config.samples;
-      // OIDN fences its GPU work before returning. Without it, keep the
-      // convergence fence so a slow GPU cannot accumulate preview frames.
-      if (config.denoiser?.type === 'oidn') await render._submitTemporalSamples(config.samples, sampleSequenceOffset);
-      else await render.converge({samples: config.samples, sampleSequenceOffset});
-      if (this.disposed || this.cutPending) return false;
-      stage?.('temporal');
-      if (stage) temporal._onSpatialStage = stage;
-      await temporal.push(render);
+      await render._submitTemporalSamples(config.samples, this.frame++ * config.samples);
       let shown = false;
-      for await (const frame of temporal.drain()) {
-        if (this.disposed) break;
-        if (this.cutPending) continue;
-        stage?.('present');
-        shown = !!this.engine.display.present(frame) || shown;
+      if (!this.disposed && !this.cutPending && this.shot) {
+        stage?.('temporal');
+        if (stage) temporal._onSpatialStage = stage;
+        await temporal.push(render);
+        for await (const frame of temporal.drain()) {
+          if (this.disposed) break;
+          if (this.cutPending || !this.shot || canPresent?.() === false) continue;
+          stage?.('present');
+          shown = !!this.engine.display.present(frame) || shown;
+        }
       }
+      // Bound GPU work even for a discarded frame or a history without OIDN.
+      const device = this.engine.device;
+      if (device && !this.disposed) await this.engine._awaitDevice(device.queue.onSubmittedWorkDone());
       return shown;
+    } catch (error) {
+      if (this.disposed || this.cutPending || !this.shot) return false;
+      throw error;
     } finally {
       if (stage) temporal._onSpatialStage = undefined;
       this.running = false;

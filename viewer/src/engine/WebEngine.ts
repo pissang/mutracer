@@ -149,6 +149,7 @@ export class WebEngine implements ViewerEngine {
   private temporalActive = false;
   private temporalFailed = false;
   private temporalChange = -Infinity;
+  private temporalContinuation?: ReturnType<typeof setTimeout>;
   private materialXDefaults: Record<string, string> | null = null;
   private exporting = false;
   private exportAbort: AbortController | null = null;
@@ -318,6 +319,7 @@ export class WebEngine implements ViewerEngine {
     window.removeEventListener('pagehide', this.flushMaterials);
     this.materials.flush();
     cancelAnimationFrame(this.raf);
+    clearTimeout(this.temporalContinuation);
     this.temporal?.dispose();
     this.unsubscribe();
     this.resizeObserver.disconnect();
@@ -1808,6 +1810,7 @@ export class WebEngine implements ViewerEngine {
     if (this.exporting) throw new Error('A render is already running');
     const exr = type === EXR_MIME;
     this.frameTiming?.suspend();
+    this.temporal?.reset();
     this.exporting = true; this.removeUpscale?.(); this.removeUpscale = undefined; this.exportAbort = new AbortController();
     const background = this.settings.background;
     const exportBackground = options.transparent ? 'transparent' : background === 'transparent' ? 'environment' : background;
@@ -1931,7 +1934,10 @@ export class WebEngine implements ViewerEngine {
     const width = Math.max(1, Math.round(this.canvas.clientWidth * dpr));
     const height = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
     const size = this.engine.display.canvas;
-    if (size.width !== width || size.height !== height) this.engine.display.setSize(width, height);
+    if (size.width !== width || size.height !== height) {
+      this.temporal?.reset();
+      this.engine.display.setSize(width, height);
+    }
     this.final.resolutionScale = renderResolutionScale(this.settings, height);
     this.configureUpscale();
     setAspect(this.activeCamera(), this.viewAspect());
@@ -1961,7 +1967,11 @@ export class WebEngine implements ViewerEngine {
       this.updateSelection(dt, false);
       return;
     }
-    if (this.tickTemporal(now, dt)) return;
+    if (this.tickTemporal(performance.now())) {
+      this.publishStats('previewing', now, false);
+      this.updateSelection(dt, true);
+      return;
+    }
     timing?.beginProgressive();
     const phase = this.loop.tick();
     timing?.endProgressive(phase !== 'previewing' && phase !== 'converging' && phase !== 'denoising');
@@ -1981,25 +1991,25 @@ export class WebEngine implements ViewerEngine {
     this.updateSelection(dt, restarted);
   };
 
+  private get temporalEnabled() {
+    const s = this.settings;
+    return s.temporalPreview && s.previewEnabled && s.output === 'final' && !this.temporalFailed &&
+      this.engine.backend === 'webgpu' && !(this.engine instanceof NativeRenderHost);
+  }
+
   /**
    * Renders camera and scene motion through the interactive temporal denoiser.
-   * Returns false when the loop should tick: while loading, once motion has
-   * been idle for the loop's idle delay, or when temporal preview is off.
+   * Returns false when the progressive loop can render.
    */
-  private tickTemporal(now: number, dt: number): boolean {
-    if (this.temporal?.busy) {
-      this.publishStats('previewing', now, false);
-      this.updateSelection(dt, true);
-      return true;
-    }
-    const s = this.settings;
-    const enabled = s.temporalPreview && s.previewEnabled && s.output === 'final' && !this.temporalFailed &&
-      this.engine.backend === 'webgpu' && !(this.engine instanceof NativeRenderHost);
+  private tickTemporal(now: number): boolean {
+    const enabled = this.temporalEnabled;
+    if (!enabled) this.temporal?.reset();
+    if (this.temporal?.busy) return true;
     if (!enabled || this.awaitingFirstSample) {
       this.setTemporalActive(false);
-      if (!enabled) this.temporal?.reset();
       return false;
     }
+    const s = this.settings;
     const config: TemporalPreviewConfig = {
       resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(2, s.bounces),
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
@@ -2017,13 +2027,26 @@ export class WebEngine implements ViewerEngine {
     } catch { return false; }
     if (changed || this.dragging || this.sync.active || this.viewSync.active) this.temporalChange = now;
     if (now - this.temporalChange >= this.loop.idleMs) return false;
-    void temporal.step(config, this.frameTiming?.beginTemporal()).catch(this.handleTemporalError);
+    clearTimeout(this.temporalContinuation);
+    void temporal.step(config, this.frameTiming?.beginTemporal(), this.canPresentTemporal).then(shown => {
+      if (shown && this.canPresentTemporal()) {
+        // Yield to input and rendering tasks between GPU-backed frames.
+        this.temporalContinuation = setTimeout(this.continueTemporal, 0);
+      }
+    }).catch(this.handleTemporalError);
     this.publishLens(this.activeCamera());
     this.updateAutofocus(now);
-    this.publishStats('previewing', now, false);
-    this.updateSelection(dt, true);
     return true;
   }
+
+  private canPresentTemporal = () => !this.disposed && !this.exporting && !get().paused &&
+    !this.awaitingFirstSample && !this.needsResize && this.temporalEnabled;
+
+  private continueTemporal = () => {
+    this.temporalContinuation = undefined;
+    // The display loop owns resize, animation sampling and final handoff.
+    if (this.canPresentTemporal() && !document.hidden) this.tickTemporal(performance.now());
+  };
 
   private setTemporalActive(active: boolean) {
     if (active === this.temporalActive) return;

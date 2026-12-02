@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
+import schedule from '../../tests/fixtures/display-schedule.json';
 import { renderFixture } from '../../tests/helpers/renderPipeline';
 import { TemporalPreview, type TemporalPreviewConfig } from '../src/engine/temporalPreview';
 
@@ -37,7 +38,7 @@ it('replaces a resized history after preparation and disposes a pending history 
   }
 });
 
-it('drops an in-flight frame when a known camera jump cuts the preview history', async () => {
+it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $name', async row => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {
@@ -59,17 +60,55 @@ it('drops an in-flight frame when a known camera jump cuts the preview history',
     await preview.prepare(config);
     const pending = preview.step(config);
     await started;
-    preview.cut();
+    if (row.invalidation === 'cut') preview.cut();
+    else if (row.invalidation === 'reset') preview.reset();
+    else {
+      engine.display.setSize(1024, 768);
+      expect(preview.prepare(config)).toBeUndefined();
+    }
     finish();
     await expect(pending).resolves.toBe(false);
     expect(cut).not.toHaveBeenCalled();
     expect(present).not.toHaveBeenCalled();
+    await preview.prepare(config);
     await preview.step(config);
-    expect(cut).toHaveBeenCalledTimes(1);
+    expect(cut).toHaveBeenCalledTimes(row.retainHistory ? 1 : 0);
     expect(present).toHaveBeenCalledTimes(1);
-    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare).toHaveBeenCalledTimes(row.retainHistory ? 1 : 2);
   } finally {
     for (const spy of [prepare, push, drain, cut, present]) spy.mockRestore();
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
+
+it('keeps a second preview off the GPU while the previous presentation is queued', async () => {
+  const {engine} = renderFixture({backend: 'webgpu'});
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, denoiser: null};
+  const prepare = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
+  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
+  const fenceReached = Promise.withResolvers<void>();
+  const gpuDone = Promise.withResolvers<undefined>();
+  const fence = vi.spyOn(engine.device!.queue, 'onSubmittedWorkDone').mockImplementation(() => {
+    fenceReached.resolve();
+    return gpuDone.promise;
+  });
+  try {
+    await preview.prepare(config);
+    const frame = preview.step(config);
+    await fenceReached.promise;
+    expect(preview.busy).toBe(true);
+    await expect(preview.step(config)).resolves.toBe(false);
+    expect(push).toHaveBeenCalledOnce();
+    gpuDone.resolve(undefined);
+    await frame;
+    expect(preview.busy).toBe(false);
+  } finally {
+    gpuDone.resolve(undefined);
+    for (const spy of [prepare, push, fence]) spy.mockRestore();
     preview.dispose();
     engine.dispose();
   }
