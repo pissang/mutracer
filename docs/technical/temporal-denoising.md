@@ -57,12 +57,12 @@ A covered 3 × 3 neighborhood can corroborate motion even when the landing is
 near a texel boundary. The RGB comparison allows for the current sampling
 variance. High-frequency albedo jitter can change individual samples on the
 same surface, so geometric and material correspondence govern the comparison.
-A sparsely lit dark patch can look for
-additional same-surface samples in a 5 × 5 region. Strong corroboration lets
-the weight fall gradually when the cap decreases. Geometry failures and
-coherent lighting changes lose the extended history immediately. Beauty
-history uses the nearest texel to avoid filtering the same texture detail
-repeatedly across frames.
+A sparsely lit dark patch can look for additional same-surface samples in a
+5 × 5 region. Strong corroboration lets the weight fall gradually when the
+cap decreases. Geometry failures and coherent lighting changes lose the
+extended history immediately. Abrupt changes in mesh emission start a new
+preview history. Beauty history uses the nearest texel to avoid filtering the
+same texture detail repeatedly across frames.
 
 The viewer accumulates the OIDN albedo guide separately from beauty. Its
 weight tapers from 16 at up to 0.15 pixels per frame to 4 at 0.75 pixels,

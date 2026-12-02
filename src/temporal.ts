@@ -264,8 +264,10 @@ export class TemporalDenoiser {
       const captureWidth = metadata.captureWidth ?? render.width;
       const captureHeight = metadata.captureHeight ?? render.height;
       const auto = this.activeOptions.historyInvalidation === 'auto';
+      const offline = this.activeOptions.mode === 'offline';
       const revisionEntries = auto ? this.engine._temporalMaterialRevisionEntries : [];
-      const emissions = auto && this.activeOptions.mode === 'offline' ? this.engine._temporalEmissions : undefined;
+      const trackEmission = auto && (offline || !!this.interactiveWindowOptions?._movingHistoryWeight);
+      const emissions = trackEmission ? this.engine._temporalEmissions : undefined;
       await this.ensureResources(captureWidth, captureHeight, revisionEntries.length, metadata.samples);
       if (captureWidth !== this.history!.width || captureHeight !== this.history!.height) {
         throw new Error('Temporal frame dimensions changed within a shot.');
@@ -322,10 +324,11 @@ export class TemporalDenoiser {
       if (hasTemporalFrameGap(this.previousFrameSequence, metadata.frameSequence)) this.epoch++;
       if (auto && this.previousScene !== undefined && metadata.scene !== this.previousScene) this.epoch++;
       if (auto && this.previousSceneRevision !== undefined && metadata.sceneRevision !== this.previousSceneRevision) this.epoch++;
-      if (auto && this.activeOptions.mode === 'interactive' && frame > 0 &&
-          this.lightingRevisions[frame - 1] !== metadata.lightingRevision) this.epoch++;
+      const emissionStep = emissions && this.previousEmissions && hasEmissionStep(this.previousEmissions, emissions);
+      if (auto && !offline && frame > 0 &&
+          (this.lightingRevisions[frame - 1] !== metadata.lightingRevision || emissionStep)) this.epoch++;
       if (emissions) {
-        if (this.previousEmissions && hasEmissionStep(this.previousEmissions, emissions)) this.emissionRevision++;
+        if (offline && emissionStep) this.emissionRevision++;
         this.previousEmissions = emissions;
       }
       this.lightingRevisions[frame] = auto ? metadata.lightingRevision + this.emissionRevision : 0;

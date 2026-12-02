@@ -288,6 +288,7 @@ async function run() {
     await rejects(displayAovTemporal.push(displayAovRender), /AOVs at the render resolution/);
     displayAovTemporal.dispose(); displayAovRender.dispose();
     await exercisePaddedPresentation(engine);
+    await exerciseInteractiveEmissionCut(engine);
     const fullIdResult = await exerciseFullWidthIds(device);
     const overflowResult = await exerciseFullOverflow(device);
     const floatingPostResult = await exerciseFloatingPostCodes(device);
@@ -314,6 +315,43 @@ async function run() {
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
     return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
+}
+
+async function exerciseInteractiveEmissionCut(engine: Engine) {
+  const previous = engine.scene;
+  const base = new Mesh(createPlaneGeometry(8, 8, 'vertical'), new OpenPBRMaterial({baseColor: [.6, .6, .6]}));
+  const emitter = new OpenPBRMaterial({emissionColor: [1, 1, 1], emissionLuminance: 2, doubleSided: true});
+  const light = new Mesh(createPlaneGeometry(1, 1, 'vertical'), emitter);
+  light.position = [3, 0, 1];
+  const render = new Render(engine, {width: 32, height: 32, maxSamples: 1});
+  const temporal = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 5, postRadius: 0,
+    stabilizeSparkle: false, denoiser: null});
+  try {
+    engine.scene = {meshes: [base, light], lights: [new AmbientLight({intensity: .2})]};
+    engine.update();
+    temporal.attach(render);
+    await temporal._prepareInteractive(render, {_movingHistoryWeight: 16});
+    for (const [index, luminance] of [2, 1.9, .4].entries()) {
+      emitter.emissionLuminance = luminance;
+      engine.update();
+      await render.converge({samples: 1, sampleSequenceOffset: 500 + index});
+      const current = (await render.readPixels('hdr')).data;
+      await temporal.push(render);
+      for await (const frame of temporal.drain()) {
+        if (index !== 2) continue;
+        const accumulated = (await frame.readPixels('accumulated')).data;
+        check(accumulated.every((value, i) => Math.abs(value - current[i]) < 1e-3),
+          'An abrupt mesh emission edit reused interactive history on another surface');
+      }
+    }
+    const epochs: number[] = (temporal as any).epochs;
+    check(epochs[0] === epochs[1] && epochs[2] > epochs[1], 'Interactive mesh emission history reset at the wrong frame');
+  } finally {
+    temporal.dispose();
+    render.dispose();
+    engine.scene = previous;
+    engine.update();
+  }
 }
 
 async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
