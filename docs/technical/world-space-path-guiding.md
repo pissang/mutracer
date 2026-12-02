@@ -15,9 +15,10 @@ PDF is the bin's probability multiplied by `binCount / (4π)`.
 
 Eligible vertices are diffuse-dominant opaque RGB surface events in the first
 one or two bounces. A two-bounce preview guides only the first surface.
-At an eligible vertex, a dedicated Sobol dimension selects
-between the existing BSDF and the histogram. Either choice uses the weighted
-sum of both PDFs. Next-event estimation uses this same mixture as its
+At an eligible vertex, a dedicated Sobol dimension selects between the
+existing BSDF and the histogram. Guiding draws use the full unit interval
+for both selection and CDF sampling. Either choice uses the weighted sum
+of both PDFs. Next-event estimation uses this same mixture as its
 competing continuation density. Light hits use the saved continuation density
 for analytic emitters, emissive geometry and the environment. Guided
 directions outside the shading hemisphere contribute zero and end that
@@ -56,3 +57,12 @@ buffer-size limits use the baseline trace. Larger histograms can resolve
 narrower illumination directions and increase memory traffic. Whether the
 sample savings pay for lookup, training and aggregation depends on the scene
 and the sample budget.
+
+## Compatibility with legacy sampling
+
+The existing BSDF and light samplers remap several variates away from the
+unit-interval endpoints. Their PDFs use the full-domain formulas. Changing
+the continuation mixture can therefore change the energy error from those
+legacy proposals, even when the histogram PDF matches its own sampler.
+The fixed-distribution comparison with the unchanged baseline is the gate
+for evaluating a new guiding revision.

@@ -154,7 +154,26 @@ fn sample2D(dim: u32) -> vec2f {
   }
   return structuredSample(dim);
 }
-// Variable traversal counts cannot move any of the structured dimensions.
+${pathGuiding ? /* wgsl */ `// Guiding PDFs are defined over the full unit interval. Keep the existing
+// EPS remapping for the BSDF, but keep it out of both guide draws.
+fn pathGuideSelectionSample() -> f32 {
+  if (SAMPLING_PATTERN == 2) {
+    pcg4d();
+    return f32(s0.x >> 8u) * (1.0 / 16777216.0);
+  }
+  prepareStructuredSample(bounceDim(PATH_GUIDE_SELECT));
+  return cachedSample.x;
+}
+fn pathGuideDirectionSample() -> vec2f {
+  if (SAMPLING_PATTERN == 2) {
+    let x = rand();
+    let y = rand();
+    return vec2f(x, y);
+  }
+  _ = structuredSample(bounceDim(BSDF_DIRECTION));
+  return cachedSample;
+}
+` : ''}// Variable traversal counts cannot move any of the structured dimensions.
 fn hashedSample(slot: u32) -> f32 {
   let dim = sampleSeed(sampleSeed(samplingBounce, slot), hashedCounter) | 0x80000000u;
   hashedCounter += 1u;
