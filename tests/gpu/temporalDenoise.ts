@@ -297,6 +297,7 @@ async function run() {
     await exerciseRecursiveHistory(device, 8);
     await exerciseRecursiveHistory(device, 8, 6);
     await exerciseInteractiveNeighborhoodHistory(device);
+    await exerciseInteractiveAlbedoHistory(device);
     await exerciseInteractiveEdgeFill(device);
     await exerciseInteractiveEdgeRecovery(device);
     await exerciseMixedInteractiveHistory(device);
@@ -508,7 +509,8 @@ async function createTestWindow(device: GPUDevice, width: number, height: number
     read: window.read.bind(window),
     setSampleTiles: window.setSampleTiles.bind(window),
     async upload(frame: number, metadata: Parameters<typeof history.capture>[1],
-      arrays: Record<string, Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>>) {
+      arrays: Record<string, Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>>,
+      revisions: Parameters<typeof history.capture>[3] = []) {
       const buffers: Record<string, GPUBuffer> = {};
       try {
         for (const [key, data] of Object.entries({...arrays, normal: arrays.normal ?? arrays.centerNormal})) {
@@ -518,7 +520,7 @@ async function createTestWindow(device: GPUDevice, width: number, height: number
         }
         const reflection = buffers.reflected && {radiance: buffers.reflected, albedo: buffers.albedo,
           records: buffers.centerRecords, samples: 1};
-        await history.capture(frame, metadata, buffers, [], reflection, buffers.centerRecords);
+        await history.capture(frame, metadata, buffers, revisions, reflection, buffers.centerRecords);
       } finally { for (const buffer of Object.values(buffers)) buffer.destroy(); }
     },
     dispose() { window.dispose(); history.dispose(); },
@@ -785,6 +787,64 @@ async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
       'A newly exposed surface inherited an occluded surface history');
   } finally {
     for (const window of windows) window.dispose();
+    fixture.dispose();
+  }
+}
+
+async function exerciseInteractiveAlbedoHistory(device: GPUDevice) {
+  const size = 12, radius = 5;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixture = await createTestWindow(device, size, size, 2);
+  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
+    {_guideHistory: {stationary: 16, moving: 2}});
+  const fill = (value: number[]) => {
+    const data = new Float32Array(size * size * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  const pixel = (x: number) => (4 * size + x) * 4;
+  const hdr = fill([.5, .5, .5, 1]);
+  const centerDepth = fill([1, 0, 0, 1]), centerNormal = fill([0, 0, 1, 1]);
+  async function collect(frame: number, level: number, displacement: number, neighbors: number[]) {
+    const albedo = fill([level, level, level, 1]);
+    const roughness = fill([.5, 0, 0, 1]);
+    const id = new Uint32Array(size * size * 4).fill(1);
+    id[pixel(2) + 2] = 2;
+    if (frame === 3) {
+      id[pixel(3)] = 2;
+      albedo[pixel(6) + 3] = .5;
+      roughness[pixel(6) + 3] = .5;
+      roughness.set([.05, 1, 0, 1], pixel(9));
+    }
+    await fixture.upload(frame, meta, {hdr, id, centerDepth, centerNormal, albedo, roughness,
+      motion: fill([displacement, 0, 1, 3])}, [[2, frame >= 3 ? 1 : 0]]);
+    return window.filter(frame, neighbors, false, radius, radius);
+  }
+  const read = (accumulated: GPUBuffer, frame: number, x = 3) => readPackedWindowGuides(device,
+    {history: fixture.history, albedoHistory: window.albedoHistory, read: window.read.bind(window)}, accumulated, [x, 4], frame);
+
+  try {
+    const first = await read(await collect(0, .25, 0, []), 0);
+    const stationary = await read(await collect(1, .75, 0, [0]), 1);
+    const moving = await read(await collect(2, .875, 1, [1]), 2);
+    check(first.albedo[0] === .5 && stationary.albedo[0] === 1 && moving.albedo[0] === 1.375,
+      'Interactive albedo did not accumulate using its own motion cap');
+    check(stationary.normal[2] === 2 && moving.albedo[3] === 2,
+      'Interactive guide packing changed the current normal or hit coverage');
+
+    const changed = await collect(3, .125, 0, [2]);
+    const revised = await read(changed, 3, 2);
+    const exposed = await read(changed, 3), mixed = await read(changed, 3, 6), metal = await read(changed, 3, 9);
+    check(revised.albedo[0] === .25, 'Interactive albedo survived a material revision');
+    check(exposed.albedo[0] === .25 && mixed.albedo[0] === .25 && mixed.albedo[3] === 1 && metal.albedo[0] === .25,
+      'Interactive albedo reused rejected history on an exposed, mixed or smooth-metal surface');
+    const cut = await read(await collect(4, .375, 0, []), 4);
+    check(cut.albedo[0] === .75, 'Interactive albedo survived an epoch change');
+    check(window.albedoHistory?.size === size * size * 16 &&
+      window.memory().total === size * size * 80 + 112, 'Interactive albedo allocation was not included in window memory');
+  } finally {
+    window.dispose();
     fixture.dispose();
   }
 }
@@ -1400,20 +1460,22 @@ async function exerciseForwardMotionSeed(device: GPUDevice) {
   }
 }
 
-async function readPackedWindowGuides(device: GPUDevice, window: Awaited<ReturnType<typeof createTestWindow>>,
-  accumulated: GPUBuffer, [x, y]: [number, number]) {
-  const {history, guides} = window;
+async function readPackedWindowGuides(device: GPUDevice,
+  window: Pick<Awaited<ReturnType<typeof createTestWindow>>, 'history' | 'read'> &
+    Pick<DirectWindowGPU, 'guides' | 'albedoHistory'>, accumulated: GPUBuffer, [x, y]: [number, number], frame = 0) {
+  const {history, guides, albedoHistory} = window;
   const {width, height} = history;
   const params = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   const outputs = Array.from({length: 3}, () => device.createBuffer({
     size: history.bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   }));
   try {
-    const module = device.createShaderModule({code: createComposePackWGSL(true)});
+    const module = device.createShaderModule({code: createComposePackWGSL(!!guides, !!albedoHistory)});
     const pipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
-    device.queue.writeBuffer(params, 0, new Uint32Array([width, height, 2, history.guideSlot(0)]));
+    device.queue.writeBuffer(params, 0, new Uint32Array([width, height, 2, albedoHistory ? frame % 2 : history.guideSlot(frame)]));
+    const guideResources = guides ? [guides.albedo, guides.normal] : albedoHistory ? [albedoHistory] : [];
     const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
-      entries: [params, accumulated, history.guides, ...outputs, guides!.albedo, guides!.normal]
+      entries: [params, accumulated, history.guides, ...outputs, ...guideResources]
         .map((value, binding) => ({binding, resource: value instanceof GPUBuffer
           ? {buffer: value} : value.createView({dimension: '2d-array'})}))});
     const encoder = device.createCommandEncoder();

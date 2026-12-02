@@ -15,7 +15,7 @@ import type {OIDNBufferFilter} from './renderer/oidnBufferFilter.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {hasEmissionStep} from './temporal/emission.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
-import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
+import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesInteractiveAlbedoHistory, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
@@ -430,10 +430,12 @@ export class TemporalDenoiser {
       this.watchedDevice = device;
       void device.lost.then(() => { this.deviceLost = true; });
     }
-    let candidate = planTemporalMemory(width, height, this.options, device.limits, materialCount, samples);
+    const options = this.interactiveWindowOptions?._guideHistory
+      ? {...this.options, _accumulateInteractiveAlbedo: true} : this.options;
+    let candidate = planTemporalMemory(width, height, options, device.limits, materialCount, samples);
     let retried = false;
     for (;;) {
-      this.activeOptions = Object.freeze({...this.options, historyRadius: candidate.historyRadius, postRadius: candidate.postRadius});
+      this.activeOptions = Object.freeze({...options, historyRadius: candidate.historyRadius, postRadius: candidate.postRadius});
       device.pushErrorScope('out-of-memory');
       let allocationError: unknown;
       try { await this.allocateResources(width, height, materialCount, endpointEligibility); }
@@ -454,7 +456,7 @@ export class TemporalDenoiser {
       }
       this.releaseResources();
       if ((!scopedError && !isOutOfMemory(error)) || retried) { this.activeOptions = this.options; throw error; }
-      const next = nextTemporalMemoryPlan(width, height, this.options, candidate, device.limits, materialCount, samples);
+      const next = nextTemporalMemoryPlan(width, height, options, candidate, device.limits, materialCount, samples);
       if (!next) { this.activeOptions = this.options; throw error; }
       retried = true; candidate = next;
     }
@@ -464,13 +466,16 @@ export class TemporalDenoiser {
     const device = this.engine.device!;
     const {historyRadius, denoiser, mode} = this.activeOptions;
     const accumulateGuides = usesTemporalGuideWindow(this.activeOptions);
+    const interactiveAlbedo = usesInteractiveAlbedoHistory(this.activeOptions);
+    const windowOptions = this.interactiveWindowOptions;
+    const interactiveOptions = interactiveAlbedo ? windowOptions : windowOptions && {...windowOptions, _guideHistory: undefined};
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
     this.history = await TemporalHistoryGPU.create(device, width, height, temporalHistorySlots(this.activeOptions),
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
-      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, this.interactiveWindowOptions);
+      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, interactiveOptions);
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);
@@ -481,7 +486,7 @@ export class TemporalDenoiser {
       const {createBufferFilter} = await import('./renderer/oidnBufferFilter.js');
       this.oidn = await createBufferFilter(this.engine, oidnOptions as OIDNFilterOptions);
     }
-    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides)});
+    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides, interactiveAlbedo)});
     this.composePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
     if (mode === 'offline') {
       const motionModule = device.createShaderModule({label: 'Temporal motion coverage', code: motionCoverageWGSL});
@@ -568,11 +573,14 @@ export class TemporalDenoiser {
     const buffers = {color: create('color'), albedo: create('albedo'), normal: create('normal')};
     this.presentationInputs.set(frame, buffers);
     const samples = this.sampleCounts[frame];
-    device.queue.writeBuffer(this.composeParams!, 0, new Uint32Array([history.width, history.height, samples, history.guideSlot(frame)]));
+    const window = this.window!;
+    const guideSlot = window.albedoHistory ? frame % 2 : history.guideSlot(frame);
+    device.queue.writeBuffer(this.composeParams!, 0, new Uint32Array([history.width, history.height, samples, guideSlot]));
     const values = [this.composeParams!, accumulated, history.guides,
       buffers.color, buffers.albedo, buffers.normal];
-    const guides = this.window!.guides;
+    const guides = window.guides;
     if (guides) values.push(guides.albedo, guides.normal);
+    if (window.albedoHistory) values.push(window.albedoHistory);
     const group = device.createBindGroup({layout: this.composePipeline!.getBindGroupLayout(0), entries: values.map((value, binding) => ({binding,
       resource: value instanceof GPUBuffer ? {buffer: value} : value.createView({dimension: '2d-array'})}))});
     const encoder = device.createCommandEncoder({label: 'Temporal composition pack'}), pass = encoder.beginComputePass();

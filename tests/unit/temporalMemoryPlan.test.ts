@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {normalizeTemporalOptions} from '../../src/temporal/options';
-import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory, temporalHistorySlots, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
+import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory, temporalGuideSlots, temporalHistorySlots, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
 
 const limits = {maxTextureDimension2D: 16384, maxTextureArrayLayers: 2048,
   maxBufferSize: 2 ** 40, maxStorageBufferBindingSize: 2 ** 40};
@@ -99,6 +99,21 @@ describe('temporal memory planner', () => {
     const enabled = normalizeTemporalOptions({mode: 'interactive', accumulateGuides: true});
     const disabled = normalizeTemporalOptions({mode: 'interactive'});
     expect(planTemporalMemory(1280, 720, enabled, limits)).toEqual(planTemporalMemory(1280, 720, disabled, limits));
+  });
+
+  it('counts both packed interactive albedo banks for OIDN', () => {
+    const width = 736, height = 752;
+    const base = normalizeTemporalOptions({mode: 'interactive', postRadius: 0, stabilizeSparkle: false});
+    const withAlbedo = {...base, _accumulateInteractiveAlbedo: true};
+    const baseline = planTemporalMemory(width, height, base, limits).bytes;
+    const enabled = planTemporalMemory(width, height, withAlbedo, limits);
+    expect(enabled.bytes - baseline).toBe(width * height * 16);
+    expect(temporalGuideSlots(withAlbedo)).toBe(1);
+    for (const overridden of [{...base, denoiser: null}, {...base, historyRadius: {min: 0, max: 0}},
+      normalizeTemporalOptions({mode: 'offline'})]) {
+      expect(estimateTemporalMemory(width, height, {...overridden, _accumulateInteractiveAlbedo: true}))
+        .toBe(estimateTemporalMemory(width, height, overridden));
+    }
   });
 
   it('budgets retained custom AOV copies for the offline look-ahead', () => {

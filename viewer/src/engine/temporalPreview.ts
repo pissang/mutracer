@@ -55,7 +55,7 @@ export class TemporalPreview {
     this.render.bounces = config.bounces;
     this.preparation = this.temporal!._prepareInteractive(this.render, {
       _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
-      _fillEdges: true, _carryMixedHistory: true,
+      _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},
     }).catch((error: unknown) => {
       if (this.shot === shot) {
         this.shot = '';

@@ -15,6 +15,13 @@ export interface TemporalMemoryLimits {
   readonly maxStorageBufferBindingSize: number;
 }
 
+type TemporalMemoryOptions = NormalizedTemporalOptions & {readonly _accumulateInteractiveAlbedo?: boolean};
+
+export function usesInteractiveAlbedoHistory(options: TemporalMemoryOptions) {
+  return options.mode === 'interactive' && options.historyRadius.max > 0 &&
+    options.denoiser?.type === 'oidn' && options._accumulateInteractiveAlbedo === true;
+}
+
 const overflowBuckets = 4096;
 const overflowEntryBytes = 32;
 export const TEMPORAL_MAX_FINISHED = 4;
@@ -57,14 +64,16 @@ export function temporalGuideSlots(options: NormalizedTemporalOptions) {
 }
 
 /** Exact allocation estimate for the GPU resources owned by temporal history, window and post stages. */
-export function estimateTemporalMemory(width: number, height: number, options: NormalizedTemporalOptions, materialCount=0, samples=0) {
+export function estimateTemporalMemory(width: number, height: number, options: TemporalMemoryOptions, materialCount=0, samples=0) {
   const pixels = width * height;
   const historySlots = temporalHistorySlots(options);
   const guideSlots = temporalGuideSlots(options);
   const postSlots = postHistorySlots(options);
   const history = historySlots * (pixels * (56 + temporalMaterialBytes) + 80 + overflowBuckets * overflowEntryBytes) + guideSlots * pixels * 16 + 32;
   const recursive = options.mode === 'interactive' && options.historyRadius.max > 0 ? pixels * 32 : 0;
-  const window = pixels * (usesTemporalGuideWindow(options) ? 64 : 32) + recursive + 112;
+  // Two banks of RGB and weight, each packed into two u32 values per pixel.
+  const albedoHistory = usesInteractiveAlbedoHistory(options) ? 16 * pixels : 0;
+  const window = pixels * (usesTemporalGuideWindow(options) ? 64 : 32) + recursive + albedoHistory + 112;
 
   const pyramidBytes = scales.reduce((sum, scale) => sum + ceilDiv(width, scale) * ceilDiv(height, scale) * 8, 0);
   const grids = gridScratchBytes(width, height);
@@ -109,8 +118,8 @@ function layerLimits(width: number, height: number, options: NormalizedTemporalO
     size <= Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize));
 }
 
-function candidates(options: NormalizedTemporalOptions) {
-  const seen = new Set<string>(), result: NormalizedTemporalOptions[] = [];
+function candidates(options: TemporalMemoryOptions) {
+  const seen = new Set<string>(), result: TemporalMemoryOptions[] = [];
   const add = (historyRadius: Readonly<{min: number; max: number}>, postRadius: number) => {
     const key = `${historyRadius.min}:${historyRadius.max}:${postRadius}`;
     if (seen.has(key)) return;
@@ -133,7 +142,7 @@ function candidates(options: NormalizedTemporalOptions) {
 }
 
 /** Select the first quality tier that fits the budget and the device's live layer/buffer limits. */
-export function planTemporalMemory(width: number, height: number, options: NormalizedTemporalOptions, limits: TemporalMemoryLimits, materialCount=0, samples=0): TemporalMemoryPlan {
+export function planTemporalMemory(width: number, height: number, options: TemporalMemoryOptions, limits: TemporalMemoryLimits, materialCount=0, samples=0): TemporalMemoryPlan {
   if (!Number.isInteger(width) || width < 1 || !Number.isInteger(height) || height < 1) throw new RangeError('Temporal dimensions must be positive integers.');
   const tiers = candidates(options);
   let minimum = Infinity;
@@ -148,7 +157,7 @@ export function planTemporalMemory(width: number, height: number, options: Norma
   throw new RangeError(`Temporal memory budget or device limits cannot fit the minimum plan (${minimum} bytes).`);
 }
 
-export function nextTemporalMemoryPlan(width: number, height: number, options: NormalizedTemporalOptions,
+export function nextTemporalMemoryPlan(width: number, height: number, options: TemporalMemoryOptions,
   current: TemporalMemoryPlan, limits: TemporalMemoryLimits, materialCount=0, samples=0): TemporalMemoryPlan | undefined {
   const tiers = candidates(options);
   const index = tiers.findIndex(candidate => candidate.historyRadius.min === current.historyRadius.min &&

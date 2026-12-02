@@ -7,6 +7,7 @@ export class DirectWindowGPU {
   readonly total: GPUBuffer;
   readonly output: GPUBuffer;
   readonly guides?: {albedo: GPUBuffer; normal: GPUBuffer};
+  readonly albedoHistory?: GPUBuffer;
   private readonly params: GPUBuffer;
   private pipeline!: GPUComputePipeline;
   private readonly recursive?: readonly [GPUBuffer, GPUBuffer];
@@ -19,7 +20,7 @@ export class DirectWindowGPU {
 
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
     accumulateGuides: boolean, private readonly sampleTileSize: number | undefined, private readonly offAxis: boolean,
-    private readonly interactive: boolean, recursive: boolean) {
+    private readonly interactive: boolean, recursive: boolean, guideHistory: boolean) {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
@@ -30,6 +31,9 @@ export class DirectWindowGPU {
         d.createBuffer({label: 'Recursive temporal history B', size: history.bytes, usage: GPUBufferUsage.STORAGE}),
       ];
     }
+    // Two packed albedo banks share one storage binding.
+    if (guideHistory) this.albedoHistory = d.createBuffer({label: 'Recursive temporal albedo history', size: history.bytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
     if (accumulateGuides) {
       this.guides = {
         albedo: d.createBuffer({label: 'Direct window albedo', size: history.bytes, usage}),
@@ -47,8 +51,9 @@ export class DirectWindowGPU {
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
     sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0, interactiveOptions?: InteractiveWindowOptions) {
+    const recursive = interactive && historyRadius > 0;
     const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis,
-      interactive, interactive && historyRadius > 0);
+      interactive, recursive, recursive && !!interactiveOptions?._guideHistory);
     try {
       window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive, interactiveOptions) :
         createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
@@ -109,12 +114,13 @@ export class DirectWindowGPU {
     const hasPrevious = stage === 0 && source === current - 1 && this.recursiveFrame === source;
     const mode = 4 | (Number(checkLighting) << 4) | (Number(countCameraCoverage) << 6) | (Number(hasPrevious) << 8);
     h.device.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
-      source - current, 0, stage, mode, radius, radius]));
+      source - current, 0, stage, mode, radius, radius, current % 2]));
     const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];
     if (this.recursive) {
       const target = current % 2;
       resources.push(this.recursive[1 - target], this.recursive[target]);
     }
+    if (this.albedoHistory) resources.push(h.guides, this.albedoHistory);
     this.submit(this.pipeline, resources);
   }
 
@@ -183,10 +189,15 @@ export class DirectWindowGPU {
   }
 
   memory() {
-    return {total: this.total.size + this.output.size + this.rejects.size + this.params.size + this.experimentBytes + (this.recursive ? 2 * this.history.bytes : 0) + (this.reflectionSum?.size ?? 0) + (this.guides ? this.guides.albedo.size + this.guides.normal.size : 0)};
+    const window = this.total.size + this.output.size + this.rejects.size + this.params.size;
+    const guides = this.guides ? this.guides.albedo.size + this.guides.normal.size : 0;
+    const recursive = this.recursive ? 2 * this.history.bytes : 0;
+    return {total: window + guides + recursive + (this.reflectionSum?.size ?? 0) +
+      (this.albedoHistory?.size ?? 0) + this.experimentBytes};
   }
 
   dispose() {
+    this.albedoHistory?.destroy();
     this.recursive?.forEach(buffer => buffer.destroy());
     this.experimentBuffer?.destroy();
     this.reflectionSum?.destroy();
