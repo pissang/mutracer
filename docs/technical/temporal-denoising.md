@@ -39,12 +39,14 @@ window applies. The material history stores roughness and metalness in a
 separate four-byte texel per pixel per slot. Virtual-image taps use the
 original radius when reflection motion is enabled.
 
-The interactive window alternates between two buffers of normalized HDR and
-effective weight. It carries weight across a validated previous-frame tap in
-the same epoch. Mixed hit coverage falls back to one direct tap because the
-center ray cannot identify every surface sampled by the jittered beauty ray.
-When the previous frame is outside the epoch, the window seeds the new buffer
-from the current radiance.
+The interactive window carries normalized HDR and effective weight across a
+validated previous-frame tap in the same epoch. It seeds history from current
+radiance after a cut. Mixed hit coverage disables feedback because the center
+ray and the jittered beauty ray may see different surfaces.
+
+The viewer uses a recursive weight cap of 16 up to 0.15 render pixels of
+reprojected motion per frame, tapering to 5 at 0.75 pixels. The same cap sets
+the recursive decay, so slow motion can accumulate more samples.
 
 ## Bright foreground silhouettes
 

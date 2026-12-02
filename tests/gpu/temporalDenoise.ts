@@ -294,6 +294,7 @@ async function run() {
     const materialAcceptanceResult = await exerciseMaterialAcceptance(device);
     await exerciseInteractiveMirrorHistory(device);
     await exerciseRecursiveHistory(device);
+    await exerciseRecursiveHistory(device, 8);
     await exerciseRecursiveBoundaries(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
     await exerciseLightingConfidence(device);
@@ -662,13 +663,14 @@ async function exerciseInteractiveMirrorHistory(device: GPUDevice) {
   }
 }
 
-async function exerciseRecursiveHistory(device: GPUDevice) {
+async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeight = 0) {
   const size = 8, pixels = size * size;
   const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
   const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
   const fixture = await createTestWindow(device, size, size, 3);
   const radius = 2;
-  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius);
+  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
+    {_stationaryHistoryWeight: stationaryHistoryWeight});
   const fill = (value: number[]) => {
     const data = new Float32Array(pixels * 4);
     for (let i = 0; i < data.length; i += 4) data.set(value, i);
@@ -677,22 +679,24 @@ async function exerciseRecursiveHistory(device: GPUDevice) {
   let previousWeight = 0, previousColor = 0;
   try {
     for (let frame = 0; frame < 8; frame++) {
-      const current = frame <= 4 ? 0 : frame === 6 ? .25 : 1;
+      const current = frame < 4 ? 0 : frame === 6 ? .25 : 1;
       const coverage = frame === 6 ? .5 : 1;
+      const motion = stationaryHistoryWeight > 0 && frame === 5 ? 1 : 0;
       await fixture.upload(frame, meta, {hdr: fill([current, 0, 0, 1]),
         id: new Uint32Array(pixels * 4).fill(1), centerDepth: fill([1, 0, 0, 1]),
         centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, coverage]),
-        motion: fill([0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
+        motion: fill([motion, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
       const neighbors = frame >= 2 ? [frame - 1, frame - 2] : frame === 1 ? [0] : [];
       const output = await window.filter(frame, neighbors, false, radius, radius);
       const data = new Float32Array(await window.read(output));
       const carry = frame > 0 && frame !== 6 && frame !== 7;
-      const vote = frame === 0 ? 0 : (2 / 3) * (carry ? previousWeight : 1);
+      const cap = motion === 0 && carry ? Math.max(radius, stationaryHistoryWeight) : radius;
+      const vote = frame === 0 ? 0 : cap / (1 + cap) * (carry ? Math.min(previousWeight, cap) : 1);
       const input = carry ? previousColor : frame === 7 ? .25 : frame === 6 ? 1 : 0;
       const expected = (current + vote * input) / (1 + vote);
       check(Math.abs(data[0] - expected) < 1e-6,
         `Recursive tap at frame ${frame} was ${data[0]}, expected ${expected}`);
-      previousWeight = Math.min(1 + vote, radius);
+      previousWeight = 1 + vote;
       previousColor = expected;
     }
   } finally {

@@ -588,9 +588,17 @@ ${diagnostics ? '  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
 
 export const mixedWindowWGSL = createMixedWindowWGSL(false);
 
+export interface InteractiveWindowOptions {
+  _stationaryHistoryWeight?: number;
+}
+
 // Seed and resolve the one-frame pass in place. A second pass touches only
 // smooth metals, which use direct taps and never feed the recursive state.
-export const createInteractiveWindowWGSL = (recursive: boolean) => /* wgsl */ `${createWindowBindingsAndGeometry(true)}
+export function createInteractiveWindowWGSL(recursive: boolean, options: InteractiveWindowOptions = {}) {
+  const stationaryHistoryWeight = options._stationaryHistoryWeight ?? 0;
+  const historyCap = stationaryHistoryWeight > 0
+    ? `max(f32(p.radiusMax),f32(${stationaryHistoryWeight}))` : 'f32(p.radiusMax)';
+  return /* wgsl */ `${createWindowBindingsAndGeometry(true)}
 ${recoverHistoryWGSL(false)}${lightingConfidenceWGSL(false)}
 ${recursive ? /* wgsl */ `
 @group(0) @binding(11) var<storage, read> previousWindow: array<vec4f>;
@@ -620,7 +628,13 @@ ${recursive ? /* wgsl */ `  if (useRecursive && (p.mode & 256u) != 0u) {
     let previous = previousWindow[sourceIndex];
     if (previous.a > 0.) {
       rgb = previous.rgb;
-      weight *= previous.a;
+${stationaryHistoryWeight > 0 ? /* wgsl */ `      // Reprojection in render pixels limits the longer history to slow motion.
+      let motion = length(q.xy-vec2f(x));
+      let cap = mix(radius,${historyCap},1.-smoothstep(.15,.75,motion));
+      // Raising the cap alone cannot exceed the steady-state weight of the
+      // original decay. Use the longer tent span for the recursive tap.
+      weight *= min(previous.a,cap)*(cap/(cap+1.))/(radius/(radius+1.));` :
+      '      weight *= previous.a;'}
     }
   }
 ` : ''}  return vec4f(rgb*weight,weight);
@@ -648,6 +662,7 @@ ${recursive ? /* wgsl */ `  if (useRecursive && (p.mode & 256u) != 0u) {
   output[index] = vec4f(color,center.a);
   if (p.stage == 0u) {
     total[index] = sum;
-${recursive ? '    currentWindow[index] = vec4f(color,select(0.,min(sum.a,f32(p.radiusMax)),useRecursive));\n' : ''}  }
+${recursive ? `    currentWindow[index] = vec4f(color,select(0.,min(sum.a,${historyCap}),useRecursive));\n` : ''}  }
 }
 `;
+}

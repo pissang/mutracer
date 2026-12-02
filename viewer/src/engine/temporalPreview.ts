@@ -52,7 +52,7 @@ export class TemporalPreview {
     this.restart(config.denoiser, shot);
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
-    this.preparation = this.temporal!._prepareInteractive(this.render).catch((error: unknown) => {
+    this.preparation = this.temporal!._prepareInteractive(this.render, {_stationaryHistoryWeight: 16}).catch((error: unknown) => {
       if (this.shot === shot) {
         this.shot = '';
         throw error;

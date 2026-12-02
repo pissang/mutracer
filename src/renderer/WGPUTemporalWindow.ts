@@ -1,5 +1,5 @@
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
-import {createInteractiveWindowWGSL, createMixedWindowWGSL} from './temporalWindowShader.js';
+import {createInteractiveWindowWGSL, createMixedWindowWGSL, type InteractiveWindowOptions} from './temporalWindowShader.js';
 import type {OfflineSampleTiles} from './OfflineAdaptiveSampling.js';
 export {directGeometryWGSL, directWindowWGSL} from './temporalWindowShader.js';
 export class DirectWindowGPU {
@@ -46,11 +46,11 @@ export class DirectWindowGPU {
   }
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
-    sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0) {
+    sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0, interactiveOptions?: InteractiveWindowOptions) {
     const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis,
       interactive, interactive && historyRadius > 0);
     try {
-      window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive) :
+      window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive, interactiveOptions) :
         createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
       if (history.reflections?.eligibility) await window.enableEndpointEligibility();

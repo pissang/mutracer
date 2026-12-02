@@ -9,6 +9,7 @@ import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {TemporalHistoryGPU} from './renderer/WGPUTemporalHistory.js';
 import {TemporalPostGPU} from './renderer/WGPUTemporalPost.js';
 import {DirectWindowGPU} from './renderer/WGPUTemporalWindow.js';
+import type {InteractiveWindowOptions} from './renderer/temporalWindowShader.js';
 import {createSparklePost} from './renderer/WGPUTemporalSparkle.js';
 import type {OIDNBufferFilter} from './renderer/oidnBufferFilter.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
@@ -178,6 +179,7 @@ export class TemporalDenoiser {
   private composeParams?: GPUBuffer;
   private presentationInputs = new Map<number, {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}>();
   private sampleTileSize?: number;
+  private interactiveWindowOptions?: InteractiveWindowOptions;
   /** @internal Marks spatial OIDN work in an interactive timing batch. */
   _onSpatialStage?: (stage: 'oidn' | 'temporal') => void;
 
@@ -219,12 +221,13 @@ export class TemporalDenoiser {
   }
 
   /** @internal Prepares the viewer's full-frame history and spatial denoiser without capturing a frame. */
-  async _prepareInteractive(render: Render) {
+  async _prepareInteractive(render: Render, options?: InteractiveWindowOptions) {
     this.assertAlive();
     if (this.options.mode !== 'interactive' || render !== this.attached || render.region ||
         this.pushing || this.flushing || this.history || this.engine.backend !== 'webgpu' || !this.engine.device) {
       throw new Error('Interactive preparation requires a new, attached full-frame WebGPU render.');
     }
+    this.interactiveWindowOptions = options;
     this.pushing = true;
     try {
       const {width, height} = render._temporalCaptureSize();
@@ -467,7 +470,7 @@ export class TemporalDenoiser {
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
-      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max);
+      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, this.interactiveWindowOptions);
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);
