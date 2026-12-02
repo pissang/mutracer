@@ -39,38 +39,44 @@ window applies. The material history stores roughness and metalness in a
 separate four-byte texel per pixel per slot. Virtual-image taps use the
 original radius when reflection motion is enabled.
 
-The interactive window carries normalized HDR and effective weight across a
-validated previous-frame tap in the same epoch. It seeds history from current
-radiance after a cut. For mixed hit coverage, the viewer can carry a separate
-estimate of the center-ray surface from the previous frame. It searches within
-3 × 3 at the projected location and checks surface identity, material revision,
-normal, and depth. Nearer foreground and lighting changes prevent the carry.
-The estimate decays across mixed samples. The current image still resolves with
-a direct tap and keeps its original alpha. Fully covered frames can resume the
-estimate, and a direct mixed tap contributes only to the current image.
+The interactive window reprojects normalized HDR and effective weight from
+the previous frame. An epoch change starts from the current sample. When
+coverage is mixed, the viewer can carry a separate center-surface estimate
+from a nearby sample with matching identity, revision, normal and depth.
+Nearer foreground and lighting changes prevent this carry. A direct mixed
+sample can affect the current output while the center-surface estimate decays
+separately. Fully covered frames can resume that estimate.
 
-The viewer uses a recursive weight cap of 16 up to 0.15 render pixels of
-reprojected motion per frame, tapering to 5 at 0.75 pixels. Rough nonmetal surfaces
-can retain up to 8 during faster motion when the nearest tap has a complete
-reprojection footprint, depth, normal and albedo agree, and there is no nearer
-foreground. The motion vote favors landings close to a texel center and matching
-luminance. A 3 × 3 current-frame neighborhood can also support a longer history
-when at least five covered samples match the surface and agree with the history
-in RGB after accounting for sampling variance. The neighborhood contributes less
-near texel boundaries and gives no additional vote for a sufficiently large,
-coherent lighting change. The cap also sets the recursive decay. The window
-reads one nearest history texel to avoid repeated resampling.
+The viewer caps recursive history at a weight of 16 for motion up to 0.15
+render pixels per frame. The stationary allowance tapers to the base cap of
+5 by 0.75 pixels. During faster motion, a rough nonmetal surface can still
+retain weight up to 16 when the nearest history texel has a complete
+footprint and passes identity, revision, depth, normal and foreground checks.
 
-If a rough nonmetal edge has valid center-ray motion but misses the matching
-bilinear footprint, a nearby covered sample can restore a small history vote.
-The search rejects nearer foreground, material and geometry mismatches, and
-bright samples.
+A covered 3 × 3 neighborhood can corroborate motion even when the landing is
+near a texel boundary. The RGB comparison allows for the current sampling
+variance. High-frequency albedo jitter can change individual samples on the
+same surface, so geometric and material correspondence govern the comparison.
+A sparsely lit dark patch can look for
+additional same-surface samples in a 5 × 5 region. Strong corroboration lets
+the weight fall gradually when the cap decreases. Geometry failures and
+coherent lighting changes lose the extended history immediately. Beauty
+history uses the nearest texel to avoid filtering the same texture detail
+repeatedly across frames.
 
-At a shallow geometry edge with little usable history, the viewer supplements
-the denoiser input with nearby current-frame radiance. The fill requires
-three neighbors with matching surface identity and material revision, similar
-normals, depth and albedo, and nearly full hit coverage. It skips bright HDR
-neighborhoods and applies only to the current output.
+The viewer accumulates the OIDN albedo guide separately from beauty. Its
+weight tapers from 16 at up to 0.15 pixels per frame to 4 at 0.75 pixels,
+which limits texture blur during drag. Coverage and the OIDN normal come
+from the current frame. Albedo starts from the current guide after a cut,
+material revision, invalid reprojection, mixed coverage or on a smooth metal.
+The albedo history adds 16 bytes per render pixel.
+
+At a rough nonmetal edge, valid center motion can recover a small radiance
+vote from a nearby, covered sample with matching geometry, material and albedo.
+The recovery skips nearer foreground and bright samples. When an edge still
+has little usable history, three matching current-frame neighbors can
+supplement the denoiser input. This spatial fill is limited to the current
+output so that it cannot accumulate across frames.
 
 ## Bright foreground silhouettes
 
