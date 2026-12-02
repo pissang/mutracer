@@ -1,5 +1,7 @@
 // Capture paired, fixed-path viewer sequences. Run against a viewer started
 // from this checkout, with VIEWER_URL set if it uses a custom port.
+// Motion can be static, slow, fast, or auto. Adjust angleOffset and dragScale
+// for interiors where the orbit would otherwise cross a wall.
 import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {delay, launchChrome} from './reference-runtime.mjs';
@@ -16,11 +18,11 @@ async function setup(repo, options) {
   const {TemporalPreview} = await import('/src/engine/temporalPreview.ts');
   const {normalizeTemporalOptions} = await src('temporal/options.ts');
   const {default: Display} = await src('Display.ts');
-  const {default: Render} = await src('Render.ts');
   const viewer = getEngine();
   const engine = viewer.engine;
   const device = engine.device;
-  if (options.motion !== 'static') viewer.beginOrbit();
+  const movesCamera = options.motion !== 'static' || !!options.angleOffset;
+  if (movesCamera) viewer.beginOrbit();
   await new Promise(requestAnimationFrame);
   // A committed camera move normally unpauses the viewer through OrbitControls.
   // This probe owns both the camera and presentation until the trial ends.
@@ -38,7 +40,8 @@ async function setup(repo, options) {
   const axis = camera.up.clone().normalize();
   const settings = useViewer.getState().settings;
   const config = {resolutionScale: settings.previewMaxResolutionScale, samples: options.samples ?? 1,
-    bounces: Math.min(2, settings.bounces), samplingPattern: settings.samplingPattern, clamping: settings.clamping,
+    bounces: Math.min(options.bounces ?? viewer._temporalPreviewBounces, settings.bounces),
+    samplingPattern: settings.samplingPattern, clamping: settings.clamping,
     caustics: viewer.final.caustics, denoiser: {type: 'oidn', model: 'small', weightsBaseUrl: '/oidn/weights/',
       ...(options.timing ? {dynamicTile: false, maxTileSize: 432} : {})}};
   if (options.asset) viewer.selectClip(2);
@@ -58,16 +61,10 @@ async function setup(repo, options) {
   }
   await preview.prepare(config);
 
-  let phase = 'frame', batch, hdr;
-  const originalConverge = Render.prototype.converge;
-  Render.prototype.converge = function (settings) {
-    if (this !== preview.render) return originalConverge.call(this, settings);
-    const result = originalConverge.call(this, {...settings, sampleSequenceOffset: settings.sampleSequenceOffset + (options.seed ?? 0)});
-    return options.hdr ? result.then(async value => {
-      const {data} = await this.readPixels('hdr');
-      hdr = [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map(x => x.toString(16).padStart(2, '0')).join('');
-      return value;
-    }) : result;
+  let phase = 'frame', batch;
+  const submitSamples = preview.render._submitTemporalSamples;
+  preview.render._submitTemporalSamples = function (samples, offset) {
+    return submitSamples.call(this, samples, offset + (options.seed ?? 0));
   };
   const canvas = engine.display.canvas;
   const width = 640, height = Math.round(width * canvas.height / canvas.width);
@@ -85,16 +82,23 @@ async function setup(repo, options) {
   };
   const temporal = preview.temporal;
   for (const [owner, method, name] of [
-    [temporal.window, 'dispatch', 'window'], [temporal.history, 'capture', 'capture'],
+    [temporal.window, 'dispatchInteractive', 'window'], [temporal.history, 'capture', 'capture'],
     [temporal, 'publishReady', 'post'],
     ...(temporal.post ? [[temporal.post, 'setDisplayBuffer', 'post']] : []),
   ]) {
     const operation = owner[method];
-    owner[method] = async function (...args) {
+    owner[method] = function (...args) {
       const prior = phase;
       phase = name;
-      try { return await operation.apply(this, args); }
-      finally { phase = prior; }
+      try {
+        const result = operation.apply(this, args);
+        if (result instanceof Promise) return result.finally(() => { phase = prior; });
+        phase = prior;
+        return result;
+      } catch (error) {
+        phase = prior;
+        throw error;
+      }
     };
   }
   if (options.timing && !device.features.has('timestamp-query')) throw Error('Timestamp queries unavailable');
@@ -169,9 +173,10 @@ async function setup(repo, options) {
   window.motionProbe = {
     async frame(index) {
       const i = Math.max(0, Math.min(index, moving - 1));
-      const angle = options.motion === 'static' ? 0 : options.motion === 'auto'
-        ? .007 * (moving - 1 - i) : .12 * (1 - Math.cos(i * .18));
-      if (options.motion !== 'static') {
+      const dragRate = options.motion === 'slow' ? .085 : options.motion === 'fast' ? .34 : .18;
+      const angle = (options.angleOffset ?? 0) + (options.motion === 'static' ? 0 : options.motion === 'auto'
+        ? .007 * (moving - 1 - i) : (options.dragScale ?? .12) * (1 - Math.cos(i * dragRate)));
+      if (movesCamera) {
         camera.position.copy(home).applyAxisAngle(axis, angle).add(target);
         camera.lookAt(target);
         camera.updateMatrixWorld(true);
@@ -188,6 +193,12 @@ async function setup(repo, options) {
       if (!useViewer.getState().paused) throw Error('Viewer playback resumed during the temporal step');
       const stepMs = performance.now() - start;
       const gpu = await timestamps();
+      let hdr;
+      if (options.hdr) {
+        const {data} = await preview.render.readPixels('hdr');
+        const hash = await crypto.subtle.digest('SHA-256', data);
+        hdr = [...new Uint8Array(hash)].map(x => x.toString(16).padStart(2, '0')).join('');
+      }
       let png;
       if (options.capture !== false && index >= 0) {
         const blob = await bitmap.convertToBlob({type: 'image/png'});
@@ -200,7 +211,6 @@ async function setup(repo, options) {
     },
     dispose() {
       viewer.controls.update = controlsUpdate;
-      Render.prototype.converge = originalConverge;
       Display.prototype.present = present;
       for (const [key, begin] of originalPasses) GPUCommandEncoder.prototype[key] = begin;
       query?.destroy();
@@ -215,6 +225,7 @@ async function setup(repo, options) {
 }
 
 const hash = options.hash ?? 'model=research-bathroom&envId=model&groundShadow=false&displayUpscale=true&maxSamples=16&resolutionScale=0.5&previewMaxResolutionScale=0.5';
+const preset = new URLSearchParams(hash).get('model');
 const chrome = await launchChrome();
 try {
   const trials = Object.entries(options.trials ?? {'': {}});
@@ -240,7 +251,9 @@ try {
         const result = await tab.evaluate(`(async () => {
           try {
             const s = (await import('/src/store.ts')).useViewer.getState();
-            return !s.loading && s.stats.samples >= 8 && (!${fresh} || !!s.animation) ? s.backend.name : null;
+            return !s.loading && !s.envLoading && s.stats.samples >= 8 &&
+              (${fresh} ? !!s.animation : (!${preset?.startsWith('research-')} || s.model?.presetId === ${JSON.stringify(preset)}))
+              ? s.backend.name : null;
           } catch { return null; }
         })()`);
         if (result === 'WebGPU') return;
