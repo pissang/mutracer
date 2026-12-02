@@ -295,7 +295,9 @@ async function run() {
     await exerciseInteractiveMirrorHistory(device);
     await exerciseRecursiveHistory(device);
     await exerciseRecursiveHistory(device, 8);
+    await exerciseRecursiveHistory(device, 8, 6);
     await exerciseInteractiveEdgeFill(device);
+    await exerciseInteractiveEdgeRecovery(device);
     await exerciseMixedInteractiveHistory(device);
     await exerciseRecursiveBoundaries(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
@@ -665,14 +667,14 @@ async function exerciseInteractiveMirrorHistory(device: GPUDevice) {
   }
 }
 
-async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeight = 0) {
+async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeight = 0, movingHistoryWeight = 0) {
   const size = 8, pixels = size * size;
   const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
   const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
   const fixture = await createTestWindow(device, size, size, 3);
   const radius = 2;
   const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
-    {_stationaryHistoryWeight: stationaryHistoryWeight});
+    {_stationaryHistoryWeight: stationaryHistoryWeight, _movingHistoryWeight: movingHistoryWeight});
   const fill = (value: number[]) => {
     const data = new Float32Array(pixels * 4);
     for (let i = 0; i < data.length; i += 4) data.set(value, i);
@@ -681,7 +683,9 @@ async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeig
   let previousWeight = 0, previousColor = 0;
   try {
     for (let frame = 0; frame < 8; frame++) {
-      const current = frame < 4 ? 0 : frame === 6 ? .25 : 1;
+      const early = movingHistoryWeight > 0 ? .5 : 0;
+      const moving = movingHistoryWeight > 0 ? .75 : 1;
+      const current = frame < 4 ? early : frame === 5 ? moving : frame === 6 ? .25 : 1;
       const coverage = frame === 6 ? .5 : 1;
       const motion = stationaryHistoryWeight > 0 && frame === 5 ? 1 : 0;
       await fixture.upload(frame, meta, {hdr: fill([current, 0, 0, 1]),
@@ -692,9 +696,9 @@ async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeig
       const output = await window.filter(frame, neighbors, false, radius, radius);
       const data = new Float32Array(await window.read(output));
       const carry = frame > 0 && frame !== 6 && frame !== 7;
-      const cap = motion === 0 && carry ? Math.max(radius, stationaryHistoryWeight) : radius;
+      const cap = carry ? Math.max(radius, motion === 0 ? stationaryHistoryWeight : movingHistoryWeight) : radius;
       const vote = frame === 0 ? 0 : cap / (1 + cap) * (carry ? Math.min(previousWeight, cap) : 1);
-      const input = carry ? previousColor : frame === 7 ? .25 : frame === 6 ? 1 : 0;
+      const input = carry ? previousColor : frame === 7 ? .25 : frame === 6 ? moving : 0;
       const expected = (current + vote * input) / (1 + vote);
       check(Math.abs(data[0] - expected) < 1e-6,
         `Recursive tap at frame ${frame} was ${data[0]}, expected ${expected}`);
@@ -748,6 +752,47 @@ async function exerciseMixedInteractiveHistory(device: GPUDevice) {
       const actual = new Float32Array(await window.read(output)).subarray(center, center + 4);
       check(actual.every((value, channel) => Math.abs(value - frame.expected[channel]) < 1e-6),
         `Unexpected mixed-coverage feedback at frame ${index}: ${actual} vs ${frame.expected}`);
+    }
+  } finally {
+    window.dispose();
+    fixture.dispose();
+  }
+}
+
+async function exerciseInteractiveEdgeRecovery(device: GPUDevice) {
+  const size = 8, radius = 5;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixture = await createTestWindow(device, size, size, 3);
+  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
+    {_fillEdges: true});
+  const fill = (value: number[]) => {
+    const data = new Float32Array(size * size * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  const center = (3 * size + 3) * 4;
+  const t = (.55 - .3) / (.9 - .3);
+  const weight = .75 * (1 - t * t * (3 - 2 * t));
+  try {
+    for (let index = 0; index < 4; index++) {
+      const normals = fill([0, 0, 1, 1]);
+      const depth = fill([1, 0, 0, 1]);
+      if (index % 2 === 0) normals.set([1, 0, 0, 1], center + 4);
+      if (index === 2) {
+        // The next projection lands behind a nearer sample. The matching
+        // offset texel must not be brought through that silhouette.
+        depth[center + 4] = .9;
+      }
+      await fixture.upload(index, meta, {
+        hdr: fill([index % 2 === 0 ? 1 : 0, 0, 0, 1]), id: new Uint32Array(size * size * 4).fill(1),
+        centerDepth: depth, centerNormal: normals, roughness: fill([.5, 0, 0, 1]),
+        motion: fill([index % 2 === 0 ? 0 : .55, 0, 1, 3]), albedo: fill([.5, .5, .5, 1]),
+      });
+      const output = await window.filter(index, index % 2 === 0 ? [] : [index - 1], false, radius, radius);
+      const red = new Float32Array(await window.read(output))[center];
+      const expected = index % 2 === 0 ? 1 : index === 1 ? weight / (1 + weight) : 0;
+      check(Math.abs(red - expected) < 1e-5, `Edge recovery at frame ${index}: ${red} vs ${expected}`);
     }
   } finally {
     window.dispose();

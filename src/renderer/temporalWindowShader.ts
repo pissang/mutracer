@@ -592,6 +592,7 @@ export interface InteractiveWindowOptions {
   _stationaryHistoryWeight?: number;
   _fillEdges?: boolean;
   _carryMixedHistory?: boolean;
+  _movingHistoryWeight?: number;
 }
 
 const interactiveEdgeFillWGSL = /* wgsl */ `
@@ -637,17 +638,13 @@ fn fillInteractiveEdge(x: vec2i, pos: vec4f, center: vec3f, sum: vec4f, color: v
 }
 `;
 
-const interactiveMixedHistoryWGSL = /* wgsl */ `
-// Carry a separate estimate of the center-ray surface across a mixed beauty
-// sample. Never use the mixed color to build that estimate.
-fn carryMixedHistory(x: vec2i, q: vec3f, nearest: vec2i) -> vec4f {
+const interactiveSurfaceHistoryWGSL = /* wgsl */ `
+fn nearbySurfaceHistory(x: vec2i, q: vec3f, nearest: vec2i, normal: vec3f, requireCoverage: bool) -> vec4f {
   let nearestDepth = surface(nearest,p.source,0u).w;
   if (nearestDepth > .0001 && nearestDepth < q.z * .985) { return vec4f(0.); }
   let key = textureLoad(ids,x,i32(p.current),0);
-  let normal = guideAt(q.xy,p.source,1u,key.xyz,revisionAt(x,p.current));
-  if (normal.w <= 0.) { return vec4f(0.); }
-
-  var bestDistance = .75;
+  let currentAlbedo = f32(packedGuide(x,p.current)>>8u);
+  var bestDistance = select(.75,.81,requireCoverage);
   var history = vec4f(0.);
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
@@ -656,16 +653,68 @@ fn carryMixedHistory(x: vec2i, q: vec3f, nearest: vec2i) -> vec4f {
       let offset = vec2f(at)-q.xy;
       let distance = dot(offset,offset);
       if (distance >= bestDistance || any(textureLoad(ids,at,i32(p.source),0) != key) ||
-          (frameFlags(at,p.source) & NEARER_FOREGROUND) != 0u) { continue; }
+          (frameFlags(at,p.source) & (NEARER_FOREGROUND | HDR_MISSING)) != 0u) { continue; }
       let guide = textureLoad(surfaces,at,i32(p.source*2u),0);
-      if (dot(guide.xyz,normal.xyz) < .97 || abs(guide.w-q.z) > .006*q.z) { continue; }
+      if (dot(guide.xyz,normal) < .97 || abs(guide.w-q.z) > .006*q.z) { continue; }
       let prior = previousWindow[u32(at.y)*p.size.x+u32(at.x)];
       if (prior.a <= 0.) { continue; }
+      if (requireCoverage) {
+        let packed = packedGuide(at,p.source);
+        if ((packed&255u) < 250u || abs(f32(packed>>8u)-currentAlbedo) > 3. ||
+            any(prior.rgb > vec3f(2.))) { continue; }
+      }
       bestDistance = distance;
-      history = vec4f(prior.rgb,min(prior.a,2.)*.5);
+      let weight = select(min(prior.a,2.)*.5,
+        .75*(1.-smoothstep(.3,.9,sqrt(distance)))*min(1.,prior.a),requireCoverage);
+      history = vec4f(prior.rgb,weight);
     }
   }
   return history;
+}
+`;
+
+const interactiveMixedHistoryWGSL = /* wgsl */ `
+// Carry a separate estimate of the center-ray surface across a mixed beauty
+// sample. Never use the mixed color to build that estimate.
+fn carryMixedHistory(x: vec2i, q: vec3f, nearest: vec2i) -> vec4f {
+  let normal = guideAt(q.xy,p.source,1u,ident(x,p.current),revisionAt(x,p.current));
+  if (normal.w <= 0.) { return vec4f(0.); }
+  return nearbySurfaceHistory(x,q,nearest,normal.xyz,false);
+}
+`;
+
+const interactiveEdgeHistoryWGSL = /* wgsl */ `
+// A valid center motion vector can land just outside the bilinear footprint
+// of the matching surface. Give a nearby covered tap a bounded vote.
+fn recoverInteractiveEdge(x: vec2i, pos: vec4f) -> vec4f {
+  if (p.delta != -1 || (p.mode & (256u | 16u)) != 256u ||
+      (frameFlags(x,p.current) & NEARER_FOREGROUND) != 0u) { return vec4f(0.); }
+  let motion = motionSample(x,p.current);
+  let landing = vec2f(x)+motion.xy;
+  if (motion.w != 3. || motion.z <= .0001 || !inFrame(landing) ||
+      abs(coc(pos.w,p.current)-coc(motion.z,p.source)) > .5) { return vec4f(0.); }
+  let nearest = vec2i(floor(landing+.5));
+  let prior = nearbySurfaceHistory(x,vec3f(landing,motion.z),nearest,surface(x,p.current,1u).xyz,true);
+  return vec4f(prior.rgb*prior.a,prior.a);
+}
+`;
+
+const interactiveMotionConfidenceWGSL = /* wgsl */ `
+fn interactiveMotionConfidence(x: vec2i, q: vec3f, nearest: vec2i, tap: HistoryTap, history: vec3f) -> f32 {
+  // Keep the longer vote on a complete footprint and keep the nearest tap
+  // when the projection is near the texel center. This avoids recursive blur.
+  if (tap.support < 1. || any(tap.at != nearest) || hitCoverage(tap.at,p.source) < .98 ||
+      ((frameFlags(x,p.current) | frameFlags(tap.at,p.source)) & NEARER_FOREGROUND) != 0u) { return 0.; }
+  let offset = abs(q.xy-vec2f(nearest));
+  let normal = dot(surface(x,p.current,1u).xyz,surface(tap.at,p.source,1u).xyz);
+  let depthError = abs(surface(tap.at,p.source,0u).w-q.z)/q.z;
+  let albedo = abs(f32(packedGuide(x,p.current)>>8u)-f32(packedGuide(tap.at,p.source)>>8u));
+  let luma = vec3f(.2126,.7152,.0722);
+  let y = dot(radiance(x,p.current),luma);
+  let oldY = dot(history,luma);
+  let contrast = max(y,oldY)/max(.02,min(y,oldY));
+  return (1.-smoothstep(.18,.45,max(offset.x,offset.y))) * (1.-smoothstep(.0025,.009,depthError)) *
+    smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo)) * (1.-smoothstep(1.6,4.,contrast));
 }
 `;
 
@@ -673,18 +722,23 @@ fn carryMixedHistory(x: vec2i, q: vec3f, nearest: vec2i) -> vec4f {
 // smooth metals, which use direct taps and never feed the recursive state.
 export function createInteractiveWindowWGSL(recursive: boolean, options: InteractiveWindowOptions = {}) {
   const stationaryHistoryWeight = options._stationaryHistoryWeight ?? 0;
+  const movingHistoryWeight = recursive ? options._movingHistoryWeight ?? 0 : 0;
   const fillEdges = recursive && options._fillEdges;
   const carryMixed = recursive && options._carryMixedHistory;
-  const historyCap = stationaryHistoryWeight > 0
-    ? `max(f32(p.radiusMax),f32(${stationaryHistoryWeight}))` : 'f32(p.radiusMax)';
+  const maxWeight = Math.max(stationaryHistoryWeight, movingHistoryWeight);
+  const historyCap = maxWeight > 0 ? `max(f32(p.radiusMax),f32(${maxWeight}))` : 'f32(p.radiusMax)';
+  const adjustHistory = stationaryHistoryWeight > 0 || movingHistoryWeight > 0;
+  const needsMaterialClass = fillEdges || movingHistoryWeight > 0;
   return /* wgsl */ `${createWindowBindingsAndGeometry(true)}
 ${recoverHistoryWGSL(false)}${lightingConfidenceWGSL(false)}
 ${recursive ? /* wgsl */ `
 @group(0) @binding(11) var<storage, read> previousWindow: array<vec4f>;
 @group(0) @binding(12) var<storage, read_write> currentWindow: array<vec4f>;
 ` : ''}
-${fillEdges ? interactiveEdgeFillWGSL : ''}${carryMixed ? interactiveMixedHistoryWGSL : ''}
-fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${carryMixed ?
+${fillEdges ? interactiveEdgeFillWGSL + interactiveEdgeHistoryWGSL : ''}
+${carryMixed || fillEdges ? interactiveSurfaceHistoryWGSL : ''}
+${carryMixed ? interactiveMixedHistoryWGSL : ''}${movingHistoryWeight > 0 ? interactiveMotionConfidenceWGSL : ''}
+fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${needsMaterialClass ? ', roughNonMetal: bool' : ''}${carryMixed ?
   ', carried: ptr<function, vec4f>, mixedDirect: ptr<function, bool>' : ''}) -> vec4f {
   let countCoverage = (p.mode & 64u) != 0u;
   if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
@@ -692,7 +746,9 @@ fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${carryMi
   }
   if (pos.w <= .0001 || overflowMissing(x,p.current)) { return vec4f(0); }
   let path = traceMotion(vec2f(x),ident(x,p.current));
-  if (path.w <= .5) { return vec4f(0); }
+  if (path.w <= .5) {
+${fillEdges ? '    if (useRecursive && roughNonMetal) { return recoverInteractiveEdge(x,pos); }\n' : ''}    return vec4f(0);
+  }
   let q = path.xyz;
   let nearest = clamp(vec2i(floor(q.xy+.5)),vec2i(0),vec2i(p.size)-1);
   let reason = rejection(x,q,nearest,true);
@@ -713,9 +769,13 @@ ${recursive ? /* wgsl */ `  if (useRecursive && (p.mode & 256u) != 0u) {
     let previous = previousWindow[sourceIndex];
     if (previous.a > 0.) {
       rgb = previous.rgb;
-${stationaryHistoryWeight > 0 ? /* wgsl */ `      // Reprojection in render pixels limits the longer history to slow motion.
-      let motion = length(q.xy-vec2f(x));
-      let cap = mix(radius,${historyCap},1.-smoothstep(.15,.75,motion));
+${adjustHistory ? /* wgsl */ `      let motion = length(q.xy-vec2f(x));
+      var cap = mix(radius,max(radius,f32(${stationaryHistoryWeight})),1.-smoothstep(.15,.75,motion));
+${movingHistoryWeight > 0 ? /* wgsl */ `      if (motion > .15 && roughNonMetal) {
+        let confidence = interactiveMotionConfidence(x,q,nearest,tap,previous.rgb);
+        cap = max(cap,mix(radius,max(radius,f32(${movingHistoryWeight})),confidence));
+      }
+` : ''}
       // Raising the cap alone cannot exceed the steady-state weight of the
       // original decay. Use the longer tent span for the recursive tap.
       weight *= min(previous.a,cap)*(cap/(cap+1.))/(radius/(radius+1.));` :
@@ -744,7 +804,8 @@ ${carryMixed ? `  var carried = vec4f(0.);
 ` : ''}  var sum = vec4f(center.rgb,1.);
   if (p.stage == 1u) { sum = total[index]; }
   if (p.delta < 0) {
-    sum += interactiveTap(x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive${carryMixed ? ',&carried,&mixedDirect' : ''});
+${needsMaterialClass ? '    let roughNonMetal = material.y <= METALLIC_THRESHOLD && material.x >= .24;\n' : ''}    sum += interactiveTap(
+      x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive${needsMaterialClass ? ',roughNonMetal' : ''}${carryMixed ? ',&carried,&mixedDirect' : ''});
   }
   let color = sum.rgb/sum.a;
 ${fillEdges ? /* wgsl */ `  // Fill thin gaps in history for the denoiser input. Keep the recursive

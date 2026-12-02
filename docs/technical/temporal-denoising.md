@@ -50,8 +50,16 @@ a direct tap and keeps its original alpha. Fully covered frames can resume the
 estimate, and a direct mixed tap contributes only to the current image.
 
 The viewer uses a recursive weight cap of 16 up to 0.15 render pixels of
-reprojected motion per frame, tapering to 5 at 0.75 pixels. The same cap sets
-the recursive decay, so slow motion can accumulate more samples.
+reprojected motion per frame, tapering to 5 at 0.75 pixels. A rough nonmetal surface
+can retain up to 8 during motion when the projection lands near a texel center,
+the nearest tap has full support from the surface checks, and depth, normal,
+albedo, and luminance agree. The cap also sets the recursive decay. The window reads one nearest
+history texel, which avoids repeated bilinear resampling.
+
+If a rough nonmetal edge has valid center-ray motion but misses the matching
+bilinear footprint, a nearby covered sample can restore a small history vote.
+The search rejects nearer foreground, material and geometry mismatches, and
+bright samples.
 
 At a shallow geometry edge with little usable history, the viewer supplements
 the denoiser input with nearby current-frame radiance. The fill requires
