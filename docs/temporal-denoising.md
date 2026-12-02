@@ -50,8 +50,8 @@ independent noise. The example advances by its samples-per-frame count.
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` uses a past-only window. |
-| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `17`. | Number of neighboring frames in each available direction, from 0 to 32. Use an adaptive `{ min, max }` in offline mode. |
+| `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` reuses validated history from earlier frames. |
+| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `17`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
 | `postRadius` | `3` | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
 | `stabilizeSparkle` | `true` | Suppresses one-frame bright impulses while preserving persistent highlights. |
 | `denoiser` | OIDN `cleanAuxLarge` | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, or `null`. |
@@ -60,11 +60,11 @@ independent noise. The example advances by its samples-per-frame count.
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce offline history locally. Interactive history splits on light edits. An interactive camera jump can use some old history on its first frame. Call `cut()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
 | `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget can reduce the effective radii in `plan`. |
 
-Smooth metals blend in more surface history as roughness increases. Near
+Offline, smooth metals blend in more surface history as roughness increases. Near
 mirrors use mostly the current frame where reflection history is unavailable.
 With `reflectionMotion` enabled, highlight stabilization also follows reflected
-motion. On WebGPU, smooth dielectric reflections can use more history near
-reflected edges. This reduces flicker and can leave a brief trail in moving
+motion. Smooth dielectric reflections can use more history near reflected
+edges. This reduces flicker and can leave a brief trail in moving
 reflections. Above 16 samples per frame, the offline window relies more on the
 current frame for reflections of smooth, opaque objects. Moving reflections
 can retain more noise where motion is uncertain.

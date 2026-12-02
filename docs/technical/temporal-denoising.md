@@ -6,11 +6,13 @@
 
 ## Pipeline
 
-1. Accumulate a finite window of resolved linear HDR frames. Each tap uses the
-   original radiance from that frame, with tent weight
+1. Accumulate resolved linear HDR frames. Offline, each tap in the finite
+   window uses the original radiance with tent weight
    `(R + 1 − |s − t|) / (R + 1)`. This bounds the lifetime of transient errors.
    The offline default increases radius from 8 to 16 as the circle of confusion
-   grows above 2 pixels. The interactive default uses 17 past frames.
+   grows above 2 pixels. Interactive diffuse and rough-metal surfaces reproject
+   the immediately preceding accumulation with a capped history weight. Smooth
+   metals use up to two validated direct taps.
 2. Run one spatial filter on the accumulation with the current frame's albedo
    and normal guides. The built-in OIDN models filter scene-linear HDR before
    display composition. A 3×3 input guard scales RGB only when its peak channel
@@ -29,13 +31,20 @@ At silhouettes, the mixed window weights bilinear coverage, searches for a
 checked same-surface tap within 3×3 on nearby frames, and corrects mixed sky
 contribution where the local background is consistent.
 
-For current-frame metalness above 0.10, the surface window scales the tent
-span `R + 1` by `smoothstep(0.05, 0.24, roughness)` using current-frame
+Offline, when current-frame metalness exceeds 0.10, the surface window scales
+the tent span `R + 1` by `smoothstep(0.05, 0.24, roughness)` using current-frame
 roughness, then subtracts one to recover the radius. At roughness 0.05 and
 below only the center sample contributes. At roughness 0.24 and above the full
 window applies. The material history stores roughness and metalness in a
 separate four-byte texel per pixel per slot. Virtual-image taps use the
 original radius when reflection motion is enabled.
+
+The interactive window alternates between two buffers of normalized HDR and
+effective weight. It carries weight across a validated previous-frame tap in
+the same epoch. Mixed hit coverage falls back to one direct tap because the
+center ray cannot identify every surface sampled by the jittered beauty ray.
+When the previous frame is outside the epoch, the window seeds the new buffer
+from the current radiance.
 
 ## Bright foreground silhouettes
 
@@ -456,7 +465,10 @@ denoiser packs the presentation input. The post ring keeps the display image,
 its blur and the matching pyramid.
 
 Offline latency is the effective maximum history radius plus the post radius.
-Interactive latency is zero.
+Interactive latency is zero. Its capture ring holds the current frame and
+enough past slots for the larger of the direct and post windows. Positive
+history also allocates two full-frame buffers for recursive accumulation. Raising the weight cap above two leaves the
+capture ring and recursive allocation sizes unchanged.
 
 When the budget or device limits require a reduction, the default offline
 history drops 16→8→4→2, then post drops 3→2→1, then the final tier uses history
@@ -485,9 +497,9 @@ with the next eligible plan after an out-of-memory error.
   reference noise RMS. Drift must be at most 0.5× per-frame OIDN. Record
   flicker as telemetry.
 - The signed trail bootstrap interval must include or fall below zero, with
-  a one-pixel delay as the positive control. A ×20 impulse in a 32×32 patch
-  expires after the maximum history plus post radius. For the moving
-  fixture in offline mode, ghosting MAE on moving silhouettes and
+  a one-pixel delay as the positive control. In the offline impulse test, a ×20
+  impulse in a 32×32 patch expires after the maximum history plus post radius.
+  For the moving fixture in offline mode, ghosting MAE on moving silhouettes and
   disocclusions may rise by 0.5 display codes, full-image PSNR against
   1024 spp must match or improve on per-frame OIDN, and edge loss may be
   at most 0.3 dB. Record the interactive-mode quality measurements.
