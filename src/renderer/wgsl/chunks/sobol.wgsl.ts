@@ -1,5 +1,5 @@
 import { zSobolPackedPermutations, sobolD1Steps } from '../../sampling.js';
-export const sobolWgsl = (pixelStride = "u32(rtUniform.outputSize.x)") => /* wgsl */ `
+export const sobolWgsl = (pixelStride = "u32(rtUniform.outputSize.x)", pathGuiding = false) => /* wgsl */ `
 const CAMERA_PIXEL = 0u;
 const CAMERA_LENS = 1u;
 const CAMERA_WAVELENGTH = 2u;
@@ -12,7 +12,7 @@ const MEDIUM_CHANNEL = 4u;
 const MEDIUM_DISTANCE = 5u;
 const PHASE_DIRECTION = 6u;
 const RUSSIAN_ROULETTE = 7u;
-const BOUNCE_STRIDE = 64u;
+${pathGuiding ? '// Slots 0–56 cover the BSDF, media, roulette and up to 16 NEE candidates.\nconst PATH_GUIDE_SELECT = 57u;\n' : ''}const BOUNCE_STRIDE = 64u;
 
 // Burley 2020, Practical Hash-based Owen Scrambling, JCGT 9(4).
 // ZSobol digit walk adapted from pbrt-v4 samplers.h (Apache-2.0).

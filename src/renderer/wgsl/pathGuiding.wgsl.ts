@@ -1,0 +1,160 @@
+import {
+  pathGuidingHistogramLayout, pathGuidingHistogramObservations, pathGuidingHistogramSampling,
+  pathGuidingHistogramUpdate, pathGuidingHistogramWords
+} from './pathGuidingHistogram.wgsl.js';
+
+export type PathGuidingGrid = 4 | 8;
+export interface PathGuidingShaderOptions {
+  grid: PathGuidingGrid;
+  bounces: 1 | 2;
+  probability: number;
+}
+
+// Five header words precede the directional distribution and observations.
+export const pathGuidingCellBytes = (grid: PathGuidingGrid) => 4 * (5 + pathGuidingHistogramWords(grid));
+export const PATH_GUIDING_BINDING = 15;
+
+export function pathGuidingWgsl(grid: PathGuidingGrid, group: number, binding: number, coarseCapacity = 0) {
+  return pathGuidingHistogramLayout(grid) + /* wgsl */ `
+const GUIDE_COARSE_CAPACITY = ${coarseCapacity}u;
+const GUIDE_MAX_PROBE = 8u;
+const GUIDE_TTL = 96u;
+const GUIDE_INVALID = 0xffffffffu;
+
+struct GuideCell {
+  writeKey: atomic<u32>,
+  // Only the winning fine-slot claimant writes the parent. The aggregation
+  // dispatch sees it after all trace invocations finish.
+  parentKey: u32,
+  readKey: u32,
+  age: u32,
+  samples: u32,
+  distribution: GuideDistribution,
+  observations: GuideObservations,
+}
+
+@group(${group}) @binding(${binding}) var<storage, read_write> guidingCells: array<GuideCell>;
+
+fn guideAxis(normal: vec3f) -> u32 {
+  let a = abs(normal);
+  var axis = select(1u, 0u, a.x >= a.y);
+  if (a.z > a[axis]) { axis = 2u; }
+  return 2u * axis + u32(normal[axis] < 0.0);
+}
+
+fn guideHash(value: u32) -> u32 {
+  var x = value;
+  x = (x ^ (x >> 16u)) * 0x7feb352du;
+  x = (x ^ (x >> 15u)) * 0x846ca68bu;
+  return x ^ (x >> 16u);
+}
+
+fn guideCellLevel(position: vec3f, camera: vec3f, baseCellSize: f32) -> u32 {
+  return u32(clamp(floor(log2(max(distance(position, camera) / (16.0 * baseCellSize), 1.0))), 0.0, 6.0));
+}
+
+fn guideKey(position: vec3f, axis: u32, level: u32, baseCellSize: f32) -> u32 {
+  let size = baseCellSize * f32(1u << level);
+  let xyz = bitcast<vec3u>(vec3i(floor(position / size)));
+  let hash = guideHash(xyz.x ^ guideHash(xyz.y ^ guideHash(xyz.z ^ guideHash(level))));
+  // Keep the normal bucket in the checksum even when two positions collide.
+  return (hash & 0xfffffff8u) | (axis + 1u);
+}
+
+fn guideFind(key: u32, coarse: bool) -> u32 {
+  let start = select(GUIDE_COARSE_CAPACITY, 0u, coarse);
+  let end = select(arrayLength(&guidingCells), GUIDE_COARSE_CAPACITY, coarse);
+  let count = end - start;
+  if (count == 0u) { return GUIDE_INVALID; }
+  var slot = start + guideHash(key) % count;
+  for (var probe = 0u; probe < min(GUIDE_MAX_PROBE, count); probe++) {
+    if (guidingCells[slot].readKey == key) { return slot; }
+    slot = select(slot + 1u, start, slot + 1u == end);
+  }
+  return GUIDE_INVALID;
+}
+
+fn guideReady(slot: u32) -> bool {
+  return slot != GUIDE_INVALID && guidingCells[slot].samples >= GUIDE_MIN_SAMPLES;
+}
+
+fn guideClaim(key: u32, parentKey: u32, coarse: bool) -> u32 {
+  let start = select(GUIDE_COARSE_CAPACITY, 0u, coarse);
+  let end = select(arrayLength(&guidingCells), GUIDE_COARSE_CAPACITY, coarse);
+  let count = end - start;
+  if (count == 0u) { return GUIDE_INVALID; }
+  let first = start + guideHash(key) % count;
+  loop {
+    var slot = first;
+    var empty = GUIDE_INVALID;
+    // Eviction can leave a hole in a probe sequence. Find a surviving key
+    // before claiming the first hole, and retry if another key took it.
+    for (var probe = 0u; probe < min(GUIDE_MAX_PROBE, count); probe++) {
+      let resident = atomicLoad(&guidingCells[slot].writeKey);
+      if (resident == key) { return slot; }
+      if (resident == 0u && empty == GUIDE_INVALID) { empty = slot; }
+      slot = select(slot + 1u, start, slot + 1u == end);
+    }
+    if (empty == GUIDE_INVALID) { return GUIDE_INVALID; }
+    let claim = atomicCompareExchangeWeak(&guidingCells[empty].writeKey, 0u, key);
+    if (claim.exchanged) {
+      guidingCells[empty].parentKey = parentKey;
+      return empty;
+    }
+    if (claim.old_value == key) { return empty; }
+  }
+  return GUIDE_INVALID;
+}
+
+fn guideSelectSlot(fineSlot: u32, coarseKey: u32) -> u32 {
+  if (guideReady(fineSlot)) { return fineSlot; }
+  if (GUIDE_COARSE_CAPACITY == 0u) { return GUIDE_INVALID; }
+  let coarseSlot = guideFind(coarseKey, true);
+  return select(GUIDE_INVALID, coarseSlot, guideReady(coarseSlot));
+}
+` + pathGuidingHistogramSampling + pathGuidingHistogramObservations;
+}
+
+export function pathGuidingUpdateWgsl(grid: PathGuidingGrid, retention: number, coarseCapacity: number) {
+  return pathGuidingWgsl(grid, 0, 0, coarseCapacity) + pathGuidingHistogramUpdate(retention) + /* wgsl */ `
+@compute @workgroup_size(64)
+fn aggregateGuide(@builtin(global_invocation_id) id: vec3u) {
+  let slot = GUIDE_COARSE_CAPACITY + id.x;
+  if (slot >= arrayLength(&guidingCells) || atomicLoad(&guidingCells[slot].writeKey) == 0u) { return; }
+  var parent = GUIDE_INVALID;
+  for (var bin = 0u; bin < GUIDE_BINS; bin++) {
+    let count = min(atomicLoad(&guidingCells[slot].observations.counts[bin]), GUIDE_MAX_WRITES);
+    if (count == 0u) { continue; }
+    if (parent == GUIDE_INVALID) {
+      parent = guideClaim(guidingCells[slot].parentKey, 0u, true);
+      if (parent == GUIDE_INVALID) { return; }
+    }
+    let value = atomicLoad(&guidingCells[slot].observations.sums[bin]);
+    guideAccumulate(parent, bin, count, value);
+  }
+}
+
+@compute @workgroup_size(64)
+fn updateGuide(@builtin(global_invocation_id) id: vec3u) {
+  let slot = id.x;
+  if (slot >= arrayLength(&guidingCells)) { return; }
+  let key = atomicLoad(&guidingCells[slot].writeKey);
+  if (key == 0u) { return; }
+  let added = guideFinalizeDistribution(slot);
+  if (added == 0u) {
+    guidingCells[slot].age++;
+    if (guidingCells[slot].age < GUIDE_TTL) { return; }
+    atomicStore(&guidingCells[slot].writeKey, 0u);
+    guidingCells[slot].parentKey = 0u;
+    guidingCells[slot].readKey = 0u;
+    guidingCells[slot].age = 0u;
+    guidingCells[slot].samples = 0u;
+    guidingCells[slot].distribution = GuideDistribution();
+    return;
+  }
+  guidingCells[slot].readKey = key;
+  guidingCells[slot].age = 0u;
+  guidingCells[slot].samples = min(guidingCells[slot].samples + added, GUIDE_FULL_SAMPLES);
+}
+`;
+}

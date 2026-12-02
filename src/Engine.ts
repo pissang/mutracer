@@ -24,6 +24,7 @@ import { prepareStaticBvhs, type StaticBvhCache } from './renderer/staticBvhPrep
 import { canUseBvhWorker, BvhWorkerPool, resolveBvhWorkerCount } from './renderer/bvhWorkerClient.js';
 import { DEFAULT_MAX_TEXTURE_ARRAY_BYTES } from './renderer/MaterialTable.js';
 import { packDepthSampleArea, type DepthSampleArea } from './renderer/depthQuery.js';
+import {internalPathGuiding} from './renderer/WGPUPathGuiding.js';
 import { makeWGPURenderTargets } from './renderer/WGPURenderingPipeline.js';
 import type { WebGLDevice as WebGLRenderer } from './renderer/webgl.js';
 import type { RenderPipeline, RenderTarget } from './renderer/renderPipeline.js';
@@ -469,7 +470,8 @@ export default class Engine {
           this._gpuAdapterInfo = gpuAdapterInfo ?? undefined;
           this._gpuDevice = gpuDevice;
           this._pipeline = makeWGPURenderTargets(this.display.canvas, gpuDevice, {
-            presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, shaderPrefetch: this._shaderPrefetch
+            presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, shaderPrefetch: this._shaderPrefetch,
+            pathGuiding: internalPathGuiding.get(this)
           });
           this._watchDevice(gpuDevice);
           gpuCreated = true;

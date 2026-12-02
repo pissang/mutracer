@@ -1,3 +1,5 @@
+import {WGPUPathGuiding, WGPU_TRACE_STORAGE_BUFFERS, pathGuidingFits, type WGPUPathGuidingOptions} from './WGPUPathGuiding.js';
+import {PATH_GUIDING_BINDING} from './wgsl/pathGuiding.wgsl.js';
 import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
 import {materialGraphConstants} from './materialGraph/lazy.js';
@@ -208,6 +210,7 @@ interface TraceVariant {
   diagnostics: ShaderCompilationDiagnostics;
   pipeline?: GPUComputePipeline;
   depthCompute?: GPUProgrammableStage;
+  pathGuiding?: WGPUPathGuiding;
   lightEmitter?: GPUComputePipeline;
   photonEmitter?: GPUComputePipeline;
   error?: unknown;
@@ -345,6 +348,7 @@ class WGPURayTracePass {
   private _materialData: MaterialTable | WGPUBindlessMaterialData | undefined;
   private _bindless?: WGPUBindlessTextures;
   private _retiredBindless = new Set<WGPUBindlessTextures>();
+  private readonly _pathGuiding?: WGPUPathGuiding;
   private _disposed = false;
   private _maxTextureArrayBytes = DEFAULT_MAX_TEXTURE_ARRAY_BYTES;
   private _pendingGeometryUpdates = new Set<Geometry>();
@@ -554,10 +558,12 @@ class WGPURayTracePass {
 
 
 
-  constructor(device: GPUDevice, private _textureSelection: MaterialTextureSelection = {requested: 'atlas'}) {
+  constructor(device: GPUDevice, private _textureSelection: MaterialTextureSelection = {requested: 'atlas'},
+    pathGuiding?: WGPUPathGuidingOptions) {
     this._device = device;
     this._shaderCache = new WGPUShaderCache(device);
     if (_textureSelection.support) this._bindless = new WGPUBindlessTextures(device);
+    if (pathGuiding?.fixedBin !== undefined) this._pathGuiding = WGPUPathGuiding.create(device, pathGuiding, !!this._bindless);
 
     this._uniforms = {
       cameraUniform: this._uniformBuffer(56 * 4),
@@ -875,7 +881,7 @@ class WGPURayTracePass {
     }
   }
 
-  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean) {
+  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean, pathGuiding: boolean) {
     const descriptor = {
       label: 'Ray Trace Pipeline Layout',
       bindGroupLayouts: (bindless ? bindlessBindGroupLayouts() : rayTraceBindGroupLayouts()).map(
@@ -901,6 +907,11 @@ class WGPURayTracePass {
           if (captureReflections && index === (bindless ? 2 : 3)) {
             layout = {...layout, entries: [...layout.entries, {
               binding: 14, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
+            }]};
+          }
+          if (pathGuiding && index === (bindless ? 2 : 3)) {
+            layout = {...layout, entries: [...layout.entries, {
+              binding: PATH_GUIDING_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
             }]};
           }
           return this._shaderCache.createBindGroupLayout(layout);
@@ -1315,6 +1326,10 @@ class WGPURayTracePass {
     const causticKey = this._causticKey, transport = this._transport;
     const {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, captureReflections} = shader;
     const causticGraphFlags = this._causticGraphFlags;
+    const guiding = this._pathGuiding;
+    const pathGuiding = guiding && !causticKey && !constants.SPECTRAL &&
+      pathGuidingFits(this._device, WGPU_TRACE_STORAGE_BUFFERS + Number(!!bindless) + Number(captureReflections), guiding.buffer.size)
+      ? guiding : undefined;
     const lightEmitter = lightTracing ? this._causticLight ??= new (getCausticsRuntime()!.WGPUCausticLightPass)(this._device) : undefined;
     const photonEmitter = photonMapping ? this._photonMap?.emission : undefined;
     const pipelineDiagnostic: ShaderCompilationDiagnostics['pipelines'][number] = {
@@ -1353,13 +1368,14 @@ class WGPURayTracePass {
       // quality edit can share the module that the driver has already parsed.
       const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]);
+        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['path-guiding'] : [])]);
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
           constants,
           {
             materialHooks,
+            pathGuiding,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
             emissiveInstanceIndices: true,
             hasDisplacement,
@@ -1408,7 +1424,7 @@ class WGPURayTracePass {
       if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < (bindless ? 11 : 10)) {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
-      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections);
+      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections, !!pathGuiding);
       const pipelineConstants = !bake
         ? pipelineConstantsKeys.reduce(
             (obj, key) => {
@@ -1460,7 +1476,7 @@ class WGPURayTracePass {
         lightEmitter?.prepare(lightSource!, groups, !!bindless),
         photonEmitter?.prepare(photonSource!, groups, !!bindless)
       ]);
-      Object.assign(variant, {pipeline, lightEmitter: light, photonEmitter: photon,
+      Object.assign(variant, {pipeline, pathGuiding, lightEmitter: light, photonEmitter: photon,
         depthCompute: {module, constants: pipelineConstants}});
     };
     const finishDiagnostics = (status: 'ready' | 'failed', error?: string) => {
@@ -1823,14 +1839,15 @@ class WGPURayTracePass {
         : [bufferBindGroup, sceneGroup, uniformBindGroup];
     }
     const target = this._targetOutputs.get(this._activeTarget)!;
+    const guiding = this._activeVariant?.pathGuiding;
     const outputBindGroup =
       (target.pipeline === bindGroupPipeline && target.bindGroup) ||
       _device.createBindGroup({
         layout: bindGroupPipeline.getBindGroupLayout(this._bindless ? 2 : 3),
-        entries: target.buffers.map((buffer, i) => ({
-          binding: i === 4 ? 14 : i,
-          resource: {buffer}
-        }))
+        entries: [
+          ...target.buffers.map((buffer, i) => ({binding: i === 4 ? 14 : i, resource: {buffer}})),
+          ...(guiding ? [{binding: PATH_GUIDING_BINDING, resource: {buffer: guiding.buffer}}] : [])
+        ]
       });
 
     target.bindGroup = outputBindGroup;
@@ -3363,6 +3380,7 @@ class WGPURayTracePass {
 
   dispose() {
     this._disposed = true;
+    this._pathGuiding?.dispose();
     this._envDistribution?.dispose();
     this._skyBaker?.dispose(); this._skyTasks.clear();
     this._bindless?.dispose();

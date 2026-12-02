@@ -1,5 +1,5 @@
 import {researchTransport} from './researchTransport.js';
-import rayTraceCompute, {type RayTraceInputHooks} from './wgsl/rayTrace.compute.js';
+import rayTraceCompute, {type RayTraceShaderOptions, type RayTraceInputHooks} from './wgsl/rayTrace.compute.js';
 import { WGPU_SCENE_FEATURE_BITS } from './WGPUSceneFeatures.js';
 import { MATERIAL_TEXTURE_DEFINES } from './materialTextureSlots.js';
 
@@ -7,6 +7,7 @@ import type {MaterialShaderHooks} from './wgsl/materialShaderHooks.js';
 import {WGPU_RUNTIME_VERTEX_CONSTANTS, runtimeVertexLayoutSource} from './wgpuVertexLayout.js';
 
 export interface WGPUShaderFeatures {
+  pathGuiding?: RayTraceShaderOptions['pathGuiding'];
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;

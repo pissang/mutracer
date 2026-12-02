@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Path guiding GPU tests</title>
+<script type="module">
+  import {runPathGuidingGridTests} from './pathGuiding.ts';
+  import {runPathGuidingBiasTests, runPathGuidingWebGLFallback} from './pathGuidingBias.ts';
+  Object.assign(window, {runPathGuidingGridTests, runPathGuidingBiasTests, runPathGuidingWebGLFallback});
+</script>

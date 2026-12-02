@@ -1,8 +1,9 @@
+import type {PathGuidingShaderOptions} from '../pathGuiding.wgsl.js';
 import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, pathGuiding?: PathGuidingShaderOptions) {
   earlyScattering &&= queryPoints;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
@@ -183,7 +184,12 @@ fn sampleScattering(
   var selectedTarget = 0.0;
   var scalarWeightSum = 0.0;
   var result: ScatteringWork;
-  // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
+${pathGuiding ? /* wgsl */ `  let guideEligible = isSurface && samplingBounce < ${pathGuiding.bounces}u &&
+    i32(samplingBounce) + 1 < rtUniform.bounces && ma.alpha >= 0.999 &&
+    ma.transmissionWeight == 0.0 && ma.subsurfaceWeight == 0.0 &&
+    ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25;
+  let guideProbability = select(0.0, f32(${pathGuiding.probability}), guideEligible);
+` : ''}  // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
   // Both proposals use one BSDF evaluation call site, avoiding a second inlined
   // optical graph.${earlyScattering ? ` Structured BSDF/phase dimensions are independent of
   // traversal's hashed samples, so the continuation can finish before visibility.
@@ -246,8 +252,14 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
         var lobe = u32(OPENPBR_LOBE_DIFFUSE);
         // Use locals rather than member pointers for Naga's SPIR-V writer.
         var transmission = false;
-        if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
-            &roughness, &specular, &diffuse, &lobe)) { return result; }
+${pathGuiding ? /* wgsl */ `        if (guideProbability > 0.0 && sample1D(bounceDim(PATH_GUIDE_SELECT)) < guideProbability) {
+          lightDir = guideSample(0u, matRnd.xy);
+          // A full-sphere draw outside the BSDF's support is a null event.
+          // Resampling it would require a different density.
+          if (dot(ffnormal, lightDir) <= 0.0) { return result; }
+        } else if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
+            &roughness, &specular, &diffuse, &lobe)) { return result; }` : `        if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
+            &roughness, &specular, &diffuse, &lobe)) { return result; }`}
         result.transmission = transmission;
       }
     } else {
@@ -272,7 +284,11 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
         response = vec3f(scatteringPdf);
       }
     }
-    if (continuation) {
+${pathGuiding ? /* wgsl */ `    if (guideProbability > 0.0 && !discrete) {
+      // NEE and continuation MIS must compare against exactly the same proposal.
+      scatteringPdf = mix(scatteringPdf, guidePdf(0u, lightDir), guideProbability);
+    }
+` : ''}    if (continuation) {
       result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
 ${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
 ` : ''}      return result;

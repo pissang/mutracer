@@ -1,0 +1,171 @@
+import {
+  Camera, Engine, EnvironmentLight, Mesh, OpenPBRMaterial, Render, SphereLight, Texture,
+  createPlaneGeometry, createSphereGeometry, getRecommendedDeviceDescriptor
+} from '../../src/main.js';
+import {internalPathGuiding} from '../../src/renderer/WGPUPathGuiding.js';
+
+const SIZE = 64;
+const SAMPLES = 512;
+const REPEATS = 16;
+const LUMA = [0.2126, 0.7152, 0.0722];
+
+function setupScene(engine: Engine, mixed: boolean) {
+  const camera = new Camera({projection: 'orthographic', left: -0.9, right: 0.9, top: 0.9, bottom: -0.9});
+  camera.position = [0, 0, 5];
+  camera.lookAt([0, 0, 0]);
+  const wall = new Mesh(createPlaneGeometry(1, 1, 'vertical'), new OpenPBRMaterial(mixed ? {
+    baseColor: [0.85, 0.71, 0.46], specularWeight: 1, specularRoughness: 0.36
+  } : {baseColor: [1, 1, 1], specularWeight: 0, baseDiffuseRoughness: 0}));
+  wall.transform[0] = wall.transform[5] = 2.0;
+  const width = 64, height = 32;
+  const data = new Float32Array(width * height * 4).fill(1);
+  if (mixed) for (let i = 0; i < width * height; i++) {
+    const hot = i % width >= 9 && i % width < 25 && i / width > 8 && i / width < 17;
+    data[i * 4] = hot ? 1.3 : 0.25;
+    data[i * 4 + 1] = hot ? 0.8 : 0.30;
+    data[i * 4 + 2] = hot ? 0.25 : 0.38;
+  }
+  const environment = new EnvironmentLight({map: new Texture({width, height, data})});
+  const meshes = [wall];
+  const lights = [environment] as (EnvironmentLight | SphereLight)[];
+  if (mixed) {
+    const emitter = new Mesh(createPlaneGeometry(1, 1, 'vertical'), new OpenPBRMaterial({
+      emissionColor: [1, 0.41, 0.19], emissionLuminance: 5, baseColor: [0.2, 0.3, 0.4]
+    }));
+    emitter.transform[0] = -0.45;
+    emitter.transform[5] = 0.55;
+    emitter.transform[10] = -1;
+    emitter.position = [1.65, 0.5, 1.1];
+    const blocker = new Mesh(createSphereGeometry(24, 12), new OpenPBRMaterial({
+      baseColor: [0.17, 0.35, 0.59], specularRoughness: 0.65
+    }));
+    blocker.transform[0] = blocker.transform[5] = blocker.transform[10] = 0.34;
+    blocker.position = [1.05, -0.35, 0.5];
+    meshes.push(emitter, blocker);
+    const analytic = new SphereLight({color: [0.19, 0.5, 1], radius: 0.4, intensity: 4});
+    analytic.position = [-1.62, 0.35, 1.0];
+    lights.push(analytic);
+  }
+  engine.camera = camera;
+  engine.scene = {meshes, lights, background: [0, 0, 0, 1]};
+  engine.update();
+}
+
+function mean(values: number[]) {
+  return values.reduce((sum, x) => sum + x, 0) / values.length;
+}
+
+function scorePixels(data: Float32Array) {
+  const image = [], region = [];
+  for (let y = 0; y < SIZE; y++) for (let x = 0; x < SIZE; x++) {
+    const i = 4 * (x + y * SIZE);
+    const value = data[i] * LUMA[0] + data[i + 1] * LUMA[1] + data[i + 2] * LUMA[2];
+    if (!Number.isFinite(value)) throw new Error('Nonfinite HDR sample');
+    image.push(value);
+    if (x >= 16 && x < 48 && y >= 16 && y < 48) region.push(value);
+  }
+  return {image: mean(image), roi: mean(region)};
+}
+
+function compare(pairs: number[][]) {
+  const [baseline, guided] = [0, 1].map(index => mean(pairs.map(pair => pair[index])));
+  const differences = pairs.map(([a, b]) => b - a);
+  const difference = mean(differences);
+  const standardError = Math.sqrt(differences.reduce((sum, d) => sum + (d - difference) ** 2, 0) /
+    (pairs.length * (pairs.length - 1)));
+  const relativeError = difference / baseline;
+  const marginalStandardError = Math.sqrt(pairs.reduce((sum, [a, b]) => sum + (a - baseline) ** 2 + (b - guided) ** 2, 0) /
+    (pairs.length * (pairs.length - 1)));
+  // The two estimates reuse the camera and light samples. Report the
+  // conservative quadrature of marginal Monte Carlo errors alongside the
+  // tighter, paired 95% confidence interval for the difference.
+  const withinSamplingError = Math.abs(difference) <= Math.min(marginalStandardError, 2.131 * standardError);
+  return {baseline, guided, difference, relativeError, standardError, marginalStandardError, z: difference / standardError,
+    passed: withinSamplingError && Math.abs(relativeError) < 0.005, pairs};
+}
+
+export async function runPathGuidingBiasTests() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
+  try {
+    const results = [];
+    for (const [mixed, bounces, directLightCandidates] of [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const) {
+      const tests = [false, true].map(guided => {
+        const engine = new Engine({canvas: document.createElement('canvas'), device});
+        if (guided) internalPathGuiding.set(engine, {fixedBin: 10});
+        setupScene(engine, mixed);
+        const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
+          bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});
+        return {engine, render};
+      });
+      try {
+        const image = [], roi = [];
+        let fingerprints: (string | undefined)[] = [];
+        for (let index = 0; index < REPEATS; index++) {
+          const pair = [];
+          for (const {engine, render} of tests) {
+            const result = await render.converge({samples: SAMPLES, sampleSequenceOffset: 32768 * (index + 1),
+              samplesPerBatch: 32, timeoutMs: 180_000});
+            if (result.samples !== SAMPLES) throw new Error('Incomplete path guiding capture');
+            if (engine.lastError) throw engine.lastError;
+            pair.push(scorePixels((await render.readPixels('hdr')).data));
+          }
+          image.push(pair.map(score => score.image));
+          roi.push(pair.map(score => score.roi));
+          if (index === 0) {
+            fingerprints = tests.map(({engine}) => engine.getDiagnostics()?.shaderCompilation?.modules[0]?.sourceFingerprint);
+            if (!fingerprints[0] || !fingerprints[1] || fingerprints[0] === fingerprints[1]) {
+              throw new Error('Fixed path guiding shader was not selected: ' + JSON.stringify(fingerprints));
+            }
+          }
+        }
+        const full = compare(image);
+        results.push({scene: mixed ? 'mixed' : 'white furnace', bounces, directLightCandidates, fingerprints,
+          image: full, roi: compare(roi), expectedUnitMean: mixed ? undefined : Math.abs(full.guided - 1) < 0.005});
+      } finally {
+        for (const {engine, render} of tests) { render.dispose(); engine.dispose(); }
+      }
+    }
+    if (errors.length) throw new Error(errors.join('\n'));
+    return {samples: SAMPLES, repeats: REPEATS, results};
+  } finally { device.destroy(); }
+}
+
+export async function runPathGuidingWebGLFallback() {
+  const images: Float32Array[] = [];
+  const shaders: string[][] = [];
+  const source = WebGL2RenderingContext.prototype.shaderSource;
+  let current: string[] = [];
+  WebGL2RenderingContext.prototype.shaderSource = function (shader, code) {
+    current.push(code);
+    source.call(this, shader, code);
+  };
+  try {
+    for (const enabled of [false, false, true]) {
+      current = [];
+      const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgl'});
+      if (enabled) internalPathGuiding.set(engine, {fixedBin: 10});
+      setupScene(engine, true);
+      const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
+        samplingPattern: 'sobol', maxTiles: 1});
+      try {
+        await render.converge({samples: 16, sampleSequenceOffset: 237});
+        if (engine.backend !== 'webgl' || engine.device || engine.lastError) throw new Error('WebGL fallback was not exercised');
+        images.push((await render.readPixels('hdr')).data);
+        shaders.push(current.sort());
+      } finally { render.dispose(); engine.dispose(); }
+    }
+  } finally { WebGL2RenderingContext.prototype.shaderSource = source; }
+  const difference = (a: Float32Array, b: Float32Array) => a.reduce((sum, value, index) =>
+    sum + (value - b[index]) ** 2, 0) / a.length;
+  const referenceMse = difference(images[0], images[1]);
+  const guidedMse = Math.min(difference(images[0], images[2]), difference(images[1], images[2]));
+  if (JSON.stringify(shaders[1]) !== JSON.stringify(shaders[2]) || !Number.isFinite(guidedMse) ||
+      guidedMse > 2 * referenceMse) {
+    throw new Error(`WebGL output changed with guiding requested (baseline repeat MSE ${referenceMse}, requested MSE ${guidedMse})`);
+  }
+  return {sameShaderSources: true, referenceMse, guidedMse, samples: 16};
+}

@@ -1,0 +1,40 @@
+import {fileURLToPath} from 'node:url';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createServer} from 'vite';
+import {delay, launchChrome} from './reference-runtime.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const cacheDir = mkdtempSync(join(tmpdir(), 'mutracer-path-guiding-tests-'));
+const server = await createServer({root, cacheDir, server: {host: '127.0.0.1', port: 0}});
+let chrome;
+try {
+  await server.listen();
+  chrome = await launchChrome();
+  const page = await chrome.page(`http://127.0.0.1:${server.httpServer.address().port}/tests/gpu/pathGuiding.html`);
+  try {
+    for (let i = 0; i < 300; i++) {
+      if (await page.tab.evaluate('typeof window.runPathGuidingGridTests === "function"')) break;
+      await delay(100);
+    }
+    const suite = process.argv[2] ?? 'grid';
+    if (suite === 'grid') {
+      console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingGridTests()'), null, 2));
+    } else if (suite === 'bias') {
+      const bias = await page.tab.evaluate('window.runPathGuidingBiasTests()');
+      console.log(JSON.stringify(bias, null, 2));
+      if (bias.results.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false)) process.exitCode = 1;
+    } else if (suite === 'webgl') {
+      console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingWebGLFallback()'), null, 2));
+    } else {
+      throw new Error('Unknown GPU path guiding test suite: ' + suite);
+    }
+  } finally {
+    await page.close();
+  }
+} finally {
+  await chrome?.close();
+  await server.close();
+  rmSync(cacheDir, {recursive: true, force: true});
+}
