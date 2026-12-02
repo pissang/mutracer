@@ -1191,7 +1191,7 @@ ${getBVHTraverseCode(
     alpha = resolveMaterialAlpha(
       alpha, int(fetchMatData(ii + MAT_ROW_ALPHA).w), alphaCutoff
     );
-    if (hashedSample(0u) > alpha) {
+    if (hashedSample(0u) >= alpha) {
       isOccluded = false;
     }
 #endif

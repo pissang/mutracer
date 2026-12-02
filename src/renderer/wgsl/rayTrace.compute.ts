@@ -485,7 +485,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
     if (alpha < 1.0) {
       // Alpha is stochastic coverage. Keep accepted surface radiance at full
       // weight instead of multiplying it by alpha a second time.
-      if (alpha <= 0.0 || hashedSample(3u) > alpha) {
+      if (alpha <= 0.0 || hashedSample(3u) >= alpha) {
         (*sampleIgnoredOut) = true;
       }
     }

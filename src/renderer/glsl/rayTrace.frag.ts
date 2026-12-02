@@ -267,7 +267,7 @@ ${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
       // Alpha is sampled as stochastic coverage. An accepted surface branch
       // must use full radiance weight; multiplying by alpha again is biased.
       path.alpha = max(path.alpha, alpha);
-      if (hashedSample(3u) > alpha) {
+      if (hashedSample(3u) >= alpha) {
         sampleIgnored = true;
       }
     }

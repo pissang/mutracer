@@ -16,16 +16,13 @@ fn volumeDensityMask(p: vec3f, volume: VolumeRecord) -> f32 {
   // This clamp is the majorant contract, independent of the noise's range.
   return clamp(mask, 0.0, 1.0);
 }
-fn volumeRandom(tag: u32) -> f32 {
-  return clamp((hashedSample(tag) - EPS) / (1.0 - 2.0 * EPS), 0.0, 1.0 - 1.0 / 16777216.0);
-}
 fn volumeDeltaDistance(ray: Ray, volume: VolumeRecord, interval: vec2f, firstU: f32, tag: u32) -> f32 {
   var t = interval.x; var u = firstU;
   for (var step = 0; step < ${MAX_VOLUME_TRACKING_STEPS}; step++) {
-    t = volumeDistance(ray, volume, vec2f(t, interval.y), -log(max(1.0 - u, 1e-7)));
+    t = volumeDistance(ray, volume, vec2f(t, interval.y), -log(1.0 - u));
     if (t >= interval.y) { return INF; }
-    if (volumeRandom(tag + u32(step) * 2u) < volumeDensityMask(ray.o + t * ray.d, volume)) { return t; }
-    u = volumeRandom(tag + u32(step) * 2u + 1u);
+    if (hashedSample(tag + u32(step) * 2u) < volumeDensityMask(ray.o + t * ray.d, volume)) { return t; }
+    u = hashedSample(tag + u32(step) * 2u + 1u);
   }
   // The finite GPU bound has a measurable bias only when this limit is reached.
   return INF;
@@ -36,13 +33,13 @@ fn volumeRecordTransmittance(ray: Ray, volume: VolumeRecord, maximum: f32, tag: 
   if (!volumeModulated(volume)) { return exp(-volumeOpticalDepth(ray, volume, interval)); }
   var t = interval.x; var tr = 1.0;
   for (var step = 0; step < ${MAX_VOLUME_TRACKING_STEPS}; step++) {
-    let u = volumeRandom(tag + u32(step) * 2u);
-    t = volumeDistance(ray, volume, vec2f(t, interval.y), -log(max(1.0 - u, 1e-7)));
+    let u = hashedSample(tag + u32(step) * 2u);
+    t = volumeDistance(ray, volume, vec2f(t, interval.y), -log(1.0 - u));
     if (t >= interval.y) { return tr; }
     tr *= 1.0 - volumeDensityMask(ray.o + t * ray.d, volume);
     if (tr < 0.05) {
       let q = min(1.0, tr / 0.05);
-      if (volumeRandom(tag + u32(step) * 2u + 1u) >= q) { return 0.0; }
+      if (hashedSample(tag + u32(step) * 2u + 1u) >= q) { return 0.0; }
       tr /= q;
     }
   }

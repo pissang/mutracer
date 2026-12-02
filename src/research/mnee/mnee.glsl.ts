@@ -181,7 +181,7 @@ ${roulette?` float survivalInverse=1.0;
   reciprocal+=${roulette?'survivalInverse':'1.0'};
 ${roulette?`  if(trial>=64){
    float t=float(trial),continuation=(t/(t+1.0))*(t/(t+1.0));
-   if((sample1D(causticDim(0x40000000u+uint(trial)))-EPS)/(1.0-2.0*EPS)>=continuation)break;
+   if(sample1D(causticDim(0x40000000u+uint(trial)))>=continuation)break;
    survivalInverse=((t+1.0)/64.0)*((t+1.0)/64.0);
   }`:''}
  }

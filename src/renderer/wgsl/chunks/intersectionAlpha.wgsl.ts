@@ -81,7 +81,7 @@ ${compactVertices ? /* wgsl */ `materialIndex = triangleMaterial(initialMaterial
     alpha = select(0.0, 1.0, alpha >= ma.alphaCutoff);
   }
   if (alphaMode == ${materialAlphaModeConstants.blend}) {
-    return hashedSample(1u) <= alpha;
+    return hashedSample(1u) < alpha;
   }
   return alpha >= 1.0;
 }

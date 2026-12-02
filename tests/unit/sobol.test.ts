@@ -72,6 +72,14 @@ it('variable traversal uses per-pixel Sobol regardless of the structured pattern
   }
 });
 
+it('referenceSample covers the full [0, 1) unit interval without endpoint clipping', async () => {
+  const {referenceSample} = await import('./sobolReference');
+  const points = Array.from({length: 4096}, (_, i) => referenceSample('sobol', 3, 5, 1024, i, 7, 12, 19));
+  net(points, 12);
+  expect(Math.min(...points.map(p => p[0]))).toBeLessThan(0.0005);
+  expect(Math.max(...points.map(p => p[0]))).toBeGreaterThan(1 - 0.0005);
+});
+
 it('the five-step Sobol butterfly equals the direction recurrence for every binary basis vector', async () => {
   const {sobolD1Steps} = await import('../../src/renderer/sampling');
   const {reverse} = await import('./sobolReference');

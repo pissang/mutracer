@@ -21,6 +21,7 @@ const uint MEDIUM_DISTANCE = 5u;
 const uint PHASE_DIRECTION = 6u;
 const uint RUSSIAN_ROULETTE = 7u;
 const uint BOUNCE_STRIDE = 64u;
+const float ONE_MINUS_EPS = 1.0 - 1.0 / 16777216.0;
 
 // Burley 2020, Practical Hash-based Owen Scrambling, JCGT 9(4).
 // ZSobol digit walk adapted from pbrt-v4 samplers.h (Apache-2.0).
@@ -140,12 +141,12 @@ vec2 structuredSample(uint dim) {
     cachedSample.y = float(y >> 8u) * (1.0 / 16777216.0);
     cachedSampleYValid = true;
   }
-  return EPS + (1.0 - 2.0*EPS) * cachedSample;
+  return cachedSample;
 }
 float sample1D(uint dim) {
-  if (samplingPattern == 2) { return EPS + (1.0 - 2.0*EPS)*rand(); }
+  if (samplingPattern == 2) { return min(rand(), ONE_MINUS_EPS); }
   prepareStructuredSample(dim);
-  return EPS + (1.0 - 2.0*EPS) * cachedSample.x;
+  return cachedSample.x;
 }
 vec2 sample2D(uint dim) {
   if (samplingPattern == 2) {
@@ -158,12 +159,12 @@ vec2 sample2D(uint dim) {
 float hashedSample(uint slot) {
   uint dim = sampleSeed(sampleSeed(samplingBounce, slot), hashedCounter) | 0x80000000u;
   hashedCounter += 1u;
-  if (samplingPattern == 2) { return EPS + (1.0 - 2.0*EPS)*rand(); }
+  if (samplingPattern == 2) { return min(rand(), ONE_MINUS_EPS); }
   // Variable-count traversal has no spatial ZSobol ordering to preserve.
   uint pixelID = samplingPixel.x + samplingPixel.y * uint(round(1.0 / pixelSize.x));
   uint seed = sampleSeed(sampleSeed(pixelID, dim), uint(sequenceSeed));
   uint i = owen(pixelSampleIndex, sampleSeed(seed, 0u));
   uint x = reverseBits(lkPermute(i, sampleSeed(seed, 1u)));
-  return EPS + (1.0 - 2.0*EPS) * (float(x >> 8u) * (1.0 / 16777216.0));
+  return float(x >> 8u) * (1.0 / 16777216.0);
 }
 `;
