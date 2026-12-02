@@ -1,0 +1,43 @@
+import {fileURLToPath} from 'node:url';
+import {mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createServer} from 'vite';
+import {delay, launchChrome} from './reference-runtime.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const cacheDir = mkdtempSync(join(tmpdir(), 'mutracer-openpgl-tests-'));
+const server = await createServer({root, cacheDir, server: {host: '127.0.0.1', port: 0, strictPort: true, hmr: false}});
+let chrome;
+try {
+  await server.listen();
+  chrome = await launchChrome();
+  const page = await chrome.page(`http://127.0.0.1:${server.httpServer.address().port}/tests/gpu/openpgl.html`);
+  try {
+    for (let i = 0; i < 150; i++) {
+      if (await page.tab.evaluate('typeof window.runOpenPGLQuery === "function"')) break;
+      await delay(100);
+    }
+    const suite = process.argv[2] ?? 'query';
+    const expressions = {
+      query: 'window.runOpenPGLQuery()',
+      bias: 'window.runPathGuidingBiasTests()',
+      'bias-extended': 'window.runPathGuidingBiasTests(false, true)',
+      'bias-online': 'window.runPathGuidingBiasTests(true)',
+      furnace: 'Promise.all(["webgpu", "webgl"].map(window.runPathGuidingWhiteFurnace))',
+      webgl: 'window.runPathGuidingWebGLFallback()',
+      limits: 'window.runPathGuidingStorageLimitTest()'
+    };
+    if (!expressions[suite]) throw new Error(`Unknown test suite: ${suite}`);
+    const result = await page.tab.evaluate(expressions[suite]);
+    console.log(JSON.stringify(result, null, 2));
+    if (result.results?.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false) ||
+        (suite === 'furnace' && result.some(row => !row.passed))) process.exitCode = 1;
+  } finally {
+    await page.close();
+  }
+} finally {
+  await chrome?.close();
+  await server.close();
+  rmSync(cacheDir, {recursive: true, force: true});
+}
