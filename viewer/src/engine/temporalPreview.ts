@@ -83,7 +83,11 @@ export class TemporalPreview {
       render.clamping = config.clamping;
       render.caustics = config.caustics;
       // Independent sequences let the history average noise across frames.
-      await render.converge({samples: config.samples, sampleSequenceOffset: this.frame++ * config.samples});
+      const sampleSequenceOffset = this.frame++ * config.samples;
+      // OIDN fences its GPU work before returning. Without it, keep the
+      // convergence fence so a slow GPU cannot accumulate preview frames.
+      if (config.denoiser?.type === 'oidn') await render._submitTemporalSamples(config.samples, sampleSequenceOffset);
+      else await render.converge({samples: config.samples, sampleSequenceOffset});
       if (this.disposed || this.cutPending) return false;
       stage?.('temporal');
       if (stage) temporal._onSpatialStage = stage;

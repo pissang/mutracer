@@ -319,6 +319,35 @@ describe('converge selects one render', () => {
     expect((await a.readPixels()).data.slice(0, 2)).toEqual(new Float32Array([2, 4]));
     a.refine(); expect(a.samples).toBe(1); expect(operations.filter(o => o.kind === 'draw').at(-1)?.camera?.position).toEqual([0, 0, 0]); engine.dispose();
   });
+  it('allows queued temporal capture while public convergence waits for the GPU', async () => {
+    const {engine} = renderFixture({backend: 'webgpu'});
+    const render = new Render(engine, {maxSamples: 1});
+    const detach = render._attachTemporal([]);
+    const submitted = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<undefined>();
+    const fence = vi.spyOn(engine.device!.queue, 'onSubmittedWorkDone').mockImplementation(() => {
+      submitted.resolve();
+      return done.promise;
+    });
+    try {
+      await render._submitTemporalSamples(1, 7);
+      expect(render.converged).toBe(true);
+      expect(render._temporalMetadata.sampleSequenceOffset).toBe(7);
+      expect(fence).not.toHaveBeenCalled();
+
+      let completed = false;
+      const publicConvergence = render.converge({samples: 1}).then(() => { completed = true; });
+      await submitted.promise;
+      expect(completed).toBe(false);
+      done.resolve(undefined);
+      await publicConvergence;
+    } finally {
+      done.resolve(undefined);
+      detach();
+      engine.dispose();
+    }
+  });
+
   it('rejects an engine input update and permits the other render to use it', async () => {
     const {engine, camera} = renderFixture(); const a = new Render(engine), b = new Render(engine);
     await expect(a.converge({samples: 4, onProgress: () => {camera.position = [3, 2, 1]; engine.update();}})).rejects.toThrow('inputs changed');

@@ -945,7 +945,14 @@ export default class Render {
   async _convergeWithSampleTiles(options: ConvergeOptions, tiles: OfflineSampleTiles) {
     return this._converge(options, {...tiles, targets: tiles.targets.slice()});
   }
-  private async _converge(options: ConvergeOptions, sampleTiles?: OfflineSampleTiles): Promise<ConvergeResult> {
+  /** @internal Submits temporal preview samples for capture on the same WebGPU queue. */
+  async _submitTemporalSamples(samples: number, sampleSequenceOffset: number) {
+    if (this._engine.backend !== 'webgpu' || !this._temporalAovs || this._denoiserOptions) {
+      throw new Error('Temporal sample submission requires an attached WebGPU render without a spatial filter.');
+    }
+    return this._converge({samples, sampleSequenceOffset}, undefined, false);
+  }
+  private async _converge(options: ConvergeOptions, sampleTiles?: OfflineSampleTiles, waitForCompletion = true): Promise<ConvergeResult> {
     if (this._busy) throw new Error('Converge is already running on this render.');
     if (this._region && (options.adaptiveSampling || sampleTiles)) throw new Error('region cannot be combined with offline adaptive sampling.');
     if (this._disposed) throw new Error('Render is disposed.');
@@ -1005,7 +1012,9 @@ export default class Render {
             batch = desired > batch ? Math.min(desired, batch * 2) : desired;
           }
         }
-        await this._engine._awaitDevice(Promise.resolve(this._engine.device?.queue.onSubmittedWorkDone())); check();
+        // Temporal capture is submitted to this queue after the final trace.
+        if (waitForCompletion) await this._engine._awaitDevice(Promise.resolve(this._engine.device?.queue.onSubmittedWorkDone()));
+        check();
       };
       let result: ConvergeResult = {samples, averageSamplesPerPixel: samples, pilotSamples: 0, adaptiveSampling: false};
       if (sampleTiles) {
