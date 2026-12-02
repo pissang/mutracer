@@ -27,6 +27,8 @@ try {
       if (bias.results.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false)) process.exitCode = 1;
     } else if (suite === 'dynamic') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingDynamicTests()'), null, 2));
+    } else if (suite === 'limits') {
+      console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingStorageLimitTest()'), null, 2));
     } else if (suite === 'webgl') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingWebGLFallback()'), null, 2));
     } else {

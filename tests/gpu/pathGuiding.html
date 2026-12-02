@@ -4,7 +4,7 @@
 <title>Path guiding GPU tests</title>
 <script type="module">
   import {runPathGuidingGridTests} from './pathGuiding.ts';
-  import {runPathGuidingBiasTests, runPathGuidingWebGLFallback} from './pathGuidingBias.ts';
+  import {runPathGuidingBiasTests, runPathGuidingWebGLFallback, runPathGuidingStorageLimitTest} from './pathGuidingBias.ts';
   import {runPathGuidingDynamicTests} from './pathGuidingDynamic.ts';
-  Object.assign(window, {runPathGuidingGridTests, runPathGuidingBiasTests, runPathGuidingWebGLFallback, runPathGuidingDynamicTests});
+  Object.assign(window, {runPathGuidingGridTests, runPathGuidingBiasTests, runPathGuidingWebGLFallback, runPathGuidingDynamicTests, runPathGuidingStorageLimitTest});
 </script>

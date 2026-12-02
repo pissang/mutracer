@@ -169,3 +169,34 @@ export async function runPathGuidingWebGLFallback() {
   }
   return {sameShaderSources: true, referenceMse, guidedMse, samples: 16};
 }
+
+export async function runPathGuidingStorageLimitTest() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const descriptor = getRecommendedDeviceDescriptor(adapter);
+  const device = await adapter.requestDevice({...descriptor, requiredLimits: {
+    ...descriptor.requiredLimits, maxStorageBuffersPerShaderStage: 9
+  }});
+  const fingerprints: (string | undefined)[] = [];
+  const images: Float32Array[] = [];
+  try {
+    for (const requested of [false, true]) {
+      const engine = new Engine({canvas: document.createElement('canvas'), device});
+      if (requested) internalPathGuiding.set(engine, {});
+      setupScene(engine, false);
+      const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
+        samplingPattern: 'sobol', maxTiles: 1});
+      try {
+        await render.converge({samples: 16, sampleSequenceOffset: 372});
+        images.push((await render.readPixels('hdr')).data);
+        fingerprints.push(engine.getDiagnostics()?.shaderCompilation?.modules[0]?.sourceFingerprint);
+        if (engine.lastError) throw engine.lastError;
+      } finally { render.dispose(); engine.dispose(); }
+    }
+    if (!fingerprints[0] || fingerprints[0] !== fingerprints[1] ||
+        !images[0].every((value, i) => Object.is(value, images[1][i]))) {
+      throw new Error('The storage-limited device did not fall back to the baseline trace variant');
+    }
+    return {storageBufferLimit: device.limits.maxStorageBuffersPerShaderStage, bitwiseEqual: true, samples: 16};
+  } finally { device.destroy(); }
+}
