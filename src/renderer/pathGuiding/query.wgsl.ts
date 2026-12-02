@@ -1,4 +1,5 @@
 import {GUIDE_FIELD_STRIDE, GUIDE_INVALID, GUIDE_LEAF, GUIDE_MAX_COMPONENTS, guideFieldSource, guideSampleSource} from './layout.js';
+import {phaseOracleSource} from './phaseOracle.wgsl.js';
 import {guideRecordSource} from './record.wgsl.js';
 
 // PAVMM query, parallax and cosine product follow OpenPGL (Apache-2.0):
@@ -50,7 +51,7 @@ struct GuideProduct {
   inverseArea: f32,
 }
 
-fn guideProduct(mu: vec3f, kappa: f32, inverseArea: f32, axis: vec3f, sharpness: f32) -> GuideProduct {
+fn guideProductWithNormalizer(mu: vec3f, kappa: f32, inverseArea: f32, axis: vec3f, sharpness: f32, normalizer: f32) -> GuideProduct {
   let natural = kappa * mu + sharpness * axis;
   let norm = length(natural);
   let concentrated = norm >= 0.001;
@@ -59,8 +60,12 @@ fn guideProduct(mu: vec3f, kappa: f32, inverseArea: f32, axis: vec3f, sharpness:
   let newInverseArea = guideVmfNormalization(newKappa);
   let delta = mu - axis;
   let exponent = -kappa * sharpness * dot(delta, delta) / max(0.001, norm + kappa + sharpness);
-  let integral = inverseArea * guideVmfNormalization(sharpness) / newInverseArea * exp(exponent);
+  let integral = inverseArea * normalizer / newInverseArea * exp(exponent);
   return GuideProduct(newMean, newKappa, integral, newInverseArea);
+}
+
+fn guideProduct(mu: vec3f, kappa: f32, inverseArea: f32, axis: vec3f, sharpness: f32) -> GuideProduct {
+  return guideProductWithNormalizer(mu, kappa, inverseArea, axis, sharpness, guideVmfNormalization(sharpness));
 }
 
 fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
@@ -73,30 +78,37 @@ fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
 }
 `;
 
-export function guideQuerySource(group: number, binding: number, recordEvents?: number) {
+export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false) {
   const field = recordEvents === undefined ? 'guideField' : 'guideTrace.field';
   const storage = recordEvents === undefined ? /* wgsl */ `
 @group(${group}) @binding(${binding}) var<storage, read> guideField: GuideField;
 ` : guideSampleSource + /* wgsl */ `
 struct GuideTraceStorage {
   @size(${GUIDE_FIELD_STRIDE}) field: GuideField,
-  header: GuideSampleHeader,
+${volume ? `  @size(${GUIDE_FIELD_STRIDE}) volumeField: GuideField,\n` : ''}  header: GuideSampleHeader,
   records: array<GuideSample>,
 }
 @group(${group}) @binding(${binding}) var<storage, read_write> guideTrace: GuideTraceStorage;
-` + guideRecordSource(recordEvents);
-  return guideFieldSource + guideVmfSource + storage + /* wgsl */ `
-fn guideFindRegion(position: vec3f) -> u32 {
-  if (${field}.nodesUsed == 0u || any(position < ${field}.lower) || any(position > ${field}.upper)) {
-    return GUIDE_INVALID;
+` + guideRecordSource(recordEvents, volume);
+  return guideFieldSource + guideVmfSource + storage + regionLookup('guideFindRegion', field) + /* wgsl */ `
+fn guideIncomingRadiance(position: vec3f, direction: vec3f) -> vec2f {
+  let region = guideFindRegion(position);
+  if (region == GUIDE_INVALID) { return vec2f(0.0); }
+  let shift = ${field}.regions[region].pivot - position;
+  var pdf = 0.0;
+  for (var k = 0u; k < ${field}.regions[region].componentCount; k++) {
+    let mu = guideParallax(${field}.regions[region].means[k], ${field}.regions[region].distances[k], shift);
+    pdf += ${field}.regions[region].weights[k] * guideVmfPdf(mu, ${field}.regions[region].kappas[k],
+      ${field}.regions[region].inverseAreas[k], direction);
   }
-  var index = 0u;
-  for (var depth = 0u; depth <= 32u; depth++) {
-    let node = ${field}.nodes[index];
-    if (node.axis == GUIDE_LEAF) { return node.index; }
-    index = node.index + u32(position[node.axis] >= node.split);
-  }
-  return GUIDE_INVALID;
+  return vec2f(pdf, ${field}.regions[region].fluence);
+}
+
+fn guideConfidence(position: vec3f) -> f32 {
+  let region = guideFindRegion(position);
+  if (region == GUIDE_INVALID) { return 0.0; }
+  let count = f32(${field}.regions[region].sampleCount);
+  return count / (count + 128.0);
 }
 
 struct GuideProposal {
@@ -144,5 +156,122 @@ fn guideSample(proposal: ptr<function, GuideProposal>, random: vec2f) -> vec3f {
   }
   return (*proposal).components[0].mean;
 }
+` + (volume ? regionLookup('guideFindVolumeRegion', 'guideTrace.volumeField') + phaseOracleSource + volumeQuerySource : '');
+}
+
+function regionLookup(name: string, field: string) {
+  return /* wgsl */ `
+fn ${name}(position: vec3f) -> u32 {
+  if (${field}.nodesUsed == 0u || any(position < ${field}.lower) || any(position > ${field}.upper)) {
+    return GUIDE_INVALID;
+  }
+  var index = 0u;
+  for (var depth = 0u; depth <= 32u; depth++) {
+    let node = ${field}.nodes[index];
+    if (node.axis == GUIDE_LEAF) { return node.index; }
+    index = node.index + u32(position[node.axis] >= node.split);
+  }
+  return GUIDE_INVALID;
+}
 `;
 }
+
+const volumeQuerySource = /* wgsl */ `
+struct GuideVolumeProposal {
+  shift: vec3f,
+  region: u32,
+  axis: vec3f,
+  row: u32,
+  mass: vec3f,
+  total: f32,
+}
+
+fn guideVolumeProduct(proposal: GuideVolumeProposal, phase: u32, k: u32) -> GuideProduct {
+  let r = proposal.region;
+  let c = GUIDE_PHASE_TABLE[proposal.row + phase];
+  let mu = guideParallax(guideTrace.volumeField.regions[r].means[k],
+    guideTrace.volumeField.regions[r].distances[k], proposal.shift);
+  var product = guideProductWithNormalizer(mu, guideTrace.volumeField.regions[r].kappas[k],
+    guideTrace.volumeField.regions[r].inverseAreas[k], select(-proposal.axis, proposal.axis, c.y >= 0.0), abs(c.y), c.z);
+  product.mass *= c.x * guideTrace.volumeField.regions[r].weights[k];
+  return product;
+}
+
+fn guideVolumePrepare(position: vec3f, direction: vec3f, g: f32) -> GuideVolumeProposal {
+  var proposal: GuideVolumeProposal;
+  let r = guideFindVolumeRegion(position);
+  proposal.region = r;
+  if (r == GUIDE_INVALID) { return proposal; }
+  proposal.axis = select(-direction, direction, g >= 0.0);
+  proposal.row = min(127u, u32(abs(g) * (128.0 / 0.99))) * GUIDE_PHASE_LOBES;
+  proposal.shift = guideTrace.volumeField.regions[r].pivot - position;
+  for (var phase = 0u; phase < GUIDE_PHASE_LOBES; phase++) {
+    for (var k = 0u; k < guideTrace.volumeField.regions[r].componentCount; k++) {
+      proposal.mass[phase] += guideVolumeProduct(proposal, phase, k).mass;
+    }
+  }
+  proposal.total = proposal.mass.x + proposal.mass.y + proposal.mass.z;
+  return proposal;
+}
+
+fn guideVolumePdf(proposal: GuideVolumeProposal, direction: vec3f) -> f32 {
+  if (proposal.total <= 0.0) { return 0.0; }
+  var total = 0.0;
+  for (var phase = 0u; phase < GUIDE_PHASE_LOBES; phase++) {
+    for (var k = 0u; k < guideTrace.volumeField.regions[proposal.region].componentCount; k++) {
+      let product = guideVolumeProduct(proposal, phase, k);
+      total += product.mass * guideVmfPdf(product.mean, product.kappa, product.inverseArea, direction);
+    }
+  }
+  return total / proposal.total;
+}
+
+fn guideVolumeSample(proposal: GuideVolumeProposal, uv: vec2f) -> vec3f {
+  var remaining = min(uv.x, 0.99999994) * proposal.total;
+  var phase = 0u;
+  while (phase + 1u < GUIDE_PHASE_LOBES && remaining >= proposal.mass[phase]) {
+    remaining -= proposal.mass[phase];
+    phase++;
+  }
+  let components = guideTrace.volumeField.regions[proposal.region].componentCount;
+  for (var k = 0u; k < components; k++) {
+    let product = guideVolumeProduct(proposal, phase, k);
+    if (product.mass > 0.0 && (remaining < product.mass || k + 1u == components)) {
+      return guideVmfSample(product.mean, product.kappa,
+        vec2f(clamp(remaining / product.mass, 0.0, 0.99999994), uv.y));
+    }
+    remaining -= product.mass;
+  }
+  return proposal.axis;
+}
+
+fn guideVolumeIncomingRadiance(proposal: GuideVolumeProposal, direction: vec3f) -> vec2f {
+  let region = proposal.region;
+  if (region == GUIDE_INVALID) { return vec2f(0.0); }
+  var pdf = 0.0;
+  for (var k = 0u; k < guideTrace.volumeField.regions[region].componentCount; k++) {
+    let mu = guideParallax(guideTrace.volumeField.regions[region].means[k],
+      guideTrace.volumeField.regions[region].distances[k], proposal.shift);
+    let c = guideTrace.volumeField.regions[region].weights[k] *
+      guideVmfPdf(mu, guideTrace.volumeField.regions[region].kappas[k],
+        guideTrace.volumeField.regions[region].inverseAreas[k], direction);
+    pdf += c;
+  }
+  return vec2f(pdf, guideTrace.volumeField.regions[region].fluence);
+}
+`;
+
+// GuidedRussianRoulette from OpenPGL (Apache-2.0):
+// https://github.com/OpenPathGuidingLibrary/openpgl/blob/6a759d09b186d69085e958a526e365444a4c366c/openpgl/include/openpgl/cpp/RussianRoulette.h
+export const guideRouletteSource = /* wgsl */ `
+var<private> guideAdjoint: f32;
+
+// The partial pixel estimate comes from the current path, which avoids an
+// image-space cache and remains available across output targets.
+fn guideRouletteSurvival(beta: vec3f, contribution: vec3f, fallback: f32) -> f32 {
+  let contributionSum = contribution.x + contribution.y + contribution.z;
+  if (!(guideAdjoint > 0.0 && guideAdjoint < 1e30 && contributionSum > 0.0)) { return fallback; }
+  let betaSum = beta.x + beta.y + beta.z;
+  return clamp(3.0 * guideAdjoint * (betaSum / contributionSum), 0.0, 1.0);
+}
+`;

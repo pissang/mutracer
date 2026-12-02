@@ -202,12 +202,13 @@ export async function runOpenPGLRecording() {
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice();
   const bytes = guideSampleBufferBytes(2);
-  const trace = device.createBuffer({size: GUIDE_FIELD_STRIDE + bytes,
+  const sampleOffset = 2 * GUIDE_FIELD_STRIDE;
+  const trace = device.createBuffer({size: sampleOffset + bytes,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
   const output = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
   try {
-    device.queue.writeBuffer(trace, GUIDE_FIELD_STRIDE + 4, new Uint32Array([1]));
-    const module = device.createShaderModule({code: guideQuerySource(0, 0, 3) + /* wgsl */ `
+    device.queue.writeBuffer(trace, sampleOffset + 4, new Uint32Array([1]));
+    const module = device.createShaderModule({code: guideQuerySource(0, 0, 3, true) + /* wgsl */ `
 const RAY_MAX_DISTANCE = 9999.0;
 @compute @workgroup_size(1)
 fn main() {
@@ -234,7 +235,7 @@ fn main() {
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroups(1);
     pass.end();
-    encoder.copyBufferToBuffer(trace, GUIDE_FIELD_STRIDE, output, 0, bytes);
+    encoder.copyBufferToBuffer(trace, sampleOffset, output, 0, bytes);
     device.queue.submit([encoder.finish()]);
     await output.mapAsync(GPUMapMode.READ);
     const range = output.getMappedRange();

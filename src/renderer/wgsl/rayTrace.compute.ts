@@ -1,5 +1,6 @@
+import type {GuideShaderOptions} from '../pathGuiding/config.js';
 import {GUIDE_BINDING} from '../pathGuiding/layout.js';
-import {guideQuerySource} from '../pathGuiding/query.wgsl.js';
+import {guideQuerySource, guideRouletteSource} from '../pathGuiding/query.wgsl.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
 import {photonQuerySource} from './photonMap.compute.js';
@@ -48,6 +49,7 @@ export interface RayTraceInputHooks {
 export interface RayTraceShaderOptions {
   guideProbability?: number;
   guideRecording?: boolean;
+  guideOptions?: GuideShaderOptions;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;
@@ -311,7 +313,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined)}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined, options.guideOptions?.volume)}${options.guideOptions?.guidedRR ? guideRouletteSource : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording, options.guideOptions)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -500,7 +502,7 @@ ${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DIST
       (*path).alpha = max(outputAlpha, (*path).alpha);
     }
     if (!(*sampleIgnoredOut)) {
-      bounceIndex = u32(max(*depth, 0));
+${options.guideOptions?.guidedRR ? '      guideAdjoint = 0.0;\n' : ''}      bounceIndex = u32(max(*depth, 0));
 ${queryPoints ? '      shadeMaterial = true;' : '      SampleMaterial(si, ma, path);'}
     }
     else {
@@ -566,7 +568,7 @@ ${queryPoints ? /* wgsl */ `  }
       let rouletteBeta = (*path).beta;
       // Max-component survival (pbrt-v4) avoids over-amplifying saturated paths.
       let maxComponent = max(max(rouletteBeta.x, rouletteBeta.y), rouletteBeta.z);
-      let q: f32 = max(0.0, 1.0 - maxComponent);
+      let q: f32 = ${options.guideOptions?.guidedRR ? '1.0 - guideRouletteSurvival(rouletteBeta, (*path).li, min(1.0, maxComponent))' : 'max(0.0, 1.0 - maxComponent)'};
 ${options.guideRecording ? '      if (!(*path).abort && !(*path).fromEye) { guideRoulette(1.0 - q); }\n' : ''}      if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
         // TODO we force use alpha 1.0 here.
         // To avoid the glass pixels is transparent even if it's on an opaque object.

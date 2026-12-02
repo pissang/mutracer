@@ -1,10 +1,20 @@
+import type {GuideShaderOptions} from '../../pathGuiding/config.js';
 import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guideProbability?: number, guideRecording = false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guideProbability?: number, guideRecording = false, guideOptions?: GuideShaderOptions) {
   earlyScattering &&= queryPoints;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
+  const volume = guideOptions?.volume;
+  const incoming = guideOptions?.incomingRadianceRIS;
+  const roulette = guideOptions?.guidedRR;
+  const glossy = guideOptions?.glossy;
+  const adaptation = guideOptions?.adaptiveAlpha;
+  const surfaceLight = 'guideIncomingRadiance((*si).position, lightDir)';
+  const guideRadiance = volume ? `var guideLight: vec2f;
+    if (isSurface) { guideLight = ${surfaceLight}; }
+    else { guideLight = guideVolumeIncomingRadiance(volumeGuide, lightDir); }` : `let guideLight = ${surfaceLight};`;
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
   if (earlyScattering) { continuation.scattering = 'ScatteringWork'; continuation.discrete = 'bool'; }
   else { continuation.prepared = 'OpenPbrPreparedBsdf'; }
@@ -186,9 +196,21 @@ fn sampleScattering(
 ${guideProbability === undefined ? '' : /* wgsl */ `  var guide: GuideProposal;
   let guideEligible = isSurface && i32(samplingBounce) + 1 < rtUniform.bounces &&
     ma.alpha >= 0.999 && ma.transmissionWeight == 0.0 && ma.subsurfaceWeight == 0.0 &&
-    ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25;
+    ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}(prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25${glossy ? ` ||
+      ma.specularRoughness >= f32(${guideOptions.roughnessThreshold})` : ''});
   if (guideEligible) { guidePrepare(&guide, (*si).position, ffnormal); }
-  let guideAlpha = select(0.0, f32(${guideProbability}), guide.total > 0.0);
+  var guideAlpha = select(0.0, f32(${guideProbability}), guide.total > 0.0);
+${adaptation ? `  if (guideAlpha > 0.0) {
+    let roughness = select(ma.specularRoughness, 1.0, prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25);
+    guideAlpha *= guideConfidence((*si).position) * smoothstep(0.05, 0.3, roughness);
+  }
+` : ''}${volume ? `  var volumeGuide: GuideVolumeProposal;
+  volumeGuide.region = GUIDE_INVALID;
+  if (!isSurface && i32(samplingBounce) + 1 < rtUniform.bounces) {
+    volumeGuide = guideVolumePrepare((*si).position, (*path).ray.d, (*si).mediumAnisotropy);
+    guideAlpha = select(0.0, f32(${guideProbability}), volumeGuide.total > 0.0);
+  }
+` : ''}
 `}  // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
   // Both proposals use one BSDF evaluation call site, avoiding a second inlined
   // optical graph.${earlyScattering ? ` Structured BSDF/phase dimensions are independent of
@@ -233,11 +255,23 @@ ${caustics?`        var connection=*path;
 ${guideRecording ? '        guideNee(selected.contribution * candidateUCW / max((*path).beta, vec3f(1e-30)));\n' : ''}${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += selected.radianceSpecular * candidateUCW; }
 ` : ''}      }
 `}      if (!isSurface) {
-        result.direction = sampling_henyey_greenstein(-(*path).ray.d,
+${volume ? /* wgsl */ `        let phaseRandom = sample2D(bounceDim(PHASE_DIRECTION));
+        if (guideAlpha > 0.0 && sample1D(bounceDim(63u)) < guideAlpha) {
+          result.direction = guideVolumeSample(volumeGuide, phaseRandom);
+        } else {
+          result.direction = sampling_henyey_greenstein(-(*path).ray.d, (*si).mediumAnisotropy, phaseRandom);
+        }
+        let phase = sampling_henyey_greenstein_phase(dot(result.direction, -(*path).ray.d), (*si).mediumAnisotropy);
+        result.pdf = phase;
+        if (guideAlpha > 0.0) { result.pdf = mix(phase, guideVolumePdf(volumeGuide, result.direction), guideAlpha); }
+        result.response = vec3f(phase);
+${roulette ? `        let radiance = guideVolumeIncomingRadiance(volumeGuide, result.direction);
+        guideAdjoint = radiance.x * radiance.y;
+` : ''}` : `        result.direction = sampling_henyey_greenstein(-(*path).ray.d,
           (*si).mediumAnisotropy, sample2D(bounceDim(PHASE_DIRECTION)));
         result.pdf = sampling_henyey_greenstein_phase(
           dot(result.direction, -(*path).ray.d), (*si).mediumAnisotropy);
-        return result;
+`}        return result;
       }
       let matRnd = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
       discrete = !prepared.material.thinWalled &
@@ -256,7 +290,9 @@ ${guideRecording ? '        guideNee(selected.contribution * candidateUCW / max(
         var transmission = false;
         ${guideProbability === undefined ? '' : /* wgsl */ `if (guideAlpha > 0.0 && sample1D(bounceDim(63u)) < guideAlpha) {
           lightDir = guideSample(&guide, matRnd.xy);
-          // The analytic cosine product has full-sphere support. Samples
+${guideRecording ? `          roughness = ma.specularRoughness;
+          diffuse = prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25;
+` : ''}          // The analytic cosine product has full-sphere support. Samples
           // outside the reflective BSDF support contribute zero.
           if (dot(lightDir, ffnormal) <= 0.0) { return result; }
         } else `}if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
@@ -286,11 +322,18 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
       }
     }
 ${guideProbability === undefined ? '' : /* wgsl */ `    if (guideAlpha > 0.0 && !discrete) {
-      scatteringPdf = mix(scatteringPdf, guidePdf(&guide, lightDir), guideAlpha);
+      ${volume ? `var proposalPdf: f32;
+      if (isSurface) { proposalPdf = guidePdf(&guide, lightDir); }
+      else { proposalPdf = guideVolumePdf(volumeGuide, lightDir); }` : 'let proposalPdf = guidePdf(&guide, lightDir);'}
+      scatteringPdf = mix(scatteringPdf, proposalPdf, guideAlpha);
     }
 `}    if (continuation) {
       result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
-${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
+${roulette ? `      if (guideAlpha > 0.0) {
+        let radiance = ${surfaceLight};
+        guideAdjoint = radiance.x * radiance.y;
+      }
+` : ''}${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
 ` : ''}      return result;
     }
     var candidate: ShadowRayWork;
@@ -301,7 +344,11 @@ ${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / ma
       selected = candidate;
       continue;
     }
-    let scalarWeight = candidate.risTarget / max(candidate.lightSelectionPmf, 1e-20);
+${incoming ? `    ${guideRadiance}
+    // Changing the reservoir target only changes proposal selection. The
+    // selected target is also used in the unbiased contribution weight.
+    if (guideLight.x > 0.0) { candidate.risTarget *= clamp(4.0 * GUIDE_PI * guideLight.x, 0.25, 4.0); }
+` : ''}    let scalarWeight = candidate.risTarget / max(candidate.lightSelectionPmf, 1e-20);
     if (!(scalarWeight > 0.0) | (scalarWeight != scalarWeight)) { continue; }
     scalarWeightSum += scalarWeight;
     if (!selected.valid ||
@@ -528,7 +575,8 @@ ${caustics ? /* wgsl */ `    causticAdvance(path, *ma, isNextRefraction, true);
   (*path).scatteringPdf = scatteringPdf;
   (*path).ray.d = scatterDir;
   if (${mediumSampled}) {${guideRecording ? `
-    guideScatter(scatterDir, scatteringPdf, 1.0, false, vec3f(1.0), 1.0);` : ''}${caustics ? /* wgsl */ `
+    guideScatter(scatterDir, scatteringPdf, 1.0, false, ${volume ? 'scattered.response / max(scatteringPdf, 1e-30)' : 'vec3f(1.0)'}, 1.0);` : ''}${volume ? `
+    (*path).beta *= scattered.response / max(scatteringPdf, 1e-30);` : ''}${caustics ? /* wgsl */ `
     causticAdvance(path, *ma, false, false);` : ''}
     (*path).isNextRefraction = false;
   }

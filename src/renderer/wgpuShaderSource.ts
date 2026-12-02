@@ -1,3 +1,4 @@
+import type {GuideShaderOptions} from './pathGuiding/config.js';
 import {researchTransport} from './researchTransport.js';
 import rayTraceCompute, {type RayTraceInputHooks} from './wgsl/rayTrace.compute.js';
 import { WGPU_SCENE_FEATURE_BITS } from './WGPUSceneFeatures.js';
@@ -9,6 +10,7 @@ import {WGPU_RUNTIME_VERTEX_CONSTANTS, runtimeVertexLayoutSource} from './wgpuVe
 export interface WGPUShaderFeatures {
   guideProbability?: number;
   guideRecording?: boolean;
+  guideOptions?: GuideShaderOptions;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;

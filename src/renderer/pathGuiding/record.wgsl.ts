@@ -4,7 +4,7 @@ import {
 
 // Path suffix reconstruction follows OpenPGL's PrepareSamples (Apache-2.0):
 // https://github.com/OpenPathGuidingLibrary/openpgl/blob/6a759d09b186d69085e958a526e365444a4c366c/openpgl/data/PathSegmentDataStorage.h
-export function guideRecordSource(maximumEvents: number) {
+export function guideRecordSource(maximumEvents: number, volume: boolean) {
   return /* wgsl */ `
 const GUIDE_PATH_CAPACITY = ${maximumEvents + 1}u;
 const GUIDE_DIRECT_SAMPLE = ${GUIDE_DIRECT_SAMPLE}u;
@@ -88,7 +88,7 @@ fn guideFinishPath() {
     let next = guideVertices[i + 1];
     let distanceToSource = min(2.0 * RAY_MAX_DISTANCE, distance(vertex.position, next.position) + distanceThroughChain);
     distanceThroughChain = select(0.0, distanceToSource * vertex.distanceScale, vertex.delta || vertex.roughness < 0.3);
-    if (vertex.delta || vertex.roughness <= 0.01 || !(vertex.pdf > 0.0)) { continue; }
+    if (${volume ? '' : '(vertex.flags & GUIDE_VOLUME_SAMPLE) != 0u || '}vertex.delta || vertex.roughness <= 0.01 || !(vertex.pdf > 0.0)) { continue; }
     var throughput = vec3f(1.0);
     var incident = vec3f(0.0);
     for (var j = i + 1; j < i32(guideVertexCount); j++) {

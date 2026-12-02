@@ -6,14 +6,17 @@ import {WebGLFullQuadPass} from '../../src/renderer/WebGLFullQuadPass.js';
 import {WGPURayTraceOutputPass} from '../../src/renderer/WGPURayTraceOutput.js';
 import {constants} from '../../src/renderer/webgl.js';
 import fixture from '../fixtures/openpgl/surface.json';
-import {internalPathGuiding} from '../../src/renderer/WGPUPathGuiding.js';
+import {internalPathGuiding, type PathGuidingOptions} from '../../src/renderer/WGPUPathGuiding.js';
+import {
+  GUIDE_SAMPLE_BYTES, GUIDE_SAMPLE_HEADER_BYTES, GUIDE_VOLUME_SAMPLE, guideSampleRecord
+} from '../../src/renderer/pathGuiding/layout.js';
 
 const SIZE = 64;
 const SAMPLES = 512;
 const REPEATS = 16;
 const LUMA = [0.2126, 0.7152, 0.0722];
 
-function setupScene(engine: Engine, mixed: boolean) {
+function setupScene(engine: Engine, mixed: boolean, medium = false) {
   const camera = new Camera({projection: 'orthographic', left: -0.9, right: 0.9, top: 0.9, bottom: -0.9});
   camera.position = [0, 0, 5];
   camera.lookAt([0, 0, 0]);
@@ -49,6 +52,16 @@ function setupScene(engine: Engine, mixed: boolean) {
     const analytic = new SphereLight({color: [0.19, 0.5, 1], radius: 0.4, intensity: 4});
     analytic.position = [-1.62, 0.35, 1.0];
     lights.push(analytic);
+  }
+  if (medium) {
+    const fog = new Mesh(createSphereGeometry(32, 16), new OpenPBRMaterial({
+      transmissionWeight: 1, transmissionDepth: 0.8, transmissionColor: [0.45, 0.59, 0.8],
+      transmissionScatter: [0.74, 0.74, 0.74], transmissionScatterAnisotropy: 0.55,
+      specularIor: 1.05, specularRoughness: 0.06
+    }));
+    fog.position = [0, 0, 0.6];
+    fog.transform[0] = fog.transform[5] = fog.transform[10] = 0.65;
+    meshes.push(fog);
   }
   engine.camera = camera;
   engine.scene = {meshes, lights, background: [0, 0, 0, 1]};
@@ -306,4 +319,97 @@ export async function runOpenPGLOnlineSmoke() {
     engine.dispose();
     device.destroy();
   }
+}
+
+export async function runOpenPGLExtensions() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+  const capacity = 16384;
+  const captureMaximum = 4;
+  async function capture(options: Partial<PathGuidingOptions>, medium: boolean, samples = 16) {
+    const engine = new Engine({canvas: document.createElement('canvas'), device});
+    const captures: GPUBuffer[] = [];
+    internalPathGuiding.set(engine, {
+      capacity, glossy: false, volume: false, ...options,
+      captureBatch(encoder, source, offset, bytes) {
+        if (captures.length >= captureMaximum) return;
+        const target = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+        encoder.copyBufferToBuffer(source, offset, target, 0, bytes);
+        captures.push(target);
+      }
+    });
+    setupScene(engine, true, medium);
+    const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 6, maxTiles: 1,
+      directLightCandidates: 4, bevel: false, clamping: 0, samplingPattern: 'random'});
+    try {
+      // Warm compilation. Recommit the scene to start each capture with an empty field.
+      const warm = await render.converge({samples: 1, sampleSequenceOffset: 4096, timeoutMs: 30000});
+      if (engine.lastError) throw engine.lastError;
+      if (warm.samples !== 1) throw new Error('Warm capture failed');
+      for (const buffer of captures.splice(0)) buffer.destroy();
+      setupScene(engine, true, medium);
+      const started = performance.now();
+      const result = await render.converge({samples, sampleSequenceOffset: 8192, samplesPerBatch: 8, timeoutMs: 30000});
+      await device.queue.onSubmittedWorkDone();
+      const elapsedMs = performance.now() - started;
+      if (engine.lastError) throw engine.lastError;
+      if (result.samples !== samples) throw new Error('Extension capture incomplete');
+      const raw = (await render.readPixels('hdr')).data;
+      const image = scorePixels(raw);
+      let volumeSamples = 0;
+      for (const buffer of captures) {
+        await buffer.mapAsync(GPUMapMode.READ);
+        const data = new Uint32Array(buffer.getMappedRange());
+        const length = Math.min(data[0], capacity);
+        const start = (GUIDE_SAMPLE_HEADER_BYTES + guideSampleRecord.offsets.flags) / 4;
+        for (let i = 0; i < length; i++) {
+          if (data[start + i * (GUIDE_SAMPLE_BYTES / 4)] & GUIDE_VOLUME_SAMPLE) volumeSamples++;
+        }
+        buffer.unmap();
+      }
+      return {samples, image, elapsedMs, volumeSamples, raw};
+    } finally {
+      for (const buffer of captures) buffer.destroy();
+      render.dispose();
+      engine.dispose();
+    }
+  }
+  try {
+    const expected = await capture({}, false, 64);
+    const expectedMedium = await capture({}, true, 64);
+    const score = (image: Float32Array, reference: Float32Array) => {
+      let sum = 0;
+      for (let i = 0; i < image.length; i++) if (i % 4 !== 3) sum += (image[i] - reference[i]) ** 2;
+      return Math.sqrt(sum / (image.length * 0.75));
+    };
+    const controls = [await capture({}, false), await capture({}, true)];
+    const options = {
+      glossy: {glossy: true},
+      roughness: {glossy: true, roughnessThreshold: 0.3},
+      volume: {volume: true},
+      guidedRR: {guidedRR: true},
+      incomingRadianceRIS: {incomingRadianceRIS: true},
+      adaptiveAlpha: {adaptiveAlpha: true}
+    };
+    const rows = [];
+    for (const [mode, settings] of Object.entries(options)) {
+      const medium = mode === 'volume';
+      const baseline = controls[Number(medium)];
+      const reference = medium ? expectedMedium : expected;
+      const candidate = await capture(settings, medium);
+      if (medium && !(candidate.volumeSamples > 0 && baseline.volumeSamples === 0)) {
+        throw new Error('Volume guiding was not exercised: ' + JSON.stringify({
+          guided: candidate.volumeSamples, control: baseline.volumeSamples
+        }));
+      }
+      const {raw, ...summary} = candidate;
+      rows.push({mode, ...summary, baselineMs: baseline.elapsedMs,
+        baselineRmse: score(baseline.raw, reference.raw), candidateRmse: score(raw, reference.raw)});
+    }
+    if (errors.length) throw new Error(errors.join('\n'));
+    return rows;
+  } finally { device.destroy(); }
 }

@@ -211,6 +211,7 @@ interface TraceVariant {
   pipeline?: GPUComputePipeline;
   depthCompute?: GPUProgrammableStage;
   pathGuiding?: WGPUPathGuiding;
+  guideMedium?: boolean;
   lightEmitter?: GPUComputePipeline;
   photonEmitter?: GPUComputePipeline;
   error?: unknown;
@@ -1369,7 +1370,7 @@ class WGPURayTracePass {
       // quality edit can share the module that the driver has already parsed.
       const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['openpgl', pathGuiding.probability, pathGuiding.recording] : [])]);
+        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['openpgl', pathGuiding.probability, pathGuiding.recording, pathGuiding.shader] : [])]);
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
@@ -1378,6 +1379,7 @@ class WGPURayTracePass {
             materialHooks,
             guideProbability: pathGuiding?.probability,
             guideRecording: pathGuiding?.recording,
+            guideOptions: pathGuiding?.shader,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
             emissiveInstanceIndices: true,
             hasDisplacement,
@@ -1478,7 +1480,7 @@ class WGPURayTracePass {
         lightEmitter?.prepare(lightSource!, groups, !!bindless),
         photonEmitter?.prepare(photonSource!, groups, !!bindless)
       ]);
-      Object.assign(variant, {pipeline, pathGuiding, lightEmitter: light, photonEmitter: photon,
+      Object.assign(variant, {pipeline, pathGuiding, guideMedium: !!constants.HAS_MEDIUM, lightEmitter: light, photonEmitter: photon,
         depthCompute: {module, constants: pipelineConstants}});
     };
     const finishDiagnostics = (status: 'ready' | 'failed', error?: string) => {
@@ -1986,7 +1988,7 @@ class WGPURayTracePass {
     );
     pass.end();
     const completeSample = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
-    guiding?.encodeTraining(encoder, completeSample);
+    guiding?.encodeTraining(encoder, completeSample, !!this._activeVariant?.guideMedium);
     if (this._lightTracing && this._causticLight) {
       const viewProjection = mat4.create();
       mat4.invert(viewProjection, this._viewProjInv);

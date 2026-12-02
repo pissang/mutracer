@@ -3,9 +3,10 @@ import {
   GUIDE_FIELD_BYTES, GUIDE_FIELD_STRIDE, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_HEADER_BYTES,
   packGuideField, type GuideFieldSnapshot
 } from './pathGuiding/layout.js';
+import type {GuideShaderOptions} from './pathGuiding/config.js';
 import {GuideTrainer, guideSampleBufferBytes, type GuideTrainerOptions} from './pathGuiding/Trainer.js';
 
-export interface PathGuidingOptions extends GuideTrainerOptions {
+export interface PathGuidingOptions extends Omit<GuideTrainerOptions, 'volume'>, Partial<GuideShaderOptions> {
   fixedField?: GuideFieldSnapshot;
   probability?: number;
   /** Evidence capture is encoded before the input batch is released. */
@@ -17,10 +18,14 @@ export const internalPathGuiding = new WeakMap<Engine, PathGuidingOptions>();
 export class WGPUPathGuiding {
   readonly probability: number;
   readonly recording: boolean;
+  readonly shader: GuideShaderOptions;
   readonly ready: Promise<void>;
   private readonly buffers: GPUBuffer[];
   private readonly trainer?: GuideTrainer;
   private readonly groups: GPUBindGroup[] = [];
+  private readonly volumeTrainer?: GuideTrainer;
+  private readonly volumeGroups: GPUBindGroup[] = [];
+  private readonly fieldBytes: number;
   private readonly sampleBytes: number;
   private front = 0;
   private samplesUntilFit = 1;
@@ -31,24 +36,34 @@ export class WGPUPathGuiding {
 
   static create(device: GPUDevice, options: PathGuidingOptions) {
     const sampleBytes = options.fixedField ? 0 : guideSampleBufferBytes(options.capacity);
-    const bindingBytes = sampleBytes ? GUIDE_FIELD_STRIDE + sampleBytes : GUIDE_FIELD_BYTES;
+    const fieldBytes = sampleBytes ? GUIDE_FIELD_STRIDE * (options.volume === false ? 1 : 2) : GUIDE_FIELD_BYTES;
+    const bindingBytes = fieldBytes + sampleBytes;
     if (device.limits.maxStorageBuffersPerShaderStage < 10 ||
         device.limits.maxStorageBufferBindingSize < bindingBytes ||
         device.limits.maxBufferSize < bindingBytes ||
         (sampleBytes && device.limits.maxComputeWorkgroupStorageSize < 16384)) return undefined;
-    return new WGPUPathGuiding(device, options, sampleBytes, bindingBytes);
+    return new WGPUPathGuiding(device, options, sampleBytes, fieldBytes);
   }
 
   private constructor(device: GPUDevice, private readonly options: PathGuidingOptions,
-    sampleBytes: number, bindingBytes: number) {
+    sampleBytes: number, fieldBytes: number) {
     this.probability = options.probability ?? 0.5;
     if (!(this.probability >= 0 && this.probability < 1)) {
       throw new RangeError('Path guiding probability must be in [0, 1).');
     }
     this.recording = !options.fixedField;
+    this.shader = {
+      glossy: options.glossy ?? this.recording,
+      roughnessThreshold: options.roughnessThreshold ?? 0.05,
+      volume: this.recording && options.volume !== false,
+      guidedRR: options.guidedRR ?? false,
+      incomingRadianceRIS: options.incomingRadianceRIS ?? false,
+      adaptiveAlpha: options.adaptiveAlpha ?? false
+    };
+    this.fieldBytes = fieldBytes;
     this.sampleBytes = sampleBytes;
     this.buffers = Array.from({length: this.recording ? 2 : 1}, (_, index) => device.createBuffer({
-      label: 'OpenPGL field ' + index, size: bindingBytes,
+      label: 'OpenPGL field ' + index, size: fieldBytes + sampleBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
     }));
     if (options.fixedField) {
@@ -57,14 +72,20 @@ export class WGPUPathGuiding {
       return;
     }
     for (const buffer of this.buffers) {
-      device.queue.writeBuffer(buffer, GUIDE_FIELD_STRIDE + 4, new Uint32Array([1]));
+      device.queue.writeBuffer(buffer, fieldBytes + 4, new Uint32Array([1]));
     }
-    const trainer = this.trainer = new GuideTrainer(device, {...options, capacity: options.capacity ?? GUIDE_MAX_SAMPLES});
-    this.groups = this.buffers.map((input, index) => trainer.bind({
-      field: {buffer: this.buffers[1 - index]},
-      samples: {buffer: input, offset: GUIDE_FIELD_STRIDE, size: this.sampleBytes}
+    const settings = {...options, capacity: options.capacity ?? GUIDE_MAX_SAMPLES};
+    const trainer = this.trainer = new GuideTrainer(device, {...settings, volume: false});
+    const bindings = (target: GuideTrainer, offset: number) => this.buffers.map((input, index) => target.bind({
+      field: {buffer: this.buffers[1 - index], offset},
+      samples: {buffer: input, offset: fieldBytes, size: this.sampleBytes}
     }));
-    this.ready = trainer.ready.then(() => { this.available = true; });
+    this.groups = bindings(trainer, 0);
+    if (this.shader.volume) {
+      this.volumeTrainer = new GuideTrainer(device, {...settings, volume: true});
+      this.volumeGroups = bindings(this.volumeTrainer, GUIDE_FIELD_STRIDE);
+    }
+    this.ready = Promise.all([trainer.ready, this.volumeTrainer?.ready]).then(() => { this.available = true; });
   }
 
   get buffer() { return this.buffers[this.front]; }
@@ -78,19 +99,20 @@ export class WGPUPathGuiding {
     if (!this.reset) return;
     this.samplesUntilFit = this.interval = 1;
     for (const buffer of this.buffers) {
-      encoder.clearBuffer(buffer, 0, GUIDE_FIELD_STRIDE);
+      encoder.clearBuffer(buffer, 0, this.fieldBytes);
       this.clearSamples(encoder, buffer);
     }
     this.reset = false;
   }
 
-  encodeTraining(encoder: GPUCommandEncoder, completeSample: boolean) {
+  encodeTraining(encoder: GPUCommandEncoder, completeSample: boolean, hasMedium: boolean) {
     const trainer = this.trainer;
     if (!trainer || !this.available || !completeSample || --this.samplesUntilFit > 0) return;
     const source = this.buffer, destination = this.buffers[1 - this.front];
-    encoder.copyBufferToBuffer(source, 0, destination, 0, GUIDE_FIELD_STRIDE);
-    this.options.captureBatch?.(encoder, source, GUIDE_FIELD_STRIDE, this.sampleBytes);
+    encoder.copyBufferToBuffer(source, 0, destination, 0, this.fieldBytes);
+    this.options.captureBatch?.(encoder, source, this.fieldBytes, this.sampleBytes);
     trainer.encode(encoder, this.groups[this.front]);
+    if (hasMedium) this.volumeTrainer?.encode(encoder, this.volumeGroups[this.front]);
     this.clearSamples(encoder, source);
     this.encodedFit = true;
   }
@@ -104,12 +126,13 @@ export class WGPUPathGuiding {
   }
 
   private clearSamples(encoder: GPUCommandEncoder, buffer: GPUBuffer) {
-    encoder.clearBuffer(buffer, GUIDE_FIELD_STRIDE, 4);
-    encoder.clearBuffer(buffer, GUIDE_FIELD_STRIDE + 8, GUIDE_SAMPLE_HEADER_BYTES - 8);
+    encoder.clearBuffer(buffer, this.fieldBytes, 4);
+    encoder.clearBuffer(buffer, this.fieldBytes + 8, GUIDE_SAMPLE_HEADER_BYTES - 8);
   }
 
   dispose() {
     this.trainer?.dispose();
+    this.volumeTrainer?.dispose();
     for (const buffer of this.buffers) buffer.destroy();
   }
 }
