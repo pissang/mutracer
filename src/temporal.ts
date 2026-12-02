@@ -465,7 +465,7 @@ export class TemporalDenoiser {
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
-      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive');
+      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max);
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);

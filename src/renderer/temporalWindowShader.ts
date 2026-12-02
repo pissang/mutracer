@@ -1,7 +1,44 @@
 import {reflectionWindowWGSL} from './temporalReflectionShader.js';
 import {temporalMaterialWGSL, temporalMetadataWGSL, temporalOverflowWGSL, temporalRadianceWGSL} from './temporalKernels.js';
 
-export const directGeometryWGSL = /* wgsl */ `
+export const temporalRecoveryRadius = 3;
+
+const traceMotionWGSL = /* wgsl */ `fn traceMotion(x:vec2f,id:vec3u)->vec4f{return traceMotionFrom(x,id,p.current,p.delta);}`;
+
+const motionPrefixWGSL = /* wgsl */ `
+fn extendBackwardMotion(previous:vec4f,id:vec3u,revision:u32)->vec4f {
+  let later=(p.source+1u)%arrayLength(&cameras);
+  let q=previous.xy;
+  // This source was the previous step's destination. Its sampled normal is
+  // the same normal carried forward by the direct motion chain.
+  let normal=guideAt(q,later,1u,id,revision);
+  if(normal.w<=0.||dot(normal.xyz,normal.xyz)<.95){return vec4f(q,previous.z,0);}
+  let motion=motionAt(q,later,id,revision);
+  if(motion.w!=3.){return vec4f(q,previous.z,0);}
+  let next=q+motion.xy;
+  if(!inFrame(next)){return vec4f(q,motion.z,0);}
+  let destNormal=guideAt(next,p.source,1u,id,revision);
+  if(destNormal.w<=0.||dot(normal.xyz,destNormal.xyz)<.95){return vec4f(q,motion.z,0);}
+  return vec4f(next,motion.z,1.);
+}
+fn traceMotion(x:vec2f,id:vec3u)->vec4f {
+  let at=vec2u(x);
+  let index=at.y*p.size.x+at.x;
+  if ((p.mode & 256u) == 0u) {
+    let path=traceMotionFrom(x,id,p.current,p.delta);
+    output[index]=path;
+    return path;
+  }
+  // The last window pass replaces the cached path with the normalized color.
+  let previous=output[index];
+  if (previous.w <= .5) { return previous; }
+  let path=extendBackwardMotion(previous,id,revisionAt(vec2i(x),p.current));
+  output[index]=path;
+  return path;
+}
+`;
+
+const createDirectGeometryWGSL = (traceMotion = traceMotionWGSL) => /* wgsl */ `
 fn surface(x: vec2i, frame: u32, field: u32) -> vec4f {
   let data = textureLoad(surfaces, x, i32(frame*2u), 0);
   let flags = frameFlags(x, frame);
@@ -112,15 +149,17 @@ fn traceMotionFrom(x:vec2f,id:vec3u,first:u32,delta:i32)->vec4f{
   }
   return vec4f(q,depth,1.);
 }
-fn traceMotion(x:vec2f,id:vec3u)->vec4f{return traceMotionFrom(x,id,p.current,p.delta);}
+${traceMotion}
 fn coc(depth:f32, frame:u32)->f32 {
   let lens=cameras[frame].lens;
   return lens.x*lens.y*abs(1.0/max(depth,1e-4)-1.0/lens.z);
 }
 `;
 
+export const directGeometryWGSL = createDirectGeometryWGSL();
+
 // Direct temporal window. Each neighbor is projected once into the current frame.
-const windowBindingsAndGeometry = /* wgsl */ `
+const createWindowBindingsAndGeometry = (motionPrefix = false) => /* wgsl */ `
 struct Params { size: vec2u, current: u32, source: u32, delta: i32, symmetric: u32, stage: u32, mode: u32, radiusMin: u32, radiusMax: u32 }
 struct Camera { vp: mat4x4f, lens: vec4f }
 ${temporalOverflowWGSL}
@@ -144,7 +183,7 @@ fn surfaceRadius(radius: f32, material: vec3f) -> f32 {
   return (radius + 1.) * smoothstep(.05, .24, material.x) - 1.;
 }
 
-${directGeometryWGSL}
+${motionPrefix ? createDirectGeometryWGSL(motionPrefixWGSL) : directGeometryWGSL}
 ${temporalRadianceWGSL}
 fn radiance(x:vec2i,frame:u32)->vec3f { return loadRadiance(x, frame, p.size.x).rgb; }
 fn overflowMissing(x:vec2i,frame:u32)->bool {
@@ -445,7 +484,8 @@ fn observeConfidence(index: u32, reason: u32, confidence: f32) -> f32 {
 }
 `;
 
-const startWindowWGSL = (guides = false, reflections = false, sampleTileSize?: number, diagnostics = false, interactive = false) => /* wgsl */ `
+const startWindowWGSL = (guides = false, reflections = false, sampleTileSize?: number,
+  diagnostics = false, interactive = false) => /* wgsl */ `
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g:vec3u) {
   if(any(g.xy>=p.size)){return;}
   let x=vec2i(g.xy); let index=g.y*p.size.x+g.x;
@@ -489,7 +529,7 @@ ${diagnostics ? '  diagnosticTap(index,0u); diagnosticReason(index,3u,distance >
 `;
 
 // Keep the original tap and weighting expressions for the strict and round-1 controls.
-export const directWindowWGSL = /* wgsl */ `${windowBindingsAndGeometry}
+export const directWindowWGSL = /* wgsl */ `${createWindowBindingsAndGeometry()}
 ${startWindowWGSL()}  if(reason!=0u || overflowMissing(nearest,p.source)){atomicAdd(&rejects[reason],1u);return;}
   atomicAdd(&rejects[0],1u);
   var weight=(surfaceWindow+1.0-distance)/(surfaceWindow+1.0);
@@ -516,7 +556,7 @@ fn loadNormal(at: vec2i, slot: u32) -> vec3f {
 
 // The native supplemental-sampling control can count the center at its actual
 // sample count regardless of coverage, matching a center-only supplement.
-export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, interactive = false) => /* wgsl */ `${windowBindingsAndGeometry}
+export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, interactive = false, motionPrefix = false) => /* wgsl */ `${createWindowBindingsAndGeometry(motionPrefix)}
 ${diagnostics ? windowDiagnosticsWGSL : ''}${guides ? windowGuidesWGSL : ''}${recoverHistoryWGSL(!!sampleTileSize || diagnostics)}${silhouetteConfidenceWGSL}
 ${sampleTileSize ? /* wgsl */ `
 @group(0) @binding(${11 + (guides ? 3 : 0) + (reflections ? 3 : 0)}) var<storage, read> sampleTiles: array<u32>;
@@ -550,7 +590,7 @@ fn neighborSampleWeight(x: vec2i, tap: HistoryTap) -> f32 {
     tap.support=1.;
     if(partial){tap.support=footprintWeight(x,q.xy,nearest,q.z);}
   }
-  if((distance <= surfaceWindow${interactive ? ' || countCoverage' : ''}) && partial && abs(p.delta)<=3 && (reason>=5u || (reason==0u && tap.support<1.))){
+  if((distance <= surfaceWindow${interactive ? ' || countCoverage' : ''}) && partial && abs(p.delta)<=${temporalRecoveryRadius} && (reason>=5u || (reason==0u && tap.support<1.))){
     tap=recoverTap(x,pos,q,tap);
   }
 ${diagnostics ? `

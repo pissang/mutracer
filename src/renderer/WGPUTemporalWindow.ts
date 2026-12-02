@@ -1,5 +1,5 @@
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
-import {createMixedWindowWGSL} from './temporalWindowShader.js';
+import {createMixedWindowWGSL, temporalRecoveryRadius} from './temporalWindowShader.js';
 import type {OfflineSampleTiles} from './OfflineAdaptiveSampling.js';
 export {directGeometryWGSL, directWindowWGSL} from './temporalWindowShader.js';
 export class DirectWindowGPU {
@@ -9,6 +9,7 @@ export class DirectWindowGPU {
   readonly guides?: {albedo: GPUBuffer; normal: GPUBuffer};
   private readonly params: GPUBuffer;
   private pipeline!: GPUComputePipeline;
+  private motionPrefixPipeline?: GPUComputePipeline;
   private endpointEligibilityPipeline?: GPUComputePipeline;
   private cameraCutPipeline?: GPUComputePipeline;
   private readonly reflectionSum?: GPUBuffer;
@@ -38,10 +39,14 @@ export class DirectWindowGPU {
   }
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
-    sampleTileSize?: number, offAxis = false, interactive = false) {
+    sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0) {
     const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis, interactive);
     try {
       window.pipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, interactive));
+      if (interactive && historyRadius > temporalRecoveryRadius + 1) {
+        window.motionPrefixPipeline = await window.createPipeline(
+          createMixedWindowWGSL(false, false, undefined, false, false, offAxis, false, true, true));
+      }
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
       if (history.reflections?.eligibility) await window.enableEndpointEligibility();
       return window;
@@ -72,12 +77,12 @@ export class DirectWindowGPU {
   }
 
   async dispatch(current: number, source: number, symmetric: boolean, stage: number,
-    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false, countCameraCoverage = false) {
+    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false, countCameraCoverage = false, reusePrefix = false) {
     const h = this.history, d = h.device;
     // Camera-cut validation uses stage 1 without a preceding window initialization.
     const mode = Number(this.adaptiveRadius) | 2 | (Number(includeMaterialRevisions) << 2) |
       (Number(!!this.guides && includeMaterialRevisions) << 3) | (Number(checkLighting) << 4) |
-      (Number(countCameraCoverage) << 6) | (Number(symmetric && !includeMaterialRevisions) << 7);
+      (Number(countCameraCoverage) << 6) | (Number(symmetric && !includeMaterialRevisions) << 7) | (Number(reusePrefix) << 8);
     d.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
       source - current, Number(symmetric), stage, mode, radiusMin, radiusMax]));
     const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];
@@ -88,8 +93,11 @@ export class DirectWindowGPU {
     if (this.experimentBuffer && includeMaterialRevisions) resources.push(this.experimentBuffer);
     const eligibility = includeMaterialRevisions && h.hasEndpointEligibility(current) ? h.reflections?.eligibility : undefined;
     if (eligibility) resources.push(eligibility);
+    // Keep nearby history recovery on its original pipeline for identical
+    // floating-point results. Farther taps reuse the previous stored landing.
+    const prefix = stage === 1 && current - source > temporalRecoveryRadius ? this.motionPrefixPipeline : undefined;
     const pipeline = eligibility ? this.endpointEligibilityPipeline! :
-      includeMaterialRevisions ? this.pipeline : this.cameraCutPipeline ?? this.pipeline;
+      includeMaterialRevisions ? prefix ?? this.pipeline : this.cameraCutPipeline ?? this.pipeline;
     const group = d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: resources.map((resource, binding) => ({
       binding, resource: resource instanceof GPUBuffer ? {buffer: resource} : resource.createView({dimension: '2d-array'}),
     }))});
@@ -114,10 +122,13 @@ export class DirectWindowGPU {
       this.history.device.queue.writeBuffer(this.rejects, 0, new Uint32Array(16));
     }
     await this.dispatch(current, current, symmetric, 0, radiusMin, radiusMax);
+    let lastSource = current;
     for (const source of neighbors) {
       const countCameraCoverage = !!onCameraCoverage && source === current - 1;
+      const reusePrefix = !!this.motionPrefixPipeline && current - lastSource > temporalRecoveryRadius && source === lastSource - 1;
       await this.dispatch(current, source, symmetric, 1, radiusMin, radiusMax, true,
-        lightingRevisions?.[current] !== lightingRevisions?.[source], countCameraCoverage);
+        lightingRevisions?.[current] !== lightingRevisions?.[source], countCameraCoverage, reusePrefix);
+      lastSource = source;
       if (countCameraCoverage) {
         void this.read(this.rejects, 8).then(buffer => {
           const [accepted, surfaces] = new Uint32Array(buffer);
