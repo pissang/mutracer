@@ -10,7 +10,7 @@ import {TemporalHistoryGPU} from './renderer/WGPUTemporalHistory.js';
 import {TemporalPostGPU} from './renderer/WGPUTemporalPost.js';
 import {DirectWindowGPU} from './renderer/WGPUTemporalWindow.js';
 import {createSparklePost} from './renderer/WGPUTemporalSparkle.js';
-import {createOIDNFilter, type OIDNFilter} from './oidn.js';
+import type {OIDNBufferFilter} from './renderer/oidnBufferFilter.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {hasEmissionStep} from './temporal/emission.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
@@ -140,7 +140,7 @@ export class TemporalDenoiser {
   private window?: DirectWindowGPU;
   private post?: TemporalPostGPU;
   private sparkle?: Awaited<ReturnType<typeof createSparklePost>>;
-  private oidn?: OIDNFilter;
+  private oidn?: OIDNBufferFilter;
   private frames = 0;
   private pushIndex = 0;
   private nextWindow = 0;
@@ -475,7 +475,8 @@ export class TemporalDenoiser {
     }
     if (this.activeOptions.denoiser?.type === 'oidn') {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;
-      this.oidn = await createOIDNFilter(this.engine, oidnOptions as OIDNFilterOptions);
+      const {createBufferFilter} = await import('./renderer/oidnBufferFilter.js');
+      this.oidn = await createBufferFilter(this.engine, oidnOptions as OIDNFilterOptions);
     }
     const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides)});
     this.composePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
@@ -497,18 +498,19 @@ export class TemporalDenoiser {
       const sceneLinear = settings?.type === 'oidn' && settings.hdr !== false;
       const input = this.composeForOIDN(frame, sceneLinear);
       const size = {width: this.history!.width, height: this.history!.height};
+      const filterOptions = this.activeOptions.mode === 'interactive' ? {_wholeImage: true} : undefined;
       if (sceneLinear) {
         const filtered = device.createBuffer({label: 'Temporal OIDN HDR output', size: bytes,
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
         try {
-          await this.oidn.denoise({...size, ...input, output: filtered});
+          await this.oidn.denoise({...size, ...input, output: filtered}, filterOptions);
           this.engine.display._withSettings(this.displaySettings[frame], () =>
             this.replay!._composeExternalHDRDenoisedOutput(filtered, input.color, output));
         } finally {
           filtered.destroy();
         }
       } else {
-        await this.oidn.denoise({...size, ...input, output});
+        await this.oidn.denoise({...size, ...input, output}, filterOptions);
       }
     }
     else if (this.activeOptions.denoiser?.type === 'custom') {

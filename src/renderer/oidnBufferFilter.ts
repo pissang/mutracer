@@ -1,18 +1,29 @@
 import type Engine from '../Engine.js';
-import type {OIDNFilter, OIDNFilterInput} from '../oidn.js';
+import type {OIDNFilter, OIDNFilterCallOptions, OIDNFilterInput} from '../oidn.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from '../oidnOptions.js';
 import type {OIDNWeb, OIDNWebGPUData, OIDNWebGPUOutputData} from './denoiser.js';
 import type {OwnedDenoiser} from './ownedDenoiser.js';
 import {loadOIDNNetwork} from './oidnNetwork.js';
 
 type Network = Extract<OwnedDenoiser, {kind: 'oidn'}>;
+const WHOLE_IMAGE_ALIGNMENT = 16;
+const WHOLE_IMAGE_MAX_PIXELS = 768 ** 2;
+
+interface BufferFilterCallOptions extends OIDNFilterCallOptions {
+  /** @internal Prefers whole-image inference when the model and dimensions fit. */
+  _wholeImage?: boolean;
+}
+
+export interface OIDNBufferFilter extends OIDNFilter {
+  denoise(input: OIDNFilterInput, options?: BufferFilterCallOptions): Promise<void>;
+}
 /** Longer than any expected OIDN wait behind a normal queued job at interactive sizes. */
 export const NESTED_CALL_WARNING_MS = 5000;
 
-function infer(network: OIDNWeb, input: {color: OIDNWebGPUData; albedo?: OIDNWebGPUData; normal?: OIDNWebGPUData}, signal: AbortSignal) {
+function infer(network: OIDNWeb, input: {color: OIDNWebGPUData; albedo?: OIDNWebGPUData; normal?: OIDNWebGPUData}, signal: AbortSignal, wholeImage?: boolean) {
   return new Promise<OIDNWebGPUOutputData>((resolve, reject) => {
     signal.throwIfAborted();
-    const cancel = network.tileExecute({...input, scheduling: 'event-loop',
+    const cancel = network.tileExecute({...input, scheduling: 'event-loop', wholeImage,
       done(output) { signal.removeEventListener('abort', abort); resolve(output); },
       error(error) { signal.removeEventListener('abort', abort); reject(error); }
     });
@@ -71,7 +82,7 @@ async function prefilter(
   return {albedo: albedoDecode.getOutput('albedo'), normal: normalSanitize.getOutput('normal')};
 }
 
-export async function createBufferFilter(engine: Engine, options: OIDNFilterOptions): Promise<OIDNFilter> {
+export async function createBufferFilter(engine: Engine, options: OIDNFilterOptions): Promise<OIDNBufferFilter> {
   if (!options || typeof options !== 'object') throw new Error('OIDN options must be an object.');
   for (const key of Object.keys(options)) if (!OIDN_OPTION_KEYS.includes(key)) throw new Error(`Unknown OIDN filter option ${key}.`);
   validateOIDNOptions(options);
@@ -115,7 +126,7 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
   }
 
   return {
-    async denoise(input, {signal} = {}) {
+    async denoise(input, {signal, _wholeImage} = {}) {
       const cancellation = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
       cancellation.throwIfAborted();
       // Initialize before reserving the lease so recovery captures the new device.
@@ -145,9 +156,13 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
           const guides = network.auxiliaryDenoisers
             ? await prefilter(engine, device, network.auxiliaryDenoisers, size, data.albedo!, data.normal!, jobSignal)
             : data;
+          // Bound the small model's padded activation footprint and honor explicit tile limits.
+          const wholeImage = _wholeImage && settings.model === 'small' && settings.maxTileSize === undefined &&
+            Math.ceil(width / WHOLE_IMAGE_ALIGNMENT) * Math.ceil(height / WHOLE_IMAGE_ALIGNMENT) <=
+            WHOLE_IMAGE_MAX_PIXELS / WHOLE_IMAGE_ALIGNMENT ** 2;
           const filtered = await infer(network, {color: {data: color, ...size},
             albedo: guides.albedo && {data: guides.albedo, ...size},
-            normal: guides.normal && {data: guides.normal, ...size}}, jobSignal);
+            normal: guides.normal && {data: guides.normal, ...size}}, jobSignal, wholeImage);
           jobSignal.throwIfAborted();
           const encoder = device.createCommandEncoder({label: 'OIDN buffer result'});
           encoder.copyBufferToBuffer(filtered.data, 0, output, 0, width * height * 16);

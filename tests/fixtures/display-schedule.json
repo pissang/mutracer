@@ -69,6 +69,13 @@
       ]
     }
   ],
+  "interactiveTemporalOidn": [
+    {"name": "interactive small model", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "wholeImage": true},
+    {"name": "large interactive preview", "width": 1472, "height": 1504, "model": "small", "preferWholeImage": true, "wholeImage": false},
+    {"name": "explicit tile limit", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "maxTileSize": 512, "wholeImage": false},
+    {"name": "standard model", "width": 736, "height": 752, "model": "standard", "preferWholeImage": true, "wholeImage": false},
+    {"name": "public buffer filter default", "width": 736, "height": 752, "model": "small", "preferWholeImage": false, "wholeImage": false}
+  ],
   "materialGraphPreparation": {
     "events": ["sample", "request-structure", "sample", "request-newer", "complete-obsolete", "sample", "complete-current", "sample", "request-invalid", "sample"],
     "sampledValues": [0.2, 0.2, 0.2, 0.8, 0.8]
