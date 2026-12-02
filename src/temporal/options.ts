@@ -8,7 +8,12 @@ export type TemporalSpatialDenoiser = Omit<OIDNDenoiserOptions, 'schedule'> |
 export interface TemporalDenoiserOptions {
   /** Window direction. Default `'offline'`. */
   mode?: TemporalMode;
-  /** History radius, from 0 through 32. Default `{min: 8, max: 16}` offline or `17` interactive. */
+  /**
+   * From 0 through 32. In offline mode, this sets the number of neighboring frames per direction.
+   * In interactive mode, this caps the weight of reprojected history relative to one current frame.
+   * Interactive smooth metals use up to two direct past frames, bounded by this value.
+   * Default `{min: 8, max: 16}` offline or `17` interactive.
+   */
   historyRadius?: TemporalHistoryRadius;
   /** Stabilisation radius, from 0 through 3. Default `3`. */
   postRadius?: number;

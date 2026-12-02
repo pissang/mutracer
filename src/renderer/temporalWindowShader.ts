@@ -3,42 +3,7 @@ import {temporalMaterialWGSL, temporalMetadataWGSL, temporalOverflowWGSL, tempor
 
 export const temporalRecoveryRadius = 3;
 
-const traceMotionWGSL = /* wgsl */ `fn traceMotion(x:vec2f,id:vec3u)->vec4f{return traceMotionFrom(x,id,p.current,p.delta);}`;
-
-const motionPrefixWGSL = /* wgsl */ `
-fn extendBackwardMotion(previous:vec4f,id:vec3u,revision:u32)->vec4f {
-  let later=(p.source+1u)%arrayLength(&cameras);
-  let q=previous.xy;
-  // This source was the previous step's destination. Its sampled normal is
-  // the same normal carried forward by the direct motion chain.
-  let normal=guideAt(q,later,1u,id,revision);
-  if(normal.w<=0.||dot(normal.xyz,normal.xyz)<.95){return vec4f(q,previous.z,0);}
-  let motion=motionAt(q,later,id,revision);
-  if(motion.w!=3.){return vec4f(q,previous.z,0);}
-  let next=q+motion.xy;
-  if(!inFrame(next)){return vec4f(q,motion.z,0);}
-  let destNormal=guideAt(next,p.source,1u,id,revision);
-  if(destNormal.w<=0.||dot(normal.xyz,destNormal.xyz)<.95){return vec4f(q,motion.z,0);}
-  return vec4f(next,motion.z,1.);
-}
-fn traceMotion(x:vec2f,id:vec3u)->vec4f {
-  let at=vec2u(x);
-  let index=at.y*p.size.x+at.x;
-  if ((p.mode & 256u) == 0u) {
-    let path=traceMotionFrom(x,id,p.current,p.delta);
-    output[index]=path;
-    return path;
-  }
-  // The last window pass replaces the cached path with the normalized color.
-  let previous=output[index];
-  if (previous.w <= .5) { return previous; }
-  let path=extendBackwardMotion(previous,id,revisionAt(vec2i(x),p.current));
-  output[index]=path;
-  return path;
-}
-`;
-
-const createDirectGeometryWGSL = (traceMotion = traceMotionWGSL) => /* wgsl */ `
+export const directGeometryWGSL = /* wgsl */ `
 fn surface(x: vec2i, frame: u32, field: u32) -> vec4f {
   let data = textureLoad(surfaces, x, i32(frame*2u), 0);
   let flags = frameFlags(x, frame);
@@ -149,17 +114,15 @@ fn traceMotionFrom(x:vec2f,id:vec3u,first:u32,delta:i32)->vec4f{
   }
   return vec4f(q,depth,1.);
 }
-${traceMotion}
+fn traceMotion(x:vec2f,id:vec3u)->vec4f{return traceMotionFrom(x,id,p.current,p.delta);}
 fn coc(depth:f32, frame:u32)->f32 {
   let lens=cameras[frame].lens;
   return lens.x*lens.y*abs(1.0/max(depth,1e-4)-1.0/lens.z);
 }
 `;
 
-export const directGeometryWGSL = createDirectGeometryWGSL();
-
 // Direct temporal window. Each neighbor is projected once into the current frame.
-const createWindowBindingsAndGeometry = (motionPrefix = false, interactive = false) => /* wgsl */ `
+const createWindowBindingsAndGeometry = (interactive = false) => /* wgsl */ `
 struct Params { size: vec2u, current: u32, source: u32, delta: i32, symmetric: u32, stage: u32, mode: u32, radiusMin: u32, radiusMax: u32 }
 struct Camera { vp: mat4x4f, lens: vec4f }
 ${temporalOverflowWGSL}
@@ -187,7 +150,7 @@ ${interactive ? `  // A short surface-aligned history reduces single-sample nois
     '  return (radius + 1.) * smoothstep(.05, .24, material.x) - 1.;'}
 }
 
-${motionPrefix ? createDirectGeometryWGSL(motionPrefixWGSL) : directGeometryWGSL}
+${directGeometryWGSL}
 ${temporalRadianceWGSL}
 fn radiance(x:vec2i,frame:u32)->vec3f { return loadRadiance(x, frame, p.size.x).rgb; }
 fn overflowMissing(x:vec2i,frame:u32)->bool {
@@ -489,7 +452,7 @@ fn observeConfidence(index: u32, reason: u32, confidence: f32) -> f32 {
 `;
 
 const startWindowWGSL = (guides = false, reflections = false, sampleTileSize?: number,
-  diagnostics = false, interactive = false) => /* wgsl */ `
+  diagnostics = false) => /* wgsl */ `
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g:vec3u) {
   if(any(g.xy>=p.size)){return;}
   let x=vec2i(g.xy); let index=g.y*p.size.x+g.x;
@@ -509,11 +472,7 @@ ${diagnostics ? '    for (var lane=0u; lane<12u; lane++) { atomicStore(&rejects[
     normalSum[index]/=total[index].a;` : ''}${diagnostics ? `
     atomicStore(&rejects[diagnosticBase(index)+10u],bitcast<u32>(total[index].a));
     ${reflections ? 'atomicStore(&rejects[diagnosticBase(index)+11u],bitcast<u32>(reflectedTotal[index].a));' : ''}` : ''} return; }
-${interactive ? `  let countCoverage = (p.mode & 64u) != 0u;
-  if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
-    atomicAdd(&rejects[1],1u);
-  }
-` : ''}  if(overflowMissing(x,p.current)){return;}
+  if(overflowMissing(x,p.current)){return;}
   let pos=surface(x,p.current,0u);
   if(pos.w<=0.0001){return;}
   var radius=f32(p.radiusMax);
@@ -523,7 +482,7 @@ ${interactive ? `  let countCoverage = (p.mode & 64u) != 0u;
   let material = surfaceMaterial(x);
   // A camera cut is a correspondence check, independent of radiance weights.
   let surfaceWindow = select(radius, surfaceRadius(radius, material), (p.mode & 4u) != 0u);
-${diagnostics ? '  diagnosticTap(index,0u); diagnosticReason(index,3u,distance > surfaceWindow);\n' : ''}  ${reflections ? '' : 'if (distance > surfaceWindow' + (interactive ? ' && !countCoverage' : '') + ') { return; }'}
+${diagnostics ? '  diagnosticTap(index,0u); diagnosticReason(index,3u,distance > surfaceWindow);\n' : ''}  ${reflections ? '' : 'if (distance > surfaceWindow) { return; }'}
   let path=traceMotion(vec2f(x),ident(x,p.current));
   let q=path.xyz;
   if(path.w<=.5){${reflections ? ' countReflectionTap(index,1u);' : ''}${diagnostics ? ' diagnosticReason(index,0u,true);' : ''}return;}
@@ -560,7 +519,7 @@ fn loadNormal(at: vec2i, slot: u32) -> vec3f {
 
 // The native supplemental-sampling control can count the center at its actual
 // sample count regardless of coverage, matching a center-only supplement.
-export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, interactive = false, motionPrefix = false) => /* wgsl */ `${createWindowBindingsAndGeometry(motionPrefix, interactive)}
+export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false) => /* wgsl */ `${createWindowBindingsAndGeometry()}
 ${diagnostics ? windowDiagnosticsWGSL : ''}${guides ? windowGuidesWGSL : ''}${recoverHistoryWGSL(!!sampleTileSize || diagnostics)}${silhouetteConfidenceWGSL}
 ${sampleTileSize ? /* wgsl */ `
 @group(0) @binding(${11 + (guides ? 3 : 0) + (reflections ? 3 : 0)}) var<storage, read> sampleTiles: array<u32>;
@@ -589,12 +548,12 @@ fn neighborSampleWeight(x: vec2i, tap: HistoryTap) -> f32 {
   return sampleWeight(tap.at,p.source,fullCoverage(x,tap.at) && tap.support>=1. && !tap.recovered);
 }
 ` : ''}${reflections ? reflectionWindowWGSL(guides ? 14 : 11, !!sampleTileSize, diagnostics, offAxis,
-  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics, interactive)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
+  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
   if(reason==0u){
     tap.support=1.;
     if(partial){tap.support=footprintWeight(x,q.xy,nearest,q.z);}
   }
-  if((distance <= surfaceWindow${interactive ? ' || countCoverage' : ''}) && partial && abs(p.delta)<=${temporalRecoveryRadius} && (reason>=5u || (reason==0u && tap.support<1.))){
+  if((distance <= surfaceWindow) && partial && abs(p.delta)<=${temporalRecoveryRadius} && (reason>=5u || (reason==0u && tap.support<1.))){
     tap=recoverTap(x,pos,q,tap);
   }
 ${diagnostics ? `
@@ -614,8 +573,8 @@ ${diagnostics ? `
     weight *= ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
     surfaceConfidence = dielectricSurfaceConfidence(x,q.xy,material);
   }
-  accumulateReflection(x,index,tap,q,weight,rgb,tent,material.y,surfaceConfidence,hasGlossyDielectric(material));` : `  if(tap.support<=0. || overflowMissing(tap.at,p.source)){${interactive ? '' : 'atomicAdd(&rejects[reason],1u);'}return;}
-  ${interactive ? 'if (countCoverage) { atomicAdd(&rejects[0],1u); }\n  if (distance > surfaceWindow) { return; }' : 'atomicAdd(&rejects[0],1u);'}
+  accumulateReflection(x,index,tap,q,weight,rgb,tent,material.y,surfaceConfidence,hasGlossyDielectric(material));` : `  if(tap.support<=0. || overflowMissing(tap.at,p.source)){atomicAdd(&rejects[reason],1u);return;}
+  atomicAdd(&rejects[0],1u);
   var weight=(surfaceWindow+1.-distance)/(surfaceWindow+1.)*tap.support${sampleTileSize ? '*neighborSampleWeight(x,tap)' : ''}*${diagnostics ? 'observeConfidence(index,4u,lightingConfidence(x,tap.at,false))' : 'lightingConfidence(x,tap.at,false)'};
   let rgb=skyCorrection(x,tap.at,pos,radiance(tap.at,p.source));
   weight *= ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
@@ -628,3 +587,67 @@ ${diagnostics ? '  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
 `;
 
 export const mixedWindowWGSL = createMixedWindowWGSL(false);
+
+// Seed and resolve the one-frame pass in place. A second pass touches only
+// smooth metals, which use direct taps and never feed the recursive state.
+export const createInteractiveWindowWGSL = (recursive: boolean) => /* wgsl */ `${createWindowBindingsAndGeometry(true)}
+${recoverHistoryWGSL(false)}${lightingConfidenceWGSL(false)}
+${recursive ? /* wgsl */ `
+@group(0) @binding(11) var<storage, read> previousWindow: array<vec4f>;
+@group(0) @binding(12) var<storage, read_write> currentWindow: array<vec4f>;
+` : ''}
+fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool) -> vec4f {
+  let countCoverage = (p.mode & 64u) != 0u;
+  if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
+    atomicAdd(&rejects[1],1u);
+  }
+  if (pos.w <= .0001 || overflowMissing(x,p.current)) { return vec4f(0); }
+  let path = traceMotion(vec2f(x),ident(x,p.current));
+  if (path.w <= .5) { return vec4f(0); }
+  let q = path.xyz;
+  let nearest = clamp(vec2i(floor(q.xy+.5)),vec2i(0),vec2i(p.size)-1);
+  let reason = rejection(x,q,nearest,true);
+  var tap = HistoryTap(nearest,0.);
+  if (reason == 0u) { tap.support = footprintWeight(x,q.xy,nearest,q.z); }
+  if (reason >= 5u || (reason == 0u && tap.support < 1.)) { tap = recoverTap(x,pos,q,tap); }
+  if (tap.support <= 0. || overflowMissing(tap.at,p.source)) { return vec4f(0); }
+  if (countCoverage) { atomicAdd(&rejects[0],1u); }
+  let distance = abs(f32(p.delta));
+  var weight = (radius+1.-distance)/(radius+1.)*tap.support*lightingConfidence(x,tap.at,false);
+  var rgb = skyCorrection(x,tap.at,pos,radiance(tap.at,p.source));
+${recursive ? /* wgsl */ `  if (useRecursive && (p.mode & 256u) != 0u) {
+    let sourceIndex = u32(tap.at.y)*p.size.x+u32(tap.at.x);
+    let previous = previousWindow[sourceIndex];
+    if (previous.a > 0.) {
+      rgb = previous.rgb;
+      weight *= previous.a;
+    }
+  }
+` : ''}  return vec4f(rgb*weight,weight);
+}
+
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g:vec3u) {
+  if (any(g.xy >= p.size)) { return; }
+  let x = vec2i(g.xy);
+  let index = g.y*p.size.x+g.x;
+  let material = surfaceMaterial(x);
+  let smoothMetal = material.y > METALLIC_THRESHOLD && material.x < .24;
+  if (p.stage == 1u && !smoothMetal) { return; }
+
+  let pos = surface(x,p.current,0u);
+  let center = loadRadiance(x,p.current,p.size.x);
+  // Mixed silhouettes can contain another surface's radiance even when the
+  // center ray reprojects correctly. Use only a direct tap at those pixels.
+  let useRecursive = !smoothMetal && pos.w > .0001 && !overflowMissing(x,p.current) && hitCoverage(x,p.current) >= .98;
+  var sum = vec4f(center.rgb,1.);
+  if (p.stage == 1u) { sum = total[index]; }
+  if (p.delta < 0) {
+    sum += interactiveTap(x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive);
+  }
+  let color = sum.rgb/sum.a;
+  output[index] = vec4f(color,center.a);
+  if (p.stage == 0u) {
+    total[index] = sum;
+${recursive ? '    currentWindow[index] = vec4f(color,select(0.,min(sum.a,f32(p.radiusMax)),useRecursive));\n' : ''}  }
+}
+`;

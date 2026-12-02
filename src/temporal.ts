@@ -14,7 +14,7 @@ import {createOIDNFilter, type OIDNFilter} from './oidn.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {hasEmissionStep} from './temporal/emission.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
-import {nextTemporalMemoryPlan, planTemporalMemory, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
+import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
@@ -593,7 +593,7 @@ export class TemporalDenoiser {
       if (flush && this.finished.length) return;
       const i = this.nextWindow++;
       const radius = this.activeOptions.historyRadius.max;
-      const neighbors = historyNeighbors(i, this.frames, this.activeOptions, radius).filter(j => this.epochs[j] === this.epochs[i]);
+      const neighbors = historyNeighbors(i, this.frames, this.activeOptions, temporalDirectHistoryRadius(this.activeOptions)).filter(j => this.epochs[j] === this.epochs[i]);
       const {mode, historyInvalidation, historyRadius} = this.activeOptions;
       const window = this.window!, epoch = this.epochs[i];
       const inspect = mode === 'interactive' && historyInvalidation === 'auto' && neighbors[0] === i - 1;

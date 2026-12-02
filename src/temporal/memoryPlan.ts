@@ -25,8 +25,13 @@ function postHistorySlots(options: NormalizedTemporalOptions) {
   return (options.mode === 'offline' ? 2 : 1) * options.postRadius + 1;
 }
 
+export function temporalDirectHistoryRadius(options: NormalizedTemporalOptions) {
+  const radius = options.historyRadius.max;
+  return options.mode === 'interactive' ? Math.min(radius, 2) : radius;
+}
+
 export function temporalHistorySlots(options: NormalizedTemporalOptions) {
-  const history = options.historyRadius.max, post = options.postRadius;
+  const history = temporalDirectHistoryRadius(options), post = options.postRadius;
   // At an offline push, the window center is R frames old. Its earliest
   // post dependency is another 2P frames back (output lag plus past tap).
   return options.mode === 'offline' ? Math.max(2 * history, history + 2 * post) + 1 : Math.max(history, post) + 1;
@@ -58,7 +63,8 @@ export function estimateTemporalMemory(width: number, height: number, options: N
   const guideSlots = temporalGuideSlots(options);
   const postSlots = postHistorySlots(options);
   const history = historySlots * (pixels * (56 + temporalMaterialBytes) + 80 + overflowBuckets * overflowEntryBytes) + guideSlots * pixels * 16 + 32;
-  const window = pixels * (usesTemporalGuideWindow(options) ? 64 : 32) + 112;
+  const recursive = options.mode === 'interactive' && options.historyRadius.max > 0 ? pixels * 32 : 0;
+  const window = pixels * (usesTemporalGuideWindow(options) ? 64 : 32) + recursive + 112;
 
   const pyramidBytes = scales.reduce((sum, scale) => sum + ceilDiv(width, scale) * ceilDiv(height, scale) * 8, 0);
   const grids = gridScratchBytes(width, height);
@@ -150,6 +156,8 @@ export function nextTemporalMemoryPlan(width: number, height: number, options: N
   if (index < 0) return undefined;
   for (const candidate of tiers.slice(index + 1)) {
     const bytes = estimateTemporalMemory(width, height, candidate, materialCount, samples);
+    // Reducing the weight cap alone leaves the interactive allocations unchanged.
+    if (options.mode === 'interactive' && bytes >= current.bytes) continue;
     if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount, samples) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
       return Object.freeze({historyRadius: candidate.historyRadius, postRadius: candidate.postRadius, bytes});
     }

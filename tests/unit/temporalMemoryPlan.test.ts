@@ -54,11 +54,32 @@ describe('temporal memory planner', () => {
     expect(() => planTemporalMemory(32, 24, options, limits)).toThrow(/minimum plan/);
   });
 
-  it('degrades until all texture-array layers fit device limits', () => {
+  it('stores at most two direct interactive taps and fits the ring to the layer limit', () => {
     const options = normalizeTemporalOptions({mode: 'interactive', historyRadius: 8, postRadius: 1});
-    const plan = planTemporalMemory(32, 24, options, {...limits, maxTextureArrayLayers: 9});
-    expect(plan.historyRadius).toEqual({min: 2, max: 2});
-    expect(plan.postRadius).toBe(1);
+    expect(temporalHistorySlots(options)).toBe(3);
+    const plan = planTemporalMemory(32, 24, options, {...limits, maxTextureArrayLayers: 4});
+    expect(plan.historyRadius).toEqual({min: 1, max: 1});
+  });
+
+  it('budgets both recursive buffers even at the minimum positive interactive radius', () => {
+    const width = 32, height = 24, pixels = width * height;
+    const settings = {mode: 'interactive', postRadius: 1, denoiser: null} as const;
+    const withoutHistory = normalizeTemporalOptions({...settings, historyRadius: 0});
+    const minimum = normalizeTemporalOptions({...settings, historyRadius: 1});
+    // Both plans already need the same ring for post stabilization.
+    expect(estimateTemporalMemory(width, height, minimum) - estimateTemporalMemory(width, height, withoutHistory))
+      .toBe(2 * pixels * 16);
+
+    const options = normalizeTemporalOptions({...settings, historyRadius: 5});
+    const tier = temporalMemoryTiers(options).at(-1)!;
+    const budget = estimateTemporalMemory(width, height, {...options, ...tier});
+    const plan = planTemporalMemory(width, height, {...options, memoryBudget: budget}, limits);
+    expect(plan).toEqual({...tier, bytes: budget});
+    const full = planTemporalMemory(width, height, options, limits);
+    const retry = nextTemporalMemoryPlan(width, height, options, full, limits);
+    expect(retry).toEqual(plan);
+    expect(() => planTemporalMemory(width, height, {...options, memoryBudget: budget - 1}, limits))
+      .toThrow(/minimum plan/);
   });
 
   it('budgets the full offline OIDN guide ring and two window scratch images', () => {

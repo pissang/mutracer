@@ -1,4 +1,4 @@
-import {Engine, Render, getRecommendedDeviceDescriptor} from '../../src/main';
+import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, createPlaneGeometry, getRecommendedDeviceDescriptor} from '../../src/main';
 import {TemporalDenoiser, type TemporalFrame} from '../../src/temporal';
 import Camera from '../../src/scene/Camera';
 import {estimateTemporalMemory, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
@@ -293,6 +293,8 @@ async function run() {
     const floatingPostResult = await exerciseFloatingPostCodes(device);
     const materialAcceptanceResult = await exerciseMaterialAcceptance(device);
     await exerciseInteractiveMirrorHistory(device);
+    await exerciseRecursiveHistory(device);
+    await exerciseRecursiveBoundaries(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
     await exerciseLightingConfidence(device);
     await exerciseFocusPull(device);
@@ -657,6 +659,109 @@ async function exerciseInteractiveMirrorHistory(device: GPUDevice) {
   } finally {
     window.dispose();
     fixture.dispose();
+  }
+}
+
+async function exerciseRecursiveHistory(device: GPUDevice) {
+  const size = 8, pixels = size * size;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixture = await createTestWindow(device, size, size, 3);
+  const radius = 2;
+  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius);
+  const fill = (value: number[]) => {
+    const data = new Float32Array(pixels * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  let previousWeight = 0, previousColor = 0;
+  try {
+    for (let frame = 0; frame < 8; frame++) {
+      const current = frame <= 4 ? 0 : frame === 6 ? .25 : 1;
+      const coverage = frame === 6 ? .5 : 1;
+      await fixture.upload(frame, meta, {hdr: fill([current, 0, 0, 1]),
+        id: new Uint32Array(pixels * 4).fill(1), centerDepth: fill([1, 0, 0, 1]),
+        centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, coverage]),
+        motion: fill([0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
+      const neighbors = frame >= 2 ? [frame - 1, frame - 2] : frame === 1 ? [0] : [];
+      const output = await window.filter(frame, neighbors, false, radius, radius);
+      const data = new Float32Array(await window.read(output));
+      const carry = frame > 0 && frame !== 6 && frame !== 7;
+      const vote = frame === 0 ? 0 : (2 / 3) * (carry ? previousWeight : 1);
+      const input = carry ? previousColor : frame === 7 ? .25 : frame === 6 ? 1 : 0;
+      const expected = (current + vote * input) / (1 + vote);
+      check(Math.abs(data[0] - expected) < 1e-6,
+        `Recursive tap at frame ${frame} was ${data[0]}, expected ${expected}`);
+      previousWeight = Math.min(1 + vote, radius);
+      previousColor = expected;
+    }
+  } finally {
+    window.dispose();
+    fixture.dispose();
+  }
+}
+
+async function exerciseRecursiveBoundaries(device: GPUDevice) {
+  const width = 32, height = 32;
+  const engine = new Engine({canvas: document.createElement('canvas'), device});
+  const camera = new Camera({projection: 'perspective', fov: 45});
+  camera.position = [0, 0, 3]; camera.lookAt([0, 0, 0]);
+  const material = new OpenPBRMaterial({baseColor: [.7, .4, .2], specularRoughness: .6});
+  const light = new AmbientLight({intensity: 1});
+  engine.scene = {meshes: [new Mesh(createPlaneGeometry(4, 4, 'vertical'), material)], lights: [light]};
+  engine.camera = camera;
+  engine.update();
+  const settings = {mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
+  const options = normalizeTemporalOptions(settings);
+  const bytes = estimateTemporalMemory(width, height, options, 1);
+  const temporal = new TemporalDenoiser(engine, {...settings, memoryBudget: bytes});
+  const render = new Render(engine, {width, height, maxSamples: 1});
+  const resized = new Render(engine, {width: 16, height, maxSamples: 1});
+  let sequence = 0;
+  const compare = async (source: Render) => {
+    await source.converge({samples: 1, sampleSequenceOffset: ++sequence});
+    const hdr = (await source.readPixels('hdr')).data;
+    await temporal.push(source);
+    let peak = 0, count = 0;
+    for await (const frame of temporal.drain()) {
+      count++;
+      const image = await frame.readPixels('accumulated');
+      check(image.width === source.width && image.height === source.height, 'Stale recursive output dimensions');
+      for (let i = 0; i < hdr.length; i++) peak = Math.max(peak, Math.abs(hdr[i] - image.data[i]));
+    }
+    check(count === 1, 'Recursive playback did not produce exactly one output');
+    return peak;
+  };
+  try {
+    const detach = temporal.attach(render);
+    check(await compare(render) <= 1e-3, 'First frame read recursive history');
+    await compare(render);
+    check(temporal.plan?.bytes === bytes && temporal.plan.historyRadius.max === 5, `Incorrect interactive GPU-byte plan: ${JSON.stringify(temporal.plan)}, expected ${bytes}`);
+    const {history, window} = temporal as unknown as {history: TemporalHistoryGPU; window: DirectWindowGPU};
+    check(temporal.plan.bytes === history.memory().total + window.memory().total + 16 + width * height * (4 * 80 + 32),
+      'Interactive memory budget disagrees with live history and window allocations');
+    temporal.cut();
+    check(await compare(render) <= 1e-3, 'Explicit cut retained recursive history');
+    await compare(render);
+    await render.converge({samples: 1, sampleSequenceOffset: ++sequence});
+    check(await compare(render) <= 1e-3, 'Unpushed frame retained recursive history');
+    await compare(render);
+    light.intensity = .4;
+    engine.update();
+    check(await compare(render) <= 1e-3, 'Light edit retained recursive history');
+    await compare(render);
+    material.baseColor = [.05, .8, .2];
+    engine.update();
+    check(await compare(render) <= 1e-3, 'Material edit retained recursive history');
+
+    for await (const frame of temporal.flush()) await frame.readPixels();
+    detach();
+    temporal.attach(resized);
+    check(await compare(resized) <= 1e-3, 'Resize after flush retained recursive history');
+    check(temporal.plan!.bytes === estimateTemporalMemory(resized.width, resized.height, options, 1),
+      'Resized shot reused the old memory plan');
+  } finally {
+    temporal.dispose(); render.dispose(); resized.dispose(); engine.dispose();
   }
 }
 

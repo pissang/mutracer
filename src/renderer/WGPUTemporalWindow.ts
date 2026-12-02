@@ -1,5 +1,5 @@
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
-import {createMixedWindowWGSL, temporalRecoveryRadius} from './temporalWindowShader.js';
+import {createInteractiveWindowWGSL, createMixedWindowWGSL} from './temporalWindowShader.js';
 import type {OfflineSampleTiles} from './OfflineAdaptiveSampling.js';
 export {directGeometryWGSL, directWindowWGSL} from './temporalWindowShader.js';
 export class DirectWindowGPU {
@@ -9,7 +9,8 @@ export class DirectWindowGPU {
   readonly guides?: {albedo: GPUBuffer; normal: GPUBuffer};
   private readonly params: GPUBuffer;
   private pipeline!: GPUComputePipeline;
-  private motionPrefixPipeline?: GPUComputePipeline;
+  private readonly recursive?: readonly [GPUBuffer, GPUBuffer];
+  private recursiveFrame?: number;
   private endpointEligibilityPipeline?: GPUComputePipeline;
   private cameraCutPipeline?: GPUComputePipeline;
   private readonly reflectionSum?: GPUBuffer;
@@ -17,12 +18,18 @@ export class DirectWindowGPU {
   private readonly tilesPerFrame: number;
 
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
-    accumulateGuides: boolean, private readonly sampleTileSize?: number, private readonly offAxis = false,
-    private readonly interactive = false) {
+    accumulateGuides: boolean, private readonly sampleTileSize: number | undefined, private readonly offAxis: boolean,
+    private readonly interactive: boolean, recursive: boolean) {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
     this.output = d.createBuffer({label: 'Direct window normalized output', size: history.bytes, usage});
+    if (recursive) {
+      this.recursive = [
+        d.createBuffer({label: 'Recursive temporal history A', size: history.bytes, usage: GPUBufferUsage.STORAGE}),
+        d.createBuffer({label: 'Recursive temporal history B', size: history.bytes, usage: GPUBufferUsage.STORAGE}),
+      ];
+    }
     if (accumulateGuides) {
       this.guides = {
         albedo: d.createBuffer({label: 'Direct window albedo', size: history.bytes, usage}),
@@ -40,13 +47,11 @@ export class DirectWindowGPU {
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
     sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0) {
-    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis, interactive);
+    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis,
+      interactive, interactive && historyRadius > 0);
     try {
-      window.pipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, interactive));
-      if (interactive && historyRadius > temporalRecoveryRadius + 1) {
-        window.motionPrefixPipeline = await window.createPipeline(
-          createMixedWindowWGSL(false, false, undefined, false, false, offAxis, false, true, true));
-      }
+      window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive) :
+        createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
       if (history.reflections?.eligibility) await window.enableEndpointEligibility();
       return window;
@@ -77,12 +82,12 @@ export class DirectWindowGPU {
   }
 
   async dispatch(current: number, source: number, symmetric: boolean, stage: number,
-    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false, countCameraCoverage = false, reusePrefix = false) {
+    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false) {
     const h = this.history, d = h.device;
     // Camera-cut validation uses stage 1 without a preceding window initialization.
     const mode = Number(this.adaptiveRadius) | 2 | (Number(includeMaterialRevisions) << 2) |
       (Number(!!this.guides && includeMaterialRevisions) << 3) | (Number(checkLighting) << 4) |
-      (Number(countCameraCoverage) << 6) | (Number(symmetric && !includeMaterialRevisions) << 7) | (Number(reusePrefix) << 8);
+      (Number(symmetric && !includeMaterialRevisions) << 7);
     d.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
       source - current, Number(symmetric), stage, mode, radiusMin, radiusMax]));
     const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];
@@ -93,11 +98,28 @@ export class DirectWindowGPU {
     if (this.experimentBuffer && includeMaterialRevisions) resources.push(this.experimentBuffer);
     const eligibility = includeMaterialRevisions && h.hasEndpointEligibility(current) ? h.reflections?.eligibility : undefined;
     if (eligibility) resources.push(eligibility);
-    // Keep nearby history recovery on its original pipeline for identical
-    // floating-point results. Farther taps reuse the previous stored landing.
-    const prefix = stage === 1 && current - source > temporalRecoveryRadius ? this.motionPrefixPipeline : undefined;
     const pipeline = eligibility ? this.endpointEligibilityPipeline! :
-      includeMaterialRevisions ? prefix ?? this.pipeline : this.cameraCutPipeline ?? this.pipeline;
+      includeMaterialRevisions ? this.pipeline : this.cameraCutPipeline ?? this.pipeline;
+    this.submit(pipeline, resources);
+  }
+
+  private dispatchInteractive(current: number, source: number, stage: 0 | 1, radius: number,
+    checkLighting: boolean, countCameraCoverage: boolean) {
+    const h = this.history;
+    const hasPrevious = stage === 0 && source === current - 1 && this.recursiveFrame === source;
+    const mode = 4 | (Number(checkLighting) << 4) | (Number(countCameraCoverage) << 6) | (Number(hasPrevious) << 8);
+    h.device.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
+      source - current, 0, stage, mode, radius, radius]));
+    const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];
+    if (this.recursive) {
+      const target = current % 2;
+      resources.push(this.recursive[1 - target], this.recursive[target]);
+    }
+    this.submit(this.pipeline, resources);
+  }
+
+  private submit(pipeline: GPUComputePipeline, resources: (GPUBuffer | GPUTexture)[]) {
+    const {device: d, width, height} = this.history;
     const group = d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: resources.map((resource, binding) => ({
       binding, resource: resource instanceof GPUBuffer ? {buffer: resource} : resource.createView({dimension: '2d-array'}),
     }))});
@@ -105,7 +127,7 @@ export class DirectWindowGPU {
     const pass = encoder.beginComputePass();
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(Math.ceil(h.width / 8), Math.ceil(h.height / 8));
+    pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
     pass.end();
     d.queue.submit([encoder.finish()]);
   }
@@ -118,23 +140,31 @@ export class DirectWindowGPU {
     for (const source of neighbors) {
       if (frames.get(this.history.slot(source)) !== source) throw Error('Neighbor frame is missing: ' + source);
     }
-    if (!this.interactive || onCameraCoverage) {
-      this.history.device.queue.writeBuffer(this.rejects, 0, new Uint32Array(16));
-    }
-    await this.dispatch(current, current, symmetric, 0, radiusMin, radiusMax);
-    let lastSource = current;
-    for (const source of neighbors) {
-      const countCameraCoverage = !!onCameraCoverage && source === current - 1;
-      const reusePrefix = !!this.motionPrefixPipeline && current - lastSource > temporalRecoveryRadius && source === lastSource - 1;
-      await this.dispatch(current, source, symmetric, 1, radiusMin, radiusMax, true,
-        lightingRevisions?.[current] !== lightingRevisions?.[source], countCameraCoverage, reusePrefix);
-      lastSource = source;
-      if (countCameraCoverage) {
+    if (this.interactive) {
+      const previous = radiusMax > 0 && neighbors.includes(current - 1) ? current - 1 : current;
+      if (onCameraCoverage) this.history.device.queue.writeBuffer(this.rejects, 0, new Uint32Array(2));
+      this.dispatchInteractive(current, previous, 0, radiusMax,
+        lightingRevisions?.[current] !== lightingRevisions?.[previous], !!onCameraCoverage);
+      // On an epoch boundary the previous frame is omitted, so the pass
+      // overwrites every pixel without ever reading the old recursive state.
+      this.recursiveFrame = current;
+      if (onCameraCoverage) {
         void this.read(this.rejects, 8).then(buffer => {
           const [accepted, surfaces] = new Uint32Array(buffer);
           onCameraCoverage(surfaces, accepted);
         }, () => { /* Device loss is handled by the denoiser. */ });
       }
+      if (radiusMax >= 2 && neighbors.includes(current - 2)) {
+        this.dispatchInteractive(current, current - 2, 1, radiusMax,
+          lightingRevisions?.[current] !== lightingRevisions?.[current - 2], false);
+      }
+      return this.output;
+    }
+    this.history.device.queue.writeBuffer(this.rejects, 0, new Uint32Array(16));
+    await this.dispatch(current, current, symmetric, 0, radiusMin, radiusMax);
+    for (const source of neighbors) {
+      await this.dispatch(current, source, symmetric, 1, radiusMin, radiusMax, true,
+        lightingRevisions?.[current] !== lightingRevisions?.[source]);
     }
     await this.dispatch(current, current, symmetric, 2, radiusMin, radiusMax);
     return this.output;
@@ -153,10 +183,11 @@ export class DirectWindowGPU {
   }
 
   memory() {
-    return {total: this.total.size + this.output.size + this.rejects.size + this.params.size + this.experimentBytes + (this.reflectionSum?.size ?? 0) + (this.guides ? this.guides.albedo.size + this.guides.normal.size : 0)};
+    return {total: this.total.size + this.output.size + this.rejects.size + this.params.size + this.experimentBytes + (this.recursive ? 2 * this.history.bytes : 0) + (this.reflectionSum?.size ?? 0) + (this.guides ? this.guides.albedo.size + this.guides.normal.size : 0)};
   }
 
   dispose() {
+    this.recursive?.forEach(buffer => buffer.destroy());
     this.experimentBuffer?.destroy();
     this.reflectionSum?.destroy();
     this.guides?.albedo.destroy();
