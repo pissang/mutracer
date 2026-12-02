@@ -701,37 +701,58 @@ fn recoverInteractiveEdge(x: vec2i, pos: vec4f) -> vec4f {
 `;
 
 const interactiveNeighborhoodConfidenceWGSL = /* wgsl */ `
-fn interactiveNeighborhoodConfidence(x: vec2i, history: vec3f, current: vec3f) -> f32 {
-  let key = textureLoad(ids,x,i32(p.current),0);
-  let guide = textureLoad(surfaces,x,i32(p.current*2u),0);
-  let albedo = f32(packedGuide(x,p.current)>>8u);
-  var sum = current;
-  var squares = current*current;
-  var count = 1.;
-  for (var dy = -1; dy <= 1; dy++) {
-    for (var dx = -1; dx <= 1; dx++) {
-      if (dx == 0 && dy == 0) { continue; }
-      let at = x+vec2i(dx,dy);
-      if (!inFrame(vec2f(at)) || any(textureLoad(ids,at,i32(p.current),0) != key)) { continue; }
-      let flags = frameFlags(at,p.current);
-      if ((flags & (NEARER_FOREGROUND | HDR_MISSING)) != 0u || ((flags>>2u)&255u) < 250u) { continue; }
-      let tap = textureLoad(surfaces,at,i32(p.current*2u),0);
-      let tapAlbedo = f32(((flags>>2u)&GUIDE_MASK)>>8u);
-      if (dot(tap.xyz,guide.xyz) < .98 || abs(tap.w-guide.w) > .015*guide.w || abs(tapAlbedo-albedo) > 3.) { continue; }
-      let rgb = radiance(at,p.current);
-      sum += rgb;
-      squares += rgb*rgb;
-      count += 1.;
-    }
-  }
-  if (count < 5.) { return 0.; }
-  // Compare RGB means with a tolerance for the current patch's sampling noise.
+struct InteractivePatch {
+  sum: vec3f,
+  squares: vec3f,
+  count: f32,
+  hits: u32,
+}
+
+fn interactivePatchVote(stats: InteractivePatch, history: vec3f) -> f32 {
+  if (stats.count < 5.) { return 0.; }
   // A coherent color change has little variance and gets a narrower tolerance.
-  let mean = sum/count;
-  let stderr = sqrt(max(vec3f(0.),squares/count-mean*mean)/(count-1.));
+  let mean = stats.sum/stats.count;
+  let stderr = sqrt(max(vec3f(0.),stats.squares/stats.count-mean*mean)/(stats.count-1.));
   let scale = max(vec3f(.02),max(mean,history));
   let evidence = max(vec3f(0.),abs(mean-history)-2.*stderr)/scale;
   return 1.-smoothstep(.16,.38,max(evidence.x,max(evidence.y,evidence.z)));
+}
+
+fn interactivePatchSample(at: vec2i, key: vec4u, guide: vec4f, stats: ptr<function, InteractivePatch>) {
+  if (!inFrame(vec2f(at)) || any(textureLoad(ids,at,i32(p.current),0) != key)) { return; }
+  let flags = frameFlags(at,p.current);
+  if ((flags & (NEARER_FOREGROUND | HDR_MISSING)) != 0u || ((flags>>2u)&255u) < 250u) { return; }
+  let tap = textureLoad(surfaces,at,i32(p.current*2u),0);
+  if (dot(tap.xyz,guide.xyz) < .98 || abs(tap.w-guide.w) > .015*guide.w) { return; }
+  let rgb = radiance(at,p.current);
+  (*stats).sum += rgb;
+  (*stats).squares += rgb*rgb;
+  (*stats).count += 1.;
+  (*stats).hits += u32(any(rgb > vec3f(0.)));
+}
+
+fn interactiveNeighborhoodConfidence(x: vec2i, history: vec3f, current: vec3f) -> f32 {
+  let key = textureLoad(ids,x,i32(p.current),0);
+  let guide = textureLoad(surfaces,x,i32(p.current*2u),0);
+  var stats = InteractivePatch(current,current*current,1.,u32(any(current > vec3f(0.))));
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      if (dx == 0 && dy == 0) { continue; }
+      interactivePatchSample(x+vec2i(dx,dy),key,guide,&stats);
+    }
+  }
+  let vote = interactivePatchVote(stats,history);
+  // A small patch can miss every indirect sample on a dark surface. Require
+  // evidence from the surrounding ring before retaining extra history.
+  if (vote >= .95 || stats.count < 5. || stats.hits > 1u || any(history > vec3f(.04))) { return vote; }
+  for (var d = -2; d <= 2; d++) {
+    interactivePatchSample(x+vec2i(d,-2),key,guide,&stats);
+    interactivePatchSample(x+vec2i(d,2),key,guide,&stats);
+    if (abs(d) == 2) { continue; }
+    interactivePatchSample(x+vec2i(-2,d),key,guide,&stats);
+    interactivePatchSample(x+vec2i(2,d),key,guide,&stats);
+  }
+  return select(vote,max(vote,interactivePatchVote(stats,history)),stats.hits >= 2u);
 }
 `;
 
@@ -745,14 +766,13 @@ fn interactiveMotionConfidence(x: vec2i, q: vec3f, nearest: vec2i, tap: HistoryT
   let offset = abs(q.xy-vec2f(nearest));
   let normal = dot(surface(x,p.current,1u).xyz,surface(tap.at,p.source,1u).xyz);
   let depthError = abs(surface(tap.at,p.source,0u).w-q.z)/q.z;
-  let albedo = abs(f32(packedGuide(x,p.current)>>8u)-f32(packedGuide(tap.at,p.source)>>8u));
   let luma = vec3f(.2126,.7152,.0722);
   let current = radiance(x,p.current);
   let y = dot(current,luma);
   let oldY = dot(history,luma);
   let contrast = max(y,oldY)/max(.02,min(y,oldY));
 ${validateNeighborhood ? /* wgsl */ `  let shiftVote = 1.-smoothstep(.18,.45,max(offset.x,offset.y));
-  let geometryVote = (1.-smoothstep(.0025,.009,depthError)) * smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo));
+  let geometryVote = (1.-smoothstep(.0025,.009,depthError)) * smoothstep(.97,.99,normal);
   let contrastVote = 1.-smoothstep(1.6,4.,contrast);
   var vote = shiftVote*contrastVote;
   // A matching neighborhood can support a texel near the edge of its
@@ -761,7 +781,8 @@ ${validateNeighborhood ? /* wgsl */ `  let shiftVote = 1.-smoothstep(.18,.45,max
     let neighborhood = interactiveNeighborhoodConfidence(x,history,current);
     vote = max(vote,mix(shiftVote,1.,.5)*neighborhood);
   }
-  return geometryVote*vote;` : /* wgsl */ `  return (1.-smoothstep(.18,.45,max(offset.x,offset.y))) * (1.-smoothstep(.0025,.009,depthError)) *
+  return geometryVote*vote;` : /* wgsl */ `  let albedo = abs(f32(packedGuide(x,p.current)>>8u)-f32(packedGuide(tap.at,p.source)>>8u));
+  return (1.-smoothstep(.18,.45,max(offset.x,offset.y))) * (1.-smoothstep(.0025,.009,depthError)) *
     smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo)) * (1.-smoothstep(1.6,4.,contrast));`}
 }
 `;

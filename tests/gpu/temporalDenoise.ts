@@ -713,7 +713,7 @@ async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeig
 }
 
 async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
-  const width = 24, height = 8, radius = 5;
+  const width = 44, height = 8, radius = 5;
   const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(width / height);
   const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
   const fixture = await createTestWindow(device, width, height, 2);
@@ -732,6 +732,9 @@ async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
     centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]),
     roughness: fill([.5, 0, 0, 1]), albedo: fill([.5, .5, .5, 1]), motion: fill([0, 0, 1, 3]),
   };
+  for (let y = 0; y < height; y++) for (let x = 30; x < width; x++) {
+    previous.hdr.set([.016, .016, .016, 1], pixel(x, y));
+  }
   try {
     windows.push(await makeWindow(false));
     windows.push(await makeWindow(true));
@@ -739,16 +742,27 @@ async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
       await fixture.upload(frame, meta, previous);
       for (const window of windows) await window.filter(frame, frame > 0 ? [frame - 1] : [], false, radius, radius);
     }
-    const hdr = previous.hdr.slice(), id = previous.id.slice();
+    const hdr = previous.hdr.slice(), id = previous.id.slice(), albedo = previous.albedo.slice();
     const motion = fill([1.48, 0, 1, 3]);
     const centered = pixel(3, 3), subpixel = pixel(9, 3), changedLight = pixel(15, 3), exposed = pixel(21, 3);
+    const textured = pixel(27, 3), sparse = pixel(33, 3), darkStep = pixel(39, 3);
+    // A jittered texture changes both the tracked texel and its neighbors.
+    for (let y = 2; y <= 4; y++) for (let x = 26; x <= 28; x++) {
+      const level = (x + y) % 2 ? .12 : .9;
+      albedo.set([level, level, level, 1], pixel(x, y));
+    }
+    hdr.set([0, 0, 0, 1], textured);
+    for (let y = 0; y < height; y++) for (let x = 30; x < width; x++) {
+      hdr.set([0, 0, 0, 1], pixel(x, y));
+    }
+    for (const x of [32, 34]) for (const y of [1, 5]) hdr.set([.09, .09, .09, 1], pixel(x, y));
     hdr.set([0, 0, 0, 1], centered);
     hdr.set([0, 0, 0, 1], subpixel);
     motion[centered] = 1;
     for (let y = 2; y <= 4; y++) for (let x = 14; x <= 16; x++) hdr.set([.03125, .03125, .03125, 1], pixel(x, y));
     hdr.set([.25, .25, .25, 1], exposed);
     id[exposed] = 2;
-    await fixture.upload(24, meta, {...previous, hdr, id, motion});
+    await fixture.upload(24, meta, {...previous, hdr, id, albedo, motion});
     const [baseline, verified] = await Promise.all(windows.map(async window => {
       await window.filter(24, [23], false, radius, radius);
       return new Float32Array(await window.read(window.total));
@@ -761,6 +775,12 @@ async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
       'A supported subpixel landing did not recover a bounded nearest-texel vote');
     check(close(verified[changedLight + 3], weight(5)) && close(verified[changedLight], baseline[changedLight]),
       'A coherent lighting step gained extra recursive history');
+    check(close(baseline[textured + 3], weight(5)) && close(verified[textured + 3], weight(6.5)),
+      'A covered texture with changing albedo lost its corroborated history');
+    check(close(verified[sparse + 3], weight(6.5)),
+      'A dark patch with sparse indirect samples lost its history');
+    check(close(verified[darkStep + 3], weight(5)),
+      'A dark patch that lost all illumination gained extra history');
     check(verified[exposed + 3] === 1 && verified[exposed] === .25,
       'A newly exposed surface inherited an occluded surface history');
   } finally {
