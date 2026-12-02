@@ -29,6 +29,8 @@ limits. Usage stays in the [guides](../).
   adopted and rejected fixes, open problems and evaluation lessons.
 - [Tile scheduling](./tiling.md): GPU-time tile prediction and unattainable budgets.
 - [WebGL 2 backend](./webgl.md): constraints and open issues.
+- [WebGPU world-space path guiding](./world-space-path-guiding.md) covers the
+  sampling density, two-level grid and training costs.
 
 Native notes are in [`native/docs/technical/`](../../native/docs/technical/), such as the
 [Metal HWRT silent-miss guard](../../native/docs/technical/metal-silent-miss-guard.md).
