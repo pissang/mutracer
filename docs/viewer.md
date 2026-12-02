@@ -132,7 +132,7 @@ Parameter names match the viewer settings and are case-sensitive:
 | --- | --- |
 | Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution` |
 | Background and ground | `background`, `backgroundColor`, `groundedHeight`, `groundedRadius`, `groundShadow`, `groundOpacity` |
-| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewEnabled`, `previewMaxResolutionScale` |
+| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewEnabled`, `previewMaxResolutionScale`, `temporalPreview` |
 | Denoising | `denoise`, `denoiseModel`, `denoiseWhileConverging`, `jnlmStrength`, `jnlmSearchRadius`, `jnlmPatchRadius`, `jnlmAlbedoBandwidth`, `jnlmNormalBandwidth`, `jnlmIterations`, `oidnModel`, `oidnMaxTileSize` |
 | Display | `hdrOutputEnabled`, `toneMapping`, `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
 
@@ -141,6 +141,12 @@ the setting's supported range. Colors use URL-encoded hex, for example
 `backgroundColor=%232a2b30`. Use `null` for automatic `groundedHeight` or
 `groundedRadius`. Choices use the setting's value, for example
 `toneMapping=agx`, `envResolution=2k` or `denoiseModel=jnlm`.
+
+`temporalPreview` (WebGPU) shows camera and animation motion through the
+interactive [temporal denoiser](temporal-denoising.md) at
+`previewMaxResolutionScale`, which trades about 240 MB of GPU memory at a
+640 × 400 preview for steadier motion. Ground shadows are missing from these
+frames and return once the view settles.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.

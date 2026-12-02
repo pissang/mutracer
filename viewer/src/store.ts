@@ -97,6 +97,8 @@ export interface Settings {
   aovIdComponent: AovIdComponent;
   previewEnabled: boolean;
   previewMaxResolutionScale: number;
+  /** Temporally denoise interactive frames (WebGPU). */
+  temporalPreview: boolean;
 
   /** `-1` is the orbit camera; otherwise an index into the model's cameras. */
   cameraIndex: number;
@@ -175,6 +177,7 @@ export const DEFAULT_SETTINGS: Settings = {
   aovIdComponent: 'object',
   previewEnabled: true,
   previewMaxResolutionScale: 0.5,
+  temporalPreview: false,
   cameraIndex: -1,
   projection: 'perspective',
   fov: 35,
@@ -339,7 +342,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'displayUpscale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
-  'toneMapping', 'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale'
+  'toneMapping', 'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -482,7 +485,7 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   maxSamples: 'Samples', displayUpscale: 'Display upscale', resolutionScale: 'Resolution', resolutionHeight: 'Resolution',
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'

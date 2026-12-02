@@ -46,6 +46,7 @@ import { buildStudioRig, createStudioAmbient, findStudioPreset } from './studio'
 import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from './areaFocus';
 import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
+import { TemporalPreview } from './temporalPreview';
 
 import { DEFAULT_F_STOP, MATERIALX_IMPORT, type ExportFormat, type ExportOptions, type ViewerEngine, type ViewerEngineEvents, type PixelKind } from './ViewerEngine';
 
@@ -141,6 +142,11 @@ export class WebEngine implements ViewerEngine {
   private envAbort?: AbortController;
   private dragging = false;
   private awaitingFirstSample = false;
+  private temporal?: TemporalPreview;
+  /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
+  private temporalActive = false;
+  private temporalFailed = false;
+  private temporalChange = -Infinity;
   private materialXDefaults: Record<string, string> | null = null;
   private exporting = false;
   private exportAbort: AbortController | null = null;
@@ -292,6 +298,7 @@ export class WebEngine implements ViewerEngine {
     window.removeEventListener('pagehide', this.flushMaterials);
     this.materials.flush();
     cancelAnimationFrame(this.raf);
+    this.temporal?.dispose();
     this.unsubscribe();
     this.resizeObserver.disconnect();
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
@@ -570,8 +577,8 @@ export class WebEngine implements ViewerEngine {
     }
 
     this.loop.removeSync(this.sync); this.sync.dispose();
-    this.sync = this.createSync(); this.loop.addSync(this.sync);
-    this.loop.removeSync(this.viewSync); this.loop.addSync(this.viewSync);
+    this.sync = this.createSync();
+    if (!this.temporalActive) { this.loop.addSync(this.sync); this.loop.removeSync(this.viewSync); this.loop.addSync(this.viewSync); }
     this.resetView();
     const tree = [this.buildTree(root, model.name)];
     let triangles = 0;
@@ -830,7 +837,7 @@ export class WebEngine implements ViewerEngine {
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
     this.preview.bounces = Math.min(2, s.bounces);
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
-    r.fallback = s.previewEnabled ? this.preview : null;
+    r.fallback = s.previewEnabled && !this.temporalActive ? this.preview : null;
     this.loop.coalesceSceneUpdates = s.previewEnabled && s.denoiseWhileConverging;
     this.preview.resolutionScale = s.previewMaxResolutionScale;
     this.preview.adaptiveResolution = {targetFrameMs: 80, minScale: Math.min(.125, s.previewMaxResolutionScale)};
@@ -1927,6 +1934,7 @@ export class WebEngine implements ViewerEngine {
       this.updateSelection(dt, false);
       return;
     }
+    if (this.tickTemporal(now, dt)) return;
     const phase = this.loop.tick();
     this.publishLens(this.activeCamera());
     const shown = phase === 'previewing' ? this.preview : this.final;
@@ -1943,6 +1951,54 @@ export class WebEngine implements ViewerEngine {
     this.outlineSamples = samples;
     this.updateSelection(dt, restarted);
   };
+
+  /**
+   * Renders camera and scene motion through the interactive temporal denoiser.
+   * Returns false when the loop should tick: while loading, once motion has
+   * been idle for the loop's idle delay, or when temporal preview is off.
+   */
+  private tickTemporal(now: number, dt: number): boolean {
+    if (this.temporal?.busy) {
+      this.publishStats('previewing', now, false);
+      this.updateSelection(dt, true);
+      return true;
+    }
+    const s = this.settings;
+    const enabled = s.temporalPreview && s.previewEnabled && s.output === 'final' && !this.temporalFailed &&
+      this.engine.backend === 'webgpu' && !(this.engine instanceof NativeRenderHost);
+    if (enabled !== this.temporalActive) {
+      this.temporalActive = enabled;
+      // The temporal path commits the scene itself so it can see motion before the loop does.
+      for (const sync of [this.sync, this.viewSync]) enabled ? this.loop.removeSync(sync) : this.loop.addSync(sync);
+      // A restarted final keeps showing the last temporal frame instead of an older preview.
+      this.final.fallback = s.previewEnabled && !enabled ? this.preview : null;
+      if (!enabled) this.temporal?.reset();
+    }
+    if (!enabled) return false;
+    let changed: boolean;
+    try {
+      this.sync.update(); this.viewSync.update();
+      changed = this.engine.update();
+    } catch { return false; }
+    if (changed || this.dragging || this.sync.active || this.viewSync.active) this.temporalChange = now;
+    if (this.awaitingFirstSample || now - this.temporalChange >= this.loop.idleMs) return false;
+    const temporal = this.temporal ??= new TemporalPreview(this.engine);
+    void temporal.step({
+      resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(2, s.bounces),
+      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
+      denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
+        maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,
+    }).catch((error: Error) => {
+      if (this.disposed) return;
+      this.temporalFailed = true;
+      showToast(`Temporal preview stopped: ${error.message}`, 'error');
+    });
+    this.publishLens(this.activeCamera());
+    this.updateAutofocus(now);
+    this.publishStats('previewing', now, false);
+    this.updateSelection(dt, true);
+    return true;
+  }
 
   private displaySamples(render: Render): number {
     return VIEWER_AOVS.some(kind => kind === this.settings.output) ? render.aovSamplesRendered : render.samples;

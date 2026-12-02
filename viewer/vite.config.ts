@@ -69,6 +69,7 @@ export function createViewerConfig(native = false): UserConfig { return {
       { find: /^@meimu\/mutracer\/materialx$/, replacement: path.join(repoRoot, 'src/materialx.ts') },
       { find: /^@meimu\/mutracer\/three$/, replacement: path.join(repoRoot, 'src/three.ts') },
       { find: /^@meimu\/mutracer\/oidn$/, replacement: path.join(repoRoot, 'src/oidn.ts') },
+      { find: /^@meimu\/mutracer\/temporal$/, replacement: path.join(repoRoot, 'src/temporal.ts') },
       { find: /^@meimu\/mutracer$/, replacement: path.join(repoRoot, 'src/main.ts') }
     ]
   },
