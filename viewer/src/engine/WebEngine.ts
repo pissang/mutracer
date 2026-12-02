@@ -46,7 +46,7 @@ import { buildStudioRig, createStudioAmbient, findStudioPreset } from './studio'
 import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from './areaFocus';
 import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
-import { TemporalPreview } from './temporalPreview';
+import { TemporalPreview, type TemporalPreviewConfig } from './temporalPreview';
 
 import { DEFAULT_F_STOP, MATERIALX_IMPORT, type ExportFormat, type ExportOptions, type ViewerEngine, type ViewerEngineEvents, type PixelKind } from './ViewerEngine';
 
@@ -1966,39 +1966,50 @@ export class WebEngine implements ViewerEngine {
     const s = this.settings;
     const enabled = s.temporalPreview && s.previewEnabled && s.output === 'final' && !this.temporalFailed &&
       this.engine.backend === 'webgpu' && !(this.engine instanceof NativeRenderHost);
-    if (enabled !== this.temporalActive) {
-      this.temporalActive = enabled;
-      // The temporal path commits the scene itself so it can see motion before the loop does.
-      for (const sync of [this.sync, this.viewSync]) enabled ? this.loop.removeSync(sync) : this.loop.addSync(sync);
-      // A restarted final keeps showing the last temporal frame instead of an older preview.
-      this.final.fallback = s.previewEnabled && !enabled ? this.preview : null;
+    if (!enabled || this.awaitingFirstSample) {
+      this.setTemporalActive(false);
       if (!enabled) this.temporal?.reset();
+      return false;
     }
-    if (!enabled) return false;
+    const config: TemporalPreviewConfig = {
+      resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(2, s.bounces),
+      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
+      denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
+        maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,
+    };
+    const temporal = this.temporal ??= new TemporalPreview(this.engine);
+    void temporal.prepare(config)?.catch(this.handleTemporalError);
+    this.setTemporalActive(!temporal.preparing);
+    if (temporal.preparing) return false;
     let changed: boolean;
     try {
       this.sync.update(); this.viewSync.update();
       changed = this.engine.update();
     } catch { return false; }
     if (changed || this.dragging || this.sync.active || this.viewSync.active) this.temporalChange = now;
-    if (this.awaitingFirstSample || now - this.temporalChange >= this.loop.idleMs) return false;
-    const temporal = this.temporal ??= new TemporalPreview(this.engine);
-    void temporal.step({
-      resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(2, s.bounces),
-      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
-      denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
-        maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,
-    }).catch((error: Error) => {
-      if (this.disposed) return;
-      this.temporalFailed = true;
-      showToast(`Temporal preview stopped: ${error.message}`, 'error');
-    });
+    if (now - this.temporalChange >= this.loop.idleMs) return false;
+    void temporal.step(config).catch(this.handleTemporalError);
     this.publishLens(this.activeCamera());
     this.updateAutofocus(now);
     this.publishStats('previewing', now, false);
     this.updateSelection(dt, true);
     return true;
   }
+
+  private setTemporalActive(active: boolean) {
+    if (active === this.temporalActive) return;
+    this.temporalActive = active;
+    // Keep regular previews responsive while the temporal history is being prepared.
+    for (const sync of [this.sync, this.viewSync]) active ? this.loop.removeSync(sync) : this.loop.addSync(sync);
+    // A restarted final keeps showing the last temporal frame instead of an older preview.
+    this.final.fallback = this.settings.previewEnabled && !active ? this.preview : null;
+  }
+
+  private handleTemporalError = (error: unknown) => {
+    if (this.disposed) return;
+    this.temporalFailed = true;
+    showToast(`Temporal preview stopped: ${error instanceof Error ? error.message : String(error)}`, 'error');
+  };
 
   private displaySamples(render: Render): number {
     return VIEWER_AOVS.some(kind => kind === this.settings.output) ? render.aovSamplesRendered : render.samples;

@@ -21,11 +21,11 @@ export interface TemporalPreviewConfig {
 export class TemporalPreview {
   private readonly render: Render;
   private temporal?: TemporalDenoiser;
-  private detach?: () => void;
   /** Identifies the canvas size, scale and spatial denoiser of the current history. */
   private shot = '';
   private frame = 0;
   private running = false;
+  private preparation?: Promise<void>;
   private disposed = false;
 
   constructor(private readonly engine: Engine) {
@@ -36,20 +36,41 @@ export class TemporalPreview {
   /** Whether a frame is rendering. Scene commits must wait until it finishes. */
   get busy() { return this.running; }
 
+  get preparing() { return !!this.preparation; }
+
+  /** Starts compiling and loading the history for this size and filter. */
+  prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
+    const {width, height} = this.engine.display.canvas;
+    const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser]);
+    if (shot === this.shot || this.running || this.disposed) return;
+    if (this.preparation) {
+      this.reset();
+      return;
+    }
+    this.restart(config.denoiser, shot);
+    this.render.resolutionScale = config.resolutionScale;
+    this.render.maxSamples = config.samples;
+    this.preparation = this.temporal!._prepareInteractive(this.render).catch((error: unknown) => {
+      if (this.shot === shot) {
+        this.shot = '';
+        throw error;
+      }
+    }).finally(() => {
+      this.preparation = undefined;
+      if (!this.shot) this.reset();
+    });
+    return this.preparation;
+  }
+
   /**
    * Converges, denoises and presents one frame of the committed scene.
    * Resolves true once the frame is on the canvas.
    */
   async step(config: TemporalPreviewConfig): Promise<boolean> {
-    if (this.running || this.disposed) return false;
+    if (this.running || this.preparation || this.disposed || !this.temporal) return false;
     this.running = true;
     try {
       const render = this.render;
-      const {width, height} = this.engine.display.canvas;
-      const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser]);
-      if (shot !== this.shot) this.restart(config.denoiser, shot);
-      render.resolutionScale = config.resolutionScale;
-      render.maxSamples = config.samples;
       render.bounces = config.bounces;
       render.samplingPattern = config.samplingPattern;
       render.clamping = config.clamping;
@@ -57,7 +78,7 @@ export class TemporalPreview {
       // Independent sequences let the history average noise across frames.
       await render.converge({samples: config.samples, sampleSequenceOffset: this.frame++ * config.samples});
       if (this.disposed) return false;
-      const temporal = this.temporal!;
+      const temporal = this.temporal;
       await temporal.push(render);
       let shown = false;
       for await (const frame of temporal.drain()) {
@@ -67,29 +88,28 @@ export class TemporalPreview {
       return shown;
     } finally {
       this.running = false;
-      if (this.disposed) this.reset();
+      if (!this.shot) this.reset();
     }
   }
 
   /** Discards the history; the next step starts a new one. */
   reset() {
-    this.detach?.(); this.detach = undefined;
-    this.temporal?.dispose(); this.temporal = undefined;
     this.shot = '';
+    if (this.running || this.preparation) return;
+    this.temporal?.dispose(); this.temporal = undefined;
   }
 
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    // A running step releases the history when it settles.
-    if (!this.running) this.reset();
+    this.reset();
     this.render.dispose();
   }
 
   private restart(denoiser: TemporalSpatialDenoiser, shot: string) {
     this.reset();
     this.temporal = new TemporalDenoiser(this.engine, {mode: 'interactive', denoiser});
-    this.detach = this.temporal.attach(this.render);
+    this.temporal.attach(this.render);
     this.shot = shot;
   }
 }

@@ -206,6 +206,22 @@ export class TemporalDenoiser {
     return this.detachRender;
   }
 
+  /** @internal Prepares the viewer's full-frame history and spatial denoiser without capturing a frame. */
+  async _prepareInteractive(render: Render) {
+    this.assertAlive();
+    if (this.options.mode !== 'interactive' || render !== this.attached || render.region ||
+        this.pushing || this.flushing || this.history || this.engine.backend !== 'webgpu' || !this.engine.device) {
+      throw new Error('Interactive preparation requires a new, attached full-frame WebGPU render.');
+    }
+    this.pushing = true;
+    try {
+      const {width, height} = render._temporalCaptureSize();
+      await this.ensureResources(width, height, this.engine._temporalMaterialRevisionEntries.length, render.maxSamples);
+    } finally {
+      this.pushing = false;
+    }
+  }
+
   /**
    * Captures the current accumulation from a completed Render.converge() call.
    * Resolves after its GPU capture has been submitted.

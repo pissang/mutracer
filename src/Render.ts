@@ -18,7 +18,7 @@ import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './re
 import {expandOfflineSampleTiles, type OfflineAdaptiveSamplingOptions, type OfflineSampleTiles, type OfflineVarianceHistory} from './renderer/OfflineAdaptiveSampling.js';
 import { nextPreviewScale } from './renderer/util.js';
 import {scheduleFrame} from './util/frame.js';
-import {rasterWindow, validateRegion, windowProjection} from './renderer/rasterWindow.js';
+import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
 
 /** Complete-sample notification, including the backend's measured sample time. */
 export interface SampleEvent { samples: number; isFirstFrame: boolean; frameTimeMs: number; }
@@ -369,6 +369,12 @@ export default class Render {
       stride, rows, left: (stride - width) >> 1, top: (rows - height) >> 1,
       eye, direction, focalLength: height * projection[5] * .5, apertureRadius: cameraApertureRadius(camera)};
   }
+  /** @internal Size of the next full-frame WebGPU temporal capture before rendering. */
+  _temporalCaptureSize() {
+    const {width, height} = this._size();
+    const align = (value: number) => Math.ceil(value / WEBGPU_RASTER_ALIGNMENT) * WEBGPU_RASTER_ALIGNMENT;
+    return {width: align(width), height: align(height)};
+  }
   /** @internal Capture converged GPU inputs for the optional temporal sub-path. */
   async _captureTemporal(capture: (input: import('./renderer/accumulationTarget.js').TemporalCaptureInput) => Promise<void>,
     frameSequence = this._temporalFrameSequence) {
@@ -408,7 +414,7 @@ export default class Render {
       this._temporalAovs = undefined;
       this._temporalReflections = false;
       this._temporalReflectedGuides = false;
-      this.restart();
+      if (!this._disposed) this.restart();
     };
   }
   /** @internal Creates a presentation target with the same spatial context as a temporal capture. */

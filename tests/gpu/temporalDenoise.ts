@@ -50,6 +50,24 @@ async function run() {
     let max = 0; for (let i = 0; i < source.length; i++) max = Math.max(max, Math.abs(source[i] - accumulated![i]));
     check(max <= 1e-3, `Radius-zero accumulated identity failed: ${max}`);
     temporal.dispose();
+    const warmRender = new Render(engine, {resolutionScale: .6, maxSamples: 1});
+    const warm = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 2, postRadius: 1, denoiser: null});
+    warm.attach(warmRender);
+    await warm._prepareInteractive(warmRender);
+    const warmPlan = warm.plan;
+    check(warmPlan && warmRender.samples === 0, 'Preparation must allocate history without sampling');
+    await warmRender.converge({samples: 1});
+    await warm.push(warmRender);
+    check(warm.plan === warmPlan, 'First push rebuilt the prepared history');
+    let warmFrames = 0;
+    for await (const frame of warm.drain()) {
+      warmFrames++;
+      check(frame.index === 0 && frame.width === 48 && frame.height === 48, 'Prepared history dimensions or first frame changed');
+      check((await frame.readPixels()).data.every(Number.isFinite), 'Prepared history produced invalid pixels');
+    }
+    check(warmFrames === 1, 'Prewarmed interactive push did not yield exactly one frame');
+    warmRender.dispose();
+    warm.dispose();
     const transactional = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
     transactional.attach(render); await render.converge({samples: 1});
     const captureTemporal = render._captureTemporal.bind(render); (render as any)._captureTemporal = async () => { throw new Error('synthetic capture failure'); };
