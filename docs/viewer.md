@@ -146,7 +146,8 @@ the setting's supported range. Colors use URL-encoded hex, for example
 interactive [temporal denoiser](temporal-denoising.md) at
 `previewMaxResolutionScale`. The regular preview remains available while
 temporal preview prepares. A 736 × 752 preview needs about 630 MB for temporal
-history and scratch space. Ground shadows return once the view settles.
+history and scratch space. Temporal frames omit ground shadows; they return
+once the view settles.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.
