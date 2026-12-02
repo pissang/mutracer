@@ -190,6 +190,7 @@ ${pathGuiding ? /* wgsl */ `  let guideEligible = isSurface && samplingBounce < 
     ma.transmissionWeight == 0.0 && ma.subsurfaceWeight == 0.0 &&
     ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25;
 ${training ? /* wgsl */ `  var guideFineKey = 0u;
+  var guideAxisBucket = 0u;
   var guideParentKey = 0u;
   var guideFineSlot = GUIDE_INVALID;
   var guideSampleSlot = GUIDE_INVALID;
@@ -197,19 +198,20 @@ ${training ? /* wgsl */ `  var guideFineKey = 0u;
   if (guideEligible) {
     let position = (*si).position;
     let face = (*si).faceNormal;
-    let axis = guideAxis(select(face, -face, dot(face, (*path).ray.d) > 0.0));
+    guideAxisBucket = guideAxis(select(face, -face, dot(face, (*path).ray.d) > 0.0));
     let level = guideCellLevel(position, cameraUniform.viewInv[3].xyz, f32(${pathGuiding.cellSize}));
-    guideFineKey = guideKey(position, axis, level, f32(${pathGuiding.cellSize}));
+    guideFineKey = guideKey(position, guideAxisBucket, level, f32(${pathGuiding.cellSize}));
     guideFineSlot = guideFind(guideFineKey, false);
     // An existing fine slot already knows its parent, and a warm cell
     // needs no parent lookup at all.
     if (GUIDE_COARSE_CAPACITY > 0u && !guideReady(guideFineSlot)) {
-      guideParentKey = guideKey(position, axis, level + 2u, f32(${pathGuiding.cellSize}));
+      guideParentKey = guideKey(position, guideAxisBucket, level + 2u, f32(${pathGuiding.cellSize}));
     }
     guideSampleSlot = guideSelectSlot(guideFineSlot, guideParentKey);
     if (guideSampleSlot != GUIDE_INVALID) {
       guideProbability = f32(${pathGuiding.probability}) * smoothstep(
-        f32(GUIDE_MIN_SAMPLES), f32(GUIDE_FULL_SAMPLES), f32(guidingCells[guideSampleSlot].samples));
+        f32(GUIDE_MIN_SAMPLES), f32(GUIDE_FULL_SAMPLES), f32(guidingCells[guideSampleSlot].samples))
+        ${pathGuiding.adaptive ? '* smoothstep(0.04, 0.65, guidingCells[guideSampleSlot].distribution.concentration)' : ''};
     }
   }
 ` : `  let guideSampleSlot = 0u;
@@ -279,7 +281,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
         var transmission = false;
 ${pathGuiding ? /* wgsl */ `        if (guideProbability > 0.0 && sample1D(bounceDim(PATH_GUIDE_SELECT)) < guideProbability) {
           lightDir = guideSample(guideSampleSlot, matRnd.xy);
-          // A full-sphere draw outside the BSDF's support is a null event.
+          // A bucket hemisphere draw outside the BSDF's support is a null event.
           // Resampling it would require a different density.
           if (dot(ffnormal, lightDir) <= 0.0) { return result; }
         } else if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
@@ -317,9 +319,12 @@ ${pathGuiding ? /* wgsl */ `    if (guideProbability > 0.0 && !discrete) {
 ${training ? /* wgsl */ `      if (guideEligible && !discrete && any(response > vec3f(0.0))) {
         // The proposal may have come from the parent. All observations
         // belong to the fine spatial cell visited by this path.
-        var slot = guideFineSlot;
-        if (slot == GUIDE_INVALID) { slot = guideClaim(guideFineKey, guideParentKey, false); }
-        if (slot != GUIDE_INVALID) { result.guideObservation = vec2u(slot + 1u, guideBin(lightDir)); }
+        let bin = guideBin(guideAxisDirection(guideAxisBucket), lightDir);
+        if (bin != GUIDE_INVALID) {
+          var slot = guideFineSlot;
+          if (slot == GUIDE_INVALID) { slot = guideClaim(guideFineKey, guideParentKey, false); }
+          if (slot != GUIDE_INVALID) { result.guideObservation = vec2u(slot + 1u, bin); }
+        }
       }
 ` : ''}      result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
 ${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));

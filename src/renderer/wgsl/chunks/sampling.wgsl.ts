@@ -1,3 +1,32 @@
+export const cosineHemisphereWgsl = /* wgsl */ `fn sampling_concentric_disk(samplePoint: vec2f) -> vec2f {
+    let offset = 2.0 * samplePoint - vec2f(1.0);
+    if (offset.x == 0.0 && offset.y == 0.0) {
+        return vec2f(0.0);
+    }
+
+    var radius: f32;
+    var angle: f32;
+    if (abs(offset.x) > abs(offset.y)) {
+        radius = offset.x;
+        angle = 0.25 * PI * (offset.y / offset.x);
+    }
+    else {
+        radius = offset.y;
+        angle = 0.5 * PI - 0.25 * PI * (offset.x / offset.y);
+    }
+    return radius * vec2f(cos(angle), sin(angle));
+}
+
+fn sampling_cosine_hemisphere(samplePoint: vec2f) -> vec3f {
+    let diskPoint = sampling_concentric_disk(samplePoint);
+    return vec3f(
+        diskPoint,
+        sqrt(max(0.0, 1.0 - dot(diskPoint, diskPoint)))
+    );
+}
+
+`;
+
 export default /*wgsl*/ `
 // The GGX distribution and spherical-cap VNDF sampler are adapted from
 // adobe/openpbr-bsdf, Copyright 2026 Adobe, Apache-2.0. Other routines are
@@ -67,34 +96,7 @@ fn sampling_dielectric_fresnel(incidentCosine: f32, etaIOverEtaT: f32) -> f32 {
     );
 }
 
-fn sampling_concentric_disk(samplePoint: vec2f) -> vec2f {
-    let offset = 2.0 * samplePoint - vec2f(1.0);
-    if (offset.x == 0.0 && offset.y == 0.0) {
-        return vec2f(0.0);
-    }
-
-    var radius: f32;
-    var angle: f32;
-    if (abs(offset.x) > abs(offset.y)) {
-        radius = offset.x;
-        angle = 0.25 * PI * (offset.y / offset.x);
-    }
-    else {
-        radius = offset.y;
-        angle = 0.5 * PI - 0.25 * PI * (offset.x / offset.y);
-    }
-    return radius * vec2f(cos(angle), sin(angle));
-}
-
-fn sampling_cosine_hemisphere(samplePoint: vec2f) -> vec3f {
-    let diskPoint = sampling_concentric_disk(samplePoint);
-    return vec3f(
-        diskPoint,
-        sqrt(max(0.0, 1.0 - dot(diskPoint, diskPoint)))
-    );
-}
-
-fn sampling_power_heuristic(firstPdf: f32, secondPdf: f32) -> f32 {
+${cosineHemisphereWgsl}fn sampling_power_heuristic(firstPdf: f32, secondPdf: f32) -> f32 {
     let scale = max(firstPdf, secondPdf);
     if (scale <= 0.0) {
         return 0.0;

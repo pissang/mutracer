@@ -121,7 +121,7 @@ export async function runPathGuidingBiasTests() {
     for (const [mixed, bounces, directLightCandidates] of [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const) {
       const tests = [false, true].map(guided => {
         const engine = new Engine({canvas: document.createElement('canvas'), device});
-        if (guided) internalPathGuiding.set(engine, {fixedBin: 10});
+        if (guided) internalPathGuiding.set(engine, {grid: 4, fixedBin: 10, probability: 0.5, fixedTiltedAxis: mixed});
         setupScene(engine, mixed);
         const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
           bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});

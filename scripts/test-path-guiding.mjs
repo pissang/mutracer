@@ -7,7 +7,7 @@ import {delay, launchChrome} from './reference-runtime.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cacheDir = mkdtempSync(join(tmpdir(), 'mutracer-path-guiding-tests-'));
-const server = await createServer({root, cacheDir, server: {host: '127.0.0.1', port: Number(process.env.MUTRACER_GPU_TEST_PORT ?? 0), strictPort: true}});
+const server = await createServer({root, cacheDir, server: {host: '127.0.0.1', port: Number(process.env.MUTRACER_GPU_TEST_PORT ?? 0), strictPort: true, hmr: false}});
 let chrome;
 try {
   await server.listen();

@@ -1,9 +1,12 @@
-import {pathGuidingCellBytes, pathGuidingUpdateWgsl, type PathGuidingGrid} from './wgsl/pathGuiding.wgsl.js';
+import {pathGuidingCellBytes, pathGuidingUpdateWgsl, type PathGuidingGrid, type PathGuidingNormalBuckets} from './wgsl/pathGuiding.wgsl.js';
 
 import type Engine from '../Engine.js';
 
 export interface WGPUPathGuidingOptions {
   grid?: PathGuidingGrid;
+  normalBuckets?: PathGuidingNormalBuckets;
+  adaptive?: boolean;
+  fixedTiltedAxis?: boolean;
   capacity?: number;
   retention?: number;
   bounces?: 1 | 2;
@@ -13,7 +16,8 @@ export interface WGPUPathGuidingOptions {
   cellSize?: number;
 }
 
-const DEFAULT_CAPACITY = 65536;
+const DEFAULT_CAPACITY = 32768;
+const MAX_CAPACITY = 65536;
 export const WGPU_TRACE_STORAGE_BUFFERS = 9;
 
 export const internalPathGuiding = new WeakMap<Engine, WGPUPathGuidingOptions>();
@@ -27,6 +31,8 @@ export function pathGuidingFits(device: GPUDevice, storageBuffers: number, bytes
 export class WGPUPathGuiding {
   readonly buffer: GPUBuffer;
   readonly grid: PathGuidingGrid;
+  readonly normalBuckets: PathGuidingNormalBuckets;
+  readonly adaptive: boolean;
   readonly capacity: number;
   readonly coarseCapacity: number;
   readonly bounces: 1 | 2;
@@ -37,16 +43,18 @@ export class WGPUPathGuiding {
   private readonly update?: {finalize: GPUComputePipeline; aggregate?: GPUComputePipeline; group: GPUBindGroup};
 
   constructor(device: GPUDevice, options: WGPUPathGuidingOptions = {}) {
-    this.grid = options.grid ?? 4;
+    this.grid = options.grid ?? 6;
+    this.normalBuckets = options.normalBuckets ?? 6;
+    this.adaptive = options.adaptive !== false;
     this.fixedBin = options.fixedBin;
     this.capacity = this.fixedBin === undefined ? options.capacity ?? DEFAULT_CAPACITY : 1;
     this.bounces = options.bounces ?? 2;
-    this.probability = options.probability ?? 0.5;
+    this.probability = options.probability ?? 0.65;
     this.cellSize = options.cellSize ?? 0.25;
     if (!(this.cellSize > 0 && Number.isFinite(this.cellSize))) throw new RangeError('Invalid path guiding cell size.');
     if (!(this.probability > 0 && this.probability < 1)) throw new RangeError('Invalid path guiding probability.');
     if (!Number.isInteger(this.capacity) || this.capacity <= 0 ||
-        this.capacity > DEFAULT_CAPACITY || (this.capacity & (this.capacity - 1)) !== 0) {
+        this.capacity > MAX_CAPACITY || (this.capacity & (this.capacity - 1)) !== 0) {
       throw new RangeError('Path guiding capacity must be a power of two between 1 and 65536.');
     }
     this.coarseCapacity = this.fixedBin === undefined && options.twoLevel !== false ? Math.floor(this.capacity / 8) : 0;
@@ -63,15 +71,21 @@ export class WGPUPathGuiding {
         this.buffer.destroy();
         throw new RangeError('Invalid fixed path guiding bin.');
       }
-      const data = new Float32Array(pathGuidingCellBytes(this.grid) / 4);
-      data[5] = bins + 9;
-      data.fill(1, 7, 7 + bins);
-      data[7 + this.fixedBin] = 10;
-      data.fill(this.grid, 7 + bins, 7 + bins + this.grid);
-      data[7 + bins + Math.floor(this.fixedBin / this.grid)] += 9;
+      const data = new ArrayBuffer(pathGuidingCellBytes(this.grid));
+      const words = new Uint32Array(data);
+      const floats = new Float32Array(data);
+      // +Z uses ternary digits (1, 1, 2), and +X/+Z uses (2, 1, 2).
+      words[2] = options.fixedTiltedAxis ? 24 : 23;
+      floats[6] = bins + 9;
+      const means = 10;
+      const oneWithCount = 0x3c003c00;
+      words.fill(oneWithCount, means, means + bins);
+      words[means + this.fixedBin] = 0x3c004900; // mean of 10, count of 1
+      floats.fill(this.grid, means + bins, means + bins + this.grid);
+      floats[means + bins + Math.floor(this.fixedBin / this.grid)] += 9;
       device.queue.writeBuffer(this.buffer, 0, data);
     } else {
-      const code = pathGuidingUpdateWgsl(this.grid, retention, this.coarseCapacity);
+      const code = pathGuidingUpdateWgsl(this.grid, retention, this.coarseCapacity, this.normalBuckets);
       const module = device.createShaderModule({label: 'Path guiding update', code});
       const groupLayout = device.createBindGroupLayout({entries: [
         {binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}}
@@ -92,7 +106,7 @@ export class WGPUPathGuiding {
 
   static create(device: GPUDevice, options: WGPUPathGuidingOptions, bindless: boolean) {
     const bytes = (options.fixedBin === undefined ? options.capacity ?? DEFAULT_CAPACITY : 1) *
-      pathGuidingCellBytes(options.grid ?? 4);
+      pathGuidingCellBytes(options.grid ?? 6);
     return pathGuidingFits(device, WGPU_TRACE_STORAGE_BUFFERS + Number(bindless), bytes)
       ? new WGPUPathGuiding(device, options) : undefined;
   }

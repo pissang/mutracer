@@ -3,21 +3,24 @@ import {
   pathGuidingHistogramUpdate, pathGuidingHistogramWords
 } from './pathGuidingHistogram.wgsl.js';
 
-export type PathGuidingGrid = 4 | 8;
+export type PathGuidingGrid = 4 | 6 | 8;
+export type PathGuidingNormalBuckets = 6 | 14 | 26;
 export interface PathGuidingShaderOptions {
   grid: PathGuidingGrid;
   bounces: 1 | 2;
+  normalBuckets: PathGuidingNormalBuckets;
+  adaptive: boolean;
   probability: number;
   coarseCapacity: number;
   cellSize: number;
   fixedBin?: number;
 }
 
-// Five header words precede the directional distribution and observations.
-export const pathGuidingCellBytes = (grid: PathGuidingGrid) => 4 * (5 + pathGuidingHistogramWords(grid));
+// Six header words precede the directional distribution and observations.
+export const pathGuidingCellBytes = (grid: PathGuidingGrid) => 4 * (6 + pathGuidingHistogramWords(grid));
 export const PATH_GUIDING_BINDING = 15;
 
-export function pathGuidingWgsl(grid: PathGuidingGrid, group: number, binding: number, coarseCapacity = 0) {
+export function pathGuidingWgsl(grid: PathGuidingGrid, group: number, binding: number, coarseCapacity = 0, normalBuckets: PathGuidingNormalBuckets = 6, includeCosineHemisphere = true) {
   return pathGuidingHistogramLayout(grid) + /* wgsl */ `
 const GUIDE_COARSE_CAPACITY = ${coarseCapacity}u;
 const GUIDE_MAX_PROBE = 8u;
@@ -32,6 +35,7 @@ struct GuideCell {
   readKey: u32,
   age: u32,
   samples: u32,
+  dirty: atomic<u32>,
   distribution: GuideDistribution,
   observations: GuideObservations,
 }
@@ -40,9 +44,28 @@ struct GuideCell {
 
 fn guideAxis(normal: vec3f) -> u32 {
   let a = abs(normal);
-  var axis = select(1u, 0u, a.x >= a.y);
-  if (a.z > a[axis]) { axis = 2u; }
-  return 2u * axis + u32(normal[axis] < 0.0);
+  var major = select(1u, 0u, a.x >= a.y);
+  if (a.z > a[major]) { major = 2u; }
+  var mask = 1u << major;
+${normalBuckets === 26 ? /* wgsl */ `  let other1 = (major + 1u) % 3u;
+  let other2 = (major + 2u) % 3u;
+  let middle = select(other2, other1, a[other1] >= a[other2]);
+  let edge = (a[major] + a[middle]) * 0.7071067812;
+  if (edge > a[major]) { mask |= 1u << middle; }
+` : ''}${normalBuckets >= 14 ? /* wgsl */ `  let corner = (a.x + a.y + a.z) * 0.5773502692;
+  if (corner > ${normalBuckets === 26 ? 'max(a[major], edge)' : 'a[major]'}) { mask = 7u; }
+` : ''}  let enabledAxes = (vec3u(mask) & vec3u(1u, 2u, 4u)) != vec3u(0u);
+  let digits = select(vec3u(1u), select(vec3u(0u), vec3u(2u), normal >= vec3f(0.0)), enabledAxes);
+  return digits.x + 3u * digits.y + 9u * digits.z;
+}
+
+fn guideAxisDirection(axis: u32) -> vec3f {
+  let digits = vec3u(axis, axis / 3u, axis / 9u) % 3u;
+  return normalize(vec3f(digits) - 1.0);
+}
+
+fn guideAxisFromKey(key: u32) -> u32 {
+  return (key & 31u) - 1u;
 }
 
 fn guideHash(value: u32) -> u32 {
@@ -61,7 +84,7 @@ fn guideKey(position: vec3f, axis: u32, level: u32, baseCellSize: f32) -> u32 {
   let xyz = bitcast<vec3u>(vec3i(floor(position / size)));
   let hash = guideHash(xyz.x ^ guideHash(xyz.y ^ guideHash(xyz.z ^ guideHash(level))));
   // Keep the normal bucket in the checksum even when two positions collide.
-  return (hash & 0xfffffff8u) | (axis + 1u);
+  return (hash & 0xffffffe0u) | (axis + 1u);
 }
 
 fn guideFind(key: u32, coarse: bool) -> u32 {
@@ -115,15 +138,16 @@ fn guideSelectSlot(fineSlot: u32, coarseKey: u32) -> u32 {
   let coarseSlot = guideFind(coarseKey, true);
   return select(GUIDE_INVALID, coarseSlot, guideReady(coarseSlot));
 }
-` + pathGuidingHistogramSampling + pathGuidingHistogramObservations;
+` + pathGuidingHistogramSampling(includeCosineHemisphere) + pathGuidingHistogramObservations;
 }
 
-export function pathGuidingUpdateWgsl(grid: PathGuidingGrid, retention: number, coarseCapacity: number) {
-  return pathGuidingWgsl(grid, 0, 0, coarseCapacity) + pathGuidingHistogramUpdate(retention) + /* wgsl */ `
+export function pathGuidingUpdateWgsl(grid: PathGuidingGrid, retention: number, coarseCapacity: number, normalBuckets: PathGuidingNormalBuckets = 6) {
+  return pathGuidingWgsl(grid, 0, 0, coarseCapacity, normalBuckets) + pathGuidingHistogramUpdate(retention) + /* wgsl */ `
 @compute @workgroup_size(64)
 fn aggregateGuide(@builtin(global_invocation_id) id: vec3u) {
   let slot = GUIDE_COARSE_CAPACITY + id.x;
   if (slot >= arrayLength(&guidingCells) || atomicLoad(&guidingCells[slot].writeKey) == 0u) { return; }
+  if (atomicLoad(&guidingCells[slot].dirty) == 0u) { return; }
   var parent = GUIDE_INVALID;
   for (var bin = 0u; bin < GUIDE_BINS; bin++) {
     let count = min(atomicLoad(&guidingCells[slot].observations.counts[bin]), GUIDE_MAX_WRITES);
@@ -143,7 +167,10 @@ fn updateGuide(@builtin(global_invocation_id) id: vec3u) {
   if (slot >= arrayLength(&guidingCells)) { return; }
   let key = atomicLoad(&guidingCells[slot].writeKey);
   if (key == 0u) { return; }
-  let added = guideFinalizeDistribution(slot);
+  var added = 0u;
+  if (atomicExchange(&guidingCells[slot].dirty, 0u) != 0u) {
+    added = guideFinalizeDistribution(slot);
+  }
   if (added == 0u) {
     guidingCells[slot].age++;
     if (guidingCells[slot].age < GUIDE_TTL) { return; }

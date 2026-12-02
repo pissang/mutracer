@@ -1,3 +1,4 @@
+import {DataUtils} from 'three';
 import {
   Camera, Engine, Mesh, OpenPBRMaterial, Render, SphereLight,
   createPlaneGeometry, getRecommendedDeviceDescriptor
@@ -17,7 +18,6 @@ async function readGuide(device: GPUDevice, guide: WGPUPathGuiding) {
     device.queue.submit([encoder.finish()]);
     await read.mapAsync(GPUMapMode.READ);
     const words = new Uint32Array(read.getMappedRange());
-    const values = new Float32Array(words.buffer, words.byteOffset, words.length);
     const stride = pathGuidingCellBytes(guide.grid) / 4;
     let ready = 0;
     let largestMean = 0;
@@ -25,7 +25,7 @@ async function readGuide(device: GPUDevice, guide: WGPUPathGuiding) {
       const start = slot * stride;
       if (words[start + 2] !== 0 && words[start + 4] >= 16) ready++;
       for (let bin = 0; bin < guide.grid * guide.grid; bin++) {
-        largestMean = Math.max(largestMean, values[start + 7 + bin]);
+        largestMean = Math.max(largestMean, DataUtils.fromHalfFloat(words[start + 10 + bin] & 0xffff));
       }
     }
     return {ready, largestMean};
