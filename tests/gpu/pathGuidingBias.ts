@@ -124,7 +124,7 @@ export async function runPathGuidingBiasTests(online = false, extended = false) 
     for (const [mixed, bounces, directLightCandidates] of [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const) {
       const tests = [false, true].map(guided => {
         const engine = new Engine({canvas: document.createElement('canvas'), device});
-        if (guided) internalPathGuiding.set(engine, {fixedField: fixture.surface});
+        if (guided) internalPathGuiding.set(engine, online ? {} : {fixedField: fixture.surface});
         setupScene(engine, mixed);
         const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
           bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});
@@ -252,4 +252,58 @@ export async function runPathGuidingStorageLimitTest() {
     }
     return {storageBufferLimit: device.limits.maxStorageBuffersPerShaderStage, bitwiseEqual: true, samples: 16};
   } finally { device.destroy(); }
+}
+
+export async function runOpenPGLOnlineSmoke() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
+  const engine = new Engine({canvas: document.createElement('canvas'), device});
+  const staged: GPUBuffer[] = [];
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+  internalPathGuiding.set(engine, {
+    capacity: 8192,
+    captureBatch(encoder, source, offset) {
+      const target = device.createBuffer({size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+      encoder.copyBufferToBuffer(source, offset, target, 0, 16);
+      staged.push(target);
+    }
+  });
+  const render = new Render(engine, {width: 32, height: 32, bounces: 3, bevel: false,
+    samplingPattern: 'random', clamping: 0, maxTiles: 1});
+  const frames: {count: number; dropped: number}[] = [];
+  const draw = async (samples: number, sampleSequenceOffset: number) => {
+    const result = await render.converge({samples, sampleSequenceOffset, samplesPerBatch: 4, timeoutMs: 30000});
+    if (engine.lastError) throw engine.lastError;
+    if (result.samples !== samples) throw new Error('Online smoke capture incomplete');
+    const hdr = (await render.readPixels('hdr')).data;
+    if (!hdr.every(Number.isFinite)) throw new Error('Nonfinite online HDR');
+    for (const target of staged.splice(0)) {
+      await target.mapAsync(GPUMapMode.READ);
+      const data = new Uint32Array(target.getMappedRange());
+      frames.push({count: data[0], dropped: data[2]});
+      target.unmap();
+      target.destroy();
+    }
+  };
+  try {
+    setupScene(engine, true);
+    await draw(4, 6144);
+    if (frames.length !== 2) throw new Error('Expected publications at pass 1 and pass 3: ' + JSON.stringify(frames));
+    await draw(4, 8192);
+    if (Number(frames.length) !== 3) throw new Error('Guide should survive an accumulation reset');
+    setupScene(engine, false);
+    await draw(3, 10240);
+    if (Number(frames.length) !== 5) throw new Error('Scene change did not restart training');
+    if (frames.some(frame => frame.count === 0 || frame.dropped > 0) || errors.length) {
+      throw new Error(JSON.stringify({frames, errors}));
+    }
+    return {frames};
+  } finally {
+    for (const target of staged) target.destroy();
+    render.dispose();
+    engine.dispose();
+    device.destroy();
+  }
 }

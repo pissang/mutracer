@@ -509,6 +509,7 @@ output.color = color;
 
     // TODO if encoder is not submitted. The uniform buffer will be replaced
     device.queue.submit([encoder.finish()]);
+    rayTracePass.traceSubmitted();
 
     if (graphTimestamp) {
       const view = tileTimingGeneration, tileCount = tiles[0] * tiles[1];

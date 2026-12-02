@@ -370,7 +370,7 @@ class WGPURayTracePass {
   private _needsUpdateAnalyticLightsBuffer = true;
 
   private _activeTarget: object = {};
-  private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline }>();
+  private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; guideBuffer?: GPUBuffer }>();
 
   releaseTarget(target: object) {
     const output = this._targetOutputs.get(target);
@@ -881,7 +881,7 @@ class WGPURayTracePass {
     }
   }
 
-  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean, pathGuiding: boolean) {
+  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean, pathGuiding?: WGPUPathGuiding) {
     const descriptor = {
       label: 'Ray Trace Pipeline Layout',
       bindGroupLayouts: (bindless ? bindlessBindGroupLayouts() : rayTraceBindGroupLayouts()).map(
@@ -911,7 +911,8 @@ class WGPURayTracePass {
           }
           if (pathGuiding && index === (bindless ? 2 : 3)) {
             layout = {...layout, entries: [...layout.entries, {
-              binding: GUIDE_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'read-only-storage'}
+              binding: GUIDE_BINDING, visibility: GPUShaderStage.COMPUTE,
+              buffer: {type: pathGuiding.recording ? 'storage' : 'read-only-storage'}
             }]};
           }
           return this._shaderCache.createBindGroupLayout(layout);
@@ -1326,7 +1327,7 @@ class WGPURayTracePass {
     const causticKey = this._causticKey, transport = this._transport;
     const {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, captureReflections} = shader;
     const causticGraphFlags = this._causticGraphFlags;
-    const pathGuiding = !causticKey && !constants.SPECTRAL &&
+    const pathGuiding = !causticKey && !constants.SPECTRAL && !transport &&
       this._device.limits.maxStorageBuffersPerShaderStage >= 10 + Number(!!bindless) + Number(captureReflections)
       ? this._pathGuiding : undefined;
     const lightEmitter = lightTracing ? this._causticLight ??= new (getCausticsRuntime()!.WGPUCausticLightPass)(this._device) : undefined;
@@ -1349,6 +1350,7 @@ class WGPURayTracePass {
     let startedAt = 0;
     const compile = async () => {
       startedAt = shaderCompilationNow();
+      await pathGuiding?.ready;
       // Both transports read the camera's packed graph parameters/programs from
       // group 0. Disable lit graph emission at every hit until emitter points can
       // evaluate it too; surface and unlit graph outputs remain enabled.
@@ -1367,7 +1369,7 @@ class WGPURayTracePass {
       // quality edit can share the module that the driver has already parsed.
       const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['openpgl', pathGuiding.probability] : [])]);
+        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['openpgl', pathGuiding.probability, pathGuiding.recording] : [])]);
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
@@ -1375,6 +1377,7 @@ class WGPURayTracePass {
           {
             materialHooks,
             guideProbability: pathGuiding?.probability,
+            guideRecording: pathGuiding?.recording,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
             emissiveInstanceIndices: true,
             hasDisplacement,
@@ -1423,7 +1426,7 @@ class WGPURayTracePass {
       if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < (bindless ? 11 : 10)) {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
-      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections, !!pathGuiding);
+      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections, pathGuiding);
       const pipelineConstants = !bake
         ? pipelineConstantsKeys.reduce(
             (obj, key) => {
@@ -1837,26 +1840,34 @@ class WGPURayTracePass {
         ? [sceneGroup, uniformBindGroup]
         : [bufferBindGroup, sceneGroup, uniformBindGroup];
     }
-    const target = this._targetOutputs.get(this._activeTarget)!;
-    const pathGuiding = this._activeVariant?.pathGuiding;
-    const outputBindGroup =
-      (target.pipeline === bindGroupPipeline && target.bindGroup) ||
-      _device.createBindGroup({
-        layout: bindGroupPipeline.getBindGroupLayout(this._bindless ? 2 : 3),
-        entries: [
-          ...target.buffers.map((buffer, i) => ({binding: i === 4 ? 14 : i, resource: {buffer}})),
-          ...(pathGuiding ? [{binding: GUIDE_BINDING, resource: {buffer: pathGuiding.buffer}}] : [])
-        ]
-      });
-
-    target.bindGroup = outputBindGroup;
-    target.pipeline = bindGroupPipeline;
     this._rayTraceBindGroups = [
       bufferBindGroup,
       ...(texturesBindGroup ? [texturesBindGroup] : []),
       uniformBindGroup,
-      outputBindGroup
+      this._traceOutputBindGroup(bindGroupPipeline)
     ];
+  }
+
+  private _traceOutputBindGroup(pipeline: GPUComputePipeline) {
+    const target = this._targetOutputs.get(this._activeTarget)!;
+    const guideBuffer = this._activeVariant?.pathGuiding?.buffer;
+    if (target.bindGroup && target.pipeline === pipeline && target.guideBuffer === guideBuffer) {
+      return target.bindGroup;
+    }
+    target.bindGroup = this._device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(this._bindless ? 2 : 3),
+      entries: [
+        ...target.buffers.map((buffer, i) => ({binding: i === 4 ? 14 : i, resource: {buffer}})),
+        ...(guideBuffer ? [{binding: GUIDE_BINDING, resource: {buffer: guideBuffer}}] : [])
+      ]
+    });
+    target.pipeline = pipeline;
+    target.guideBuffer = guideBuffer;
+    return target.bindGroup;
+  }
+
+  traceSubmitted() {
+    this._activeVariant?.pathGuiding?.submitted();
   }
 
   createPass(
@@ -1944,6 +1955,8 @@ class WGPURayTracePass {
         }
       );
     }
+    const guiding = this._activeVariant?.pathGuiding;
+    guiding?.beginTrace(encoder);
     const descriptor: GPUComputePassDescriptor = { label: 'Path trace' };
     const querySet = timing?.querySet;
     if (querySet) {
@@ -1960,6 +1973,7 @@ class WGPURayTracePass {
       throw new Error('WebGPU ray tracing pass was submitted before it was ready.');
     }
     pass.setPipeline(this._rayTracePipeline);
+    if (guiding) this._rayTraceBindGroups[this._bindless ? 2 : 3] = this._traceOutputBindGroup(this._rayTracePipeline);
     this._rayTraceBindGroups!.forEach((bindGroup, idx) => {
       pass.setBindGroup(idx, bindGroup);
     });
@@ -1971,6 +1985,8 @@ class WGPURayTracePass {
       1
     );
     pass.end();
+    const completeSample = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
+    guiding?.encodeTraining(encoder, completeSample);
     if (this._lightTracing && this._causticLight) {
       const viewProjection = mat4.create();
       mat4.invert(viewProjection, this._viewProjInv);
@@ -2279,6 +2295,7 @@ class WGPURayTracePass {
   private _visibleMeshes() { return this._meshes.filter(mesh => mesh.visible); }
 
   setMeshes(meshes: Mesh[], update?: { transforms?: readonly Mesh[]; colors?: readonly Mesh[]; geometries?: readonly Geometry[]; materials?: readonly OpenPBRMaterial[]; visibility?: readonly Mesh[]; added?: readonly Mesh[] }) {
+    this._pathGuiding?.invalidate();
     this._appendOnly = !!update?.added?.length;
     for (const mesh of update?.colors ?? []) this._dirtyColorMeshes.add(mesh);
     if (meshesNeedGeneratedTangents(meshes)) this._needsUpdateMeshData = true;
@@ -2485,6 +2502,7 @@ class WGPURayTracePass {
   }
 
   setBackground(background?: SceneBackground) {
+    this._pathGuiding?.invalidate();
     this._rtUniform.views.backgroundMapTransform.set(backgroundMapTransform(background));
     this._rtUniform.views.backgroundMapRotation.set(backgroundMapRotation(background));
     this._constants.USE_BACKGROUND = !!background;
@@ -3215,6 +3233,7 @@ class WGPURayTracePass {
   }
 
   setLights(lights: SceneLight[]) {
+    this._pathGuiding?.invalidate();
     const analyticLights = lights.filter(
       (light) =>
         light.type === 'DirectionalLight' ||

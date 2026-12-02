@@ -36,6 +36,7 @@ try {
       training: suite === 'training' ? spatial() : undefined,
       query: 'window.runOpenPGLQuery()',
       recording: 'window.runOpenPGLRecording()',
+      online: 'window.runOpenPGLOnlineSmoke()',
       bias: 'window.runPathGuidingBiasTests()',
       'bias-extended': 'window.runPathGuidingBiasTests(false, true)',
       'bias-online': 'window.runPathGuidingBiasTests(true)',
