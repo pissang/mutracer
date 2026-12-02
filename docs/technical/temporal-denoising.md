@@ -41,8 +41,13 @@ original radius when reflection motion is enabled.
 
 The interactive window carries normalized HDR and effective weight across a
 validated previous-frame tap in the same epoch. It seeds history from current
-radiance after a cut. Mixed hit coverage disables feedback because the center
-ray and the jittered beauty ray may see different surfaces.
+radiance after a cut. For mixed hit coverage, the viewer can carry a separate
+estimate of the center-ray surface from the previous frame. It searches within
+3 × 3 at the projected location and checks surface identity, material revision,
+normal, and depth. Nearer foreground and lighting changes prevent the carry.
+The estimate decays across mixed samples. The current image still resolves with
+a direct tap and keeps its original alpha. Fully covered frames can resume the
+estimate, and a direct mixed tap contributes only to the current image.
 
 The viewer uses a recursive weight cap of 16 up to 0.15 render pixels of
 reprojected motion per frame, tapering to 5 at 0.75 pixels. The same cap sets

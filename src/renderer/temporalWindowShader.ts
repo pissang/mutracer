@@ -591,6 +591,7 @@ export const mixedWindowWGSL = createMixedWindowWGSL(false);
 export interface InteractiveWindowOptions {
   _stationaryHistoryWeight?: number;
   _fillEdges?: boolean;
+  _carryMixedHistory?: boolean;
 }
 
 const interactiveEdgeFillWGSL = /* wgsl */ `
@@ -636,11 +637,44 @@ fn fillInteractiveEdge(x: vec2i, pos: vec4f, center: vec3f, sum: vec4f, color: v
 }
 `;
 
+const interactiveMixedHistoryWGSL = /* wgsl */ `
+// Carry a separate estimate of the center-ray surface across a mixed beauty
+// sample. Never use the mixed color to build that estimate.
+fn carryMixedHistory(x: vec2i, q: vec3f, nearest: vec2i) -> vec4f {
+  let nearestDepth = surface(nearest,p.source,0u).w;
+  if (nearestDepth > .0001 && nearestDepth < q.z * .985) { return vec4f(0.); }
+  let key = textureLoad(ids,x,i32(p.current),0);
+  let normal = guideAt(q.xy,p.source,1u,key.xyz,revisionAt(x,p.current));
+  if (normal.w <= 0.) { return vec4f(0.); }
+
+  var bestDistance = .75;
+  var history = vec4f(0.);
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let at = nearest + vec2i(dx,dy);
+      if (!inFrame(vec2f(at))) { continue; }
+      let offset = vec2f(at)-q.xy;
+      let distance = dot(offset,offset);
+      if (distance >= bestDistance || any(textureLoad(ids,at,i32(p.source),0) != key) ||
+          (frameFlags(at,p.source) & NEARER_FOREGROUND) != 0u) { continue; }
+      let guide = textureLoad(surfaces,at,i32(p.source*2u),0);
+      if (dot(guide.xyz,normal.xyz) < .97 || abs(guide.w-q.z) > .006*q.z) { continue; }
+      let prior = previousWindow[u32(at.y)*p.size.x+u32(at.x)];
+      if (prior.a <= 0.) { continue; }
+      bestDistance = distance;
+      history = vec4f(prior.rgb,min(prior.a,2.)*.5);
+    }
+  }
+  return history;
+}
+`;
+
 // Seed and resolve the one-frame pass in place. A second pass touches only
 // smooth metals, which use direct taps and never feed the recursive state.
 export function createInteractiveWindowWGSL(recursive: boolean, options: InteractiveWindowOptions = {}) {
   const stationaryHistoryWeight = options._stationaryHistoryWeight ?? 0;
   const fillEdges = recursive && options._fillEdges;
+  const carryMixed = recursive && options._carryMixedHistory;
   const historyCap = stationaryHistoryWeight > 0
     ? `max(f32(p.radiusMax),f32(${stationaryHistoryWeight}))` : 'f32(p.radiusMax)';
   return /* wgsl */ `${createWindowBindingsAndGeometry(true)}
@@ -649,8 +683,9 @@ ${recursive ? /* wgsl */ `
 @group(0) @binding(11) var<storage, read> previousWindow: array<vec4f>;
 @group(0) @binding(12) var<storage, read_write> currentWindow: array<vec4f>;
 ` : ''}
-${fillEdges ? interactiveEdgeFillWGSL : ''}
-fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool) -> vec4f {
+${fillEdges ? interactiveEdgeFillWGSL : ''}${carryMixed ? interactiveMixedHistoryWGSL : ''}
+fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${carryMixed ?
+  ', carried: ptr<function, vec4f>, mixedDirect: ptr<function, bool>' : ''}) -> vec4f {
   let countCoverage = (p.mode & 64u) != 0u;
   if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
     atomicAdd(&rejects[1],1u);
@@ -661,7 +696,11 @@ fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool) -> vec4
   let q = path.xyz;
   let nearest = clamp(vec2i(floor(q.xy+.5)),vec2i(0),vec2i(p.size)-1);
   let reason = rejection(x,q,nearest,true);
-  var tap = HistoryTap(nearest,0.);
+${carryMixed ? /* wgsl */ `  if (!useRecursive && (p.mode & (256u | 16u)) == 256u && hitCoverage(x,p.current) < .98 &&
+      (frameFlags(x,p.current) & NEARER_FOREGROUND) == 0u && reason != 3u && reason != 4u) {
+    *carried = carryMixedHistory(x,q,nearest);
+  }
+` : ''}  var tap = HistoryTap(nearest,0.);
   if (reason == 0u) { tap.support = footprintWeight(x,q.xy,nearest,q.z); }
   if (reason >= 5u || (reason == 0u && tap.support < 1.)) { tap = recoverTap(x,pos,q,tap); }
   if (tap.support <= 0. || overflowMissing(tap.at,p.source)) { return vec4f(0); }
@@ -681,7 +720,9 @@ ${stationaryHistoryWeight > 0 ? /* wgsl */ `      // Reprojection in render pixe
       // original decay. Use the longer tent span for the recursive tap.
       weight *= min(previous.a,cap)*(cap/(cap+1.))/(radius/(radius+1.));` :
       '      weight *= previous.a;'}
-    }
+    }${carryMixed ? ` else {
+      *mixedDirect = hitCoverage(tap.at,p.source) < .98;
+    }` : ''}
   }
 ` : ''}  return vec4f(rgb*weight,weight);
 }
@@ -696,13 +737,14 @@ ${stationaryHistoryWeight > 0 ? /* wgsl */ `      // Reprojection in render pixe
 
   let pos = surface(x,p.current,0u);
   let center = loadRadiance(x,p.current,p.size.x);
-  // Mixed silhouettes can contain another surface's radiance even when the
-  // center ray reprojects correctly. Use only a direct tap at those pixels.
+  // Feed back the beauty sample only when its coverage agrees with the center hit.
   let useRecursive = !smoothMetal && pos.w > .0001 && !overflowMissing(x,p.current) && hitCoverage(x,p.current) >= .98;
-  var sum = vec4f(center.rgb,1.);
+${carryMixed ? `  var carried = vec4f(0.);
+  var mixedDirect = false;
+` : ''}  var sum = vec4f(center.rgb,1.);
   if (p.stage == 1u) { sum = total[index]; }
   if (p.delta < 0) {
-    sum += interactiveTap(x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive);
+    sum += interactiveTap(x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive${carryMixed ? ',&carried,&mixedDirect' : ''});
   }
   let color = sum.rgb/sum.a;
 ${fillEdges ? /* wgsl */ `  // Fill thin gaps in history for the denoiser input. Keep the recursive
@@ -714,7 +756,11 @@ ${fillEdges ? /* wgsl */ `  // Fill thin gaps in history for the denoiser input.
   output[index] = vec4f(filtered,center.a);` : '  output[index] = vec4f(color,center.a);'}
   if (p.stage == 0u) {
     total[index] = sum;
-${recursive ? `    currentWindow[index] = vec4f(color,select(0.,min(sum.a,${historyCap}),useRecursive));\n` : ''}  }
+${carryMixed ? /* wgsl */ `    // A direct mixed tap may affect this frame's output but must never feed back.
+    let accumulated = vec4f(color,min(sum.a,${historyCap}));
+    let coveredHistory = select(accumulated,vec4f(center.rgb,1.),mixedDirect);
+    currentWindow[index] = select(carried,coveredHistory,useRecursive);
+` : recursive ? `    currentWindow[index] = vec4f(color,select(0.,min(sum.a,${historyCap}),useRecursive));\n` : ''}  }
 }
 `;
 }

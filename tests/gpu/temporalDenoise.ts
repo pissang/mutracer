@@ -296,6 +296,7 @@ async function run() {
     await exerciseRecursiveHistory(device);
     await exerciseRecursiveHistory(device, 8);
     await exerciseInteractiveEdgeFill(device);
+    await exerciseMixedInteractiveHistory(device);
     await exerciseRecursiveBoundaries(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
     await exerciseLightingConfidence(device);
@@ -699,6 +700,54 @@ async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeig
         `Recursive tap at frame ${frame} was ${data[0]}, expected ${expected}`);
       previousWeight = 1 + vote;
       previousColor = expected;
+    }
+  } finally {
+    window.dispose();
+    fixture.dispose();
+  }
+}
+
+async function exerciseMixedInteractiveHistory(device: GPUDevice) {
+  const size = 8, radius = 2;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixture = await createTestWindow(device, size, size, 3);
+  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
+    {_carryMixedHistory: true});
+  const fill = (value: number[]) => {
+    const data = new Float32Array(size * size * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  const green = [0, 1, 0, 1], red = [1, 0, 0, 1], black = [0, 0, 0, 1];
+  const frames = [
+    {id: 1, coverage: 1, raw: green, expected: green},
+    {id: 1, coverage: .5, raw: red, motion: .6, expected: red},
+    {id: 1, coverage: 1, raw: black, expected: [0, .25, 0, 1]},
+    {id: 2, coverage: .5, raw: red, expected: red},
+    {id: 2, coverage: 1, raw: green, expected: [.4, .6, 0, 1]},
+    {id: 2, coverage: 1, raw: black, expected: [0, .4, 0, 1]},
+  ];
+  const center = (3 * size + 3) * 4;
+  try {
+    for (const [index, frame] of frames.entries()) {
+      const hdr = fill(frame.raw);
+      const roughness = fill([.5, 0, 0, frame.coverage]);
+      if (index === 0) {
+        // The next projection rounds to this mixed neighbor. The search must
+        // carry the clean estimate from the adjacent texel at the center.
+        hdr.set(red, center + 4);
+        roughness[center + 7] = .5;
+      }
+      await fixture.upload(index, meta, {
+        hdr, roughness, id: new Uint32Array(size * size * 4).fill(frame.id),
+        centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]),
+        motion: fill([frame.motion ?? 0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1]),
+      });
+      const output = await window.filter(index, index > 0 ? [index - 1] : [], false, radius, radius);
+      const actual = new Float32Array(await window.read(output)).subarray(center, center + 4);
+      check(actual.every((value, channel) => Math.abs(value - frame.expected[channel]) < 1e-6),
+        `Unexpected mixed-coverage feedback at frame ${index}: ${actual} vs ${frame.expected}`);
     }
   } finally {
     window.dispose();
