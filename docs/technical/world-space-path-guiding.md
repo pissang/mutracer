@@ -1,68 +1,78 @@
 # WebGPU world-space path guiding
 
-The development viewer enables the experiment with `?_pathGuiding=4` or
-`?_pathGuiding=8`. Both interactive preview and final rendering use the same
-world-space grid within an Engine. The default is off.
+The development viewer enables the two-lobe guide with `?_pathGuiding=vmf`.
+The values `4`, `6` and `8` enable a cosine histogram of that width.
+Interactive preview and final rendering share one world-space grid per Engine.
+Guiding is off by default.
 
 ## Sampling and PDFs
 
-A spatial cell stores an incident-radiance histogram with 16 or 64 equal
-solid-angle bins. The equal-area octahedral parameterization maps each bin to
-a square patch. Sample the row and column by their weights and use the
-residuals to place the sample uniformly in the selected patch. The solid-angle
-PDF is the bin's probability multiplied by `binCount / (4π)`.
-[Clarberg's equal-area mapping](https://fileadmin.cs.lth.se/graphics/research/papers/2008/simdmapping/clarberg_simdmapping08_preprint.pdf)
+Guiding applies to diffuse-dominant opaque RGB surfaces in the first two
+bounces, with a further bounce available for tracing the chosen direction.
+At two bounces the preview guides the first surface.
 
-Eligible vertices are diffuse-dominant opaque RGB surface events in the first
-one or two bounces. A two-bounce preview guides only the first surface.
-At an eligible vertex, a dedicated Sobol dimension selects between the
-existing BSDF and the histogram. Guiding draws use the full unit interval
-for both selection and CDF sampling. Either choice uses the weighted sum
-of both PDFs. Next-event estimation uses this same mixture as its
-competing continuation density. Light hits use the saved continuation density
-for analytic emitters, emissive geometry and the environment. Guided
-directions outside the shading hemisphere contribute zero and end that
-continuation. [Veach, Chapter 9, §9.2.4](https://graphics.stanford.edu/papers/veach_thesis/)
+The BSDF branch covers the shading hemisphere even when the guide's normal
+bucket and the shading normal differ. A guide draw outside the BSDF support
+contributes zero. Next-event estimation and subsequent emitter hits use the
+same mixture PDF as the sampled continuation. Sobol, ZSobol and random draws
+use the interval `[0, 1 - 2^-24]`.
+[Veach on multiple importance sampling](https://graphics.stanford.edu/papers/veach_thesis/)
+
+The default internal proposal is a mixture of two von Mises–Fisher lobes.
+Each lobe stores a unit mean direction, a mean resultant length and a mass.
+The resultant length determines concentration. A draw selects a lobe by its
+mass and inverts its polar CDF. The two normalized spherical densities are
+weighted by the same probabilities when evaluating the mixture.
+[Ruppert, Herholz and Lensch on spherical mixture guiding](https://doi.org/10.1145/3386569.3392421)
+
+The optional histogram uses the hemisphere around the geometric normal
+bucket. The concentric disk map and cosine lift give each bin the same
+projected solid angle. The solid-angle PDF in bin `i` is
+`binCount * prob[i] * cos(thetaAxis) / π`. Directions on the opposite
+hemisphere have zero guide density. The row and column draws reuse their CDF
+residuals to locate the sample inside the bin.
+[Shirley and Chiu's concentric map](https://doi.org/10.1080/10867651.1997.10487479)
 
 ## Spatial reuse and training
 
-The default 65,536-slot table reserves 8,192 slots for coarse cells and
-57,344 for fine cells. Coarse cells have four times the fine cell edge length.
-Distance selects the spatial level. The dominant axis of the view-facing
-geometric normal distinguishes opposite sides of a surface. The lookup tries
-the fine cell, then the coarse parent if the fine distribution is cold.
+The default table has 32,768 slots. One eighth is reserved for coarse cells,
+whose edges are four times the length of their fine counterparts. Distance
+from the camera determines the spatial level. The default 26 normal buckets
+cover the face, edge and corner directions of a cube. They keep opposite
+sides of thin surfaces separate. A ready fine cell supplies the proposal.
+A ready coarse parent can supply it while the fine cell warms up.
 
-Each eligible path records throughput and radiance after the vertex's direct
-lighting. At path termination the radiance difference divided by the recorded
-throughput estimates the suffix incident radiance. Only this observation is
-bounded and quantized. The trace writes observations to fine cells. After
-the final tile, an aggregation dispatch adds the fine observations to their
-coarse parents. A second dispatch freezes the new PDFs and clears the
-observations. Early observations form a running mean. An exponential moving
-average then tracks new observations, with a uniform floor for exploration.
+Training estimates incident radiance by dividing the path contribution after
+the vertex's direct lighting by the throughput leaving that vertex. At the
+end of the sample, a GPU pass adds fine-cell observations to their parents.
+A second pass combines the new statistics with decayed history and freezes
+the distributions for the next trace.
 
-Camera motion and render restarts preserve the grid. Committed scene, light
-or environment edits clear it before the next guided trace. Inactive slots
-expire after 96 updates. The grid remains a sampling proposal throughout its
-lifetime, so a stale distribution can raise variance while the traced scene
-determines all radiance.
+- The spherical mixture assigns each observation to the closest lobe mean. Each
+  observation contributes directional moments weighted by incident radiance
+  times the bucket cosine divided by the continuation mixture PDF.
+- The histogram stores sums and counts per bin. Its frozen bin means and
+  effective counts use half precision. Unobserved bins use the mean of observed
+  bins, and a small positive floor permits continued exploration.
+
+Both proposals reduce their sampling share under diffuse, nearly uniform
+illumination and increase it with directional concentration and accumulated
+history. The mixing probability reaches at most 0.65 with default settings.
+
+Camera motion and render restarts preserve the grid. Committed edits to the
+scene, lights or environment clear it before the next trace. Inactive slots
+expire after 96 updates. A stale proposal can increase variance until refreshed.
 
 ## Resource costs
 
-The table consumes 15.25 MiB with 4×4 bins or 53.75 MiB with 8×8 bins.
-Guiding needs ten storage bindings per compute stage with the texture atlas.
-Bindless material metadata and reflected radiance each raise that requirement
-by one. WebGL 2, spectral and caustic variants, and devices below the binding or
-buffer-size limits use the baseline trace. Larger histograms can resolve
-narrower illumination directions and increase memory traffic. Whether the
-sample savings pay for lookup, training and aggregation depends on the scene
-and the sample budget.
+At 32,768 slots the spherical mixture uses 2.38 MiB. The 4×4, 6×6 and 8×8
+histograms use 7.75, 15.50 and 26.25 MiB respectively. Doubling the capacity
+doubles those allocations. Guiding needs ten storage bindings with the texture
+atlas. Bindless material metadata and reflected radiance each add one.
+WebGL 2, spectral and caustic variants, and devices below the binding or
+buffer-size limits use the baseline trace.
 
-## Compatibility with legacy sampling
-
-The existing BSDF and light samplers remap several variates away from the
-unit-interval endpoints. Their PDFs use the full-domain formulas. Changing
-the continuation mixture can therefore change the energy error from those
-legacy proposals, even when the histogram PDF matches its own sampler.
-The fixed-distribution comparison with the unchanged baseline is the gate
-for evaluating a new guiding revision.
+Lookup, training and aggregation add GPU work. The number of samples saved
+depends on how strongly indirect illumination varies with direction and how
+many samples have reached a cell. A nonzero per-sample radiance clamp can
+change the average brightness when guiding changes the sample distribution.
