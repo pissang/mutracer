@@ -159,7 +159,7 @@ fn coc(depth:f32, frame:u32)->f32 {
 export const directGeometryWGSL = createDirectGeometryWGSL();
 
 // Direct temporal window. Each neighbor is projected once into the current frame.
-const createWindowBindingsAndGeometry = (motionPrefix = false) => /* wgsl */ `
+const createWindowBindingsAndGeometry = (motionPrefix = false, interactive = false) => /* wgsl */ `
 struct Params { size: vec2u, current: u32, source: u32, delta: i32, symmetric: u32, stage: u32, mode: u32, radiusMin: u32, radiusMax: u32 }
 struct Camera { vp: mat4x4f, lens: vec4f }
 ${temporalOverflowWGSL}
@@ -180,7 +180,11 @@ fn surfaceMaterial(at: vec2i) -> vec3f {
 }
 fn surfaceRadius(radius: f32, material: vec3f) -> f32 {
   if (material.y <= METALLIC_THRESHOLD || material.x >= .24) { return radius; }
-  return (radius + 1.) * smoothstep(.05, .24, material.x) - 1.;
+${interactive ? `  // A short surface-aligned history reduces single-sample noise while
+  // limiting how far a moving reflection can trail its current position.
+  let shortHistory = min(radius, 2.);
+  return max(shortHistory, (radius + 1.) * smoothstep(.05, .24, material.x) - 1.);` :
+    '  return (radius + 1.) * smoothstep(.05, .24, material.x) - 1.;'}
 }
 
 ${motionPrefix ? createDirectGeometryWGSL(motionPrefixWGSL) : directGeometryWGSL}
@@ -556,7 +560,7 @@ fn loadNormal(at: vec2i, slot: u32) -> vec3f {
 
 // The native supplemental-sampling control can count the center at its actual
 // sample count regardless of coverage, matching a center-only supplement.
-export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, interactive = false, motionPrefix = false) => /* wgsl */ `${createWindowBindingsAndGeometry(motionPrefix)}
+export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, interactive = false, motionPrefix = false) => /* wgsl */ `${createWindowBindingsAndGeometry(motionPrefix, interactive)}
 ${diagnostics ? windowDiagnosticsWGSL : ''}${guides ? windowGuidesWGSL : ''}${recoverHistoryWGSL(!!sampleTileSize || diagnostics)}${silhouetteConfidenceWGSL}
 ${sampleTileSize ? /* wgsl */ `
 @group(0) @binding(${11 + (guides ? 3 : 0) + (reflections ? 3 : 0)}) var<storage, read> sampleTiles: array<u32>;

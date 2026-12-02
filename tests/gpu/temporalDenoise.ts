@@ -292,6 +292,7 @@ async function run() {
     const overflowResult = await exerciseFullOverflow(device);
     const floatingPostResult = await exerciseFloatingPostCodes(device);
     const materialAcceptanceResult = await exerciseMaterialAcceptance(device);
+    await exerciseInteractiveMirrorHistory(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
     await exerciseLightingConfidence(device);
     await exerciseFocusPull(device);
@@ -623,6 +624,40 @@ async function exerciseMaterialAcceptance(device: GPUDevice) {
     check(rough === pixels, 'A rough metal lost its full surface window');
     return {materialId: 212, diffuse, nearMirror, tapered, rough};
   } finally { window.dispose(); }
+}
+
+async function exerciseInteractiveMirrorHistory(device: GPUDevice) {
+  const size = 8, pixels = size * size;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixture = await createTestWindow(device, size, size, 4);
+  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, 3);
+  const fill = (value: number[]) => {
+    const data = new Float32Array(pixels * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  try {
+    const colors = [[8, 0, 0, 1], [0, 0, 6, 1], [0, 3, 0, 1], [0, 0, 0, 1]];
+    for (const [i, color] of colors.entries()) {
+      await fixture.upload(i, meta, {hdr: fill(color), id: new Uint32Array(pixels * 4).fill(1),
+        centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]), roughness: fill([0, 1, 0, 1]),
+        motion: fill([0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
+    }
+    const readRgb = async (radius: number) => {
+      const output = await window.filter(3, [2, 1, 0], false, radius, radius);
+      return [...new Float32Array(await window.read(output)).subarray(0, 3)];
+    };
+    const two = await readRgb(3);
+    const one = await readRgb(1);
+    check(two.every((value, i) => Math.abs(value - [0, 1, 1][i]) < 1e-6),
+      'An interactive mirror should reuse only two validated surface taps: ' + two);
+    check(one.every((value, i) => Math.abs(value - [0, 1, 0][i]) < 1e-6),
+      'An interactive mirror exceeded the configured history radius: ' + one);
+  } finally {
+    window.dispose();
+    fixture.dispose();
+  }
 }
 
 async function exerciseFocusPull(device: GPUDevice) {
