@@ -214,6 +214,7 @@ kbd { font: 10px var(--cv-mono); color: var(--cv-text-4); }
 /* ---------- Viewport ---------- */
 .viewport { position: relative; overflow: hidden; background: var(--cv-workspace); container-type: inline-size; }
 .viewport__canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.viewport__handoff { pointer-events: none; }
 .viewport-bottom { position: absolute; inset: auto 12px 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .viewport-bottom > * { pointer-events: auto; }
 .viewport-bottom > .float, .viewport-bottom > .credit, .viewport-footer > .float { position: static; translate: none; }

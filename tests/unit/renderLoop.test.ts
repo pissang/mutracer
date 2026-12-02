@@ -14,6 +14,23 @@ class Source extends Sync {
 afterEach(() => {vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();});
 
 describe('RenderLoop selection and presentation', () => {
+  it('accumulates behind a held canvas image and presents a finished final after release', () => {
+    const {engine, operations} = renderFixture();
+    const loop = new RenderLoop(engine, {final: {maxSamples: 3}, preview: false});
+    loop.tick();
+    const before = operations.filter(operation => operation.kind === 'present').length;
+    const held = vi.fn(() => undefined);
+    loop._setTickPresenter(held);
+    for (let i = 0; i < 5; i++) loop.tick();
+    expect(loop.final.samples).toBe(3);
+    expect(held).toHaveBeenCalledWith(loop.final);
+    expect(operations.filter(operation => operation.kind === 'present')).toHaveLength(before);
+    loop._setTickPresenter();
+    loop.tick();
+    expect(operations.filter(operation => operation.kind === 'present')).toHaveLength(before + 1);
+    loop.dispose(); engine.dispose();
+  });
+
   it('uses an 80 ms adaptive preview budget with an independent final budget', () => {
     const {engine} = renderFixture(); const loop = new RenderLoop(engine);
     expect(loop.preview!.timeBudgetMs).toBe(80);

@@ -48,6 +48,7 @@ export default class RenderLoop {
   /** Render whose next presentation is waiting for a complete preview frame. */
   private _previewFrameOwner?: Render;
   private _presented?: Render;
+  private _tickPresenter?: (render: Render) => Render | undefined;
   private _inferenceHoldStart?: number;
   private _lastError?: Error;
   private _finishedImage?: string;
@@ -99,8 +100,17 @@ export default class RenderLoop {
     if (status !== this._status) { const previous = this._status; this._status = status; this._events.emit('status', {status, previous}); }
     return status;
   }
-  private _present(render: Render): Render | undefined {
-    const shown = this.display.present(render);
+  /** @internal Lets an integration retain a canvas image while ticks refine a render. */
+  _setTickPresenter(presenter?: (render: Render) => Render | undefined) {
+    this._tickPresenter = presenter;
+    if (presenter) {
+      // Presentation belongs to the image already supplied by the integration.
+      this._previewFrameOwner = undefined;
+      this._presented = undefined;
+    }
+  }
+  private _present(render: Render, manual = false): Render | undefined {
+    const shown = !manual && this._tickPresenter ? this._tickPresenter(render) : this.display.present(render);
     if (shown) this._presented = shown;
     return shown;
   }
@@ -175,7 +185,7 @@ export default class RenderLoop {
     }
     const motion = this._motion;
     const imageState = loopImageState(this.final, this.display);
-    if (idle && current === this.final && this.status === 'finished' && this.final.status === 'finished' && imageState === this._finishedImage && (!motion || motion.phase === 'settled')) return this.status;
+    if (idle && current === this.final && this._presented === current && this.status === 'finished' && this.final.status === 'finished' && imageState === this._finishedImage && (!motion || motion.phase === 'settled')) return this.status;
     // Invalidate a completed filter before refinement when display settings changed.
     if (this.status === 'finished' && imageState !== this._finishedImage && this.final.samples > 0) this._present(this.final);
     // Motion describes successive images. One unchanged image retires the last
@@ -247,7 +257,7 @@ export default class RenderLoop {
         this._setStatus(progress.stage === 'denoising' ? 'denoising' : this.final.status);
         options.onProgress?.(progress);
       }});
-      this._present(this.final); this._setStatus('finished'); return result;
+      this._present(this.final, true); this._setStatus('finished'); return result;
     } catch (error) {this._setStatus('error'); throw error;}
     finally {this._busy = false; this._schedule();}
   }

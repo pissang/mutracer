@@ -40,7 +40,8 @@ it('replaces a resized history after preparation and disposes a pending history 
 
 it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $name', async row => {
   const {engine} = renderFixture({backend: 'webgpu'});
-  const preview = new TemporalPreview(engine);
+  const onPresented = vi.fn();
+  const preview = new TemporalPreview(engine, onPresented);
   const config: TemporalPreviewConfig = {
     resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, denoiser: null,
@@ -55,7 +56,7 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
     yield {index: 0} as TemporalFrame;
   });
   const cut = vi.spyOn(TemporalDenoiser.prototype, 'cut');
-  const present = vi.spyOn(engine.display, 'present').mockReturnValue(undefined);
+  const present = vi.spyOn(engine.display, 'present').mockReturnValue({index: 0} as TemporalFrame);
   try {
     await preview.prepare(config);
     const pending = preview.step(config);
@@ -70,10 +71,12 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
     await expect(pending).resolves.toBe(false);
     expect(cut).not.toHaveBeenCalled();
     expect(present).not.toHaveBeenCalled();
+    expect(onPresented).not.toHaveBeenCalled();
     await preview.prepare(config);
     await preview.step(config);
     expect(cut).toHaveBeenCalledTimes(row.retainHistory ? 1 : 0);
     expect(present).toHaveBeenCalledTimes(1);
+    expect(onPresented).toHaveBeenCalledTimes(1);
     expect(prepare).toHaveBeenCalledTimes(row.retainHistory ? 1 : 2);
   } finally {
     for (const spy of [prepare, push, drain, cut, present]) spy.mockRestore();

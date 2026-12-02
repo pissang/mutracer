@@ -74,6 +74,13 @@
     {"name": "shot reset", "invalidation": "reset", "retainHistory": false},
     {"name": "canvas resize", "invalidation": "resize", "retainHistory": false}
   ],
+  "temporalHandoff": [
+    {"name": "wait for the first filtered frame", "filter": true, "maxSamples": 16, "events": ["preview", "raw", "filtered"], "presented": [false, false, true]},
+    {"name": "wait for four raw samples", "filter": false, "maxSamples": 16, "events": ["raw", "three", "four"], "presented": [false, false, true]},
+    {"name": "honor a lower sample limit", "filter": false, "maxSamples": 2, "events": ["raw", "two"], "presented": [false, true]},
+    {"name": "release a render at the deadline", "filter": true, "maxSamples": 16, "events": ["raw", "timeout"], "presented": [false, true]},
+    {"name": "release a stale render without displaying it", "filter": true, "maxSamples": 16, "events": ["staleTimeout", "complete"], "presented": [false, true]}
+  ],
   "interactiveTemporalOidn": [
     {"name": "interactive small model", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "wholeImage": true},
     {"name": "large interactive preview", "width": 1472, "height": 1504, "model": "small", "preferWholeImage": true, "wholeImage": false},

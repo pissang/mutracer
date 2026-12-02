@@ -30,7 +30,7 @@ export class TemporalPreview {
   private preparation?: Promise<void>;
   private disposed = false;
 
-  constructor(private readonly engine: Engine) {
+  constructor(private readonly engine: Engine, private readonly onPresented?: () => void) {
     this.render = new Render(engine, {resolutionScale: .5, maxSamples: 1, bounces: 2, bevel: false,
       dispersionWavelengths: 1, directLightCandidates: 2});
   }
@@ -94,7 +94,10 @@ export class TemporalPreview {
           if (this.disposed) break;
           if (this.cutPending || !this.shot || canPresent?.() === false) continue;
           stage?.('present');
-          shown = !!this.engine.display.present(frame) || shown;
+          if (this.engine.display.present(frame)) {
+            shown = true;
+            this.onPresented?.();
+          }
         }
       }
       // Bound GPU work even for a discarded frame or a history without OIDN.

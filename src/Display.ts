@@ -180,6 +180,11 @@ export default class Display {
     this._onPresent?.(selected);
     return selected;
   }
+  /** @internal Snapshots the most recently presented SDR pixels. */
+  _readPresentedSDR() {
+    return this.engine._readPresentedImage()?.then(image => presentationImageData(image));
+  }
+
   /** Encodes the display chain at its final dimensions (default render dimensions), cropping fixed renders before passes using these settings; leaves the display canvas unchanged. */
   async toBlob(render: Render | TemporalBlobFrame, options: BlobOptions = {}): Promise<Blob> {
     if ('_temporalFrame' in render) {
@@ -193,10 +198,14 @@ export default class Display {
     const canvas = createCanvas(image.width, image.height, 'convertToBlob' in this.canvas);
     const context = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context) throw new Error('The image encoding context is not available.');
-    const bytes = new Uint8ClampedArray(image.data.length);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.round(Math.min(1, Math.max(0, image.data[i])) * 255);
-    context.putImageData(new ImageData(bytes, image.width, image.height), 0, 0);
+    context.putImageData(presentationImageData(image), 0, 0);
     if ('convertToBlob' in canvas) return canvas.convertToBlob({type: options.type ?? 'image/png', quality: options.quality});
     return new Promise((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error('The image could not be encoded')), options.type ?? 'image/png', options.quality));
   }
+}
+
+function presentationImageData(image: {width: number; height: number; data: Float32Array}) {
+  const bytes = new Uint8ClampedArray(image.data.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = Math.round(Math.min(1, Math.max(0, image.data[i])) * 255);
+  return new ImageData(bytes, image.width, image.height);
 }

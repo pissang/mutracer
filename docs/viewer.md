@@ -146,8 +146,13 @@ the setting's supported range. Colors use URL-encoded hex, for example
 interactive [temporal denoiser](temporal-denoising.md) at
 `previewMaxResolutionScale`. The regular preview remains available while
 temporal preview prepares. A 736 × 752 preview budgets about 339 MB of GPU memory
-for temporal history and scratch space. Ground shadows are absent during
-temporal preview and return when the view settles.
+for temporal history and scratch space. After motion stops, the last temporal
+image stays visible while the final render accumulates. Final rendering takes
+over after the first denoised result. Without intermediate denoising, it takes
+over after four samples or the configured sample limit, whichever comes first.
+After 0.8 seconds of final rendering, the next available final image can take
+over. SDR views with an opaque background briefly fade into the final image
+when reduced motion is off. Ground shadows return with the final render.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.

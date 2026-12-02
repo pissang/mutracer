@@ -77,6 +77,10 @@ const AUTOFOCUS_SETTLE_MS = 160;
 /** Interval of continuous autofocus while the scene or the view keeps moving. */
 const AUTOFOCUS_TRACK_MS = 280;
 
+const TEMPORAL_HANDOFF_MAX_MS = 800;
+const TEMPORAL_HANDOFF_RAW_SAMPLES = 4;
+const TEMPORAL_HANDOFF_FADE_MS = 160;
+
 /**
  * Owns the MuTracer renderer, the Three.js source scene and the render loop.
  * Reads settings from the store and publishes stats, tree and selection to it;
@@ -150,6 +154,10 @@ export class WebEngine implements ViewerEngine {
   private temporalFailed = false;
   private temporalChange = -Infinity;
   private temporalContinuation?: ReturnType<typeof setTimeout>;
+  private temporalFrameOnCanvas = false;
+  private temporalHandoffDeadline?: number;
+  private temporalHandoffSnapshot?: HTMLCanvasElement | null;
+  private temporalFade?: {canvas: HTMLCanvasElement; animation: Animation};
   private materialXDefaults: Record<string, string> | null = null;
   private exporting = false;
   private exportAbort: AbortController | null = null;
@@ -238,7 +246,8 @@ export class WebEngine implements ViewerEngine {
       get active() { return !!get().animation?.playing || owner.pull !== null; }
     }(this.engine);
     this.loop = createRenderLoop(this.engine, {preview: this.preview, final: this.final, sync: [this.sync, this.viewSync]});
-    this.loop.select = ({changing}) => this.settings.previewEnabled && changing ? 'preview' : 'final';
+    this.loop.select = ({changing}) => this.temporalHandoffDeadline === undefined && this.settings.previewEnabled && changing
+      ? 'preview' : 'final';
     this.applySettings(this.settings, null);
     void this.engine.init().then(info => {
       if (this.disposed) return;
@@ -320,6 +329,7 @@ export class WebEngine implements ViewerEngine {
     this.materials.flush();
     cancelAnimationFrame(this.raf);
     clearTimeout(this.temporalContinuation);
+    this.clearTemporalHandoff();
     this.temporal?.dispose();
     this.unsubscribe();
     this.resizeObserver.disconnect();
@@ -561,6 +571,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private setModel(model: LoadedModel, edits: PendingEdits | null = null) {
+    this.clearTemporalHandoff();
     this.temporal?.cut();
     this.clearModel();
     this.model = model;
@@ -843,6 +854,7 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
+    if (this.temporalHandoffDeadline !== undefined || this.temporalFade) this.clearTemporalHandoff();
     const r = this.final, display = this.engine.display;
     if (this.engine instanceof NativeRenderHost && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
       const azimuth = THREE.MathUtils.degToRad(s.nativeKeyAzimuth), elevation = THREE.MathUtils.degToRad(s.nativeKeyElevation);
@@ -1810,6 +1822,7 @@ export class WebEngine implements ViewerEngine {
     if (this.exporting) throw new Error('A render is already running');
     const exr = type === EXR_MIME;
     this.frameTiming?.suspend();
+    this.clearTemporalHandoff();
     this.temporal?.reset();
     this.exporting = true; this.removeUpscale?.(); this.removeUpscale = undefined; this.exportAbort = new AbortController();
     const background = this.settings.background;
@@ -1935,6 +1948,7 @@ export class WebEngine implements ViewerEngine {
     const height = Math.max(1, Math.round(this.canvas.clientHeight * dpr));
     const size = this.engine.display.canvas;
     if (size.width !== width || size.height !== height) {
+      this.clearTemporalHandoff();
       this.temporal?.reset();
       this.engine.display.setSize(width, height);
     }
@@ -1974,6 +1988,7 @@ export class WebEngine implements ViewerEngine {
     }
     timing?.beginProgressive();
     const phase = this.loop.tick();
+    if (phase === 'error' && this.temporalHandoffDeadline !== undefined) this.clearTemporalHandoff();
     timing?.endProgressive(phase !== 'previewing' && phase !== 'converging' && phase !== 'denoising');
     this.publishLens(this.activeCamera());
     const shown = phase === 'previewing' ? this.preview : this.final;
@@ -2006,6 +2021,7 @@ export class WebEngine implements ViewerEngine {
     if (!enabled) this.temporal?.reset();
     if (this.temporal?.busy) return true;
     if (!enabled || this.awaitingFirstSample) {
+      if (this.temporalFrameOnCanvas || this.temporalFade) this.clearTemporalHandoff();
       this.setTemporalActive(false);
       return false;
     }
@@ -2016,17 +2032,27 @@ export class WebEngine implements ViewerEngine {
       denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
         maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,
     };
-    const temporal = this.temporal ??= new TemporalPreview(this.engine);
+    const temporal = this.temporal ??= new TemporalPreview(this.engine, () => this.noteTemporalPresentation());
     void temporal.prepare(config)?.catch(this.handleTemporalError);
     this.setTemporalActive(!temporal.preparing);
-    if (temporal.preparing) return false;
+    if (temporal.preparing) {
+      if (this.temporalFrameOnCanvas || this.temporalFade) this.clearTemporalHandoff();
+      return false;
+    }
     let changed: boolean;
     try {
       this.sync.update(); this.viewSync.update();
       changed = this.engine.update();
     } catch { return false; }
     if (changed || this.dragging || this.sync.active || this.viewSync.active) this.temporalChange = now;
-    if (now - this.temporalChange >= this.loop.idleMs) return false;
+    if (now - this.temporalChange >= this.loop.idleMs) {
+      if (this.temporalFrameOnCanvas && this.temporalHandoffDeadline === undefined) {
+        this.temporalHandoffDeadline = now + TEMPORAL_HANDOFF_MAX_MS;
+        this.captureTemporalHandoff();
+        this.loop._setTickPresenter(render => this.presentTemporalHandoff(render));
+      }
+      return false;
+    }
     clearTimeout(this.temporalContinuation);
     void temporal.step(config, this.frameTiming?.beginTemporal(), this.canPresentTemporal).then(shown => {
       if (shown && this.canPresentTemporal()) {
@@ -2047,6 +2073,80 @@ export class WebEngine implements ViewerEngine {
     // The display loop owns resize, animation sampling and final handoff.
     if (this.canPresentTemporal() && !document.hidden) this.tickTemporal(performance.now());
   };
+
+  private noteTemporalPresentation() {
+    if (this.temporalHandoffDeadline !== undefined || this.temporalFade) this.clearTemporalHandoff();
+    this.temporalFrameOnCanvas = true;
+  }
+
+  private presentTemporalHandoff(render: Render): Render | undefined {
+    if (render !== this.final || !render._complete) return;
+    const expired = performance.now() >= this.temporalHandoffDeadline!;
+    const ready = this.settings.denoise && this.settings.denoiseWhileConverging
+      ? render._denoisedSampleCount > 0
+      : render.samples >= Math.min(TEMPORAL_HANDOFF_RAW_SAMPLES, render.maxSamples);
+    if ((!ready || this.temporalHandoffSnapshot === undefined) && !expired) return;
+
+    const snapshot = this.temporalHandoffSnapshot;
+    const shown = this.engine.display.present(render);
+    if (shown === render) {
+      this.clearTemporalHandoff();
+      if (snapshot) {
+        this.canvas.after(snapshot);
+        const animation = snapshot.animate([{opacity: 1}, {opacity: 0}],
+          {duration: TEMPORAL_HANDOFF_FADE_MS, fill: 'both'});
+        this.temporalFade = {canvas: snapshot, animation};
+        void animation.finished.then(() => {
+          if (this.temporalFade?.canvas === snapshot) this.clearTemporalHandoff();
+        }, () => {});
+      }
+    }
+    return shown;
+  }
+
+  private captureTemporalHandoff() {
+    const canvas = this.canvas;
+    this.temporalHandoffSnapshot = null;
+    if (!canvas.isConnected || this.engine.display.hdrOutputEnabled || this.settings.background === 'transparent' ||
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+
+    // Read the completed display image before another target can replace it.
+    const pixels = this.engine.display._readPresentedSDR();
+    if (!pixels) return;
+    const deadline = this.temporalHandoffDeadline;
+    this.temporalHandoffSnapshot = undefined;
+    void pixels.then(image => {
+      if (this.temporalHandoffDeadline !== deadline) return;
+      const snapshot = document.createElement('canvas');
+      snapshot.width = image.width;
+      snapshot.height = image.height;
+      const context = snapshot.getContext('2d');
+      if (!context) {
+        this.temporalHandoffSnapshot = null;
+        return;
+      }
+      context.putImageData(image, 0, 0);
+      snapshot.className = 'viewport__canvas viewport__handoff';
+      snapshot.style.cssText = canvas.style.cssText;
+      snapshot.setAttribute('aria-hidden', 'true');
+      this.temporalHandoffSnapshot = snapshot;
+    }).catch(() => {
+      if (this.temporalHandoffDeadline === deadline) this.temporalHandoffSnapshot = null;
+    });
+  }
+
+  private clearTemporalHandoff() {
+    this.temporalFrameOnCanvas = false;
+    this.temporalHandoffSnapshot = undefined;
+    if (this.temporalHandoffDeadline !== undefined) {
+      this.temporalHandoffDeadline = undefined;
+      this.loop._setTickPresenter();
+    }
+    const fade = this.temporalFade;
+    this.temporalFade = undefined;
+    fade?.animation.cancel();
+    fade?.canvas.remove();
+  }
 
   private setTemporalActive(active: boolean) {
     if (active === this.temporalActive) return;

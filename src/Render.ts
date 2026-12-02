@@ -343,6 +343,8 @@ export default class Render {
   private get _current() { const inputs = this._engine._inputs; return inputs.scene === this._input.scene && inputs.camera === this._input.camera && !this._disposed; }
   /** @internal */ get _complete() { return this._current && !!this._target?.presentationComplete && !this._target.isFirstFrame() && this.samples > 0; }
   /** @internal */ get _presentable() { return this._complete && (!this._denoisePending || this._denoisedSamples > 0 || (this._schedule() === 'converged' && this.maxSamples > 1)); }
+  /** @internal Sample count represented by the current denoised image. */
+  get _denoisedSampleCount() { return this._current ? this._denoisedSamples : 0; }
   /** @internal Fixed export crop, applied before display passes. */ get _exportCrop() { return this._regionCrop ?? this._fixed; }
   /** @internal Explicit crop used for on-screen region presentation. */
   get _regionCrop() {
