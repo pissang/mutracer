@@ -25,6 +25,7 @@ export class TemporalPreview {
   private shot = '';
   private frame = 0;
   private running = false;
+  private cutPending = false;
   private preparation?: Promise<void>;
   private disposed = false;
 
@@ -68,6 +69,11 @@ export class TemporalPreview {
    */
   async step(config: TemporalPreviewConfig): Promise<boolean> {
     if (this.running || this.preparation || this.disposed || !this.temporal) return false;
+    const temporal = this.temporal;
+    if (this.cutPending) {
+      temporal.cut();
+      this.cutPending = false;
+    }
     this.running = true;
     try {
       const render = this.render;
@@ -77,12 +83,12 @@ export class TemporalPreview {
       render.caustics = config.caustics;
       // Independent sequences let the history average noise across frames.
       await render.converge({samples: config.samples, sampleSequenceOffset: this.frame++ * config.samples});
-      if (this.disposed) return false;
-      const temporal = this.temporal;
+      if (this.disposed || this.cutPending) return false;
       await temporal.push(render);
       let shown = false;
       for await (const frame of temporal.drain()) {
         if (this.disposed) break;
+        if (this.cutPending) continue;
         shown = !!this.engine.display.present(frame) || shown;
       }
       return shown;
@@ -92,11 +98,15 @@ export class TemporalPreview {
     }
   }
 
+  /** Starts a new history at a known camera or scene jump, keeping prepared resources. */
+  cut() { this.cutPending = true; }
+
   /** Discards the history; the next step starts a new one. */
   reset() {
     this.shot = '';
     if (this.running || this.preparation) return;
     this.temporal?.dispose(); this.temporal = undefined;
+    this.cutPending = false;
   }
 
   dispose() {

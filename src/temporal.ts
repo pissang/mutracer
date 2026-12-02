@@ -17,7 +17,7 @@ import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './tempor
 import {nextTemporalMemoryPlan, planTemporalMemory, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 
-const CAPTURE_AOVS = ['centerPosition', 'centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
+const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
 import {createComposePackWGSL,motionCoverageWGSL} from './renderer/temporalComposeShader.js';
 
 export type TemporalPixelKind = 'denoised' | 'accumulated';
@@ -204,7 +204,8 @@ export class TemporalDenoiser {
     if (this.attached === render) throw new Error('This render is already attached.');
     if (render.denoiser) console.warn('The attached render has its own denoiser; temporal capture ignores that result.');
     const custom = this.activeOptions.denoiser?.type === 'custom' ? this.activeOptions.denoiser.aovs ?? [] : [];
-    const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, ...custom])] as any, usesTemporalReflectionWindow(this.activeOptions),
+    const coverage = this.options.mode === 'offline' ? ['centerPosition' as const] : [];
+    const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, ...coverage, ...custom])], usesTemporalReflectionWindow(this.activeOptions),
       this.activeOptions.denoiser?.type === 'oidn');
     this.attached = render;
     this.detachRender = () => {
@@ -295,9 +296,8 @@ export class TemporalDenoiser {
         }, {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
           centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!},
           revisionEntries, input.reflection, input.centerRecords);
-        if (this.activeOptions.historyInvalidation === 'auto' && aovs.centerPosition && frame > 0 && this.activeOptions.historyRadius.max > 0 &&
+        if (auto && this.activeOptions.mode === 'offline' && aovs.centerPosition && frame > 0 && this.activeOptions.historyRadius.max > 0 &&
             this.previousFrameSequence === metadata.frameSequence - 1 && this.previousSceneRevision === metadata.sceneRevision &&
-            (this.activeOptions.mode === 'offline' || this.lightingRevisions[frame - 1] === metadata.lightingRevision) &&
             this.previousScene === metadata.scene && this.previousCameraSource === metadata.cameraSource &&
             this.epochs[frame - 1] === this.epoch &&
             await this.cameraCutCoverage(frame, aovs.centerPosition)) this.epoch++;
@@ -457,7 +457,7 @@ export class TemporalDenoiser {
 
   private async allocateResources(width: number, height: number, materialCount: number, endpointEligibility: boolean) {
     const device = this.engine.device!;
-    const {historyRadius, denoiser} = this.activeOptions;
+    const {historyRadius, denoiser, mode} = this.activeOptions;
     const accumulateGuides = usesTemporalGuideWindow(this.activeOptions);
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
@@ -465,7 +465,7 @@ export class TemporalDenoiser {
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
-      accumulateGuides, this.sampleTileSize, offAxis);
+      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive');
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);
@@ -477,10 +477,12 @@ export class TemporalDenoiser {
     }
     const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides)});
     this.composePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
-    const motionModule = device.createShaderModule({label: 'Temporal motion coverage', code: motionCoverageWGSL});
-    this.motionCoveragePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module: motionModule, entryPoint: 'main'}});
-    this.motionCoverageCounts = device.createBuffer({label: 'Temporal motion coverage counts', size: Math.ceil(width * height / 64) * 4,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+    if (mode === 'offline') {
+      const motionModule = device.createShaderModule({label: 'Temporal motion coverage', code: motionCoverageWGSL});
+      this.motionCoveragePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module: motionModule, entryPoint: 'main'}});
+      this.motionCoverageCounts = device.createBuffer({label: 'Temporal motion coverage counts', size: Math.ceil(width * height / 64) * 4,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+    }
     this.composeParams = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   }
 
@@ -544,7 +546,7 @@ export class TemporalDenoiser {
       readback.unmap();
       if (surfaces === 0) return true;
       this.engine.device!.queue.writeBuffer(this.window!.rejects, 0, new Uint32Array(16));
-      await this.window!.dispatch(frame, frame - 1, this.activeOptions.mode === 'offline', 1,
+      await this.window!.dispatch(frame, frame - 1, true, 1,
         this.activeOptions.historyRadius.min, this.activeOptions.historyRadius.max, false);
       const validation = new Uint32Array(await this.window!.read(this.window!.rejects, 64));
       const accepted = validation[0];
@@ -590,8 +592,13 @@ export class TemporalDenoiser {
       const i = this.nextWindow++;
       const radius = this.activeOptions.historyRadius.max;
       const neighbors = historyNeighbors(i, this.frames, this.activeOptions, radius).filter(j => this.epochs[j] === this.epochs[i]);
-      const output = await this.window!.filter(i, neighbors, this.activeOptions.mode === 'offline',
-        this.activeOptions.historyRadius.min, this.activeOptions.historyRadius.max, this.lightingRevisions);
+      const {mode, historyInvalidation, historyRadius} = this.activeOptions;
+      const window = this.window!, epoch = this.epochs[i];
+      const inspect = mode === 'interactive' && historyInvalidation === 'auto' && neighbors[0] === i - 1;
+      const output = await window.filter(i, neighbors, mode === 'offline', historyRadius.min, radius, this.lightingRevisions,
+        inspect ? (surfaces, accepted) => {
+          if (this.window === window && this.epoch === epoch && isTemporalCameraCut(surfaces, accepted)) this.epoch++;
+        } : undefined);
       const device = this.engine.device!;
       this.accumulated.set(i, copyBuffer(device, output, this.history.bytes, 'Temporal accumulated history'));
       this.packExternal(i, output);

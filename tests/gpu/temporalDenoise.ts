@@ -101,6 +101,27 @@ async function run() {
     await resized.converge({samples: 1, camera: cutCamera}); await sequence.push(resized);
     for await (const frame of sequence.flush()) { check((frame.index === 11 || frame.index === 12) && frame.width === 31 && frame.height === 16, 'Flush did not cut invalid motion, reallocate for new dimensions, or preserve the denoiser index'); await frame.readPixels(); }
     sequence.dispose(); resized.dispose();
+    const interactiveCut = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 2, postRadius: 0,
+      stabilizeSparkle: false, denoiser: null});
+    interactiveCut.attach(render);
+    try {
+      for (let i = 0; i < 4; i++) {
+        sequenceCamera.lookAt(i < 2 ? [0, 0, 0] : [0, 0, 10]);
+        engine.update();
+        await render.converge({samples: 1, sampleSequenceOffset: 100 + i});
+        await interactiveCut.push(render);
+        for await (const frame of interactiveCut.drain()) {
+          // The pixel read also lets the queued asynchronous coverage read complete.
+          await frame.readPixels();
+        }
+      }
+      const epochs: number[] = (interactiveCut as any).epochs;
+      check(epochs[0] === epochs[1] && epochs[1] === epochs[2] && epochs[3] > epochs[2],
+        'Interactive camera cut should take effect on the frame after the jump: ' + epochs);
+    } finally {
+      interactiveCut.dispose();
+      sequenceCamera.lookAt([0, 0, 0]); engine.update();
+    }
     const budgetBase = normalizeTemporalOptions({denoiser: null, stabilizeSparkle: false});
     const materialCount = engine._temporalMaterialRevisionEntries.length;
     const reducedTier = temporalMemoryTiers(budgetBase)[2];

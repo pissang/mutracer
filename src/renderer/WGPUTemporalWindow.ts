@@ -16,7 +16,8 @@ export class DirectWindowGPU {
   private readonly tilesPerFrame: number;
 
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
-    accumulateGuides: boolean, private readonly sampleTileSize?: number, private readonly offAxis = false) {
+    accumulateGuides: boolean, private readonly sampleTileSize?: number, private readonly offAxis = false,
+    private readonly interactive = false) {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
@@ -36,10 +37,11 @@ export class DirectWindowGPU {
     this.params = d.createBuffer({label: 'Direct window parameters', size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   }
 
-  static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false, sampleTileSize?: number, offAxis = false) {
-    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis);
+  static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
+    sampleTileSize?: number, offAxis = false, interactive = false) {
+    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis, interactive);
     try {
-      window.pipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
+      window.pipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, interactive));
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
       if (history.reflections?.eligibility) await window.enableEndpointEligibility();
       return window;
@@ -70,11 +72,12 @@ export class DirectWindowGPU {
   }
 
   async dispatch(current: number, source: number, symmetric: boolean, stage: number,
-    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false) {
+    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false, countCameraCoverage = false) {
     const h = this.history, d = h.device;
     // Camera-cut validation uses stage 1 without a preceding window initialization.
     const mode = Number(this.adaptiveRadius) | 2 | (Number(includeMaterialRevisions) << 2) |
-      (Number(!!this.guides && includeMaterialRevisions) << 3) | (Number(checkLighting) << 4) | (Number(symmetric && !includeMaterialRevisions) << 7);
+      (Number(!!this.guides && includeMaterialRevisions) << 3) | (Number(checkLighting) << 4) |
+      (Number(countCameraCoverage) << 6) | (Number(symmetric && !includeMaterialRevisions) << 7);
     d.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
       source - current, Number(symmetric), stage, mode, radiusMin, radiusMax]));
     const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];
@@ -100,17 +103,27 @@ export class DirectWindowGPU {
   }
 
   async filter(current: number, neighbors: number[], symmetric: boolean,
-    radiusMin = symmetric ? 8 : 17, radiusMax = this.adaptiveRadius ? 16 : radiusMin, lightingRevisions?: readonly number[]) {
+    radiusMin = symmetric ? 8 : 17, radiusMax = this.adaptiveRadius ? 16 : radiusMin, lightingRevisions?: readonly number[],
+    onCameraCoverage?: (surfacePixels: number, acceptedPixels: number) => void) {
     const frames = this.history.frames;
     if (frames.get(this.history.slot(current)) !== current) throw Error('Current frame is missing.');
     for (const source of neighbors) {
       if (frames.get(this.history.slot(source)) !== source) throw Error('Neighbor frame is missing: ' + source);
     }
-    this.history.device.queue.writeBuffer(this.rejects, 0, new Uint32Array(16));
+    if (!this.interactive || onCameraCoverage) {
+      this.history.device.queue.writeBuffer(this.rejects, 0, new Uint32Array(16));
+    }
     await this.dispatch(current, current, symmetric, 0, radiusMin, radiusMax);
     for (const source of neighbors) {
+      const countCameraCoverage = !!onCameraCoverage && source === current - 1;
       await this.dispatch(current, source, symmetric, 1, radiusMin, radiusMax, true,
-        lightingRevisions?.[current] !== lightingRevisions?.[source]);
+        lightingRevisions?.[current] !== lightingRevisions?.[source], countCameraCoverage);
+      if (countCameraCoverage) {
+        void this.read(this.rejects, 8).then(buffer => {
+          const [accepted, surfaces] = new Uint32Array(buffer);
+          onCameraCoverage(surfaces, accepted);
+        }, () => { /* Device loss is handled by the denoiser. */ });
+      }
     }
     await this.dispatch(current, current, symmetric, 2, radiusMin, radiusMax);
     return this.output;

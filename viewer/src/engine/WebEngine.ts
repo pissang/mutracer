@@ -539,6 +539,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private setModel(model: LoadedModel, edits: PendingEdits | null = null) {
+    this.temporal?.cut();
     this.clearModel();
     this.model = model;
     if (model.lighting?.available) this.modelEnvironment = new Environment(model.lighting.environment ?? {
@@ -866,6 +867,7 @@ export class WebEngine implements ViewerEngine {
     if (changed('lighting') || changed('envId') || changed('background') || changed('backgroundColor') || changed('groundedHeight') ||
       changed('groundedRadius') || changed('envIntensity') || changed('envRotation') ||
       changed('studioAmbient') || changed('studioAmbientColor')) this.applyBackground();
+    if (prev && changed('cameraIndex')) this.temporal?.cut();
     if (changed('cameraIndex') || changed('outputAspect')) this.needsResize = true;
     // A focus distance set elsewhere (the slider, fitting) ends a running pull.
     if (prev && changed('focusDistance') && !this.writingFocus) {
@@ -1126,6 +1128,7 @@ export class WebEngine implements ViewerEngine {
    * `margin` is the fraction of the frame the model may fill.
    */
   fit(aspect?: number, margin = 0.85) {
+    this.temporal?.cut();
     // Fitting also leaves the selected model camera. A reload restores the saved
     // camera only after the new model has been fitted.
     setSettings({ cameraIndex: -1 });

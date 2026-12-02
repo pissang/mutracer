@@ -445,7 +445,7 @@ fn observeConfidence(index: u32, reason: u32, confidence: f32) -> f32 {
 }
 `;
 
-const startWindowWGSL = (guides = false, reflections = false, sampleTileSize?: number, diagnostics = false) => /* wgsl */ `
+const startWindowWGSL = (guides = false, reflections = false, sampleTileSize?: number, diagnostics = false, interactive = false) => /* wgsl */ `
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g:vec3u) {
   if(any(g.xy>=p.size)){return;}
   let x=vec2i(g.xy); let index=g.y*p.size.x+g.x;
@@ -465,7 +465,11 @@ ${diagnostics ? '    for (var lane=0u; lane<12u; lane++) { atomicStore(&rejects[
     normalSum[index]/=total[index].a;` : ''}${diagnostics ? `
     atomicStore(&rejects[diagnosticBase(index)+10u],bitcast<u32>(total[index].a));
     ${reflections ? 'atomicStore(&rejects[diagnosticBase(index)+11u],bitcast<u32>(reflectedTotal[index].a));' : ''}` : ''} return; }
-  if(overflowMissing(x,p.current)){return;}
+${interactive ? `  let countCoverage = (p.mode & 64u) != 0u;
+  if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
+    atomicAdd(&rejects[1],1u);
+  }
+` : ''}  if(overflowMissing(x,p.current)){return;}
   let pos=surface(x,p.current,0u);
   if(pos.w<=0.0001){return;}
   var radius=f32(p.radiusMax);
@@ -475,7 +479,7 @@ ${diagnostics ? '    for (var lane=0u; lane<12u; lane++) { atomicStore(&rejects[
   let material = surfaceMaterial(x);
   // A camera cut is a correspondence check, independent of radiance weights.
   let surfaceWindow = select(radius, surfaceRadius(radius, material), (p.mode & 4u) != 0u);
-${diagnostics ? '  diagnosticTap(index,0u); diagnosticReason(index,3u,distance > surfaceWindow);\n' : ''}  ${reflections ? '' : 'if (distance > surfaceWindow) { return; }'}
+${diagnostics ? '  diagnosticTap(index,0u); diagnosticReason(index,3u,distance > surfaceWindow);\n' : ''}  ${reflections ? '' : 'if (distance > surfaceWindow' + (interactive ? ' && !countCoverage' : '') + ') { return; }'}
   let path=traceMotion(vec2f(x),ident(x,p.current));
   let q=path.xyz;
   if(path.w<=.5){${reflections ? ' countReflectionTap(index,1u);' : ''}${diagnostics ? ' diagnosticReason(index,0u,true);' : ''}return;}
@@ -512,7 +516,7 @@ fn loadNormal(at: vec2i, slot: u32) -> vec3f {
 
 // The native supplemental-sampling control can count the center at its actual
 // sample count regardless of coverage, matching a center-only supplement.
-export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false) => /* wgsl */ `${windowBindingsAndGeometry}
+export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, interactive = false) => /* wgsl */ `${windowBindingsAndGeometry}
 ${diagnostics ? windowDiagnosticsWGSL : ''}${guides ? windowGuidesWGSL : ''}${recoverHistoryWGSL(!!sampleTileSize || diagnostics)}${silhouetteConfidenceWGSL}
 ${sampleTileSize ? /* wgsl */ `
 @group(0) @binding(${11 + (guides ? 3 : 0) + (reflections ? 3 : 0)}) var<storage, read> sampleTiles: array<u32>;
@@ -541,12 +545,12 @@ fn neighborSampleWeight(x: vec2i, tap: HistoryTap) -> f32 {
   return sampleWeight(tap.at,p.source,fullCoverage(x,tap.at) && tap.support>=1. && !tap.recovered);
 }
 ` : ''}${reflections ? reflectionWindowWGSL(guides ? 14 : 11, !!sampleTileSize, diagnostics, offAxis,
-  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
+  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics, interactive)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
   if(reason==0u){
     tap.support=1.;
     if(partial){tap.support=footprintWeight(x,q.xy,nearest,q.z);}
   }
-  if(distance <= surfaceWindow && partial && abs(p.delta)<=3 && (reason>=5u || (reason==0u && tap.support<1.))){
+  if((distance <= surfaceWindow${interactive ? ' || countCoverage' : ''}) && partial && abs(p.delta)<=3 && (reason>=5u || (reason==0u && tap.support<1.))){
     tap=recoverTap(x,pos,q,tap);
   }
 ${diagnostics ? `
@@ -566,8 +570,8 @@ ${diagnostics ? `
     weight *= ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
     surfaceConfidence = dielectricSurfaceConfidence(x,q.xy,material);
   }
-  accumulateReflection(x,index,tap,q,weight,rgb,tent,material.y,surfaceConfidence,hasGlossyDielectric(material));` : `  if(tap.support<=0. || overflowMissing(tap.at,p.source)){atomicAdd(&rejects[reason],1u);return;}
-  atomicAdd(&rejects[0],1u);
+  accumulateReflection(x,index,tap,q,weight,rgb,tent,material.y,surfaceConfidence,hasGlossyDielectric(material));` : `  if(tap.support<=0. || overflowMissing(tap.at,p.source)){${interactive ? '' : 'atomicAdd(&rejects[reason],1u);'}return;}
+  ${interactive ? 'if (countCoverage) { atomicAdd(&rejects[0],1u); }\n  if (distance > surfaceWindow) { return; }' : 'atomicAdd(&rejects[0],1u);'}
   var weight=(surfaceWindow+1.-distance)/(surfaceWindow+1.)*tap.support${sampleTileSize ? '*neighborSampleWeight(x,tap)' : ''}*${diagnostics ? 'observeConfidence(index,4u,lightingConfidence(x,tap.at,false))' : 'lightingConfidence(x,tap.at,false)'};
   let rgb=skyCorrection(x,tap.at,pos,radiance(tap.at,p.source));
   weight *= ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
