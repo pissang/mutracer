@@ -110,3 +110,43 @@ export function packGuideField(field: GuideFieldSnapshot) {
   }
   return data;
 }
+
+export const GUIDE_MAX_SAMPLES = 2 ** 20;
+export const GUIDE_MAX_DEPTH = 32;
+export const GUIDE_SAMPLES_PER_LEAF = 32000;
+export const GUIDE_FIELD_STRIDE = aligned(GUIDE_FIELD_BYTES, 256);
+export const GUIDE_VOLUME_SAMPLE = 1;
+export const GUIDE_DIRECT_SAMPLE = 2;
+export const GUIDE_NEXT_VOLUME_SAMPLE = 4;
+
+export const guideSampleRecord = record('GuideSample', {
+  position: vector, weight: real, direction: scalar, pdf: real, distanceToSource: real, flags: scalar
+});
+const atomic = ['atomic<u32>', 4, 4] as const;
+const guideSampleHeader = record('GuideSampleHeader', {
+  count: atomic, recording: scalar, dropped: atomic, padding: scalar
+});
+export const GUIDE_SAMPLE_HEADER_BYTES = guideSampleHeader.type[1];
+export const GUIDE_SAMPLE_BYTES = guideSampleRecord.type[1];
+
+export const guideSampleSource = guideSampleRecord.source + guideSampleHeader.source + /* wgsl */ `
+struct GuideSamples {
+  header: GuideSampleHeader,
+  records: array<GuideSample>,
+}
+
+fn guideOctSigns(p: vec2f) -> vec2f {
+  return select(vec2f(-1.0), vec2f(1.0), p >= vec2f(0.0));
+}
+
+fn guidePackDirection(direction: vec3f) -> u32 {
+  let p = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
+  return pack2x16snorm(select(p.xy, (vec2f(1.0) - abs(p.yx)) * guideOctSigns(p.xy), p.z < 0.0));
+}
+
+fn guideUnpackDirection(encoded: u32) -> vec3f {
+  let p = unpack2x16snorm(encoded);
+  let z = 1.0 - abs(p.x) - abs(p.y);
+  return normalize(vec3f(select(p, (vec2f(1.0) - abs(p.yx)) * guideOctSigns(p), z < 0.0), z));
+}
+`;

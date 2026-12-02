@@ -8,6 +8,7 @@ import {WGPU_RUNTIME_VERTEX_CONSTANTS, runtimeVertexLayoutSource} from './wgpuVe
 
 export interface WGPUShaderFeatures {
   guideProbability?: number;
+  guideRecording?: boolean;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;

@@ -2,7 +2,7 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guideProbability?: number) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guideProbability?: number, guideRecording = false) {
   earlyScattering &&= queryPoints;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
@@ -166,7 +166,7 @@ struct ScatteringWork {
   response: vec3f,
   pdf: f32,
   transmission: bool,
-${radianceOutputs ? `  specularFraction: vec3f,
+${guideRecording ? '  guideRoughness: f32,\n' : ''}${radianceOutputs ? `  specularFraction: vec3f,
 ` : ''}}
 
 fn sampleScattering(
@@ -220,7 +220,9 @@ ${queryPoints ? /* wgsl */ `      if (valid && !resume) {
 ${radianceOutputs ? `        ${pendingQuery}.radianceSpecular = selected.radianceSpecular;
 ` : ''}${earlyScattering ? '' : '        return result;'}
       }
-${earlyScattering ? '' : `      if (resume && !${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${radianceOutputs ? `
+${earlyScattering ? '' : `      if (resume && !${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${guideRecording ? `
+      guideNee(${pendingQuery}.contribution * ${pendingQuery}.weight / max((*path).beta, vec3f(1e-30)));
+` : ''}${radianceOutputs ? `
         if ((*path).fromEye) { primarySpecularDirect += ${pendingQuery}.radianceSpecular * ${pendingQuery}.weight; }
       ` : ''} }`}
 ` : /* wgsl */ `      if (valid && !intersectSceneShadow(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex)) {
@@ -228,7 +230,7 @@ ${caustics?`        var connection=*path;
         if(isSurface&&isCausticSpecular(ma)){causticAdvance(&connection,ma,dot(ffnormal,selected.ray.d)<0.0,true);}
         connection.beta=vec3f(1.0);causticHotRecord(connection,selected.contribution*candidateUCW,0u);
 `:''}        (*path).li += selected.contribution * candidateUCW;
-${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += selected.radianceSpecular * candidateUCW; }
+${guideRecording ? '        guideNee(selected.contribution * candidateUCW / max((*path).beta, vec3f(1e-30)));\n' : ''}${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += selected.radianceSpecular * candidateUCW; }
 ` : ''}      }
 `}      if (!isSurface) {
         result.direction = sampling_henyey_greenstein(-(*path).ray.d,
@@ -259,7 +261,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
           if (dot(lightDir, ffnormal) <= 0.0) { return result; }
         } else `}if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
             &roughness, &specular, &diffuse, &lobe)) { return result; }
-        result.transmission = transmission;
+${guideRecording ? '        result.guideRoughness = select(roughness, 1.0, diffuse);\n' : ''}        result.transmission = transmission;
       }
     } else {
       let lightRnd = ${sharedGraphEmission ? 'mx_nee_random(event)' : 'vec3f(sample2D(lightDim(event, 1u)), sample1D(lightDim(event, 0u)))'};
@@ -401,7 +403,7 @@ ${queryPoints ? '' : `
   var scatteringPdf: f32;
   var scatterDir: vec3f;`}
 
-  if (HAS_MEDIUM) {
+${guideRecording ? '  var guideTransmittance = vec3f(1.0);\n' : ''}  if (HAS_MEDIUM) {
     let d = distance((*si).position, (*path).ray.o);
     let segmentOrigin = (*path).ray.o;
     let extinction = (*si).mediumExtinction;
@@ -426,7 +428,7 @@ ${queryPoints ? '' : `
       );
       let mediumPdf = max((density.x + density.y + density.z) / 3.0, 1e-8);
       if (${mediumSampled}) {
-        (*path).beta *= transmittance * scattering / mediumPdf;
+${guideRecording ? '        guideTransmittance = transmittance * scattering / mediumPdf;\n' : ''}        (*path).beta *= transmittance * scattering / mediumPdf;
         // Zero throughput cannot contribute at subsequent vertices or light connections.
         if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
         // Move from the start of the segment, not from its end surface.
@@ -437,21 +439,21 @@ ${queryPoints ? '' : `
         (*si).instanceIndex = -1;
       }
       else {
-        (*path).beta *= transmittance / mediumPdf;
+${guideRecording ? '        guideTransmittance = transmittance / mediumPdf;\n' : ''}        (*path).beta *= transmittance / mediumPdf;
         // Zero throughput cannot contribute at subsequent vertices or light connections.
         if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
       }
     }
   }
 
-  if (!${mediumSampled}) {
+${guideRecording ? `  guideBeginVertex((*si).position, guideTransmittance, ${mediumSampled});\n` : ''}  if (!${mediumSampled}) {
     // Each spectral path carries one channel, including directly hit emitters.
     // Keep the full material emission in the light-selection/MIS density.
     var surfaceEmission = (*ma).emission;
     if (SPECTRAL) {
       surfaceEmission = sampling_spectral_rgb_filter(surfaceEmission, (*si).spectralChannel);
     }
-${caustics?`    let emissionWeight=emissiveHitMisWeight(si,path);
+${guideRecording ? '    guideEmission(emissiveHitMisWeight(si, path) * surfaceEmission);\n' : ''}${caustics?`    let emissionWeight=emissiveHitMisWeight(si,path);
     causticHotRecord(*path,emissionWeight*surfaceEmission,1u);causticEmitterRecord(*si,*path,emissionWeight,surfaceEmission);
     (*path).li+=emissionWeight*surfaceEmission*(*path).beta;`:'    (*path).li += emissiveHitMisWeight(si, path) * surfaceEmission * (*path).beta;'}
   }
@@ -474,7 +476,9 @@ ${hasAnisotropyDirections ? /* wgsl */ `
 ${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
   ${state.refs.discrete} = ${discrete};
 ` : ''}${queryPoints ? `  }${earlyScattering ? ` else {
-    if (!${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${radianceOutputs ? `
+    if (!${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${guideRecording ? `
+      guideNee(${pendingQuery}.contribution * ${pendingQuery}.weight / max((*path).beta, vec3f(1e-30)));
+` : ''}${radianceOutputs ? `
       if ((*path).fromEye) { primarySpecularDirect += ${pendingQuery}.radianceSpecular * ${pendingQuery}.weight; }
     ` : ''} }
   }` : ''}
@@ -505,6 +509,9 @@ ${radianceOutputs ? `  if ((*path).fromEye) {
     // environment NEE has no competing density for that event.
     (*path).scatteringIsDelta = ${earlyScattering ? state.refs.discrete : discrete};
 ${caustics ? /* wgsl */ `    causticAdvance(path, *ma, isNextRefraction, true);
+` : ''}${guideRecording ? `    let distanceScale = select(1.0, abs(dot(${ffnormal}, -(*path).ray.d) /
+      max(abs(dot(${ffnormal}, scatterDir) * (*ma).relativeIor), 1e-6)), isNextRefraction);
+    guideScatter(scatterDir, scatteringPdf, scattered.guideRoughness, (*path).scatteringIsDelta, f / scatteringPdf, distanceScale);
 ` : ''}    (*path).beta *= f / scatteringPdf;
     // Zero throughput cannot contribute at subsequent vertices or light connections.
     if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
@@ -520,7 +527,8 @@ ${caustics ? /* wgsl */ `    causticAdvance(path, *ma, isNextRefraction, true);
   }
   (*path).scatteringPdf = scatteringPdf;
   (*path).ray.d = scatterDir;
-  if (${mediumSampled}) {${caustics ? /* wgsl */ `
+  if (${mediumSampled}) {${guideRecording ? `
+    guideScatter(scatterDir, scatteringPdf, 1.0, false, vec3f(1.0), 1.0);` : ''}${caustics ? /* wgsl */ `
     causticAdvance(path, *ma, false, false);` : ''}
     (*path).isNextRefraction = false;
   }

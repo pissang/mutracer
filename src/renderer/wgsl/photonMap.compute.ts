@@ -1,3 +1,5 @@
+import {workgroupScan} from './chunks/workgroupScan.wgsl.js';
+
 export const PHOTON_BYTES = 20;
 export const PHOTON_GRID_SIZE = 262144;
 export const PHOTON_REFERENCE_COUNT = 2 ** 18;
@@ -92,22 +94,7 @@ export const photonGridCompute = /* wgsl */ `
     }
   }
   // Each block scans 256 buckets; the next workgroup scans chunks of block totals.
-  var<workgroup> scan:array<u32,256>;
-  fn inclusiveScan(local:u32,value:u32)->u32 {
-    scan[local]=value;
-    workgroupBarrier();
-    for(var stride=1u;stride<256u;stride*=2u) {
-      var previous=0u;
-      if(local>=stride) {
-        previous=scan[local-stride];
-      }
-      workgroupBarrier();
-      scan[local]+=previous;
-      workgroupBarrier();
-    }
-    return scan[local];
-  }
-  @compute @workgroup_size(256)
+${workgroupScan}  @compute @workgroup_size(256)
   fn scanBlocks(@builtin(local_invocation_index)local:u32,@builtin(workgroup_id)group:vec3u) {
     let index=gridStart(group.y)+group.x*256u+local;
     let count=atomicLoad(&grid[index].count);

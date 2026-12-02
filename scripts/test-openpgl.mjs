@@ -1,5 +1,5 @@
 import {fileURLToPath} from 'node:url';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createServer} from 'vite';
@@ -19,8 +19,20 @@ try {
       await delay(100);
     }
     const suite = process.argv[2] ?? 'query';
+    const spatial = () => {
+      const [threshold, prefix, ...batchPaths] = process.argv.slice(3);
+      if (!threshold || !prefix || !batchPaths.length) {
+        throw new Error('training requires a leaf threshold, native output prefix and one or more sample TSV files');
+      }
+      const batches = batchPaths.map(path => readFileSync(path, 'utf8').trim().split('\n')
+        .map(line => line.trim().split(/\s+/).map(Number)));
+      const references = batchPaths.map((_, index) => JSON.parse(readFileSync(prefix + '-' + index + '.json', 'utf8')));
+      return 'window.runOpenPGLTraining(' + JSON.stringify({batches, references, maxSamplesPerLeaf: Number(threshold)}) + ')';
+    };
     const expressions = {
+      training: suite === 'training' ? spatial() : undefined,
       query: 'window.runOpenPGLQuery()',
+      recording: 'window.runOpenPGLRecording()',
       bias: 'window.runPathGuidingBiasTests()',
       'bias-extended': 'window.runPathGuidingBiasTests(false, true)',
       'bias-online': 'window.runPathGuidingBiasTests(true)',

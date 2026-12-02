@@ -1,4 +1,5 @@
-import {GUIDE_INVALID, GUIDE_LEAF, GUIDE_MAX_COMPONENTS, guideFieldSource} from './layout.js';
+import {GUIDE_FIELD_STRIDE, GUIDE_INVALID, GUIDE_LEAF, GUIDE_MAX_COMPONENTS, guideFieldSource, guideSampleSource} from './layout.js';
+import {guideRecordSource} from './record.wgsl.js';
 
 // PAVMM query, parallax and cosine product follow OpenPGL (Apache-2.0):
 // https://github.com/OpenPathGuidingLibrary/openpgl/tree/6a759d09b186d69085e958a526e365444a4c366c/openpgl/directional/vmm
@@ -72,17 +73,26 @@ fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
 }
 `;
 
-export function guideQuerySource(group: number, binding: number) {
-  return guideFieldSource + guideVmfSource + /* wgsl */ `
+export function guideQuerySource(group: number, binding: number, recordEvents?: number) {
+  const field = recordEvents === undefined ? 'guideField' : 'guideTrace.field';
+  const storage = recordEvents === undefined ? /* wgsl */ `
 @group(${group}) @binding(${binding}) var<storage, read> guideField: GuideField;
-
+` : guideSampleSource + /* wgsl */ `
+struct GuideTraceStorage {
+  @size(${GUIDE_FIELD_STRIDE}) field: GuideField,
+  header: GuideSampleHeader,
+  records: array<GuideSample>,
+}
+@group(${group}) @binding(${binding}) var<storage, read_write> guideTrace: GuideTraceStorage;
+` + guideRecordSource(recordEvents);
+  return guideFieldSource + guideVmfSource + storage + /* wgsl */ `
 fn guideFindRegion(position: vec3f) -> u32 {
-  if (guideField.nodesUsed == 0u || any(position < guideField.lower) || any(position > guideField.upper)) {
+  if (${field}.nodesUsed == 0u || any(position < ${field}.lower) || any(position > ${field}.upper)) {
     return GUIDE_INVALID;
   }
   var index = 0u;
   for (var depth = 0u; depth <= 32u; depth++) {
-    let node = guideField.nodes[index];
+    let node = ${field}.nodes[index];
     if (node.axis == GUIDE_LEAF) { return node.index; }
     index = node.index + u32(position[node.axis] >= node.split);
   }
@@ -98,13 +108,13 @@ struct GuideProposal {
 fn guidePrepare(proposal: ptr<function, GuideProposal>, position: vec3f, axis: vec3f) {
   let region = guideFindRegion(position);
   if (region == GUIDE_INVALID) { return; }
-  let count = guideField.regions[region].componentCount;
-  let shift = guideField.regions[region].pivot - position;
+  let count = ${field}.regions[region].componentCount;
+  let shift = ${field}.regions[region].pivot - position;
   var total = 0.0;
   for (var k = 0u; k < count; k++) {
-    let mu = guideParallax(guideField.regions[region].means[k], guideField.regions[region].distances[k], shift);
-    var component = guideProduct(mu, guideField.regions[region].kappas[k], guideField.regions[region].inverseAreas[k], axis, 2.18853);
-    component.mass *= guideField.regions[region].weights[k];
+    let mu = guideParallax(${field}.regions[region].means[k], ${field}.regions[region].distances[k], shift);
+    var component = guideProduct(mu, ${field}.regions[region].kappas[k], ${field}.regions[region].inverseAreas[k], axis, 2.18853);
+    component.mass *= ${field}.regions[region].weights[k];
     (*proposal).components[k] = component;
     total += component.mass;
   }

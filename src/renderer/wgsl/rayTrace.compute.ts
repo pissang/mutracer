@@ -47,6 +47,7 @@ export interface RayTraceInputHooks {
 
 export interface RayTraceShaderOptions {
   guideProbability?: number;
+  guideRecording?: boolean;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;
@@ -310,7 +311,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING)}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined)}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -416,7 +417,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
           let backgroundMisWeight = select(bsdfMISWeight((*path).scatteringPdf,
             envMapPdf(environmentUv((*path).ray.d)) * rtUniform.envLightPmf),
             1.0, (*path).scatteringIsDelta);
-          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
+${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, backgroundMisWeight * bg.rgb * bg.a);\n' : ''}          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
           (*path).alpha = max((*path).alpha, bg.a);
         }
         else {
@@ -472,7 +473,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
         if (towardsCam) {
           // This is a terminal BSDF-hit contribution, not a replacement for
           // NEE accumulated at earlier vertices on the same path.
-          (*path).li += (*path).beta *
+${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, bsdfMISWeight((*path).scatteringPdf, 1.0) * bg.rgb);\n' : ''}          (*path).li += (*path).beta *
             bsdfMISWeight((*path).scatteringPdf, 1.0) * bg.rgb;
         }
       }
@@ -566,7 +567,7 @@ ${queryPoints ? /* wgsl */ `  }
       // Max-component survival (pbrt-v4) avoids over-amplifying saturated paths.
       let maxComponent = max(max(rouletteBeta.x, rouletteBeta.y), rouletteBeta.z);
       let q: f32 = max(0.0, 1.0 - maxComponent);
-      if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
+${options.guideRecording ? '      if (!(*path).abort && !(*path).fromEye) { guideRoulette(1.0 - q); }\n' : ''}      if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
         // TODO we force use alpha 1.0 here.
         // To avoid the glass pixels is transparent even if it's on an opaque object.
         (*path).alpha = 1.0;
@@ -616,7 +617,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
       }
       ${enabled || lightTracing || photonMapping ? 'if (!causticHitOwned(*path, true, true)) { causticHotRecord(*path,misWeight*lightSample.emission,2u); ' : ''}(*path).li += misWeight * (*path).beta * lightSample.emission;${enabled || lightTracing || photonMapping ? ' }' : ''}
-      (*path).alpha = 1.0;
+${options.guideRecording ? '      guideTerminal((*path).ray.o + d * (*path).ray.d, misWeight * lightSample.emission);\n' : ''}      (*path).alpha = 1.0;
       (*path).abort = true;
     }
   }
@@ -635,7 +636,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
         let backgroundMisWeight = select(bsdfMISWeight((*path).scatteringPdf,
             envMapPdf(environmentUv((*path).ray.d)) * rtUniform.envLightPmf),
             1.0, (*path).scatteringIsDelta);
-          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
+${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, backgroundMisWeight * bg.rgb * bg.a);\n' : ''}          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
         (*path).alpha = max((*path).alpha, bg.a);
         (*path).abort = true;
         return;
@@ -653,7 +654,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
       if (!USE_BACKGROUND) {
         (*path).alpha = 1.0;
       }
-      (*path).li += (*path).beta * emission * misWeight;
+${options.guideRecording ? '      guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, emission * misWeight);\n' : ''}      (*path).li += (*path).beta * emission * misWeight;
       (*path).abort = true;
     }
   }
@@ -846,7 +847,7 @@ ${sharePrefix ? '    spResume = false;\n' : ''}    if (isNotTransparent & (event
     if (path.abort) { break; }
   }
 
-${radianceInstrumentation ? '  finalizeRadianceSplit(&path, outAux);\n' : ''}  return ${sharePrefix ? 'spFinish(spSlot, vec4f(path.li, path.alpha), *outAux)' : 'vec4f(path.li, path.alpha)'};
+${options.guideRecording ? '  guideFinishPath();\n' : ''}${radianceInstrumentation ? '  finalizeRadianceSplit(&path, outAux);\n' : ''}  return ${sharePrefix ? 'spFinish(spSlot, vec4f(path.li, path.alpha), *outAux)' : 'vec4f(path.li, path.alpha)'};
 }
 
 fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
@@ -950,7 +951,7 @@ ${primaryGuides}
     }
     if (path.abort | (event >= eventLimit)) {
       let result = vec4f(path.li, path.alpha);
-${radianceInstrumentation ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      if (!split | (coverage <= 0.0)) { return result; }
+${options.guideRecording ? '      guideFinishPath();\n' : ''}${radianceInstrumentation ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      if (!split | (coverage <= 0.0)) { return result; }
       if (front) {
         (*outAux).albedo = mix(backAux.albedo, (*outAux).albedo, coverage);
         let blendedNormal = mix(backAux.normal, (*outAux).normal, coverage);
@@ -1308,7 +1309,7 @@ ${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter, !!inp
   resetMetalGuide(&outAux);
 ${radianceInstrumentation ? `  outAux.specularRadiance = vec3f(0.0);
 ` : ''}${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}  var liAndAlpha = integrator(uv + jitter, cam, &outAux);
-${inputHooks?.unclampedColor ?? ''}
+${options.guideRecording ? '  guideFinishPath();\n' : ''}${inputHooks?.unclampedColor ?? ''}
 ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAndAlpha=${debugGroup>=50?`vec4f(photonQueryStats,1.0)`:debugGroup>=30?`vec4f(causticHot[${debugGroup-30}],1.0)`:research?.debugOutput ?? 'liAndAlpha'};
 ` : ''}  // Clamp at Integration Level to reduce fireflies.
   // TODO Path level configuration?

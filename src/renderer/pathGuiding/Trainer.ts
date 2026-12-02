@@ -1,0 +1,124 @@
+import {
+  GUIDE_FIELD_BYTES, GUIDE_MAX_DEPTH, GUIDE_MAX_REGIONS, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_BYTES,
+  GUIDE_SAMPLE_HEADER_BYTES, GUIDE_SAMPLES_PER_LEAF
+} from './layout.js';
+import {GUIDE_THREADS, guideSpatialSource} from './spatial.wgsl.js';
+
+const INDIRECT_BYTES = 16;
+const SPATIAL_HEADER_BYTES = 80;
+const BUCKET_BYTES = 96;
+const workBytes = (capacity: number) => SPATIAL_HEADER_BYTES + GUIDE_MAX_REGIONS * BUCKET_BYTES + capacity * 12;
+
+const spatialEntries = {
+  begin: 'direct', bounds: 'samples', root: 'direct', clearBuckets: 'blocks',
+  assign: 'samples', scanBlocks: 'blocks', scanSums: 'single', scatter: 'samples',
+  orderAndReduce: 'leaves', split: 'direct', commitPositions: 'commit'
+} as const;
+type SpatialEntry = keyof typeof spatialEntries;
+type TrainerBindings = {field: GPUBufferBinding; samples: GPUBufferBinding};
+export interface GuideTrainerOptions {
+  capacity?: number;
+  maxSamplesPerLeaf?: number;
+  maxSplitRounds?: number;
+  volume?: boolean;
+}
+
+export class GuideTrainer {
+  readonly ready: Promise<void>;
+  private readonly workspace: GPUBuffer;
+  private readonly dispatch: GPUBuffer;
+  private readonly layout: GPUBindGroupLayout;
+  private readonly dispatchGroup: GPUBindGroup;
+  private readonly pipelines = new Map<SpatialEntry, GPUComputePipeline>();
+  private readonly rounds: number;
+
+  constructor(private readonly device: GPUDevice, options: GuideTrainerOptions = {}) {
+    const capacity = options.capacity ?? GUIDE_MAX_SAMPLES;
+    this.rounds = options.maxSplitRounds ?? GUIDE_MAX_DEPTH;
+    this.workspace = device.createBuffer({
+      label: 'OpenPGL spatial workspace',
+      size: workBytes(capacity),
+      usage: GPUBufferUsage.STORAGE
+    });
+    this.dispatch = device.createBuffer({
+      label: 'OpenPGL indirect dispatch',
+      size: 4 * INDIRECT_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT
+    });
+    const storage = (binding: number): GPUBindGroupLayoutEntry => ({
+      binding, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
+    });
+    this.layout = device.createBindGroupLayout({entries: [storage(0), storage(1), storage(2)]});
+    const indirect = device.createBindGroupLayout({entries: [storage(0)]});
+    this.dispatchGroup = device.createBindGroup({
+      layout: indirect, entries: [{binding: 0, resource: {buffer: this.dispatch}}]
+    });
+    const ordinaryLayout = device.createPipelineLayout({bindGroupLayouts: [this.layout]});
+    const dispatchLayout = device.createPipelineLayout({bindGroupLayouts: [this.layout, indirect]});
+    const module = device.createShaderModule({label: 'OpenPGL spatial training', code: guideSpatialSource(capacity)});
+    this.ready = module.getCompilationInfo().then(async info => {
+      const errors = info.messages.filter(message => message.type === 'error');
+      if (errors.length) throw new Error(errors.map(error => error.message).join('\n'));
+      await Promise.all((Object.keys(spatialEntries) as SpatialEntry[]).map(async entryPoint => {
+        const constants: Record<string, number> | undefined = entryPoint === 'split' ? {
+          MAX_SAMPLES_PER_LEAF: options.maxSamplesPerLeaf ?? GUIDE_SAMPLES_PER_LEAF,
+          MAX_SPLIT_ROUNDS: this.rounds
+        } : entryPoint === 'bounds' || entryPoint === 'assign' ? {
+          TRAIN_VOLUME: Number(!!options.volume)
+        } : undefined;
+        const pipeline = await device.createComputePipelineAsync({
+          label: 'OpenPGL ' + entryPoint,
+          layout: spatialEntries[entryPoint] === 'direct' ? dispatchLayout : ordinaryLayout,
+          compute: {module, entryPoint, constants}
+        });
+        this.pipelines.set(entryPoint, pipeline);
+      }));
+    });
+  }
+
+  bind({field, samples}: TrainerBindings) {
+    return this.device.createBindGroup({layout: this.layout, entries: [
+      {binding: 0, resource: {...field, size: GUIDE_FIELD_BYTES}},
+      {binding: 1, resource: samples},
+      {binding: 2, resource: {buffer: this.workspace}}
+    ]});
+  }
+
+  encode(encoder: GPUCommandEncoder, group: GPUBindGroup) {
+    const execute = (entries: readonly SpatialEntry[], writesDispatch = false) => {
+      const pass = encoder.beginComputePass({label: 'OpenPGL ' + entries[0]});
+      pass.setBindGroup(0, group);
+      if (writesDispatch) pass.setBindGroup(1, this.dispatchGroup);
+      for (const entry of entries) {
+        const pipeline = this.pipelines.get(entry);
+        if (!pipeline) throw new Error('OpenPGL trainer was submitted before it was ready.');
+        pass.setPipeline(pipeline);
+        switch (spatialEntries[entry]) {
+          case 'direct': pass.dispatchWorkgroups(1); break;
+          case 'commit': pass.dispatchWorkgroups(GUIDE_MAX_REGIONS / GUIDE_THREADS); break;
+          case 'samples': pass.dispatchWorkgroupsIndirect(this.dispatch, 0); break;
+          case 'leaves': pass.dispatchWorkgroupsIndirect(this.dispatch, INDIRECT_BYTES); break;
+          case 'blocks': pass.dispatchWorkgroupsIndirect(this.dispatch, 2 * INDIRECT_BYTES); break;
+          case 'single': pass.dispatchWorkgroupsIndirect(this.dispatch, 3 * INDIRECT_BYTES); break;
+        }
+      }
+      pass.end();
+    };
+    execute(['begin'], true);
+    execute(['bounds']);
+    execute(['root'], true);
+    for (let round = 0; round <= this.rounds; round++) {
+      execute(['clearBuckets', 'assign', 'scanBlocks', 'scanSums', 'scatter', 'orderAndReduce']);
+      if (round < this.rounds) execute(['split'], true);
+    }
+    execute(['commitPositions']);
+  }
+
+  dispose() {
+    this.workspace.destroy();
+    this.dispatch.destroy();
+  }
+}
+
+export function guideSampleBufferBytes(capacity = GUIDE_MAX_SAMPLES) {
+  return GUIDE_SAMPLE_HEADER_BYTES + capacity * GUIDE_SAMPLE_BYTES;
+}
