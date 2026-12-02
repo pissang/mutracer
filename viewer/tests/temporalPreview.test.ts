@@ -86,6 +86,34 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
 });
 
 
+it('cuts history when the preview bounce count changes without preparing a new filter', async () => {
+  const {engine} = renderFixture({backend: 'webgpu'});
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 3, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, denoiser: null};
+  const prepare = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
+  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
+  const cut = vi.spyOn(TemporalDenoiser.prototype, 'cut');
+  try {
+    await preview.prepare(config);
+    await preview.step(config);
+    expect(cut).not.toHaveBeenCalled();
+
+    const next = {...config, bounces: 4};
+    expect(preview.prepare(next)).toBeUndefined();
+    await preview.step(next);
+    expect(cut).toHaveBeenCalledOnce();
+    expect(push.mock.calls[1][0].bounces).toBe(4);
+    expect(cut.mock.invocationCallOrder[0]).toBeLessThan(push.mock.invocationCallOrder[1]);
+    expect(prepare).toHaveBeenCalledOnce();
+  } finally {
+    for (const spy of [prepare, push, cut]) spy.mockRestore();
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
+
 it('keeps a second preview off the GPU while the previous presentation is queued', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);

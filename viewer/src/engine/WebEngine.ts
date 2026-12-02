@@ -149,6 +149,8 @@ export class WebEngine implements ViewerEngine {
   private dragging = false;
   private awaitingFirstSample = false;
   private temporal?: TemporalPreview;
+  /** @internal Bounce ceiling for WebGPU temporal preview comparisons. */
+  _temporalPreviewBounces: 2 | 3 | 4 = 2;
   /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
   private temporalActive = false;
   private temporalFailed = false;
@@ -2027,7 +2029,7 @@ export class WebEngine implements ViewerEngine {
     }
     const s = this.settings;
     const config: TemporalPreviewConfig = {
-      resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(2, s.bounces),
+      resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
       denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
         maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,

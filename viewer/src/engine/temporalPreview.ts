@@ -52,6 +52,7 @@ export class TemporalPreview {
     this.restart(config.denoiser, shot);
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
+    this.render.bounces = config.bounces;
     this.preparation = this.temporal!._prepareInteractive(this.render, {_stationaryHistoryWeight: 16, _fillEdges: true}).catch((error: unknown) => {
       if (this.shot === shot) {
         this.shot = '';
@@ -72,7 +73,7 @@ export class TemporalPreview {
     canPresent?: () => boolean): Promise<boolean> {
     if (this.running || this.preparation || this.disposed || !this.temporal) return false;
     const temporal = this.temporal;
-    if (this.cutPending) {
+    if (this.cutPending || this.render.bounces !== config.bounces) {
       temporal.cut();
       this.cutPending = false;
     }
