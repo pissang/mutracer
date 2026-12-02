@@ -295,6 +295,7 @@ async function run() {
     await exerciseInteractiveMirrorHistory(device);
     await exerciseRecursiveHistory(device);
     await exerciseRecursiveHistory(device, 8);
+    await exerciseInteractiveEdgeFill(device);
     await exerciseRecursiveBoundaries(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
     await exerciseLightingConfidence(device);
@@ -698,6 +699,53 @@ async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeig
         `Recursive tap at frame ${frame} was ${data[0]}, expected ${expected}`);
       previousWeight = 1 + vote;
       previousColor = expected;
+    }
+  } finally {
+    window.dispose();
+    fixture.dispose();
+  }
+}
+
+async function exerciseInteractiveEdgeFill(device: GPUDevice) {
+  const size = 8;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixture = await createTestWindow(device, size, size, 3);
+  const radius = 5;
+  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
+    {_fillEdges: true});
+  const center = (3 * size + 3) * 4;
+  const fill = (value: number[]) => {
+    const data = new Float32Array(size * size * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  try {
+    const surfaceIds = [2, 1, 1, 3, 4, 5];
+    const expectedPixels = [
+      [0, 0, 0, 1], [5 / 7, 2 / 7, 0, 1], [5 / 11, 0, 0, 1],
+      [.5, 0, 0, 1], [.5, 0, 0, 1], [.5, 0, 0, 1],
+    ];
+    for (const [frame, surfaceId] of surfaceIds.entries()) {
+      const id = new Uint32Array(size * size * 4).fill(surfaceId);
+      const depth = fill([1, 0, 0, 1]);
+      const albedo = fill([.5, .5, .5, 1]);
+      const hdr = fill([0, 0, 0, 1]);
+      hdr.set([frame === 1 ? 1 : frame > 2 ? .5 : 0, 0, 0, 1], center);
+      id[center - 4] = 2;
+      hdr.set([0, 0, frame === 3 ? 4 : 1, 1], center - 4);
+      for (const offset of [4, -size * 4, size * 4]) hdr.set([0, 1, 0, 1], center + offset);
+      // The last three frames reject bright neighborhoods, insufficient
+      // matching neighbors and deep silhouettes respectively.
+      if (frame === 4) albedo.set([.9, .9, .9, 1], center + size * 4);
+      if (frame === 5) depth[center - 4] = 2;
+      await fixture.upload(frame, meta, {id, hdr, albedo, centerDepth: depth,
+        centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, 1]), motion: fill([0, 0, 1, 3])});
+      const output = await window.filter(frame, frame > 0 ? [frame - 1] : [], false, radius, radius);
+      const data = new Float32Array(await window.read(output)).subarray(center, center + 4);
+      const expected = expectedPixels[frame];
+      check(data.every((value, i) => Math.abs(value - expected[i]) < 1e-6),
+        `Incorrect edge fill at frame ${frame}: ${data} vs ${expected}`);
     }
   } finally {
     window.dispose();

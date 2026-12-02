@@ -590,12 +590,57 @@ export const mixedWindowWGSL = createMixedWindowWGSL(false);
 
 export interface InteractiveWindowOptions {
   _stationaryHistoryWeight?: number;
+  _fillEdges?: boolean;
 }
+
+const interactiveEdgeFillWGSL = /* wgsl */ `
+const EDGE_FILL_WEIGHT_LIMIT = 1.4;
+const EDGE_FILL_PEAK_LIMIT = 2.;
+
+fn edgePeak(rgb: vec3f) -> f32 {
+  return max(rgb.x, max(rgb.y, rgb.z));
+}
+
+fn fillInteractiveEdge(x: vec2i, pos: vec4f, center: vec3f, sum: vec4f, color: vec3f) -> vec3f {
+  if (edgePeak(center) > EDGE_FILL_PEAK_LIMIT) { return color; }
+  let key = textureLoad(ids, x, i32(p.current), 0);
+  let guide = packedGuide(x, p.current);
+  let normal = surface(x, p.current, 1u).xyz;
+  let offsets = array(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
+  var count = 0u;
+  var edge = false;
+  var rgb = vec3f(0.);
+  for (var i = 0u; i < 4u; i++) {
+    let at = x + offsets[i];
+    if (any(at < vec2i(0)) || any(at >= vec2i(p.size))) { continue; }
+    // Bright samples can spread across the filter footprint and survive
+    // OIDN's isolated-highlight guard. Leave those neighborhoods untouched.
+    let tap = radiance(at, p.current);
+    if (edgePeak(tap) > EDGE_FILL_PEAK_LIMIT) { return color; }
+    let surfaceGuide = textureLoad(surfaces, at, i32(p.current * 2u), 0);
+    let similarDepth = abs(surfaceGuide.w - pos.w) <= .005 * pos.w;
+    if (any(textureLoad(ids, at, i32(p.current), 0) != key) ||
+      dot(normal, surfaceGuide.xyz) < .97 || !similarDepth) {
+      edge = edge || similarDepth;
+      continue;
+    }
+    let sampleGuide = packedGuide(at, p.current);
+    if ((sampleGuide & 255u) < 250u || abs(f32(sampleGuide >> 8u) - f32(guide >> 8u)) > 3. ||
+      overflowMissing(at, p.current)) { continue; }
+    rgb += tap;
+    count++;
+  }
+  if (!edge || count < 3u) { return color; }
+  let weight = EDGE_FILL_WEIGHT_LIMIT - sum.a;
+  return (sum.rgb + weight * (rgb / f32(count))) / (sum.a + weight);
+}
+`;
 
 // Seed and resolve the one-frame pass in place. A second pass touches only
 // smooth metals, which use direct taps and never feed the recursive state.
 export function createInteractiveWindowWGSL(recursive: boolean, options: InteractiveWindowOptions = {}) {
   const stationaryHistoryWeight = options._stationaryHistoryWeight ?? 0;
+  const fillEdges = recursive && options._fillEdges;
   const historyCap = stationaryHistoryWeight > 0
     ? `max(f32(p.radiusMax),f32(${stationaryHistoryWeight}))` : 'f32(p.radiusMax)';
   return /* wgsl */ `${createWindowBindingsAndGeometry(true)}
@@ -604,6 +649,7 @@ ${recursive ? /* wgsl */ `
 @group(0) @binding(11) var<storage, read> previousWindow: array<vec4f>;
 @group(0) @binding(12) var<storage, read_write> currentWindow: array<vec4f>;
 ` : ''}
+${fillEdges ? interactiveEdgeFillWGSL : ''}
 fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool) -> vec4f {
   let countCoverage = (p.mode & 64u) != 0u;
   if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
@@ -659,7 +705,13 @@ ${stationaryHistoryWeight > 0 ? /* wgsl */ `      // Reprojection in render pixe
     sum += interactiveTap(x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive);
   }
   let color = sum.rgb/sum.a;
-  output[index] = vec4f(color,center.a);
+${fillEdges ? /* wgsl */ `  // Fill thin gaps in history for the denoiser input. Keep the recursive
+  // history local to the reprojected samples so the spatial fill cannot spread.
+  var filtered = color;
+  if (p.delta < 0 && useRecursive && !hasGlossyDielectric(material) && sum.a < EDGE_FILL_WEIGHT_LIMIT) {
+    filtered = fillInteractiveEdge(x,pos,center.rgb,sum,color);
+  }
+  output[index] = vec4f(filtered,center.a);` : '  output[index] = vec4f(color,center.a);'}
   if (p.stage == 0u) {
     total[index] = sum;
 ${recursive ? `    currentWindow[index] = vec4f(color,select(0.,min(sum.a,${historyCap}),useRecursive));\n` : ''}  }

@@ -48,6 +48,12 @@ The viewer uses a recursive weight cap of 16 up to 0.15 render pixels of
 reprojected motion per frame, tapering to 5 at 0.75 pixels. The same cap sets
 the recursive decay, so slow motion can accumulate more samples.
 
+At a shallow geometry edge with little usable history, the viewer supplements
+the denoiser input with nearby current-frame radiance. The fill requires
+three neighbors with matching surface identity and material revision, similar
+normals, depth and albedo, and nearly full hit coverage. It skips bright HDR
+neighborhoods and applies only to the current output.
+
 ## Bright foreground silhouettes
 
 A jittered beauty sample can hit a nearby foreground object when the pixel's
