@@ -59,12 +59,16 @@ async function run() {
     transactional.dispose();
     const sequence = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, denoiser: null});
     const detachSequence = sequence.attach(render); let outputs = 0;
+    // Interactive callers move the camera between frames; presentation must not depend on the latest commit.
+    const sequenceCamera = engine.camera!, sequenceStart = [...sequenceCamera.position] as [number, number, number];
     for (let i = 0; i < 8; i++) {
+      sequenceCamera.position = [sequenceStart[0] + i * .01, sequenceStart[1], sequenceStart[2]]; engine.update();
       await render.converge({samples: 1, sampleSequenceOffset: i}); await sequence.push(render);
       for await (const frame of sequence.drain()) { check(frame.index === outputs, 'Drain order changed');check(engine.display.present(frame)===frame,'Post temporal frame was not presented');await engine.display.toBlob(frame);outputs++; }
     }
     for await (const frame of sequence.flush()) { check(frame.index === outputs, 'Flush order changed');check(engine.display.present(frame)===frame,'Flushed post temporal frame was not presented');await engine.display.toBlob(frame);outputs++; }
     check(outputs === 8, 'Sequence did not flush every frame');
+    sequenceCamera.position = sequenceStart; engine.update();
     await render.converge({samples: 1, sampleSequenceOffset: 8}); await sequence.push(render);
     for await (const frame of sequence.flush()) { check(frame.index === 8, 'Push index reset after flush'); await frame.readPixels(); }
     await render.converge({samples: 1, sampleSequenceOffset: 9}); await sequence.push(render);

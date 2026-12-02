@@ -157,7 +157,12 @@ export default class Display {
   present(render: Render | TemporalBlobFrame): Render | TemporalBlobFrame | undefined {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');
-      return render._withPresentation(presentation => this.present(presentation)) ? render : undefined;
+      // The frame owns its captured image; later scene or camera commits do not make it stale.
+      return render._withPresentation(presentation => {
+        const target = this.compose(presentation);
+        if (target) this.engine._present(target);
+        return !!target;
+      }) ? render : undefined;
     }
     if (render._engine !== this.engine) throw new Error('Render belongs to another engine.');
     const ready = this.channel === 'final' && render.fallback ? render._presentable : render._completeFor(this.channel);
