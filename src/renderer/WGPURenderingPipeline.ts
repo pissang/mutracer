@@ -1813,7 +1813,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     present() {
       if (!presentationTexture) return;
       surface.configure(hdrOutputActive);
-      const encoder = device.createCommandEncoder();
+      const encoder = device.createCommandEncoder({label: 'Canvas presentation'});
       outputPass.setSize(canvas.width, canvas.height);
       _present(encoder, displayPostProcess.output ?? presentationTexture);
       device.queue.submit([encoder.finish()]);

@@ -6,6 +6,7 @@ import type { MaterialValues, TextureKey } from './materialParams';
 import type { MaterialDropTarget } from './materialDrop';
 import type { TextureSampling } from './modelCache';
 import type { TextureResolution } from './polyHaven';
+import type { ViewerFrame, ViewerFrameTiming } from './frameTiming';
 
 export const MATERIALX_IMPORT = true;
 export const DEFAULT_F_STOP = 2.8;
@@ -14,6 +15,7 @@ export interface ExportOptions { width: number; height: number; samples: number;
 export type PixelKind = 'hdr' | 'denoised' | 'albedo' | 'normal' | AovKind;
 export interface ViewerEngineEvents {
   sample: SampleEvent;
+  frame: ViewerFrame;
   stats: Stats;
   progress: LoadingState | null;
   error: Error;
@@ -63,6 +65,7 @@ export interface ViewerEngine {
   cancelExport(): void;
   readPixels(kind?: PixelKind): Promise<{width: number; height: number; data: Float32Array | Uint32Array}>;
   getDiagnostics(): EngineDiagnostics | undefined;
+  getFrameTiming(): ViewerFrameTiming | undefined;
   waitForMaterialGraphs(options?: WaitForMaterialGraphsOptions): Promise<MaterialGraphWaitResult>;
   on<K extends keyof ViewerEngineEvents>(event: K, listener: (value: ViewerEngineEvents[K]) => void): () => void;
   code(): string;

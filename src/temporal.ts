@@ -178,6 +178,8 @@ export class TemporalDenoiser {
   private composeParams?: GPUBuffer;
   private presentationInputs = new Map<number, {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}>();
   private sampleTileSize?: number;
+  /** @internal Marks spatial OIDN work in an interactive timing batch. */
+  _onSpatialStage?: (stage: 'oidn' | 'temporal') => void;
 
   constructor(engine: Engine, options: import('./temporal/options.js').TemporalDenoiserOptions = {}) {
     this.engine = engine;
@@ -602,7 +604,9 @@ export class TemporalDenoiser {
       const device = this.engine.device!;
       this.accumulated.set(i, copyBuffer(device, output, this.history.bytes, 'Temporal accumulated history'));
       this.packExternal(i, output);
+      if (this.oidn) this._onSpatialStage?.('oidn');
       const denoised = await this.spatial(i, output);
+      this._onSpatialStage?.('temporal');
       if (!this.post) this.spatialOutputs.set(i, denoised);
       else { await this.post.setDisplayBuffer(i, denoised); denoised.destroy(); }
       await this.publishReady(this.activeOptions.mode === 'interactive' ? this.nextWindow - 1 : this.nextWindow - 1 - this.activeOptions.postRadius);

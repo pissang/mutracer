@@ -1,5 +1,6 @@
 import { Render, type Engine } from '@meimu/mutracer';
 import { TemporalDenoiser, type TemporalSpatialDenoiser } from '@meimu/mutracer/temporal';
+import type { GpuFrameStage } from './frameGpuTimer';
 
 export interface TemporalPreviewConfig {
   /** Render scale relative to the display canvas; fixed for each history. */
@@ -67,7 +68,7 @@ export class TemporalPreview {
    * Converges, denoises and presents one frame of the committed scene.
    * Resolves true once the frame is on the canvas.
    */
-  async step(config: TemporalPreviewConfig): Promise<boolean> {
+  async step(config: TemporalPreviewConfig, stage?: (stage: GpuFrameStage) => void): Promise<boolean> {
     if (this.running || this.preparation || this.disposed || !this.temporal) return false;
     const temporal = this.temporal;
     if (this.cutPending) {
@@ -84,15 +85,19 @@ export class TemporalPreview {
       // Independent sequences let the history average noise across frames.
       await render.converge({samples: config.samples, sampleSequenceOffset: this.frame++ * config.samples});
       if (this.disposed || this.cutPending) return false;
+      stage?.('temporal');
+      if (stage) temporal._onSpatialStage = stage;
       await temporal.push(render);
       let shown = false;
       for await (const frame of temporal.drain()) {
         if (this.disposed) break;
         if (this.cutPending) continue;
+        stage?.('present');
         shown = !!this.engine.display.present(frame) || shown;
       }
       return shown;
     } finally {
+      if (stage) temporal._onSpatialStage = undefined;
       this.running = false;
       if (!this.shot) this.reset();
     }

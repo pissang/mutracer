@@ -47,6 +47,7 @@ import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from '
 import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
 import { TemporalPreview, type TemporalPreviewConfig } from './temporalPreview';
+import { FrameTiming } from './frameTiming';
 
 import { DEFAULT_F_STOP, MATERIALX_IMPORT, type ExportFormat, type ExportOptions, type ViewerEngine, type ViewerEngineEvents, type PixelKind } from './ViewerEngine';
 
@@ -88,6 +89,7 @@ export class WebEngine implements ViewerEngine {
   readonly loop: RenderLoop;
   private readonly viewSync: Sync;
   private displayed?: Render;
+  private frameTiming?: FrameTiming;
   private readonly canvas: HTMLCanvasElement;
   /** Web only: native meshes keep their geometry in the host. */
   private readonly outline: SelectionOutline | null;
@@ -266,11 +268,27 @@ export class WebEngine implements ViewerEngine {
   get viewportSize() { const {width, height} = this.engine.display.canvas; return {width, height}; }
   get maxImageDimension() { return this.engine.info?.limits.maxTextureDimension2D ?? 8192; }
   getDiagnostics() { return this.engine.getDiagnostics(); }
+  getFrameTiming() { return this.frameTiming?.timing; }
   waitForMaterialGraphs(options?: import('@meimu/mutracer').WaitForMaterialGraphsOptions) {
     return this.engine.waitForMaterialGraphs(options);
   }
   readPixels(kind: PixelKind = 'hdr') { return (this.displayed ?? this.final).readPixels(kind); }
   on<K extends keyof ViewerEngineEvents>(event: K, listener: (value: ViewerEngineEvents[K]) => void): () => void {
+    if (event === 'frame') {
+      const push = listener as (value: ViewerEngineEvents['frame']) => void;
+      if (this.engine instanceof NativeRenderHost) {
+        return this.on('sample', sample => push({source: 'native', intervalMs: sample.frameTimeMs}));
+      }
+      const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
+      timing.listeners.add(push);
+      return () => {
+        timing.listeners.delete(push);
+        if (!timing.listeners.size && this.frameTiming === timing) {
+          timing.dispose();
+          this.frameTiming = undefined;
+        }
+      };
+    }
     if (event === 'sample') {
       const push = listener as (value: ViewerEngineEvents['sample']) => void;
       const off = [this.preview.on('sample', push), this.final.on('sample', push)];
@@ -286,6 +304,8 @@ export class WebEngine implements ViewerEngine {
   dispose() {
     this.modelController?.abort();
     this.disposed = true;
+    this.frameTiming?.dispose();
+    this.frameTiming = undefined;
     ++this.denoiserUpdateToken;
     set({ oidnLoading: false });
     this.removeUpscale?.(); this.upscalePass.dispose();
@@ -1787,6 +1807,7 @@ export class WebEngine implements ViewerEngine {
   async renderImage(options: ExportOptions, type = options.format === 'exr' ? EXR_MIME : 'image/png', quality?: number): Promise<Blob> {
     if (this.exporting) throw new Error('A render is already running');
     const exr = type === EXR_MIME;
+    this.frameTiming?.suspend();
     this.exporting = true; this.removeUpscale?.(); this.removeUpscale = undefined; this.exportAbort = new AbortController();
     const background = this.settings.background;
     const exportBackground = options.transparent ? 'transparent' : background === 'transparent' ? 'environment' : background;
@@ -1920,7 +1941,9 @@ export class WebEngine implements ViewerEngine {
     this.raf = requestAnimationFrame(this.frame);
     const dt = Math.min((now - (this.lastTime || now)) / 1000, 0.1);
     this.lastTime = now;
-    if (this.exporting) return;
+    const timing = this.frameTiming;
+    if (this.exporting) { timing?.suspend(); return; }
+    timing?.setDevice(get().ui.debug ? this.engine.device : undefined);
     if (this.needsResize) this.resize();
 
     const anim = get().animation;
@@ -1933,12 +1956,15 @@ export class WebEngine implements ViewerEngine {
     }
 
     if (get().paused) {
+      timing?.suspend();
       this.publishStats('paused', now, true);
       this.updateSelection(dt, false);
       return;
     }
     if (this.tickTemporal(now, dt)) return;
+    timing?.beginProgressive();
     const phase = this.loop.tick();
+    timing?.endProgressive(phase !== 'previewing' && phase !== 'converging' && phase !== 'denoising');
     this.publishLens(this.activeCamera());
     const shown = phase === 'previewing' ? this.preview : this.final;
     if (this.displaySamples(shown) > 0) this.displayed = shown;
@@ -1991,7 +2017,7 @@ export class WebEngine implements ViewerEngine {
     } catch { return false; }
     if (changed || this.dragging || this.sync.active || this.viewSync.active) this.temporalChange = now;
     if (now - this.temporalChange >= this.loop.idleMs) return false;
-    void temporal.step(config).catch(this.handleTemporalError);
+    void temporal.step(config, this.frameTiming?.beginTemporal()).catch(this.handleTemporalError);
     this.publishLens(this.activeCamera());
     this.updateAutofocus(now);
     this.publishStats('previewing', now, false);

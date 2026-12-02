@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bug, ChevronDown } from 'lucide-react';
-import type { EngineDiagnostics, SampleEvent } from '@meimu/mutracer';
+import type { EngineDiagnostics } from '@meimu/mutracer';
 import { VIEWER_AOVS, setSettings, setUi, useViewer } from '../store';
 import { getEngine, type ViewerEngine } from '../engine/ViewerEngine';
+import type { ViewerFrame, ViewerFrameTiming } from '../engine/frameTiming';
 import { Field, Hint, Scrub, Select, Switch } from './ui/controls';
 
 const AOV_LABELS: Record<(typeof VIEWER_AOVS)[number], string> = {
@@ -11,7 +12,7 @@ const AOV_LABELS: Record<(typeof VIEWER_AOVS)[number], string> = {
   specularAlbedo: 'Specular reflectance', diffuseColor: 'Diffuse color', specularColor: 'Specular color', id: 'ID', motion: 'Motion'
 };
 
-/** Viewport debug card. Collapsed, it shows only the sample time graph. */
+/** Viewport debug card. Collapsed, it shows only the frame graph. */
 export function DebugOverlay() {
   const open = useViewer((s) => s.ui.debug);
   return (
@@ -31,8 +32,9 @@ export function DebugOverlay() {
 const GRAPH_SAMPLES = 40;
 const GRAPH_BAR_WIDTH = 1.5;
 
-/** Time per sample of the preview and final renders, drawn like stats.js. */
+/** Time between successive canvas submissions. */
 function FrameGraph() {
+  const native = useViewer((s) => s.backend.name === 'Native');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const valueRef = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -42,8 +44,9 @@ function FrameGraph() {
     let engine: ViewerEngine | null = null;
     let unsubscribe: (() => void)[] = [];
     let dirty = true;
-    const push = (event: SampleEvent) => {
-      times.push(event.frameTimeMs);
+    const push = ({intervalMs}: ViewerFrame) => {
+      if (intervalMs === undefined) times.length = 0;
+      else times.push(intervalMs);
       if (times.length > GRAPH_SAMPLES) times.shift();
       dirty = true;
     };
@@ -54,7 +57,9 @@ function FrameGraph() {
       if (current !== engine) {
         unsubscribe.forEach((off) => off());
         engine = current;
-        unsubscribe = engine ? [engine.on('sample', push)] : [];
+        times.length = 0;
+        dirty = true;
+        unsubscribe = engine ? [engine.on('frame', push)] : [];
       }
       const dpr = devicePixelRatio;
       const width = Math.round(canvas.clientWidth * dpr);
@@ -88,7 +93,7 @@ function FrameGraph() {
     };
   }, []);
   return (
-    <span className="frame-graph">
+    <span className="frame-graph" title={native ? 'Sample time' : 'Presented frame interval'}>
       <span ref={valueRef} className="mono">– ms</span>
       <canvas ref={canvasRef} aria-hidden="true" />
     </span>
@@ -139,6 +144,7 @@ function DebugControls() {
 
 function Diagnostics() {
   const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | undefined>();
+  const native = useViewer((s) => s.backend.name === 'Native');
   useEffect(() => {
     const read = () => setDiagnostics(getEngine()?.getDiagnostics());
     read();
@@ -153,13 +159,35 @@ function Diagnostics() {
     ['Drawing buffer', `${diagnostics.width} × ${diagnostics.height}`],
     ['Shader compile', shader ? `${Math.round(shader.totalTimeMs ?? 0)} ms · ${shader.sourceLines ?? '?'} lines` : '–'],
     ...(graphs && graphs.status !== 'idle' ? [['Material graphs', `${graphs.status} · ${graphs.topologyCount} structures`] as [string,string], ...graphs.diagnostics.map(d=>[`${d.materialId??''} ${d.node??''}${d.port?'.'+d.port:''}`,d.message] as [string,string])] : []),
-    ['Trace time', diagnostics.gpuTraceTiming ? `${diagnostics.gpuTraceTiming.estimatedFullFrameTimeMs?.toFixed(1)} ms / frame` : '–'],
     ['Texture atlas', diagnostics.textureAtlas ? `${diagnostics.textureAtlas.textureCount} textures · ${(diagnostics.textureAtlas.estimatedBytes / 2 ** 20).toFixed(1)} MiB` : '–'],
     ['Emissive triangles', String(diagnostics.lightSampling?.emissiveTriangles ?? 0)]
   ];
   return (
     <dl className="diagnostics">
+      {native
+        ? <div><dt>Trace time</dt><dd className="mono">{diagnostics.gpuTraceTiming ? `${diagnostics.gpuTraceTiming.estimatedFullFrameTimeMs.toFixed(1)} ms / frame` : '–'}</dd></div>
+        : <TimingDiagnostics />}
       {rows.map(([k, v]) => (<div key={k}><dt>{k}</dt><dd className="mono">{v}</dd></div>))}
     </dl>
   );
+}
+
+function TimingDiagnostics() {
+  const [timing, setTiming] = useState<ViewerFrameTiming>();
+  useEffect(() => {
+    const read = () => setTiming(getEngine()?.getFrameTiming());
+    read();
+    const timer = setInterval(read, 200);
+    return () => clearInterval(timer);
+  }, []);
+  const gpu = timing?.gpu;
+  const temporal = timing?.source === 'temporal';
+  const rows: [string, number | undefined][] = [
+    ['GPU frame passes', gpu?.totalMs],
+    temporal ? ['GPU path trace', gpu?.pathTraceMs] : ['GPU trace / sample', timing?.traceSampleMs],
+  ];
+  if (temporal) rows.push(['GPU temporal window', gpu?.temporalMs], ['GPU OIDN', gpu?.oidnMs], ['GPU presentation', gpu?.presentMs]);
+  return <>{rows.map(([label, ms]) => (
+    <div key={label}><dt>{label}</dt><dd className="mono">{ms === undefined ? '–' : `${ms.toFixed(1)} ms`}</dd></div>
+  ))}</>;
 }

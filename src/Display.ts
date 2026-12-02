@@ -121,6 +121,8 @@ export default class Display {
     applyDisplaySettings(this, target);
   }
   private readonly _postProcesses: {pass: PostProcess; options: PostProcessOptions}[] = [];
+  /** @internal Observes successful canvas submissions. */
+  _onPresent?: (render: Render | TemporalBlobFrame) => void;
   private _warnedPostProcess = false;
   /** Registers a display pass in order and returns an idempotent removal function. Default no passes. WebGPU only; WebGL skips passes with one warning. Runs after composition on every present/toBlob, without tracing or invalidating denoising. A thrown error discards the whole chain, presents the original image and emits engine error. */
   addPostProcess(pass: PostProcess, options: PostProcessOptions = {}): () => void {
@@ -158,11 +160,14 @@ export default class Display {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');
       // The frame owns its captured image; later scene or camera commits do not make it stale.
-      return render._withPresentation(presentation => {
+      const shown = render._withPresentation(presentation => {
         const target = this.compose(presentation);
         if (target) this.engine._present(target);
         return !!target;
-      }) ? render : undefined;
+      });
+      if (!shown) return;
+      this._onPresent?.(render);
+      return render;
     }
     if (render._engine !== this.engine) throw new Error('Render belongs to another engine.');
     const ready = this.channel === 'final' && render.fallback ? render._presentable : render._completeFor(this.channel);
@@ -172,6 +177,7 @@ export default class Display {
     const target = this.compose(selected);
     if (!target) return;
     this.engine._present(target);
+    this._onPresent?.(selected);
     return selected;
   }
   /** Encodes the display chain at its final dimensions (default render dimensions), cropping fixed renders before passes using these settings; leaves the display canvas unchanged. */

@@ -1928,7 +1928,7 @@ class WGPURayTracePass {
         }
       );
     }
-    const descriptor: GPUComputePassDescriptor = {};
+    const descriptor: GPUComputePassDescriptor = { label: 'Path trace' };
     const querySet = timing?.querySet;
     if (querySet) {
       descriptor.timestampWrites = {
