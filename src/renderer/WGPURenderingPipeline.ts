@@ -1380,7 +1380,8 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
   let temporalDecodePipeline: GPUComputePipeline | undefined;
   let temporalAdjustPipeline: GPUComputePipeline | undefined;
   let temporalFilteredBuffer: GPUBuffer | undefined;
-  function setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean, capturedBaseline?: GPUBuffer) {
+  function setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
+    capturedBaseline?: GPUBuffer, deferComposition = false) {
     if (disposed) throw new Error('Render target is disposed.');
     let currentBaseline: GPUBuffer | undefined;
     if (displayLinear && capturedBaseline) {
@@ -1447,7 +1448,9 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     }
     denoisedDisplayLinear=displayLinear; denoisedHDR=!displayLinear; denoisedOIDNScene=false; denoiseValid=true;
     displayTrace?.push(displayLinear?'TemporalDenoise:DisplayLinear':'TemporalDenoise:SceneLinear');
-    drawPostProcess(encoder,false);
+    // Present and export will compose the installed result with current display settings.
+    if (deferComposition) device.queue.submit([encoder.finish()]);
+    else drawPostProcess(encoder, false);
   }
 
   function performDenoise(

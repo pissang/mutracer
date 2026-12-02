@@ -398,9 +398,10 @@ export default class Render {
     this._target.composeExternalHDRDenoisedOutput(input, original, output);
   }
   /** @internal Install a temporal result at the renderer's denoiser slot. */
-  _setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean, capturedBaseline?: GPUBuffer) {
+  _setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
+    capturedBaseline?: GPUBuffer, deferComposition = false) {
     if (!this._target?.setExternalDenoisedOutput) throw new Error('External denoised output requires WebGPU.');
-    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline);
+    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline, deferComposition);
   }
   /** @internal Register hidden AOV inputs without changing Render.aovs. */
   _attachTemporal(aovs: readonly AovKind[], reflectionMotion = false, oidn = false) {

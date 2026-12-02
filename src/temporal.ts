@@ -23,6 +23,9 @@ import {createComposePackWGSL,motionCoverageWGSL} from './renderer/temporalCompo
 export type TemporalPixelKind = 'denoised' | 'accumulated';
 export interface TemporalPlan extends TemporalMemoryPlan {}
 
+// A replay target owns its resolved accumulation even when another render draws.
+const interactiveReplayInputs = new WeakMap<Render, GPUBuffer>();
+
 function copyBuffer(device: GPUDevice, source: GPUBuffer, bytes: number, label: string) {
   const target = device.createBuffer({label, size: bytes,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
@@ -99,12 +102,17 @@ export class TemporalFrame {
     // Captured buffers include padding even when the exported image is cropped.
     const display = this.presentation.engine.display;
     const changed = JSON.stringify(display._snapshotSettings()) !== JSON.stringify(this.source.settings);
-    const composed = display._withSettings(this.source.settings, () =>
-      this.presentation._composeExternalDenoiseInput({width:this.storageWidth,height:this.storageHeight,samples:this.source.samples,
-        color:this.source.color,albedo:this.source.albedo,normal:this.source.normal}));
+    const reuse = !changed && interactiveReplayInputs.get(this.presentation) === this.source.color;
+    let baseline: GPUBuffer | undefined;
+    if (!reuse) {
+      interactiveReplayInputs.delete(this.presentation);
+      const composed = display._withSettings(this.source.settings, () =>
+        this.presentation._composeExternalDenoiseInput({width: this.storageWidth, height: this.storageHeight,
+          samples: this.source.samples, color: this.source.color, albedo: this.source.albedo, normal: this.source.normal}));
+      if (changed && this.displayLinear) baseline = this.source.baseline ?? composed.color;
+    }
     display._configure(this.presentation);
-    const baseline = changed && this.displayLinear ? this.source.baseline ?? composed.color : undefined;
-    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline);
+    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline, reuse);
     return callback(this.presentation);
   }
   /** @internal */ _release() {
@@ -567,8 +575,10 @@ export class TemporalDenoiser {
   private composeForOIDN(frame: number, sceneLinear: boolean) {
     const buffers = this.presentationInputs.get(frame)!;
     const samples = this.sampleCounts[frame];
-    return this.engine.display._withSettings(this.displaySettings[frame], () =>
+    const input = this.engine.display._withSettings(this.displaySettings[frame], () =>
       this.replay!._composeExternalDenoiseInput({width: this.history!.width, height: this.history!.height, samples, ...buffers}, sceneLinear));
+    if (this.activeOptions.mode === 'interactive') interactiveReplayInputs.set(this.replay!, buffers.color);
+    return input;
   }
 
   private async process(flush: boolean) {

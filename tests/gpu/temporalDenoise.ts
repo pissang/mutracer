@@ -156,19 +156,21 @@ async function run() {
     oidnTemporal.attach(oidnRender); await oidnRender.converge({samples: 3});
     const builtIn = (await oidnRender.readPixels('denoised')).data;
     const baseline=await blobPixels(await engine.display.toBlob(oidnRender));
-    async function pushWithCompositionCount(temporal: TemporalDenoiser, mode: 'offline' | 'interactive') {
+    async function checkCompositions<T>(operation: () => Promise<T>, expected: number) {
       const compose = Render.prototype._composeExternalDenoiseInput;
       let compositions = 0;
       Render.prototype._composeExternalDenoiseInput = function (...args) {
         compositions++;
         return compose.apply(this, args);
       };
-      try { await temporal.push(oidnRender); }
+      let result: T;
+      try { result = await operation(); }
       finally { Render.prototype._composeExternalDenoiseInput = compose; }
-      check(compositions === displayOrder.temporalPresentation.captureCompositions[mode],
-        `Unexpected ${mode} composition count: ${compositions}`);
+      check(compositions === expected, `Expected ${expected} temporal replay compositions, got ${compositions}`);
+      return result;
     }
-    await pushWithCompositionCount(oidnTemporal, 'offline');
+    const {captureCompositions, interactiveReplayCompositions} = displayOrder.temporalPresentation;
+    await checkCompositions(() => oidnTemporal.push(oidnRender), captureCompositions.offline);
     let temporalOIDN: Float32Array | undefined, presentationIdentity=0, vignetteChange=0;
     let presentationDifference = '';
     let offlineClean!: Uint8ClampedArray, offlineVignette!: Uint8ClampedArray;
@@ -199,13 +201,28 @@ async function run() {
     interactiveOIDN.attach(oidnRender);
     try {
       await oidnRender.converge({samples: 3});
-      await pushWithCompositionCount(interactiveOIDN, 'interactive');
+      await checkCompositions(() => interactiveOIDN.push(oidnRender), captureCompositions.interactive);
       for await (const frame of interactiveOIDN.drain()) {
-        const clean = await blobPixels(await engine.display.toBlob(frame));
+        const clean = await checkCompositions(async () => {
+          check(engine.display.present(frame) === frame, 'Interactive temporal frame was not presented');
+          return blobPixels(await engine.display.toBlob(frame));
+        }, interactiveReplayCompositions.sameFrame);
         engine.display.vignette = .8;
-        const vignette = await blobPixels(await engine.display.toBlob(frame));
+        const vignette = await checkCompositions(async () => blobPixels(await engine.display.toBlob(frame)),
+          interactiveReplayCompositions.displayEdit);
         check(clean.every((value, i) => value === offlineClean[i]), 'Interactive presentation changed without display edits');
         check(vignette.every((value, i) => value === offlineVignette[i]), 'Interactive presentation changed after display edits');
+      }
+      engine.display.vignette = 0;
+      for (const offset of [2, 3]) {
+        await oidnRender.converge({samples: 3, sampleSequenceOffset: offset});
+        await interactiveOIDN.push(oidnRender);
+      }
+      for await (const frame of interactiveOIDN.drain()) {
+        if (frame.index === 1) {
+          await checkCompositions(async () => { await engine.display.toBlob(frame); },
+            interactiveReplayCompositions.olderFrame);
+        }
       }
     } finally { engine.display.vignette = 0; interactiveOIDN.dispose(); }
     const postReadTemporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 1, stabilizeSparkle: false,
