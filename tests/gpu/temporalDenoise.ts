@@ -296,6 +296,7 @@ async function run() {
     await exerciseRecursiveHistory(device);
     await exerciseRecursiveHistory(device, 8);
     await exerciseRecursiveHistory(device, 8, 6);
+    await exerciseInteractiveNeighborhoodHistory(device);
     await exerciseInteractiveEdgeFill(device);
     await exerciseInteractiveEdgeRecovery(device);
     await exerciseMixedInteractiveHistory(device);
@@ -707,6 +708,63 @@ async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeig
     }
   } finally {
     window.dispose();
+    fixture.dispose();
+  }
+}
+
+async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
+  const width = 24, height = 8, radius = 5;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(width / height);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fixture = await createTestWindow(device, width, height, 2);
+  const makeWindow = (_validateMovingHistoryNeighborhood: boolean) => DirectWindowGPU.create(
+    fixture.history, false, false, undefined, false, true, radius,
+    {_stationaryHistoryWeight: 16, _movingHistoryWeight: 8, _validateMovingHistoryNeighborhood});
+  const windows: DirectWindowGPU[] = [];
+  const fill = (value: number[]) => {
+    const data = new Float32Array(width * height * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  const pixel = (x: number, y: number) => (y * width + x) * 4;
+  const previous = {
+    hdr: fill([.5, .5, .5, 1]), id: new Uint32Array(width * height * 4).fill(1),
+    centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]),
+    roughness: fill([.5, 0, 0, 1]), albedo: fill([.5, .5, .5, 1]), motion: fill([0, 0, 1, 3]),
+  };
+  try {
+    windows.push(await makeWindow(false));
+    windows.push(await makeWindow(true));
+    for (let frame = 0; frame < 24; frame++) {
+      await fixture.upload(frame, meta, previous);
+      for (const window of windows) await window.filter(frame, frame > 0 ? [frame - 1] : [], false, radius, radius);
+    }
+    const hdr = previous.hdr.slice(), id = previous.id.slice();
+    const motion = fill([1.48, 0, 1, 3]);
+    const centered = pixel(3, 3), subpixel = pixel(9, 3), changedLight = pixel(15, 3), exposed = pixel(21, 3);
+    hdr.set([0, 0, 0, 1], centered);
+    hdr.set([0, 0, 0, 1], subpixel);
+    motion[centered] = 1;
+    for (let y = 2; y <= 4; y++) for (let x = 14; x <= 16; x++) hdr.set([.03125, .03125, .03125, 1], pixel(x, y));
+    hdr.set([.25, .25, .25, 1], exposed);
+    id[exposed] = 2;
+    await fixture.upload(24, meta, {...previous, hdr, id, motion});
+    const [baseline, verified] = await Promise.all(windows.map(async window => {
+      await window.filter(24, [23], false, radius, radius);
+      return new Float32Array(await window.read(window.total));
+    }));
+    const weight = (cap: number) => 1 + cap * cap / (1 + cap);
+    const close = (value: number, expected: number) => Math.abs(value - expected) < 1e-5;
+    check(close(baseline[centered + 3], weight(5)) && close(verified[centered + 3], weight(8)),
+      'A matching neighborhood did not recover the moving history of a noisy center sample');
+    check(close(baseline[subpixel + 3], weight(5)) && close(verified[subpixel + 3], weight(6.5)),
+      'A supported subpixel landing did not recover a bounded nearest-texel vote');
+    check(close(verified[changedLight + 3], weight(5)) && close(verified[changedLight], baseline[changedLight]),
+      'A coherent lighting step gained extra recursive history');
+    check(verified[exposed + 3] === 1 && verified[exposed] === .25,
+      'A newly exposed surface inherited an occluded surface history');
+  } finally {
+    for (const window of windows) window.dispose();
     fixture.dispose();
   }
 }

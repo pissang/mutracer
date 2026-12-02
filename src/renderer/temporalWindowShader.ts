@@ -593,6 +593,7 @@ export interface InteractiveWindowOptions {
   _fillEdges?: boolean;
   _carryMixedHistory?: boolean;
   _movingHistoryWeight?: number;
+  _validateMovingHistoryNeighborhood?: boolean;
 }
 
 const interactiveEdgeFillWGSL = /* wgsl */ `
@@ -699,10 +700,46 @@ fn recoverInteractiveEdge(x: vec2i, pos: vec4f) -> vec4f {
 }
 `;
 
-const interactiveMotionConfidenceWGSL = /* wgsl */ `
+const interactiveNeighborhoodConfidenceWGSL = /* wgsl */ `
+fn interactiveNeighborhoodConfidence(x: vec2i, history: vec3f, current: vec3f) -> f32 {
+  let key = textureLoad(ids,x,i32(p.current),0);
+  let guide = textureLoad(surfaces,x,i32(p.current*2u),0);
+  let albedo = f32(packedGuide(x,p.current)>>8u);
+  var sum = current;
+  var squares = current*current;
+  var count = 1.;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      if (dx == 0 && dy == 0) { continue; }
+      let at = x+vec2i(dx,dy);
+      if (!inFrame(vec2f(at)) || any(textureLoad(ids,at,i32(p.current),0) != key)) { continue; }
+      let flags = frameFlags(at,p.current);
+      if ((flags & (NEARER_FOREGROUND | HDR_MISSING)) != 0u || ((flags>>2u)&255u) < 250u) { continue; }
+      let tap = textureLoad(surfaces,at,i32(p.current*2u),0);
+      let tapAlbedo = f32(((flags>>2u)&GUIDE_MASK)>>8u);
+      if (dot(tap.xyz,guide.xyz) < .98 || abs(tap.w-guide.w) > .015*guide.w || abs(tapAlbedo-albedo) > 3.) { continue; }
+      let rgb = radiance(at,p.current);
+      sum += rgb;
+      squares += rgb*rgb;
+      count += 1.;
+    }
+  }
+  if (count < 5.) { return 0.; }
+  // Compare RGB means with a tolerance for the current patch's sampling noise.
+  // A coherent color change has little variance and gets a narrower tolerance.
+  let mean = sum/count;
+  let stderr = sqrt(max(vec3f(0.),squares/count-mean*mean)/(count-1.));
+  let scale = max(vec3f(.02),max(mean,history));
+  let evidence = max(vec3f(0.),abs(mean-history)-2.*stderr)/scale;
+  return 1.-smoothstep(.16,.38,max(evidence.x,max(evidence.y,evidence.z)));
+}
+`;
+
+const interactiveMotionConfidenceWGSL = (validateNeighborhood: boolean) => /* wgsl */ `
+${validateNeighborhood ? interactiveNeighborhoodConfidenceWGSL : ''}
 fn interactiveMotionConfidence(x: vec2i, q: vec3f, nearest: vec2i, tap: HistoryTap, history: vec3f) -> f32 {
-  // Keep the longer vote on a complete footprint and keep the nearest tap
-  // when the projection is near the texel center. This avoids recursive blur.
+  // Long history requires a complete footprint. Keep the nearest texel so
+  // successive frames do not repeatedly resample the same history.
   if (tap.support < 1. || any(tap.at != nearest) || hitCoverage(tap.at,p.source) < .98 ||
       ((frameFlags(x,p.current) | frameFlags(tap.at,p.source)) & NEARER_FOREGROUND) != 0u) { return 0.; }
   let offset = abs(q.xy-vec2f(nearest));
@@ -710,11 +747,22 @@ fn interactiveMotionConfidence(x: vec2i, q: vec3f, nearest: vec2i, tap: HistoryT
   let depthError = abs(surface(tap.at,p.source,0u).w-q.z)/q.z;
   let albedo = abs(f32(packedGuide(x,p.current)>>8u)-f32(packedGuide(tap.at,p.source)>>8u));
   let luma = vec3f(.2126,.7152,.0722);
-  let y = dot(radiance(x,p.current),luma);
+  let current = radiance(x,p.current);
+  let y = dot(current,luma);
   let oldY = dot(history,luma);
   let contrast = max(y,oldY)/max(.02,min(y,oldY));
-  return (1.-smoothstep(.18,.45,max(offset.x,offset.y))) * (1.-smoothstep(.0025,.009,depthError)) *
-    smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo)) * (1.-smoothstep(1.6,4.,contrast));
+${validateNeighborhood ? /* wgsl */ `  let shiftVote = 1.-smoothstep(.18,.45,max(offset.x,offset.y));
+  let geometryVote = (1.-smoothstep(.0025,.009,depthError)) * smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo));
+  let contrastVote = 1.-smoothstep(1.6,4.,contrast);
+  var vote = shiftVote*contrastVote;
+  // A matching neighborhood can support a texel near the edge of its
+  // footprint. Its contribution still falls with the subpixel offset.
+  if (vote < .95 && geometryVote > .15) {
+    let neighborhood = interactiveNeighborhoodConfidence(x,history,current);
+    vote = max(vote,mix(shiftVote,1.,.5)*neighborhood);
+  }
+  return geometryVote*vote;` : /* wgsl */ `  return (1.-smoothstep(.18,.45,max(offset.x,offset.y))) * (1.-smoothstep(.0025,.009,depthError)) *
+    smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo)) * (1.-smoothstep(1.6,4.,contrast));`}
 }
 `;
 
@@ -737,7 +785,8 @@ ${recursive ? /* wgsl */ `
 ` : ''}
 ${fillEdges ? interactiveEdgeFillWGSL + interactiveEdgeHistoryWGSL : ''}
 ${carryMixed || fillEdges ? interactiveSurfaceHistoryWGSL : ''}
-${carryMixed ? interactiveMixedHistoryWGSL : ''}${movingHistoryWeight > 0 ? interactiveMotionConfidenceWGSL : ''}
+${carryMixed ? interactiveMixedHistoryWGSL : ''}
+${movingHistoryWeight > 0 ? interactiveMotionConfidenceWGSL(!!options._validateMovingHistoryNeighborhood) : ''}
 fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${needsMaterialClass ? ', roughNonMetal: bool' : ''}${carryMixed ?
   ', carried: ptr<function, vec4f>, mixedDirect: ptr<function, bool>' : ''}) -> vec4f {
   let countCoverage = (p.mode & 64u) != 0u;
