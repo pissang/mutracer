@@ -769,15 +769,15 @@ async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
     }));
     const weight = (cap: number) => 1 + cap * cap / (1 + cap);
     const close = (value: number, expected: number) => Math.abs(value - expected) < 1e-5;
-    check(close(baseline[centered + 3], weight(5)) && close(verified[centered + 3], weight(8)),
+    check(close(baseline[centered + 3], weight(5)) && verified[centered + 3] > weight(8),
       'A matching neighborhood did not recover the moving history of a noisy center sample');
-    check(close(baseline[subpixel + 3], weight(5)) && close(verified[subpixel + 3], weight(6.5)),
-      'A supported subpixel landing did not recover a bounded nearest-texel vote');
+    check(close(baseline[subpixel + 3], weight(5)) && close(verified[subpixel + 3], verified[centered + 3]),
+      'A corroborated subpixel landing reduced the motion vote');
     check(close(verified[changedLight + 3], weight(5)) && close(verified[changedLight], baseline[changedLight]),
       'A coherent lighting step gained extra recursive history');
-    check(close(baseline[textured + 3], weight(5)) && close(verified[textured + 3], weight(6.5)),
+    check(close(baseline[textured + 3], weight(5)) && close(verified[textured + 3], verified[centered + 3]),
       'A covered texture with changing albedo lost its corroborated history');
-    check(close(verified[sparse + 3], weight(6.5)),
+    check(verified[sparse + 3] > weight(8),
       'A dark patch with sparse indirect samples lost its history');
     check(close(verified[darkStep + 3], weight(5)),
       'A dark patch that lost all illumination gained extra history');

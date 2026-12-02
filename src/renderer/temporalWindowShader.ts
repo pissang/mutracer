@@ -758,11 +758,16 @@ fn interactiveNeighborhoodConfidence(x: vec2i, history: vec3f, current: vec3f) -
 
 const interactiveMotionConfidenceWGSL = (validateNeighborhood: boolean) => /* wgsl */ `
 ${validateNeighborhood ? interactiveNeighborhoodConfidenceWGSL : ''}
-fn interactiveMotionConfidence(x: vec2i, q: vec3f, nearest: vec2i, tap: HistoryTap, history: vec3f) -> f32 {
+struct MovingHistoryConfidence {
+  vote: f32,
+  corroboration: f32,
+}
+
+fn interactiveMotionConfidence(x: vec2i, q: vec3f, nearest: vec2i, tap: HistoryTap, history: vec3f) -> MovingHistoryConfidence {
   // Long history requires a complete footprint. Keep the nearest texel so
   // successive frames do not repeatedly resample the same history.
   if (tap.support < 1. || any(tap.at != nearest) || hitCoverage(tap.at,p.source) < .98 ||
-      ((frameFlags(x,p.current) | frameFlags(tap.at,p.source)) & NEARER_FOREGROUND) != 0u) { return 0.; }
+      ((frameFlags(x,p.current) | frameFlags(tap.at,p.source)) & NEARER_FOREGROUND) != 0u) { return MovingHistoryConfidence(0.,0.); }
   let offset = abs(q.xy-vec2f(nearest));
   let normal = dot(surface(x,p.current,1u).xyz,surface(tap.at,p.source,1u).xyz);
   let depthError = abs(surface(tap.at,p.source,0u).w-q.z)/q.z;
@@ -774,16 +779,15 @@ fn interactiveMotionConfidence(x: vec2i, q: vec3f, nearest: vec2i, tap: HistoryT
 ${validateNeighborhood ? /* wgsl */ `  let shiftVote = 1.-smoothstep(.18,.45,max(offset.x,offset.y));
   let geometryVote = (1.-smoothstep(.0025,.009,depthError)) * smoothstep(.97,.99,normal);
   let contrastVote = 1.-smoothstep(1.6,4.,contrast);
-  var vote = shiftVote*contrastVote;
-  // A matching neighborhood can support a texel near the edge of its
-  // footprint. Its contribution still falls with the subpixel offset.
-  if (vote < .95 && geometryVote > .15) {
-    let neighborhood = interactiveNeighborhoodConfidence(x,history,current);
-    vote = max(vote,mix(shiftVote,1.,.5)*neighborhood);
+  let pointVote = shiftVote*contrastVote;
+  var corroboration = 0.;
+  if (pointVote < .95 && geometryVote > .15) {
+    corroboration = interactiveNeighborhoodConfidence(x,history,current);
   }
-  return geometryVote*vote;` : /* wgsl */ `  let albedo = abs(f32(packedGuide(x,p.current)>>8u)-f32(packedGuide(tap.at,p.source)>>8u));
-  return (1.-smoothstep(.18,.45,max(offset.x,offset.y))) * (1.-smoothstep(.0025,.009,depthError)) *
-    smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo)) * (1.-smoothstep(1.6,4.,contrast));`}
+  return MovingHistoryConfidence(geometryVote*max(pointVote,corroboration),geometryVote*corroboration);` : /* wgsl */ `  let albedo = abs(f32(packedGuide(x,p.current)>>8u)-f32(packedGuide(tap.at,p.source)>>8u));
+  let vote = (1.-smoothstep(.18,.45,max(offset.x,offset.y))) * (1.-smoothstep(.0025,.009,depthError)) *
+    smoothstep(.97,.99,normal) * (1.-smoothstep(2.,6.,albedo)) * (1.-smoothstep(1.6,4.,contrast));
+  return MovingHistoryConfidence(vote,0.);`}
 }
 `;
 
@@ -841,14 +845,18 @@ ${recursive ? /* wgsl */ `  if (useRecursive && (p.mode & 256u) != 0u) {
       rgb = previous.rgb;
 ${adjustHistory ? /* wgsl */ `      let motion = length(q.xy-vec2f(x));
       var cap = mix(radius,max(radius,f32(${stationaryHistoryWeight})),1.-smoothstep(.15,.75,motion));
-${movingHistoryWeight > 0 ? /* wgsl */ `      if (motion > .15 && roughNonMetal) {
+${movingHistoryWeight > 0 ? /* wgsl */ `      var softLimit = 0.;
+      if (motion > .15 && roughNonMetal) {
         let confidence = interactiveMotionConfidence(x,q,nearest,tap,previous.rgb);
-        cap = max(cap,mix(radius,max(radius,f32(${movingHistoryWeight})),confidence));
+        cap = max(cap,mix(radius,max(radius,f32(${movingHistoryWeight})),confidence.vote));
+        if ((p.mode & 16u) == 0u) { softLimit = .75*smoothstep(.3,.7,confidence.corroboration); }
       }
 ` : ''}
       // Raising the cap alone cannot exceed the steady-state weight of the
       // original decay. Use the longer tent span for the recursive tap.
-      weight *= min(previous.a,cap)*(cap/(cap+1.))/(radius/(radius+1.));` :
+      let retained = ${movingHistoryWeight > 0
+        ? 'mix(min(previous.a,cap),previous.a,softLimit)' : 'min(previous.a,cap)'};
+      weight *= retained*(cap/(cap+1.))/(radius/(radius+1.));` :
       '      weight *= previous.a;'}
     }${carryMixed ? ` else {
       *mixedDirect = hitCoverage(tap.at,p.source) < .98;
