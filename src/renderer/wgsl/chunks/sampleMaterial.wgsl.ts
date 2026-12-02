@@ -5,6 +5,7 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
 export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, pathGuiding?: PathGuidingShaderOptions) {
   earlyScattering &&= queryPoints;
+  const vmf = pathGuiding?.distribution === 'vmf';
   const training = !!pathGuiding && pathGuiding.fixedBin === undefined;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
@@ -319,8 +320,11 @@ ${pathGuiding ? /* wgsl */ `    if (guideProbability > 0.0 && !discrete) {
 ${training ? /* wgsl */ `      if (guideEligible && !discrete && any(response > vec3f(0.0))) {
         // The proposal may have come from the parent. All observations
         // belong to the fine spatial cell visited by this path.
-        let bin = guideBin(guideAxisDirection(guideAxisBucket), lightDir);
+${vmf ? /* wgsl */ `        if (dot(guideAxisDirection(guideAxisBucket), lightDir) > 0.0) {
+          let bin = guidePackDirection(lightDir);
+` : /* wgsl */ `        let bin = guideBin(guideAxisDirection(guideAxisBucket), lightDir);
         if (bin != GUIDE_INVALID) {
+`}
           var slot = guideFineSlot;
           if (slot == GUIDE_INVALID) { slot = guideClaim(guideFineKey, guideParentKey, false); }
           if (slot != GUIDE_INVALID) { result.guideObservation = vec2u(slot + 1u, bin); }
@@ -549,7 +553,7 @@ ${caustics ? /* wgsl */ `    causticAdvance(path, *ma, isNextRefraction, true);
     if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
 
 ${training ? /* wgsl */ `    if (scattered.guideObservation.x != 0u) {
-      guideRecord(scattered.guideObservation.x - 1u, scattered.guideObservation.y, (*path).li, (*path).beta);
+      guideRecord(scattered.guideObservation.x - 1u, scattered.guideObservation.y, (*path).li, (*path).beta${vmf ? ', scattered.pdf' : ''});
     }
 
 ` : ''}    crossedBoundary = isNextRefraction & !(*ma).thinWalled;

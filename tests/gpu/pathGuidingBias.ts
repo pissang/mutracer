@@ -70,7 +70,7 @@ function scorePixels(data: Float32Array) {
   return {image: mean(image), roi: mean(region)};
 }
 
-function compare(pairs: number[][]) {
+function compare(pairs: number[][], critical: number) {
   const [baseline, guided] = [0, 1].map(index => mean(pairs.map(pair => pair[index])));
   const differences = pairs.map(([a, b]) => b - a);
   const difference = mean(differences);
@@ -80,7 +80,7 @@ function compare(pairs: number[][]) {
   const marginalStandardError = Math.sqrt(pairs.reduce((sum, [a, b]) => sum + (a - baseline) ** 2 + (b - guided) ** 2, 0) /
     (pairs.length * (pairs.length - 1)));
   // Paired 95% Student's t interval, with a separate marginal error diagnostic.
-  const withinSamplingError = Math.abs(difference) <= 2.131 * standardError;
+  const withinSamplingError = Math.abs(difference) <= critical * standardError;
   return {baseline, guided, difference, relativeError, standardError, marginalStandardError, z: difference / standardError,
     passed: withinSamplingError && Math.abs(relativeError) < 0.005, pairs};
 }
@@ -109,10 +109,12 @@ function useFullPrecisionResolve() {
   };
 }
 
-export async function runPathGuidingBiasTests() {
+export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' = 'histogram', extended = false) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
+  const repeats = extended ? 64 : REPEATS;
+  const critical = extended ? 1.99834054 : 2.13144955;
   const restoreResolve = useFullPrecisionResolve();
   const errors: string[] = [];
   device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
@@ -121,7 +123,7 @@ export async function runPathGuidingBiasTests() {
     for (const [mixed, bounces, directLightCandidates] of [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const) {
       const tests = [false, true].map(guided => {
         const engine = new Engine({canvas: document.createElement('canvas'), device});
-        if (guided) internalPathGuiding.set(engine, {grid: 4, fixedBin: 10, probability: 0.5, fixedTiltedAxis: mixed});
+        if (guided) internalPathGuiding.set(engine, {distribution, grid: 4, fixedBin: 10, probability: 0.5, fixedTiltedAxis: mixed});
         setupScene(engine, mixed);
         const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
           bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});
@@ -130,7 +132,7 @@ export async function runPathGuidingBiasTests() {
       try {
         const image = [], roi = [];
         let fingerprints: (string | undefined)[] = [];
-        for (let index = 0; index < REPEATS; index++) {
+        for (let index = 0; index < repeats; index++) {
           const pair = [];
           for (const {engine, render} of tests) {
             const result = await render.converge({samples: SAMPLES, sampleSequenceOffset: 32768 * (index + 1),
@@ -148,15 +150,15 @@ export async function runPathGuidingBiasTests() {
             }
           }
         }
-        const full = compare(image);
+        const full = compare(image, critical);
         results.push({scene: mixed ? 'mixed' : 'white furnace', bounces, directLightCandidates, fingerprints,
-          image: full, roi: compare(roi), expectedUnitMean: mixed ? undefined : Math.abs(full.guided - 1) < 0.005});
+          image: full, roi: compare(roi, critical), expectedUnitMean: mixed ? undefined : Math.abs(full.guided - 1) < 0.005});
       } finally {
         for (const {engine, render} of tests) { render.dispose(); engine.dispose(); }
       }
     }
     if (errors.length) throw new Error(errors.join('\n'));
-    return {samples: SAMPLES, repeats: REPEATS, results};
+    return {distribution, samples: SAMPLES, repeats, critical, results};
   } finally { restoreResolve(); device.destroy(); }
 }
 

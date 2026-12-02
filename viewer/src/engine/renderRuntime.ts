@@ -7,7 +7,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
   const query = new URLSearchParams(location.search);
   const engine = new Engine({canvas, backend: query.has('webgl') ? 'webgl' : 'auto', shaderPrefetch: 'editing'});
   if (import.meta.env.DEV) {
-    const grid = Number(query.get('_pathGuiding'));
+    const guide = query.get('_pathGuiding');
+    const grid = guide === 'vmf' ? 6 : Number(guide);
     if (grid === 4 || grid === 6 || grid === 8) {
       const capacity = Number(query.get('_pathGuidingCapacity'));
       const normalBuckets = Number(query.get('_pathGuidingNormalBuckets'));
@@ -16,6 +17,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
       const cellSize = Number(query.get('_pathGuidingCellSize'));
       internalPathGuiding.set(engine, {
         grid,
+        distribution: guide === 'vmf' ? 'vmf' : 'histogram',
         capacity: capacity === 32768 || capacity === 65536 ? capacity : undefined,
         normalBuckets: normalBuckets === 6 || normalBuckets === 14 || normalBuckets === 26 ? normalBuckets : undefined,
         adaptive: query.get('_pathGuidingAdaptive') !== '0',

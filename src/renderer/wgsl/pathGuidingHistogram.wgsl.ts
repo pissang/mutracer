@@ -32,17 +32,6 @@ struct GuideObservations {
 }
 
 export const pathGuidingHistogramSampling = (includeCosineHemisphere: boolean) => /* wgsl */ `${includeCosineHemisphere ? 'const PI = GUIDE_PI;\n' + cosineHemisphereWgsl : ''}
-fn guideFrame(axis: vec3f) -> mat3x3f {
-  let signZ = select(-1.0, 1.0, axis.z >= 0.0);
-  let factor = -1.0 / (signZ + axis.z);
-  let xy = axis.x * axis.y * factor;
-  return mat3x3f(
-    vec3f(1.0 + signZ * axis.x * axis.x * factor, signZ * xy, -signZ * axis.x),
-    vec3f(xy, signZ + axis.y * axis.y * factor, -axis.y),
-    axis
-  );
-}
-
 fn guideDirectionToSquare(direction: vec3f) -> vec2f {
   let a = abs(direction.xy);
   if (max(a.x, a.y) == 0.0) { return vec2f(0.5); }

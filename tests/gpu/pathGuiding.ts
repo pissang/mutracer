@@ -8,7 +8,7 @@ function check(condition: boolean, message: string) {
 }
 
 async function testGrid(device: GPUDevice, grid: PathGuidingGrid, normalBuckets: PathGuidingNormalBuckets) {
-  const guide = new WGPUPathGuiding(device, {grid, normalBuckets, capacity: 32, retention: 0.875});
+  const guide = new WGPUPathGuiding(device, {distribution: 'histogram', grid, normalBuckets, capacity: 32, retention: 0.875});
   const bytes = (SAMPLE_COUNT + 70) * 16;
   const data = device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
   const staging = device.createBuffer({size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});

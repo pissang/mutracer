@@ -21,8 +21,8 @@ try {
     const suite = process.argv[2] ?? 'grid';
     if (suite === 'grid') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingGridTests()'), null, 2));
-    } else if (suite === 'bias') {
-      const bias = await page.tab.evaluate('window.runPathGuidingBiasTests()');
+    } else if (suite === 'bias' || suite === 'bias-vmf' || suite === 'bias-vmf-extended') {
+      const bias = await page.tab.evaluate(`window.runPathGuidingBiasTests('${suite.startsWith('bias-vmf') ? 'vmf' : 'histogram'}', ${suite === 'bias-vmf-extended'})`);
       console.log(JSON.stringify(bias, null, 2));
       if (bias.results.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false)) process.exitCode = 1;
     } else if (suite === 'furnace' || suite === 'furnace-baseline') {
@@ -32,8 +32,8 @@ try {
       }
       console.log(JSON.stringify(rows, null, 2));
       if (suite === 'furnace' && rows.some(row => !row.passed)) process.exitCode = 1;
-    } else if (suite === 'dynamic') {
-      console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingDynamicTests()'), null, 2));
+    } else if (suite === 'dynamic' || suite === 'dynamic-vmf') {
+      console.log(JSON.stringify(await page.tab.evaluate(`window.runPathGuidingDynamicTests('${suite === 'dynamic-vmf' ? 'vmf' : 'histogram'}')`), null, 2));
     } else if (suite === 'limits') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingStorageLimitTest()'), null, 2));
     } else if (suite === 'webgl') {
