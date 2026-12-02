@@ -119,7 +119,7 @@ export class TemporalPreview {
   private restart(denoiser: TemporalSpatialDenoiser, shot: string) {
     this.reset();
     this.temporal = new TemporalDenoiser(this.engine, {
-      mode: 'interactive', historyRadius: 8, postRadius: 0, stabilizeSparkle: false, denoiser,
+      mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser,
     });
     this.temporal.attach(this.render);
     this.shot = shot;
