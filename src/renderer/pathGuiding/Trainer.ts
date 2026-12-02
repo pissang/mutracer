@@ -2,17 +2,19 @@ import {
   GUIDE_FIELD_BYTES, GUIDE_MAX_DEPTH, GUIDE_MAX_REGIONS, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_BYTES,
   GUIDE_SAMPLE_HEADER_BYTES, GUIDE_SAMPLES_PER_LEAF
 } from './layout.js';
+import {guideDirectionalSource} from './directional.wgsl.js';
 import {GUIDE_THREADS, guideSpatialSource} from './spatial.wgsl.js';
 
 const INDIRECT_BYTES = 16;
 const SPATIAL_HEADER_BYTES = 80;
 const BUCKET_BYTES = 96;
-const workBytes = (capacity: number) => SPATIAL_HEADER_BYTES + GUIDE_MAX_REGIONS * BUCKET_BYTES + capacity * 12;
+const workBytes = (capacity: number) =>
+  Math.ceil((SPATIAL_HEADER_BYTES + GUIDE_MAX_REGIONS * (BUCKET_BYTES + 4) + capacity * 12) / 16) * 16;
 
 const spatialEntries = {
   begin: 'direct', bounds: 'samples', root: 'direct', clearBuckets: 'blocks',
   assign: 'samples', scanBlocks: 'blocks', scanSums: 'single', scatter: 'samples',
-  orderAndReduce: 'leaves', split: 'direct', commitPositions: 'commit'
+  orderAndReduce: 'leaves', split: 'direct', commitPositions: 'commit', selectFit: 'direct', fit: 'leaves'
 } as const;
 type SpatialEntry = keyof typeof spatialEntries;
 type TrainerBindings = {field: GPUBufferBinding; samples: GPUBufferBinding};
@@ -21,6 +23,7 @@ export interface GuideTrainerOptions {
   maxSamplesPerLeaf?: number;
   maxSplitRounds?: number;
   volume?: boolean;
+  emIterations?: number;
 }
 
 export class GuideTrainer {
@@ -54,9 +57,10 @@ export class GuideTrainer {
     });
     const ordinaryLayout = device.createPipelineLayout({bindGroupLayouts: [this.layout]});
     const dispatchLayout = device.createPipelineLayout({bindGroupLayouts: [this.layout, indirect]});
-    const module = device.createShaderModule({label: 'OpenPGL spatial training', code: guideSpatialSource(capacity)});
-    this.ready = module.getCompilationInfo().then(async info => {
-      const errors = info.messages.filter(message => message.type === 'error');
+    const spatial = device.createShaderModule({label: 'OpenPGL spatial training', code: guideSpatialSource(capacity)});
+    const directional = device.createShaderModule({label: 'OpenPGL directional training', code: guideDirectionalSource(capacity)});
+    this.ready = Promise.all([spatial.getCompilationInfo(), directional.getCompilationInfo()]).then(async infos => {
+      const errors = infos.flatMap(info => info.messages.filter(message => message.type === 'error'));
       if (errors.length) throw new Error(errors.map(error => error.message).join('\n'));
       await Promise.all((Object.keys(spatialEntries) as SpatialEntry[]).map(async entryPoint => {
         const constants: Record<string, number> | undefined = entryPoint === 'split' ? {
@@ -64,11 +68,11 @@ export class GuideTrainer {
           MAX_SPLIT_ROUNDS: this.rounds
         } : entryPoint === 'bounds' || entryPoint === 'assign' ? {
           TRAIN_VOLUME: Number(!!options.volume)
-        } : undefined;
+        } : entryPoint === 'fit' && options.emIterations !== undefined ? {EM_ITERATIONS: options.emIterations} : undefined;
         const pipeline = await device.createComputePipelineAsync({
           label: 'OpenPGL ' + entryPoint,
           layout: spatialEntries[entryPoint] === 'direct' ? dispatchLayout : ordinaryLayout,
-          compute: {module, entryPoint, constants}
+          compute: {module: entryPoint === 'fit' ? directional : spatial, entryPoint, constants}
         });
         this.pipelines.set(entryPoint, pipeline);
       }));
@@ -83,9 +87,10 @@ export class GuideTrainer {
     ]});
   }
 
-  encode(encoder: GPUCommandEncoder, group: GPUBindGroup) {
+  encode(encoder: GPUCommandEncoder, group: GPUBindGroup, fitTiming?: GPUComputePassTimestampWrites) {
     const execute = (entries: readonly SpatialEntry[], writesDispatch = false) => {
-      const pass = encoder.beginComputePass({label: 'OpenPGL ' + entries[0]});
+      const pass = encoder.beginComputePass({label: 'OpenPGL ' + entries[0],
+        timestampWrites: entries[0] === 'fit' ? fitTiming : undefined});
       pass.setBindGroup(0, group);
       if (writesDispatch) pass.setBindGroup(1, this.dispatchGroup);
       for (const entry of entries) {
@@ -111,6 +116,8 @@ export class GuideTrainer {
       if (round < this.rounds) execute(['split'], true);
     }
     execute(['commitPositions']);
+    execute(['selectFit'], true);
+    execute(['fit']);
   }
 
   dispose() {

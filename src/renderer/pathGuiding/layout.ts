@@ -1,6 +1,7 @@
 const scalar = ['u32', 4, 4] as const;
 const real = ['f32', 4, 4] as const;
 const vector = ['vec3f', 12, 16] as const;
+const vector4 = ['vec4f', 16, 16] as const;
 type LayoutType = readonly [source: string, bytes: number, alignment: number];
 
 function aligned(offset: number, alignment: number) {
@@ -48,7 +49,13 @@ export const guideRegion = record('GuideRegion', {
   means: array(vector, GUIDE_MAX_COMPONENTS),
   inverseAreas: array(real, GUIDE_MAX_COMPONENTS),
   distances: array(real, GUIDE_MAX_COMPONENTS),
-  meanCosines: array(real, GUIDE_MAX_COMPONENTS)
+  meanCosines: array(real, GUIDE_MAX_COMPONENTS),
+  history: array(vector4, GUIDE_MAX_COMPONENTS),
+  distanceWeights: array(real, GUIDE_MAX_COMPONENTS),
+  splitMoments: array(vector4, GUIDE_MAX_COMPONENTS),
+  splitErrors: array(real, GUIDE_MAX_COMPONENTS),
+  splitCounts: array(real, GUIDE_MAX_COMPONENTS),
+  overallSamples: real, historyWeight: real
 });
 export const guideField = record('GuideField', {
   lower: vector, nodesUsed: scalar,

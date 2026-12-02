@@ -11,6 +11,7 @@ interface TrainingFixture {
   batches: TrainingSample[][];
   references: {surface: GuideFieldSnapshot}[];
   maxSamplesPerLeaf: number;
+  heldOut?: TrainingSample[];
 }
 
 function packSamples(batch: readonly TrainingSample[], reversed: boolean) {
@@ -80,6 +81,60 @@ function compareSpatial(gpu: GuideFieldSnapshot, cpu: GuideFieldSnapshot) {
   return {nodes: gpu.nodes.length, regions: gpu.regions.length, maxSplitError, maxBoundsError, tolerance};
 }
 
+const sphereGrid = Array.from({length: 8192}, (_, i) => {
+  const z = 1 - 2 * (i + 0.5) / 8192;
+  const angle = i * 2.399963229728653;
+  const radius = Math.sqrt(1 - z * z);
+  return [radius * Math.cos(angle), radius * Math.sin(angle), z];
+});
+
+function atPosition(field: GuideFieldSnapshot, position: readonly number[]) {
+  let index = 0;
+  while (index < field.nodes.length) {
+    const node = field.nodes[index];
+    if ('region' in node) {
+      const region = field.regions[node.region];
+      return region.components.map(c => {
+        const shifted = c.direction.map((value, axis) => value * c.distance + region.pivot[axis] - position[axis]);
+        const len = Math.hypot(...shifted);
+        return {
+          ...c, direction: c.distance > 0 && len > 1e-7 ? shifted.map(value => value / len) : c.direction,
+          scale: c.weight * (c.kappa >= 0.001 ? c.kappa / (-2 * Math.PI * Math.expm1(-2 * c.kappa)) : 1 / (4 * Math.PI))
+        };
+      });
+    }
+    index = node.left + Number(position[node.axis] >= node.split);
+  }
+  throw new Error('Invalid tree path');
+}
+
+function mixturePdf(mix: ReturnType<typeof atPosition>, dir: readonly number[]) {
+  return mix.reduce((sum, c) => sum + c.scale * Math.exp(-0.5 * c.kappa *
+    c.direction.reduce((d2, value, axis) => d2 + (value - dir[axis]) ** 2, 0)), 0);
+}
+
+function distributionMetrics(gpu: GuideFieldSnapshot, cpu: GuideFieldSnapshot, heldOut: readonly TrainingSample[]) {
+  const regions = cpu.regions.map(region => {
+    const a = atPosition(gpu, region.pivot), b = atPosition(cpu, region.pivot);
+    let difference = 0, mass = 0;
+    for (const dir of sphereGrid) {
+      const x = mixturePdf(a, dir), y = mixturePdf(b, dir);
+      difference += Math.abs(x - y);
+      mass += y;
+    }
+    return {gpuComponents: a.length, cpuComponents: b.length, pdfRelativeL1: difference / mass};
+  });
+  const scores = heldOut.map(sample => {
+    const position = sample.slice(0, 3), dir = sample.slice(3, 6);
+    const score = (field: GuideFieldSnapshot) => Math.log(Math.max(1e-16, mixturePdf(atPosition(field, position), dir)));
+    return score(gpu) - score(cpu);
+  });
+  const heldOutMeanDeltaNat = scores.length ? scores.reduce((total, value) => total + value, 0) / scores.length : undefined;
+  return {regions, heldOutSamples: scores.length, heldOutMeanDeltaNat,
+    passed: regions.every(region => region.pdfRelativeL1 <= 0.15) &&
+      (heldOutMeanDeltaNat === undefined || Math.abs(heldOutMeanDeltaNat) <= 0.1)};
+}
+
 export async function runOpenPGLTraining(fixture: TrainingFixture) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
@@ -92,7 +147,11 @@ export async function runOpenPGLTraining(fixture: TrainingFixture) {
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
   const samples = device.createBuffer({size: guideSampleBufferBytes(capacity),
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
-  const readback = device.createBuffer({size: GUIDE_FIELD_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+  const timing = device.features.has('timestamp-query');
+  const querySet = timing ? device.createQuerySet({type: 'timestamp', count: 2}) : undefined;
+  const queryBuffer = timing ? device.createBuffer({size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC}) : undefined;
+  const readback = device.createBuffer({size: GUIDE_FIELD_BYTES + (timing ? 16 : 0),
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
   try {
     await trainer.ready;
     const group = trainer.bind({field: {buffer: field}, samples: {buffer: samples}});
@@ -105,15 +164,24 @@ export async function runOpenPGLTraining(fixture: TrainingFixture) {
       for (const [index, batch] of fixture.batches.entries()) {
         device.queue.writeBuffer(samples, 0, packSamples(batch, reversed));
         const encoder = device.createCommandEncoder();
-        trainer.encode(encoder, group);
+        trainer.encode(encoder, group, querySet && {querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1});
+        if (querySet && queryBuffer) {
+          encoder.resolveQuerySet(querySet, 0, 2, queryBuffer, 0);
+          encoder.copyBufferToBuffer(queryBuffer, 0, readback, GUIDE_FIELD_BYTES, 16);
+        }
         encoder.copyBufferToBuffer(field, 0, readback, 0, GUIDE_FIELD_BYTES);
         device.queue.submit([encoder.finish()]);
         await readback.mapAsync(GPUMapMode.READ);
-        const data = readback.getMappedRange().slice(0);
+        const mapped = readback.getMappedRange();
+        const data = mapped.slice(0, GUIDE_FIELD_BYTES);
+        const stamps = timing ? new BigUint64Array(mapped, GUIDE_FIELD_BYTES, 2) : undefined;
+        const fitMilliseconds = stamps ? Number(stamps[1] - stamps[0]) / 1e6 : undefined;
         readback.unmap();
         if (errors.length) throw new Error(errors.join('\n'));
         const fieldData = unpackField(data);
-        rows.push({data, result: compareSpatial(fieldData, fixture.references[index].surface)});
+        const reference = fixture.references[index].surface;
+        rows.push({data, result: {...compareSpatial(fieldData, reference), fitMilliseconds,
+          direction: distributionMetrics(fieldData, reference, fixture.heldOut ?? [])}});
       }
       results.push(rows);
     }

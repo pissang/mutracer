@@ -20,14 +20,17 @@ try {
     }
     const suite = process.argv[2] ?? 'query';
     const spatial = () => {
-      const [threshold, prefix, ...batchPaths] = process.argv.slice(3);
+      const [threshold, prefix, ...inputs] = process.argv.slice(3);
+      const heldOutIndex = inputs.indexOf('--held-out');
+      const batchPaths = heldOutIndex < 0 ? inputs : inputs.slice(0, heldOutIndex);
       if (!threshold || !prefix || !batchPaths.length) {
         throw new Error('training requires a leaf threshold, native output prefix and one or more sample TSV files');
       }
-      const batches = batchPaths.map(path => readFileSync(path, 'utf8').trim().split('\n')
-        .map(line => line.trim().split(/\s+/).map(Number)));
+      const readBatch = path => readFileSync(path, 'utf8').trim().split('\n').map(line => line.trim().split(/\s+/).map(Number));
+      const batches = batchPaths.map(readBatch);
+      const heldOut = heldOutIndex < 0 ? undefined : readBatch(inputs[heldOutIndex + 1]);
       const references = batchPaths.map((_, index) => JSON.parse(readFileSync(prefix + '-' + index + '.json', 'utf8')));
-      return 'window.runOpenPGLTraining(' + JSON.stringify({batches, references, maxSamplesPerLeaf: Number(threshold)}) + ')';
+      return 'window.runOpenPGLTraining(' + JSON.stringify({batches, references, heldOut, maxSamplesPerLeaf: Number(threshold)}) + ')';
     };
     const expressions = {
       training: suite === 'training' ? spatial() : undefined,
@@ -44,7 +47,8 @@ try {
     const result = await page.tab.evaluate(expressions[suite]);
     console.log(JSON.stringify(result, null, 2));
     if (result.results?.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false) ||
-        (suite === 'furnace' && result.some(row => !row.passed))) process.exitCode = 1;
+        (suite === 'furnace' && result.some(row => !row.passed)) ||
+        (suite === 'training' && result.batches.some(row => !row.direction.passed))) process.exitCode = 1;
   } finally {
     await page.close();
   }

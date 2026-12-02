@@ -45,6 +45,7 @@ struct SpatialWorkspace {
   buckets: array<GuideBucket, ${GUIDE_MAX_REGIONS}>,
   assignment: array<u32, ${capacity}>,
   ordered: array<u32, ${capacity * 2}>,
+  fitRegions: array<u32, ${GUIDE_MAX_REGIONS}>,
 }
 
 @group(0) @binding(0) var<storage, read_write> field: GuideField;
@@ -343,6 +344,22 @@ fn commitPositions(@builtin(global_invocation_id) id: vec3u) {
   field.regions[region].lower = stats.lower;
   field.regions[region].upper = stats.upper;
   field.regions[region].zeroCount += atomicLoad(&work.buckets[region].zeroCount);
+}
+
+@compute @workgroup_size(1)
+fn selectFit() {
+  var count = 0u;
+  if (work.size > 0u) {
+    for (var region = 0u; region < field.regionsUsed; region++) {
+      if (work.buckets[region].batch.count != 0u || field.regions[region].splits != 0u ||
+          atomicLoad(&work.buckets[region].zeroCount) != 0u) {
+        work.fitRegions[count] = region;
+        count++;
+      }
+    }
+  }
+  dispatch[1] = vec4u(count, 1u, 1u, 0u);
+  field.version += u32(count > 0u);
 }
 `;
 }
