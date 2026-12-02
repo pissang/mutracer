@@ -99,11 +99,12 @@ export class TemporalFrame {
     // Captured buffers include padding even when the exported image is cropped.
     const display = this.presentation.engine.display;
     const changed = JSON.stringify(display._snapshotSettings()) !== JSON.stringify(this.source.settings);
-    display._withSettings(this.source.settings, () =>
+    const composed = display._withSettings(this.source.settings, () =>
       this.presentation._composeExternalDenoiseInput({width:this.storageWidth,height:this.storageHeight,samples:this.source.samples,
         color:this.source.color,albedo:this.source.albedo,normal:this.source.normal}));
     display._configure(this.presentation);
-    this.presentation._setExternalDenoisedOutput(this.buffers.denoised,this.displayLinear,this.encodedCodes,changed ? this.source.baseline : undefined);
+    const baseline = changed && this.displayLinear ? this.source.baseline ?? composed.color : undefined;
+    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline);
     return callback(this.presentation);
   }
   /** @internal */ _release() {
@@ -618,7 +619,7 @@ export class TemporalDenoiser {
       }
       const packed = this.presentationInputs.get(i)!;
       const source = {...packed, samples: this.sampleCounts[i], settings: this.displaySettings[i], baseline: undefined as GPUBuffer | undefined};
-      if (this.activeOptions.denoiser?.type === 'oidn') {
+      if (this.activeOptions.mode === 'offline' && this.activeOptions.denoiser?.type === 'oidn') {
         const composed=this.engine.display._withSettings(source.settings,()=>this.replay!._composeExternalDenoiseInput({
           width:this.history!.width,height:this.history!.height,samples:source.samples,color:source.color,albedo:source.albedo,normal:source.normal}));
         source.baseline=copyBuffer(device,composed.color,bytes,'Temporal captured presentation baseline');

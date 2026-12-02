@@ -64,7 +64,8 @@ export function estimateTemporalMemory(width: number, height: number, options: N
   const grids = gridScratchBytes(width, height);
   const post = postSlots ? postSlots * (pixels * 16 + pyramidBytes) + pixels * 76 + grids + 120 : 0;
   const composition = ceilDiv(pixels, 64) * 4 + 16 + (options.stabilizeSparkle && options.postRadius > 0 ? 32 : 0);
-  const queuedFrames = TEMPORAL_MAX_FINISHED * pixels * (options.denoiser?.type === 'oidn' ? 96 : 80);
+  const retainsBaseline = options.mode === 'offline' && options.denoiser?.type === 'oidn';
+  const queuedFrames = TEMPORAL_MAX_FINISHED * pixels * (retainsBaseline ? 96 : 80);
   const postPending = options.mode === 'offline' ? options.postRadius : 0;
   const pendingAndTransient = pixels * (postPending * 64 + 32);
   const customAovs = options.denoiser?.type === 'custom' ? guideSlots * ((options.denoiser.aovs?.length ?? 0) + 2) * pixels * 16 : 0;

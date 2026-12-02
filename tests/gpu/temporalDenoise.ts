@@ -8,6 +8,7 @@ import {createComposePackWGSL} from '../../src/renderer/temporalComposeShader';
 import {TemporalHistoryGPU} from '../../src/renderer/WGPUTemporalHistory';
 import {TemporalPostGPU} from '../../src/renderer/WGPUTemporalPost';
 import {THREESync, fromTHREECamera} from '../../src/three';
+import displayOrder from '../fixtures/display-order.json';
 import * as THREE from 'three';
 
 function check(value: unknown, message: string): asserts value { if (!value) throw new Error(message); }
@@ -154,9 +155,23 @@ async function run() {
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     oidnTemporal.attach(oidnRender); await oidnRender.converge({samples: 3});
     const builtIn = (await oidnRender.readPixels('denoised')).data;
-    const baseline=await blobPixels(await engine.display.toBlob(oidnRender)); await oidnTemporal.push(oidnRender);
+    const baseline=await blobPixels(await engine.display.toBlob(oidnRender));
+    async function pushWithCompositionCount(temporal: TemporalDenoiser, mode: 'offline' | 'interactive') {
+      const compose = Render.prototype._composeExternalDenoiseInput;
+      let compositions = 0;
+      Render.prototype._composeExternalDenoiseInput = function (...args) {
+        compositions++;
+        return compose.apply(this, args);
+      };
+      try { await temporal.push(oidnRender); }
+      finally { Render.prototype._composeExternalDenoiseInput = compose; }
+      check(compositions === displayOrder.temporalPresentation.captureCompositions[mode],
+        `Unexpected ${mode} composition count: ${compositions}`);
+    }
+    await pushWithCompositionCount(oidnTemporal, 'offline');
     let temporalOIDN: Float32Array | undefined, presentationIdentity=0, vignetteChange=0;
     let presentationDifference = '';
+    let offlineClean!: Uint8ClampedArray, offlineVignette!: Uint8ClampedArray;
     for await (const frame of oidnTemporal.flush()) {
       const read = await frame.readPixels();
       check(frame.width === 57 && frame.height === 51 && read.width === 57 && read.height === 51 &&
@@ -164,6 +179,7 @@ async function run() {
       temporalOIDN=read.data; check(engine.display.present(frame)===frame,'OIDN temporal frame was not presented');
       const clean=await blobPixels(await engine.display.toBlob(frame)); engine.display.vignette=.8;
       const vignette=await blobPixels(await engine.display.toBlob(frame)); engine.display.vignette=0;
+      offlineClean = clean; offlineVignette = vignette;
       for(let i=0;i<clean.length;i++){
         const delta = Math.abs(clean[i]-baseline[i]);
         if (delta > presentationIdentity) {
@@ -178,6 +194,20 @@ async function run() {
     check(oidnMax <= 1e-6, `OIDN identity failed: ${oidnMax}`);
     check(presentationIdentity<=1,`OIDN presentation identity failed: ${presentationIdentity} at ${presentationDifference}`);check(vignetteChange>0,'Vignette did not affect temporal presentation');
     oidnTemporal.dispose();
+    const interactiveOIDN = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 0, postRadius: 0,
+      stabilizeSparkle: false, denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+    interactiveOIDN.attach(oidnRender);
+    try {
+      await oidnRender.converge({samples: 3});
+      await pushWithCompositionCount(interactiveOIDN, 'interactive');
+      for await (const frame of interactiveOIDN.drain()) {
+        const clean = await blobPixels(await engine.display.toBlob(frame));
+        engine.display.vignette = .8;
+        const vignette = await blobPixels(await engine.display.toBlob(frame));
+        check(clean.every((value, i) => value === offlineClean[i]), 'Interactive presentation changed without display edits');
+        check(vignette.every((value, i) => value === offlineVignette[i]), 'Interactive presentation changed after display edits');
+      }
+    } finally { engine.display.vignette = 0; interactiveOIDN.dispose(); }
     const postReadTemporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 1, stabilizeSparkle: false,
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     postReadTemporal.attach(oidnRender); await oidnRender.converge({samples: 3, sampleSequenceOffset: 1});

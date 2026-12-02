@@ -8,6 +8,7 @@
   },
   "temporalPresentation": {
     "backend": "webgpu",
+    "captureCompositions": {"offline": 2, "interactive": 1},
     "trace": ["CapturedCompose:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "TemporalDenoise:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "Encode:DisplayEncoded"]
   },
   "cases": [
