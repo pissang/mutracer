@@ -563,7 +563,7 @@ class WGPURayTracePass {
     this._device = device;
     this._shaderCache = new WGPUShaderCache(device);
     if (_textureSelection.support) this._bindless = new WGPUBindlessTextures(device);
-    if (pathGuiding?.fixedBin !== undefined) this._pathGuiding = WGPUPathGuiding.create(device, pathGuiding, !!this._bindless);
+    if (pathGuiding) this._pathGuiding = WGPUPathGuiding.create(device, pathGuiding, !!this._bindless);
 
     this._uniforms = {
       cameraUniform: this._uniformBuffer(56 * 4),
@@ -1266,6 +1266,7 @@ class WGPURayTracePass {
   /** Runs only for a ready variant, without yielding, so tracing can start in this call. */
   private _installTraceVariant(variant: TraceVariant, pipelineInputs: string) {
     if (this.graphs.installShader(variant.graphKey)) {
+      this._pathGuiding?.invalidate();
       this.graphs.compilation={sourceBytes:variant.diagnostics.sourceBytes,sourceGenerationTimeMs:variant.diagnostics.sourceGenerationTimeMs,moduleCreationTimeMs:variant.diagnostics.moduleCreationTimeMs,totalTimeMs:variant.diagnostics.totalTimeMs};
       this._emissiveTriangles=this._collectEmissiveTriangles();
       this._updateLightSamplingData();
@@ -1899,8 +1900,11 @@ class WGPURayTracePass {
       if (this._outReflectedRadianceBuffer) encoder.clearBuffer(this._outReflectedRadianceBuffer);
     }
 
+    const guiding = this._activeVariant?.pathGuiding;
+    guiding?.encodePendingReset(encoder);
     const offset = this._rtUniform.views.scaleOffset;
-    const causticBatch = this._lightTracing && offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
+    const lastTile = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
+    const causticBatch = this._lightTracing && lastTile;
     const photonBatch = this._photonMapping && offset[2] === 0 && offset[3] === 0;
     if (photonBatch && this._photonMap) {
       const requested = this._causticSettings?.photonMapping,
@@ -1972,6 +1976,7 @@ class WGPURayTracePass {
       1
     );
     pass.end();
+    if (lastTile) guiding?.encodeUpdate(encoder);
     if (this._lightTracing && this._causticLight) {
       const viewProjection = mat4.create();
       mat4.invert(viewProjection, this._viewProjInv);
@@ -2280,6 +2285,7 @@ class WGPURayTracePass {
   private _visibleMeshes() { return this._meshes.filter(mesh => mesh.visible); }
 
   setMeshes(meshes: Mesh[], update?: { transforms?: readonly Mesh[]; colors?: readonly Mesh[]; geometries?: readonly Geometry[]; materials?: readonly OpenPBRMaterial[]; visibility?: readonly Mesh[]; added?: readonly Mesh[] }) {
+    this._pathGuiding?.invalidate();
     this._appendOnly = !!update?.added?.length;
     for (const mesh of update?.colors ?? []) this._dirtyColorMeshes.add(mesh);
     if (meshesNeedGeneratedTangents(meshes)) this._needsUpdateMeshData = true;
@@ -2486,6 +2492,7 @@ class WGPURayTracePass {
   }
 
   setBackground(background?: SceneBackground) {
+    this._pathGuiding?.invalidate();
     this._rtUniform.views.backgroundMapTransform.set(backgroundMapTransform(background));
     this._rtUniform.views.backgroundMapRotation.set(backgroundMapRotation(background));
     this._constants.USE_BACKGROUND = !!background;
@@ -3216,6 +3223,7 @@ class WGPURayTracePass {
   }
 
   setLights(lights: SceneLight[]) {
+    this._pathGuiding?.invalidate();
     const analyticLights = lights.filter(
       (light) =>
         light.type === 'DirectionalLight' ||

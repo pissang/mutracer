@@ -25,6 +25,8 @@ try {
       const bias = await page.tab.evaluate('window.runPathGuidingBiasTests()');
       console.log(JSON.stringify(bias, null, 2));
       if (bias.results.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false)) process.exitCode = 1;
+    } else if (suite === 'dynamic') {
+      console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingDynamicTests()'), null, 2));
     } else if (suite === 'webgl') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingWebGLFallback()'), null, 2));
     } else {

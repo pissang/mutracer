@@ -5,5 +5,6 @@
 <script type="module">
   import {runPathGuidingGridTests} from './pathGuiding.ts';
   import {runPathGuidingBiasTests, runPathGuidingWebGLFallback} from './pathGuidingBias.ts';
-  Object.assign(window, {runPathGuidingGridTests, runPathGuidingBiasTests, runPathGuidingWebGLFallback});
+  import {runPathGuidingDynamicTests} from './pathGuidingDynamic.ts';
+  Object.assign(window, {runPathGuidingGridTests, runPathGuidingBiasTests, runPathGuidingWebGLFallback, runPathGuidingDynamicTests});
 </script>

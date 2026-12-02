@@ -1,4 +1,4 @@
-import {PATH_GUIDING_BINDING, pathGuidingWgsl, type PathGuidingShaderOptions} from './pathGuiding.wgsl.js';
+import {PATH_GUIDING_BINDING, pathGuidingTrainingWgsl, pathGuidingWgsl, type PathGuidingShaderOptions} from './pathGuiding.wgsl.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
 import {photonQuerySource} from './photonMap.compute.js';
@@ -107,6 +107,7 @@ export interface RayTraceShaderOptions {
 /** Generates the WebGPU megakernel path tracing compute shader. */
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
   const {pathGuiding} = options;
+  const trainingGuiding = !!pathGuiding && pathGuiding.fixedBin === undefined;
   const indexedJitter = !!options.sampleIndexedRandomJitter && !inputHooks?.uniformJitter;
   const materialHooks = options.materialHooks ?? {};
   const radianceInstrumentation = !!options.radianceOutputs;
@@ -310,7 +311,8 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${pathGuiding ? pathGuidingWgsl(pathGuiding.grid, 3, PATH_GUIDING_BINDING) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, pathGuiding)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${pathGuiding ? pathGuidingWgsl(pathGuiding.grid, 3, PATH_GUIDING_BINDING, pathGuiding.coarseCapacity) +
+  (trainingGuiding ? pathGuidingTrainingWgsl(pathGuiding.bounces) : '') : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, pathGuiding)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -801,7 +803,7 @@ ${sharePrefix ? spectralPrefixWgsl(!enabled, radianceInstrumentation) + prefixCh
   path.scatteringIsDelta = false;
   path.isNextRefraction = false;
   path.abort = false;
-${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}
+${trainingGuiding ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}
   let bounceLimit = max(rtUniform.bounces, 0);
   let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
   var depth = 0;
@@ -846,7 +848,7 @@ ${sharePrefix ? '    spResume = false;\n' : ''}    if (isNotTransparent & (event
     if (path.abort) { break; }
   }
 
-${radianceInstrumentation ? '  finalizeRadianceSplit(&path, outAux);\n' : ''}  return ${sharePrefix ? 'spFinish(spSlot, vec4f(path.li, path.alpha), *outAux)' : 'vec4f(path.li, path.alpha)'};
+${trainingGuiding ? '  guideFinishPath(path.li);\n' : ''}${radianceInstrumentation ? '  finalizeRadianceSplit(&path, outAux);\n' : ''}  return ${sharePrefix ? 'spFinish(spSlot, vec4f(path.li, path.alpha), *outAux)' : 'vec4f(path.li, path.alpha)'};
 }
 
 fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
@@ -907,7 +909,7 @@ ${primaryVariables}
   var path: Path; path.ray = ray;
   path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
   path.beta = vec3f(1.0); path.fromEye = true;
-${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
+${trainingGuiding ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
   let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
   var event = 0; var depth = 0; var sampleIgnored = false;
   var isNotTransparent = false;
@@ -949,7 +951,7 @@ ${primaryGuides}
       shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''});
     }
     if (path.abort | (event >= eventLimit)) {
-      let result = vec4f(path.li, path.alpha);
+${trainingGuiding ? '      guideFinishPath(path.li);\n' : ''}      let result = vec4f(path.li, path.alpha);
 ${radianceInstrumentation ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      if (!split | (coverage <= 0.0)) { return result; }
       if (front) {
         (*outAux).albedo = mix(backAux.albedo, (*outAux).albedo, coverage);
@@ -965,7 +967,7 @@ ${radianceInstrumentation ? `        (*outAux).specularRadiance = mix(backAux.sp
       front = true; query = false; event = 0; depth = 0; sampleIgnored = false;
       si = primarySi; ma = primaryMa; ma.alpha = 1.0; *outAux = primaryAux;
       path = Path(); path.ray = ray; path.beta = vec3f(1.0); path.fromEye = true;
-${radianceInstrumentation ? '      resetRadianceSplit();\n' : ''}      path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
+${trainingGuiding ? '      guideBeginPath();\n' : ''}${radianceInstrumentation ? '      resetRadianceSplit();\n' : ''}      path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
     } else { event++; }
   }
   return vec4f(0.0);
@@ -977,7 +979,7 @@ ${queryPoints ? primaryVariablesFor(mainSi, 'var querySurfaces: array<SurfaceInt
   ${mainPath}.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
   ${mainPath}.beta = vec3f(1.0);
   ${mainPath}.fromEye = true;
-${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
+${trainingGuiding ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
   let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
   var isNotTransparent = false;
   var depth = 0;
@@ -1016,15 +1018,15 @@ ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
       completeVertex(&${mainPath}, &depth, &${mainSi}, &${mainMaterial}, sampleIgnored);
     }
     if (isNotTransparent && event > bounceLimit) { ${mainPath}.abort = true; }
-    if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+    if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `${trainingGuiding ? `guideFinishPath(${mainPath}.li); ` : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? '      }' : ''}
     shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored${queryPoints ? ', queryStage != 0u' : ''});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}
-    if (${mainPath}.abort) { ${queryPoints ? `${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+    if (${mainPath}.abort) { ${queryPoints ? `${trainingGuiding ? `guideFinishPath(${mainPath}.li); ` : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? `      break;
     }` : ''}
   }
-${radianceInstrumentation ? `  finalizeRadianceSplit(&${mainPath}, outAux);
+${trainingGuiding ? `  guideFinishPath(${mainPath}.li);\n` : ''}${radianceInstrumentation ? `  finalizeRadianceSplit(&${mainPath}, outAux);
 ` : ''}  return vec4f(${mainPath}.li, ${mainPath}.alpha);
 }
 ` : spectral === true && !deterministicPrimaryAlpha ? /* wgsl */ `

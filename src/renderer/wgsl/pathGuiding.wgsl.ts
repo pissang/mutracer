@@ -8,6 +8,9 @@ export interface PathGuidingShaderOptions {
   grid: PathGuidingGrid;
   bounces: 1 | 2;
   probability: number;
+  coarseCapacity: number;
+  cellSize: number;
+  fixedBin?: number;
 }
 
 // Five header words precede the directional distribution and observations.
@@ -155,6 +158,43 @@ fn updateGuide(@builtin(global_invocation_id) id: vec3u) {
   guidingCells[slot].readKey = key;
   guidingCells[slot].age = 0u;
   guidingCells[slot].samples = min(guidingCells[slot].samples + added, GUIDE_FULL_SAMPLES);
+}
+`;
+}
+
+export function pathGuidingTrainingWgsl(bounces: 1 | 2) {
+  return /* wgsl */ `
+struct GuideVertex {
+  liAfterNee: vec3f,
+  slot: u32,
+  betaAfter: vec3f,
+  bin: u32,
+}
+
+// Invocation-local state keeps the shared Path layout unchanged. Coverage
+// branches reset and flush their own records before combining radiance.
+var<private> guidePoints: array<GuideVertex, ${bounces}>;
+var<private> guidePointMask: u32;
+
+fn guideBeginPath() {
+  guidePointMask = 0u;
+}
+
+fn guideRecord(slot: u32, bin: u32, li: vec3f, beta: vec3f) {
+  guidePoints[samplingBounce] = GuideVertex(li, slot, beta, bin);
+  guidePointMask |= 1u << samplingBounce;
+}
+
+fn guideFinishPath(li: vec3f) {
+  for (var i = 0u; i < ${bounces}u; i++) {
+    if ((guidePointMask & (1u << i)) == 0u) { continue; }
+    let point = guidePoints[i];
+    let contributing = point.betaAfter > vec3f(1e-12);
+    let incident = max(li - point.liAfterNee, vec3f(0.0)) / max(point.betaAfter, vec3f(1e-12));
+    let measured = dot(select(vec3f(0.0), vec3f(1.0), contributing), luminance);
+    let suffix = dot(select(vec3f(0.0), incident, contributing), luminance) / max(measured, 1e-8);
+    if (suffix >= 0.0 && any(contributing)) { guideObserve(point.slot, point.bin, suffix); }
+  }
 }
 `;
 }

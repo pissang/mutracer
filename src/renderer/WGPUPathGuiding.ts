@@ -10,6 +10,7 @@ export interface WGPUPathGuidingOptions {
   probability?: number;
   fixedBin?: number;
   twoLevel?: boolean;
+  cellSize?: number;
 }
 
 const DEFAULT_CAPACITY = 65536;
@@ -30,7 +31,9 @@ export class WGPUPathGuiding {
   readonly coarseCapacity: number;
   readonly bounces: 1 | 2;
   readonly probability: number;
+  readonly cellSize: number;
   readonly fixedBin?: number;
+  private resetPending = false;
   private readonly update?: {finalize: GPUComputePipeline; aggregate?: GPUComputePipeline; group: GPUBindGroup};
 
   constructor(device: GPUDevice, options: WGPUPathGuidingOptions = {}) {
@@ -39,6 +42,8 @@ export class WGPUPathGuiding {
     this.capacity = this.fixedBin === undefined ? options.capacity ?? DEFAULT_CAPACITY : 1;
     this.bounces = options.bounces ?? 2;
     this.probability = options.probability ?? 0.5;
+    this.cellSize = options.cellSize ?? 0.25;
+    if (!(this.cellSize > 0 && Number.isFinite(this.cellSize))) throw new RangeError('Invalid path guiding cell size.');
     if (!(this.probability > 0 && this.probability < 1)) throw new RangeError('Invalid path guiding probability.');
     if (!Number.isInteger(this.capacity) || this.capacity <= 0 ||
         this.capacity > DEFAULT_CAPACITY || (this.capacity & (this.capacity - 1)) !== 0) {
@@ -109,8 +114,18 @@ export class WGPUPathGuiding {
     pass.end();
   }
 
+  invalidate() {
+    if (this.update) this.resetPending = true;
+  }
+
+  encodePendingReset(encoder: GPUCommandEncoder) {
+    if (this.resetPending) this.encodeReset(encoder);
+  }
+
   encodeReset(encoder: GPUCommandEncoder) {
-    if (this.update) encoder.clearBuffer(this.buffer);
+    if (!this.update) return;
+    this.resetPending = false;
+    encoder.clearBuffer(this.buffer);
   }
 
   dispose() {
