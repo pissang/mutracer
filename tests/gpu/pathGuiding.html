@@ -6,5 +6,6 @@
   import {runPathGuidingGridTests} from './pathGuiding.ts';
   import {runPathGuidingBiasTests, runPathGuidingWhiteFurnace, runPathGuidingWebGLFallback, runPathGuidingStorageLimitTest} from './pathGuidingBias.ts';
   import {runPathGuidingDynamicTests} from './pathGuidingDynamic.ts';
-  Object.assign(window, {runPathGuidingGridTests, runPathGuidingBiasTests, runPathGuidingWhiteFurnace, runPathGuidingWebGLFallback, runPathGuidingDynamicTests, runPathGuidingStorageLimitTest});
+  import {runPathGuidingTargetTest} from './pathGuidingTarget.ts';
+  Object.assign(window, {runPathGuidingTargetTest, runPathGuidingGridTests, runPathGuidingBiasTests, runPathGuidingWhiteFurnace, runPathGuidingWebGLFallback, runPathGuidingDynamicTests, runPathGuidingStorageLimitTest});
 </script>

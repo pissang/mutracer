@@ -108,6 +108,7 @@ export interface RayTraceShaderOptions {
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
   const {pathGuiding} = options;
   const trainingGuiding = !!pathGuiding && pathGuiding.fixedBin === undefined;
+  const targetGuiding = trainingGuiding && pathGuiding.distribution === 'vmf' && !!pathGuiding.target;
   const indexedJitter = !!options.sampleIndexedRandomJitter && !inputHooks?.uniformJitter;
   const materialHooks = options.materialHooks ?? {};
   const radianceInstrumentation = !!options.radianceOutputs;
@@ -311,8 +312,8 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${pathGuiding ? pathGuidingWgsl(pathGuiding.grid, 3, PATH_GUIDING_BINDING, pathGuiding.coarseCapacity, pathGuiding.normalBuckets, false, pathGuiding.distribution) +
-  (trainingGuiding ? pathGuidingTrainingWgsl(pathGuiding.bounces, pathGuiding.distribution === 'vmf', pathGuiding.indirectTraining) : '') : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, pathGuiding)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${pathGuiding ? pathGuidingWgsl(pathGuiding.grid, 3, PATH_GUIDING_BINDING, pathGuiding.coarseCapacity, pathGuiding.normalBuckets, false, pathGuiding.distribution, pathGuiding.target, pathGuiding.kappaPrior) +
+  (trainingGuiding ? pathGuidingTrainingWgsl(pathGuiding.bounces, pathGuiding.distribution === 'vmf', pathGuiding.indirectTraining, targetGuiding, pathGuiding.cellSize) : '') : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, pathGuiding)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -606,14 +607,14 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
   // Use light if hit the light
   var lightSample: LightSampleRec;
   let isAlphaOccluded = hashedSample(3u) < (*ma).alpha;
-  for (var i = 0; i < rtUniform.lightsCount; i++) {
+${targetGuiding ? '  var guideLightDistance = INF;\n' : ''}  for (var i = 0; i < rtUniform.lightsCount; i++) {
     // Fetch light Data
     let light: Light = analyticLights[i];
     let d = intersectLight((*path).ray, light, &lightSample);
     lightSample.pdf *= light.selectionPmf;
     let occluded = (*si).hit && d > distance((*si).position, (*path).ray.o);
     if (d != INF && !(occluded && isAlphaOccluded)) {
-      let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
+${targetGuiding ? '      if (d > 0.0) { guideLightDistance = min(guideLightDistance, d); }\n' : ''}      let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
       if (SPECTRAL) {
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
       }
@@ -623,7 +624,12 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
     }
   }
 
-  if (USE_ENVMAP) {
+${targetGuiding ? /* wgsl */ `  if (guideLightDistance < INF) {
+    guideCaptureTarget((*path).ray.o + (*path).ray.d * guideLightDistance);
+  } else if ((*si).hit && isAlphaOccluded) {
+    guideCaptureTarget((*si).position);
+  }
+` : ''}  if (USE_ENVMAP) {
     if (!((*si).hit && isAlphaOccluded)) {${lightTracing||photonMapping ? /* wgsl */ `
       if(causticHitOwned(*path,false,true)){(*path).abort=true;return;}` : ''}
       if ((*path).isNextRefraction) {

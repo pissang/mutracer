@@ -5,7 +5,7 @@ import {
 import {WebGLFullQuadPass} from '../../src/renderer/WebGLFullQuadPass.js';
 import {WGPURayTraceOutputPass} from '../../src/renderer/WGPURayTraceOutput.js';
 import {constants} from '../../src/renderer/webgl.js';
-import {internalPathGuiding} from '../../src/renderer/WGPUPathGuiding.js';
+import {internalPathGuiding, type WGPUPathGuidingOptions} from '../../src/renderer/WGPUPathGuiding.js';
 
 const SIZE = 64;
 const SAMPLES = 512;
@@ -109,7 +109,7 @@ function useFullPrecisionResolve() {
   };
 }
 
-export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' = 'histogram', extended = false, bsdfMis = false) {
+export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' = 'histogram', extended = false, bsdfMis = false, experiment: WGPUPathGuidingOptions = {}, firstRepeat = 0) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
@@ -123,7 +123,8 @@ export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' 
     for (const [mixed, bounces, directLightCandidates] of [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const) {
       const tests = [false, true].map(guided => {
         const engine = new Engine({canvas: document.createElement('canvas'), device});
-        if (guided) internalPathGuiding.set(engine, {distribution, grid: 4, fixedBin: 10, probability: 0.5, fixedTiltedAxis: mixed, bsdfMis});
+        if (guided) internalPathGuiding.set(engine, {distribution, grid: 4, fixedBin: 10, probability: 0.5,
+          fixedTiltedAxis: mixed, bsdfMis, ...experiment});
         setupScene(engine, mixed);
         const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
           bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});
@@ -135,7 +136,7 @@ export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' 
         for (let index = 0; index < repeats; index++) {
           const pair = [];
           for (const {engine, render} of tests) {
-            const result = await render.converge({samples: SAMPLES, sampleSequenceOffset: 32768 * (index + 1),
+            const result = await render.converge({samples: SAMPLES, sampleSequenceOffset: 32768 * (firstRepeat + index + 1),
               samplesPerBatch: 32, timeoutMs: 180_000});
             if (result.samples !== SAMPLES) throw new Error('Incomplete path guiding capture');
             if (engine.lastError) throw engine.lastError;
@@ -146,7 +147,7 @@ export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' 
           if (index === 0) {
             fingerprints = tests.map(({engine}) => engine.getDiagnostics()?.shaderCompilation?.modules[0]?.sourceFingerprint);
             if (!fingerprints[0] || !fingerprints[1] || fingerprints[0] === fingerprints[1]) {
-              throw new Error('Fixed path guiding shader was not selected: ' + JSON.stringify(fingerprints));
+              throw new Error('Path guiding shader was not selected: ' + JSON.stringify(fingerprints));
             }
           }
         }
@@ -158,7 +159,7 @@ export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' 
       }
     }
     if (errors.length) throw new Error(errors.join('\n'));
-    return {distribution, samples: SAMPLES, repeats, critical, results};
+    return {distribution, samples: SAMPLES, repeats, critical, firstRepeat, experiment, results};
   } finally { restoreResolve(); device.destroy(); }
 }
 
@@ -199,7 +200,7 @@ export async function runPathGuidingWebGLFallback() {
     for (const enabled of [false, false, true]) {
       current = [];
       const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgl'});
-      if (enabled) internalPathGuiding.set(engine, {fixedBin: 10});
+      if (enabled) internalPathGuiding.set(engine, {target: true, kappaPrior: 0.0625});
       setupScene(engine, true);
       const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
         samplingPattern: 'sobol', maxTiles: 1});
@@ -234,7 +235,7 @@ export async function runPathGuidingStorageLimitTest() {
   try {
     for (const requested of [false, true]) {
       const engine = new Engine({canvas: document.createElement('canvas'), device});
-      if (requested) internalPathGuiding.set(engine, {});
+      if (requested) internalPathGuiding.set(engine, {target: true, kappaPrior: 0.0625});
       setupScene(engine, false);
       const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
         samplingPattern: 'sobol', maxTiles: 1});

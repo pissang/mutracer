@@ -19,10 +19,21 @@ try {
       await delay(100);
     }
     const suite = process.argv[2] ?? 'grid';
+    const experiments = {
+      'bias-vmf-target': {capacity: 1024, cellSize: 0.5, target: true, kappaPrior: 0.0625, diffuseShare: true}
+    };
     if (suite === 'grid') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingGridTests()'), null, 2));
-    } else if (suite === 'bias' || suite === 'bias-vmf' || suite === 'bias-vmf-extended' || suite === 'bias-vmf-bsdf-mis') {
-      const bias = await page.tab.evaluate(`window.runPathGuidingBiasTests('${suite.startsWith('bias-vmf') ? 'vmf' : 'histogram'}', ${suite === 'bias-vmf-extended'}, ${suite === 'bias-vmf-bsdf-mis'})`);
+    } else if (suite === 'target') {
+      console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingTargetTest()'), null, 2));
+    } else if (suite === 'bias' || suite === 'bias-vmf' || suite === 'bias-vmf-extended' || suite === 'bias-vmf-bsdf-mis' || Object.hasOwn(experiments, suite)) {
+      const experiment = experiments[suite];
+      const overrides = experiment ? '{...'+JSON.stringify(experiment)+',fixedBin:undefined}' : '{}';
+      const firstRepeat = Number(process.env.MUTRACER_PATH_GUIDING_FIRST_REPEAT ?? 0);
+      if (!Number.isSafeInteger(firstRepeat) || firstRepeat < 0 || firstRepeat > 65535) {
+        throw new RangeError('Invalid first repeat index');
+      }
+      const bias = await page.tab.evaluate(`window.runPathGuidingBiasTests('${suite.startsWith('bias-vmf') ? 'vmf' : 'histogram'}', ${suite === 'bias-vmf-extended' || !!experiment}, ${suite === 'bias-vmf-bsdf-mis'}, ${overrides}, ${firstRepeat})`);
       console.log(JSON.stringify(bias, null, 2));
       if (bias.results.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false)) process.exitCode = 1;
     } else if (suite === 'furnace' || suite === 'furnace-baseline') {

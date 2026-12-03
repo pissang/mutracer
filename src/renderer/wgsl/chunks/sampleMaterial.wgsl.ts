@@ -7,6 +7,8 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   earlyScattering &&= queryPoints;
   const vmf = pathGuiding?.distribution === 'vmf';
   const training = !!pathGuiding && pathGuiding.fixedBin === undefined;
+  const target = vmf && !!pathGuiding?.target;
+  const kappaPrior = target && (pathGuiding.kappaPrior ?? 0) > 0;
   const bsdfMis = !!pathGuiding?.bsdfMis;
   const indirectTraining = training && !!pathGuiding?.indirectTraining;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
@@ -198,12 +200,14 @@ ${training ? /* wgsl */ `  var guideFineKey = 0u;
   var guideFineSlot = GUIDE_INVALID;
   var guideSampleSlot = GUIDE_INVALID;
   var guideProbability = 0.0;
-  if (guideEligible) {
+${target ? '  var guideQueryFrame: GuideQueryFrame;\n  var guideParentOffset = 0u;\n' : ''}  if (guideEligible) {
     let position = (*si).position;
     let face = (*si).faceNormal;
     guideAxisBucket = guideAxis(select(face, -face, dot(face, (*path).ray.d) > 0.0));
     let level = guideCellLevel(position, cameraUniform.viewInv[3].xyz, f32(${pathGuiding.cellSize}));
-    guideFineKey = guideKey(position, guideAxisBucket, level, f32(${pathGuiding.cellSize}));
+${target ? /* wgsl */ `    let fineSize = f32(${pathGuiding.cellSize}) * f32(1u << level);
+    guideParentOffset = guideParentOffsetCode(position, fineSize);
+` : ''}    guideFineKey = guideKey(position, guideAxisBucket, level, f32(${pathGuiding.cellSize}));
     guideFineSlot = guideFind(guideFineKey, false);
     // An existing fine slot already knows its parent, and a warm cell
     // needs no parent lookup at all.
@@ -212,13 +216,16 @@ ${training ? /* wgsl */ `  var guideFineKey = 0u;
     }
     guideSampleSlot = guideSelectSlot(guideFineSlot, guideParentKey);
     if (guideSampleSlot != GUIDE_INVALID) {
-      guideProbability = f32(${pathGuiding.probability}) * smoothstep(
-        f32(GUIDE_MIN_SAMPLES), f32(GUIDE_FULL_SAMPLES), f32(guidingCells[guideSampleSlot].samples))
+${target ? /* wgsl */ `      let querySize = select(fineSize, fineSize * 4.0, guideSampleSlot < GUIDE_COARSE_CAPACITY);
+      guideQueryFrame = GuideQueryFrame(position, select(face, -face, dot(face, (*path).ray.d) > 0.0),
+        guideCellCenter(position, querySize), querySize);
+` : ''}      guideProbability = f32(${pathGuiding.probability})${kappaPrior ? '' : ` * smoothstep(
+        f32(GUIDE_MIN_SAMPLES), f32(GUIDE_FULL_SAMPLES), f32(guidingCells[guideSampleSlot].samples))`}
         ${pathGuiding.adaptive ? '* smoothstep(0.04, 0.65, guidingCells[guideSampleSlot].distribution.concentration)' : ''}${pathGuiding.diffuseShare ? '\n        // Leave specular and coat lobes to BSDF sampling.\n        * prepared.probabilities[OPENPBR_LOBE_DIFFUSE]' : ''};
     }
   }
 ` : `  let guideSampleSlot = 0u;
-  let guideProbability = select(0.0, f32(${pathGuiding.probability}), guideEligible);
+${target ? '  let guideQueryFrame = GuideQueryFrame((*si).position, ffnormal, vec3f(0.0), 1.0);\n' : ''}  let guideProbability = select(0.0, f32(${pathGuiding.probability}), guideEligible);
 `}` : ''}  // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
   // Both proposals use one BSDF evaluation call site, avoiding a second inlined
   // optical graph.${earlyScattering ? ` Structured BSDF/phase dimensions are independent of
@@ -283,7 +290,7 @@ ${bsdfMis ? '        result.misPdf = result.pdf;\n' : ''}        return result;
         // Use locals rather than member pointers for Naga's SPIR-V writer.
         var transmission = false;
 ${pathGuiding ? /* wgsl */ `        if (guideProbability > 0.0 && sample1D(bounceDim(PATH_GUIDE_SELECT)) < guideProbability) {
-          lightDir = guideSample(guideSampleSlot, matRnd.xy);
+          lightDir = guideSample(guideSampleSlot, matRnd.xy${target ? ', guideQueryFrame' : ''});
           // A bucket hemisphere draw outside the BSDF's support is a null event.
           // Resampling it would require a different density.
           if (dot(ffnormal, lightDir) <= 0.0) { return result; }
@@ -316,7 +323,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
     }
 ${bsdfMis ? '    let misPdf = scatteringPdf;\n' : ''}${pathGuiding ? /* wgsl */ `    if (guideProbability > 0.0 && !discrete${bsdfMis ? ' && continuation' : ''}) {
       // ${bsdfMis ? 'MIS weights use the BSDF density on both sides; the mixture only divides throughput.' : 'NEE and continuation MIS must compare against exactly the same proposal.'}
-      scatteringPdf = mix(scatteringPdf, guidePdf(guideSampleSlot, lightDir), guideProbability);
+      scatteringPdf = mix(scatteringPdf, guidePdf(guideSampleSlot, lightDir${target ? ', guideQueryFrame' : ''}), guideProbability);
     }
 ` : ''}    if (continuation) {
 ${training ? /* wgsl */ `      if (guideEligible && !discrete && any(response > vec3f(0.0))) {
@@ -328,7 +335,7 @@ ${vmf ? /* wgsl */ `        if (dot(guideAxisDirection(guideAxisBucket), lightDi
         if (bin != GUIDE_INVALID) {
 `}
           var slot = guideFineSlot;
-          if (slot == GUIDE_INVALID) { slot = guideClaim(guideFineKey, guideParentKey, false); }
+          if (slot == GUIDE_INVALID) { slot = guideClaim(guideFineKey, guideParentKey, false${target ? ', guideParentOffset' : ''}); }
           if (slot != GUIDE_INVALID) { result.guideObservation = vec2u(slot + 1u, bin); }
         }
       }
@@ -555,7 +562,7 @@ ${caustics ? /* wgsl */ `    causticAdvance(path, *ma, isNextRefraction, true);
     if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
 
 ${training ? /* wgsl */ `    if (scattered.guideObservation.x != 0u) {
-      guideRecord(scattered.guideObservation.x - 1u, scattered.guideObservation.y, (*path).li, (*path).beta${vmf ? ', scattered.pdf' : ''});
+      guideRecord(scattered.guideObservation.x - 1u, scattered.guideObservation.y, (*path).li, (*path).beta${vmf ? ', scattered.pdf' : ''}${target ? ', (*si).position' : ''});
     }
 
 ` : ''}    crossedBoundary = isNextRefraction & !(*ma).thinWalled;

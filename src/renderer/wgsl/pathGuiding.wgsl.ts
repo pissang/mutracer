@@ -1,3 +1,4 @@
+import {GUIDE_TARGET_WORDS, pathGuidingTargetFrame} from './pathGuidingTarget.wgsl.js';
 import {
   pathGuidingHistogramLayout, pathGuidingHistogramObservations, pathGuidingHistogramSampling,
   pathGuidingHistogramUpdate, pathGuidingHistogramWords
@@ -24,16 +25,19 @@ export interface PathGuidingShaderOptions {
   bsdfMis?: boolean;
   indirectTraining?: boolean;
   diffuseShare?: boolean;
+  target?: boolean;
+  kappaPrior?: number;
 }
 
 // Six header words precede the directional distribution and observations.
-export const pathGuidingCellBytes = (grid: PathGuidingGrid, distribution: PathGuidingDistribution = 'histogram') =>
-  4 * (6 + (distribution === 'vmf' ? pathGuidingVmfWords : pathGuidingHistogramWords(grid)));
+export const pathGuidingCellBytes = (grid: PathGuidingGrid, distribution: PathGuidingDistribution = 'histogram', target = false) =>
+  4 * (6 + (distribution === 'vmf' ? pathGuidingVmfWords + (target ? GUIDE_TARGET_WORDS : 0) : pathGuidingHistogramWords(grid)));
 export const PATH_GUIDING_BINDING = 15;
 
-export function pathGuidingWgsl(grid: PathGuidingGrid, group: number, binding: number, coarseCapacity = 0, normalBuckets: PathGuidingNormalBuckets = 6, includeCosineHemisphere = true, distribution: PathGuidingDistribution = 'histogram') {
+export function pathGuidingWgsl(grid: PathGuidingGrid, group: number, binding: number, coarseCapacity = 0, normalBuckets: PathGuidingNormalBuckets = 6, includeCosineHemisphere = true, distribution: PathGuidingDistribution = 'histogram', target = false, kappaPrior = 0) {
   const vmf = distribution === 'vmf';
-  return (vmf ? pathGuidingVmfLayout : pathGuidingHistogramLayout(grid)) + /* wgsl */ `
+  target &&= vmf;
+  return (vmf ? pathGuidingVmfLayout(target) : pathGuidingHistogramLayout(grid)) + /* wgsl */ `
 const GUIDE_COARSE_CAPACITY = ${coarseCapacity}u;
 const GUIDE_MAX_PROBE = 8u;
 const GUIDE_TTL = 96u;
@@ -50,7 +54,7 @@ struct GuideCell {
   dirty: atomic<u32>,
   distribution: GuideDistribution,
   observations: GuideObservations,
-}
+${target ? '  parentOffset: u32,\n' : ''}}
 
 @group(${group}) @binding(${binding}) var<storage, read_write> guidingCells: array<GuideCell>;
 
@@ -127,7 +131,7 @@ fn guideReady(slot: u32) -> bool {
   return slot != GUIDE_INVALID && guidingCells[slot].samples >= GUIDE_MIN_SAMPLES;
 }
 
-fn guideClaim(key: u32, parentKey: u32, coarse: bool) -> u32 {
+${target ? pathGuidingTargetFrame + '\n' : ''}fn guideClaim(key: u32, parentKey: u32, coarse: bool${target ? ', parentOffset: u32' : ''}) -> u32 {
   let start = select(GUIDE_COARSE_CAPACITY, 0u, coarse);
   let end = select(arrayLength(&guidingCells), GUIDE_COARSE_CAPACITY, coarse);
   let count = end - start;
@@ -148,7 +152,7 @@ fn guideClaim(key: u32, parentKey: u32, coarse: bool) -> u32 {
     let claim = atomicCompareExchangeWeak(&guidingCells[empty].writeKey, 0u, key);
     if (claim.exchanged) {
       guidingCells[empty].parentKey = parentKey;
-      return empty;
+${target ? '      guidingCells[empty].parentOffset = parentOffset;\n' : ''}      return empty;
     }
     if (claim.old_value == key) { return empty; }
   }
@@ -161,21 +165,22 @@ fn guideSelectSlot(fineSlot: u32, coarseKey: u32) -> u32 {
   let coarseSlot = guideFind(coarseKey, true);
   return select(GUIDE_INVALID, coarseSlot, guideReady(coarseSlot));
 }
-` + (vmf ? pathGuidingVmfSampling + pathGuidingVmfObservations
+` + (vmf ? pathGuidingVmfSampling(target, kappaPrior) + pathGuidingVmfObservations(target)
   : pathGuidingHistogramSampling(includeCosineHemisphere) + pathGuidingHistogramObservations);
 }
 
 export function pathGuidingUpdateWgsl(grid: PathGuidingGrid, retention: number, coarseCapacity: number,
-  normalBuckets: PathGuidingNormalBuckets, distribution: PathGuidingDistribution) {
+  normalBuckets: PathGuidingNormalBuckets, distribution: PathGuidingDistribution, target = false) {
   const vmf = distribution === 'vmf';
-  const update = vmf ? pathGuidingVmfUpdate(retention) : pathGuidingHistogramUpdate(retention);
-  return pathGuidingWgsl(grid, 0, 0, coarseCapacity, normalBuckets, true, distribution) + update + /* wgsl */ `
+  target &&= vmf;
+  const update = vmf ? pathGuidingVmfUpdate(retention, target) : pathGuidingHistogramUpdate(retention);
+  return pathGuidingWgsl(grid, 0, 0, coarseCapacity, normalBuckets, true, distribution, target) + update + /* wgsl */ `
 @compute @workgroup_size(64)
 fn aggregateGuide(@builtin(global_invocation_id) id: vec3u) {
   let slot = GUIDE_COARSE_CAPACITY + id.x;
   if (slot >= arrayLength(&guidingCells) || atomicLoad(&guidingCells[slot].writeKey) == 0u) { return; }
   if (atomicLoad(&guidingCells[slot].dirty) == 0u) { return; }
-${vmf ? pathGuidingVmfAggregation : /* wgsl */ `
+${vmf ? pathGuidingVmfAggregation(target) : /* wgsl */ `
   var parent = GUIDE_INVALID;
   for (var bin = 0u; bin < GUIDE_BINS; bin++) {
     let count = min(atomicLoad(&guidingCells[slot].observations.counts[bin]), GUIDE_MAX_WRITES);
@@ -220,7 +225,7 @@ ${vmf ? /* wgsl */ `  let added = atomicExchange(&guidingCells[slot].dirty, 0u);
 `;
 }
 
-export function pathGuidingTrainingWgsl(bounces: 1 | 2, vmf: boolean, indirectTraining = false) {
+export function pathGuidingTrainingWgsl(bounces: 1 | 2, vmf: boolean, indirectTraining = false, target = false, cellSize = 0.25) {
   return /* wgsl */ `
 struct GuideVertex {
   liAfterNee: vec3f,
@@ -234,21 +239,38 @@ ${vmf ? '  massFactor: f32,\n' : ''}}
 var<private> guidePoints: array<GuideVertex, ${bounces}>;
 var<private> guidePointMask: u32;
 ${indirectTraining ? 'var<private> guideLastPoint: u32;\n' : ''}
-fn guideBeginPath() {
+${target ? /* wgsl */ `var<private> guideTargetFrames: array<vec4f, ${bounces}>;
+var<private> guideTargetOffsets: array<vec4f, ${bounces}>;
+var<private> guidePendingTarget: u32;
+
+fn guideCaptureTarget(position: vec3f) {
+  if (guidePendingTarget >= ${bounces}u) { return; }
+  let frame = guideTargetFrames[guidePendingTarget];
+  let offset = (position - frame.xyz) * frame.w;
+  if (dot(offset, offset) <= 1.0) { guideTargetOffsets[guidePendingTarget] = vec4f(offset, 1.0); }
+  guidePendingTarget = GUIDE_INVALID;
+}
+
+` : ''}fn guideBeginPath() {
   guidePointMask = 0u;
-${indirectTraining ? '  guideLastPoint = GUIDE_INVALID;\n' : ''}}
+${target ? '  guidePendingTarget = GUIDE_INVALID;\n' : ''}${indirectTraining ? '  guideLastPoint = GUIDE_INVALID;\n' : ''}}
 ${indirectTraining ? /* wgsl */ `
 // Direct emission at the vertex after a guided one is left to NEE.
 fn guideExcludeEmission(value: vec3f) {
   if (guideLastPoint < ${bounces}u) { guidePoints[guideLastPoint].liAfterNee += value; }
 }
 ` : ''}
-fn guideRecord(slot: u32, bin: u32, li: vec3f, beta: vec3f${vmf ? ', pdf: f32' : ''}) {
+fn guideRecord(slot: u32, bin: u32, li: vec3f, beta: vec3f${vmf ? ', pdf: f32' : ''}${target ? ', position: vec3f' : ''}) {
 ${vmf ? /* wgsl */ `  let axis = guideAxisDirection(guideAxisFromKey(atomicLoad(&guidingCells[slot].writeKey)));
   let massFactor = max(dot(axis, guideUnpackDirection(bin)), 0.0) / max(pdf, 1e-10);
 ` : ''}  guidePoints[samplingBounce] = GuideVertex(li, slot, beta, bin${vmf ? ', massFactor' : ''});
   guidePointMask |= 1u << samplingBounce;
-${indirectTraining ? '  guideLastPoint = samplingBounce;\n' : ''}}
+${target ? /* wgsl */ `  let level = guideCellLevel(position, cameraUniform.viewInv[3].xyz, f32(${cellSize}));
+  let size = f32(${cellSize}) * f32(1u << level);
+  guideTargetFrames[samplingBounce] = vec4f(guideCellCenter(position, size), 1.0 / (GUIDE_TARGET_RANGE * size));
+  guideTargetOffsets[samplingBounce] = vec4f(0.0);
+  guidePendingTarget = samplingBounce;
+` : ''}${indirectTraining ? '  guideLastPoint = samplingBounce;\n' : ''}}
 
 fn guideFinishPath(li: vec3f) {
   for (var i = 0u; i < ${bounces}u; i++) {
@@ -258,7 +280,7 @@ fn guideFinishPath(li: vec3f) {
     let incident = max(li - point.liAfterNee, vec3f(0.0)) / max(point.betaAfter, vec3f(1e-12));
     let measured = dot(select(vec3f(0.0), vec3f(1.0), contributing), luminance);
     let suffix = dot(select(vec3f(0.0), incident, contributing), luminance) / max(measured, 1e-8);
-    if (suffix >= 0.0 && any(contributing)) { guideObserve(point.slot, point.bin, suffix${vmf ? " * point.massFactor" : ""}); }
+    if (suffix >= 0.0 && any(contributing)) { guideObserve(point.slot, point.bin, suffix${vmf ? " * point.massFactor" : ""}${target ? ", guideTargetOffsets[i]" : ""}); }
   }
 }
 `;
