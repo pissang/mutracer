@@ -7,6 +7,7 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   earlyScattering &&= queryPoints;
   const vmf = pathGuiding?.distribution === 'vmf';
   const training = !!pathGuiding && pathGuiding.fixedBin === undefined;
+  const candidates = training && vmf && !!pathGuiding?.candidates;
   const target = vmf && !!pathGuiding?.target;
   const kappaPrior = target && (pathGuiding.kappaPrior ?? 0) > 0;
   const bsdfMis = !!pathGuiding?.bsdfMis;
@@ -198,9 +199,8 @@ ${training ? /* wgsl */ `  var guideFineKey = 0u;
   var guideAxisBucket = 0u;
   var guideParentKey = 0u;
   var guideFineSlot = GUIDE_INVALID;
-  var guideSampleSlot = GUIDE_INVALID;
-  var guideProbability = 0.0;
-${target ? '  var guideQueryFrame: GuideQueryFrame;\n  var guideParentOffset = 0u;\n' : ''}  if (guideEligible) {
+${candidates ? '' : '  var guideSampleSlot = GUIDE_INVALID;\n'}  var guideProbability = 0.0;
+${target ? (candidates ? '' : '  var guideQueryFrame: GuideQueryFrame;\n') + '  var guideParentOffset = 0u;\n' : ''}  if (guideEligible) {
     let position = (*si).position;
     let face = (*si).faceNormal;
     guideAxisBucket = guideAxis(select(face, -face, dot(face, (*path).ray.d) > 0.0));
@@ -214,7 +214,10 @@ ${target ? /* wgsl */ `    let fineSize = f32(${pathGuiding.cellSize}) * f32(1u 
     if (GUIDE_COARSE_CAPACITY > 0u && !guideReady(guideFineSlot)) {
       guideParentKey = guideKey(position, guideAxisBucket, level + 2u, f32(${pathGuiding.cellSize}));
     }
-    guideSampleSlot = guideSelectSlot(guideFineSlot, guideParentKey);
+${candidates ? /* wgsl */ `${queryPoints && !earlyScattering ? '    if (!resume) {\n  ' : ''}    guideLoadCandidates(position, guideAxisBucket, level${target ? ', select(face, -face, dot(face, (*path).ray.d) > 0.0)' : ''});
+${queryPoints && !earlyScattering ? '    }\n' : ''}    // This conditional mixture serves NEE and the sampled continuation.
+    guideProbability = f32(${pathGuiding.probability}) * guideCandidateConfidence${pathGuiding.diffuseShare ? ' * prepared.probabilities[OPENPBR_LOBE_DIFFUSE]' : ''};
+` : /* wgsl */ `    guideSampleSlot = guideSelectSlot(guideFineSlot, guideParentKey);
     if (guideSampleSlot != GUIDE_INVALID) {
 ${target ? /* wgsl */ `      let querySize = select(fineSize, fineSize * 4.0, guideSampleSlot < GUIDE_COARSE_CAPACITY);
       guideQueryFrame = GuideQueryFrame(position, select(face, -face, dot(face, (*path).ray.d) > 0.0),
@@ -223,7 +226,7 @@ ${target ? /* wgsl */ `      let querySize = select(fineSize, fineSize * 4.0, gu
         f32(GUIDE_MIN_SAMPLES), f32(GUIDE_FULL_SAMPLES), f32(guidingCells[guideSampleSlot].samples))`}
         ${pathGuiding.adaptive ? '* smoothstep(0.04, 0.65, guidingCells[guideSampleSlot].distribution.concentration)' : ''}${pathGuiding.diffuseShare ? '\n        // Leave specular and coat lobes to BSDF sampling.\n        * prepared.probabilities[OPENPBR_LOBE_DIFFUSE]' : ''};
     }
-  }
+`}  }
 ` : `  let guideSampleSlot = 0u;
 ${target ? '  let guideQueryFrame = GuideQueryFrame((*si).position, ffnormal, vec3f(0.0), 1.0);\n' : ''}  let guideProbability = select(0.0, f32(${pathGuiding.probability}), guideEligible);
 `}` : ''}  // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
@@ -290,7 +293,8 @@ ${bsdfMis ? '        result.misPdf = result.pdf;\n' : ''}        return result;
         // Use locals rather than member pointers for Naga's SPIR-V writer.
         var transmission = false;
 ${pathGuiding ? /* wgsl */ `        if (guideProbability > 0.0 && sample1D(bounceDim(PATH_GUIDE_SELECT)) < guideProbability) {
-          lightDir = guideSample(guideSampleSlot, matRnd.xy${target ? ', guideQueryFrame' : ''});
+          lightDir = ${candidates ? 'guideSampleCandidate(matRnd.xy)'
+            : `guideSample(guideSampleSlot, matRnd.xy${target ? ', guideQueryFrame' : ''})`};
           // A bucket hemisphere draw outside the BSDF's support is a null event.
           // Resampling it would require a different density.
           if (dot(ffnormal, lightDir) <= 0.0) { return result; }
@@ -323,7 +327,8 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
     }
 ${bsdfMis ? '    let misPdf = scatteringPdf;\n' : ''}${pathGuiding ? /* wgsl */ `    if (guideProbability > 0.0 && !discrete${bsdfMis ? ' && continuation' : ''}) {
       // ${bsdfMis ? 'MIS weights use the BSDF density on both sides; the mixture only divides throughput.' : 'NEE and continuation MIS must compare against exactly the same proposal.'}
-      scatteringPdf = mix(scatteringPdf, guidePdf(guideSampleSlot, lightDir${target ? ', guideQueryFrame' : ''}), guideProbability);
+      scatteringPdf = mix(scatteringPdf, ${candidates ? 'guideCandidatePdf(lightDir)'
+        : `guidePdf(guideSampleSlot, lightDir${target ? ', guideQueryFrame' : ''})`}, guideProbability);
     }
 ` : ''}    if (continuation) {
 ${training ? /* wgsl */ `      if (guideEligible && !discrete && any(response > vec3f(0.0))) {

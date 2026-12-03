@@ -14,6 +14,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
       const normalBuckets = Number(query.get('_pathGuidingNormalBuckets'));
       const probability = Number(query.get('_pathGuidingProbability'));
       const retention = Number(query.get('_pathGuidingRetention') ?? NaN);
+      const candidates = Number(query.get('_pathGuidingCandidates'));
       const kappaPrior = Number(query.get('_pathGuidingKappaPrior'));
       const cellSize = Number(query.get('_pathGuidingCellSize'));
       internalPathGuiding.set(engine, {
@@ -30,6 +31,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
         bsdfMis: query.get('_pathGuidingMis') === 'bsdf',
         indirectTraining: query.get('_pathGuidingTrain') === 'indirect',
         diffuseShare: query.get('_pathGuidingDiffuseShare') === '1',
+        candidates: candidates === 2 || candidates === 4 ? candidates : undefined,
         target: query.get('_pathGuidingTarget') === '1',
         kappaPrior: kappaPrior > 0 && Number.isFinite(Math.fround(kappaPrior)) ? kappaPrior : undefined,
       });

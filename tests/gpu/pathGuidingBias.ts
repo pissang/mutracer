@@ -200,7 +200,7 @@ export async function runPathGuidingWebGLFallback() {
     for (const enabled of [false, false, true]) {
       current = [];
       const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgl'});
-      if (enabled) internalPathGuiding.set(engine, {target: true, kappaPrior: 0.0625});
+      if (enabled) internalPathGuiding.set(engine, {target: true, kappaPrior: 0.0625, candidates: 4});
       setupScene(engine, true);
       const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
         samplingPattern: 'sobol', maxTiles: 1});
@@ -235,7 +235,7 @@ export async function runPathGuidingStorageLimitTest() {
   try {
     for (const requested of [false, true]) {
       const engine = new Engine({canvas: document.createElement('canvas'), device});
-      if (requested) internalPathGuiding.set(engine, {target: true, kappaPrior: 0.0625});
+      if (requested) internalPathGuiding.set(engine, {target: true, kappaPrior: 0.0625, candidates: 4});
       setupScene(engine, false);
       const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
         samplingPattern: 'sobol', maxTiles: 1});

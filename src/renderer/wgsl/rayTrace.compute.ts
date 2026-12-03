@@ -1,3 +1,4 @@
+import {pathGuidingCandidatesWgsl} from './pathGuidingCandidates.wgsl.js';
 import {PATH_GUIDING_BINDING, pathGuidingTrainingWgsl, pathGuidingWgsl, type PathGuidingShaderOptions} from './pathGuiding.wgsl.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
@@ -313,7 +314,8 @@ const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
 `+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${pathGuiding ? pathGuidingWgsl(pathGuiding.grid, 3, PATH_GUIDING_BINDING, pathGuiding.coarseCapacity, pathGuiding.normalBuckets, false, pathGuiding.distribution, pathGuiding.target, pathGuiding.kappaPrior) +
-  (trainingGuiding ? pathGuidingTrainingWgsl(pathGuiding.bounces, pathGuiding.distribution === 'vmf', pathGuiding.indirectTraining, targetGuiding, pathGuiding.cellSize) : '') : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, pathGuiding)}
+  (trainingGuiding ? pathGuidingTrainingWgsl(pathGuiding.bounces, pathGuiding.distribution === 'vmf', pathGuiding.indirectTraining, targetGuiding, pathGuiding.cellSize) : '') +
+  (trainingGuiding && pathGuiding.distribution === 'vmf' && pathGuiding.candidates ? pathGuidingCandidatesWgsl(pathGuiding) : '') : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, pathGuiding)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output

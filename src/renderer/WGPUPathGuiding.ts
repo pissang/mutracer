@@ -23,6 +23,7 @@ export interface WGPUPathGuidingOptions {
   diffuseShare?: boolean;
   target?: boolean;
   kappaPrior?: number;
+  candidates?: 2 | 4;
 }
 
 const DEFAULT_CAPACITY = 32768;
@@ -55,6 +56,7 @@ export class WGPUPathGuiding {
   readonly diffuseShare: boolean;
   readonly target: boolean;
   readonly kappaPrior: number;
+  readonly candidates?: 2 | 4;
   private resetPending = false;
   private readonly update?: {finalize: GPUComputePipeline; aggregate?: GPUComputePipeline; group: GPUBindGroup};
 
@@ -72,6 +74,8 @@ export class WGPUPathGuiding {
     this.indirectTraining = !!options.indirectTraining;
     this.diffuseShare = !!options.diffuseShare;
     this.target = this.distribution === 'vmf' && !!options.target;
+    if (this.distribution === 'vmf' && this.fixedBin === undefined &&
+        (options.candidates === 2 || options.candidates === 4)) this.candidates = options.candidates;
     this.kappaPrior = this.target ? options.kappaPrior ?? 0 : 0;
     if (this.kappaPrior < 0 || !Number.isFinite(Math.fround(this.kappaPrior))) {
       throw new RangeError('Invalid path guiding distance prior.');

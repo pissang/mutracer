@@ -19,8 +19,11 @@ try {
       await delay(100);
     }
     const suite = process.argv[2] ?? 'grid';
+    const target = {capacity: 1024, cellSize: 0.5, target: true, kappaPrior: 0.0625, diffuseShare: true};
     const experiments = {
-      'bias-vmf-target': {capacity: 1024, cellSize: 0.5, target: true, kappaPrior: 0.0625, diffuseShare: true}
+      'bias-vmf-target': target,
+      'bias-vmf-mcpg2': {...target, candidates: 2},
+      'bias-vmf-mcpg4': {...target, candidates: 4}
     };
     if (suite === 'grid') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingGridTests()'), null, 2));

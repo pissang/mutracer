@@ -27,6 +27,7 @@ export interface PathGuidingShaderOptions {
   diffuseShare?: boolean;
   target?: boolean;
   kappaPrior?: number;
+  candidates?: 2 | 4;
 }
 
 // Six header words precede the directional distribution and observations.
