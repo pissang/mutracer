@@ -335,7 +335,7 @@ export async function runOpenPGLOverflow() {
   const output = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
   const fitField = device.createBuffer({size: GUIDE_FIELD_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-  const trainer = new GuideTrainer(device, {capacity, maxSplitRounds: 0});
+  const trainer = new GuideTrainer(device, {capacity, maxSamplesPerLeaf: 2});
   try {
     await trainer.ready;
     const code = guideQuerySource(0, 0, 3, false, {
@@ -351,7 +351,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let pixel = select(id.x, 15u - id.x, REVERSE);
   guideRecordPixel = vec2u(pixel, 0u);
   for (var event = 0u; event < 3u; event++) {
-    let sample = GuideSample(vec3f(f32(pixel * 3u + event), 0.0, 0.0), 1.0, 0u, 0.5, 2.0, 0u);
+    let slot = pixel * 3u + event;
+    let phase = slot % 4u;
+    let weight = select(0.0, 1.0, phase == 1u || phase == 2u);
+    let sample = GuideSample(vec3f(f32(slot), 0.0, 0.0), weight, 0u, 0.5, 2.0, 0u);
     let capacity = guideRecordCapacity();
     guideAppend(sample, capacity, guidePrimaryOpen(capacity), guideOverflowSelect(event, capacity));
   }
@@ -386,21 +389,39 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       reservations <= capacity || reservations > 48 || recording !== 3 || kept !== 4) ||
         String(forward.first) === String(reverse.first) || String(forward.alternate) !== String(reverse.alternate) ||
         new Set(forward.alternate).size !== 4) throw new Error(JSON.stringify(runs));
-    const encoder = device.createCommandEncoder();
-    trainer.encode(encoder, trainer.bind({
+    const trainingGroup = trainer.bind({
       field: {buffer: fitField}, samples: {buffer: trace, offset: GUIDE_FIELD_STRIDE, size: bytes}
-    }));
-    encoder.copyBufferToBuffer(fitField, 0, output, 0, 32);
-    device.queue.submit([encoder.finish()]);
-    await output.mapAsync(GPUMapMode.READ);
-    const bounds = new Float32Array(output.getMappedRange());
-    const lo = forward.alternate[0], hi = forward.alternate.at(-1)!;
+    });
+    async function fit() {
+      const encoder = device.createCommandEncoder();
+      trainer.encode(encoder, trainingGroup);
+      encoder.copyBufferToBuffer(fitField, 0, output, 0, 32);
+      for (let region = 0; region < 2; region++) {
+        const offset = guideField.offsets.regions + region * guideRegion.type[1] + guideRegion.offsets.sampleCount;
+        encoder.copyBufferToBuffer(fitField, offset, output, 32 + 4 * region, 4);
+      }
+      device.queue.submit([encoder.finish()]);
+      await output.mapAsync(GPUMapMode.READ);
+      const mapped = output.getMappedRange();
+      const bounds = new Float32Array(mapped);
+      const words = new Uint32Array(mapped);
+      const fittedBounds = [bounds[guideField.offsets.lower / 4], bounds[guideField.offsets.upper / 4]];
+      const counts = Array.from(words.subarray(8, 8 + words[guideField.offsets.regionsUsed / 4]));
+      output.unmap();
+      return {fittedBounds, counts};
+    }
+    const first = await fit();
+    const positive = forward.alternate.filter(slot => slot % 4 === 1 || slot % 4 === 2);
+    const [lo, hi] = positive;
     const center = (lo + hi) / 2, radius = (hi - lo) * 1.5;
-    const fittedBounds = [bounds[guideField.offsets.lower / 4], bounds[guideField.offsets.upper / 4]];
-    output.unmap();
-    if (fittedBounds[0] !== center - radius || fittedBounds[1] !== center + radius)
-      throw new Error('Did not fit the alternate pool: ' + JSON.stringify(fittedBounds));
-    return {eligible: 48, reservations: runs.map(run => run.header[0]), capacity, retained: forward.alternate, arrivalOrderIndependent: true, fittedBounds};
+    if (positive.length !== 2 || first.fittedBounds[0] !== center - radius || first.fittedBounds[1] !== center + radius ||
+        first.counts.length !== 1 || first.counts[0] !== 2)
+      throw new Error('Expected only positive records from the alternate pool in the spatial count: ' + JSON.stringify(first));
+    const second = await fit();
+    if (second.counts.length !== 2 || second.counts.some(count => count !== 1))
+      throw new Error('Expected a split with current positive records in the children: ' + JSON.stringify(second));
+    return {eligible: 48, reservations: runs.map(run => run.header[0]), capacity, retained: forward.alternate,
+      arrivalOrderIndependent: true, fittedBounds: first.fittedBounds, leafCounts: [first.counts, second.counts]};
   } finally {
     trainer.dispose();
     device.destroy();
