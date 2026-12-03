@@ -7,8 +7,25 @@ import {
 export const GUIDE_REGION_BLOCKS = GUIDE_MAX_REGIONS / 256;
 export const GUIDE_THREADS = 64;
 export const GUIDE_DISPATCH_WIDTH = 32768;
+export const GUIDE_SORT_TILE = 256;
+const PARALLEL_SORT_THRESHOLD = 32768;
+export const GUIDE_SORT_DISPATCH = 4;
+export const GUIDE_MERGE_DISPATCH = 5;
+
+export function guideSpatialWorkspace(capacity: number) {
+  const largeBuckets = Math.max(1, Math.floor(capacity / (PARALLEL_SORT_THRESHOLD + 1)));
+  const sortTiles = capacity > PARALLEL_SORT_THRESHOLD ? Math.ceil(capacity / GUIDE_SORT_TILE) + largeBuckets : 1;
+  const mergeLevels = capacity > PARALLEL_SORT_THRESHOLD ? Math.ceil(Math.log2(capacity / GUIDE_SORT_TILE)) : 0;
+  const headerBytes = 80;
+  const bucketBytes = 96;
+  const partialBytes = 64;
+  const bytesBeforePartials = headerBytes + GUIDE_MAX_REGIONS * (bucketBytes + 4) + capacity * 12 + largeBuckets * 16;
+  const bytes = Math.ceil(bytesBeforePartials / 16) * 16 + sortTiles * partialBytes;
+  return {largeBuckets, sortTiles, mergeLevels, bytes};
+}
 
 export function guideSpatialBindings(capacity: number) {
+  const {largeBuckets, sortTiles} = guideSpatialWorkspace(capacity);
   return guideFieldSource + guideSampleSource + /* wgsl */ `
 const MAX_REGIONS = ${GUIDE_MAX_REGIONS}u;
 const MAX_NODES = ${GUIDE_MAX_NODES}u;
@@ -34,12 +51,20 @@ struct GuideBucket {
   cursor: atomic<u32>,
   offset: u32,
   padded: u32,
+  firstSortTile: u32,
   batch: PositionStats,
+}
+
+struct LargeBucket {
+  firstTile: u32,
+  region: u32,
+  scratch: u32,
+  count: u32,
 }
 
 struct SpatialWorkspace {
   size: u32,
-  reserved: u32,
+  largeCount: u32,
   round: u32,
   mode: u32,
   positive: atomic<u32>,
@@ -51,6 +76,8 @@ struct SpatialWorkspace {
   assignment: array<u32, ${capacity}>,
   ordered: array<u32, ${capacity * 2}>,
   fitRegions: array<u32, ${GUIDE_MAX_REGIONS}>,
+  largeBuckets: array<LargeBucket, ${largeBuckets}>,
+  sortPartials: array<PositionStats, ${sortTiles}>,
 }
 
 @group(0) @binding(0) var<storage, read_write> field: GuideField;
@@ -80,12 +107,20 @@ fn guideBatchOffset(region: u32) -> u32 {
 // Split placement and history inheritance follow OpenPGL's KDTreeBuilder (Apache-2.0):
 // https://github.com/OpenPathGuidingLibrary/openpgl/blob/6a759d09b186d69085e958a526e365444a4c366c/openpgl/spatial/kdtree/KDTreeBuilder.h
 export function guideSpatialSource(capacity: number) {
+  const {mergeLevels} = guideSpatialWorkspace(capacity);
   return guideSpatialBindings(capacity) + workgroupScan + /* wgsl */ `
 override MAX_SAMPLES_PER_LEAF: u32;
 override MAX_SPLIT_ROUNDS: u32;
 const MAX_DEPTH = ${GUIDE_MAX_DEPTH}u;
 const VOLUME_FLAG = ${GUIDE_VOLUME_SAMPLE}u;
-@group(1) @binding(0) var<storage, read_write> dispatch: array<vec4u, 4>;
+const SORT_TILE = ${GUIDE_SORT_TILE}u;
+const SORT_TILE_SHIFT = ${Math.log2(GUIDE_SORT_TILE)}u;
+const PARALLEL_SORT_THRESHOLD = ${PARALLEL_SORT_THRESHOLD}u;
+const SORT_DISPATCH = ${GUIDE_SORT_DISPATCH}u;
+const MERGE_DISPATCH = ${GUIDE_MERGE_DISPATCH}u;
+const MERGE_LEVELS = ${mergeLevels}u;
+@group(1) @binding(0) var<storage, read_write> dispatch: array<vec4u, ${GUIDE_MERGE_DISPATCH + mergeLevels}>;
+@group(1) @binding(1) var<uniform> mergeSpan: u32;
 
 fn orderedFloat(x: f32) -> u32 {
   let bits = bitcast<u32>(x);
@@ -221,8 +256,10 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
 
 fn guideLess(left: u32, right: u32) -> bool {
   if (left == INVALID || right == INVALID) { return left < right; }
-  let a = guideReadSample(left);
-  let b = guideReadSample(right);
+  return guideSampleLess(guideReadSample(left), guideReadSample(right));
+}
+
+fn guideSampleLess(a: GuideSample, b: GuideSample) -> bool {
   if (a.weight != b.weight) { return a.weight < b.weight; }
   if (a.pdf != b.pdf) { return a.pdf < b.pdf; }
   if (a.distanceToSource != b.distanceToSource) { return a.distanceToSource < b.distanceToSource; }
@@ -242,6 +279,10 @@ fn guideLess(left: u32, right: u32) -> bool {
 var<workgroup> batchCount: u32;
 var<workgroup> batchPadded: u32;
 var<workgroup> positionReduction: array<PositionStats, ${GUIDE_THREADS}>;
+var<workgroup> tileSamples: array<GuideSample, ${GUIDE_SORT_TILE}>;
+var<workgroup> tileOrder: array<u32, ${GUIDE_SORT_TILE}>;
+var<workgroup> tileIndices: array<u32, ${GUIDE_SORT_TILE}>;
+var<workgroup> mergeCuts: array<u32, 2>;
 
 fn mergePositions(a: PositionStats, b: PositionStats) -> PositionStats {
   if (a.count == 0u) { return b; }
@@ -254,15 +295,213 @@ fn mergePositions(a: PositionStats, b: PositionStats) -> PositionStats {
     min(a.lower, b.lower), max(a.upper, b.upper));
 }
 
-@compute @workgroup_size(256)
-fn orderAndReduce(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
-  let region = group.x;
+// Pack only large buckets into the parallel dispatch. Scatter's assignment
+// array is dead until the next round, so use it as the merge destination.
+@compute @workgroup_size(1)
+fn prepareLargeSort() {
+  var tiles = 0u;
+  var scratch = 0u;
+  var largest = 0u;
+  work.largeCount = 0u;
+  if (work.mode != 0u) {
+    for (var region = 0u; region < field.regionsUsed; region++) {
+      let padded = work.buckets[region].padded;
+      if (padded <= PARALLEL_SORT_THRESHOLD) { continue; }
+      let count = atomicLoad(&work.buckets[region].count);
+      work.largeBuckets[work.largeCount] = LargeBucket(tiles, region, scratch, count);
+      work.buckets[region].firstSortTile = tiles;
+      work.largeCount++;
+      tiles += (count + SORT_TILE - 1u) / SORT_TILE;
+      scratch += count;
+      largest = max(largest, padded);
+    }
+  }
+  dispatch[SORT_DISPATCH] = vec4u(tiles, 1u, 1u, 0u);
+  for (var level = 0u; level < MERGE_LEVELS; level++) {
+    let run = SORT_TILE << level;
+    dispatch[MERGE_DISPATCH + level] = vec4u(select(0u, tiles, run < largest), 1u, 1u, 0u);
+  }
+}
+
+fn largeBucketForTile(tile: u32) -> LargeBucket {
+  var lo = 0u;
+  var hi = work.largeCount;
+  while (hi - lo > 1u) {
+    let mid = (lo + hi) / 2u;
+    if (work.largeBuckets[mid].firstTile <= tile) { lo = mid; }
+    else { hi = mid; }
+  }
+  return work.largeBuckets[lo];
+}
+
+fn tileLess(left: u32, right: u32) -> bool {
+  if (left == INVALID || right == INVALID) { return left < right; }
+  return guideSampleLess(tileSamples[left], tileSamples[right]);
+}
+
+@compute @workgroup_size(128)
+fn sortLargeTiles(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
+  let bucket = largeBucketForTile(group.x);
+  let count = bucket.count;
+  let start = (group.x - bucket.firstTile) * SORT_TILE;
+  let base = guideBatchOffset(bucket.region) + start;
+  for (var index = lane; index < SORT_TILE; index += 128u) {
+    tileOrder[index] = INVALID;
+    if (start + index < count) {
+      let sampleIndex = work.ordered[base + index];
+      tileIndices[index] = sampleIndex;
+      tileSamples[index] = guideReadSample(sampleIndex);
+      tileOrder[index] = index;
+    }
+  }
+  workgroupBarrier();
+  for (var span = 2u; span <= SORT_TILE; span *= 2u) {
+    for (var stride = span / 2u; stride > 0u; stride /= 2u) {
+      let a = (lane / stride) * 2u * stride + lane % stride;
+      let b = a + stride;
+      let left = tileOrder[a];
+      let right = tileOrder[b];
+      if (tileLess(right, left) == ((a & span) == 0u)) {
+        tileOrder[a] = right;
+        tileOrder[b] = left;
+      }
+      workgroupBarrier();
+    }
+  }
+  for (var index = lane; index < SORT_TILE && start + index < count; index += 128u) {
+    work.assignment[bucket.scratch + start + index] = tileIndices[tileOrder[index]];
+  }
+}
+
+fn readMergeIndex(bucket: LargeBucket, base: u32, index: u32, fromScratch: bool) -> u32 {
+  if (fromScratch) { return work.assignment[bucket.scratch + index]; }
+  return work.ordered[base + index];
+}
+
+// Locate the two input prefixes for an output rank. Equal keys come from the
+// left run first, so neighboring workgroups use disjoint input slices.
+fn mergePartition(bucket: LargeBucket, base: u32, fromScratch: bool,
+    start: u32, mid: u32, end: u32, diagonal: u32) -> u32 {
+  var lo = diagonal - min(diagonal, end - mid);
+  var hi = min(diagonal, mid - start);
+  while (lo < hi) {
+    let left = (lo + hi) / 2u;
+    let right = diagonal - left - 1u;
+    if (!guideLess(readMergeIndex(bucket, base, mid + right, fromScratch),
+        readMergeIndex(bucket, base, start + left, fromScratch))) {
+      lo = left + 1u;
+    } else {
+      hi = left;
+    }
+  }
+  return lo;
+}
+
+@compute @workgroup_size(64)
+fn mergeLargeTiles(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
+  let bucket = largeBucketForTile(group.x);
+  if (lane == 0u) { batchPadded = work.buckets[bucket.region].padded; }
+  if (mergeSpan > workgroupUniformLoad(&batchPadded)) { return; }
+  let base = guideBatchOffset(bucket.region);
+  let tileStart = (group.x - bucket.firstTile) * SORT_TILE;
+  let tileSize = min(SORT_TILE, bucket.count - tileStart);
+  let fromScratch = ((firstLeadingBit(mergeSpan) - SORT_TILE_SHIFT) & 1u) != 0u;
+  let start = (tileStart / mergeSpan) * mergeSpan;
+  let mid = min(bucket.count, start + mergeSpan / 2u);
+  let end = min(bucket.count, start + mergeSpan);
+  let diagonal = tileStart - start;
+  if (lane < 2u) {
+    mergeCuts[lane] = mergePartition(bucket, base, fromScratch, start, mid, end, diagonal + lane * tileSize);
+  }
+  workgroupBarrier();
+  let leftStart = start + mergeCuts[0];
+  let rightStart = mid + diagonal - mergeCuts[0];
+  let leftSize = mergeCuts[1] - mergeCuts[0];
+  // Each sample is loaded once. The lane partitions and comparisons below
+  // operate on this workgroup's two slices in shared memory.
+  for (var index = lane; index < tileSize; index += THREADS) {
+    let input = select(rightStart + index - leftSize, leftStart + index, index < leftSize);
+    let sampleIndex = readMergeIndex(bucket, base, input, fromScratch);
+    tileIndices[index] = sampleIndex;
+    tileSamples[index] = guideReadSample(sampleIndex);
+  }
+  workgroupBarrier();
+  let index = lane * (SORT_TILE / THREADS);
+  if (index >= tileSize) { return; }
+  var lo = index - min(index, tileSize - leftSize);
+  var hi = min(index, leftSize);
+  while (lo < hi) {
+    let left = (lo + hi) / 2u;
+    let right = leftSize + index - left - 1u;
+    if (!tileLess(right, left)) { lo = left + 1u; }
+    else { hi = left; }
+  }
+  var left = lo;
+  var right = leftSize + index - lo;
+  for (var offset = index; offset < min(index + SORT_TILE / THREADS, tileSize); offset++) {
+    let takeLeft = right >= tileSize || (left < leftSize && !tileLess(right, left));
+    let next = tileIndices[select(right, left, takeLeft)];
+    if (takeLeft) {
+      left++;
+    } else {
+      right++;
+    }
+    if (fromScratch) { work.ordered[base + tileStart + offset] = next; }
+    else { work.assignment[bucket.scratch + tileStart + offset] = next; }
+  }
+}
+
+fn reducePositions(lane: u32) {
+  workgroupBarrier();
+  for (var stride = THREADS / 2u; stride > 0u; stride /= 2u) {
+    if (lane < stride) {
+      positionReduction[lane] = mergePositions(positionReduction[lane], positionReduction[lane + stride]);
+    }
+    workgroupBarrier();
+  }
+}
+
+@compute @workgroup_size(64)
+fn reduceLargeTiles(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
+  let bucket = largeBucketForTile(group.x);
+  let count = bucket.count;
+  let padded = work.buckets[bucket.region].padded;
+  let fromScratch = ((firstLeadingBit(padded) - SORT_TILE_SHIFT) & 1u) == 0u;
+  let base = guideBatchOffset(bucket.region);
+  let start = (group.x - bucket.firstTile) * SORT_TILE;
+  var local: PositionStats;
+  for (var index = start + lane; index < min(count, start + SORT_TILE); index += THREADS) {
+    let sampleIndex = readMergeIndex(bucket, base, index, fromScratch);
+    if (fromScratch) { work.ordered[base + index] = sampleIndex; }
+    let position = guideReadSample(sampleIndex).position;
+    local = mergePositions(local, PositionStats(position, 1u, vec3f(0.0), position, position));
+  }
+  positionReduction[lane] = local;
+  reducePositions(lane);
+  if (lane == 0u) { work.sortPartials[group.x] = positionReduction[0]; }
+}
+
+fn orderLeaf(lane: u32, region: u32, parallel: bool) {
   if (lane == 0u) {
     batchCount = atomicLoad(&work.buckets[region].count);
     batchPadded = work.buckets[region].padded;
   }
   let count = workgroupUniformLoad(&batchCount);
   let padded = workgroupUniformLoad(&batchPadded);
+  if (parallel && padded > PARALLEL_SORT_THRESHOLD) {
+    let first = work.buckets[region].firstSortTile;
+    let tiles = (count + SORT_TILE - 1u) / SORT_TILE;
+    if (lane < THREADS) {
+      var local: PositionStats;
+      for (var index = lane; index < tiles; index += THREADS) {
+        local = mergePositions(local, work.sortPartials[first + index]);
+      }
+      positionReduction[lane] = local;
+    }
+    reducePositions(lane);
+    if (lane == 0u) { work.buckets[region].batch = positionReduction[0]; }
+    return;
+  }
   let base = guideBatchOffset(region);
   // Atomic scatter only determines the initial permutation. Canonical ordering
   // before reduction makes equivalent bags of samples independent of lane arrival.
@@ -295,14 +534,18 @@ fn orderAndReduce(@builtin(local_invocation_index) lane: u32, @builtin(workgroup
     }
     positionReduction[lane] = local;
   }
-  workgroupBarrier();
-  for (var stride = THREADS / 2u; stride > 0u; stride /= 2u) {
-    if (lane < stride) {
-      positionReduction[lane] = mergePositions(positionReduction[lane], positionReduction[lane + stride]);
-    }
-    workgroupBarrier();
-  }
+  reducePositions(lane);
   if (lane == 0u) { work.buckets[region].batch = positionReduction[0]; }
+}
+
+@compute @workgroup_size(256)
+fn orderAndReduce(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
+  orderLeaf(lane, group.x, true);
+}
+
+@compute @workgroup_size(256)
+fn orderAndReduceSerial(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
+  orderLeaf(lane, group.x, false);
 }
 
 fn mergedRegionStats(region: u32) -> PositionStats {

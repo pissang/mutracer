@@ -6,7 +6,7 @@ import {
 } from '../../src/renderer/pathGuiding/layout.js';
 import {guideQuerySource} from '../../src/renderer/pathGuiding/query.wgsl.js';
 import {GuideRetention} from '../../src/renderer/pathGuiding/Retention.js';
-import {GuideTrainer, guideSampleBufferBytes} from '../../src/renderer/pathGuiding/Trainer.js';
+import {GuideTrainer, guideSampleBufferBytes, type GuideTrainerOptions} from '../../src/renderer/pathGuiding/Trainer.js';
 
 type TrainingSample = readonly number[];
 interface TrainingFixture {
@@ -137,14 +137,15 @@ function distributionMetrics(gpu: GuideFieldSnapshot, cpu: GuideFieldSnapshot, h
       (heldOutMeanDeltaNat === undefined || Math.abs(heldOutMeanDeltaNat) <= 0.1)};
 }
 
-export async function runOpenPGLTraining(fixture: TrainingFixture) {
+async function trainInBothOrders<T>(batches: TrainingSample[][], options: GuideTrainerOptions,
+  measure: (field: GuideFieldSnapshot, index: number) => T) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
   const errors: string[] = [];
   device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
-  const capacity = Math.max(...fixture.batches.map(batch => batch.length));
-  const trainer = new GuideTrainer(device, {capacity, maxSamplesPerLeaf: fixture.maxSamplesPerLeaf});
+  const capacity = Math.max(...batches.map(batch => batch.length));
+  const trainer = new GuideTrainer(device, {...options, capacity});
   const field = device.createBuffer({size: GUIDE_FIELD_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
   const samples = device.createBuffer({size: guideSampleBufferBytes(capacity),
@@ -163,7 +164,7 @@ export async function runOpenPGLTraining(fixture: TrainingFixture) {
       clear.clearBuffer(field);
       device.queue.submit([clear.finish()]);
       const rows = [];
-      for (const [index, batch] of fixture.batches.entries()) {
+      for (const [index, batch] of batches.entries()) {
         device.queue.writeBuffer(samples, 0, packSamples(batch, reversed));
         const encoder = device.createCommandEncoder();
         trainer.encode(encoder, group, querySet && {querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1});
@@ -180,10 +181,7 @@ export async function runOpenPGLTraining(fixture: TrainingFixture) {
         const fitMilliseconds = stamps ? Number(stamps[1] - stamps[0]) / 1e6 : undefined;
         readback.unmap();
         if (errors.length) throw new Error(errors.join('\n'));
-        const fieldData = unpackField(data);
-        const reference = fixture.references[index].surface;
-        rows.push({data, result: {...compareSpatial(fieldData, reference), fitMilliseconds,
-          direction: distributionMetrics(fieldData, reference, fixture.heldOut ?? [])}});
+        rows.push({data, result: {...measure(unpackField(data), index), fitMilliseconds}});
       }
       results.push(rows);
     }
@@ -197,6 +195,39 @@ export async function runOpenPGLTraining(fixture: TrainingFixture) {
     trainer.dispose();
     device.destroy();
   }
+}
+
+export function runOpenPGLTraining(fixture: TrainingFixture) {
+  return trainInBothOrders(fixture.batches, {maxSamplesPerLeaf: fixture.maxSamplesPerLeaf}, (field, index) => {
+    const reference = fixture.references[index].surface;
+    return {...compareSpatial(field, reference), direction: distributionMetrics(field, reference, fixture.heldOut ?? [])};
+  });
+}
+
+export function runOpenPGLLargeLeaf() {
+  const counts = [20001, 23003, 65539];
+  const points = [-2, -1, 1];
+  const batch = counts.flatMap((count, cluster) => Array.from({length: count}, (_, i) => [
+    points[cluster], 0, 0, 0, 0, 1, 1 + (i % 12), 0.5, 2, 0
+  ]));
+  const expected: GuideFieldSnapshot = {
+    lower: [-5, 0, 0],
+    upper: [4, 0, 0],
+    nodes: [
+      {axis: 0, left: 1, split: (counts[0] * -2 - counts[1] + counts[2]) / batch.length},
+      {axis: 0, left: 3, split: (counts[0] * -2 - counts[1]) / (counts[0] + counts[1])},
+      {region: 2}, {region: 0}, {region: 1}
+    ],
+    regions: counts.map((samples, i) => ({samples, pivot: [points[i], 0, 0], components: []}))
+  };
+  return trainInBothOrders([batch], {maxComponents: 4, emIterations: 3}, field => {
+    const spatial = compareSpatial(field, expected);
+    if (field.regions.some(region => !region.components.length ||
+      !region.components.every(component => Number.isFinite(component.weight) && Number.isFinite(component.kappa)))) {
+      throw new Error('Large leaf sorting did not produce a valid fitted field');
+    }
+    return spatial;
+  });
 }
 
 export async function runOpenPGLFluence() {

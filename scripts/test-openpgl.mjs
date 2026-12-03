@@ -34,6 +34,7 @@ try {
     };
     const expressions = {
       training: suite === 'training' ? spatial() : undefined,
+      'large-leaf': 'window.runOpenPGLLargeLeaf()',
       query: 'window.runOpenPGLQuery()',
       'query-truncated': 'window.runOpenPGLQuery(0.25)',
       fluence: 'window.runOpenPGLFluence()',
@@ -53,6 +54,7 @@ try {
       'bias-options': 'window.runPathGuidingBiasTests(true, false, {guidedRR:true,incomingRadianceRIS:true,adaptiveAlpha:true})',
       furnace: '(async () => [await window.runPathGuidingWhiteFurnace("webgpu"), await window.runPathGuidingWhiteFurnace("webgl"), await window.runPathGuidingWhiteFurnace("webgpu", "fixed"), await window.runPathGuidingWhiteFurnace("webgpu", "online")])()',
       'furnace-ris': '(async () => [await window.runPathGuidingWhiteFurnace("webgpu", "fixed", {surfaceSampling:"ris"}), await window.runPathGuidingWhiteFurnace("webgpu", "online", {surfaceSampling:"ris"})])()',
+      'furnace-ris-online': '(async () => [await window.runPathGuidingWhiteFurnace("webgpu", "online", {surfaceSampling:"ris"})])()',
       'furnace-webgpu-guided': '(async () => [await window.runPathGuidingWhiteFurnace("webgpu", "fixed"), await window.runPathGuidingWhiteFurnace("webgpu", "online")])()',
       'public-toggle': 'window.runOpenPGLPublicToggle()',
       webgl: 'window.runPathGuidingWebGLFallback()',

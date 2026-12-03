@@ -3,7 +3,7 @@ import {packGuideField} from '../../src/renderer/pathGuiding/layout.js';
 import {guideQuerySource} from '../../src/renderer/pathGuiding/query.wgsl.js';
 import fixture from '../fixtures/openpgl/surface.json';
 import probes from '../fixtures/openpgl/probes.json';
-import {runOpenPGLFluence, runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining} from './openpglTraining.js';
+import {runOpenPGLFluence, runOpenPGLLargeLeaf, runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining} from './openpglTraining.js';
 import * as gates from './pathGuidingBias.js';
 
 const queryPositions = [[-0.75, 0, 0], [0.75, 0.12, -0.08], [0, 0, 0]];
@@ -143,4 +143,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 }
 
-Object.assign(window, {...gates, runOpenPGLQuery, runOpenPGLFluence, runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining});
+Object.assign(window, {...gates, runOpenPGLQuery, runOpenPGLFluence, runOpenPGLLargeLeaf,
+  runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining});

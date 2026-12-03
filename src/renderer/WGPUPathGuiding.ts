@@ -170,8 +170,11 @@ export class WGPUPathGuiding {
     this.retention?.encode(encoder, this.retentionGroups[this.front], true);
     encoder.copyBufferToBuffer(source, 0, destination, 0, this.fieldBytes);
     this.options.captureBatch?.(encoder, source, this.fieldBytes, this.sampleBytes);
-    trainer.encode(encoder, this.groups[this.front]);
-    if (hasMedium) this.volumeTrainer?.encode(encoder, this.volumeGroups[this.front]);
+    // A fresh field puts the entire batch in one leaf. Established fields
+    // already distribute their work across leaves, so use the shorter schedule.
+    const coldFit = this.encodedReset || this.trainedSamples === 0;
+    trainer.encode(encoder, this.groups[this.front], undefined, coldFit);
+    if (hasMedium) this.volumeTrainer?.encode(encoder, this.volumeGroups[this.front], undefined, coldFit);
     this.clearSamples(encoder, source);
     this.encodedFit = true;
   }
