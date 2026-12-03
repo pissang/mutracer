@@ -20,6 +20,8 @@ limits. Usage stays in the [guides](../).
   deformation.
 - [OpenPBR implementation](./openpbr.md): data flow, BSDF, energy tables, medium
   boundaries and acceptance rules.
+- [Path guiding findings](./path-guiding-findings.md): evaluated guides,
+  ceiling measurement and why guiding was not adopted.
 - [PBRT import mapping](./pbrt-import.md): coordinate, material, light and
   comparison conversions.
 - [Temporal denoising](./temporal-denoising.md): window, correspondence chain,
