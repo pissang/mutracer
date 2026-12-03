@@ -352,6 +352,16 @@ pub mod hwrt_binding {
     pub const DIAGNOSTIC: usize = 7;
     pub const PATH_PARAMETERS: usize = 8;
 }
+pub mod radiance_cache {
+    pub const TARGET_VARIANT: usize = 32;
+    pub const TRACE_TABLE_BINDING: usize = 15;
+    pub const TRACE_LIMIT_BINDING: usize = 16;
+    pub const TRACE_LIMIT_BYTES: usize = 4;
+    pub const UPDATE_TABLE_BINDING: usize = 0;
+    pub const CAPACITY: usize = 32768;
+    pub const CELL_BYTES: usize = 48;
+    pub const UPDATE_WORKGROUP_SIZE: usize = 64;
+}
 pub mod group {
     pub const SCENE: usize = 0;
     pub const TEXTURES: usize = 1;

@@ -352,6 +352,16 @@ export const HWRT_BINDING = {
   "DIAGNOSTIC": 7,
   "PATH_PARAMETERS": 8
 } as const;
+export const RADIANCE_CACHE = {
+  "TARGET_VARIANT": 32,
+  "TRACE_TABLE_BINDING": 15,
+  "TRACE_LIMIT_BINDING": 16,
+  "TRACE_LIMIT_BYTES": 4,
+  "UPDATE_TABLE_BINDING": 0,
+  "CAPACITY": 32768,
+  "CELL_BYTES": 48,
+  "UPDATE_WORKGROUP_SIZE": 64
+} as const;
 export const GROUP = {
   "SCENE": 0,
   "TEXTURES": 1,

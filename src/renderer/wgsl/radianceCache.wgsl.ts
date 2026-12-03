@@ -5,6 +5,7 @@ export const RADIANCE_CACHE_CAPACITY = 1 << 15;
 // alignment rounds the storage array stride up to 48 bytes.
 export const RADIANCE_CACHE_CELL_BYTES = 48;
 export const RADIANCE_CACHE_UPDATE_WORKGROUP_SIZE = 64;
+export const RADIANCE_CACHE_UPDATE_BINDING = 0;
 
 function cacheBindings(group: number, binding: number) {
   return /* wgsl */ `
@@ -181,7 +182,7 @@ fn cacheFinishPath(li: vec3f) {
 }
 
 export function radianceCacheUpdateWgsl() {
-  return cacheBindings(0, 0) + /* wgsl */ `
+  return cacheBindings(0, RADIANCE_CACHE_UPDATE_BINDING) + /* wgsl */ `
 @compute @workgroup_size(${RADIANCE_CACHE_UPDATE_WORKGROUP_SIZE})
 fn updateRadianceCache(@builtin(global_invocation_id) id: vec3u) {
   let slot = id.x;

@@ -10,6 +10,10 @@
   },
   "exports": [
     {
+      "export": "radianceCacheUpdateShader", "symbol": "mt_core_radiance_cache_update",
+      "params": [], "returns": "bytes"
+    },
+    {
       "export": "sceneCameraParameters", "symbol": "mt_core_scene_camera",
       "params": ["bytes", "u32", "u32"], "returns": "bytes"
     },

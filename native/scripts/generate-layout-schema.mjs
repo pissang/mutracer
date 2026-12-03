@@ -7,7 +7,7 @@ const bundle=await build({entryPoints:[resolve(root,'src/renderer/sceneLayoutSch
 const schema=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const errors=JSON.parse(readFileSync(resolve(root,'native/schemas/scene-error-schema.json'),'utf8'));
 const groups={ERROR_PACKET:errors.packet,ERROR_CODE:errors.codes,...schema.sceneRecords(), VERSION:schema.protocolVersions, RESOURCE:schema.resourceIds, SAMPLER:schema.samplerIds, KIND:schema.packetKinds, FORMAT:schema.textureFormats,
-  RAY_UNIFORM:schema.rayTraceUniformOffsets(), UNIFORM_SIZE:schema.uniformSizes, HWRT_BINDING:schema.hwrtBindings,
+  RAY_UNIFORM:schema.rayTraceUniformOffsets(), UNIFORM_SIZE:schema.uniformSizes, HWRT_BINDING:schema.hwrtBindings, RADIANCE_CACHE:schema.radianceCacheLayout,
   GROUP:Object.fromEntries(schema.bindGroups.map((g,i)=>[g.name,i]))};
 for(const group of schema.bindGroups)groups[group.name+'_BINDING']=Object.fromEntries(group.bindings.map(b=>[b.name,b.layout.binding]));
 function save(name,text){const path=resolve(root,name);if(check){if(readFileSync(path,'utf8')!==text)throw Error('Regenerate '+name);}else writeFileSync(path,text);}

@@ -61,6 +61,11 @@ export function sceneLightParameters(bytes: Uint8Array, token: number): Uint8Arr
 
 import {sceneTargetParameters as prepareTarget} from './scene-core.js';
 export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Array { return prepareTarget(bytes, token); }
+import {radianceCacheUpdateWgsl} from '../../src/renderer/wgsl/radianceCache.wgsl.js';
+export function radianceCacheUpdateShader(): Uint8Array {
+  return new TextEncoder().encode(radianceCacheUpdateWgsl());
+}
+
 export function acceptSceneLighting(token: number): Uint8Array { return acceptLighting(token); }
 
 import {sceneTransformParameters as prepareTransform, acceptSceneTransform as acceptTransform} from './scene-core.js';

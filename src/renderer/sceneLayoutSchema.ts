@@ -1,3 +1,5 @@
+import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_CAPACITY, RADIANCE_CACHE_CELL_BYTES,
+  RADIANCE_CACHE_LIMIT_BINDING, RADIANCE_CACHE_UPDATE_BINDING, RADIANCE_CACHE_UPDATE_WORKGROUP_SIZE} from './wgsl/radianceCache.wgsl.js';
 import {makeRayTraceUniform} from './wgpuSceneUniform.js';
 
 type Field = readonly [string, number];
@@ -85,6 +87,11 @@ export const bindGroups = [
   {name: 'FRAME', label: 'Uniforms', bindings: [buffer('CAMERA', resourceIds.CAMERA, 0, 'uniform'), buffer('TRACE_UNIFORM', resourceIds.TRACE_UNIFORM, 1, 'uniform'), buffer('LIGHT_UNIFORM', resourceIds.LIGHT_UNIFORM, 2, 'read-only-storage')]},
   {name: 'OUTPUT', label: 'Ray Trace Out Buffers', bindings: [buffer('COLOR', resourceIds.COLOR, 0, 'storage'), buffer('NORMAL', resourceIds.NORMAL, 1, 'storage'), buffer('ALBEDO', resourceIds.ALBEDO, 2, 'storage'), buffer('SHADOW_CATCHER', resourceIds.SHADOW_CATCHER, 3, 'storage')]}
 ];
+export const radianceCacheLayout = {
+  TARGET_VARIANT: 32, TRACE_TABLE_BINDING: RADIANCE_CACHE_BINDING, TRACE_LIMIT_BINDING: RADIANCE_CACHE_LIMIT_BINDING,
+  TRACE_LIMIT_BYTES: WORD_BYTES, UPDATE_TABLE_BINDING: RADIANCE_CACHE_UPDATE_BINDING,
+  CAPACITY: RADIANCE_CACHE_CAPACITY, CELL_BYTES: RADIANCE_CACHE_CELL_BYTES, UPDATE_WORKGROUP_SIZE: RADIANCE_CACHE_UPDATE_WORKGROUP_SIZE,
+};
 export const hwrtBindings = {ACCELERATION: 4, INDICES: 5, DIAGNOSTIC: 7, PATH_PARAMETERS: 8};
 export function rayTraceBindGroupLayouts(): GPUBindGroupLayoutDescriptor[] {
   return bindGroups.map(group => ({label: group.label, entries: group.bindings.map(binding => binding.layout)}));
