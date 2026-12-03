@@ -17,6 +17,12 @@ export const traceSchema = {
   bevel: {key: 'bevel', default: true, kind: 'image', backends: both},
   bevelSamples: {key: 'bevelSamples', default: 8, kind: 'image', backends: both, submit: render => normalizeBevelSamples(render.bevelSamples)},
   dispersionWavelengths: {key: 'dispersionWavelengths', default: 3, kind: 'image', backends: both},
+  radianceCache: {key: 'radianceCache', default: false, kind: 'image', backends: ['webgpu'],
+    submit: render => {
+      const cache = render.radianceCache;
+      if (typeof cache === 'object' && cache.shareAcrossRenders === false) return {shareAcrossRenders: false};
+      return !!cache;
+    }},
   caustics: {key: 'caustics', default: undefined, kind: 'image', backends: both},
   directLightCandidates: {key: 'directLightCandidates', default: 4, kind: 'image', backends: ['webgpu'], submit: render => render.directLightCandidates === 'auto' ? 'auto' : normalizeDirectLightCandidates(render.directLightCandidates)},
   alphaBlendStrategy: {key: 'alphaBlendStrategy', default: 'stochastic', kind: 'image', backends: ['webgpu']},

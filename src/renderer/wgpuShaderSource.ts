@@ -24,6 +24,7 @@ export interface WGPUShaderFeatures {
   displayAovStorage?: boolean;
   centerMaterialAov?: boolean;
   radianceOutputs?: boolean;
+  radianceCache?: boolean;
   hasDisplacement: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;

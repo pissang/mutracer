@@ -33,7 +33,7 @@ describe('finished image state', () => {
     const display = {canvas: {width: 1, height: 1}} as unknown as Display;
     const state = () => loopImageState(render as unknown as Render, display);
     const edits: Record<string, unknown> = {bounces: 6, clamping: 10, bevel: false, bevelSamples: 4, dispersionWavelengths: 1,
-      caustics: {photonMapping: true}, directLightCandidates: 8, alphaBlendStrategy: 'deterministic-source-over',
+      caustics: {photonMapping: true}, radianceCache: true, directLightCandidates: 8, alphaBlendStrategy: 'deterministic-source-over',
       transmissiveOutputAlphaMin: 0, samplingPattern: 'random'};
     for (const field of Object.values(traceSchema).filter(field => field.kind === 'image')) {
       expect(edits).toHaveProperty(field.key);

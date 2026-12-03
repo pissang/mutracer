@@ -324,6 +324,7 @@ export default class Engine {
     });
     if (this._pendingLights) pipeline.setLights(scene.lights);
     if (this._pendingBackground) pipeline.setBackground(scene.background);
+    pipeline.invalidateRadianceCache?.();
     this._pendingMeshes = 'none'; this._pendingLights = false; this._pendingBackground = false;
     this._pendingTransforms.clear(); this._pendingVisibility.clear(); this._pendingAdded.clear(); this._pendingColors.clear(); this._pendingGeometries.clear(); this._pendingMaterials.clear();
     this._uploadedRevision = this._sceneRevision;

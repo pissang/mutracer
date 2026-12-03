@@ -2,10 +2,11 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false) {
   earlyScattering &&= queryPoints;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
+  if (radianceCache) continuation.cacheEligible = 'bool';
   if (earlyScattering) { continuation.scattering = 'ScatteringWork'; continuation.discrete = 'bool'; }
   else { continuation.prepared = 'OpenPbrPreparedBsdf'; }
   const state = queryState(queryPoints, 'MaterialQueryState', 'materialQueryState', continuation, queryPoints);
@@ -337,7 +338,7 @@ fn coat_frame_normal(input: vec3f, face: vec3f, view: vec3f) -> vec3f {
 fn SampleMaterial(
   si: ptr<function, SurfaceInteraction>,
   ma: ptr<function, OpenPbrResolvedMaterial>,
-  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}
+  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${radianceCache ? ', atBounceLimit: bool' : ''}
 ) {
 ${queryPoints ? `  var crossedBoundary = false;
   if (!resume) {\n` : ''}${hasCoatNormals ? /* wgsl */ `
@@ -457,7 +458,11 @@ ${hasAnisotropyDirections ? /* wgsl */ `
 ` : /* wgsl */ ``}
     ${prepared} = openpbr_prepare((*si).tangent, *ma, -(*path).ray.d, ${ffnormal});
   }
-${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
+${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && samplingBounce >= 1u &&
+    (atBounceLimit || samplingBounce == 1u || cacheTraining) && !${mediumSampled} &&
+    (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
+    (*ma).subsurfaceWeight == 0.0 && ${prepared}.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.5`, true, false)}
+` : ''}${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
   ${state.refs.discrete} = ${discrete};
 ` : ''}${queryPoints ? `  }${earlyScattering ? ` else {
     if (!${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${radianceOutputs ? `
@@ -467,7 +472,15 @@ ${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
   var scatteringPdf: f32;
   var scatterDir: vec3f;\n` : ''}${researchContribution}${photonMapping?/* wgsl */ `  if(!${mediumSampled}){let value=(*path).beta*photonContribution(*si,${prepared},(*path).fromEye,!(*path).causticHasReceiver);causticEstimateRecord(value,1u);(*path).li+=value;}
 ` : ''}  let scattered = ${earlyScattering ? state.refs.scattering : scatter};
-${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}  scatterDir = scattered.direction;
+${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${radianceCache ? /* wgsl */ `  if (${state.refs.cacheEligible}) {
+    if (cacheTraining && !atBounceLimit) {
+      cacheRecordVertex((*si).position, (*si).faceNormal, path);
+    } else if ((atBounceLimit || samplingBounce == 1u) && cacheIndirect((*si).position, (*si).faceNormal, path)) {
+      (*path).abort = true;
+      return;
+    }
+  }
+` : ''}  scatterDir = scattered.direction;
   scatteringPdf = scattered.pdf;
 ${radianceOutputs ? `  if ((*path).fromEye) {
     primarySpecularFraction = scattered.specularFraction;

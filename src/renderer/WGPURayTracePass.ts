@@ -1,3 +1,6 @@
+import {WGPURadianceCache, radianceCacheFits, type RadianceCacheTable} from './WGPURadianceCache.js';
+import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_SAMPLES} from './wgsl/radianceCache.wgsl.js';
+import type {RadianceCacheSettings} from '../Render.js';
 import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
 import {materialGraphConstants} from './materialGraph/lazy.js';
@@ -242,6 +245,7 @@ interface TraceRequest {
   pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
   signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
   captureReflections: boolean;
+  radianceCache: boolean;
 }
 /** Background compiles (gated upgrades, the editing-interpreter prefetch) leave this many
  * slots to compiles that render an edit correctly, which never wait behind them. */
@@ -366,9 +370,14 @@ class WGPURayTracePass {
   private _needsUpdateAnalyticLightsBuffer = true;
 
   private _activeTarget: object = {};
-  private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline }>();
+  private _radianceCaches?: WGPURadianceCache;
+  private _radianceCache?: RadianceCacheTable;
+  private _radianceCacheOption: RadianceCacheSettings = false;
+  private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; cache?: RadianceCacheTable }>();
 
   releaseTarget(target: object) {
+    this._radianceCaches?.release(target);
+    if (this._activeTarget === target) this._radianceCache = undefined;
     const output = this._targetOutputs.get(target);
     if (!output) return;
     this._targetOutputs.delete(target);
@@ -875,7 +884,7 @@ class WGPURayTracePass {
     }
   }
 
-  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean) {
+  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean, radianceCache: boolean) {
     const descriptor = {
       label: 'Ray Trace Pipeline Layout',
       bindGroupLayouts: (bindless ? bindlessBindGroupLayouts() : rayTraceBindGroupLayouts()).map(
@@ -901,6 +910,11 @@ class WGPURayTracePass {
           if (captureReflections && index === (bindless ? 2 : 3)) {
             layout = {...layout, entries: [...layout.entries, {
               binding: 14, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
+            }]};
+          }
+          if (radianceCache && index === (bindless ? 2 : 3)) {
+            layout = {...layout, entries: [...layout.entries, {
+              binding: RADIANCE_CACHE_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
             }]};
           }
           return this._shaderCache.createBindGroupLayout(layout);
@@ -1025,11 +1039,12 @@ class WGPURayTracePass {
       if (this._lightTracing || this._photonMapping) this._causticBounds = causticCasterSphere(this._visibleMeshes(), this._isCausticCaster);
       this._targetTransport.set(this._activeTarget, (+this._lightTracing) | (+this._photonMapping << 1));
       this._preparePhotonTarget();
+      if (this._radianceCacheOption || this._radianceCaches) this._selectRadianceCache();
       // The tier policy may start a gated upgrade or switch tiers while verifying one.
       this.graphs.tick(this._activeCompiles + this._queuedCompiles.length);
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
-      const fallbackSignature = JSON.stringify([this._constants, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]);
+      const fallbackSignature = JSON.stringify([this._constants, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : []), ...(this._radianceCache ? ['radiance-cache'] : [])]);
       // A variant request: lean (what the scene needs) or, with editing prefetch, the
       // editing variant that also enables every lobe and code-adding structure flag.
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
@@ -1069,7 +1084,7 @@ class WGPURayTracePass {
         this._bakePipelineConstants,
         this._causticKey,
         !!this._bindless,
-        ...(this._captureReflections ? ['reflections'] : [])
+        ...(this._captureReflections ? ['reflections'] : []), ...(this._radianceCache ? ['radiance-cache'] : [])
       ]);
       // Steady rendering must not repeat capability retention and pipeline-key
       // preparation. Dirty resources still take the normal bind-group path.
@@ -1120,7 +1135,7 @@ class WGPURayTracePass {
       const previousVariant = this._traceVariants.get(signature);
       if(previousVariant?.status === 'failed' && previousVariant.graphKey && previousVariant.graphRevision < this.graphs.revision) this._traceVariants.delete(signature);
       const variant = this._traceVariants.get(signature) ??
-        this._startTraceVariant(signature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, graphPlan: chosen.graphPlan, baseSignature:fallbackSignature, blasLayoutMask: chosen.blasLayoutMask, editingFamily: chosen.editingFamily, captureReflections: chosen.captureReflections}, this.graphs.compileRole(chosen.graphPlan));
+        this._startTraceVariant(signature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, graphPlan: chosen.graphPlan, baseSignature:fallbackSignature, blasLayoutMask: chosen.blasLayoutMask, editingFamily: chosen.editingFamily, captureReflections: chosen.captureReflections, radianceCache: chosen.radianceCache}, this.graphs.compileRole(chosen.graphPlan));
       this._requestedVariant = variant;
       this._canTraceOldGraph = !!this._activeVariant && this._activeVariant.baseSignature === fallbackSignature && this._activeVariant.graphKey !== variant.graphKey;
       // A gated upgrade or a structure edit that needs a new variant compiles while
@@ -1187,7 +1202,8 @@ class WGPURayTracePass {
       hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
       blasLayoutMask: canonical ? this._blasLayoutMask | 1 : this._blasLayoutMask,
       bakePipelineConstants: this._bakePipelineConstants,
-      ...(this._captureReflections ? {captureReflections: true} : {})
+      ...(this._captureReflections ? {captureReflections: true} : {}),
+      ...(this._radianceCache ? {radianceCache: true} : {})
     };
     const structureKey = JSON.stringify({
       graph: graphShaderKey(plan),
@@ -1217,7 +1233,7 @@ class WGPURayTracePass {
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
     return {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
-      graphPlan: plan, fallbackSignature, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections};
+      graphPlan: plan, fallbackSignature, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, radianceCache: !!this._radianceCache};
   }
 
   /** Start scene-independent work as soon as the device/resources exist. */
@@ -1254,7 +1270,9 @@ class WGPURayTracePass {
 
   /** Runs only for a ready variant, without yielding, so tracing can start in this call. */
   private _installTraceVariant(variant: TraceVariant, pipelineInputs: string) {
+    const graphGeneration = this.graphs.generation;
     if (this.graphs.installShader(variant.graphKey)) {
+      if (this.graphs.generation !== graphGeneration) this.invalidateRadianceCache();
       this.graphs.compilation={sourceBytes:variant.diagnostics.sourceBytes,sourceGenerationTimeMs:variant.diagnostics.sourceGenerationTimeMs,moduleCreationTimeMs:variant.diagnostics.moduleCreationTimeMs,totalTimeMs:variant.diagnostics.totalTimeMs};
       this._emissiveTriangles=this._collectEmissiveTriangles();
       this._updateLightSamplingData();
@@ -1301,7 +1319,7 @@ class WGPURayTracePass {
   /** Snapshots everything compilation needs. The task must not read mutable pass state afterwards. */
   private _startTraceVariant(signature: string, constants: Record<string, boolean | number>, shader: {
     hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string; pipelineConstantsKeys: string[];
-    structureKey: string; capabilities: ShaderCapabilities; graphPlan: GraphPlan; baseSignature: string; blasLayoutMask?: number; editingFamily?: string; captureReflections: boolean;
+    structureKey: string; capabilities: ShaderCapabilities; graphPlan: GraphPlan; baseSignature: string; blasLayoutMask?: number; editingFamily?: string; captureReflections: boolean; radianceCache?: boolean;
   }, role: CompileRole = 'edit') {
     this._hasUniversalVariant ||= !!shader.graphPlan.shape?.universal;
     if (shader.editingFamily) this._acceptedEditingFamily = shader.editingFamily;
@@ -1313,7 +1331,7 @@ class WGPURayTracePass {
     const unifiedEditingQueries = runtimeVertexLayout && bake && graphCompilerBackend() === 'd3d12' &&
       !constants.SPECTRAL && !shader.hasAlpha && blasLayoutMask === 1 && !this._transport && !this._causticKey && !lightTracing && !photonMapping;
     const causticKey = this._causticKey, transport = this._transport;
-    const {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, captureReflections} = shader;
+    const {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, captureReflections, radianceCache} = shader;
     const causticGraphFlags = this._causticGraphFlags;
     const lightEmitter = lightTracing ? this._causticLight ??= new (getCausticsRuntime()!.WGPUCausticLightPass)(this._device) : undefined;
     const photonEmitter = photonMapping ? this._photonMap?.emission : undefined;
@@ -1353,7 +1371,7 @@ class WGPURayTracePass {
       // quality edit can share the module that the driver has already parsed.
       const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : [])]);
+        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(radianceCache ? ['radiance-cache'] : [])]);
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
@@ -1385,7 +1403,8 @@ class WGPURayTracePass {
             dynamicEnvironment: true,
             displayAovStorage: true,
             analyticLightStorage: true,
-            ...(captureReflections ? {radianceOutputs: true} : {})
+            ...(captureReflections ? {radianceOutputs: true} : {}),
+            radianceCache
           },
           bake
         );
@@ -1408,7 +1427,7 @@ class WGPURayTracePass {
       if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < (bindless ? 11 : 10)) {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
-      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections);
+      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections, !!radianceCache);
       const pipelineConstants = !bake
         ? pipelineConstantsKeys.reduce(
             (obj, key) => {
@@ -1823,18 +1842,23 @@ class WGPURayTracePass {
         : [bufferBindGroup, sceneGroup, uniformBindGroup];
     }
     const target = this._targetOutputs.get(this._activeTarget)!;
+    const cache = this._radianceCache;
     const outputBindGroup =
-      (target.pipeline === bindGroupPipeline && target.bindGroup) ||
+      (target.pipeline === bindGroupPipeline && target.cache === cache && target.bindGroup) ||
       _device.createBindGroup({
         layout: bindGroupPipeline.getBindGroupLayout(this._bindless ? 2 : 3),
-        entries: target.buffers.map((buffer, i) => ({
-          binding: i === 4 ? 14 : i,
-          resource: {buffer}
-        }))
+        entries: [
+          ...target.buffers.map((buffer, i) => ({
+            binding: i === 4 ? 14 : i,
+            resource: {buffer}
+          })),
+          ...(cache ? [{binding: RADIANCE_CACHE_BINDING, resource: {buffer: cache.buffer}}] : [])
+        ]
       });
 
     target.bindGroup = outputBindGroup;
     target.pipeline = bindGroupPipeline;
+    target.cache = cache;
     this._rayTraceBindGroups = [
       bufferBindGroup,
       ...(texturesBindGroup ? [texturesBindGroup] : []),
@@ -1883,7 +1907,12 @@ class WGPURayTracePass {
     }
 
     const offset = this._rtUniform.views.scaleOffset;
-    const causticBatch = this._lightTracing && offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
+    const lastTile = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
+    const causticBatch = this._lightTracing && lastTile;
+    const cache = this._rtUniform.views.sampleCount[0] - this._rtUniform.views.sampleSequenceOffset[0] < RADIANCE_CACHE_SAMPLES
+      ? this._radianceCache : undefined;
+    if (cache) this._radianceCaches!.prepare(encoder, cache);
+    const updateCache = cache && lastTile;
     const photonBatch = this._photonMapping && offset[2] === 0 && offset[3] === 0;
     if (photonBatch && this._photonMap) {
       const requested = this._causticSettings?.photonMapping,
@@ -1934,7 +1963,7 @@ class WGPURayTracePass {
       descriptor.timestampWrites = {
         querySet,
         beginningOfPassWriteIndex: 0,
-        endOfPassWriteIndex: 1
+        ...(updateCache ? {} : {endOfPassWriteIndex: 1})
       };
     }
 
@@ -1955,6 +1984,7 @@ class WGPURayTracePass {
       1
     );
     pass.end();
+    if (updateCache) this._radianceCaches!.update(encoder, cache, querySet);
     if (this._lightTracing && this._causticLight) {
       const viewProjection = mat4.create();
       mat4.invert(viewProjection, this._viewProjInv);
@@ -2135,12 +2165,39 @@ class WGPURayTracePass {
     dispersionWavelengths: 1 | 3;
     directLightCandidates: number | 'auto';
     caustics?: import('../Render.js').CausticSettings;
+    radianceCache?: RadianceCacheSettings;
   }) {
     this._shareSpectralPrefix = options.dispersionWavelengths !== 1;
+    this._radianceCacheOption = options.radianceCache ?? false;
     WGPURayTracePass.prototype._setCaustics.call(this, options.caustics);
     this._directLightCandidates = options.directLightCandidates;
     const directLightCandidates = options.directLightCandidates === 'auto' ? this._autoDirectLightCandidates : options.directLightCandidates;
     writeTraceQuality(this._rtUniform.views, {...options, directLightCandidates}, MAX_PATH_EVENTS_WGPU);
+  }
+
+  invalidateRadianceCache() {
+    this._radianceCaches?.invalidate();
+  }
+
+  private _selectRadianceCache() {
+    const target = this._activeTarget;
+    const option = this._radianceCacheOption;
+    let cache: RadianceCacheTable | undefined;
+    if (option && radianceCacheFits(this._device.limits, !!this._bindless, this._captureReflections)) {
+      const views = this._rtUniform.views;
+      const photons = this._causticSettings?.photonMapping;
+      const initialRadius = this._photonMapping && typeof photons === 'object' ? photons.initialRadius : undefined;
+      const photonRadius = initialRadius !== undefined && initialRadius > 0 && Number.isFinite(initialRadius) ? initialRadius : undefined;
+      // A bootstrapped suffix has the same meaning for different bounce budgets.
+      const key = JSON.stringify([views.clamping[0], this._constants.HAS_BEVEL && views.bevel[0] ? this._bevelSamples : 0,
+        this._causticKey, photonRadius]);
+      this._radianceCaches ??= new WGPURadianceCache(this._device);
+      cache = this._radianceCaches.select(target, key, option === true || option.shareAcrossRenders !== false);
+    } else {
+      this._radianceCaches?.release(target);
+    }
+    this._radianceCache = cache;
+    if (this._targetOutputs.get(target)?.cache !== cache) this._needsUpdateBindGroups = true;
   }
 
   private _setCaustics(settings?: import('../Render.js').CausticSettings) {
@@ -3370,6 +3427,7 @@ class WGPURayTracePass {
     this._retiredBindless.clear();
     this._causticLight?.dispose();
     this._photonMap?.dispose();
+    this._radianceCaches?.dispose();
     this._shaderCache.clear();
     this._shaderCapabilities.clear();
     const buffers = new Set<GPUBuffer | undefined>([

@@ -8,7 +8,7 @@ import { renderFixture } from '../helpers/renderPipeline';
 const renderChanges: Record<string, unknown> = {
   aovs: ['depth'], aovSamples: 8, aovResolution: 'display',
   bounces: 5, clamping: 2, bevel: false, bevelSamples: 12, dispersionWavelengths: 1,
-  caustics: {photonMapping: true, lightTracing: {photonsPerSample: 32}},
+  caustics: {photonMapping: true, lightTracing: {photonsPerSample: 32}}, radianceCache: true,
   directLightCandidates: 8, alphaBlendStrategy: 'deterministic-source-over', transmissiveOutputAlphaMin: .3,
   samplingPattern: 'random', timeBudgetMs: 50, maxTiles: 2, batchSamples: true,
 };
