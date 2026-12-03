@@ -9,7 +9,7 @@ import {constants} from '../../src/renderer/webgl.js';
 import fixture from '../fixtures/openpgl/surface.json';
 import {internalPathGuiding, type PathGuidingOptions} from '../../src/renderer/WGPUPathGuiding.js';
 import {
-  GUIDE_SAMPLE_BYTES, GUIDE_SAMPLE_HEADER_BYTES, GUIDE_VOLUME_SAMPLE, guideSampleRecord
+  GUIDE_SAMPLE_BYTES, GUIDE_SAMPLE_HEADER_BYTES, GUIDE_VOLUME_SAMPLE, guideSampleHeader, guideSampleRecord
 } from '../../src/renderer/pathGuiding/layout.js';
 
 const SIZE = 64;
@@ -286,17 +286,18 @@ export async function runOpenPGLOnlineSmoke(trainingSamples = 0) {
     if (pipeline.label === 'Ray Trace Frozen Guide') draws.frozen++;
     return setPipeline.call(this, pipeline);
   };
+  const capacity = 8192;
   internalPathGuiding.set(engine, {
-    capacity: 8192, trainingSamples,
+    capacity, trainingSamples,
     captureBatch(encoder, source, offset) {
-      const target = device.createBuffer({size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
-      encoder.copyBufferToBuffer(source, offset, target, 0, 16);
+      const target = device.createBuffer({size: GUIDE_SAMPLE_HEADER_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+      encoder.copyBufferToBuffer(source, offset, target, 0, GUIDE_SAMPLE_HEADER_BYTES);
       staged.push(target);
     }
   });
   const render = new Render(engine, {width: 32, height: 32, bounces: 3, bevel: false,
     samplingPattern: 'random', clamping: 0, maxTiles: 1});
-  const frames: {count: number; dropped: number}[] = [];
+  const frames: {count: number; positive: number}[] = [];
   const draw = async (samples: number, sampleSequenceOffset: number) => {
     const result = await render.converge({samples, sampleSequenceOffset, samplesPerBatch: 4, timeoutMs: 30000});
     if (engine.lastError) throw engine.lastError;
@@ -306,7 +307,7 @@ export async function runOpenPGLOnlineSmoke(trainingSamples = 0) {
     for (const target of staged.splice(0)) {
       await target.mapAsync(GPUMapMode.READ);
       const data = new Uint32Array(target.getMappedRange());
-      frames.push({count: data[0], dropped: data[2]});
+      frames.push({count: data[0], positive: data[guideSampleHeader.offsets.pools / 4]});
       target.unmap();
       target.destroy();
     }
@@ -327,7 +328,7 @@ export async function runOpenPGLOnlineSmoke(trainingSamples = 0) {
     setupScene(engine, false);
     await draw(3, 10240);
     if (Number(frames.length) !== 5) throw new Error('Scene change did not restart training');
-    if (frames.some(frame => frame.count === 0 || frame.dropped > 0) || errors.length) {
+    if (frames.some(frame => frame.count === 0 || frame.positive === 0 || frame.positive > capacity) || errors.length) {
       throw new Error(JSON.stringify({frames, errors}));
     }
     if (trainingSamples > 0 && (draws.training !== 9 || draws.frozen !== 5)) {
@@ -388,11 +389,8 @@ export async function runOpenPGLExtensions() {
       for (const buffer of captures) {
         await buffer.mapAsync(GPUMapMode.READ);
         const data = new Uint32Array(buffer.getMappedRange());
-        const poolBytes = GUIDE_SAMPLE_HEADER_BYTES + capacity * GUIDE_SAMPLE_BYTES;
-        const overflowed = buffer.size > poolBytes && data[0] > capacity;
-        const length = overflowed ? (data[3] <= capacity ? data[3] : 0) : Math.min(data[0], capacity);
-        const start = (GUIDE_SAMPLE_HEADER_BYTES + guideSampleRecord.offsets.flags +
-          (overflowed ? capacity * GUIDE_SAMPLE_BYTES : 0)) / 4;
+        const length = data[0];
+        const start = (GUIDE_SAMPLE_HEADER_BYTES + guideSampleRecord.offsets.flags) / 4;
         for (let i = 0; i < length; i++) {
           if (data[start + i * (GUIDE_SAMPLE_BYTES / 4)] & GUIDE_VOLUME_SAMPLE) volumeSamples++;
         }

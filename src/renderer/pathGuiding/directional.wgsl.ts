@@ -511,13 +511,18 @@ fn publishFluence(region: u32, count: u32, batchWeight: f32) {
   // Directional EM can renormalize its effective count during a partial
   // refit. The scalar mean tracks all observations with the same decay on
   // its numerator and denominator, including zero-radiance samples.
-  let batchCount = count + atomicLoad(&work.buckets[region].zeroCount);
+  // The first excluded priority gives the inclusion probability for each
+  // retained pool. These factors correct the scalar estimate across pools
+  // with unequal sampling rates without changing the fitted distribution.
+  let positiveScale = guideInverseKeepRate(TRAIN_VOLUME);
+  let zeroScale = guideInverseKeepRate(TRAIN_VOLUME + 2u);
+  let batchCount = f32(count) * positiveScale + f32(atomicLoad(&work.buckets[region].zeroCount)) * zeroScale;
   let decay = pow(0.25, f32(field.regions[region].splits));
   let previousCount = field.regions[region].fluenceSampleCount * decay;
-  let effectiveCount = previousCount + f32(batchCount);
+  let effectiveCount = previousCount + batchCount;
   let previousWeight = field.regions[region].fluence * previousCount;
   field.regions[region].fluenceSampleCount = effectiveCount;
-  field.regions[region].fluence = (previousWeight + batchWeight) / max(effectiveCount, 1e-30);
+  field.regions[region].fluence = (previousWeight + batchWeight * positiveScale) / max(effectiveCount, 1e-30);
   field.regions[region].splits = 0u;
 }
 

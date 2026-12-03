@@ -71,23 +71,25 @@ The viewer switch is under **Render → Quality**.
 | `cosineProduct` | `true` | Multiply the surface field by a cosine approximation before sampling |
 | `minSurfaceComponentWeight` | `0` | Drop surface proposal components below this fraction of the strongest component's mass, in [0, 1]. Zero retains all components |
 | `maxComponents` | `32` | Maximum learned directional components per leaf, in [1, 32] |
-| `minGuideSamplesPerLeaf` | `0` | Minimum positive samples in a leaf before it guides continuation directions, in [0, 1048576] |
+| `minGuideSamplesPerLeaf` | `0` | Minimum retained positive samples in a leaf before it guides continuation directions, in [0, 4194304] |
 | `minGuideIterations` | `0` | Minimum field updates before guiding continuation directions, in [0, 2147483647] |
 | `trainingSamples` | `128` | Complete samples per pixel before training stops and renders reuse the frozen field, in [0, 2147483647]. Zero trains throughout rendering |
 | `trainingBatchSamples` | `32` | Maximum complete samples per pixel in a training batch, in [1, 32] |
-| `uniformOverflow` | `true` | Select a uniform subset of potential path events when a batch exceeds capacity. Empty slots can leave the retained batch below capacity |
-| `capacity` | `1048576` | Maximum retained samples per batch. Lower values reduce GPU memory use and can discard training samples |
-| `maxSamplesPerLeaf` | `32000` | Positive samples per spatial leaf before it can split |
+| `uniformOverflow` | `true` | Uniformly retain positive surface samples when a batch exceeds capacity. Zero-radiance and volume samples have smaller independent quotas |
+| `capacity` | `1048576` | Maximum positive surface samples retained per batch, in [1, 4194304]. With `uniformOverflow: false`, the limit applies to all training samples together |
+| `maxSamplesPerLeaf` | `32000` | Retained positive samples per spatial leaf before it can split, in [1, 4194304] |
 | `maxSplitRounds` | `32` | Maximum spatial subdivision rounds per batch |
 | `emIterations` | `100` | Maximum fitting iterations per region and pass |
 
 Path guiding adds GPU time during training and while sampling the frozen field.
 Surface RIS evaluates an extra continuation candidate at each guided surface.
 Reducing the number of components can lower sampling cost and change the noise
-at a given sample count. An enabled engine uses approximately 163 MiB of
+at a given sample count. An enabled engine uses approximately 176 MiB of
 additional GPU memory at the defaults, including after training. Setting
-`uniformOverflow: false` saves about 64 MiB and keeps the first records that
-reach the pool when it fills. Surface guiding applies to opaque, reflective
+`volume: false` lowers that to 152 MiB. Setting `uniformOverflow: false`
+keeps samples in arrival order up to capacity and saves about 77 MiB at the
+defaults. Increasing capacity uses more memory and lets the guide learn from
+more samples per batch. Surface guiding applies to opaque, reflective
 BSDFs. WebGL 2, WebGPU devices with insufficient compute or storage limits, and
 spectral dispersion or caustic variants use the standard sampler.
 See the [OpenPGL design note](./technical/openpgl-guiding.md) for the algorithm

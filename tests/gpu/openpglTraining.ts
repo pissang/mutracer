@@ -1,9 +1,11 @@
 import {getRecommendedDeviceDescriptor} from '../../src/main.js';
 import {
   GUIDE_FIELD_BYTES, GUIDE_FIELD_STRIDE, GUIDE_LEAF, GUIDE_SAMPLE_BYTES, GUIDE_SAMPLE_HEADER_BYTES,
-  guideField, guideNode, guideRegion, guideSampleRecord, type GuideFieldSnapshot
+  GUIDE_PRIORITY_RANGE, guideField, guideNode, guidePoolCapacity, guidePoolQuotas, guideRegion,
+  guideSampleHeader, guideSampleRecord, type GuideFieldSnapshot
 } from '../../src/renderer/pathGuiding/layout.js';
 import {guideQuerySource} from '../../src/renderer/pathGuiding/query.wgsl.js';
+import {GuideRetention} from '../../src/renderer/pathGuiding/Retention.js';
 import {GuideTrainer, guideSampleBufferBytes} from '../../src/renderer/pathGuiding/Trainer.js';
 
 type TrainingSample = readonly number[];
@@ -329,100 +331,116 @@ export async function runOpenPGLOverflow() {
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice();
   const capacity = 12;
-  const bytes = guideSampleBufferBytes(capacity, true);
-  const trace = device.createBuffer({size: GUIDE_FIELD_STRIDE + bytes,
+  const quotas = guidePoolQuotas(capacity, true);
+  const bytes = guideSampleBufferBytes(capacity, true, true);
+  const sampleOffset = 2 * GUIDE_FIELD_STRIDE;
+  const trace = device.createBuffer({size: sampleOffset + bytes,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-  const output = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+  const output = device.createBuffer({size: GUIDE_FIELD_BYTES,
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
   const fitField = device.createBuffer({size: GUIDE_FIELD_BYTES,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-  const trainer = new GuideTrainer(device, {capacity, maxSamplesPerLeaf: 2});
+  const retention = new GuideRetention(device, capacity, true);
+  const trainer = new GuideTrainer(device, {capacity: guidePoolCapacity(capacity, true), maxSamplesPerLeaf: 12});
+  const sampleBinding = {buffer: trace, offset: sampleOffset, size: bytes};
+  const retained = retention.bind(sampleBinding);
+  const training = trainer.bind({field: {buffer: fitField}, samples: sampleBinding});
+  const draws = 80;
+  const totalPools = Array.from({length: 4}, (_, pool) =>
+    Array.from({length: draws / 4}, (_, i) => pool + 4 * i));
+  const priority = (event: number) => (event * 13 % 97) * 2 ** 22 + (event * 65539) % 2 ** 22;
+  const expected = totalPools.map((ids, pool) => ids.sort((a, b) => priority(a) - priority(b)).slice(0, quotas[pool]));
   try {
-    await trainer.ready;
-    const code = guideQuerySource(0, 0, 3, false, {
+    await Promise.all([retention.ready, trainer.ready]);
+    const code = guideQuerySource(0, 0, 3, true, {
       minGuideIterations: 0, minGuideSamplesPerLeaf: 0, cosineProduct: true, uniformOverflow: true
     }) + /* wgsl */ `
 const RAY_MAX_DISTANCE = 9999.0;
-const rtUniform = TestUniforms(vec2f(16.0, 1.0), 1, 102u, 3.0);
-struct TestUniforms { outputSize: vec2f, bounces: i32, sequenceSeed: u32, sampleCount: f32 }
+const rtUniform = TestUniforms(vec2f(16.0, 1.0), 1, 102u);
+const pixelSampleIndex = 3u;
+struct TestUniforms { outputSize: vec2f, bounces: i32, sequenceSeed: u32 }
 fn sampleHash(seed: u32) -> u32 { return seed * 0x9e3779b9u; }
 override REVERSE: bool;
-@compute @workgroup_size(16)
+@compute @workgroup_size(20)
 fn main(@builtin(global_invocation_id) id: vec3u) {
-  let pixel = select(id.x, 15u - id.x, REVERSE);
-  guideRecordPixel = vec2u(pixel, 0u);
-  for (var event = 0u; event < 3u; event++) {
-    let slot = pixel * 3u + event;
-    let phase = slot % 4u;
-    let weight = select(0.0, 1.0, phase == 1u || phase == 2u);
-    let sample = GuideSample(vec3f(f32(slot), 0.0, 0.0), weight, 0u, 0.5, 2.0, 0u);
-    let capacity = guideRecordCapacity();
-    guideAppend(sample, capacity, guidePrimaryOpen(capacity), guideOverflowSelect(event, capacity));
-  }
+  let index = id.x + guideTrace.header.traceChunk * 20u;
+  let event = select(index, ${draws - 1}u - index, REVERSE);
+  let pool = event % 4u;
+  let weight = select(2.0, 0.0, pool >= 2u);
+  let priority = (event * 13u % 97u) * 4194304u + (event * 65539u) % 4194304u;
+  guideAppend(GuideSample(vec3f(f32(event), 0.0, 0.0), weight, 0u, 0.5, 2.0, pool & 1u), priority);
 }
 `;
     const module = device.createShaderModule({code});
-    const runs = [];
+    const errors = (await module.getCompilationInfo()).messages.filter(message => message.type === 'error');
+    if (errors.length) throw new Error(errors.map(message => message.message).join('\n'));
     for (const reverse of [false, true]) {
       const pipeline = await device.createComputePipelineAsync({layout: 'auto',
         compute: {module, entryPoint: 'main', constants: {REVERSE: Number(reverse)}}});
       const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
         entries: [{binding: 0, resource: {buffer: trace}}]});
-      device.queue.writeBuffer(trace, GUIDE_FIELD_STRIDE, new Uint32Array([0, 3, 0, 0]));
+      device.queue.writeBuffer(trace, sampleOffset, new Uint32Array(GUIDE_SAMPLE_HEADER_BYTES / 4));
       const encoder = device.createCommandEncoder();
-      const pass = encoder.beginComputePass();
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, group);
-      pass.dispatchWorkgroups(1);
-      pass.end();
-      encoder.copyBufferToBuffer(trace, GUIDE_FIELD_STRIDE, output, 0, bytes);
-      device.queue.submit([encoder.finish()]);
-      await output.mapAsync(GPUMapMode.READ);
-      const data = output.getMappedRange(), header = Array.from(new Uint32Array(data, 0, 4));
-      const f32 = new Float32Array(data, GUIDE_SAMPLE_HEADER_BYTES);
-      const position = (start: number, count: number) => Array.from({length: count},
-        (_, index) => f32[(start + index) * GUIDE_SAMPLE_BYTES / 4]).sort((a, b) => a - b);
-      runs.push({header, first: position(0, capacity), alternate: position(capacity, header[3])});
-      output.unmap();
-    }
-    const [forward, reverse] = runs;
-    if (runs.some(({header: [reservations, recording, , kept]}) =>
-      reservations <= capacity || reservations > 48 || recording !== 3 || kept !== 4) ||
-        String(forward.first) === String(reverse.first) || String(forward.alternate) !== String(reverse.alternate) ||
-        new Set(forward.alternate).size !== 4) throw new Error(JSON.stringify(runs));
-    const trainingGroup = trainer.bind({
-      field: {buffer: fitField}, samples: {buffer: trace, offset: GUIDE_FIELD_STRIDE, size: bytes}
-    });
-    async function fit() {
-      const encoder = device.createCommandEncoder();
-      trainer.encode(encoder, trainingGroup);
-      encoder.copyBufferToBuffer(fitField, 0, output, 0, 32);
-      for (let region = 0; region < 2; region++) {
-        const offset = guideField.offsets.regions + region * guideRegion.type[1] + guideRegion.offsets.sampleCount;
-        encoder.copyBufferToBuffer(fitField, offset, output, 32 + 4 * region, 4);
+      for (let chunk = 0; chunk < 4; chunk++) {
+        const pass = encoder.beginComputePass();
+        pass.setPipeline(pipeline);
+        pass.setBindGroup(0, group);
+        pass.dispatchWorkgroups(1);
+        pass.end();
+        // Reverse arrival and change pruning boundaries.
+        retention.encode(encoder, retained, reverse || chunk === 3);
       }
+      const retainedBytes = GUIDE_SAMPLE_HEADER_BYTES + guidePoolCapacity(capacity, true) * GUIDE_SAMPLE_BYTES;
+      encoder.copyBufferToBuffer(trace, sampleOffset, output, 0, retainedBytes);
       device.queue.submit([encoder.finish()]);
       await output.mapAsync(GPUMapMode.READ);
-      const mapped = output.getMappedRange();
-      const bounds = new Float32Array(mapped);
-      const words = new Uint32Array(mapped);
-      const fittedBounds = [bounds[guideField.offsets.lower / 4], bounds[guideField.offsets.upper / 4]];
-      const counts = Array.from(words.subarray(8, 8 + words[guideField.offsets.regionsUsed / 4]));
+      const data = output.getMappedRange();
+      const header = new Uint32Array(data, 0, GUIDE_SAMPLE_HEADER_BYTES / 4);
+      const floats = new Float32Array(data, GUIDE_SAMPLE_HEADER_BYTES);
+      const groups: number[][] = [[], [], [], []];
+      for (let i = 0; i < header[0]; i++) {
+        const id = floats[i * GUIDE_SAMPLE_BYTES / 4];
+        groups[id % 4].push(id);
+      }
+      for (const [pool, ids] of groups.entries()) {
+        const cutoff = GUIDE_PRIORITY_RANGE - header[guideSampleHeader.offsets.dropped / 4 + pool];
+        if (cutoff !== priority(totalPools[pool][quotas[pool]]) ||
+            String(ids.sort((a, b) => priority(a) - priority(b))) !== String(expected[pool])) {
+          throw new Error(JSON.stringify({reverse, pool, cutoff, ids, expected: expected[pool]}));
+        }
+      }
       output.unmap();
-      return {fittedBounds, counts};
     }
-    const first = await fit();
-    const positive = forward.alternate.filter(slot => slot % 4 === 1 || slot % 4 === 2);
-    const [lo, hi] = positive;
-    const center = (lo + hi) / 2, radius = (hi - lo) * 1.5;
-    if (positive.length !== 2 || first.fittedBounds[0] !== center - radius || first.fittedBounds[1] !== center + radius ||
-        first.counts.length !== 1 || first.counts[0] !== 2)
-      throw new Error('Expected only positive records from the alternate pool in the spatial count: ' + JSON.stringify(first));
-    const second = await fit();
-    if (second.counts.length !== 2 || second.counts.some(count => count !== 1))
-      throw new Error('Expected a split with current positive records in the children: ' + JSON.stringify(second));
-    return {eligible: 48, reservations: runs.map(run => run.header[0]), capacity, retained: forward.alternate,
-      arrivalOrderIndependent: true, fittedBounds: first.fittedBounds, leafCounts: [first.counts, second.counts]};
+    const counts = [];
+    for (let batch = 0; batch < 2; batch++) {
+      const encoder = device.createCommandEncoder();
+      trainer.encode(encoder, training);
+      encoder.copyBufferToBuffer(fitField, 0, output, 0, output.size);
+      device.queue.submit([encoder.finish()]);
+      await output.mapAsync(GPUMapMode.READ);
+      const data = output.getMappedRange();
+      const field = unpackField(data);
+      counts.push(field.regions.map(region => region.samples));
+      if (batch === 0) {
+        const positives = expected[0], min = Math.min(...positives), max = Math.max(...positives);
+        const center = (min + max) / 2, radius = (max - min) * 1.5;
+        const positiveEstimate = capacity / priority(totalPools[0][capacity]);
+        const zeroEstimate = quotas[2] / priority(totalPools[2][quotas[2]]);
+        const fluence = new Float32Array(data)[(guideField.offsets.regions + guideRegion.offsets.fluence) / 4];
+        if (field.lower[0] !== center - radius || field.upper[0] !== center + radius ||
+            Math.abs(fluence - 2 * positiveEstimate / (positiveEstimate + zeroEstimate)) > 1e-5) {
+          throw new Error(JSON.stringify({lower: field.lower, upper: field.upper, fluence}));
+        }
+      }
+      output.unmap();
+    }
+    if (String(counts[0]) !== String([capacity]) || counts[1].length !== 2 ||
+        counts[1].reduce((sum, count) => sum + count) !== capacity) {
+      throw new Error('Expected a split with only the retained surface positives: ' + JSON.stringify(counts));
+    }
+    return {eligible: draws, quotas, retained: expected, arrivalOrderIndependent: true, leafCounts: counts};
   } finally {
+    retention.dispose();
     trainer.dispose();
     device.destroy();
   }

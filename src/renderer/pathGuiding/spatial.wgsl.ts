@@ -6,6 +6,7 @@ import {
 
 export const GUIDE_REGION_BLOCKS = GUIDE_MAX_REGIONS / 256;
 export const GUIDE_THREADS = 64;
+export const GUIDE_DISPATCH_WIDTH = 32768;
 
 export function guideSpatialBindings(capacity: number) {
   return guideFieldSource + guideSampleSource + /* wgsl */ `
@@ -14,6 +15,8 @@ const MAX_NODES = ${GUIDE_MAX_NODES}u;
 const INVALID = ${GUIDE_INVALID}u;
 const LEAF = ${GUIDE_LEAF}u;
 const THREADS = ${GUIDE_THREADS}u;
+const DISPATCH_WIDTH = ${GUIDE_DISPATCH_WIDTH}u;
+override TRAIN_VOLUME: u32 = 0u;
 const REGION_BLOCKS = ${GUIDE_REGION_BLOCKS}u;
 const SORT_THREADS = 256u;
 
@@ -36,7 +39,7 @@ struct GuideBucket {
 
 struct SpatialWorkspace {
   size: u32,
-  sampleOffset: u32,
+  reserved: u32,
   round: u32,
   mode: u32,
   positive: atomic<u32>,
@@ -55,7 +58,17 @@ struct SpatialWorkspace {
 @group(0) @binding(2) var<storage, read_write> work: SpatialWorkspace;
 
 fn guideReadSample(index: u32) -> GuideSample {
-  return samples.records[work.sampleOffset + index];
+  var sample = samples.records[index];
+  sample.flags &= 7u;
+  return sample;
+}
+
+fn guideSampleIndex(id: vec3u) -> u32 {
+  return id.y * (DISPATCH_WIDTH * THREADS) + id.x;
+}
+
+fn guideInverseKeepRate(pool: u32) -> f32 {
+  return f32(GUIDE_PRIORITY_RANGE) / f32(max(1u, GUIDE_PRIORITY_RANGE - samples.header.dropped[pool]));
 }
 
 fn guideBatchOffset(region: u32) -> u32 {
@@ -70,7 +83,6 @@ export function guideSpatialSource(capacity: number) {
   return guideSpatialBindings(capacity) + workgroupScan + /* wgsl */ `
 override MAX_SAMPLES_PER_LEAF: u32;
 override MAX_SPLIT_ROUNDS: u32;
-override TRAIN_VOLUME: u32 = 0u;
 const MAX_DEPTH = ${GUIDE_MAX_DEPTH}u;
 const VOLUME_FLAG = ${GUIDE_VOLUME_SAMPLE}u;
 @group(1) @binding(0) var<storage, read_write> dispatch: array<vec4u, 4>;
@@ -86,7 +98,9 @@ fn fromOrderedFloat(x: u32) -> f32 {
 
 fn chooseDispatch(run: bool) {
   work.mode = u32(run);
-  dispatch[0] = vec4u(select(0u, (work.size + THREADS - 1u) / THREADS, run), 1u, 1u, 0u);
+  let groups = (work.size + THREADS - 1u) / THREADS;
+  dispatch[0] = vec4u(select(0u, min(groups, DISPATCH_WIDTH), run),
+    max(1u, (groups + DISPATCH_WIDTH - 1u) / DISPATCH_WIDTH), 1u, 0u);
   dispatch[1] = vec4u(select(0u, field.regionsUsed, run), 1u, 1u, 0u);
   dispatch[2] = vec4u(select(0u, REGION_BLOCKS, run), 1u, 1u, 0u);
   dispatch[3] = vec4u(select(0u, 1u, run), 1u, 1u, 0u);
@@ -94,14 +108,7 @@ fn chooseDispatch(run: bool) {
 
 @compute @workgroup_size(1)
 fn begin() {
-  let attempted = atomicLoad(&samples.header.count);
-  let capacity = ${capacity}u;
-  let overflow = attempted > capacity && arrayLength(&samples.records) > capacity;
-  let selected = atomicLoad(&samples.header.overflowCount);
-  work.sampleOffset = select(0u, capacity, overflow);
-  // A cancelled tiled frame can spend more than one quota before completing
-  // a sample. Skip that overflowed batch instead of fitting an arrival prefix.
-  work.size = select(min(attempted, capacity), select(0u, selected, selected <= capacity), overflow);
+  work.size = min(atomicLoad(&samples.header.count), ${capacity}u);
   work.round = 0u;
   atomicStore(&work.positive, 0u);
   for (var i = 0u; i < 3u; i++) {
@@ -117,8 +124,9 @@ fn accepts(sample: GuideSample) -> bool {
 
 @compute @workgroup_size(64)
 fn bounds(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= work.size) { return; }
-  let sample = guideReadSample(id.x);
+  let index = guideSampleIndex(id);
+  if (index >= work.size) { return; }
+  let sample = guideReadSample(index);
   if (sample.weight <= 0.0 || !accepts(sample)) { return; }
   atomicAdd(&work.positive, 1u);
   for (var i = 0u; i < 3u; i++) {
@@ -166,14 +174,15 @@ fn descend(position: vec3f) -> u32 {
 
 @compute @workgroup_size(64)
 fn assign(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= work.size) { return; }
-  let sample = guideReadSample(id.x);
-  work.assignment[id.x] = INVALID;
+  let index = guideSampleIndex(id);
+  if (index >= work.size) { return; }
+  let sample = guideReadSample(index);
+  work.assignment[index] = INVALID;
   if (!accepts(sample)) { return; }
   let region = descend(sample.position);
   if (region == INVALID) { return; }
   if (sample.weight > 0.0) {
-    work.assignment[id.x] = region;
+    work.assignment[index] = region;
     atomicAdd(&work.buckets[region].count, 1u);
   } else {
     atomicAdd(&work.buckets[region].zeroCount, 1u);
@@ -201,11 +210,12 @@ fn scanSums(@builtin(local_invocation_index) lane: u32) {
 
 @compute @workgroup_size(64)
 fn scatter(@builtin(global_invocation_id) id: vec3u) {
-  if (id.x >= work.size) { return; }
-  let region = work.assignment[id.x];
+  let index = guideSampleIndex(id);
+  if (index >= work.size) { return; }
+  let region = work.assignment[index];
   if (region != INVALID) {
     let cursor = atomicAdd(&work.buckets[region].cursor, 1u);
-    work.ordered[guideBatchOffset(region) + cursor] = id.x;
+    work.ordered[guideBatchOffset(region) + cursor] = index;
   }
 }
 

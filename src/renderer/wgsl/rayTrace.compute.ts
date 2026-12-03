@@ -1269,7 +1269,13 @@ fn main(@builtin(global_invocation_id) globalId: vec3u) {
   // TODO if outputSize is not multiple of 8?
 ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   let pathId = vec2u(globalId.x, globalId.y + mtPathParameters.x);
-` : ''}  let coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
+` : options.guideRecording && options.guideOptions?.uniformOverflow ? /* wgsl */ `
+  let side = ${workgroupSize}u;
+  let tileWidth = (u32(outputSize.x) + u32(scaleOffset.x) - 1u) / u32(scaleOffset.x);
+  let groupsWide = (tileWidth + side - 1u) / side;
+  let group = guideTrace.header.traceChunk * guideGroupsPerChunk(side) + globalId.x / side;
+  let pathId = vec2u(group % groupsWide, group / groupsWide) * side + globalId.xy % side;
+` : ''}  let coord = ${pathDiagnostic || (options.guideRecording && options.guideOptions?.uniformOverflow) ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
   if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
     return;
   }

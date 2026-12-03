@@ -1,5 +1,5 @@
 import {
-  GUIDE_DIRECT_SAMPLE, GUIDE_NEXT_VOLUME_SAMPLE, GUIDE_VOLUME_SAMPLE
+  GUIDE_DIRECT_SAMPLE, GUIDE_NEXT_VOLUME_SAMPLE, GUIDE_TRACE_RECORD_LIMIT, GUIDE_VOLUME_SAMPLE
 } from './layout.js';
 
 // Path suffix reconstruction follows OpenPGL's PrepareSamples (Apache-2.0):
@@ -32,39 +32,16 @@ ${uniformOverflow ? /* wgsl */ `
 var<private> guideRecordPixel: vec2u;
 var<private> guideRecordPathIndex: u32;
 
-// The primary pool keeps every record when it fits. In parallel reserve a
-// uniformly sampled set of possible event slots with a bounded per-spp quota.
-// Permuting the slot domain gives distinct ranks independently of append order.
-// Empty slots consume a rank but never consume storage.
-fn guidePermuteSlot(slot: u32, mask: u32) -> u32 {
-  var rank = slot;
-  rank = ((rank ^ (rank >> 16u)) * 0x7feb352du) & mask;
-  rank = ((rank ^ (rank >> 15u)) * 0x846ca68bu) & mask;
-  return rank ^ (rank >> 16u);
+fn guideGroupsPerChunk(workgroupSide: u32) -> u32 {
+  let events = min(u32(max(rtUniform.bounces, 0)) * 3u, GUIDE_PATH_CAPACITY - 1u);
+  return ${GUIDE_TRACE_RECORD_LIMIT}u / (workgroupSide * workgroupSide * max(events, 1u) * ${alphaBranches ? 2 : 1}u);
 }
 
-fn guideOverflowSelect(event: u32, capacity: u32) -> bool {
-  let pixels = vec2u(rtUniform.outputSize);
-  let maxEvents = min(u32(max(rtUniform.bounces, 0)) * 3u, GUIDE_PATH_CAPACITY - 1u);
-  let slotsPerPixel = maxEvents * ${alphaBranches ? 2 : 1}u;
-  if (slotsPerPixel == 0u || pixels.x * pixels.y > 0xffffffffu / slotsPerPixel) { return false; }
-  let slots = pixels.x * pixels.y * slotsPerPixel;
-  let batchLength = max(1u, guideTrace.header.recording & 255u);
-  let batchSample = guideTrace.header.recording >> 8u;
-  let quota = capacity / batchLength + u32(batchSample < capacity % batchLength);
-  if (slots <= quota) { return true; }
-
-  let mask = 0xffffffffu >> countLeadingZeros(slots - 1u);
-  let seed = sampleHash(rtUniform.sequenceSeed ^ u32(rtUniform.sampleCount) ^ guideTrace.field.version);
-  let slot = (guideRecordPixel.x + guideRecordPixel.y * pixels.x) * slotsPerPixel +
-    guideRecordPathIndex * maxEvents + event;
-  var rank = guidePermuteSlot(slot, mask);
-  // Cycle walking retains a bijection on the actual slot domain. A shared
-  // random rotation then gives each slot the same probability of inclusion.
-  while (rank >= slots) { rank = guidePermuteSlot(rank, mask); }
-  let offset = seed % slots;
-  let shifted = select(rank + offset, rank - (slots - offset), rank >= slots - offset);
-  return shifted < quota;
+fn guideRecordPriority(event: u32) -> u32 {
+  let pixel = guideRecordPixel.x + guideRecordPixel.y * u32(rtUniform.outputSize.x);
+  let stream = sampleHash(rtUniform.sequenceSeed + 0x364f3affu) ^ sampleHash(pixelSampleIndex);
+  let localEvent = guideRecordPathIndex * GUIDE_PATH_CAPACITY + event;
+  return sampleHash(pixel ^ sampleHash(stream ^ sampleHash(localEvent))) & (GUIDE_PRIORITY_RANGE - 1u);
 }
 ` : ''}
 
@@ -113,42 +90,35 @@ fn guideRoulette(survival: f32) {
   if (guideVertexCount > 0u) { guideVertices[guideVertexCount - 1u].survival = survival; }
 }
 
-fn guideRecordCapacity() -> u32 {
-  return arrayLength(&guideTrace.records)${uniformOverflow ? ' / 2u' : ''};
-}
-
-fn guidePrimaryOpen(capacity: u32) -> bool {
-  // An overshoot distinguishes a full batch from a batch with dropped
-  // events. Once observed, only the alternate pool can use this event.
-  return atomicLoad(&guideTrace.header.count) <= capacity;
-}
-
-fn guideAppend(sample: GuideSample, capacity: u32, primary: bool${uniformOverflow ? ', alternate: bool' : ''}) {
+fn guideAppend(sample: GuideSample${uniformOverflow ? ', priority: u32' : ''}) {
   if (!(sample.weight >= 0.0 && sample.weight < 3.402823e38 && sample.distanceToSource > 0.0 &&
       all(abs(sample.position) < vec3f(1e30)))) { return; }
-  if (primary) {
-    let index = atomicAdd(&guideTrace.header.count, 1u);
-    if (index < capacity) { guideTrace.records[index] = sample; }
-  }
-${uniformOverflow ? /* wgsl */ `  if (alternate) {
-    let index = atomicAdd(&guideTrace.header.overflowCount, 1u);
-    if (index < capacity) { guideTrace.records[capacity + index] = sample; }
-  }
-` : ''}}
+${uniformOverflow ? /* wgsl */ `
+  let pool = guidePool(sample);
+  if (priority >= GUIDE_PRIORITY_RANGE - guideTrace.header.dropped[pool]) { return; }
+  atomicAdd(&guideTrace.header.pools[pool], 1u);
+  let index = atomicAdd(&guideTrace.header.count, 1u);
+  var ranked = sample;
+  ranked.flags |= priority << 3u;
+  guideTrace.records[index] = ranked;
+` : /* wgsl */ `
+  let index = atomicAdd(&guideTrace.header.count, 1u);
+  if (index < arrayLength(&guideTrace.records)) { guideTrace.records[index] = sample; }
+`}}
 
 fn guideFinishPath() {
   var distanceThroughChain = 0.0;
-  let capacity = guideRecordCapacity();
   for (var i = i32(guideVertexCount) - 2; i >= 0; i--) {
     let vertex = guideVertices[i];
     let next = guideVertices[i + 1];
     let distanceToSource = min(2.0 * RAY_MAX_DISTANCE, distance(vertex.position, next.position) + distanceThroughChain);
     distanceThroughChain = select(0.0, distanceToSource * vertex.distanceScale, (vertex.flags & GUIDE_VERTEX_SMOOTH) != 0u);
     if (${volume ? '' : '(vertex.flags & GUIDE_VOLUME_SAMPLE) != 0u || '}(vertex.flags & GUIDE_VERTEX_COLLECT) == 0u || !(vertex.pdf > 0.0)) { continue; }
-    let primary = guidePrimaryOpen(capacity);
-${uniformOverflow ? `    let alternate = guideOverflowSelect(u32(i), capacity);
-    if (!primary && !alternate) { continue; }
-` : '    if (!primary) { continue; }\n'}    var throughput = vec3f(1.0);
+${uniformOverflow ? /* wgsl */ `
+    let priority = guideRecordPriority(u32(i));
+    let pool = vertex.flags & GUIDE_VOLUME_SAMPLE;
+    if (priority >= GUIDE_PRIORITY_RANGE - min(guideTrace.header.dropped[pool], guideTrace.header.dropped[pool + 2u])) { continue; }
+` : '    if (atomicLoad(&guideTrace.header.count) >= arrayLength(&guideTrace.records)) { continue; }\n'}    var throughput = vec3f(1.0);
     var incident = vec3f(0.0);
     for (var j = i + 1; j < i32(guideVertexCount); j++) {
       let endpoint = guideVertices[j];
@@ -166,7 +136,7 @@ ${uniformOverflow ? `    let alternate = guideOverflowSelect(u32(i), capacity);
     let weight = max(0.0, max(incident.x, max(incident.y, incident.z))) / pdf;
     let flags = (vertex.flags & GUIDE_VOLUME_SAMPLE) | nextVolume | direct;
     let sample = GuideSample(vertex.position, weight, vertex.direction, pdf, distanceToSource, flags);
-    guideAppend(sample, capacity, primary${uniformOverflow ? ', alternate' : ''});
+    guideAppend(sample${uniformOverflow ? ', priority' : ''});
   }
 ${uniformOverflow && alphaBranches ? '  guideRecordPathIndex += u32(guideVertexCount != 0u);\n' : ''}  guideVertexCount = 0u;
 }

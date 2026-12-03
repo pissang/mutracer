@@ -119,7 +119,18 @@ export function packGuideField(field: GuideFieldSnapshot) {
   return data;
 }
 
-export const GUIDE_MAX_SAMPLES = 2 ** 20;
+export const GUIDE_DEFAULT_CAPACITY = 2 ** 20;
+export const GUIDE_MAX_SAMPLES = 2 ** 22;
+export const GUIDE_SAMPLE_SPILL = 2 ** 20;
+export const GUIDE_TRACE_RECORD_LIMIT = GUIDE_SAMPLE_SPILL * 3 / 4;
+// The recorder packs a priority into the 29 bits above the three sample flags.
+export const GUIDE_PRIORITY_RANGE = 2 ** 29;
+export const guidePoolQuotas = (capacity: number, volume: boolean) => [
+  capacity, volume ? Math.max(1, Math.floor(capacity / 16)) : 0,
+  Math.max(1, Math.floor(capacity / 32)), volume ? Math.max(1, Math.floor(capacity / 128)) : 0
+];
+export const guidePoolCapacity = (capacity: number, volume: boolean) =>
+  guidePoolQuotas(capacity, volume).reduce((sum, quota) => sum + quota, 0);
 export const GUIDE_MAX_DEPTH = 32;
 export const GUIDE_SAMPLES_PER_LEAF = 32000;
 export const GUIDE_FIELD_STRIDE = aligned(GUIDE_FIELD_BYTES, 256);
@@ -131,8 +142,9 @@ export const guideSampleRecord = record('GuideSample', {
   position: vector, weight: real, direction: scalar, pdf: real, distanceToSource: real, flags: scalar
 });
 const atomic = ['atomic<u32>', 4, 4] as const;
-const guideSampleHeader = record('GuideSampleHeader', {
-  count: atomic, recording: scalar, reserved: scalar, overflowCount: atomic
+export const guideSampleHeader = record('GuideSampleHeader', {
+  count: atomic, recording: scalar, traceChunk: scalar, reserved: scalar,
+  pools: array(atomic, 4), dropped: array(scalar, 4)
 });
 export const GUIDE_SAMPLE_HEADER_BYTES = guideSampleHeader.type[1];
 export const GUIDE_SAMPLE_BYTES = guideSampleRecord.type[1];
@@ -141,6 +153,12 @@ export const guideSampleSource = guideSampleRecord.source + guideSampleHeader.so
 struct GuideSamples {
   header: GuideSampleHeader,
   records: array<GuideSample>,
+}
+
+const GUIDE_PRIORITY_RANGE = ${GUIDE_PRIORITY_RANGE}u;
+
+fn guidePool(sample: GuideSample) -> u32 {
+  return (sample.flags & ${GUIDE_VOLUME_SAMPLE}u) + 2u * u32(sample.weight == 0.0);
 }
 
 fn guideOctSigns(p: vec2f) -> vec2f {

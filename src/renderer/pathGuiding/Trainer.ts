@@ -1,6 +1,6 @@
 import {
-  GUIDE_FIELD_BYTES, GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_REGIONS, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_BYTES,
-  GUIDE_SAMPLE_HEADER_BYTES, GUIDE_SAMPLES_PER_LEAF
+  GUIDE_FIELD_BYTES, GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_REGIONS, GUIDE_DEFAULT_CAPACITY, GUIDE_SAMPLE_BYTES, GUIDE_SAMPLE_SPILL,
+  GUIDE_SAMPLE_HEADER_BYTES, GUIDE_SAMPLES_PER_LEAF, guidePoolCapacity
 } from './layout.js';
 import {guideDirectionalSource} from './directional.wgsl.js';
 import {GUIDE_THREADS, guideSpatialSource} from './spatial.wgsl.js';
@@ -37,7 +37,7 @@ export class GuideTrainer {
   private readonly rounds: number;
 
   constructor(private readonly device: GPUDevice, options: GuideTrainerOptions = {}) {
-    const capacity = options.capacity ?? GUIDE_MAX_SAMPLES;
+    const capacity = options.capacity ?? GUIDE_DEFAULT_CAPACITY;
     const maxSamplesPerLeaf = options.maxSamplesPerLeaf ?? GUIDE_SAMPLES_PER_LEAF;
     this.rounds = options.maxSplitRounds ?? GUIDE_MAX_DEPTH;
     this.workspace = device.createBuffer({
@@ -74,6 +74,7 @@ export class GuideTrainer {
           // OpenPGL derives the directional update thresholds from the spatial leaf threshold.
           MIN_SAMPLES_FOR_SPLITTING: Math.floor(maxSamplesPerLeaf / 8),
           MIN_SAMPLES_FOR_MERGING: Math.floor(maxSamplesPerLeaf / 4),
+          TRAIN_VOLUME: Number(!!options.volume),
           MAX_COMPONENTS: options.maxComponents ?? GUIDE_MAX_COMPONENTS,
           ...(options.emIterations === undefined ? {} : {EM_ITERATIONS: options.emIterations})
         } : undefined;
@@ -136,6 +137,7 @@ export class GuideTrainer {
   }
 }
 
-export function guideSampleBufferBytes(capacity = GUIDE_MAX_SAMPLES, uniformOverflow = false) {
-  return GUIDE_SAMPLE_HEADER_BYTES + capacity * GUIDE_SAMPLE_BYTES * (uniformOverflow ? 2 : 1);
+export function guideSampleBufferBytes(capacity = GUIDE_DEFAULT_CAPACITY, uniformOverflow = false, volume = false) {
+  const records = uniformOverflow ? guidePoolCapacity(capacity, volume) + GUIDE_SAMPLE_SPILL : capacity;
+  return GUIDE_SAMPLE_HEADER_BYTES + records * GUIDE_SAMPLE_BYTES;
 }

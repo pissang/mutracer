@@ -212,6 +212,7 @@ interface TraceVariant {
   depthCompute?: GPUProgrammableStage;
   pathGuiding?: WGPUPathGuiding;
   guideMedium?: boolean;
+  guideAlpha?: boolean;
   guideSamplingPipeline?: GPUComputePipeline;
   lightEmitter?: GPUComputePipeline;
   photonEmitter?: GPUComputePipeline;
@@ -1509,7 +1510,7 @@ class WGPURayTracePass {
         lightEmitter?.prepare(lightSource!, groups, !!bindless),
         photonEmitter?.prepare(photonSource!, groups, !!bindless)
       ]);
-      Object.assign(variant, {pipeline, pathGuiding, guideSamplingPipeline, guideMedium: !!constants.HAS_MEDIUM, lightEmitter: light, photonEmitter: photon,
+      Object.assign(variant, {pipeline, pathGuiding, guideSamplingPipeline, guideMedium: !!constants.HAS_MEDIUM, guideAlpha: hasAlpha, lightEmitter: light, photonEmitter: photon,
         depthCompute: {module, constants: pipelineConstants}});
     };
     const finishDiagnostics = (status: 'ready' | 'failed', error?: string) => {
@@ -2012,34 +2013,38 @@ class WGPURayTracePass {
     }
     const guiding = this._activeVariant?.pathGuiding;
     guiding?.beginTrace(encoder);
-    const descriptor: GPUComputePassDescriptor = { label: 'Path trace' };
     const querySet = timing?.querySet;
-    if (querySet) {
-      descriptor.timestampWrites = {
-        querySet,
-        beginningOfPassWriteIndex: 0,
-        endOfPassWriteIndex: 1
-      };
-    }
-
-    const pass = encoder.beginComputePass(descriptor);
-    if (this._bindless?.table) setResourceTable(pass, this._bindless.table);
     if (!this._rayTracePipeline || !this._rayTraceBindGroups) {
       throw new Error('WebGPU ray tracing pass was submitted before it was ready.');
     }
     const pipeline = (guiding && !guiding.isTraining && this._activeVariant?.guideSamplingPipeline) || this._rayTracePipeline;
-    pass.setPipeline(pipeline);
     if (guiding) this._rayTraceBindGroups[this._bindless ? 2 : 3] = this._traceOutputBindGroup(pipeline);
-    this._rayTraceBindGroups!.forEach((bindGroup, idx) => {
-      pass.setBindGroup(idx, bindGroup);
-    });
-
+    const workgroupSize = this._transport?.workgroupSize ?? WORKGROUP_SIZE;
+    const groupsWide = Math.ceil(dispatchWidth / workgroupSize);
+    const groupsHigh = Math.ceil(dispatchHeight / workgroupSize);
+    const totalGroups = groupsWide * groupsHigh;
+    const groupsPerChunk = guiding?.groupsPerChunk(workgroupSize,
+      Math.min(this._rtUniform.views.bounces[0] * 3, MAX_PATH_EVENTS_WGPU), !!this._activeVariant?.guideAlpha) ?? 0;
+    const timestampWrites = querySet ? {querySet, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1} : undefined;
+    const pass = encoder.beginComputePass({label: 'Path trace', timestampWrites});
+    if (this._bindless?.table) setResourceTable(pass, this._bindless.table);
+    const bindTrace = () => {
+      pass.setPipeline(pipeline);
+      this._rayTraceBindGroups!.forEach((bindGroup, idx) => pass.setBindGroup(idx, bindGroup));
+    };
     researchTransport()?.capture(this);
-    pass.dispatchWorkgroups(
-      Math.ceil(dispatchWidth / (this._transport?.workgroupSize ?? WORKGROUP_SIZE)),
-      Math.ceil(dispatchHeight / (this._transport?.workgroupSize ?? WORKGROUP_SIZE)),
-      1
-    );
+    if (groupsPerChunk) {
+      // Keep the trace and compaction dispatches in one compute pass. Opening a
+      // separate heavy trace pass per chunk can exhaust Metal command memory.
+      for (let first = 0; first < totalGroups; first += groupsPerChunk) {
+        bindTrace();
+        pass.dispatchWorkgroups(Math.min(groupsPerChunk, totalGroups - first));
+        guiding!.retainSamples(pass);
+      }
+    } else {
+      bindTrace();
+      pass.dispatchWorkgroups(groupsWide, groupsHigh);
+    }
     pass.end();
     const completeSample = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
     guiding?.encodeTraining(encoder, completeSample, !!this._activeVariant?.guideMedium);

@@ -1,4 +1,4 @@
-import {GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_PER_LEAF} from './layout.js';
+import {GUIDE_DEFAULT_CAPACITY, GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_PER_LEAF} from './layout.js';
 
 import type {GuideSurfaceSampling} from './config.js';
 
@@ -31,7 +31,7 @@ export interface PathGuidingOptions {
   minSurfaceComponentWeight?: number;
   /** Maximum directional mixture components learned per leaf, in [1, 32]. Default 32. */
   maxComponents?: number;
-  /** Minimum positive samples in a leaf for continuation guiding, in [0, 1048576]. Default 0. */
+  /** Minimum retained positive samples in a leaf for continuation guiding, in [0, 4194304]. Default 0. */
   minGuideSamplesPerLeaf?: number;
   /** Minimum field updates before continuation guiding, in [0, 2147483647]. Default 0. */
   minGuideIterations?: number;
@@ -40,11 +40,11 @@ export interface PathGuidingOptions {
   trainingSamples?: number;
   /** Maximum training batch length in spp, in [1, 32]. Default 32. */
   trainingBatchSamples?: number;
-  /** Use a uniform subset of path-event slots if a training batch exceeds capacity. Default true. */
+  /** Uniformly retain positive surface samples when a batch exceeds capacity, with separate quotas for zero-radiance and volume samples. Default true. */
   uniformOverflow?: boolean;
-  /** Maximum stored samples per training batch, an integer in [1, 1048576]. Default 1048576. */
+  /** Maximum positive surface samples per training batch with uniform retention, or total samples with arrival-order retention. An integer in [1, 4194304]. Default 1048576. */
   capacity?: number;
-  /** Split a spatial leaf when its positive sample count exceeds this threshold, an integer in [1, 1048576]. Default 32000. */
+  /** Split a spatial leaf when its retained positive sample count exceeds this threshold, an integer in [1, 4194304]. Default 32000. */
   maxSamplesPerLeaf?: number;
   /** Maximum spatial subdivision rounds per batch, an integer in [0, 32]. Default 32. */
   maxSplitRounds?: number;
@@ -94,7 +94,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
     trainingSamples: integer('trainingSamples', DEFAULT_GUIDE_TRAINING_SAMPLES, 0, 0x7fffffff),
     trainingBatchSamples: integer('trainingBatchSamples', 32, 1, 32),
     uniformOverflow: options.uniformOverflow ?? true,
-    capacity: integer('capacity', GUIDE_MAX_SAMPLES, 1, GUIDE_MAX_SAMPLES),
+    capacity: integer('capacity', GUIDE_DEFAULT_CAPACITY, 1, GUIDE_MAX_SAMPLES),
     maxSamplesPerLeaf: integer('maxSamplesPerLeaf', GUIDE_SAMPLES_PER_LEAF, 1, GUIDE_MAX_SAMPLES),
     maxSplitRounds: integer('maxSplitRounds', GUIDE_MAX_DEPTH, 0, GUIDE_MAX_DEPTH),
     emIterations: integer('emIterations', 100, 1, 100)
