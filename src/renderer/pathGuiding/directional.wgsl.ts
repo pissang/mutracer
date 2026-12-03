@@ -85,7 +85,7 @@ fn componentDensities(direction: vec3f, count: u32, densities: ptr<function, arr
 }
 
 fn sampleAt(base: u32, i: u32) -> PreparedSample {
-  let sample = samples.records[work.ordered[base + i]];
+  let sample = guideReadSample(work.ordered[base + i]);
   let dir = guideUnpackDirection(sample.direction);
   let distanceToSource = max(minDistance, sample.distanceToSource);
   if (sample.distanceToSource > 0.0 && sample.distanceToSource < 1e30) {

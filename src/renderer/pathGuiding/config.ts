@@ -10,4 +10,5 @@ export interface GuideShaderOptions {
   cosineProduct: boolean;
   minGuideSamplesPerLeaf: number;
   minGuideIterations: number;
+  uniformOverflow: boolean;
 }

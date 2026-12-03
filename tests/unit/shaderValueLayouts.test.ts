@@ -33,6 +33,16 @@ describe('megakernel value-layout contracts',()=>{
         const result=makeShaderDataDefinitions(declaration).structs.MXResult;
         expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,432]:[27,208]);
     });
+    it('keeps compact guiding state and omits path records from frozen sampling',()=>{
+        gpu();
+        const options={hasDisplacement:false,spectral:false,guideProbability:0.5};
+        const training=valueDefinitions(rayTrace({...options,guideRecording:true})).structs;
+        const frozen=valueDefinitions(rayTrace(options)).structs;
+        expect(training.GuideVertex.size).toBe(80);
+        expect(training.GuideProposal.size).toBe(784);
+        expect(frozen.GuideProposal.size).toBe(784);
+        expect(frozen.GuideVertex).toBeUndefined();
+    });
     it('accounts for boolean size and alignment in nested value types',()=>{
         gpu();const structs=valueDefinitions('struct Flag { value:bool, }; struct Mixed { flag:Flag, normal:vec3f, };').structs;
         expect(structs.Flag.size).toBe(4);expect(structs.Mixed.fields.normal.offset).toBe(16);expect(structs.Mixed.size).toBe(32);

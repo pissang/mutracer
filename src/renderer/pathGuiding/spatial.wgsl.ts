@@ -15,6 +15,7 @@ const INVALID = ${GUIDE_INVALID}u;
 const LEAF = ${GUIDE_LEAF}u;
 const THREADS = ${GUIDE_THREADS}u;
 const REGION_BLOCKS = ${GUIDE_REGION_BLOCKS}u;
+const SORT_THREADS = 256u;
 
 struct PositionStats {
   mean: vec3f,
@@ -35,6 +36,7 @@ struct GuideBucket {
 
 struct SpatialWorkspace {
   size: u32,
+  sampleOffset: u32,
   round: u32,
   mode: u32,
   positive: atomic<u32>,
@@ -51,6 +53,10 @@ struct SpatialWorkspace {
 @group(0) @binding(0) var<storage, read_write> field: GuideField;
 @group(0) @binding(1) var<storage, read_write> samples: GuideSamples;
 @group(0) @binding(2) var<storage, read_write> work: SpatialWorkspace;
+
+fn guideReadSample(index: u32) -> GuideSample {
+  return samples.records[work.sampleOffset + index];
+}
 
 fn guideBatchOffset(region: u32) -> u32 {
   return work.buckets[region].offset + work.blockOffsets[region / 256u];
@@ -88,7 +94,14 @@ fn chooseDispatch(run: bool) {
 
 @compute @workgroup_size(1)
 fn begin() {
-  work.size = min(atomicLoad(&samples.header.count), arrayLength(&samples.records));
+  let attempted = atomicLoad(&samples.header.count);
+  let capacity = ${capacity}u;
+  let overflow = attempted > capacity && arrayLength(&samples.records) > capacity;
+  let selected = atomicLoad(&samples.header.overflowCount);
+  work.sampleOffset = select(0u, capacity, overflow);
+  // A cancelled tiled frame can spend more than one quota before completing
+  // a sample. Skip that overflowed batch instead of fitting an arrival prefix.
+  work.size = select(min(attempted, capacity), select(0u, selected, selected <= capacity), overflow);
   work.round = 0u;
   atomicStore(&work.positive, 0u);
   for (var i = 0u; i < 3u; i++) {
@@ -105,7 +118,7 @@ fn accepts(sample: GuideSample) -> bool {
 @compute @workgroup_size(64)
 fn bounds(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= work.size) { return; }
-  let sample = samples.records[id.x];
+  let sample = guideReadSample(id.x);
   if (sample.weight <= 0.0 || !accepts(sample)) { return; }
   atomicAdd(&work.positive, 1u);
   for (var i = 0u; i < 3u; i++) {
@@ -154,7 +167,7 @@ fn descend(position: vec3f) -> u32 {
 @compute @workgroup_size(64)
 fn assign(@builtin(global_invocation_id) id: vec3u) {
   if (id.x >= work.size) { return; }
-  let sample = samples.records[id.x];
+  let sample = guideReadSample(id.x);
   work.assignment[id.x] = INVALID;
   if (!accepts(sample)) { return; }
   let region = descend(sample.position);
@@ -198,8 +211,8 @@ fn scatter(@builtin(global_invocation_id) id: vec3u) {
 
 fn guideLess(left: u32, right: u32) -> bool {
   if (left == INVALID || right == INVALID) { return left < right; }
-  let a = samples.records[left];
-  let b = samples.records[right];
+  let a = guideReadSample(left);
+  let b = guideReadSample(right);
   if (a.weight != b.weight) { return a.weight < b.weight; }
   if (a.pdf != b.pdf) { return a.pdf < b.pdf; }
   if (a.distanceToSource != b.distanceToSource) { return a.distanceToSource < b.distanceToSource; }
@@ -231,7 +244,7 @@ fn mergePositions(a: PositionStats, b: PositionStats) -> PositionStats {
     min(a.lower, b.lower), max(a.upper, b.upper));
 }
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn orderAndReduce(@builtin(local_invocation_index) lane: u32, @builtin(workgroup_id) group: vec3u) {
   let region = group.x;
   if (lane == 0u) {
@@ -243,13 +256,13 @@ fn orderAndReduce(@builtin(local_invocation_index) lane: u32, @builtin(workgroup
   let base = guideBatchOffset(region);
   // Atomic scatter only determines the initial permutation. Canonical ordering
   // before reduction makes equivalent bags of samples independent of lane arrival.
-  for (var index = count + lane; index < padded; index += THREADS) {
+  for (var index = count + lane; index < padded; index += SORT_THREADS) {
     work.ordered[base + index] = INVALID;
   }
   storageBarrier();
   for (var span = 2u; span <= padded; span *= 2u) {
     for (var stride = span / 2u; stride > 0u; stride /= 2u) {
-      for (var index = lane; index < padded / 2u; index += THREADS) {
+      for (var index = lane; index < padded / 2u; index += SORT_THREADS) {
         let a = (index / stride) * 2u * stride + index % stride;
         let b = a + stride;
         let left = work.ordered[base + a];
@@ -263,12 +276,15 @@ fn orderAndReduce(@builtin(local_invocation_index) lane: u32, @builtin(workgroup
       storageBarrier();
     }
   }
-  var local: PositionStats;
-  for (var index = lane; index < count; index += THREADS) {
-    let position = samples.records[work.ordered[base + index]].position;
-    local = mergePositions(local, PositionStats(position, 1u, vec3f(0.0), position, position));
+  // Keep the existing 64-lane reduction order while more lanes sort large buckets.
+  if (lane < THREADS) {
+    var local: PositionStats;
+    for (var index = lane; index < count; index += THREADS) {
+      let position = guideReadSample(work.ordered[base + index]).position;
+      local = mergePositions(local, PositionStats(position, 1u, vec3f(0.0), position, position));
+    }
+    positionReduction[lane] = local;
   }
-  positionReduction[lane] = local;
   workgroupBarrier();
   for (var stride = THREADS / 2u; stride > 0u; stride /= 2u) {
     if (lane < stride) {

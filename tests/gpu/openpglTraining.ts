@@ -273,3 +273,64 @@ fn main() {
     device.destroy();
   }
 }
+
+export async function runOpenPGLOverflow() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const device = await adapter.requestDevice();
+  const capacity = 12;
+  const bytes = guideSampleBufferBytes(capacity, true);
+  const trace = device.createBuffer({size: GUIDE_FIELD_STRIDE + bytes,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+  const output = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+  try {
+    const code = guideQuerySource(0, 0, 3, false, {
+      minGuideIterations: 0, minGuideSamplesPerLeaf: 0, cosineProduct: true, uniformOverflow: true
+    }) + /* wgsl */ `
+const RAY_MAX_DISTANCE = 9999.0;
+const rtUniform = TestUniforms(vec2f(16.0, 1.0), 1, 102u, 3.0);
+struct TestUniforms { outputSize: vec2f, bounces: i32, sequenceSeed: u32, sampleCount: f32 }
+fn sampleHash(seed: u32) -> u32 { return seed * 0x9e3779b9u; }
+override REVERSE: bool;
+@compute @workgroup_size(16)
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let pixel = select(id.x, 15u - id.x, REVERSE);
+  guideRecordPixel = vec2u(pixel, 0u);
+  for (var event = 0u; event < 3u; event++) {
+    guideAppend(vec3f(f32(pixel * 3u + event), 0.0, 0.0), 0u, 0.5, 2.0, 0u, 1.0, event);
+  }
+}
+`;
+    const module = device.createShaderModule({code});
+    const runs = [];
+    for (const reverse of [false, true]) {
+      const pipeline = await device.createComputePipelineAsync({layout: 'auto',
+        compute: {module, entryPoint: 'main', constants: {REVERSE: Number(reverse)}}});
+      const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
+        entries: [{binding: 0, resource: {buffer: trace}}]});
+      device.queue.writeBuffer(trace, GUIDE_FIELD_STRIDE, new Uint32Array([0, 3, 0, 0]));
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      encoder.copyBufferToBuffer(trace, GUIDE_FIELD_STRIDE, output, 0, bytes);
+      device.queue.submit([encoder.finish()]);
+      await output.mapAsync(GPUMapMode.READ);
+      const data = output.getMappedRange(), header = Array.from(new Uint32Array(data, 0, 4));
+      const f32 = new Float32Array(data, GUIDE_SAMPLE_HEADER_BYTES);
+      const position = (start: number, count: number) => Array.from({length: count},
+        (_, index) => f32[(start + index) * GUIDE_SAMPLE_BYTES / 4]).sort((a, b) => a - b);
+      runs.push({header, first: position(0, capacity), alternate: position(capacity, header[3])});
+      output.unmap();
+    }
+    const [forward, reverse] = runs;
+    if (String(forward.header) !== '48,3,36,4' || String(reverse.header) !== String(forward.header) ||
+        String(forward.first) === String(reverse.first) || String(forward.alternate) !== String(reverse.alternate) ||
+        new Set(forward.alternate).size !== 4) throw new Error(JSON.stringify(runs));
+    return {attempted: 48, capacity, retained: forward.alternate, arrivalOrderIndependent: true};
+  } finally {
+    device.destroy();
+  }
+}

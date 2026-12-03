@@ -132,7 +132,7 @@ export const guideSampleRecord = record('GuideSample', {
 });
 const atomic = ['atomic<u32>', 4, 4] as const;
 const guideSampleHeader = record('GuideSampleHeader', {
-  count: atomic, recording: scalar, dropped: atomic, padding: scalar
+  count: atomic, recording: scalar, dropped: atomic, overflowCount: atomic
 });
 export const GUIDE_SAMPLE_HEADER_BYTES = guideSampleHeader.type[1];
 export const GUIDE_SAMPLE_BYTES = guideSampleRecord.type[1];

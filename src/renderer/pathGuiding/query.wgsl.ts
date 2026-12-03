@@ -79,7 +79,7 @@ fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
 }
 `;
 
-export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false, options?: GuideShaderOptions) {
+export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false, options?: Pick<GuideShaderOptions, 'minGuideIterations' | 'minGuideSamplesPerLeaf' | 'cosineProduct' | 'uniformOverflow'>, alphaBranches = false) {
   const minimumIterations = options?.minGuideIterations ?? 0;
   const minimumSamples = options?.minGuideSamplesPerLeaf ?? 0;
   const records = recordEvents !== undefined;
@@ -93,7 +93,7 @@ ${volume ? `  @size(${GUIDE_FIELD_STRIDE}) volumeField: GuideField,\n` : ''}${re
   records: array<GuideSample>,
 ` : ''}}
 @group(${group}) @binding(${binding}) var<storage, ${records ? 'read_write' : 'read'}> guideTrace: GuideTraceStorage;
-` + (records ? guideRecordSource(recordEvents, volume) : '') : /* wgsl */ `
+` + (records ? guideRecordSource(recordEvents, volume, options?.uniformOverflow, alphaBranches) : '') : /* wgsl */ `
 @group(${group}) @binding(${binding}) var<storage, read> guideField: GuideField;
 `;
   const eligible = (storage: string, index: string) =>

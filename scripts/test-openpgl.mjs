@@ -36,6 +36,8 @@ try {
       training: suite === 'training' ? spatial() : undefined,
       query: 'window.runOpenPGLQuery()',
       recording: 'window.runOpenPGLRecording()',
+      overflow: 'window.runOpenPGLOverflow()',
+
       online: 'window.runOpenPGLOnlineSmoke()',
       freeze: 'window.runOpenPGLOnlineSmoke(6)',
       extensions: 'window.runOpenPGLExtensions()',

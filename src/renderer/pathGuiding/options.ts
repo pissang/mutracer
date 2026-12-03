@@ -31,6 +31,8 @@ export interface PathGuidingOptions {
   trainingSamples?: number;
   /** Maximum training batch length in spp, in [1, 32]. Default 32. */
   trainingBatchSamples?: number;
+  /** Use a uniform subset of path-event slots if a training batch exceeds capacity. Default true. */
+  uniformOverflow?: boolean;
   /** Maximum stored samples per training batch, an integer in [1, 1048576]. Default 1048576. */
   capacity?: number;
   /** Split a spatial leaf when its positive sample count exceeds this threshold, an integer in [1, 1048576]. Default 32000. */
@@ -71,6 +73,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
     minGuideIterations: integer('minGuideIterations', 0, 0, 0x7fffffff),
     trainingSamples: integer('trainingSamples', DEFAULT_GUIDE_TRAINING_SAMPLES, 0, 0x7fffffff),
     trainingBatchSamples: integer('trainingBatchSamples', 32, 1, 32),
+    uniformOverflow: options.uniformOverflow ?? true,
     capacity: integer('capacity', GUIDE_MAX_SAMPLES, 1, GUIDE_MAX_SAMPLES),
     maxSamplesPerLeaf: integer('maxSamplesPerLeaf', GUIDE_SAMPLES_PER_LEAF, 1, GUIDE_MAX_SAMPLES),
     maxSplitRounds: integer('maxSplitRounds', GUIDE_MAX_DEPTH, 0, GUIDE_MAX_DEPTH),

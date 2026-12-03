@@ -317,7 +317,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined, options.guideOptions?.volume, options.guideOptions)}${options.guideOptions?.guidedRR ? guideRouletteSource : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording, options.guideOptions)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined, options.guideOptions?.volume, options.guideOptions, deterministicPrimaryAlpha)}${options.guideOptions?.guidedRR ? guideRouletteSource : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording, options.guideOptions)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation, options.guideRecording) + '\n' : ''}
 // Output
@@ -1291,7 +1291,7 @@ ${rasterWindow ? `  let rayPixel = rasterPixel(coord);
   let raySize = rasterSize(outputSize);
 ` : ''}  let uv = (vec2<f32>(f32(${rasterWindow ? 'rayPixel' : 'coord'}.x), f32(${rasterWindow ? 'rayPixel' : 'coord'}.y)) + vec2f(0.5)) / ${rasterWindow ? 'raySize' : 'outputSize'};
 
-  samplingPixel = ${rasterWindow ? 'rayPixel' : 'coord'};
+${options.guideRecording && options.guideOptions?.uniformOverflow ? '  guideRecordPixel = coord;\n' : ''}  samplingPixel = ${rasterWindow ? 'rayPixel' : 'coord'};
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
 ${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter, !!inputHooks?.uniformJitter)}

@@ -134,6 +134,6 @@ export class GuideTrainer {
   }
 }
 
-export function guideSampleBufferBytes(capacity = GUIDE_MAX_SAMPLES) {
-  return GUIDE_SAMPLE_HEADER_BYTES + capacity * GUIDE_SAMPLE_BYTES;
+export function guideSampleBufferBytes(capacity = GUIDE_MAX_SAMPLES, uniformOverflow = false) {
+  return GUIDE_SAMPLE_HEADER_BYTES + capacity * GUIDE_SAMPLE_BYTES * (uniformOverflow ? 2 : 1);
 }
