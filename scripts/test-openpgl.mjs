@@ -37,6 +37,7 @@ try {
       query: 'window.runOpenPGLQuery()',
       recording: 'window.runOpenPGLRecording()',
       online: 'window.runOpenPGLOnlineSmoke()',
+      freeze: 'window.runOpenPGLOnlineSmoke(6)',
       extensions: 'window.runOpenPGLExtensions()',
       bias: 'window.runPathGuidingBiasTests()',
       'bias-extended': 'window.runPathGuidingBiasTests(false, true)',

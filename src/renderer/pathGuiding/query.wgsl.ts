@@ -82,17 +82,20 @@ fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
 export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false, options?: GuideShaderOptions) {
   const minimumIterations = options?.minGuideIterations ?? 0;
   const minimumSamples = options?.minGuideSamplesPerLeaf ?? 0;
-  const field = recordEvents === undefined ? 'guideField' : 'guideTrace.field';
-  const storage = recordEvents === undefined ? /* wgsl */ `
-@group(${group}) @binding(${binding}) var<storage, read> guideField: GuideField;
-` : guideSampleSource + /* wgsl */ `
+  const records = recordEvents !== undefined;
+  const paired = records || volume;
+  const field = paired ? 'guideTrace.field' : 'guideField';
+  const volumeField = 'guideTrace.volumeField';
+  const storage = paired ? (records ? guideSampleSource : '') + /* wgsl */ `
 struct GuideTraceStorage {
   @size(${GUIDE_FIELD_STRIDE}) field: GuideField,
-${volume ? `  @size(${GUIDE_FIELD_STRIDE}) volumeField: GuideField,\n` : ''}  header: GuideSampleHeader,
+${volume ? `  @size(${GUIDE_FIELD_STRIDE}) volumeField: GuideField,\n` : ''}${records ? `  header: GuideSampleHeader,
   records: array<GuideSample>,
-}
-@group(${group}) @binding(${binding}) var<storage, read_write> guideTrace: GuideTraceStorage;
-` + guideRecordSource(recordEvents, volume);
+` : ''}}
+@group(${group}) @binding(${binding}) var<storage, ${records ? 'read_write' : 'read'}> guideTrace: GuideTraceStorage;
+` + (records ? guideRecordSource(recordEvents, volume) : '') : /* wgsl */ `
+@group(${group}) @binding(${binding}) var<storage, read> guideField: GuideField;
+`;
   const eligible = (storage: string, index: string) =>
     (minimumIterations ? ` || ${storage}.version < ${minimumIterations}u` : '') +
     (minimumSamples ? ` || ${storage}.regions[${index}].sampleCount < ${minimumSamples}u` : '');
@@ -119,7 +122,8 @@ struct GuideProposal {
   total: f32,
   count: u32,
   sampleCount: u32,
-  components: array<GuideProduct, ${GUIDE_MAX_COMPONENTS}>,
+  lobes: array<vec4f, ${GUIDE_MAX_COMPONENTS}>,
+  factors: array<vec2f, ${GUIDE_MAX_COMPONENTS}>,
 }
 
 fn guidePrepare(proposal: ptr<function, GuideProposal>, position: vec3f, axis: vec3f) {
@@ -137,7 +141,8 @@ fn guidePrepare(proposal: ptr<function, GuideProposal>, position: vec3f, axis: v
       ? 'GuideProduct(mu, kappa, 1.0, inverseArea)'
       : 'guideProduct(mu, kappa, inverseArea, axis, 2.18853)'};
     component.mass *= ${field}.regions[region].weights[k];
-    (*proposal).components[k] = component;
+    (*proposal).lobes[k] = vec4f(component.mean, component.kappa);
+    (*proposal).factors[k] = vec2f(component.mass, component.inverseArea);
     total += component.mass;
   }
   (*proposal).count = count;
@@ -147,8 +152,9 @@ fn guidePrepare(proposal: ptr<function, GuideProposal>, position: vec3f, axis: v
 fn guidePdf(proposal: ptr<function, GuideProposal>, direction: vec3f) -> f32 {
   var result = 0.0;
   for (var k = 0u; k < (*proposal).count; k++) {
-    let c = (*proposal).components[k];
-    result += c.mass * guideVmfPdf(c.mean, c.kappa, c.inverseArea, direction);
+    let lobe = (*proposal).lobes[k];
+    let factor = (*proposal).factors[k];
+    result += factor.x * guideVmfPdf(lobe.xyz, lobe.w, factor.y, direction);
   }
   return result / max(1e-30, (*proposal).total);
 }
@@ -157,16 +163,17 @@ fn guideSample(proposal: ptr<function, GuideProposal>, random: vec2f) -> vec3f {
   var remaining = min(random.x, 0.99999994) * (*proposal).total;
   let count = (*proposal).count;
   for (var k = 0u; k < count; k++) {
-    let c = (*proposal).components[k];
-    if (c.mass > 0.0 && (remaining < c.mass || k + 1u == count)) {
-      let uv = vec2f(clamp(remaining / c.mass, 0.0, 0.99999994), random.y);
-      return guideVmfSample(c.mean, c.kappa, uv);
+    let mass = (*proposal).factors[k].x;
+    if (mass > 0.0 && (remaining < mass || k + 1u == count)) {
+      let uv = vec2f(clamp(remaining / mass, 0.0, 0.99999994), random.y);
+      let lobe = (*proposal).lobes[k];
+      return guideVmfSample(lobe.xyz, lobe.w, uv);
     }
-    remaining -= c.mass;
+    remaining -= mass;
   }
-  return (*proposal).components[0].mean;
+  return (*proposal).lobes[0].xyz;
 }
-` + (volume ? regionLookup('guideFindVolumeRegion', 'guideTrace.volumeField') + phaseOracleSource + volumeQuerySource(eligible('guideTrace.volumeField', 'r')) : '');
+` + (volume ? regionLookup('guideFindVolumeRegion', volumeField) + phaseOracleSource + volumeQuerySource(eligible(volumeField, 'r')) : '');
 }
 
 function regionLookup(name: string, field: string) {

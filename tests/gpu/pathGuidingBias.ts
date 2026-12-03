@@ -270,7 +270,7 @@ export async function runPathGuidingStorageLimitTest() {
   } finally { device.destroy(); }
 }
 
-export async function runOpenPGLOnlineSmoke() {
+export async function runOpenPGLOnlineSmoke(trainingSamples = 0) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
@@ -278,8 +278,15 @@ export async function runOpenPGLOnlineSmoke() {
   const staged: GPUBuffer[] = [];
   const errors: string[] = [];
   device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
+  const draws = {training: 0, frozen: 0};
+  const setPipeline = GPUComputePassEncoder.prototype.setPipeline;
+  GPUComputePassEncoder.prototype.setPipeline = function (pipeline) {
+    if (pipeline.label === 'Ray Trace') draws.training++;
+    if (pipeline.label === 'Ray Trace Frozen Guide') draws.frozen++;
+    return setPipeline.call(this, pipeline);
+  };
   internalPathGuiding.set(engine, {
-    capacity: 8192,
+    capacity: 8192, trainingSamples,
     captureBatch(encoder, source, offset) {
       const target = device.createBuffer({size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
       encoder.copyBufferToBuffer(source, offset, target, 0, 16);
@@ -309,14 +316,25 @@ export async function runOpenPGLOnlineSmoke() {
     if (frames.length !== 2) throw new Error('Expected publications at pass 1 and pass 3: ' + JSON.stringify(frames));
     await draw(4, 8192);
     if (Number(frames.length) !== 3) throw new Error('Guide should survive an accumulation reset');
+    if (trainingSamples > 0) {
+      const frozenDraws = draws.frozen;
+      if (frozenDraws !== 2) throw new Error('Expected two sample-only dispatches: ' + JSON.stringify(draws));
+      await draw(3, 9216);
+      if (draws.frozen !== frozenDraws + 3 || Number(frames.length) !== 3)
+        throw new Error('Accumulation reset changed the frozen guide: ' + JSON.stringify({draws, frames}));
+    }
     setupScene(engine, false);
     await draw(3, 10240);
     if (Number(frames.length) !== 5) throw new Error('Scene change did not restart training');
     if (frames.some(frame => frame.count === 0 || frame.dropped > 0) || errors.length) {
       throw new Error(JSON.stringify({frames, errors}));
     }
-    return {frames};
+    if (trainingSamples > 0 && (draws.training !== 9 || draws.frozen !== 5)) {
+      throw new Error('Scene edit did not restore the recording pipeline: ' + JSON.stringify(draws));
+    }
+    return {frames, draws};
   } finally {
+    GPUComputePassEncoder.prototype.setPipeline = setPipeline;
     for (const target of staged) target.destroy();
     render.dispose();
     engine.dispose();

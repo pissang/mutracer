@@ -3,12 +3,14 @@ import {
   GUIDE_FIELD_BYTES, GUIDE_FIELD_STRIDE, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_HEADER_BYTES,
   packGuideField, type GuideFieldSnapshot
 } from './pathGuiding/layout.js';
+import {DEFAULT_GUIDE_TRAINING_SAMPLES} from './pathGuiding/options.js';
 import type {GuideShaderOptions} from './pathGuiding/config.js';
 import {GuideTrainer, guideSampleBufferBytes, type GuideTrainerOptions} from './pathGuiding/Trainer.js';
 
 export interface PathGuidingOptions extends Omit<GuideTrainerOptions, 'volume'>, Partial<GuideShaderOptions> {
   fixedField?: GuideFieldSnapshot;
   probability?: number;
+  trainingSamples?: number;
   trainingBatchSamples?: number;
   /** Evidence capture is encoded before the input batch is released. */
   captureBatch?: (encoder: GPUCommandEncoder, buffer: GPUBuffer, offset: number, bytes: number) => void;
@@ -28,6 +30,8 @@ export class WGPUPathGuiding {
   private readonly volumeGroups: GPUBindGroup[] = [];
   private readonly fieldBytes: number;
   private readonly sampleBytes: number;
+  private readonly trainingSamples: number;
+  private trainedSamples = 0;
   private front = 0;
   private samplesUntilFit = 1;
   private interval = 1;
@@ -57,6 +61,7 @@ export class WGPUPathGuiding {
       throw new RangeError('Path guiding probability must be in [0, 1).');
     }
     this.recording = !options.fixedField;
+    this.trainingSamples = options.trainingSamples ?? DEFAULT_GUIDE_TRAINING_SAMPLES;
     this.shader = {
       glossy: options.glossy ?? this.recording,
       roughnessThreshold: options.roughnessThreshold ?? 0.05,
@@ -100,6 +105,12 @@ export class WGPUPathGuiding {
 
   get buffer() { return this.buffers[this.front]; }
 
+  get hasTrainingLimit() { return this.recording && this.trainingSamples > 0; }
+
+  get isTraining() {
+    return this.recording && (this.reset || !this.hasTrainingLimit || this.trainedSamples < this.trainingSamples);
+  }
+
   get bytes() {
     return this.buffers.reduce((sum, buffer) => sum + buffer.size, 0) +
       (this.trainer?.bytes ?? 0) + (this.volumeTrainer?.bytes ?? 0);
@@ -122,7 +133,7 @@ export class WGPUPathGuiding {
 
   encodeTraining(encoder: GPUCommandEncoder, completeSample: boolean, hasMedium: boolean) {
     const trainer = this.trainer;
-    if (!trainer || !this.available || !completeSample) return;
+    if (!trainer || !this.available || !completeSample || !this.isTraining) return;
     this.encodedCompleteSample = true;
     if (!this.encodedReset && this.samplesUntilFit > 1) return;
     const source = this.buffer, destination = this.buffers[1 - this.front];
@@ -137,17 +148,21 @@ export class WGPUPathGuiding {
   submitted() {
     if (this.encodedReset) {
       this.reset = false;
+      this.trainedSamples = 0;
       this.interval = this.samplesUntilFit = 1;
       this.encodedReset = false;
     }
     if (this.encodedCompleteSample) {
+      this.trainedSamples++;
       this.samplesUntilFit--;
       this.encodedCompleteSample = false;
     }
     if (!this.encodedFit) return;
     this.front = 1 - this.front;
     this.interval = Math.min(this.interval * 2, this.options.trainingBatchSamples ?? 32);
-    this.samplesUntilFit = this.interval;
+    this.samplesUntilFit = this.hasTrainingLimit
+      ? Math.min(this.interval, this.trainingSamples - this.trainedSamples)
+      : this.interval;
     this.encodedFit = false;
   }
 

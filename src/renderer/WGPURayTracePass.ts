@@ -212,6 +212,7 @@ interface TraceVariant {
   depthCompute?: GPUProgrammableStage;
   pathGuiding?: WGPUPathGuiding;
   guideMedium?: boolean;
+  guideSamplingPipeline?: GPUComputePipeline;
   lightEmitter?: GPUComputePipeline;
   photonEmitter?: GPUComputePipeline;
   error?: unknown;
@@ -882,7 +883,8 @@ class WGPURayTracePass {
     }
   }
 
-  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean, pathGuiding?: WGPUPathGuiding) {
+  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean,
+    guideBinding?: 'storage' | 'read-only-storage') {
     const descriptor = {
       label: 'Ray Trace Pipeline Layout',
       bindGroupLayouts: (bindless ? bindlessBindGroupLayouts() : rayTraceBindGroupLayouts()).map(
@@ -910,10 +912,10 @@ class WGPURayTracePass {
               binding: 14, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
             }]};
           }
-          if (pathGuiding && index === (bindless ? 2 : 3)) {
+          if (guideBinding && index === (bindless ? 2 : 3)) {
             layout = {...layout, entries: [...layout.entries, {
               binding: GUIDE_BINDING, visibility: GPUShaderStage.COMPUTE,
-              buffer: {type: pathGuiding.recording ? 'storage' : 'read-only-storage'}
+              buffer: {type: guideBinding}
             }]};
           }
           return this._shaderCache.createBindGroupLayout(layout);
@@ -1369,67 +1371,79 @@ class WGPURayTracePass {
       };
       // Override values are not part of the WGSL unless they are baked, so a
       // quality edit can share the module that the driver has already parsed.
-      const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
-        constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['openpgl', pathGuiding.probability, pathGuiding.recording, pathGuiding.shader] : [])]);
-      let source = this._traceModules.get(moduleKey);
-      if (!source) {
-        let code = wgpuShaderSource(
-          constants,
-          {
-            materialHooks,
-            guideProbability: pathGuiding?.probability,
-            guideRecording: pathGuiding?.recording,
-            guideOptions: pathGuiding?.shader,
-            maxPathEvents: MAX_PATH_EVENTS_WGPU,
-            emissiveInstanceIndices: true,
-            hasDisplacement,
-            channelIndependentRis: Boolean(constants.SPECTRAL),
-            shareSpectralPrefix,
-            hasAlpha,
-            hasSceneAlpha,
-            ...transport?.features,
-            lightTracing,
-            photonMapping,
-            photonMaxDepth: causticDiagnostics.photonMaxDepth ?? 20,
-            photonDirectSubset: causticDiagnostics.photonDirectSubset,
-            debugGroup: causticDiagnostics.debugGroup,
-            workgroupSize: transport?.workgroupSize ?? WORKGROUP_SIZE,
-            hasAnisotropyDirections: Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
-            hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
-            blasLayoutMask,
-            cameraProjectionInverse: true,
-            perInstanceBounds: true,
-            compactVertices: true,
-            runtimeVertexLayout,
-            unifiedEditingQueries,
-            dynamicEnvironment: true,
-            displayAovStorage: true,
-            analyticLightStorage: true,
-            ...(captureReflections ? {radianceOutputs: true} : {})
-          },
-          bake
-        );
-        if (bindless) code = bindlessShaderSource(code, this._textureSelection.support!.enable);
-        variant.diagnostics.sourceGenerationTimeMs = shaderCompilationNow() - startedAt;
-        const moduleStartedAt = shaderCompilationNow();
-        source = {
-          module: this._shaderCache.createShaderModule({label: 'Ray Trace', code}),
-          bytes: code.length, lines: shaderSourceLineCount(code), fingerprint: shaderSourceFingerprint(code)
-        };
-        variant.diagnostics.moduleCreationTimeMs = shaderCompilationNow() - moduleStartedAt;
-        this._traceModules.set(moduleKey, source);
-        if (this._traceModules.size > 8) this._traceModules.delete(this._traceModules.keys().next().value!);
-      }
+      const traceSource = (recording = false) => {
+        const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
+          constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
+          bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['openpgl', pathGuiding.probability, recording, pathGuiding.shader] : [])]);
+        let source = this._traceModules.get(moduleKey);
+        if (!source) {
+          const sourceStartedAt = shaderCompilationNow();
+          let code = wgpuShaderSource(
+            constants,
+            {
+              materialHooks,
+              guideProbability: pathGuiding?.probability,
+              guideRecording: recording,
+              guideOptions: pathGuiding?.shader,
+              maxPathEvents: MAX_PATH_EVENTS_WGPU,
+              emissiveInstanceIndices: true,
+              hasDisplacement,
+              channelIndependentRis: Boolean(constants.SPECTRAL),
+              shareSpectralPrefix,
+              hasAlpha,
+              hasSceneAlpha,
+              ...transport?.features,
+              lightTracing,
+              photonMapping,
+              photonMaxDepth: causticDiagnostics.photonMaxDepth ?? 20,
+              photonDirectSubset: causticDiagnostics.photonDirectSubset,
+              debugGroup: causticDiagnostics.debugGroup,
+              workgroupSize: transport?.workgroupSize ?? WORKGROUP_SIZE,
+              hasAnisotropyDirections: Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
+              hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
+              blasLayoutMask,
+              cameraProjectionInverse: true,
+              perInstanceBounds: true,
+              compactVertices: true,
+              runtimeVertexLayout,
+              unifiedEditingQueries,
+              dynamicEnvironment: true,
+              displayAovStorage: true,
+              analyticLightStorage: true,
+              ...(captureReflections ? {radianceOutputs: true} : {})
+            },
+            bake
+          );
+          if (bindless) code = bindlessShaderSource(code, this._textureSelection.support!.enable);
+          variant.diagnostics.sourceGenerationTimeMs += shaderCompilationNow() - sourceStartedAt;
+          const moduleStartedAt = shaderCompilationNow();
+          source = {
+            module: this._shaderCache.createShaderModule({label: 'Ray Trace', code}),
+            bytes: code.length, lines: shaderSourceLineCount(code), fingerprint: shaderSourceFingerprint(code)
+          };
+          variant.diagnostics.moduleCreationTimeMs += shaderCompilationNow() - moduleStartedAt;
+          this._traceModules.set(moduleKey, source);
+          if (this._traceModules.size > 8) this._traceModules.delete(this._traceModules.keys().next().value!);
+        }
+        return source;
+      };
+      const source = traceSource(pathGuiding?.recording);
+      const guideSamplingSource = pathGuiding?.hasTrainingLimit ? traceSource() : undefined;
+      const sources = guideSamplingSource ? [source, guideSamplingSource] : [source];
       Object.assign(variant.diagnostics, {
-        sourceBytes: source.bytes, sourceLines: source.lines,
-        modules: [{label: 'Ray Trace', sourceBytes: source.bytes, sourceLines: source.lines, sourceFingerprint: source.fingerprint}]
+        sourceBytes: sources.reduce((bytes, item) => bytes + item.bytes, 0),
+        sourceLines: sources.reduce((lines, item) => lines + item.lines, 0),
+        modules: sources.map((item, index) => ({
+          label: index === 0 ? 'Ray Trace' : 'Ray Trace Frozen Guide',
+          sourceBytes: item.bytes, sourceLines: item.lines, sourceFingerprint: item.fingerprint
+        }))
       });
       const {module} = source;
       if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < (bindless ? 11 : 10)) {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
-      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections, pathGuiding);
+      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections,
+        pathGuiding && (pathGuiding.recording ? 'storage' : 'read-only-storage'));
       const pipelineConstants = !bake
         ? pipelineConstantsKeys.reduce(
             (obj, key) => {
@@ -1449,10 +1463,23 @@ class WGPURayTracePass {
         label: 'Ray Trace', layout,
         compute: {module, entryPoint: 'main', constants: pipelineConstants}
       });
+      const guideSamplingRequest = guideSamplingSource && this._shaderCache.createComputePipelineAsync({
+        label: 'Ray Trace Frozen Guide',
+        layout: this._createPipelineLayout(!!bindless, photonMapping, captureReflections, 'read-only-storage'),
+        compute: {module: guideSamplingSource.module, entryPoint: 'main', constants: pipelineConstants}
+      });
+      if (guideSamplingRequest) {
+        variant.diagnostics.pipelineCount = 2;
+        variant.diagnostics.maximumConcurrentPipelineCount = 2;
+        variant.diagnostics.peakConcurrentPipelineCount = 2;
+        variant.diagnostics.pipelines.push({...pipelineDiagnostic, label: 'Ray Trace Frozen Guide',
+          firstFrameRequired: false, concurrentCompilationCount: 2});
+      }
       const scope = device.popErrorScope().catch(() => null);
       let pipeline: GPUComputePipeline;
+      let guideSamplingPipeline: GPUComputePipeline | undefined;
       try {
-        pipeline = await request;
+        [pipeline, guideSamplingPipeline] = await Promise.all([request, guideSamplingRequest]);
         // Calibrates this device's compile speed (cache hits and queueing are detected there).
         const {ms, overlapMs} = clock.end(timing, shaderCompilationNow());
         this.graphs.observeCompile(shader.graphPlan, source.bytes, ms, overlapMs);
@@ -1465,7 +1492,8 @@ class WGPURayTracePass {
         // heavier module diagnostics only on that failure path so normal
         // startup does not schedule a second full-module inspection.
         const info = await module.getCompilationInfo().catch(() => undefined);
-        const shaderErrors = (info?.messages ?? []).filter((message) => message.type === 'error');
+        const samplingInfo = await guideSamplingSource?.module.getCompilationInfo().catch(() => undefined);
+        const shaderErrors = [...(info?.messages ?? []), ...(samplingInfo?.messages ?? [])].filter(message => message.type === 'error');
         if (shaderErrors.length) {
           throw new Error(
             shaderErrors
@@ -1481,14 +1509,15 @@ class WGPURayTracePass {
         lightEmitter?.prepare(lightSource!, groups, !!bindless),
         photonEmitter?.prepare(photonSource!, groups, !!bindless)
       ]);
-      Object.assign(variant, {pipeline, pathGuiding, guideMedium: !!constants.HAS_MEDIUM, lightEmitter: light, photonEmitter: photon,
+      Object.assign(variant, {pipeline, pathGuiding, guideSamplingPipeline, guideMedium: !!constants.HAS_MEDIUM, lightEmitter: light, photonEmitter: photon,
         depthCompute: {module, constants: pipelineConstants}});
     };
     const finishDiagnostics = (status: 'ready' | 'failed', error?: string) => {
       const totalTimeMs = shaderCompilationNow() - startedAt;
       Object.assign(variant.diagnostics, {
-        status, completedPipelineCount: status === 'ready' ? 1 : 0, error,
-        pipelines: [{...pipelineDiagnostic, status, error, endedAtMs: totalTimeMs, durationMs: totalTimeMs}],
+        status, completedPipelineCount: status === 'ready' ? variant.diagnostics.pipelineCount : 0, error,
+        pipelines: variant.diagnostics.pipelines.map(item => ({...item, status, error,
+          endedAtMs: totalTimeMs, durationMs: totalTimeMs})),
         pipelineCompilationTimeMs: totalTimeMs, totalTimeMs
       });
     };
@@ -1998,8 +2027,9 @@ class WGPURayTracePass {
     if (!this._rayTracePipeline || !this._rayTraceBindGroups) {
       throw new Error('WebGPU ray tracing pass was submitted before it was ready.');
     }
-    pass.setPipeline(this._rayTracePipeline);
-    if (guiding) this._rayTraceBindGroups[this._bindless ? 2 : 3] = this._traceOutputBindGroup(this._rayTracePipeline);
+    const pipeline = (guiding && !guiding.isTraining && this._activeVariant?.guideSamplingPipeline) || this._rayTracePipeline;
+    pass.setPipeline(pipeline);
+    if (guiding) this._rayTraceBindGroups[this._bindless ? 2 : 3] = this._traceOutputBindGroup(pipeline);
     this._rayTraceBindGroups!.forEach((bindGroup, idx) => {
       pass.setBindGroup(idx, bindGroup);
     });

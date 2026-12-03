@@ -1,5 +1,7 @@
 import {GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_PER_LEAF} from './layout.js';
 
+export const DEFAULT_GUIDE_TRAINING_SAMPLES = 128;
+
 /** Experimental options for learning and sampling a world-space light distribution on WebGPU. */
 export interface PathGuidingOptions {
   /** Fraction of eligible continuation directions drawn from the field, in [0, 1). Default 0.5. */
@@ -24,6 +26,9 @@ export interface PathGuidingOptions {
   minGuideSamplesPerLeaf?: number;
   /** Minimum field updates before continuation guiding, in [0, 2147483647]. Default 0. */
   minGuideIterations?: number;
+  /** Complete samples per pixel to train before freezing the field, in [0, 2147483647].
+   * Zero trains throughout rendering. Default 128. */
+  trainingSamples?: number;
   /** Maximum training batch length in spp, in [1, 32]. Default 32. */
   trainingBatchSamples?: number;
   /** Maximum stored samples per training batch, an integer in [1, 1048576]. Default 1048576. */
@@ -44,7 +49,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
   if (!Number.isFinite(probability) || !(probability >= 0 && probability < 1)) throw new RangeError('Path guiding probability must be in [0, 1).');
   if (!Number.isFinite(roughnessThreshold) || !(roughnessThreshold >= 0 && roughnessThreshold <= 1)) throw new RangeError('Path guiding roughnessThreshold must be in [0, 1].');
   const integer = (key: 'capacity' | 'maxSamplesPerLeaf' | 'maxSplitRounds' | 'emIterations' |
-    'minGuideSamplesPerLeaf' | 'minGuideIterations' | 'trainingBatchSamples',
+    'minGuideSamplesPerLeaf' | 'minGuideIterations' | 'trainingSamples' | 'trainingBatchSamples',
     fallback: number, minimum: number, maximum: number) => {
     const option = options[key] ?? fallback;
     if (!Number.isInteger(option) || option < minimum || option > maximum) {
@@ -64,6 +69,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
     cosineProduct: options.cosineProduct ?? true,
     minGuideSamplesPerLeaf: integer('minGuideSamplesPerLeaf', 0, 0, GUIDE_MAX_SAMPLES),
     minGuideIterations: integer('minGuideIterations', 0, 0, 0x7fffffff),
+    trainingSamples: integer('trainingSamples', DEFAULT_GUIDE_TRAINING_SAMPLES, 0, 0x7fffffff),
     trainingBatchSamples: integer('trainingBatchSamples', 32, 1, 32),
     capacity: integer('capacity', GUIDE_MAX_SAMPLES, 1, GUIDE_MAX_SAMPLES),
     maxSamplesPerLeaf: integer('maxSamplesPerLeaf', GUIDE_SAMPLES_PER_LEAF, 1, GUIDE_MAX_SAMPLES),
