@@ -437,11 +437,21 @@ typedef struct mt_render_options {
   /* Nonnegative first-batch radius in scene units, independent of photon_map_photons;
      shrinks with accumulated batches. 0 selects 3% of caster sphere radius. Default 0. */
   float photon_map_radius;
+  /* 0 disables the cache (default). Set to 8 to opt in, or select 1..16384
+   * cached samples per accumulation. Later samples trace full paths. Applies to
+   * both backends when device storage limits permit it. */
+  uint32_t radiance_cache_samples;
+  /* 0 shares with compatible renders on this engine (default), 1 isolates. */
+  uint32_t radiance_cache_isolated;
 } mt_render_options;
-MT_ENGINE_LAYOUT(mt_render_options, 128);
-/* Initializes the full current record, including struct_size. Other render
- * option calls require struct_size == sizeof(mt_render_options). */
-int32_t mt_render_options_default(mt_render_options *output);
+#define MT_DEFAULT_RADIANCE_CACHE_SAMPLES 8u
+MT_ENGINE_LAYOUT(mt_render_options, 136);
+/* Writes exactly size bytes and sets struct_size. Accepts 128-byte legacy and
+ * current records. Legacy records use the default radiance cache settings. */
+int32_t mt_render_options_default_sized(mt_render_options *output, size_t size);
+static inline int32_t mt_render_options_default(mt_render_options *output) {
+  return mt_render_options_default_sized(output, sizeof(*output));
+}
 /* The renders of an engine share one prepared scene. Changing a render's size or
  * settings restarts only its accumulation. */
 int32_t mt_render_create(mt_engine engine, const mt_render_options *options, mt_render *output,

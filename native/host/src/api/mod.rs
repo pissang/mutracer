@@ -17,7 +17,10 @@
 pub(crate) mod abi;
 mod custom_denoise;
 mod offline;
-pub use offline::{HistoryInvalidation,HistoryRadius,OfflineFrame,OfflineSpatialFilter,SupplementNeed,TemporalDenoiser,TemporalOptions,TemporalPlan,TemporalSpatial};
+pub use offline::{
+    HistoryInvalidation, HistoryRadius, OfflineFrame, OfflineSpatialFilter, SupplementNeed,
+    TemporalDenoiser, TemporalOptions, TemporalPlan, TemporalSpatial,
+};
 #[doc(hidden)]
 pub struct OfflineGeometry {
     pub records: Vec<u8>,
@@ -42,18 +45,18 @@ pub use custom_gpu::{
     DenoiseAcceptance, DenoiseFrameId, DenoiseFrameStatus, DenoiseInputMode, GpuDenoiseInput,
     GpuDenoiseOutput,
 };
+#[cfg(target_os = "windows")]
+pub mod d3d12_export;
 mod depth;
 mod display;
 mod easu;
 mod engine;
 #[cfg(target_os = "macos")]
 pub mod metal;
-#[cfg(any(target_os = "windows", target_os = "linux", feature = "vulkan-interop"))]
-pub mod vulkan_export;
-#[cfg(target_os = "windows")]
-pub mod d3d12_export;
 mod post_process;
 mod render;
+#[cfg(any(target_os = "windows", target_os = "linux", feature = "vulkan-interop"))]
+pub mod vulkan_export;
 pub(crate) use render::RenderWindow;
 mod render_loop;
 mod surface;
@@ -76,9 +79,9 @@ pub use post_process::{
 pub use render::{
     AdaptiveResolution, AlphaBlendStrategy, AovResolution, CancelToken, CausticSettings,
     CommitKind, ConvergeOptions, ConvergeProgress, ConvergeResult, ConvergeStage,
-    DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport, DenoiseSchedule, DenoiserOptions,
-    Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions, Render, RenderRegion, RenderSettings,
-    RenderSize, RenderStatus, SampleEvent, SamplingPattern,
+    DEFAULT_RADIANCE_CACHE_SAMPLES, DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport,
+    DenoiseSchedule, DenoiserOptions, Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions,
+    Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent, SamplingPattern,
 };
 pub use render_loop::{
     LoopRender, LoopSubscription, LoopSync, RenderLoop, RenderLoopOptions, RenderLoopStatus,
@@ -149,6 +152,8 @@ mod backlog_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod radiance_cache_tests;
 
 #[cfg(test)]
 mod aov_tests;

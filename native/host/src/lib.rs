@@ -85,6 +85,7 @@ mod native_completion;
 mod postprocess;
 mod profiling;
 mod query_guard;
+mod radiance_cache;
 mod recovery;
 mod runtime;
 mod sampling_batch;
@@ -782,7 +783,7 @@ fn build_pipeline(
 /// pipeline of its pattern/bevel-sample variant when it differs from the scene's.
 const REFLECTED_RADIANCE_BINDING: u32 = 14;
 /// Experimental compact pixel list of a per-pixel supplement target.
-const PIXEL_LIST_BINDING: u32 = 16;
+const PIXEL_LIST_BINDING: u32 = 17;
 /// Maps each workgroup to consecutive entries of the compact pixel list,
 /// leaving the image-sized dispatch and the per-pixel target test unchanged.
 fn compact_dispatch_shader(source: &str, workgroup: u32) -> Result<String> {
@@ -838,6 +839,7 @@ impl SampleTargets {
 }
 
 struct Target {
+    radiance_cache: Option<radiance_cache::TargetCache>,
     sample_targets: Option<SampleTargets>,
     /// `[count, x | y << 16 ...]`, bottom row first, when the target dispatches
     /// its threads over a compact list instead of the image.
@@ -948,6 +950,12 @@ impl DispatchAudit {
     }
 }
 impl Target {
+    fn cache_for_sample(&self, sample: u32) -> Option<&radiance_cache::TargetCache> {
+        self.radiance_cache
+            .as_ref()
+            .filter(|cache| sample < cache.samples)
+    }
+
     fn dispatches_per_buffer(&self, additional: u32) -> u32 {
         if let Some(state) = self
             .sampling_batch
@@ -993,6 +1001,7 @@ impl Target {
     }
 }
 struct GpuScene {
+    radiance_caches: Mutex<radiance_cache::Pool>,
     aov_pipelines: aov::PipelineCache,
     depth_shader: wgpu::ShaderModule,
     depth_pipeline: Arc<std::sync::OnceLock<depth::Pipeline>>,
@@ -1351,6 +1360,7 @@ impl GpuScene {
                 .filter_map(|id| buffers.remove(&id).map(|b| (id, b)))
                 .collect();
             Some(Target {
+                radiance_cache: None,
                 sample_targets: None,
                 pixel_list: None,
                 query_guard: query_guard.clone(),
@@ -1383,6 +1393,7 @@ impl GpuScene {
         groups.truncate(layout::group::FRAME);
         Ok((
             Self {
+                radiance_caches: Default::default(),
                 aov_pipelines,
                 depth_shader,
                 depth_pipeline: Default::default(),
@@ -1521,6 +1532,21 @@ impl GpuScene {
             display::Metadata::from_trace(&self.display_trace).opaque_background(),
         )
     }
+    fn supports_radiance_cache(&self, reflected: bool, compact: bool) -> bool {
+        let storage = self.scene.bind_groups.iter().flat_map(|group| &group.layout)
+            .filter(|entry| matches!(entry.ty, wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { .. }, ..
+            }))
+            .count()
+            + usize::from(reflected) + usize::from(compact)
+            // Hardware indices and the Metal query receipt. Leave room for the
+            // diagnostic guard window when that variant is active in tests.
+            + usize::from(self.hardware.is_some())
+            + usize::from(self.query_guard.is_some())
+            + usize::from(cfg!(test) && self.query_guard.is_some());
+        radiance_cache::fits(&self.gpu.device, storage)
+    }
+
     /// Builds a render target from its AOT packet, reusing `previous` buffers of
     /// the same size. The accumulation restarts.
     fn target(
@@ -1529,7 +1555,7 @@ impl GpuScene {
         size: [u32; 2],
         previous: Option<Target>,
     ) -> Result<Target> {
-        self.target_with_list(packet, size, previous, false)
+        self.target_with_list(packet, size, previous, false, None)
     }
     /// With `pixel_list`, threads trace the entries of a compact list that
     /// [`Self::set_sample_tiles`] fills from per-pixel targets.
@@ -1539,10 +1565,11 @@ impl GpuScene {
         size: [u32; 2],
         previous: Option<Target>,
         pixel_list: bool,
+        cache: Option<radiance_cache::Request>,
     ) -> Result<Target> {
         with_error_scopes(
             &self.gpu.device,
-            || self.build_target(packet, size, previous, pixel_list),
+            || self.build_target(packet, size, previous, pixel_list, cache),
             |error| error.to_string().into(),
         )
     }
@@ -1552,6 +1579,7 @@ impl GpuScene {
         size: [u32; 2],
         previous: Option<Target>,
         compact: bool,
+        cache: Option<radiance_cache::Request>,
     ) -> Result<Target> {
         use layout::resource as res;
         crate::image_limits::validate_target(size, &self.gpu.device.limits())?;
@@ -1572,6 +1600,23 @@ impl GpuScene {
             .as_ref()
             .map(|p| caustics::State::extend_scene(&self.scene, p))
             .unwrap_or_else(|| self.scene.clone());
+        let radiance_cache = cache.map(|cache| {
+            let caustic_flags = caustic_packet.as_ref().map_or(0, |p| p.metadata.flags & 6);
+            self.radiance_caches.lock().unwrap().select(
+                device,
+                cache,
+                &packet.trace,
+                caustic_flags,
+                previous
+                    .as_ref()
+                    .and_then(|target| target.radiance_cache.as_ref()),
+            )
+        });
+        if radiance_cache.is_some() {
+            target_scene.bind_groups[layout::group::OUTPUT]
+                .layout
+                .extend(radiance_cache::trace_layout());
+        }
         let camera_bytes = packet.camera.len() as u64;
         if camera_bytes != 144 {
             let layout = &mut target_scene.bind_groups[layout::group::FRAME].layout;
@@ -1627,6 +1672,11 @@ impl GpuScene {
         }
         let (pipeline, layouts, aov_shader, aov_pipelines, query_guard) = match packet.shader {
             Some(source) => {
+                let source = if radiance_cache.is_some() {
+                    radiance_cache::shader_for_naga(&source)?
+                } else {
+                    source
+                };
                 let (compiled, _) = compile_pipeline(
                     &self.gpu,
                     &target_scene,
@@ -1763,6 +1813,9 @@ impl GpuScene {
                 })
                 .collect();
             if index == layout::group::OUTPUT {
+                if let Some(cache) = &radiance_cache {
+                    entries.extend(cache.entries());
+                }
                 if let Some(buffer) = &reflected_radiance {
                     entries.push(wgpu::BindGroupEntry {
                         binding: REFLECTED_RADIANCE_BINDING,
@@ -1829,6 +1882,7 @@ impl GpuScene {
             caustics.is_some(),
         );
         Ok(Target {
+            radiance_cache,
             sample_targets: None,
             pixel_list,
             reflected_radiance,
@@ -1898,7 +1952,9 @@ impl GpuScene {
                     let mut words = Vec::with_capacity(entries.len() + 1);
                     words.push(entries.len() as u32);
                     words.extend(entries.into_iter().map(|(_, packed)| packed));
-                    self.gpu.queue.write_buffer(list, 0, bytemuck::cast_slice(&words));
+                    self.gpu
+                        .queue
+                        .write_buffer(list, 0, bytemuck::cast_slice(&words));
                 }
                 let targets = SampleTargets {
                     texture,
@@ -2041,10 +2097,17 @@ impl GpuScene {
                     pair,
                 );
             }
+            let cache = target.cache_for_sample(sample);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("MuTracer path trace"),
-                    timestamp_writes: timer.map(|t| t.pass(pt_pair)),
+                    timestamp_writes: timer.map(|t| {
+                        let mut timing = t.pass(pt_pair);
+                        if cache.is_some() {
+                            timing.end_of_pass_write_index = None;
+                        }
+                        timing
+                    }),
                     ..Default::default()
                 });
                 pass.set_pipeline(pipeline);
@@ -2064,6 +2127,16 @@ impl GpuScene {
                         rows
                     },
                     1,
+                );
+            }
+            if let Some(cache) = cache {
+                cache.update(
+                    &mut encoder,
+                    timer.map(|t| {
+                        let mut timing = t.pass(pt_pair);
+                        timing.beginning_of_pass_write_index = None;
+                        timing
+                    }),
                 );
             }
             if let Some(c) = &target.caustics {

@@ -94,6 +94,9 @@ impl CausticCheckpoint {
                 let completed = match restore.require_success("caustic checkpoint restoration") {
                     Err(error) => Err((restore.failure_kind(), error)),
                     Ok(()) => {
+                        if let Some(cache) = target.cache_for_sample(start) {
+                            cache.clear(&scene.gpu);
+                        }
                         let batch = scene.dispatch_single_samples(target, start, end, None)?;
                         wait()?;
                         batch

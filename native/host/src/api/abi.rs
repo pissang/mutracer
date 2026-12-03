@@ -546,6 +546,56 @@ pub struct MtRenderOptions {
     light_photons: u32,
     photon_map_photons: u32,
     photon_map_radius: f32,
+    radiance_cache_samples: u32,
+    radiance_cache_isolated: u32,
+}
+const RENDER_OPTIONS_V1_BYTES: usize =
+    std::mem::offset_of!(MtRenderOptions, radiance_cache_samples);
+const RENDER_OPTIONS_BYTES: usize = std::mem::size_of::<MtRenderOptions>();
+
+fn check_render_options_size(size: usize) -> Result<()> {
+    if !matches!(size, RENDER_OPTIONS_V1_BYTES | RENDER_OPTIONS_BYTES) {
+        return Err(invalid("Unsupported mt_render_options.struct_size"));
+    }
+    Ok(())
+}
+
+unsafe fn read_render_options(pointer: *const MtRenderOptions) -> Result<MtRenderOptions> {
+    if pointer.is_null() {
+        return Err(invalid("Null render options"));
+    }
+    let size = unsafe { pointer.cast::<u32>().read() } as usize;
+    check_render_options_size(size)?;
+    let mut value = render_options(&RenderSettings::default());
+    // An older caller owns only the prefix through photon_map_radius.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            pointer.cast::<u8>(),
+            (&mut value as *mut MtRenderOptions).cast(),
+            size,
+        );
+    }
+    Ok(value)
+}
+
+unsafe fn write_render_options(
+    pointer: *mut MtRenderOptions,
+    size: usize,
+    mut value: MtRenderOptions,
+) -> Result<()> {
+    if pointer.is_null() {
+        return Err(invalid("Null render options output"));
+    }
+    check_render_options_size(size)?;
+    value.struct_size = size as u32;
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            (&value as *const MtRenderOptions).cast::<u8>(),
+            pointer.cast(),
+            size,
+        );
+    }
+    Ok(())
 }
 #[repr(C)]
 pub struct MtRenderDenoiser {
@@ -664,10 +714,13 @@ fn render_options(settings: &RenderSettings) -> MtRenderOptions {
         photon_map_photons: settings.caustics.photon_map_photons,
         photon_map_radius: settings.caustics.photon_map_radius,
         aov_resolution: settings.aov_resolution as u32,
+        radiance_cache_samples: settings.radiance_cache_samples,
+        radiance_cache_isolated: u32::from(!settings.radiance_cache_share_across_renders),
     }
 }
 fn render_settings(options: &MtRenderOptions) -> Result<RenderSettings> {
-    if options.caustic_flags & !6 != 0
+    if options.radiance_cache_isolated > 1
+        || options.caustic_flags & !6 != 0
         || options.bevel > 1
         || options.allow_multiple_samples_per_frame > 1
     {
@@ -729,6 +782,8 @@ fn render_settings(options: &MtRenderOptions) -> Result<RenderSettings> {
                 min_scale: options.adaptive_min_scale,
             }),
         capture_reflections: false,
+        radiance_cache_samples: options.radiance_cache_samples,
+        radiance_cache_share_across_renders: options.radiance_cache_isolated == 0,
     };
     settings.validate()?;
     Ok(settings)
@@ -1494,13 +1549,21 @@ pub unsafe extern "C" fn mt_display_read_pixels(
 
 // ---- Render ----
 
+// Retained binary entry point for the original uninitialized 128-byte record.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_render_options_default(output: *mut MtRenderOptions) -> i32 {
-    if output.is_null() {
-        return Status::InvalidArgument as i32;
+    unsafe { mt_render_options_default_sized(output, RENDER_OPTIONS_V1_BYTES) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_render_options_default_sized(
+    output: *mut MtRenderOptions,
+    size: usize,
+) -> i32 {
+    match unsafe { write_render_options(output, size, render_options(&RenderSettings::default())) }
+    {
+        Ok(()) => Status::Ok as i32,
+        Err(e) => e.status as i32,
     }
-    unsafe { output.write(render_options(&RenderSettings::default())) };
-    0
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_render_create(
@@ -1511,7 +1574,7 @@ pub unsafe extern "C" fn mt_render_create(
     capacity: usize,
 ) -> i32 {
     call(error_out, capacity, || {
-        let settings = render_settings(unsafe { record(options)? })?;
+        let settings = render_settings(&unsafe { read_render_options(options)? })?;
         if output.is_null() {
             return Err(invalid("Null output"));
         }
@@ -1549,7 +1612,7 @@ pub unsafe extern "C" fn mt_render_set_options(
     capacity: usize,
 ) -> i32 {
     call(error_out, capacity, || {
-        let mut settings = render_settings(unsafe { record(options)? })?;
+        let mut settings = render_settings(&unsafe { read_render_options(options)? })?;
         let render = render_of(handle)?;
         settings.region = render.settings()?.region;
         render.set_settings(settings)
@@ -1610,7 +1673,11 @@ pub unsafe extern "C" fn mt_render_get_options(
 ) -> i32 {
     call(error_out, capacity, || {
         let settings = render_of(handle)?.settings()?;
-        unsafe { write_record(output, render_options(&settings)) }
+        if output.is_null() {
+            return Err(invalid("Null render options output"));
+        }
+        let size = unsafe { output.cast::<u32>().read() } as usize;
+        unsafe { write_render_options(output, size, render_options(&settings)) }
     })
 }
 #[unsafe(no_mangle)]
@@ -2377,7 +2444,7 @@ pub unsafe extern "C" fn mt_render_loop_create(
             Ok(if pointer.is_null() {
                 LoopRender::Default
             } else {
-                LoopRender::Settings(render_settings(unsafe { record(pointer)? })?)
+                LoopRender::Settings(render_settings(&unsafe { read_render_options(pointer)? })?)
             })
         };
         let select = options.select.map(|select| {
@@ -3099,7 +3166,8 @@ mod tests {
         assert_eq!(size_of::<MtUpscaleOptions>(), 24);
         assert_eq!(offset_of!(MtUpscaleOptions, ratio_range), 8);
         assert_eq!(offset_of!(MtUpscaleOptions, coverage_threshold), 20);
-        assert_eq!(size_of::<MtRenderOptions>(), 128);
+        assert_eq!(size_of::<MtRenderOptions>(), 136);
+        assert_eq!(RENDER_OPTIONS_V1_BYTES, 128);
         assert_eq!(offset_of!(MtRenderOptions, adaptive_target_frame_ms), 88);
         assert_eq!(offset_of!(MtRenderOptions, adaptive_min_scale), 96);
         assert_eq!(offset_of!(MtRenderOptions, alpha_blend_strategy), 104);
@@ -3140,7 +3208,7 @@ mod tests {
             "mt_engine_snapshot, 268",
             "mt_display_settings, 68",
             "mt_presented, 20",
-            "mt_render_options, 128",
+            "mt_render_options, 136",
             "mt_render_snapshot, 364",
             "mt_render_loop_snapshot, 48",
         ] {
@@ -3151,23 +3219,50 @@ mod tests {
         }
     }
     #[test]
-    fn render_options_default_initializes_the_current_record() {
-        let mut output = [0xdeadbeefu64; 18];
-        assert_eq!(
-            unsafe { mt_render_options_default(output.as_mut_ptr().cast()) },
-            0
-        );
-        let current = unsafe { record::<MtRenderOptions>(output.as_ptr().cast()) }.unwrap();
-        assert_eq!(render_settings(current).unwrap(), RenderSettings::default());
-        assert_eq!(output[16..], [0xdeadbeef; 2]);
+    fn render_options_initializers_and_io_preserve_both_abi_sizes() {
+        for size in [RENDER_OPTIONS_V1_BYTES, RENDER_OPTIONS_BYTES] {
+            let mut output = [0xdeadbeefu64; 18];
+            let pointer: *mut MtRenderOptions = output.as_mut_ptr().cast();
+            let status = if size == RENDER_OPTIONS_V1_BYTES {
+                unsafe { mt_render_options_default(pointer) }
+            } else {
+                unsafe { mt_render_options_default_sized(pointer, size) }
+            };
+            assert_eq!(status, Status::Ok as i32);
+            let options = unsafe { read_render_options(pointer) }.unwrap();
+            assert_eq!(options.struct_size as usize, size);
+            assert_eq!(
+                render_settings(&options).unwrap(),
+                RenderSettings::default()
+            );
+            assert!(output[size / 8..].iter().all(|word| *word == 0xdeadbeef));
+            let mut next = options;
+            next.radiance_cache_samples = 8;
+            next.radiance_cache_isolated = 1;
+            unsafe { write_render_options(pointer, size, next) }.unwrap();
+            let got = unsafe { read_render_options(pointer) }.unwrap();
+            assert_eq!(
+                got.radiance_cache_samples,
+                if size == RENDER_OPTIONS_BYTES { 8 } else { 0 }
+            );
+            assert_eq!(
+                got.radiance_cache_isolated,
+                u32::from(size == RENDER_OPTIONS_BYTES)
+            );
+            assert!(output[size / 8..].iter().all(|word| *word == 0xdeadbeef));
+            for bad_size in [0, 104, 112, 127, 129, 137] {
+                assert_eq!(
+                    unsafe { mt_render_options_default_sized(pointer, bad_size) },
+                    Status::InvalidArgument as i32
+                );
+                output[0] = (output[0] & !0xffffffff) | bad_size as u64;
+                assert!(unsafe { read_render_options(pointer) }.is_err());
+            }
+        }
         assert_eq!(
             unsafe { mt_render_options_default(std::ptr::null_mut()) },
             Status::InvalidArgument as i32
         );
-        for size in [0, 104, 112, 127, 129] {
-            output[0] = (output[0] & !0xffffffff) | size as u64;
-            assert!(unsafe { record::<MtRenderOptions>(output.as_ptr().cast()) }.is_err());
-        }
     }
     #[test]
     fn render_options_round_trip_and_reject_invalid_records() {
@@ -3198,6 +3293,8 @@ mod tests {
             |o: &mut MtRenderOptions| o.caustic_flags = 8,
             |o: &mut MtRenderOptions| o.photon_map_radius = -1.,
             |o: &mut MtRenderOptions| o.photon_map_radius = f32::NAN,
+            |o: &mut MtRenderOptions| o.radiance_cache_samples = 16385,
+            |o: &mut MtRenderOptions| o.radiance_cache_isolated = 2,
         ] {
             let mut invalid = options;
             edit(&mut invalid);

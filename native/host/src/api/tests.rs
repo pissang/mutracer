@@ -23,6 +23,8 @@ fn handles_can_move_between_threads() {
 fn defaults_match_the_browser_library() {
     let settings = RenderSettings::default();
     assert_eq!(settings.max_samples, 2048);
+    assert_eq!(settings.radiance_cache_samples, 0);
+    assert!(settings.radiance_cache_share_across_renders);
     assert_eq!(settings.bounces, 3);
     assert_eq!(settings.clamping, 0.);
     assert_eq!(settings.sampling_pattern, SamplingPattern::Sobol);
@@ -57,7 +59,8 @@ fn defaults_match_the_browser_library() {
 
 #[test]
 fn settings_validation_rejects_out_of_range_values() {
-    let cases: [fn(&mut RenderSettings); 10] = [
+    let cases: [fn(&mut RenderSettings); 11] = [
+        |s| s.radiance_cache_samples = 16385,
         |s| s.max_samples = 0,
         |s| s.max_samples = 16385,
         |s| s.dispersion_wavelengths = 2,

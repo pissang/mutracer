@@ -92,6 +92,15 @@ inputs; `update` commits them once for all renders.
 Render options default to the browser library's values; the
 [context API](context.md) has different defaults.
 
+## Reuse indirect lighting
+
+Use the radiance cache fields on `RenderSettings` or `mt_render_options` to
+share indirect lighting between compatible renders on one engine. Camera moves
+can reuse the learned lighting. Publishing a scene edit clears it so geometry,
+material, light and environment changes cannot reuse stale radiance. Cached
+early samples can add local bias near lighting boundaries. The bias fades as
+full-path samples accumulate. See the [algorithm and limitations](../../docs/technical/radiance-cache.md).
+
 ## Costs
 
 - Output size is bounded by the [scene limits](scene-format.md#limits) and the

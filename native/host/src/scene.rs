@@ -1529,6 +1529,7 @@ impl PreparedState {
             frame_inputs,
             false,
             false,
+            false,
             None,
         )
     }
@@ -1544,6 +1545,7 @@ impl PreparedState {
         frame_inputs: bool,
         capture_reflections: bool,
         center_material: bool,
+        radiance_cache: bool,
         window: Option<crate::api::RenderWindow>,
     ) -> Result<TargetPacket> {
         if camera.len() != cam::WORDS * WORD_BYTES {
@@ -1557,7 +1559,11 @@ impl PreparedState {
                 "Invalid render target size, quality or alpha strategy",
             ));
         }
-        let mut input = settings.wire(if frame_inputs { 31 } else { 15 })?;
+        let mut variants = if frame_inputs { 31 } else { 15 };
+        if radiance_cache {
+            variants |= layout::radiance_cache::TARGET_VARIANT as u32;
+        }
+        let mut input = settings.wire(variants)?;
         let shader = if hardware {
             res::HWRT_SHADER
         } else {

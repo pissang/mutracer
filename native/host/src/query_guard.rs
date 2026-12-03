@@ -172,7 +172,7 @@ impl Resources {
         #[cfg(test)]
         if let Some(window) = &self.window {
             entries.push(wgpu::BindGroupEntry {
-                binding: 15,
+                binding: 18,
                 resource: window.as_entire_binding(),
             });
         }
@@ -182,7 +182,7 @@ impl Resources {
 pub fn layout_entries(#[cfg(test)] window: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
     let mut entries = Vec::new();
     #[cfg(test)]
-    let bindings = [4, 5].into_iter().chain(window.then_some(15));
+    let bindings = [4, 5].into_iter().chain(window.then_some(18));
     #[cfg(not(test))]
     let bindings = [4, 5];
     for binding in bindings {
@@ -538,6 +538,9 @@ impl Checkpoint {
                 resource: buffer.as_entire_binding(),
             });
         }
+        if let Some(cache) = &target.radiance_cache {
+            entries.extend(cache.entries());
+        }
         entries.extend(resources.entries(&flag));
         let pipeline = target.pipeline.as_ref().unwrap_or(&scene.pipeline);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -737,6 +740,11 @@ pub fn repair(
                 }
                 retries += 1;
                 continue;
+            }
+            // A shared table can receive writes from other renders between
+            // checkpoints. Discard it instead of restoring an obsolete copy.
+            if let Some(cache) = target.cache_for_sample(checkpoint.start) {
+                cache.clear(&scene.gpu);
             }
             let mut cursor = checkpoint.start;
             let mut retry = false;

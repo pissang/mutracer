@@ -244,7 +244,16 @@ pub struct RenderSettings {
     /// Adapts the scale of a [`RenderSize::Scale`] render to frame timing, between
     /// `min_scale` and that scale. Default `None`.
     pub adaptive_resolution: Option<AdaptiveResolution>,
+    /// Cached samples per accumulation. Default 0 (off). Set to
+    /// [`DEFAULT_RADIANCE_CACHE_SAMPLES`] to opt in, or choose 1–16384.
+    /// Later samples trace full paths. Both traversal backends support this
+    /// option when the device provides the required storage bindings.
+    pub radiance_cache_samples: u32,
+    /// Share with compatible renders on the same engine. Default true.
+    pub radiance_cache_share_across_renders: bool,
 }
+/// Cache sample limit used by the Web Viewer and by Native Viewer opt-in.
+pub const DEFAULT_RADIANCE_CACHE_SAMPLES: u32 = crate::radiance_cache::DEFAULT_SAMPLES;
 /// Dimensions of a render's AOVs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AovResolution {
@@ -324,6 +333,8 @@ impl Default for RenderSettings {
             region: None,
             seed: 12345,
             adaptive_resolution: None,
+            radiance_cache_samples: 0,
+            radiance_cache_share_across_renders: true,
         }
     }
 }
@@ -362,6 +373,9 @@ impl RenderSettings {
         }
         if self.dispersion_wavelengths != 1 && self.dispersion_wavelengths != 3 {
             return invalid("dispersion_wavelengths must be 1 or 3");
+        }
+        if self.radiance_cache_samples > crate::radiance_cache::MAX_SAMPLES {
+            return invalid("radiance_cache_samples must be 0..16384");
         }
         if !self.clamping.is_finite() || self.clamping < 0. {
             return invalid("clamping must be finite and non-negative");
@@ -762,6 +776,7 @@ pub(super) struct TargetKey {
     reflected_metal_guides: bool,
     sample_tiles: Option<OfflineSampleTiles>,
     center_material: bool,
+    radiance_cache: crate::radiance_cache::Options,
 }
 /// Full preparation of the shared scene on a library thread.
 struct Pending {
@@ -1256,6 +1271,10 @@ fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
         reflected_metal_guides: render.denoise.reflected_metal_guides(),
         sample_tiles: None,
         center_material: false,
+        radiance_cache: crate::radiance_cache::Options {
+            samples: render.settings.radiance_cache_samples,
+            shared: render.settings.radiance_cache_share_across_renders,
+        },
     })
 }
 
@@ -1658,6 +1677,7 @@ fn target_step(
             window: key.window,
             center_material: key.center_material,
             reflected_metal_guides: key.reflected_metal_guides,
+            radiance_cache: key.radiance_cache,
         },
     ));
     if result.is_err() {

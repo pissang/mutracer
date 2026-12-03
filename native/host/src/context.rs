@@ -356,6 +356,19 @@ impl Context {
         Ok(())
     }
 }
+#[cfg(test)]
+pub(crate) fn radiance_cache_buffer(handle: u64) -> Result<Option<wgpu::Buffer>> {
+    with_registry(|registry| {
+        let (current, _) = with_scene(registry, handle)?;
+        Ok(current.target.as_ref().and_then(|target| {
+            target
+                .radiance_cache
+                .as_ref()
+                .map(|cache| cache.buffer().clone())
+        }))
+    })
+}
+
 /// Before the scene of `owner` changes: drain the jobs of the targets linked to
 /// it and mark them stale until they are set again.
 fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
@@ -384,6 +397,9 @@ fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
             history.invalidate(denoiser_inputs::ResetReason::TargetRebuilt);
         }
     }
+    if let Some(scene) = registry.contexts[&owner].scene.as_ref() {
+        scene.radiance_caches.lock().unwrap().invalidate();
+    }
     Ok(())
 }
 #[derive(Default)]
@@ -394,6 +410,7 @@ pub(crate) struct TargetOptions<'a> {
     pub(crate) window: Option<crate::api::RenderWindow>,
     pub(crate) center_material: bool,
     pub(crate) reflected_metal_guides: bool,
+    pub(crate) radiance_cache: radiance_cache::Options,
 }
 /// Links context `handle` to the scene of context `owner` as a render target
 /// with its own size, settings, quality flags and camera, restarting its
@@ -416,15 +433,31 @@ pub(crate) fn set_target(
         let loss = source.gpu.loss.clone();
         loss.check()?;
         let scene = ready(source)?;
+        let cache = options.radiance_cache.samples != 0
+            && scene.supports_radiance_cache(capture_reflections, options.pixel_list);
+        let bevel_samples = if quality & 1 != 0
+            && scene
+                .scene
+                .native_layout
+                .as_ref()
+                .is_some_and(|layout| layout.bevel)
+        {
+            settings.bevel_samples.clamp(1, 32)
+        } else {
+            0
+        };
         Ok((
             scene.retained.as_ref().ok_or("No retained scene")?.clone(),
             scene.hwrt_shader,
             loss,
             publication,
             current.publication.clone(),
+            cache,
+            bevel_samples,
         ))
     })?;
-    let (retained, hardware, loss, scene_publication, target_publication) = snapshot;
+    let (retained, hardware, loss, scene_publication, target_publication, cache, bevel_samples) =
+        snapshot;
     // Both the target packet and its packed sample sequence wait for the shared
     // AOT thread. Keep the registry free for other contexts' render/poll/cancel.
     let packet = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -440,8 +473,22 @@ pub(crate) fn set_target(
                 false,
                 capture_reflections,
                 options.center_material,
+                cache,
                 options.window,
             )
+            .and_then(|packet| {
+                let cache = cache
+                    .then(|| -> Result<_> {
+                        Ok(radiance_cache::Request {
+                            options: options.radiance_cache,
+                            bevel_samples,
+                            photon_radius: settings.photon_map_radius,
+                            source: radiance_cache::source(&loss)?,
+                        })
+                    })
+                    .transpose()?;
+                Ok((packet, cache))
+            })
             .map_err(rejected)
     }));
     with_registry(|registry| {
@@ -456,7 +503,7 @@ pub(crate) fn set_target(
             ));
         }
         let scene = ready(source)?;
-        let mut packet = packet
+        let (mut packet, cache) = packet
             .unwrap_or_else(|_| {
                 current.failed = true;
                 Err(fail(
@@ -479,7 +526,8 @@ pub(crate) fn set_target(
         let previous = current.target.take();
         current.job = None;
         current.failed = true;
-        let mut target = scene.target_with_list(packet, size, previous, options.pixel_list)?;
+        let mut target =
+            scene.target_with_list(packet, size, previous, options.pixel_list, cache)?;
         if let Some((tiles, tile)) = options.sample_tiles {
             scene.set_sample_tiles(&mut target, tiles, tile)?;
         }

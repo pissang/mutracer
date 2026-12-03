@@ -431,16 +431,31 @@ impl GpuScene {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("MuTracer sampling batch"),
             });
-        {
+        let mut sample = first;
+        while sample < until {
+            let cache = target.cache_for_sample(sample);
+            let stop = if cache.is_some() { sample + 1 } else { until };
+            let timestamp_writes = timer.and_then(|t| {
+                let mut writes = t.pass(pair);
+                if sample != first {
+                    writes.beginning_of_pass_write_index = None;
+                }
+                if stop != until || cache.is_some() {
+                    writes.end_of_pass_write_index = None;
+                }
+                (writes.beginning_of_pass_write_index.is_some()
+                    || writes.end_of_pass_write_index.is_some())
+                .then_some(writes)
+            });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("MuTracer batched path trace"),
-                timestamp_writes: timer.map(|t| t.pass(pair)),
+                timestamp_writes,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.groups[0], &[]);
             pass.set_bind_group(1, self.sample_texture_group(target), &[]);
             pass.set_bind_group(3, output, &[]);
-            for sample in first..until {
+            for sample in sample..stop {
                 #[cfg(test)]
                 if partial.is_some_and(|s| sample > s) {
                     continue;
@@ -469,6 +484,16 @@ impl GpuScene {
                     pass.dispatch_workgroups(1, 1, 1);
                 }
             }
+            drop(pass);
+            if let Some(cache) = cache {
+                let timestamp_writes = timer.filter(|_| stop == until).map(|t| {
+                    let mut writes = t.pass(pair);
+                    writes.beginning_of_pass_write_index = None;
+                    writes
+                });
+                cache.update(&mut encoder, timestamp_writes);
+            }
+            sample = stop;
         }
         if resolve {
             if let Some(timer) = timer {

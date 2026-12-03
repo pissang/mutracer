@@ -113,6 +113,9 @@ impl GpuScene {
                 queue.renew()?;
                 renewed = true;
             }
+            if let Some(cache) = target.cache_for_sample(start) {
+                cache.clear(&self.gpu);
+            }
             for sample in start..end {
                 let frame = &target.frames[sample as usize];
                 loop {
@@ -171,6 +174,10 @@ impl GpuScene {
                             target.height.div_ceil(target.workgroup_size),
                             1,
                         );
+                        drop(pass);
+                        if let Some(cache) = target.cache_for_sample(sample) {
+                            cache.update(&mut encoder, None);
+                        }
                     }
                     queue.submit([encoder.finish()]);
                     #[allow(unused_mut)]
