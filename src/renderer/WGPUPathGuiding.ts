@@ -3,7 +3,7 @@ import {
   GUIDE_FIELD_BYTES, GUIDE_FIELD_STRIDE, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_HEADER_BYTES,
   packGuideField, type GuideFieldSnapshot
 } from './pathGuiding/layout.js';
-import {DEFAULT_GUIDE_TRAINING_SAMPLES} from './pathGuiding/options.js';
+import {DEFAULT_GUIDE_SURFACE_SAMPLING, DEFAULT_GUIDE_TRAINING_SAMPLES} from './pathGuiding/options.js';
 import type {GuideShaderOptions} from './pathGuiding/config.js';
 import {GuideTrainer, guideSampleBufferBytes, type GuideTrainerOptions} from './pathGuiding/Trainer.js';
 
@@ -65,7 +65,7 @@ export class WGPUPathGuiding {
     this.recording = !options.fixedField;
     this.trainingSamples = options.trainingSamples ?? DEFAULT_GUIDE_TRAINING_SAMPLES;
     this.shader = {
-      surfaceSampling: options.surfaceSampling ?? 'mixture',
+      surfaceSampling: options.surfaceSampling ?? DEFAULT_GUIDE_SURFACE_SAMPLING,
       glossy: options.glossy ?? this.recording,
       roughnessThreshold: options.roughnessThreshold ?? 0.05,
       volume: this.recording && options.volume !== false,

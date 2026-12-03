@@ -3,12 +3,13 @@ import {GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_
 import type {GuideSurfaceSampling} from './config.js';
 
 export const DEFAULT_GUIDE_TRAINING_SAMPLES = 128;
+export const DEFAULT_GUIDE_SURFACE_SAMPLING: GuideSurfaceSampling = 'ris';
 
 /** Experimental options for learning and sampling a world-space light distribution on WebGPU. */
 export interface PathGuidingOptions {
   /** Guide weight in [0, 1). Sets the sampling fraction for the mixture or the radiance weight for surface RIS. Default 0.5. */
   probability?: number;
-  /** Surface continuation sampler. RIS evaluates one BSDF and one guide candidate. Default 'mixture'. */
+  /** Surface continuation sampler. RIS evaluates one BSDF and one guide candidate. Default 'ris'. */
   surfaceSampling?: GuideSurfaceSampling;
   /** Also guide rough reflective materials. Default true. */
   glossy?: boolean;
@@ -55,7 +56,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
   if (value === false) return false;
   const options = value === true ? {} : value;
   const probability = options.probability ?? 0.5;
-  const surfaceSampling = options.surfaceSampling ?? 'mixture';
+  const surfaceSampling = options.surfaceSampling ?? DEFAULT_GUIDE_SURFACE_SAMPLING;
   if (surfaceSampling !== 'mixture' && surfaceSampling !== 'ris') {
     throw new RangeError('Path guiding surfaceSampling must be mixture or ris.');
   }

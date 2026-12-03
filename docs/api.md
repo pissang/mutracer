@@ -60,7 +60,7 @@ The viewer switch is under **Render → Quality**.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `probability` | `0.5` | Guide weight in [0, 1). Sets the sampling fraction for the mixture or the radiance weight for surface RIS. Zero disables continuation guiding |
-| `surfaceSampling` | `'mixture'` | Use one continuation candidate (`'mixture'`) or evaluate and resample a BSDF candidate and a guide candidate (`'ris'`) |
+| `surfaceSampling` | `'ris'` | Evaluate and resample one BSDF candidate and one guide candidate, or use one continuation candidate with `'mixture'` |
 | `glossy` | `true` | Also guide rough reflective surfaces, including metals |
 | `roughnessThreshold` | `0.05` | Minimum roughness in [0, 1]. The mixture tests specular roughness for glossy guiding. RIS uses a lobe-weighted roughness |
 | `volume` | `true` | Guide scattering inside transmissive and subsurface materials |
