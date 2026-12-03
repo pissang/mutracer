@@ -46,17 +46,25 @@ geometry, displacement and BVH settings match. Loading still works if storage
 is unavailable or full.
 Clear the site's browser storage to remove the cache.
 
-## Radiance cache
+## Viewport
 
-In the WebGPU and Native viewers, **Render → Quality → Radiance cache** is on by
-default. The viewport's final render can reuse the interactive preview's cache
-for its first eight samples. Native uses the cache during progressive viewport
-rendering. With OIDN, the benefit is concentrated in the first few frames.
-Cached samples can brighten small regions at low sample counts. This bias fades
-as more full-path samples accumulate. Independent image exports trace full paths
-from the start.
+Use **Render → Viewport** to tune preview responsiveness and viewport image quality.
+Turn on **Interactive preview** to set **Max preview scale**, the upper limit for
+preview resolution relative to the viewport, or enable **Temporal preview** on
+WebGPU. On WebGPU and Native, **Display upscale** enlarges previews and final
+renders drawn below full viewport resolution.
 
-The viewer remembers your choice. On WebGPU, changing it starts a fresh temporal history.
+### Radiance cache
+
+**Radiance cache** is on by default in the WebGPU and Native viewers. On WebGPU,
+the final viewport render can reuse the preview's cache for its first eight
+samples. Native uses the cache during progressive viewport rendering. With OIDN,
+the benefit is concentrated in the first few frames. Cached samples can brighten
+small regions at low sample counts. This fades as more full-path samples
+accumulate. Independent image exports trace full paths from the start.
+
+The viewer remembers your choice. On WebGPU, changing it resets temporal preview
+history.
 See [reuse indirect lighting](progressive-rendering.md#reuse-indirect-lighting)
 for repeatability and the library's raw-render sample limit.
 

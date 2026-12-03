@@ -4,7 +4,7 @@ import type { EngineDiagnostics } from '@meimu/mutracer';
 import { VIEWER_AOVS, setSettings, setUi, useViewer } from '../store';
 import { getEngine, type ViewerEngine } from '../engine/ViewerEngine';
 import type { ViewerFrame, ViewerFrameTiming } from '../engine/frameTiming';
-import { Field, Hint, Scrub, Select, Switch } from './ui/controls';
+import { Field, Hint, Scrub, Select } from './ui/controls';
 
 const AOV_LABELS: Record<(typeof VIEWER_AOVS)[number], string> = {
   centerNormal: 'Center normal', centerDepth: 'Center depth', centerPosition: 'Center position',
@@ -124,18 +124,6 @@ function DebugControls() {
       {s.output === 'position' && <Scrub label="Position scale" value={s.aovPositionScale} min={0.001} max={10000} log onChange={(v) => setSettings({aovPositionScale: v})} />}
       {s.output === 'motion' && <Scrub label="Motion scale" value={s.aovMotionScale} min={0.01} max={1000} log onChange={(v) => setSettings({aovMotionScale: v})} />}
       {s.output === 'id' && <Field label="ID component"><Select label="ID component" value={s.aovIdComponent} options={(['object', 'instance', 'material', 'primitive'] as const).map(value => ({value, label: value}))} onChange={(v) => setSettings({aovIdComponent: v})} /></Field>}
-      {!webgl && <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => setSettings({displayUpscale: v})}>
-        <span className="field-label">Display upscale</span>
-      </Switch>}
-      <Switch label="Interactive preview" checked={s.previewEnabled} onChange={(v) => setSettings({ previewEnabled: v })}>
-        <span className="field-label">Interactive preview</span>
-      </Switch>
-      {s.previewEnabled && (
-        <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => setSettings({ previewMaxResolutionScale: v })} />
-      )}
-      {s.previewEnabled && webgpu && <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => setSettings({ temporalPreview: v })}>
-        <span className="field-label">Temporal preview</span>
-      </Switch>}
       {s.denoise && s.denoiseWhileConverging && !temporal && <Hint>Live denoise also runs while interacting{jnlm ? '.' : ', using the small preview model.'}</Hint>}
       <Diagnostics />
     </div>

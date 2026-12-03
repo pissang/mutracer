@@ -578,6 +578,10 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .select .muted { color: var(--cv-text-3); }
 .select svg { color: var(--cv-text-3); flex: none; }
 .field-row .select-field { width: 140px; }
+.resolution-controls { display: flex; gap: 7px; }
+.resolution-controls .select-field { flex: 1 1 auto; }
+.resolution-controls .select { gap: 4px; padding-inline: 6px; }
+.resolution-controls .select > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 /* Color field */
 .color { position: relative; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; height: 30px; padding: 0 9px 0 4px;

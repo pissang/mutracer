@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Aperture, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
+import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { MAX_PATH_EVENTS_WEBGL, MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
 import type { OIDNModel } from '@meimu/mutracer';
 import { DEFAULT_SETTINGS, setSettings, useViewer, type Settings } from '../../store';
@@ -18,6 +18,7 @@ export function RenderPanel() {
   const pixelWidth = Math.max(1, Math.round(pixelHeight * (s.outputAspect ?? imageWidth / Math.max(1, imageHeight))));
   const bvhBusy = useViewer((state) => state.stats.phase === 'preparing' || state.loading !== null || state.export !== null);
   const webgl = backend === 'WebGL 2';
+  const webgpu = backend === 'WebGPU';
   const jnlm = webgl || s.denoiseModel === 'jnlm';
   const [open, setOpen] = useState({ effects: false, jnlm: false });
   const update = (patch: Partial<Settings>) => setSettings(patch);
@@ -28,9 +29,9 @@ export function RenderPanel() {
       <Section title="Quality" icon={<Aperture size={14} />}>
         <Scrub label="Max samples" value={s.maxSamples} min={4} max={16384} log onChange={(v) => update({ maxSamples: v })} />
         <Scrub label="Bounces" value={s.bounces} min={1} max={webgl ? MAX_PATH_EVENTS_WEBGL : MAX_PATH_EVENTS_WGPU} step={1} onChange={(v) => update({ bounces: v })} />
-        <Field label="Resolution">
-          <ResolutionSelect />
-        </Field>
+        <div className="resolution-controls">
+          <ResolutionSelect prefix="Res" />
+        </div>
         {native && <>
           <Scrub label="Width" unit="px" value={pixelWidth} min={1} max={native.maxImageDimension} step={1}
             onChange={width => update({resolutionHeight: pixelHeight, outputAspect: width / pixelHeight})} />
@@ -58,11 +59,26 @@ export function RenderPanel() {
             onChange={(v) => update({ bvhBuilder: v })}
           />
         </Field>}
-        {(native || backend === 'WebGPU') && <Switch label="Radiance cache" checked={s.radianceCache}
+        <Scrub label="Clamping" value={s.clamping} min={0} max={100} step={1} format={(v) => (v === 0 ? 'Off' : String(v))} onChange={(v) => update({ clamping: v })} />
+      </Section>
+
+      <Section title="Viewport" icon={<Monitor size={14} />}>
+        <Switch label="Interactive preview" checked={s.previewEnabled} onChange={(v) => update({ previewEnabled: v })}>
+          <span className="field-label">Interactive preview</span>
+        </Switch>
+        {s.previewEnabled && <>
+          <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => update({ previewMaxResolutionScale: v })} />
+          {webgpu && <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
+            <span className="field-label">Temporal preview</span>
+          </Switch>}
+        </>}
+        {!webgl && <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
+          <span className="field-label">Display upscale</span>
+        </Switch>}
+        {(native || webgpu) && <Switch label="Radiance cache" checked={s.radianceCache}
           onChange={(radianceCache) => update({radianceCache})}>
           <span className="field-label">Radiance cache</span>
         </Switch>}
-        <Scrub label="Clamping" value={s.clamping} min={0} max={100} step={1} format={(v) => (v === 0 ? 'Off' : String(v))} onChange={(v) => update({ clamping: v })} />
       </Section>
 
       <Section title="Caustics" icon={<Sun size={14} />} actions={<Switch label="Caustics" checked={s.caustics} onChange={v=>update({caustics:v})}/> }>
