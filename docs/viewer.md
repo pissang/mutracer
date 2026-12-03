@@ -49,10 +49,16 @@ Clear the site's browser storage to remove the cache.
 ## Radiance cache
 
 On WebGPU, **Render → Quality → Radiance cache** is on by default. The setting
-applies to interactive preview, the final render and independent image exports.
+applies to interactive preview and lets the viewport's final render reuse
+the preview cache for its first eight samples. With OIDN, the cache's final
+render benefit is concentrated in the first few frames. Cached samples can
+brighten small regions at low sample counts. This bias fades as more
+full-path samples accumulate. Independent image exports trace full paths
+from the start.
+
 The viewer remembers your choice. Changing it starts a fresh temporal history.
 See [reuse indirect lighting](progressive-rendering.md#reuse-indirect-lighting)
-for convergence and repeatability.
+for repeatability and the library's raw-render sample limit.
 
 ## MaterialX
 

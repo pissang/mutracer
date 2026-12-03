@@ -107,9 +107,10 @@ time in the five-scene evaluation.
 
 Camera movement keeps the cache warm. Committing changes to geometry,
 materials, lights, the environment or the background clears it. Each table
-uses 1.5 MiB of GPU memory. The early samples can blur or bias indirect
-lighting and can vary between runs with the same sample sequence. Subsequent
-samples trace full paths. Disable the option for repeatable comparisons or
+uses 1.5 MiB of GPU memory. Early samples can blur or locally brighten
+indirect lighting, and can vary between runs with the same sample sequence.
+The bias fades as full-path samples accumulate. With OIDN, the benefit in
+the final render is concentrated in the first few frames. Disable the option for repeatable comparisons or
 low-sample renders that need the full spatial detail of indirect lighting.
 
 See the [radiance cache design](technical/radiance-cache.md) for the algorithm

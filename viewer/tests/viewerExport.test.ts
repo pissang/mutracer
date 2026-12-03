@@ -22,8 +22,8 @@ afterEach(() => { vi.restoreAllMocks(); });
 
 describe('image export camera', () => {
   it.each(['perspective', 'orthographic'] as const)('keeps a parented %s camera in the viewport world-space view', async projection => {
-    const { engine, operations } = renderFixture();
-    const final = new Render(engine);
+    const { engine, operations, targets } = renderFixture();
+    const final = new Render(engine, {radianceCache: true});
     const source = projection === 'perspective'
       ? new THREE.PerspectiveCamera(53, 4 / 3, 0.05, 250)
       : new THREE.OrthographicCamera(-2, 4, 3, -1, 0.05, 250);
@@ -63,6 +63,7 @@ describe('image export camera', () => {
         }
       }
       expect(encode).toHaveBeenCalledOnce();
+      expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({radianceCache: false}));
       expect(source.parent).toBe(parent);
       expect(source.matrixWorld.elements).toEqual(expectedWorld);
       expect(source.projectionMatrix.elements).toEqual(expectedProjection);
@@ -89,7 +90,7 @@ describe('EXR export', () => {
 
   it('renders an opaque beauty EXR with the requested dimensions while a diagnostic is selected', async () => {
     const { engine, targets, canvas } = renderFixture();
-    const final = new Render(engine);
+    const final = new Render(engine, {radianceCache: true});
     const compose = vi.spyOn(engine.display, 'toBlob');
     const read = vi.spyOn(Render.prototype, 'readPixels').mockResolvedValue({
       width: 3, height: 2, data: new Float32Array(24).fill(2)
@@ -109,7 +110,7 @@ describe('EXR export', () => {
       expect([image.width, image.height]).toEqual([3, 2]);
       expect(Array.from(image.data.slice(0, 4))).toEqual([2, 2, 2, 1]);
       expect(read.mock.calls).toEqual([['hdr']]);
-      expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({aovs: []}));
+      expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({aovs: [], radianceCache: false}));
       expect(compose).not.toHaveBeenCalled();
       expect(applyBackground.mock.results.map(result => result.value)).toEqual(['environment', 'transparent']);
       expect([canvas.width, canvas.height]).toEqual([800, 600]);
