@@ -58,6 +58,10 @@ export function RenderPanel() {
             onChange={(v) => update({ bvhBuilder: v })}
           />
         </Field>}
+        {backend === 'WebGPU' && <Switch label="Path guiding (experimental)" checked={s.pathGuiding}
+          onChange={pathGuiding => update({pathGuiding})}>
+          <span className="field-label">Path guiding (experimental)</span>
+        </Switch>}
         <Scrub label="Clamping" value={s.clamping} min={0} max={100} step={1} format={(v) => (v === 0 ? 'Off' : String(v))} onChange={(v) => update({ clamping: v })} />
       </Section>
 

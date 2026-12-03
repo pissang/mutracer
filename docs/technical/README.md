@@ -18,6 +18,7 @@ limits. Usage stays in the [guides](../).
   contracts and compiler sensitivity.
 - [Motion AOV](./motion-aov.md): previous-frame correspondence, visibility and
   deformation.
+- [OpenPGL path guiding](./openpgl-guiding.md) covers GPU training, sampling, and limits.
 - [OpenPBR implementation](./openpbr.md): data flow, BSDF, energy tables, medium
   boundaries and acceptance rules.
 - [PBRT import mapping](./pbrt-import.md): coordinate, material, light and

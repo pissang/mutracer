@@ -32,6 +32,8 @@ export class WGPUPathGuiding {
   private interval = 1;
   private reset = false;
   private encodedFit = false;
+  private encodedReset = false;
+  private encodedCompleteSample = false;
   private available = false;
 
   static create(device: GPUDevice, options: PathGuidingOptions) {
@@ -41,7 +43,9 @@ export class WGPUPathGuiding {
     if (device.limits.maxStorageBuffersPerShaderStage < 10 ||
         device.limits.maxStorageBufferBindingSize < bindingBytes ||
         device.limits.maxBufferSize < bindingBytes ||
-        (sampleBytes && device.limits.maxComputeWorkgroupStorageSize < 16384)) return undefined;
+        (sampleBytes && (device.limits.maxComputeWorkgroupStorageSize < 16384 ||
+          device.limits.maxComputeWorkgroupSizeX < 256 ||
+          device.limits.maxComputeWorkgroupsPerDimension * 64 < (options.capacity ?? GUIDE_MAX_SAMPLES)))) return undefined;
     return new WGPUPathGuiding(device, options, sampleBytes, fieldBytes);
   }
 
@@ -86,9 +90,15 @@ export class WGPUPathGuiding {
       this.volumeGroups = bindings(this.volumeTrainer, GUIDE_FIELD_STRIDE);
     }
     this.ready = Promise.all([trainer.ready, this.volumeTrainer?.ready]).then(() => { this.available = true; });
+    void this.ready.catch(() => {});
   }
 
   get buffer() { return this.buffers[this.front]; }
+
+  get bytes() {
+    return this.buffers.reduce((sum, buffer) => sum + buffer.size, 0) +
+      (this.trainer?.bytes ?? 0) + (this.volumeTrainer?.bytes ?? 0);
+  }
 
   invalidate() {
     if (this.recording) this.reset = true;
@@ -96,18 +106,20 @@ export class WGPUPathGuiding {
 
   beginTrace(encoder: GPUCommandEncoder) {
     this.encodedFit = false;
-    if (!this.reset) return;
-    this.samplesUntilFit = this.interval = 1;
+    this.encodedCompleteSample = false;
+    this.encodedReset = this.reset;
+    if (!this.encodedReset) return;
     for (const buffer of this.buffers) {
       encoder.clearBuffer(buffer, 0, this.fieldBytes);
       this.clearSamples(encoder, buffer);
     }
-    this.reset = false;
   }
 
   encodeTraining(encoder: GPUCommandEncoder, completeSample: boolean, hasMedium: boolean) {
     const trainer = this.trainer;
-    if (!trainer || !this.available || !completeSample || --this.samplesUntilFit > 0) return;
+    if (!trainer || !this.available || !completeSample) return;
+    this.encodedCompleteSample = true;
+    if (!this.encodedReset && this.samplesUntilFit > 1) return;
     const source = this.buffer, destination = this.buffers[1 - this.front];
     encoder.copyBufferToBuffer(source, 0, destination, 0, this.fieldBytes);
     this.options.captureBatch?.(encoder, source, this.fieldBytes, this.sampleBytes);
@@ -118,6 +130,15 @@ export class WGPUPathGuiding {
   }
 
   submitted() {
+    if (this.encodedReset) {
+      this.reset = false;
+      this.interval = this.samplesUntilFit = 1;
+      this.encodedReset = false;
+    }
+    if (this.encodedCompleteSample) {
+      this.samplesUntilFit--;
+      this.encodedCompleteSample = false;
+    }
     if (!this.encodedFit) return;
     this.front = 1 - this.front;
     this.interval = Math.min(this.interval * 2, 32);

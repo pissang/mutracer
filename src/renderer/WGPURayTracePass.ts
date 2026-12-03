@@ -348,7 +348,7 @@ class WGPURayTracePass {
   private _pendingMaterialUpdate?: PendingMaterialUpdate;
   private _materialData: MaterialTable | WGPUBindlessMaterialData | undefined;
   private _bindless?: WGPUBindlessTextures;
-  private readonly _pathGuiding?: WGPUPathGuiding;
+  private _pathGuiding?: WGPUPathGuiding;
   private _retiredBindless = new Set<WGPUBindlessTextures>();
   private _disposed = false;
   private _maxTextureArrayBytes = DEFAULT_MAX_TEXTURE_ARRAY_BYTES;
@@ -1268,6 +1268,7 @@ class WGPURayTracePass {
   /** Runs only for a ready variant, without yielding, so tracing can start in this call. */
   private _installTraceVariant(variant: TraceVariant, pipelineInputs: string) {
     if (this.graphs.installShader(variant.graphKey)) {
+      this._pathGuiding?.invalidate();
       this.graphs.compilation={sourceBytes:variant.diagnostics.sourceBytes,sourceGenerationTimeMs:variant.diagnostics.sourceGenerationTimeMs,moduleCreationTimeMs:variant.diagnostics.moduleCreationTimeMs,totalTimeMs:variant.diagnostics.totalTimeMs};
       this._emissiveTriangles=this._collectEmissiveTriangles();
       this._updateLightSamplingData();
@@ -1328,7 +1329,7 @@ class WGPURayTracePass {
     const causticKey = this._causticKey, transport = this._transport;
     const {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, captureReflections} = shader;
     const causticGraphFlags = this._causticGraphFlags;
-    const pathGuiding = !causticKey && !constants.SPECTRAL && !transport &&
+    const pathGuiding = this._pathGuiding && !causticKey && !constants.SPECTRAL && !transport &&
       this._device.limits.maxStorageBuffersPerShaderStage >= 10 + Number(!!bindless) + Number(captureReflections)
       ? this._pathGuiding : undefined;
     const lightEmitter = lightTracing ? this._causticLight ??= new (getCausticsRuntime()!.WGPUCausticLightPass)(this._device) : undefined;
@@ -1351,7 +1352,7 @@ class WGPURayTracePass {
     let startedAt = 0;
     const compile = async () => {
       startedAt = shaderCompilationNow();
-      await pathGuiding?.ready;
+      if (pathGuiding) await pathGuiding.ready;
       // Both transports read the camera's packed graph parameters/programs from
       // group 0. Disable lit graph emission at every hit until emitter points can
       // evaluate it too; surface and unlit graph outputs remain enabled.
@@ -1494,12 +1495,12 @@ class WGPURayTracePass {
     const run = () => compile().then(
       () => {
         variant.status = 'ready';
-        this.graphs.compiled(variant.graphKey);
+        if (this._traceVariants.get(signature) === variant) this.graphs.compiled(variant.graphKey);
         finishDiagnostics('ready');
       },
       (error) => {
         finishDiagnostics('failed', getWebGPUErrorMessage(error));
-        if (this._disposed) return;
+        if (this._disposed || this._traceVariants.get(signature) !== variant) return;
         if (role === 'prefetch') this._failedPrefetch.add(signature);
         if (!bake && isWebGPUPipelineSpecializationFailure(error)) {
           // WebKit can accept a large WGSL module but fail while translating
@@ -1867,6 +1868,29 @@ class WGPURayTracePass {
     target.guideBuffer = guideBuffer;
     return target.bindGroup;
   }
+
+  setPathGuiding(options?: PathGuidingOptions) {
+    const next = options && WGPUPathGuiding.create(this._device, options);
+    if (!this._pathGuiding && !next) return false;
+    this._pathGuiding?.dispose();
+    this._pathGuiding = next;
+    for (const job of this._queuedCompiles.splice(0)) job.release();
+    this._traceVariants.clear();
+    this._failedPrefetch.clear();
+    this._requestedVariant = this._activeVariant = undefined;
+    this._activeInputs = undefined;
+    this._rayTracePipeline = undefined;
+    this._depthCompute = undefined;
+    this._rayTraceBindGroups = undefined;
+    this._canTraceOldGraph = false;
+    this._needsUpdateBindGroups = true;
+    for (const target of this._targetOutputs.values()) {
+      target.pipeline = target.bindGroup = target.guideBuffer = undefined;
+    }
+    return true;
+  }
+
+  getPathGuidingBytes() { return this._pathGuiding?.bytes ?? 0; }
 
   traceSubmitted() {
     this._activeVariant?.pathGuiding?.submitted();

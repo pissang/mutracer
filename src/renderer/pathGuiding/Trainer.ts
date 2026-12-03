@@ -79,6 +79,8 @@ export class GuideTrainer {
     });
   }
 
+  get bytes() { return this.workspace.size + this.dispatch.size; }
+
   bind({field, samples}: TrainerBindings) {
     return this.device.createBindGroup({layout: this.layout, entries: [
       {binding: 0, resource: {...field, size: GUIDE_FIELD_BYTES}},

@@ -41,7 +41,11 @@ try {
       bias: 'window.runPathGuidingBiasTests()',
       'bias-extended': 'window.runPathGuidingBiasTests(false, true)',
       'bias-online': 'window.runPathGuidingBiasTests(true)',
-      furnace: 'Promise.all(["webgpu", "webgl"].map(window.runPathGuidingWhiteFurnace))',
+      'bias-volume': 'window.runPathGuidingBiasTests(true, false, {}, true)',
+      'bias-volume-extended': 'window.runPathGuidingBiasTests(true, true, {}, true)',
+      'bias-options': 'window.runPathGuidingBiasTests(true, false, {guidedRR:true,incomingRadianceRIS:true,adaptiveAlpha:true})',
+      furnace: '(async () => [await window.runPathGuidingWhiteFurnace("webgpu"), await window.runPathGuidingWhiteFurnace("webgl"), await window.runPathGuidingWhiteFurnace("webgpu", "fixed"), await window.runPathGuidingWhiteFurnace("webgpu", "online")])()',
+      'public-toggle': 'window.runOpenPGLPublicToggle()',
       webgl: 'window.runPathGuidingWebGLFallback()',
       limits: 'window.runPathGuidingStorageLimitTest()'
     };

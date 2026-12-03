@@ -140,7 +140,7 @@ export async function runOpenPGLTraining(fixture: TrainingFixture) {
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
   const errors: string[] = [];
-  device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+  device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
   const capacity = Math.max(...fixture.batches.map(batch => batch.length));
   const trainer = new GuideTrainer(device, {capacity, maxSamplesPerLeaf: fixture.maxSamplesPerLeaf});
   const field = device.createBuffer({size: GUIDE_FIELD_BYTES,

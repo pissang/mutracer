@@ -2134,5 +2134,10 @@ export function makeWGPURenderTargets(canvas: HTMLCanvasElement | OffscreenCanva
     const target = makeWGPUAccumulationTarget(canvas, device, rayTracePass, surface, scratch, customJobs, traceQueue);
     return target;
   }, false, scratch);
-  return {...renderPipeline, getOIDNBufferGuides: () => getOIDNGuidePasses(scratch, device, true)};
+  return {
+    ...renderPipeline,
+    setPathGuiding: value => rayTracePass.setPathGuiding(value),
+    getSharedMemoryBytes: () => renderPipeline.getSharedMemoryBytes() + rayTracePass.getPathGuidingBytes(),
+    getOIDNBufferGuides: () => getOIDNGuidePasses(scratch, device, true)
+  };
 }

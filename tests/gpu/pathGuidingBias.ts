@@ -2,6 +2,7 @@ import {
   Camera, Engine, EnvironmentLight, Mesh, OpenPBRMaterial, Render, SphereLight, Texture,
   createPlaneGeometry, createSphereGeometry, getRecommendedDeviceDescriptor
 } from '../../src/main.js';
+import {openPGLGpuClock} from './openpglTiming.js';
 import {WebGLFullQuadPass} from '../../src/renderer/WebGLFullQuadPass.js';
 import {WGPURayTraceOutputPass} from '../../src/renderer/WGPURayTraceOutput.js';
 import {constants} from '../../src/renderer/webgl.js';
@@ -16,7 +17,7 @@ const SAMPLES = 512;
 const REPEATS = 16;
 const LUMA = [0.2126, 0.7152, 0.0722];
 
-function setupScene(engine: Engine, mixed: boolean, medium = false) {
+function setupScene(engine: Engine, mixed: boolean, medium = false, glossy = false) {
   const camera = new Camera({projection: 'orthographic', left: -0.9, right: 0.9, top: 0.9, bottom: -0.9});
   camera.position = [0, 0, 5];
   camera.lookAt([0, 0, 0]);
@@ -44,7 +45,7 @@ function setupScene(engine: Engine, mixed: boolean, medium = false) {
     emitter.transform[10] = -1;
     emitter.position = [1.65, 0.5, 1.1];
     const blocker = new Mesh(createSphereGeometry(24, 12), new OpenPBRMaterial({
-      baseColor: [0.17, 0.35, 0.59], specularRoughness: 0.65
+      baseColor: [0.17, 0.35, 0.59], specularRoughness: glossy ? 0.18 : 0.65, baseMetalness: glossy ? 1 : 0
     }));
     blocker.transform[0] = blocker.transform[5] = blocker.transform[10] = 0.34;
     blocker.position = [1.05, -0.35, 0.5];
@@ -123,7 +124,7 @@ function useFullPrecisionResolve() {
   };
 }
 
-export async function runPathGuidingBiasTests(online = false, extended = false) {
+export async function runPathGuidingBiasTests(online = false, extended = false, options: PathGuidingOptions = {}, medium = false) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
@@ -134,11 +135,13 @@ export async function runPathGuidingBiasTests(online = false, extended = false) 
   device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
   try {
     const results = [];
-    for (const [mixed, bounces, directLightCandidates] of [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const) {
+    const scenarios = medium ? [[true, 6, 4]] as const : [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const;
+    for (const [mixed, bounces, directLightCandidates] of scenarios) {
       const tests = [false, true].map(guided => {
         const engine = new Engine({canvas: document.createElement('canvas'), device});
-        if (guided) internalPathGuiding.set(engine, online ? {} : {fixedField: fixture.surface});
-        setupScene(engine, mixed);
+        if (medium) internalPathGuiding.set(engine, {...options, volume: guided});
+        else if (guided) internalPathGuiding.set(engine, online ? options : {fixedField: fixture.surface});
+        setupScene(engine, mixed, medium);
         const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
           bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});
         return {engine, render};
@@ -165,7 +168,7 @@ export async function runPathGuidingBiasTests(online = false, extended = false) 
           }
         }
         const full = compare(image, critical);
-        results.push({scene: mixed ? 'mixed' : 'white furnace', bounces, directLightCandidates, fingerprints,
+        results.push({scene: medium ? 'scattering material' : mixed ? 'mixed' : 'white furnace', bounces, directLightCandidates, fingerprints,
           image: full, roi: compare(roi, critical), expectedUnitMean: mixed ? undefined : Math.abs(full.guided - 1) < 0.005});
       } finally {
         for (const {engine, render} of tests) { render.dispose(); engine.dispose(); }
@@ -176,9 +179,10 @@ export async function runPathGuidingBiasTests(online = false, extended = false) 
   } finally { restoreResolve(); device.destroy(); }
 }
 
-export async function runPathGuidingWhiteFurnace(backend: 'webgpu' | 'webgl') {
+export async function runPathGuidingWhiteFurnace(backend: 'webgpu' | 'webgl', mode: 'off' | 'fixed' | 'online' = 'off') {
   const restoreResolve = useFullPrecisionResolve();
-  const engine = new Engine({canvas: document.createElement('canvas'), backend});
+  const engine = new Engine({canvas: document.createElement('canvas'), backend, pathGuiding: mode === 'online'});
+  if (mode === 'fixed') internalPathGuiding.set(engine, {fixedField: fixture.surface});
   const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
     samplingPattern: 'random', clamping: 0, maxTiles: 1});
   try {
@@ -195,7 +199,7 @@ export async function runPathGuidingWhiteFurnace(backend: 'webgpu' | 'webgl') {
     const standardError = Math.sqrt(estimates.reduce((sum, x) => sum + (x - average) ** 2, 0) /
       (estimates.length * (estimates.length - 1)));
     const margin95 = 2.131 * standardError;
-    return {backend, format: 'rgba32float', samples: SAMPLES, repeats: REPEATS, mean: average, standardError,
+    return {backend, mode, format: 'rgba32float', samples: SAMPLES, repeats: REPEATS, mean: average, standardError,
       margin95, passed: Math.abs(average - 1) <= margin95, estimates};
   } finally { render.dispose(); engine.dispose(); restoreResolve(); }
 }
@@ -212,8 +216,7 @@ export async function runPathGuidingWebGLFallback() {
   try {
     for (const enabled of [false, false, true]) {
       current = [];
-      const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgl'});
-      if (enabled) internalPathGuiding.set(engine, {fixedField: fixture.surface});
+      const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgl', pathGuiding: enabled});
       setupScene(engine, true);
       const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
         samplingPattern: 'sobol', maxTiles: 1});
@@ -274,7 +277,7 @@ export async function runOpenPGLOnlineSmoke() {
   const engine = new Engine({canvas: document.createElement('canvas'), device});
   const staged: GPUBuffer[] = [];
   const errors: string[] = [];
-  device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+  device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
   internalPathGuiding.set(engine, {
     capacity: 8192,
     captureBatch(encoder, source, offset) {
@@ -326,7 +329,8 @@ export async function runOpenPGLExtensions() {
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
   const errors: string[] = [];
-  device.addEventListener('uncapturederror', event => errors.push(event.error.message));
+  device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
+  const clock = openPGLGpuClock(device);
   const capacity = 16384;
   const captureMaximum = 4;
   async function capture(options: Partial<PathGuidingOptions>, medium: boolean, samples = 16) {
@@ -341,7 +345,7 @@ export async function runOpenPGLExtensions() {
         captures.push(target);
       }
     });
-    setupScene(engine, true, medium);
+    setupScene(engine, true, medium, true);
     const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 6, maxTiles: 1,
       directLightCandidates: 4, bevel: false, clamping: 0, samplingPattern: 'random'});
     try {
@@ -350,11 +354,13 @@ export async function runOpenPGLExtensions() {
       if (engine.lastError) throw engine.lastError;
       if (warm.samples !== 1) throw new Error('Warm capture failed');
       for (const buffer of captures.splice(0)) buffer.destroy();
-      setupScene(engine, true, medium);
+      setupScene(engine, true, medium, true);
       const started = performance.now();
+      clock.start();
       const result = await render.converge({samples, sampleSequenceOffset: 8192, samplesPerBatch: 8, timeoutMs: 30000});
       await device.queue.onSubmittedWorkDone();
       const elapsedMs = performance.now() - started;
+      const timing = await clock.finish();
       if (engine.lastError) throw engine.lastError;
       if (result.samples !== samples) throw new Error('Extension capture incomplete');
       const raw = (await render.readPixels('hdr')).data;
@@ -370,7 +376,7 @@ export async function runOpenPGLExtensions() {
         }
         buffer.unmap();
       }
-      return {samples, image, elapsedMs, volumeSamples, raw};
+      return {samples, image, elapsedMs, volumeSamples, raw, ...timing};
     } finally {
       for (const buffer of captures) buffer.destroy();
       render.dispose();
@@ -406,10 +412,46 @@ export async function runOpenPGLExtensions() {
         }));
       }
       const {raw, ...summary} = candidate;
-      rows.push({mode, ...summary, baselineMs: baseline.elapsedMs,
-        baselineRmse: score(baseline.raw, reference.raw), candidateRmse: score(raw, reference.raw)});
+      const budgetSamples = Math.max(1, Math.round(baseline.samples * baseline.gpuMs / candidate.gpuMs));
+      const budget = budgetSamples === candidate.samples ? candidate : await capture(settings, medium, budgetSamples);
+      rows.push({mode, ...summary, baselineMs: baseline.elapsedMs, baselineGpuMs: baseline.gpuMs,
+        baselineRmse: score(baseline.raw, reference.raw), candidateRmse: score(raw, reference.raw),
+        equalTime: {samples: budget.samples, gpuMs: budget.gpuMs, rmse: score(budget.raw, reference.raw),
+          ratio: budget.gpuMs / baseline.gpuMs}});
     }
     if (errors.length) throw new Error(errors.join('\n'));
     return rows;
-  } finally { device.destroy(); }
+  } finally { clock.dispose(); device.destroy(); }
+}
+
+export async function runOpenPGLPublicToggle() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
+  const engine = new Engine({canvas: document.createElement('canvas'), device});
+  const render = new Render(engine, {width: 24, height: 24, bounces: 4,
+    bevel: false, clamping: 0, samplingPattern: 'sobol', maxTiles: 1});
+  try {
+    setupScene(engine, true);
+    const fingerprints: string[] = [];
+    const images: Uint32Array[] = [];
+    for (const options of [false, {capacity: 8192, volume: false}, false] as const) {
+      engine.pathGuiding = options;
+      const result = await render.converge({samples: 4, sampleSequenceOffset: 231, timeoutMs: 30000});
+      const fp = engine.getDiagnostics()?.shaderCompilation?.modules[0]?.sourceFingerprint;
+      if (result.samples !== 4 || !fp || engine.lastError) throw engine.lastError ?? new Error('Path guiding toggle failed');
+      fingerprints.push(fp);
+      const {data} = await render.readPixels('hdr');
+      images.push(new Uint32Array(data.buffer, data.byteOffset, data.length));
+    }
+    if (fingerprints[0] === fingerprints[1] || fingerprints[0] !== fingerprints[2] ||
+        images[0].some((value, i) => value !== images[2][i])) {
+      throw new Error('Path guiding did not switch back to the baseline');
+    }
+    return {fingerprints, disabledImagesBitwiseEqual: true};
+  } finally {
+    render.dispose();
+    engine.dispose();
+    device.destroy();
+  }
 }

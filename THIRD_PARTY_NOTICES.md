@@ -67,6 +67,13 @@ row-normalized values with 16-bit row minimum/maximum headers. Encoded rows
 are stored as reversible differences from the preceding row, then Base64. The upstream
 project has no NOTICE file.
 
+## Intel Open Path Guiding Library
+
+The WGSL path-guiding code and Henyey–Greenstein fit coefficients adapt
+[OpenPGL](https://github.com/OpenPathGuidingLibrary/openpgl/tree/6a759d09b186d69085e958a526e365444a4c366c).
+Copyright 2020 Intel Corporation. Apache License 2.0
+([license](./LICENSES/Apache-2.0.txt), [attribution](./LICENSES/OpenPGL-NOTICE.txt)).
+
 ## GLSL-PathTracer
 
 The PCG random number generator in the `rand` shader chunks, and parts of the

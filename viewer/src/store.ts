@@ -54,6 +54,7 @@ export interface Settings {
   maxSamples: number;
   bounces: number;
   caustics: boolean;
+  pathGuiding: boolean;
   causticLightTracing:boolean;
   causticPhotonMapping:boolean;
   resolutionScale: number;
@@ -139,6 +140,7 @@ export const DEFAULT_SETTINGS: Settings = {
   maxSamples: 64,
   bounces: 6,
   caustics: false,
+  pathGuiding: false,
   causticLightTracing:true,causticPhotonMapping:false,
   resolutionScale: 0.5,
   displayUpscale: true,
@@ -392,6 +394,7 @@ function validateSettings(settings: Settings): Settings {
   return {
     ...settings,
     caustics: settings.caustics === true,
+    pathGuiding: settings.pathGuiding === true,
     causticLightTracing: settings.causticLightTracing===true,causticPhotonMapping:settings.causticPhotonMapping===true,
     output: settings.output === 'shadow' ? 'final' : settings.output,
     lighting: settings.lighting === 'studio' ? 'studio' : 'environment',

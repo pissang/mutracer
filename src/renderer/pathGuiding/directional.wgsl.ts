@@ -304,11 +304,26 @@ fn estimateDistances(lane: u32, base: u32, n: u32, count: u32, reset: bool) {
 }
 
 // OpenPGL uses Embree's orthonormal frame for the projected split statistics.
+// https://github.com/OpenPathGuidingLibrary/openpgl/blob/6a759d09b186d69085e958a526e365444a4c366c/third-party/embreeSrc/common/math/linearspace3.h
 fn splitFrame(mu: vec3f) -> mat3x3f {
   let a = vec3f(0.0, mu.z, -mu.y);
   let b = vec3f(-mu.z, 0.0, mu.x);
   let x = normalize(select(b, a, dot(a, a) > dot(b, b)));
   return mat3x3f(x, normalize(cross(mu, x)), mu);
+}
+
+fn tangentLog(direction: vec3f) -> vec2f {
+  let angle = acos(clamp(direction.z, -1.0, 1.0));
+  let sine = sin(angle);
+  if (angle <= 0.0 || abs(sine) <= EPSILON) { return vec2f(0.0); }
+  return direction.xy * (angle / sine);
+}
+
+fn tangentExp(offset: vec2f) -> vec3f {
+  let squared = dot(offset, offset);
+  if (squared <= EPSILON) { return vec3f(0.0, 0.0, 1.0); }
+  let angle = sqrt(squared);
+  return vec3f(offset * (sin(angle) / angle), cos(angle));
 }
 
 fn secondMoments(p: vec2f) -> vec3f {
@@ -357,17 +372,17 @@ fn splitComponent(index: u32) -> bool {
   let squared = dot(eigenvector, eigenvector);
   if (squared > EPSILON) { eigenvector *= inverseSqrt(squared); }
   let offset = eigenvector * eigenvalue * 0.5;
-  let z = sqrt(max(0.0, 1.0 - dot(offset, offset)));
+  let local = tangentExp(offset);
   let frame = splitFrame(first.mean);
-  let cosine = first.cosine / max(1e-8, z);
+  let cosine = first.cosine / max(1e-8, abs(local.z));
   first.weight *= 0.5;
   first.distanceWeight *= 0.5;
   first.moments = vec4f(0.0);
   first.errorSum = 0.0;
   first.errorCount = 0.0;
   var second = first;
-  setDirection(&first, frame * vec3f(offset, z), cosine);
-  setDirection(&second, frame * vec3f(-offset, z), cosine);
+  setDirection(&first, frame * local, cosine);
+  setDirection(&second, frame * vec3f(-local.xy, local.z), cosine);
   let mass = first.previous.w * 0.5;
   first.previous = vec4f(first.mean * (first.cosine * mass), mass);
   second.previous = vec4f(second.mean * (second.cosine * mass), mass);
@@ -453,8 +468,8 @@ fn mergeComponents() {
     merged.distanceWeight = a.distanceWeight + b.distanceWeight;
     merged.previous = a.previous + b.previous;
     let frame = transpose(splitFrame(merged.mean));
-    let covA = a.moments.xyz / max(a.moments.w, EPSILON) + secondMoments((frame * a.mean).xy);
-    let covB = b.moments.xyz / max(b.moments.w, EPSILON) + secondMoments((frame * b.mean).xy);
+    let covA = a.moments.xyz / max(a.moments.w, EPSILON) + secondMoments(tangentLog(frame * a.mean));
+    let covB = b.moments.xyz / max(b.moments.w, EPSILON) + secondMoments(tangentLog(frame * b.mean));
     let total = a.moments.w + b.moments.w;
     merged.moments = vec4f((covA * x + covB * y) * total, total);
     merged.errorCount = x * a.errorCount + y * b.errorCount;

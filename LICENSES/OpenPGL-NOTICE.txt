@@ -1,0 +1,14 @@
+Intel Open Path Guiding Library (OpenPGL)
+Copyright 2020 Intel Corporation
+
+MuTracer adapts the KD-tree builder, parallax-aware von Mises–Fisher
+distribution and fitting, path-segment sample preparation, phase-function
+coefficients and guided Russian roulette to WebGPU. Licensing and
+attribution follow the upstream source at commit
+6a759d09b186d69085e958a526e365444a4c366c.
+
+Portions of the directional frame construction derive from Embree code
+included with OpenPGL. Copyright 2009-2021 Intel Corporation.
+
+Licensed under the Apache License, Version 2.0.
+See Apache-2.0.txt in this directory.

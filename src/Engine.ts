@@ -25,6 +25,7 @@ import { canUseBvhWorker, BvhWorkerPool, resolveBvhWorkerCount } from './rendere
 import { DEFAULT_MAX_TEXTURE_ARRAY_BYTES } from './renderer/MaterialTable.js';
 import { packDepthSampleArea, type DepthSampleArea } from './renderer/depthQuery.js';
 import {internalPathGuiding} from './renderer/WGPUPathGuiding.js';
+import {normalizePathGuiding, type PathGuidingOptions} from './renderer/pathGuiding/options.js';
 import { makeWGPURenderTargets } from './renderer/WGPURenderingPipeline.js';
 import type { WebGLDevice as WebGLRenderer } from './renderer/webgl.js';
 import type { RenderPipeline, RenderTarget } from './renderer/renderPipeline.js';
@@ -59,6 +60,8 @@ export interface EngineParams {
   /** Backend selection. Default auto, with WebGL fallback loaded during init only when selected. webgpu requires WebGPU. */ backend?: 'auto' | 'webgpu' | 'webgl';
   /** Caller-owned WebGPU device. Default undefined uses a shared device. Implies webgpu; incompatible with webgl. */ device?: GPUDevice;
   /** Material texture bindings. Default atlas; auto tries WebGPU bindless textures and falls back to atlas when unavailable. Fixed at construction. */ textureBinding?: 'atlas' | 'auto';
+  /** Experimental WebGPU path guiding. Default false. See {@link PathGuidingOptions}. */
+  pathGuiding?: boolean | PathGuidingOptions;
   /** WebGPU shader prefetch for interactive material editing. `editing` prepares every material lobe and a material graph interpreter in the background. On D3D12 and Metal, eligible work starts at device initialization and reuses prepared kernels across scenes within their supported capacities and render settings. A ready variant serves material/graph edits until the settled scene's lean variant replaces it. Costs background compiles and temporary slower sampling. Default off. Fixed at construction. */ shaderPrefetch?: 'off' | 'editing';
 }
 /** Material-atlas device limits. */
@@ -157,6 +160,7 @@ export default class Engine {
   private _backendChoice: NonNullable<EngineParams['backend']>;
   private readonly _textureBinding: 'atlas' | 'auto';
   private readonly _shaderPrefetch: 'off' | 'editing';
+  private _pathGuiding: false | Required<PathGuidingOptions>;
   private _initPromise?: Promise<EngineInfo>;
   private _info?: EngineInfo;
   private _pipelineInitError?: Error;
@@ -211,6 +215,7 @@ export default class Engine {
     if (params.device && params.backend === 'webgl') throw new Error('A supplied GPUDevice cannot use the webgl backend.');
     this._suppliedDevice = params.device;
     this._textureBinding = params.textureBinding ?? 'atlas';
+    this._pathGuiding = normalizePathGuiding(params.pathGuiding);
     this._shaderPrefetch = params.shaderPrefetch ?? 'off';
     this._ownsDeviceSelection = !params.device;
     this._backendChoice = params.device ? 'webgpu' : params.backend ?? 'auto';
@@ -237,6 +242,22 @@ export default class Engine {
     })();
   }
   /** Initialization info. Default undefined until init resolves. */ get info() { return this._info; }
+  /** Experimental WebGPU path guiding, shared by this engine's renders. Default false.
+   * Set true for defaults or supply options. Changing it restarts accumulation
+   * and training. WebGL 2 ignores it.
+   */
+  get pathGuiding(): false | PathGuidingOptions { return this._pathGuiding && {...this._pathGuiding}; }
+  set pathGuiding(value: boolean | PathGuidingOptions) {
+    const next = normalizePathGuiding(value);
+    if (JSON.stringify(next) === JSON.stringify(this._pathGuiding)) return;
+    this._pathGuiding = next;
+    if (this._pipeline?.setPathGuiding?.(next || undefined)) {
+      this._sceneRevision++;
+      this._temporalGlobalRevision++;
+      this._upload();
+    }
+  }
+
   /** Active backend. Default undefined until initialization completes. */ get backend() { return this._info?.backend; }
   /** GPU device. Default undefined before initialization and on WebGL. */ get device() { return this._gpuDevice; }
   /** Subscribes to shared progress/errors/device loss; returns unsubscribe. */
@@ -470,7 +491,8 @@ export default class Engine {
           this._gpuAdapterInfo = gpuAdapterInfo ?? undefined;
           this._gpuDevice = gpuDevice;
           this._pipeline = makeWGPURenderTargets(this.display.canvas, gpuDevice, {
-            presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, shaderPrefetch: this._shaderPrefetch, pathGuiding: internalPathGuiding.get(this)
+            presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, shaderPrefetch: this._shaderPrefetch,
+            pathGuiding: internalPathGuiding.get(this) ?? (this._pathGuiding || undefined)
           });
           this._watchDevice(gpuDevice);
           gpuCreated = true;

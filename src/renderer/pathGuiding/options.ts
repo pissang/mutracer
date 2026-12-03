@@ -1,0 +1,57 @@
+import {GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_PER_LEAF} from './layout.js';
+
+/** Experimental options for learning and sampling a world-space light distribution on WebGPU. */
+export interface PathGuidingOptions {
+  /** Fraction of eligible continuation directions drawn from the field, in [0, 1). Default 0.5. */
+  probability?: number;
+  /** Also guide rough reflective materials. Default true. */
+  glossy?: boolean;
+  /** Minimum specular roughness for glossy guiding, in [0, 1]. Default 0.05. */
+  roughnessThreshold?: number;
+  /** Train and sample a separate field inside scattering materials. Default true. */
+  volume?: boolean;
+  /** Use the field's radiance estimate to set Russian roulette survival probability. Default false. */
+  guidedRR?: boolean;
+  /** Use the incoming radiance PDF to rank multiple direct-light candidates. Default false. */
+  incomingRadianceRIS?: boolean;
+  /** Reduce the guiding fraction on sparsely sampled or smooth glossy surfaces. Default false. */
+  adaptiveAlpha?: boolean;
+  /** Maximum stored samples per training batch, an integer in [1, 1048576]. Default 1048576. */
+  capacity?: number;
+  /** Split a spatial leaf when its positive sample count exceeds this threshold, an integer in [1, 1048576]. Default 32000. */
+  maxSamplesPerLeaf?: number;
+  /** Maximum spatial subdivision rounds per batch, an integer in [0, 32]. Default 32. */
+  maxSplitRounds?: number;
+  /** Maximum EM iterations per fit, an integer in [1, 100]. Default 100. */
+  emIterations?: number;
+}
+
+export function normalizePathGuiding(value: boolean | PathGuidingOptions = false): false | Required<PathGuidingOptions> {
+  if (value === false) return false;
+  const options = value === true ? {} : value;
+  const probability = options.probability ?? 0.5;
+  const roughnessThreshold = options.roughnessThreshold ?? 0.05;
+  if (!Number.isFinite(probability) || !(probability >= 0 && probability < 1)) throw new RangeError('Path guiding probability must be in [0, 1).');
+  if (!Number.isFinite(roughnessThreshold) || !(roughnessThreshold >= 0 && roughnessThreshold <= 1)) throw new RangeError('Path guiding roughnessThreshold must be in [0, 1].');
+  const integer = (key: 'capacity' | 'maxSamplesPerLeaf' | 'maxSplitRounds' | 'emIterations',
+    fallback: number, minimum: number, maximum: number) => {
+    const option = options[key] ?? fallback;
+    if (!Number.isInteger(option) || option < minimum || option > maximum) {
+      throw new RangeError(`Path guiding ${key} must be an integer in [${minimum}, ${maximum}].`);
+    }
+    return option;
+  };
+  return {
+    probability,
+    glossy: options.glossy ?? true,
+    roughnessThreshold,
+    volume: options.volume ?? true,
+    guidedRR: options.guidedRR ?? false,
+    incomingRadianceRIS: options.incomingRadianceRIS ?? false,
+    adaptiveAlpha: options.adaptiveAlpha ?? false,
+    capacity: integer('capacity', GUIDE_MAX_SAMPLES, 1, GUIDE_MAX_SAMPLES),
+    maxSamplesPerLeaf: integer('maxSamplesPerLeaf', GUIDE_SAMPLES_PER_LEAF, 1, GUIDE_MAX_SAMPLES),
+    maxSplitRounds: integer('maxSplitRounds', GUIDE_MAX_DEPTH, 0, GUIDE_MAX_DEPTH),
+    emIterations: integer('emIterations', 100, 1, 100)
+  };
+}

@@ -67,6 +67,8 @@ const mocks = vi.hoisted(() => {
     setReflectedMetalGuides() {}
     useTarget() {}
     setQuality(_options: {caustics?: {photonMapping?: boolean | object}}) {}
+    traceSubmitted() {}
+    getPathGuidingBytes() { return 0; }
     updatePipeline() {}
     isCompilingShader() { return false; }
     isPipelineReady() { return true; }

@@ -867,6 +867,7 @@ export class WebEngine implements ViewerEngine {
       this.nativeKey.updateMatrixWorld();
     }
     this.engine.bvhBuilder = s.bvhBuilder;
+    if (changed('pathGuiding') && !(this.engine instanceof NativeRenderHost)) this.engine.pathGuiding = s.pathGuiding;
     r.aovs = this.preview.aovs = VIEWER_AOVS.filter(kind => kind === s.output);
     r.maxSamples = s.maxSamples; r.bounces = s.bounces; r.resolutionScale = renderResolutionScale(s, display.canvas.height);
     this.configureUpscale(s);

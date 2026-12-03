@@ -31,6 +31,7 @@ export interface RenderTarget extends TargetPipeline {
 }
 export interface RenderPipeline {
   getSharedMemoryBytes(): number;
+  setPathGuiding?(options?: import('./pathGuiding/options.js').PathGuidingOptions): boolean;
   getOIDNBufferGuides?(): ReturnType<typeof import('./WGPUOIDNGuides.js').getOIDNGuidePasses>;
   createTarget(label: string): RenderTarget;
   releaseTarget(target: RenderTarget): void;

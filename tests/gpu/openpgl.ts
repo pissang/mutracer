@@ -82,7 +82,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       return {relativeL1, integral, histogramL1};
     });
     readback.unmap();
-    return {adapter: adapter.info, rows};
+    return {adapter: (adapter as GPUAdapter & {info?: GPUAdapterInfo}).info, rows};
   } finally {
     device.destroy();
   }

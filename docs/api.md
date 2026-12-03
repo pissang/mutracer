@@ -8,7 +8,7 @@ See [progressive rendering](./progressive-rendering.md) for complete examples.
 
 ## Engine
 
-`new Engine({canvas?, backend?, device?, textureBinding?, shaderPrefetch?})` manages the device and one GPU
+`new Engine({canvas?, backend?, device?, textureBinding?, shaderPrefetch?, pathGuiding?})` manages the device and one GPU
 scene. `scene` and `camera` default to undefined. Assign them and call
 `update()` to commit edits before rendering; see [updates](./updates.md).
 
@@ -19,6 +19,7 @@ scene. `scene` and `camera` default to undefined. Assign them and call
 | `backend` | `'auto'` | Automatic WebGPU/WebGL selection; `'webgpu'` requires WebGPU; `'webgl'` forces WebGL 2. WebGL code loads during `init()` only when selected; loading failures reject initialization |
 | `textureBinding` | `'atlas'` | Constructor-only; `'auto'` tries experimental WebGPU bindless textures, with atlas fallback; see [texture bindings](#texture-bindings) |
 | `shaderPrefetch` | `'off'` | Constructor-only; `'editing'` prepares material/graph editing shaders in the background, starting at device initialization where supported; see [editing prefetch](./updates.md#editing-prefetch) for reuse, capacities and costs |
+| `pathGuiding` | `false` | Experimental WebGPU path guiding shared by the engine's renders. See [path guiding](#path-guiding) |
 | `bvhBuilder` | `'builtin'` | JavaScript or `'tinybvh'` WebAssembly |
 | `bvhWorkerCount` | `'auto'` | Hardware concurrency minus one, clamped 1–4; or positive integer |
 | `bvhLayout` | `'bvh2'` | Static TinyBVH layout; see [BVH](./bvh.md) |
@@ -46,6 +47,36 @@ Events are `progress` (`{stage: 'device' | 'bvh' | 'shaders', progress}`),
 `error` (`Error`), and `devicelost` (`{reason, recovering}`). Each error object
 is reported once; console errors are deduplicated by message. Invalid light
 values are clamped and reported while rendering continues.
+
+### Path guiding
+
+Use `new Engine({pathGuiding: true})` to enable experimental path guiding.
+Set `engine.pathGuiding = false` to disable it. Changing this setting restarts
+accumulation and training. Renders attached to the same engine share the field.
+Camera moves and accumulation resets reuse it. Scene edits rebuild it.
+The viewer switch is under **Render → Quality**.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `probability` | `0.5` | Fraction of eligible continuation directions drawn from the field, in [0, 1) |
+| `glossy` | `true` | Also guide rough reflective surfaces, including metals |
+| `roughnessThreshold` | `0.05` | Minimum specular roughness for glossy guiding, in [0, 1] |
+| `volume` | `true` | Guide scattering inside transmissive and subsurface materials |
+| `guidedRR` | `false` | Use the learned radiance to set Russian roulette survival probability |
+| `incomingRadianceRIS` | `false` | Use the learned incoming radiance PDF to rank multiple direct-light candidates |
+| `adaptiveAlpha` | `false` | Draw fewer guide directions on sparsely sampled or smooth glossy surfaces |
+| `capacity` | `1048576` | Stored samples per batch. Lower values reduce GPU memory use and can discard training samples |
+| `maxSamplesPerLeaf` | `32000` | Positive samples per spatial leaf before it can split |
+| `maxSplitRounds` | `32` | Maximum spatial subdivision rounds per batch |
+| `emIterations` | `100` | Maximum fitting iterations per region and pass |
+
+Training adds GPU time and uses approximately 100 MiB of additional shared
+GPU memory at the defaults. Savings in render noise depend on the scene and
+sample budget. WebGL 2, WebGPU devices with insufficient compute or storage limits, and
+transport variants for spectral dispersion or caustic estimation use the
+standard sampler. Surface guiding applies to opaque, reflective BSDFs.
+See the [OpenPGL design note](./technical/openpgl-guiding.md) for the algorithm
+and its limits.
 
 ### Texture bindings
 
