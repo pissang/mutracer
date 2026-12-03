@@ -82,7 +82,12 @@ fn radiance_cache_shares_across_targets_and_stops_at_cutoff() {
         let gpu = &engine.inner.gpu;
         let bytes = || gpu.queue.read_buffer(&gpu.device, warm.slice(..)).unwrap();
         let trained = bytes();
-        assert!(trained.iter().any(|&v| v != 0));
+        let cell_bytes = crate::layout::radiance_cache::CELL_BYTES as usize;
+        assert!(
+            trained
+                .chunks_exact(cell_bytes)
+                .any(|cell| cell[4..8] != [0; 4])
+        );
         refine_to(&engine, &preview, 9);
         assert_eq!(trained, bytes(), "the ninth sample updated the table");
 
@@ -95,8 +100,28 @@ fn radiance_cache_shares_across_targets_and_stops_at_cutoff() {
             },
         )
         .unwrap();
+        let inject_replay = backend == Backend::Hardware
+            && gpu.info.backend == wgpu::Backend::Metal
+            && gpu.queue.observed.available();
+        let repairs_before = gpu.recovery_test.lock().unwrap().repairs;
+        if inject_replay {
+            gpu.recovery_test.lock().unwrap().silent_sample = Some(0);
+        }
         refine_to(&engine, &final_render, 1);
+        final_render.read_pixels(PixelKind::Hdr).unwrap();
         assert_eq!(table(&final_render).unwrap(), warm);
+        if inject_replay {
+            assert!(gpu.recovery_test.lock().unwrap().repairs > repairs_before);
+            let replayed = bytes();
+            for (before, after) in trained
+                .chunks_exact(cell_bytes)
+                .zip(replayed.chunks_exact(cell_bytes))
+            {
+                if before[4..8] != [0; 4] {
+                    assert_eq!(before[4..8], after[4..8], "replay lost a trained cache key");
+                }
+            }
+        }
 
         let isolated = Render::new(
             &engine,

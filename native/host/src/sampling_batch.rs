@@ -379,6 +379,9 @@ impl Prepared {
         } = &mut *state;
         std::mem::swap(bindings, standby);
         state.mirror_pending = !self.mirrored;
+        if let Some(cache) = target.cache_for_sample(self.start) {
+            cache.record_submission();
+        }
         scene.gpu.queue.submit([self.command]);
         let mut batch = completion.finish();
         batch.deadline = Some(begun + std::time::Duration::from_secs(30));
@@ -724,6 +727,9 @@ impl GpuScene {
                 partial,
             );
             let command = encoder.finish();
+            if let Some(cache) = target.cache_for_sample(first) {
+                cache.record_submission();
+            }
             self.gpu.queue.submit([command]);
             #[cfg(test)]
             {

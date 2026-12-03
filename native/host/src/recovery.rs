@@ -177,6 +177,7 @@ impl GpuScene {
                         drop(pass);
                         if let Some(cache) = target.cache_for_sample(sample) {
                             cache.update(&mut encoder, None);
+                            cache.record_submission();
                         }
                     }
                     queue.submit([encoder.finish()]);

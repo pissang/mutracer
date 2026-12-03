@@ -464,6 +464,7 @@ pub struct Checkpoint {
     native: Mutex<native_completion::Batch>,
     complete: std::sync::atomic::AtomicBool,
     copies: Vec<(wgpu::Buffer, Option<wgpu::Buffer>)>,
+    cache: Option<radiance_cache::Snapshot>,
     pub(crate) flag: wgpu::Buffer,
     #[cfg(target_os = "macos")]
     pub(super) shared: Option<SharedFlag>,
@@ -571,15 +572,20 @@ impl Checkpoint {
                 (original, Some(snapshot))
             })
             .collect();
-        if start != 0 {
+        let cache = target
+            .cache_for_sample(start)
+            .map(|cache| cache.snapshot(device, &mut encoder));
+        let recorded = start != 0 || cache.is_some();
+        if recorded {
             scene.gpu.queue.submit([encoder.finish()]);
         }
         Self {
             start,
             captured: std::time::Instant::now(),
             native: Mutex::new(recording.finish()),
-            complete: std::sync::atomic::AtomicBool::new(start == 0),
+            complete: std::sync::atomic::AtomicBool::new(!recorded),
             copies,
+            cache,
             flag,
             #[cfg(target_os = "macos")]
             shared,
@@ -612,6 +618,7 @@ impl Checkpoint {
     fn restore(
         &self,
         scene: &GpuScene,
+        target: &Target,
         deadline: std::time::Instant,
     ) -> Result<native_completion::Batch> {
         self.native
@@ -632,6 +639,9 @@ impl Checkpoint {
             } else {
                 encoder.clear_buffer(original, 0, None);
             }
+        }
+        if let (Some(cache), Some(snapshot)) = (target.cache_for_sample(self.start), &self.cache) {
+            cache.restore(snapshot, &mut encoder);
         }
         encoder.clear_buffer(&self.flag, 0, None);
         scene.gpu.queue.submit([encoder.finish()]);
@@ -729,7 +739,7 @@ pub fn repair(
             if retries >= crate::recovery::MAX_RETRIES || std::time::Instant::now() >= deadline {
                 return Err("Checkpoint repair exceeded its bound".into());
             }
-            let restored = checkpoint.restore(scene, deadline)?;
+            let restored = checkpoint.restore(scene, target, deadline)?;
             if let Err(error) = restored.require_success("checkpoint restoration") {
                 if restored.failure_kind() == FailureKind::Unrecoverable {
                     return Err(error);
@@ -740,11 +750,6 @@ pub fn repair(
                 }
                 retries += 1;
                 continue;
-            }
-            // A shared table can receive writes from other renders between
-            // checkpoints. Discard it instead of restoring an obsolete copy.
-            if let Some(cache) = target.cache_for_sample(checkpoint.start) {
-                cache.clear(&scene.gpu);
             }
             let mut cursor = checkpoint.start;
             let mut retry = false;

@@ -2166,6 +2166,9 @@ impl GpuScene {
                     t.resolve(&mut encoder);
                 }
             }
+            if let Some(cache) = cache {
+                cache.record_submission();
+            }
             queue.submit([encoder.finish()]);
             #[cfg(test)]
             {
