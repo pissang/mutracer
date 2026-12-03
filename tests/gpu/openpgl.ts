@@ -3,10 +3,52 @@ import {packGuideField} from '../../src/renderer/pathGuiding/layout.js';
 import {guideQuerySource} from '../../src/renderer/pathGuiding/query.wgsl.js';
 import fixture from '../fixtures/openpgl/surface.json';
 import probes from '../fixtures/openpgl/probes.json';
-import {runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining} from './openpglTraining.js';
+import {runOpenPGLFluence, runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining} from './openpglTraining.js';
 import * as gates from './pathGuidingBias.js';
 
-async function runOpenPGLQuery() {
+const queryPositions = [[-0.75, 0, 0], [0.75, 0.12, -0.08], [0, 0, 0]];
+const queryNormals = [[0, 0, 1], [0, 0.6, 0.8], [0, 1, 0]];
+const probeCount = 256;
+const normalization = (k: number) => k < 0.001 ? 1 / (4 * Math.PI) : k / (-2 * Math.PI * Math.expm1(-2 * k));
+
+function truncatedReference(group: number, cutoff: number) {
+  const position = queryPositions[group], normal = queryNormals[group];
+  const {nodes, regions} = fixture.surface;
+  let node = nodes[0];
+  while (node.region === undefined) {
+    node = nodes[node.left! + Number(position[node.axis!] >= node.split!)];
+  }
+  const region = regions[node.region];
+  const cosineKappa = 2.18853;
+  const products = region.components.map(component => {
+    const shifted = component.direction.map((value, i) => value * component.distance + region.pivot[i] - position[i]);
+    const length = Math.hypot(...shifted);
+    const mean = component.distance > 0 && length > 1.1920929e-7 ? shifted.map(value => value / length) : component.direction;
+    const natural = mean.map((value, i) => value * component.kappa + normal[i] * cosineKappa);
+    const kappa = Math.hypot(...natural);
+    const direction = kappa < 0.001 ? mean : natural.map(value => value / kappa);
+    const scale = normalization(kappa);
+    const mass = component.weight * normalization(component.kappa) * normalization(cosineKappa) *
+      Math.exp(kappa - component.kappa - cosineKappa) / scale;
+    return {direction, kappa, mass, scale};
+  });
+  const threshold = cutoff * Math.max(...products.map(component => component.mass));
+  const retained = products.filter(component => component.mass >= threshold);
+  const total = retained.reduce((sum, component) => sum + component.mass, 0);
+  const pdfs = Array.from({length: probeCount}, (_, i) => {
+    const z = 1 - (i + 0.5) * 2 / probeCount;
+    const angle = i * 2.399963229728653;
+    const radius = Math.sqrt(1 - z * z);
+    const direction = [radius * Math.cos(angle), radius * Math.sin(angle), z];
+    return retained.reduce((sum, component) => {
+      const distance = component.direction.reduce((squared, value, j) => squared + (value - direction[j]) ** 2, 0);
+      return sum + component.mass * component.scale * Math.exp(-0.5 * component.kappa * distance);
+    }, 0) / total;
+  });
+  return {pdfs, components: retained.length};
+}
+
+async function runOpenPGLQuery(minSurfaceComponentWeight = 0) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
@@ -19,7 +61,9 @@ async function runOpenPGLQuery() {
   const output = device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
   const readback = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
   try {
-    const code = guideQuerySource(0, 0) + /* wgsl */ `
+    const code = guideQuerySource(0, 0, undefined, false, {
+      minGuideIterations: 0, minGuideSamplesPerLeaf: 0, cosineProduct: true, uniformOverflow: false, minSurfaceComponentWeight
+    }) + /* wgsl */ `
 @group(0) @binding(1) var<storage, read_write> output: array<vec2f>;
 
 @compute @workgroup_size(64)
@@ -58,7 +102,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     device.queue.submit([encoder.finish()]);
     await readback.mapAsync(GPUMapMode.READ);
     const results = new Float32Array(readback.getMappedRange());
-    const rows = probes.map((reference, group) => {
+    const rows = probes.map((fullReference, group) => {
+      const truncated = minSurfaceComponentWeight > 0 ? truncatedReference(group, minSurfaceComponentWeight) : undefined;
+      const reference = truncated?.pdfs ?? fullReference;
       let relativeL1 = 0;
       let integral = 0;
       const expected = new Float64Array(16);
@@ -79,7 +125,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       const histogramL1 = expected.reduce((sum, mass, bin) => sum + Math.abs(mass - measured[bin]), 0);
       if (!(Math.abs(integral - 1) <= 0.01 && relativeL1 <= 0.02 && histogramL1 <= 0.02))
         throw new Error(JSON.stringify({group, relativeL1, integral, histogramL1}));
-      return {relativeL1, integral, histogramL1};
+      return {relativeL1, integral, histogramL1, retainedComponents: truncated?.components};
     });
     readback.unmap();
     return {adapter: (adapter as GPUAdapter & {info?: GPUAdapterInfo}).info, rows};
@@ -88,4 +134,4 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
 }
 
-Object.assign(window, {...gates, runOpenPGLQuery, runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining});
+Object.assign(window, {...gates, runOpenPGLQuery, runOpenPGLFluence, runOpenPGLOverflow, runOpenPGLRecording, runOpenPGLTraining});

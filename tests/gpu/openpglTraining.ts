@@ -197,6 +197,56 @@ export async function runOpenPGLTraining(fixture: TrainingFixture) {
   }
 }
 
+export async function runOpenPGLFluence() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const device = await adapter.requestDevice();
+  const capacity = 4;
+  const trainer = new GuideTrainer(device, {capacity, maxSamplesPerLeaf: 2, maxComponents: 2});
+  const field = device.createBuffer({size: GUIDE_FIELD_BYTES,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+  const samples = device.createBuffer({size: guideSampleBufferBytes(capacity),
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+  const readback = device.createBuffer({size: 2 * guideRegion.type[1],
+    usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+  const sample = (x: number, weight: number) => [x, 0, 0, 0, 0, 1, weight, 0.5, 2, 0];
+  const batches = [
+    [sample(-1, 8), sample(1, 8), sample(-1, 0), sample(1, 0)],
+    [sample(-1.2, 4), sample(1.2, 12), sample(-1.2, 0), sample(1.2, 0)],
+    [sample(-1.2, 0)]
+  ];
+  const expected = [[4], [8 / 3, 16 / 3], [2, 16 / 3]];
+  const rows = [];
+  try {
+    await trainer.ready;
+    const group = trainer.bind({field: {buffer: field}, samples: {buffer: samples}});
+    for (const [i, batch] of batches.entries()) {
+      device.queue.writeBuffer(samples, 0, packSamples(batch, false));
+      const encoder = device.createCommandEncoder();
+      trainer.encode(encoder, group);
+      encoder.copyBufferToBuffer(field, guideField.offsets.regions, readback, 0, readback.size);
+      device.queue.submit([encoder.finish()]);
+      await readback.mapAsync(GPUMapMode.READ);
+      const data = readback.getMappedRange();
+      const floats = new Float32Array(data), words = new Uint32Array(data);
+      const regions = expected[i].map((value, region) => {
+        const offset = region * guideRegion.type[1] / 4;
+        const fluence = floats[offset + guideRegion.offsets.fluence / 4];
+        const components = words[offset + guideRegion.offsets.componentCount / 4];
+        if (Math.abs(fluence - value) > 1e-5 || !(components > 0 && components <= 2))
+          throw new Error(JSON.stringify({i, region, fluence, value, components}));
+        return {fluence, components};
+      });
+      readback.unmap();
+      rows.push(regions);
+    }
+    return rows;
+  } finally {
+    trainer.dispose();
+    device.destroy();
+  }
+}
+
 export async function runOpenPGLRecording() {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
@@ -301,7 +351,9 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let pixel = select(id.x, 15u - id.x, REVERSE);
   guideRecordPixel = vec2u(pixel, 0u);
   for (var event = 0u; event < 3u; event++) {
-    guideAppend(vec3f(f32(pixel * 3u + event), 0.0, 0.0), 0u, 0.5, 2.0, 0u, 1.0, event);
+    let sample = GuideSample(vec3f(f32(pixel * 3u + event), 0.0, 0.0), 1.0, 0u, 0.5, 2.0, 0u);
+    let capacity = guideRecordCapacity();
+    guideAppend(sample, capacity, guidePrimaryOpen(capacity), guideOverflowSelect(event, capacity));
   }
 }
 `;
@@ -330,7 +382,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       output.unmap();
     }
     const [forward, reverse] = runs;
-    if (String(forward.header) !== '48,3,36,4' || String(reverse.header) !== String(forward.header) ||
+    if (runs.some(({header: [reservations, recording, , kept]}) =>
+      reservations <= capacity || reservations > 48 || recording !== 3 || kept !== 4) ||
         String(forward.first) === String(reverse.first) || String(forward.alternate) !== String(reverse.alternate) ||
         new Set(forward.alternate).size !== 4) throw new Error(JSON.stringify(runs));
     const encoder = device.createCommandEncoder();
@@ -347,7 +400,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     output.unmap();
     if (fittedBounds[0] !== center - radius || fittedBounds[1] !== center + radius)
       throw new Error('Did not fit the alternate pool: ' + JSON.stringify(fittedBounds));
-    return {attempted: 48, capacity, retained: forward.alternate, arrivalOrderIndependent: true, fittedBounds};
+    return {eligible: 48, reservations: runs.map(run => run.header[0]), capacity, retained: forward.alternate, arrivalOrderIndependent: true, fittedBounds};
   } finally {
     trainer.dispose();
     device.destroy();

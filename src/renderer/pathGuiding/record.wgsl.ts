@@ -113,31 +113,42 @@ fn guideRoulette(survival: f32) {
   if (guideVertexCount > 0u) { guideVertices[guideVertexCount - 1u].survival = survival; }
 }
 
-fn guideAppend(position: vec3f, direction: u32, pdf: f32, distanceToSource: f32, flags: u32, weight: f32${uniformOverflow ? ', event: u32' : ''}) {
-  if (!(weight >= 0.0 && weight < 3.402823e38 && distanceToSource > 0.0 && all(abs(position) < vec3f(1e30)))) { return; }
-  let index = atomicAdd(&guideTrace.header.count, 1u);
-  let sample = GuideSample(position, weight, direction, pdf, distanceToSource, flags);
-  let capacity = arrayLength(&guideTrace.records)${uniformOverflow ? ' / 2u' : ''};
-  if (index < capacity) {
-    guideTrace.records[index] = sample;
-  } else {
-    atomicAdd(&guideTrace.header.dropped, 1u);
+fn guideRecordCapacity() -> u32 {
+  return arrayLength(&guideTrace.records)${uniformOverflow ? ' / 2u' : ''};
+}
+
+fn guidePrimaryOpen(capacity: u32) -> bool {
+  // An overshoot distinguishes a full batch from a batch with dropped
+  // events. Once observed, only the alternate pool can use this event.
+  return atomicLoad(&guideTrace.header.count) <= capacity;
+}
+
+fn guideAppend(sample: GuideSample, capacity: u32, primary: bool${uniformOverflow ? ', alternate: bool' : ''}) {
+  if (!(sample.weight >= 0.0 && sample.weight < 3.402823e38 && sample.distanceToSource > 0.0 &&
+      all(abs(sample.position) < vec3f(1e30)))) { return; }
+  if (primary) {
+    let index = atomicAdd(&guideTrace.header.count, 1u);
+    if (index < capacity) { guideTrace.records[index] = sample; }
   }
-${uniformOverflow ? /* wgsl */ `  if (guideOverflowSelect(event, capacity)) {
-    let alternate = atomicAdd(&guideTrace.header.overflowCount, 1u);
-    if (alternate < capacity) { guideTrace.records[capacity + alternate] = sample; }
+${uniformOverflow ? /* wgsl */ `  if (alternate) {
+    let index = atomicAdd(&guideTrace.header.overflowCount, 1u);
+    if (index < capacity) { guideTrace.records[capacity + index] = sample; }
   }
 ` : ''}}
 
 fn guideFinishPath() {
   var distanceThroughChain = 0.0;
+  let capacity = guideRecordCapacity();
   for (var i = i32(guideVertexCount) - 2; i >= 0; i--) {
     let vertex = guideVertices[i];
     let next = guideVertices[i + 1];
     let distanceToSource = min(2.0 * RAY_MAX_DISTANCE, distance(vertex.position, next.position) + distanceThroughChain);
     distanceThroughChain = select(0.0, distanceToSource * vertex.distanceScale, (vertex.flags & GUIDE_VERTEX_SMOOTH) != 0u);
     if (${volume ? '' : '(vertex.flags & GUIDE_VOLUME_SAMPLE) != 0u || '}(vertex.flags & GUIDE_VERTEX_COLLECT) == 0u || !(vertex.pdf > 0.0)) { continue; }
-    var throughput = vec3f(1.0);
+    let primary = guidePrimaryOpen(capacity);
+${uniformOverflow ? `    let alternate = guideOverflowSelect(u32(i), capacity);
+    if (!primary && !alternate) { continue; }
+` : '    if (!primary) { continue; }\n'}    var throughput = vec3f(1.0);
     var incident = vec3f(0.0);
     for (var j = i + 1; j < i32(guideVertexCount); j++) {
       let endpoint = guideVertices[j];
@@ -152,8 +163,10 @@ fn guideFinishPath() {
     let nextVolume = select(0u, GUIDE_NEXT_VOLUME_SAMPLE, (next.flags & GUIDE_VOLUME_SAMPLE) != 0u);
     let direct = select(0u, GUIDE_DIRECT_SAMPLE, (next.flags & GUIDE_DIRECT_SAMPLE) != 0u &&
       all(next.transmittance * next.scattered <= vec3f(0.0)));
-    guideAppend(vertex.position, vertex.direction, pdf, distanceToSource, (vertex.flags & GUIDE_VOLUME_SAMPLE) | nextVolume | direct,
-      max(0.0, max(incident.x, max(incident.y, incident.z))) / pdf${uniformOverflow ? ', u32(i)' : ''});
+    let weight = max(0.0, max(incident.x, max(incident.y, incident.z))) / pdf;
+    let flags = (vertex.flags & GUIDE_VOLUME_SAMPLE) | nextVolume | direct;
+    let sample = GuideSample(vertex.position, weight, vertex.direction, pdf, distanceToSource, flags);
+    guideAppend(sample, capacity, primary${uniformOverflow ? ', alternate' : ''});
   }
 ${uniformOverflow && alphaBranches ? '  guideRecordPathIndex += u32(guideVertexCount != 0u);\n' : ''}  guideVertexCount = 0u;
 }

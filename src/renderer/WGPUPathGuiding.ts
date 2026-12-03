@@ -73,6 +73,7 @@ export class WGPUPathGuiding {
       adaptiveAlpha: options.adaptiveAlpha ?? false,
       firstBounceOnly: options.firstBounceOnly ?? false,
       cosineProduct: options.cosineProduct ?? true,
+      minSurfaceComponentWeight: options.minSurfaceComponentWeight ?? 0,
       minGuideSamplesPerLeaf: options.minGuideSamplesPerLeaf ?? 0,
       minGuideIterations: options.minGuideIterations ?? 0,
       uniformOverflow: this.recording && (options.uniformOverflow ?? true)

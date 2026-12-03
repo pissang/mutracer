@@ -8,6 +8,7 @@ export interface GuideShaderOptions {
   adaptiveAlpha: boolean;
   firstBounceOnly: boolean;
   cosineProduct: boolean;
+  minSurfaceComponentWeight?: number;
   minGuideSamplesPerLeaf: number;
   minGuideIterations: number;
   uniformOverflow: boolean;

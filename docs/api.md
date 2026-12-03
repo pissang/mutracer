@@ -63,11 +63,13 @@ The viewer switch is under **Render → Quality**.
 | `glossy` | `true` | Also guide rough reflective surfaces, including metals |
 | `roughnessThreshold` | `0.05` | Minimum specular roughness for glossy guiding, in [0, 1] |
 | `volume` | `true` | Guide scattering inside transmissive and subsurface materials |
-| `guidedRR` | `false` | Use the learned radiance to set Russian roulette survival probability |
+| `guidedRR` | `false` | Use the learned radiance and the current path contribution to set Russian roulette survival probability |
 | `incomingRadianceRIS` | `false` | Use the learned incoming radiance PDF to rank multiple direct-light candidates |
 | `adaptiveAlpha` | `false` | Draw fewer guide directions on sparsely sampled or smooth glossy surfaces |
 | `firstBounceOnly` | `false` | Guide only the first scattering event |
 | `cosineProduct` | `true` | Multiply the surface field by a cosine approximation before sampling |
+| `minSurfaceComponentWeight` | `0` | Drop surface proposal components below this fraction of the strongest component's mass, in [0, 1]. Zero retains all components |
+| `maxComponents` | `32` | Maximum learned directional components per leaf, in [1, 32] |
 | `minGuideSamplesPerLeaf` | `0` | Minimum positive samples in a leaf before it guides continuation directions, in [0, 1048576] |
 | `minGuideIterations` | `0` | Minimum field updates before guiding continuation directions, in [0, 2147483647] |
 | `trainingSamples` | `128` | Complete samples per pixel before training stops and renders reuse the frozen field, in [0, 2147483647]. Zero trains throughout rendering |
@@ -78,12 +80,14 @@ The viewer switch is under **Render → Quality**.
 | `maxSplitRounds` | `32` | Maximum spatial subdivision rounds per batch |
 | `emIterations` | `100` | Maximum fitting iterations per region and pass |
 
-Training adds GPU time. An enabled engine uses approximately 163 MiB of
+Path guiding adds GPU time during training and while sampling the frozen field.
+Reducing the number of components can lower sampling cost and change the noise
+at a given sample count. An enabled engine uses approximately 163 MiB of
 additional GPU memory at the defaults, including after training. Setting
 `uniformOverflow: false` saves about 64 MiB and keeps the first records that
-reach the pool when it fills. Savings in render noise depend on the scene and
-sample budget. WebGL 2, WebGPU devices with insufficient compute or storage
-limits, and spectral dispersion or caustic variants use the standard sampler. Surface guiding applies to opaque, reflective BSDFs.
+reach the pool when it fills. Surface guiding applies to opaque, reflective
+BSDFs. WebGL 2, WebGPU devices with insufficient compute or storage limits, and
+spectral dispersion or caustic variants use the standard sampler.
 See the [OpenPGL design note](./technical/openpgl-guiding.md) for the algorithm
 and its limits.
 

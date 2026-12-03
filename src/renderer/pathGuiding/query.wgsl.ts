@@ -52,17 +52,21 @@ struct GuideProduct {
   inverseArea: f32,
 }
 
+fn guideProductLobe(mu: vec3f, natural: vec3f, norm: f32) -> vec4f {
+  let concentrated = norm >= 0.001;
+  let direction = select(mu, natural / max(norm, 0.001), concentrated);
+  return vec4f(direction, select(0.0, norm, concentrated));
+}
+
 fn guideProductWithNormalizer(mu: vec3f, kappa: f32, inverseArea: f32, axis: vec3f, sharpness: f32, normalizer: f32) -> GuideProduct {
   let natural = kappa * mu + sharpness * axis;
   let norm = length(natural);
-  let concentrated = norm >= 0.001;
-  let newKappa = select(0.0, norm, concentrated);
-  let newMean = select(mu, natural / max(norm, 0.001), concentrated);
-  let newInverseArea = guideVmfNormalization(newKappa);
+  let lobe = guideProductLobe(mu, natural, norm);
+  let newInverseArea = guideVmfNormalization(lobe.w);
   let delta = mu - axis;
   let exponent = -kappa * sharpness * dot(delta, delta) / max(0.001, norm + kappa + sharpness);
   let integral = inverseArea * normalizer / newInverseArea * exp(exponent);
-  return GuideProduct(newMean, newKappa, integral, newInverseArea);
+  return GuideProduct(lobe.xyz, lobe.w, integral, newInverseArea);
 }
 
 fn guideProduct(mu: vec3f, kappa: f32, inverseArea: f32, axis: vec3f, sharpness: f32) -> GuideProduct {
@@ -79,7 +83,10 @@ fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
 }
 `;
 
-export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false, options?: Pick<GuideShaderOptions, 'minGuideIterations' | 'minGuideSamplesPerLeaf' | 'cosineProduct' | 'uniformOverflow'>, alphaBranches = false) {
+export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false, options?: Pick<GuideShaderOptions, 'minGuideIterations' | 'minGuideSamplesPerLeaf' | 'cosineProduct' | 'uniformOverflow' | 'minSurfaceComponentWeight'>, alphaBranches = false) {
+  const cosine = options?.cosineProduct !== false;
+  const minSurfaceComponentWeight = options?.minSurfaceComponentWeight ?? 0;
+  const truncate = minSurfaceComponentWeight > 0;
   const minimumIterations = options?.minGuideIterations ?? 0;
   const minimumSamples = options?.minGuideSamplesPerLeaf ?? 0;
   const records = recordEvents !== undefined;
@@ -118,61 +125,105 @@ fn guideConfidence(sampleCount: u32) -> f32 {
   return count / (count + 128.0);
 }
 
+// Store the mass of each product for sampling. The product PDF is the
+// unmodified mixture times the common cosine lobe, divided by the same mass.
 struct GuideProposal {
+  shift: vec3f,
+  region: u32,
+  axis: vec3f,
   total: f32,
   count: u32,
   sampleCount: u32,
-  lobes: array<vec4f, ${GUIDE_MAX_COMPONENTS}>,
-  factors: array<vec2f, ${GUIDE_MAX_COMPONENTS}>,
+  uniformMask: u32,
+  uniformMass: f32,
+  masses: array<f32, ${GUIDE_MAX_COMPONENTS}>,
+${truncate ? '  retained: u32,\n' : ''}}
+
+const GUIDE_COSINE_KAPPA = 2.18853;
+
+fn guideSurfaceProduct(region: u32, k: u32, shift: vec3f, axis: vec3f) -> GuideProduct {
+  let mu = guideParallax(${field}.regions[region].means[k], ${field}.regions[region].distances[k], shift);
+  let kappa = ${field}.regions[region].kappas[k];
+  let inverseArea = ${field}.regions[region].inverseAreas[k];
+  var product = ${cosine ? 'guideProduct(mu, kappa, inverseArea, axis, GUIDE_COSINE_KAPPA)'
+    : 'GuideProduct(mu, kappa, 1.0, inverseArea)'};
+  product.mass *= ${field}.regions[region].weights[k];
+  return product;
 }
 
 fn guidePrepare(proposal: ptr<function, GuideProposal>, position: vec3f, axis: vec3f) {
   let region = guideFindRegion(position);
   if (region == GUIDE_INVALID${eligible(field, 'region')}) { return; }
-  (*proposal).sampleCount = ${field}.regions[region].sampleCount;
   let count = ${field}.regions[region].componentCount;
   let shift = ${field}.regions[region].pivot - position;
-  var total = 0.0;
-  for (var k = 0u; k < count; k++) {
-    let mu = guideParallax(${field}.regions[region].means[k], ${field}.regions[region].distances[k], shift);
-    let kappa = ${field}.regions[region].kappas[k];
-    let inverseArea = ${field}.regions[region].inverseAreas[k];
-    var component = ${options?.cosineProduct === false
-      ? 'GuideProduct(mu, kappa, 1.0, inverseArea)'
-      : 'guideProduct(mu, kappa, inverseArea, axis, 2.18853)'};
-    component.mass *= ${field}.regions[region].weights[k];
-    (*proposal).lobes[k] = vec4f(component.mean, component.kappa);
-    (*proposal).factors[k] = vec2f(component.mass, component.inverseArea);
-    total += component.mass;
-  }
+  (*proposal).region = region;
+  (*proposal).shift = shift;
+  (*proposal).axis = axis;
+  (*proposal).sampleCount = ${field}.regions[region].sampleCount;
   (*proposal).count = count;
-  (*proposal).total = total;
+  var total = 0.0;
+  var uniformMask = 0u;
+  var uniformMass = 0.0;
+${truncate ? '  var largest = 0.0;\n' : ''}  for (var k = 0u; k < count; k++) {
+    let product = guideSurfaceProduct(region, k, shift, axis);
+    (*proposal).masses[k] = product.mass;
+${truncate ? '    largest = max(largest, product.mass);\n' : '    total += product.mass;\n'}${cosine ? `    if (product.kappa == 0.0) {
+      uniformMask |= 1u << k;
+${truncate ? '' : '      uniformMass += product.mass;\n'}    }
+` : ''}  }
+${truncate ? `  var retained = 0u;
+  let threshold = largest * f32(${minSurfaceComponentWeight});
+  for (var k = 0u; k < count; k++) {
+    let mass = (*proposal).masses[k];
+    if (mass > 0.0 && mass >= threshold) {
+      retained |= 1u << k;
+      total += mass;
+      if ((uniformMask & (1u << k)) != 0u) { uniformMass += mass; }
+    }
+  }
+  (*proposal).retained = retained;
+` : ''}  (*proposal).total = total;
+  (*proposal).uniformMask = uniformMask;
+  (*proposal).uniformMass = uniformMass;
 }
 
 fn guidePdf(proposal: ptr<function, GuideProposal>, direction: vec3f) -> f32 {
+  let region = (*proposal).region;
+  let shift = (*proposal).shift;
   var result = 0.0;
-  for (var k = 0u; k < (*proposal).count; k++) {
-    let lobe = (*proposal).lobes[k];
-    let factor = (*proposal).factors[k];
-    result += factor.x * guideVmfPdf(lobe.xyz, lobe.w, factor.y, direction);
+  ${truncate ? `for (var bits = (*proposal).retained; bits != 0u; bits &= bits - 1u) {
+    let k = firstTrailingBit(bits);` : 'for (var k = 0u; k < (*proposal).count; k++) {'}
+${cosine ? '    if (((*proposal).uniformMask & (1u << k)) != 0u) { continue; }\n' : ''}    let mu = guideParallax(${field}.regions[region].means[k], ${field}.regions[region].distances[k], shift);
+    result += ${field}.regions[region].weights[k] * guideVmfPdf(mu, ${field}.regions[region].kappas[k],
+      ${field}.regions[region].inverseAreas[k], direction);
   }
-  return result / max(1e-30, (*proposal).total);
+${cosine ? `  let cosinePdf = guideVmfPdf((*proposal).axis, GUIDE_COSINE_KAPPA, guideVmfNormalization(GUIDE_COSINE_KAPPA), direction);
+  result = result * cosinePdf + (*proposal).uniformMass * GUIDE_UNIFORM_PDF;
+` : ''}  return result / max(1e-30, (*proposal).total);
 }
 
 fn guideSample(proposal: ptr<function, GuideProposal>, random: vec2f) -> vec3f {
   var remaining = min(random.x, 0.99999994) * (*proposal).total;
-  let count = (*proposal).count;
-  for (var k = 0u; k < count; k++) {
-    let mass = (*proposal).factors[k].x;
-    if (mass > 0.0 && (remaining < mass || k + 1u == count)) {
-      let uv = vec2f(clamp(remaining / mass, 0.0, 0.99999994), random.y);
-      let lobe = (*proposal).lobes[k];
-      return guideVmfSample(lobe.xyz, lobe.w, uv);
+  var selected = 0u;
+  var uv = vec2f(0.0, random.y);
+  ${truncate ? `for (var bits = (*proposal).retained; bits != 0u; bits &= bits - 1u) {
+    let k = firstTrailingBit(bits);` : 'for (var k = 0u; k < (*proposal).count; k++) {'}
+    let mass = (*proposal).masses[k];
+    if (mass > 0.0) {
+      selected = k;
+      uv.x = clamp(remaining / mass, 0.0, 0.99999994);
+      if (remaining < mass) { break; }
     }
     remaining -= mass;
   }
-  return (*proposal).lobes[0].xyz;
-}
+  let region = (*proposal).region;
+  let mu = guideParallax(${field}.regions[region].means[selected],
+    ${field}.regions[region].distances[selected], (*proposal).shift);
+  let kappa = ${field}.regions[region].kappas[selected];
+${cosine ? `  let natural = kappa * mu + GUIDE_COSINE_KAPPA * (*proposal).axis;
+  let lobe = guideProductLobe(mu, natural, length(natural));
+  return guideVmfSample(lobe.xyz, lobe.w, uv);
+` : '  return guideVmfSample(mu, kappa, uv);\n'}}
 ` + (volume ? regionLookup('guideFindVolumeRegion', volumeField) + phaseOracleSource + volumeQuerySource(eligible(volumeField, 'r')) : '');
 }
 
@@ -212,6 +263,15 @@ fn guideVolumeProduct(proposal: GuideVolumeProposal, phase: u32, k: u32) -> Guid
     guideTrace.volumeField.regions[r].inverseAreas[k], select(-proposal.axis, proposal.axis, c.y >= 0.0), abs(c.y), c.z);
   product.mass *= c.x * guideTrace.volumeField.regions[r].weights[k];
   return product;
+}
+
+fn guideVolumeLookup(position: vec3f) -> GuideVolumeProposal {
+  var proposal: GuideVolumeProposal;
+  let r = guideFindVolumeRegion(position);
+  proposal.region = r;
+  if (r == GUIDE_INVALID${minimum}) { return proposal; }
+  proposal.shift = guideTrace.volumeField.regions[r].pivot - position;
+  return proposal;
 }
 
 fn guideVolumePrepare(position: vec3f, direction: vec3f, g: f32) -> GuideVolumeProposal {

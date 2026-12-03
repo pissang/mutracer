@@ -55,7 +55,7 @@ export const guideRegion = record('GuideRegion', {
   splitMoments: array(vector4, GUIDE_MAX_COMPONENTS),
   splitErrors: array(real, GUIDE_MAX_COMPONENTS),
   splitCounts: array(real, GUIDE_MAX_COMPONENTS),
-  overallSamples: real, historyWeight: real
+  overallSamples: real, historyWeight: real, fluenceSampleCount: real
 });
 export const guideField = record('GuideField', {
   lower: vector, nodesUsed: scalar,
@@ -132,7 +132,7 @@ export const guideSampleRecord = record('GuideSample', {
 });
 const atomic = ['atomic<u32>', 4, 4] as const;
 const guideSampleHeader = record('GuideSampleHeader', {
-  count: atomic, recording: scalar, dropped: atomic, overflowCount: atomic
+  count: atomic, recording: scalar, reserved: scalar, overflowCount: atomic
 });
 export const GUIDE_SAMPLE_HEADER_BYTES = guideSampleHeader.type[1];
 export const GUIDE_SAMPLE_BYTES = guideSampleRecord.type[1];

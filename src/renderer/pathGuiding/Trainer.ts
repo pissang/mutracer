@@ -1,5 +1,5 @@
 import {
-  GUIDE_FIELD_BYTES, GUIDE_MAX_DEPTH, GUIDE_MAX_REGIONS, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_BYTES,
+  GUIDE_FIELD_BYTES, GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_REGIONS, GUIDE_MAX_SAMPLES, GUIDE_SAMPLE_BYTES,
   GUIDE_SAMPLE_HEADER_BYTES, GUIDE_SAMPLES_PER_LEAF
 } from './layout.js';
 import {guideDirectionalSource} from './directional.wgsl.js';
@@ -24,6 +24,7 @@ export interface GuideTrainerOptions {
   maxSplitRounds?: number;
   volume?: boolean;
   emIterations?: number;
+  maxComponents?: number;
 }
 
 export class GuideTrainer {
@@ -73,6 +74,7 @@ export class GuideTrainer {
           // OpenPGL derives the directional update thresholds from the spatial leaf threshold.
           MIN_SAMPLES_FOR_SPLITTING: Math.floor(maxSamplesPerLeaf / 8),
           MIN_SAMPLES_FOR_MERGING: Math.floor(maxSamplesPerLeaf / 4),
+          MAX_COMPONENTS: options.maxComponents ?? GUIDE_MAX_COMPONENTS,
           ...(options.emIterations === undefined ? {} : {EM_ITERATIONS: options.emIterations})
         } : undefined;
         const pipeline = await device.createComputePipelineAsync({

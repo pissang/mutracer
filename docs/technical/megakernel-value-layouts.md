@@ -42,10 +42,11 @@ zero-sized non-host-shareable booleans. See the
 
 The recording variant uses an 80-byte `GuideVertex` and retains up to 51 vertices
 per WebGPU path. It stores the octahedral direction and the roughness threshold
-flags in that value. Surface sampling uses a 784-byte `GuideProposal` with
-separate arrays for directional coefficients and their PDF weights. The frozen
-sampling variant omits the vertex array. The shader layout contract reflects both
-variants. See [OpenPGL path guiding](./openpgl-guiding.md) for training and
+flags in that value. Surface sampling uses a 176-byte `GuideProposal` with
+one array of product masses. It reads the directional parameters from the frozen
+field for PDF evaluation and reconstructs the sampled component. A component
+weight threshold adds a retained-component mask for a 192-byte proposal. The frozen sampling variant
+omits the vertex array. The shader layout contract reflects both variants. See [OpenPGL path guiding](./openpgl-guiding.md) for training and
 sampling behavior.
 
 ## Editing continuation storage

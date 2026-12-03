@@ -1,4 +1,4 @@
-import {GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_PER_LEAF} from './layout.js';
+import {GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_PER_LEAF} from './layout.js';
 
 export const DEFAULT_GUIDE_TRAINING_SAMPLES = 128;
 
@@ -22,6 +22,10 @@ export interface PathGuidingOptions {
   firstBounceOnly?: boolean;
   /** Multiply the surface field by a cosine approximation before sampling. Default true. */
   cosineProduct?: boolean;
+  /** Drop surface proposal components below this fraction of the largest component mass, in [0, 1]. Default 0. */
+  minSurfaceComponentWeight?: number;
+  /** Maximum directional mixture components learned per leaf, in [1, 32]. Default 32. */
+  maxComponents?: number;
   /** Minimum positive samples in a leaf for continuation guiding, in [0, 1048576]. Default 0. */
   minGuideSamplesPerLeaf?: number;
   /** Minimum field updates before continuation guiding, in [0, 2147483647]. Default 0. */
@@ -48,10 +52,14 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
   const options = value === true ? {} : value;
   const probability = options.probability ?? 0.5;
   const roughnessThreshold = options.roughnessThreshold ?? 0.05;
+  const minSurfaceComponentWeight = options.minSurfaceComponentWeight ?? 0;
   if (!Number.isFinite(probability) || !(probability >= 0 && probability < 1)) throw new RangeError('Path guiding probability must be in [0, 1).');
   if (!Number.isFinite(roughnessThreshold) || !(roughnessThreshold >= 0 && roughnessThreshold <= 1)) throw new RangeError('Path guiding roughnessThreshold must be in [0, 1].');
+  if (!Number.isFinite(minSurfaceComponentWeight) || !(minSurfaceComponentWeight >= 0 && minSurfaceComponentWeight <= 1)) {
+    throw new RangeError('Path guiding minSurfaceComponentWeight must be in [0, 1].');
+  }
   const integer = (key: 'capacity' | 'maxSamplesPerLeaf' | 'maxSplitRounds' | 'emIterations' |
-    'minGuideSamplesPerLeaf' | 'minGuideIterations' | 'trainingSamples' | 'trainingBatchSamples',
+    'minGuideSamplesPerLeaf' | 'minGuideIterations' | 'trainingSamples' | 'trainingBatchSamples' | 'maxComponents',
     fallback: number, minimum: number, maximum: number) => {
     const option = options[key] ?? fallback;
     if (!Number.isInteger(option) || option < minimum || option > maximum) {
@@ -69,6 +77,8 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
     adaptiveAlpha: options.adaptiveAlpha ?? false,
     firstBounceOnly: options.firstBounceOnly ?? false,
     cosineProduct: options.cosineProduct ?? true,
+    minSurfaceComponentWeight,
+    maxComponents: integer('maxComponents', GUIDE_MAX_COMPONENTS, 1, GUIDE_MAX_COMPONENTS),
     minGuideSamplesPerLeaf: integer('minGuideSamplesPerLeaf', 0, 0, GUIDE_MAX_SAMPLES),
     minGuideIterations: integer('minGuideIterations', 0, 0, 0x7fffffff),
     trainingSamples: integer('trainingSamples', DEFAULT_GUIDE_TRAINING_SAMPLES, 0, 0x7fffffff),

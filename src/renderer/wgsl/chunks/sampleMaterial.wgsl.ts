@@ -6,9 +6,10 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guideProbability?: number, guideRecording = false, guideOptions?: GuideShaderOptions) {
   earlyScattering &&= queryPoints;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
-  const volume = guideOptions?.volume;
   const incoming = guideOptions?.incomingRadianceRIS;
   const roulette = guideOptions?.guidedRR;
+  const samplesGuide = guideProbability !== undefined && guideProbability > 0;
+  const volume = guideOptions?.volume && (samplesGuide || incoming || roulette);
   const glossy = guideOptions?.glossy;
   const adaptation = guideOptions?.adaptiveAlpha;
   const guideBounce = guideOptions?.firstBounceOnly ? 'samplingBounce == 0u && ' : '';
@@ -196,7 +197,13 @@ fn sampleScattering(
   var selectedTarget = 0.0;
   var scalarWeightSum = 0.0;
   var result: ScatteringWork;
-${guideProbability === undefined ? '' : /* wgsl */ `  var guide: GuideProposal;
+${!samplesGuide ? (volume ? /* wgsl */ `  let guideAlpha = 0.0;
+  var volumeGuide: GuideVolumeProposal;
+  volumeGuide.region = GUIDE_INVALID;
+  if (!isSurface && ${guideBounce}i32(samplingBounce) + 1 < rtUniform.bounces) {
+    volumeGuide = guideVolumeLookup((*si).position);
+  }
+` : '') : /* wgsl */ `  var guide: GuideProposal;
   let guideEligible = isSurface && ${guideBounce}i32(samplingBounce) + 1 < rtUniform.bounces &&
     ma.alpha >= 0.999 && ma.transmissionWeight == 0.0 && ma.subsurfaceWeight == 0.0 &&
     ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}(prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25${glossy ? ` ||
@@ -291,7 +298,7 @@ ${roulette ? `        let radiance = guideVolumeIncomingRadiance(volumeGuide, re
         var lobe = u32(OPENPBR_LOBE_DIFFUSE);
         // Use locals rather than member pointers for Naga's SPIR-V writer.
         var transmission = false;
-        ${guideProbability === undefined ? '' : /* wgsl */ `if (guideAlpha > 0.0 && sample1D(bounceDim(63u)) < guideAlpha) {
+        ${!samplesGuide ? '' : /* wgsl */ `if (guideAlpha > 0.0 && sample1D(bounceDim(63u)) < guideAlpha) {
           lightDir = guideSample(&guide, matRnd.xy);
 ${guideRecording ? `          roughness = ma.specularRoughness;
           diffuse = prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25;
@@ -324,7 +331,8 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
         response = vec3f(scatteringPdf);
       }
     }
-${guideProbability === undefined ? '' : /* wgsl */ `    if (guideAlpha > 0.0 && !discrete) {
+${!samplesGuide ? '' : /* wgsl */ `    if (guideAlpha > 0.0 && !discrete &&
+        (continuation || (any(response > vec3f(0.0)) && (!lightSample.isDelta || scatteringPdf <= 0.0)))) {
       ${volume ? `var proposalPdf: f32;
       if (isSurface) { proposalPdf = guidePdf(&guide, lightDir); }
       else { proposalPdf = guideVolumePdf(volumeGuide, lightDir); }` : 'let proposalPdf = guidePdf(&guide, lightDir);'}
@@ -332,7 +340,7 @@ ${guideProbability === undefined ? '' : /* wgsl */ `    if (guideAlpha > 0.0 && 
     }
 `}    if (continuation) {
       result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
-${roulette ? `      if (guideAlpha > 0.0) {
+${roulette && samplesGuide ? `      if (guideAlpha > 0.0) {
         let radiance = ${surfaceLight};
         guideAdjoint = radiance.x * radiance.y;
       }

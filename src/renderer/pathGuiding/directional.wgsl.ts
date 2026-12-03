@@ -9,7 +9,7 @@ export function guideDirectionalSource(capacity: number) {
 override EM_ITERATIONS: u32 = 100u;
 override MIN_SAMPLES_FOR_SPLITTING: u32 = 4000u;
 override MIN_SAMPLES_FOR_MERGING: u32 = 8000u;
-const INIT_COMPONENTS = 16u;
+override MAX_COMPONENTS: u32 = GUIDE_MAX_K;
 const MIN_PDF = 1e-16;
 const EPSILON = 1.1920929e-7;
 const MAX_KAPPA = 320000.0;
@@ -134,7 +134,8 @@ fn initialize(region: u32, count: u32) {
   sampleCount = count;
   let historyCount = field.regions[region].componentCount;
   initialFit = u32(historyCount == 0u);
-  componentCount = select(historyCount, INIT_COMPONENTS, initialFit != 0u);
+  let initialComponents = min(MAX_COMPONENTS, 16u);
+  componentCount = select(historyCount, initialComponents, initialFit != 0u);
   let decay = pow(0.25, f32(field.regions[region].splits));
   priorSamples = field.regions[region].trainingCount * decay;
   overallSamples = field.regions[region].overallSamples;
@@ -148,13 +149,13 @@ fn initialize(region: u32, count: u32) {
   for (var k = 0u; k < componentCount; k++) {
     var c: FitComponent;
     if (initialFit != 0u) {
-      let z = 1.0 - (2.0 * f32(k) + 1.0) / f32(INIT_COMPONENTS);
+      let z = 1.0 - (2.0 * f32(k) + 1.0) / f32(initialComponents);
       let phi = 2.0 * GUIDE_PI * (f32(k) / 1.618033988749895);
       let sinTheta = sqrt(1.0 - z * z);
       c.mean = vec3f(cos(phi) * sinTheta, sin(phi) * sinTheta, z);
       c.kappa = 5.0;
       c.cosine = 1.0 / tanh(5.0) - 0.2;
-      c.weight = 1.0 / f32(INIT_COMPONENTS);
+      c.weight = 1.0 / f32(initialComponents);
       c.normalizer = guideVmfNormalization(5.0);
     } else {
       let previous = field.regions[region].history[k] * decay;
@@ -216,7 +217,7 @@ fn fitEM(lane: u32, base: u32, n: u32, requestedMask: u32, partial: bool) {
     workgroupBarrier();
     reduceScalar(lane, unassigned);
     if (lane == 0u) {
-      if (scalarResult.w > 0.0 && count < GUIDE_MAX_K) {
+      if (scalarResult.w > 0.0 && count < MAX_COMPONENTS) {
         var c: FitComponent;
         c.mean = vec3f(0.0, 0.0, 1.0);
         components[count] = c;
@@ -398,7 +399,7 @@ fn splitCandidates() {
   let count = componentCount;
   var visited = 0u;
   selectedMask = 0u;
-  while (componentCount < GUIDE_MAX_K) {
+  while (componentCount < MAX_COMPONENTS) {
     var best = 0.5;
     var index = GUIDE_MAX_K;
     for (var k = 0u; k < count; k++) {
@@ -506,6 +507,20 @@ fn publishFit(region: u32) {
   }
 }
 
+fn publishFluence(region: u32, count: u32, batchWeight: f32) {
+  // Directional EM can renormalize its effective count during a partial
+  // refit. The scalar mean tracks all observations with the same decay on
+  // its numerator and denominator, including zero-radiance samples.
+  let batchCount = count + atomicLoad(&work.buckets[region].zeroCount);
+  let decay = pow(0.25, f32(field.regions[region].splits));
+  let previousCount = field.regions[region].fluenceSampleCount * decay;
+  let effectiveCount = previousCount + f32(batchCount);
+  let previousWeight = field.regions[region].fluence * previousCount;
+  field.regions[region].fluenceSampleCount = effectiveCount;
+  field.regions[region].fluence = (previousWeight + batchWeight) / max(effectiveCount, 1e-30);
+  field.regions[region].splits = 0u;
+}
+
 @compute @workgroup_size(64)
 fn fit(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lane: u32) {
   let region = work.fitRegions[group.x];
@@ -513,14 +528,13 @@ fn fit(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lan
   if (lane == 0u) {
     let count = work.buckets[region].batch.count;
     initialize(region, count);
-    field.regions[region].splits = 0u;
   }
   let n = workgroupUniformLoad(&sampleCount);
   let initial = workgroupUniformLoad(&initialFit) != 0u;
   if (n == 0u) {
     if (lane == 0u) {
       if (!initial) { publishFit(region); }
-      field.regions[region].fluence = historyWeight / max(1.0, priorSamples + f32(field.regions[region].zeroCount));
+      publishFluence(region, n, 0.0);
     }
     return;
   }
@@ -530,7 +544,7 @@ fn fit(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lan
     loop {
       let count = workgroupUniformLoad(&componentCount);
       estimateSplit(lane, base, n, count, true);
-      if (count == GUIDE_MAX_K) { break; }
+      if (count == MAX_COMPONENTS) { break; }
       if (lane == 0u) { splitCandidates(); }
       let mask = workgroupUniformLoad(&selectedMask);
       if (mask == 0u) { break; }
@@ -556,9 +570,15 @@ fn fit(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lan
     }
   }
   estimateDistances(lane, base, n, workgroupUniformLoad(&componentCount), initial);
+  // Include even observations that EM could not assign to a component.
+  var batchWeight = 0.0;
+  for (var i = lane; i < n; i += THREADS) {
+    batchWeight += guideReadSample(work.ordered[base + i]).weight;
+  }
+  reduceScalar(lane, vec4f(batchWeight, 0.0, 0.0, 0.0));
   if (lane == 0u) {
     publishFit(region);
-    field.regions[region].fluence = historyWeight / max(1.0, priorSamples + f32(field.regions[region].zeroCount));
+    publishFluence(region, n, scalarResult.x);
   }
 }
 `;

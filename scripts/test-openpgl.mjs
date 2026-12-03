@@ -35,6 +35,8 @@ try {
     const expressions = {
       training: suite === 'training' ? spatial() : undefined,
       query: 'window.runOpenPGLQuery()',
+      'query-truncated': 'window.runOpenPGLQuery(0.25)',
+      fluence: 'window.runOpenPGLFluence()',
       recording: 'window.runOpenPGLRecording()',
       overflow: 'window.runOpenPGLOverflow()',
       online: 'window.runOpenPGLOnlineSmoke()',
@@ -44,9 +46,11 @@ try {
       'bias-extended': 'window.runPathGuidingBiasTests(false, true)',
       'bias-online': 'window.runPathGuidingBiasTests(true)',
       'bias-volume': 'window.runPathGuidingBiasTests(true, false, {}, true)',
+      'bias-volume-options': 'window.runPathGuidingBiasTests(true, false, {guidedRR:true,incomingRadianceRIS:true,adaptiveAlpha:true}, true)',
       'bias-volume-extended': 'window.runPathGuidingBiasTests(true, true, {}, true)',
       'bias-options': 'window.runPathGuidingBiasTests(true, false, {guidedRR:true,incomingRadianceRIS:true,adaptiveAlpha:true})',
       furnace: '(async () => [await window.runPathGuidingWhiteFurnace("webgpu"), await window.runPathGuidingWhiteFurnace("webgl"), await window.runPathGuidingWhiteFurnace("webgpu", "fixed"), await window.runPathGuidingWhiteFurnace("webgpu", "online")])()',
+      'furnace-webgpu-guided': '(async () => [await window.runPathGuidingWhiteFurnace("webgpu", "fixed"), await window.runPathGuidingWhiteFurnace("webgpu", "online")])()',
       'public-toggle': 'window.runOpenPGLPublicToggle()',
       webgl: 'window.runPathGuidingWebGLFallback()',
       'variant-fallbacks': 'window.runOpenPGLVariantFallbacks()',
@@ -56,7 +60,7 @@ try {
     const result = await page.tab.evaluate(expressions[suite]);
     console.log(JSON.stringify(result, null, 2));
     if (result.results?.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false) ||
-        (suite === 'furnace' && result.some(row => !row.passed)) ||
+        (suite.startsWith('furnace') && result.some(row => !row.passed)) ||
         (suite === 'training' && result.batches.some(row => !row.direction.passed))) process.exitCode = 1;
   } finally {
     await page.close();

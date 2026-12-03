@@ -13,8 +13,12 @@ The renderer samples a mixture of the BSDF and the learned distribution times
 a cosine approximation. For medium scattering the guide uses the product with
 OpenPGL's Henyey–Greenstein oracle and evaluates the actual phase function
 against the mixed PDF. Next-event estimation and emitter-hit MIS use the
-same continuation density. Optional direct-light RIS changes the reservoir
-target and its corresponding normalization.
+same continuation density. The surface query caches the product masses and
+evaluates the PDF as the incoming mixture times the shared cosine lobe. Sampling
+reconstructs the selected product component. When the component weight threshold
+is enabled, the same retained masses determine the CDF and PDF. Direct-light RIS
+uses the normalized incoming direction PDF to change the reservoir target and
+its corresponding normalization.
 
 The megakernel records eligible path vertices and extracts incident radiance
 from their suffix. It stores local NEE after visibility and MIS independently
@@ -25,10 +29,12 @@ vertex that launches the next ray. The corresponding OpenPGL
 `PrepareSamples(true, true, true)` invocation compensates its direct endpoint
 for that survival probability. Cycles can evaluate some direct hits on
 terminated paths and passes `false` for the last argument.
-Positive samples drive bounds, kd splits, and the directional fit. A zero-radiance
-sample contributes to the region's fluence denominator. The trainer bins samples by leaf using a two-level
-prefix sum and sorts the records within each leaf before deterministic
-workgroup reductions. Weighted MAP-EM uses historical sufficient statistics,
+Positive samples drive bounds, kd splits, and the directional fit. The scalar
+fluence averages the recorded maximum RGB channel divided by its clamped direction
+PDF over positive and zero-radiance samples. It includes samples that EM cannot
+assign. A split decays both the weight and count of the inherited fluence
+observations. The trainer bins samples by leaf using a two-level prefix sum and
+sorts the records within each leaf before deterministic workgroup reductions. Weighted MAP-EM uses historical sufficient statistics,
 recursive component splits and chi-square merges. Moving a region's pivot
 shifts both the current mixture and the historical directions. A spatial split
 copies the parent's mixture and decays the copied history.
@@ -48,17 +54,22 @@ the spatial threshold. Merge uses one quarter.
 ## Limits
 
 Directions use 16-bit octahedral coordinates per axis and reductions use f32.
-The fixed pools allow 1,024 leaves and 32 components per leaf. A full leaf pool
-stops spatial subdivision. For an overflowing sample pool, the recorder selects
+The fixed pools allow 1,024 leaves and up to 32 components per leaf. The
+configured training component limit caps initialization and component growth. A
+full leaf pool stops spatial subdivision. For an overflowing sample pool, the recorder selects
 potential event slots per sample without regard to dispatch order. It uses a
 permutation and rotation of the slot indices. Only selected slots with qualifying
 events enter the alternate pool. It can retain fewer records than capacity when
 paths end early or encounter ineligible vertices. An interrupted tiled sample can
 exhaust the alternate pool, in which case the trainer skips the batch. Batches
-within capacity use the primary pool in full. The reference and GPU can retain
+within capacity use the primary pool in full. An overflowing primary counter
+stops accepting reservations once the trace observes that the pool is full.
+Unselected events can then skip suffix reconstruction. The reference and GPU can retain
 different directional components because of rounding and merge costs.
 
 The solid-material medium path is the volume integration point. Guided
 roulette uses the current path estimate and the fitted scalar incoming
-radiance. The direct-light RIS weight is bounded to preserve candidates in
-directions that the guide has only sparsely sampled.
+radiance. OpenPGL's optional radiance cache estimates RGB fluence and radiance
+per lobe. Its image-space guiding buffer can supply the expected pixel
+contribution to guided roulette. The direct-light RIS weight is bounded to
+preserve candidates in directions that the guide has only sparsely sampled.

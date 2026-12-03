@@ -39,8 +39,8 @@ describe('megakernel value-layout contracts',()=>{
         const training=valueDefinitions(rayTrace({...options,guideRecording:true})).structs;
         const frozen=valueDefinitions(rayTrace(options)).structs;
         expect(training.GuideVertex.size).toBe(80);
-        expect(training.GuideProposal.size).toBe(784);
-        expect(frozen.GuideProposal.size).toBe(784);
+        expect(training.GuideProposal.size).toBe(176);
+        expect(frozen.GuideProposal.size).toBe(176);
         expect(frozen.GuideVertex).toBeUndefined();
     });
     it('accounts for boolean size and alignment in nested value types',()=>{
