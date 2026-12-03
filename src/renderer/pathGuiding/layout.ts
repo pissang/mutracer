@@ -12,13 +12,13 @@ function array(type: LayoutType, count: number): LayoutType {
   return [`array<${type[0]}, ${count}>`, aligned(type[1], type[2]) * count, type[2]];
 }
 
-function record<T extends Record<string, LayoutType>>(name: string, fields: T) {
+function record(name: string, fields: Record<string, LayoutType>) {
   let size = 0;
   let alignment = 1;
-  const offsets = {} as Record<keyof T, number>;
+  const offsets: Record<string, number> = {};
   const declarations = Object.entries(fields).map(([key, [source, bytes, align]]) => {
     size = aligned(size, align);
-    offsets[key as keyof T] = size;
+    offsets[key] = size;
     size += bytes;
     alignment = Math.max(alignment, align);
     return `  ${key}: ${source},`;
