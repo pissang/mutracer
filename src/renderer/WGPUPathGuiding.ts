@@ -29,6 +29,8 @@ export interface WGPUPathGuidingOptions {
   radianceCache?: 1 | 2;
   cacheWarmup?: number;
   cacheJitter?: boolean;
+  cacheSchedule?: number;
+  cacheSpread?: number;
 }
 
 const DEFAULT_CAPACITY = 32768;
@@ -65,6 +67,8 @@ export class WGPUPathGuiding {
   readonly radianceCache?: 1 | 2;
   readonly cacheWarmup?: number;
   readonly cacheJitter: boolean;
+  readonly cacheSchedule?: number;
+  readonly cacheSpread?: number;
   private resetPending = false;
   private readonly update?: {finalize: GPUComputePipeline; aggregate?: GPUComputePipeline; group: GPUBindGroup};
 
@@ -72,6 +76,8 @@ export class WGPUPathGuiding {
     this.radianceCache = options.radianceCache;
     this.cacheWarmup = options.cacheWarmup;
     this.cacheJitter = options.cacheJitter === true;
+    this.cacheSchedule = options.cacheSchedule;
+    this.cacheSpread = options.cacheSpread;
     this.grid = options.grid ?? 6;
     this.distribution = options.distribution ?? DEFAULT_DISTRIBUTION;
     this.normalBuckets = options.normalBuckets ?? 26;

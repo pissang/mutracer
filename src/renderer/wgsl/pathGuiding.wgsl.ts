@@ -31,6 +31,8 @@ export interface PathGuidingShaderOptions {
   radianceCache?: 1 | 2;
   cacheWarmup?: number;
   cacheJitter?: boolean;
+  cacheSchedule?: number;
+  cacheSpread?: number;
 }
 
 // Six header words precede the directional distribution and observations.

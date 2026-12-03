@@ -9,6 +9,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
   if (import.meta.env.DEV) {
     const cacheBounce = Number(query.get('_radianceCache'));
     const cacheWarmup = Number(query.get('_radianceCacheWarmup'));
+    const cacheSchedule = Number(query.get('_radianceCacheSchedule'));
+    const cacheSpread = Math.fround(Number(query.get('_radianceCacheSpread')));
     const guide = query.get('_pathGuiding');
     const grid = guide === 'vmf' ? 6 : Number(guide);
     if (cacheBounce === 1 || cacheBounce === 2) {
@@ -17,6 +19,9 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
         cacheJitter: query.get('_radianceCacheJitter') === '1',
         cacheWarmup: Number.isInteger(cacheWarmup) && cacheWarmup > 0 && cacheWarmup <= 0x1000000
           ? cacheWarmup : undefined,
+        cacheSchedule: Number.isInteger(cacheSchedule) && cacheSchedule > 0 && cacheSchedule <= 0x1000000
+          ? cacheSchedule : undefined,
+        cacheSpread: cacheSpread > 0 && Number.isFinite(cacheSpread) ? cacheSpread : undefined,
       });
     } else if (grid === 4 || grid === 6 || grid === 8) {
       const capacity = Number(query.get('_pathGuidingCapacity'));

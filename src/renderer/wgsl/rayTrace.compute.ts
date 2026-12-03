@@ -319,7 +319,7 @@ const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
 `+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${pathGuiding ? pathGuidingWgsl(pathGuiding.grid, 3, PATH_GUIDING_BINDING, pathGuiding.coarseCapacity, pathGuiding.normalBuckets, false, pathGuiding.distribution, pathGuiding.target, pathGuiding.kappaPrior) +
   (trainingGuiding ? pathGuidingTrainingWgsl(pathGuiding.bounces, pathGuiding.distribution === 'vmf', pathGuiding.indirectTraining, targetGuiding, pathGuiding.cellSize) : '') +
   (trainingGuiding && pathGuiding.distribution === 'vmf' && pathGuiding.candidates ? pathGuidingCandidatesWgsl(pathGuiding) : '') :
-  cache ? radianceCacheWgsl(3, PATH_GUIDING_BINDING, cache.normalBuckets, cache.cellSize, cache.cacheWarmup, cache.cacheJitter) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.pathGuiding)}
+  cache ? radianceCacheWgsl(3, PATH_GUIDING_BINDING, cache) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.pathGuiding)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output

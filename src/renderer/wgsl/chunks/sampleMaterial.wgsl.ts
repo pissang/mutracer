@@ -6,6 +6,7 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guidingOptions?: PathGuidingShaderOptions) {
   earlyScattering &&= queryPoints;
   const cacheBounce = guidingOptions?.radianceCache;
+  const cacheSpread = cacheBounce && guidingOptions?.cacheSpread !== undefined;
   const pathGuiding = cacheBounce ? undefined : guidingOptions;
   const vmf = pathGuiding?.distribution === 'vmf';
   const training = !!pathGuiding && pathGuiding.fixedBin === undefined;
@@ -453,7 +454,9 @@ ${hasCoatNormals ? /* wgsl */ `
   }
 ` : ''}
 
-  (*path).scatteringIsDelta = false;
+${cacheSpread ? /* wgsl */ `  let cacheFiniteSegment = !(*path).fromEye && !(*path).scatteringIsDelta && samplingBounce <= ${cacheBounce}u;
+  var cacheSegment = (*si).position - (*path).ray.o;
+` : ''}  (*path).scatteringIsDelta = false;
   ${state.init('mediumSampled', 'false', false, false)}
 ${queryPoints ? '' : '  var crossedBoundary = false;'}
   let mediumType = (*si).mediumType;
@@ -491,7 +494,7 @@ ${queryPoints ? '' : `
         if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
         // Move from the start of the segment, not from its end surface.
         (*path).ray.o = segmentOrigin + scatterDist * (*path).ray.d;
-        (*si).position = (*path).ray.o;
+${cacheSpread ? '        cacheSegment = scatterDist * (*path).ray.d;\n' : ''}        (*si).position = (*path).ray.o;
         // A volume vertex has no originating surface to skip on continuation or shadow rays.
         (*si).triangleIndex = -1;
         (*si).instanceIndex = -1;
@@ -504,7 +507,11 @@ ${queryPoints ? '' : `
     }
   }
 
-  if (!${mediumSampled}) {
+${cacheSpread ? /* wgsl */ `  if (cacheFiniteSegment && (*path).scatteringPdf > 0.0) {
+    let cosine = select(abs(dot((*si).faceNormal, (*path).ray.d)), 1.0, ${mediumSampled});
+    cacheAddSegment(cacheSegment, (*path).scatteringPdf, cosine);
+  }
+` : ''}  if (!${mediumSampled}) {
     // Each spectral path carries one channel, including directly hit emitters.
     // Keep the full material emission in the light-selection/MIS density.
     var surfaceEmission = (*ma).emission;

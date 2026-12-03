@@ -1,4 +1,4 @@
-import {pathGuidingTableWgsl, type PathGuidingNormalBuckets} from './pathGuiding.wgsl.js';
+import {pathGuidingTableWgsl, type PathGuidingNormalBuckets, type PathGuidingShaderOptions} from './pathGuiding.wgsl.js';
 
 const cell = /* wgsl */ `  indirect: vec3f,
   red: atomic<u32>,
@@ -17,16 +17,21 @@ const GUIDE_MIN_SAMPLES = 16u;
 ` + pathGuidingTableWgsl(group, binding, 0, normalBuckets, cell);
 }
 
-export function radianceCacheWgsl(group: number, binding: number, normalBuckets: PathGuidingNormalBuckets,
-  cellSize: number, warmup?: number, jitter = false) {
+export function radianceCacheWgsl(group: number, binding: number,
+  {normalBuckets, cellSize, cacheWarmup: warmup, cacheJitter: jitter, cacheSchedule: schedule, cacheSpread: spread}: PathGuidingShaderOptions) {
   return radianceTable(group, binding, normalBuckets) + /* wgsl */ `
 var<private> cacheSlot: u32;
 var<private> cachePrefix: vec3f;
 var<private> cacheAfterNee: vec3f;
+${spread === undefined ? '' : /* wgsl */ `var<private> cachePathArea: f32;
 
+fn cacheAddSegment(segment: vec3f, pdf: f32, cosine: f32) {
+  cachePathArea += dot(segment, segment) / max(pdf * cosine, 1e-8);
+}
+`}
 fn guideBeginPath() {
   cacheSlot = GUIDE_INVALID;
-}
+${spread === undefined ? '' : '  cachePathArea = 0.0;\n'}}
 
 // A separate key for each bounce budget prevents the preview and final
 // from training each other.
@@ -41,7 +46,9 @@ ${jitter ? /* wgsl */ `fn cacheRandom(seed: u32) -> f32 {
 ` : ''}
 // One observation per path, at the configured bounce.
 fn cacheIndirect(position: vec3f, face: vec3f, path: ptr<function, Path>) -> bool {
-  let normal = select(face, -face, dot(face, (*path).ray.d) > 0.0);
+${schedule === undefined ? '' : /* wgsl */ `  // Sequence offsets select random samples without advancing the accumulation.
+  if (rtUniform.sampleCount - f32(rtUniform.sampleSequenceOffset) >= f32(${schedule})) { return false; }
+`}  let normal = select(face, -face, dot(face, (*path).ray.d) > 0.0);
   let axis = guideAxis(normal);
   let level = guideCellLevel(position, cameraUniform.viewInv[3].xyz, f32(${cellSize}));
   let key = radianceKey(position, axis, level);
@@ -52,7 +59,8 @@ fn cacheIndirect(position: vec3f, face: vec3f, path: ptr<function, Path>) -> boo
   ${warmup === undefined ? /* wgsl */ `  // An independent subset traces the complete suffix and refreshes the cache.
   let train = (guideHash(seed ^ 0x26cac8fbu) & 7u) == 0u;` : /* wgsl */ `
   let train = rtUniform.sampleCount < ${warmup}.0;`}
-  if (!train) {
+  ${spread === undefined ? '' : /* wgsl */ `let cellWidth = f32(${cellSize}) * f32(1u << level);
+  `}if (!train${spread === undefined ? '' : ` && cachePathArea > f32(${spread}) * (cellWidth * cellWidth)`}) {
     ${jitter ? /* wgsl */ `
     // Select one of the eight surrounding cell centres in proportion to its
     // trilinear weight. The observation is still stored in the original cell.
