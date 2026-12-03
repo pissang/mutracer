@@ -90,19 +90,26 @@ struct Table {
     update: wgpu::BindGroup,
 }
 
+struct SharedTable {
+    table: Arc<Table>,
+    users: usize,
+}
+
+#[derive(Default)]
+struct SharedTables {
+    tables: HashMap<Key, SharedTable>,
+    idle: Option<Key>,
+}
+
 #[derive(Default)]
 pub(super) struct Pool {
     update: Option<wgpu::ComputePipeline>,
-    shared: HashMap<Key, Weak<Table>>,
-    retained: Option<Arc<Table>>,
-    generation: Arc<()>,
+    tables: Arc<Mutex<SharedTables>>,
 }
 
 impl Pool {
     pub(super) fn invalidate(&mut self) {
-        self.shared.clear();
-        self.retained = None;
-        self.generation = Arc::new(());
+        self.tables = Default::default();
     }
 
     pub(super) fn select(
@@ -142,19 +149,8 @@ impl Pool {
                 cache: None,
             })
         });
-        let existing = if request.options.shared {
-            self.shared.retain(|_, table| table.strong_count() != 0);
-            self.shared.get(&key).and_then(Weak::upgrade)
-        } else {
-            previous
-                .filter(|cache| {
-                    !cache.shared
-                        && cache.key == key
-                        && Arc::ptr_eq(&cache.generation, &self.generation)
-                })
-                .map(|cache| cache.table.clone())
-        };
-        let table = existing.unwrap_or_else(|| {
+        let generation = Arc::downgrade(&self.tables);
+        let create_table = || {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Radiance cache cells"),
                 size: TABLE_BYTES,
@@ -176,11 +172,25 @@ impl Pool {
                 }],
             });
             Arc::new(Table { buffer, update })
-        });
-        if request.options.shared {
-            self.shared.insert(key, Arc::downgrade(&table));
-            self.retained = Some(table.clone());
-        }
+        };
+        let table = if request.options.shared {
+            let mut shared = self.tables.lock().unwrap();
+            if shared.idle == Some(key) {
+                shared.idle = None;
+            }
+            let entry = shared.tables.entry(key).or_insert_with(|| SharedTable {
+                table: create_table(),
+                users: 0,
+            });
+            entry.users += 1;
+            entry.table.clone()
+        } else {
+            previous
+                .filter(|cache| {
+                    !cache.shared && cache.key == key && cache.generation.ptr_eq(&generation)
+                })
+                .map_or_else(create_table, |cache| cache.table.clone())
+        };
         let limit = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Radiance cache sample limit"),
             contents: &request.options.samples.to_le_bytes(),
@@ -188,7 +198,7 @@ impl Pool {
         });
         TargetCache {
             pipeline: pipeline.clone(),
-            generation: self.generation.clone(),
+            generation,
             table,
             limit,
             samples: request.options.samples,
@@ -200,12 +210,32 @@ impl Pool {
 
 pub(super) struct TargetCache {
     pipeline: wgpu::ComputePipeline,
-    generation: Arc<()>,
+    generation: Weak<Mutex<SharedTables>>,
     table: Arc<Table>,
     limit: wgpu::Buffer,
     pub samples: u32,
     shared: bool,
     key: Key,
+}
+
+impl Drop for TargetCache {
+    fn drop(&mut self) {
+        if !self.shared {
+            return;
+        }
+        let Some(generation) = self.generation.upgrade() else {
+            return;
+        };
+        let mut shared = generation.lock().unwrap();
+        let entry = shared.tables.get_mut(&self.key).unwrap();
+        entry.users -= 1;
+        if entry.users == 0 {
+            // Keep the last released shared table warm for a later render.
+            if let Some(previous) = shared.idle.replace(self.key) {
+                shared.tables.remove(&previous);
+            }
+        }
+    }
 }
 
 impl TargetCache {

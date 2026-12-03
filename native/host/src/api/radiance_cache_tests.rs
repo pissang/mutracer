@@ -119,7 +119,8 @@ fn radiance_cache_shares_across_targets_and_stops_at_cutoff() {
         )
         .unwrap();
         refine_to(&engine, &clamped, 1);
-        assert_ne!(table(&clamped).unwrap(), warm);
+        let clamped_table = table(&clamped).unwrap();
+        assert_ne!(clamped_table, warm);
 
         let mut camera = Camera::default();
         camera.world_matrix[12] += 0.025;
@@ -129,6 +130,31 @@ fn radiance_cache_shares_across_targets_and_stops_at_cutoff() {
         refine_to(&engine, &isolated, 1);
         assert_eq!(table(&preview).unwrap(), warm);
         assert_eq!(table(&isolated).unwrap(), isolated_table);
+
+        // The older key becomes idle while the newer key still has a user.
+        // Releasing that older key must keep it warm for the next render.
+        drop(final_render);
+        drop(preview);
+        let resumed = Render::new(&engine, settings.clone()).unwrap();
+        refine_to(&engine, &resumed, 1);
+        assert_eq!(table(&resumed).unwrap(), warm);
+
+        // Releasing A after B retires the older idle table (B).
+        drop(clamped);
+        drop(resumed);
+        let clamped = Render::new(
+            &engine,
+            RenderSettings {
+                clamping: 1.,
+                ..settings.clone()
+            },
+        )
+        .unwrap();
+        refine_to(&engine, &clamped, 1);
+        assert_ne!(table(&clamped).unwrap(), clamped_table);
+        let preview = Render::new(&engine, settings.clone()).unwrap();
+        refine_to(&engine, &preview, 1);
+        assert_eq!(table(&preview).unwrap(), warm);
 
         // An incremental material publication must retire both cache scopes.
         scene
