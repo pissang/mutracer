@@ -7,6 +7,8 @@ import {GUIDE_THREADS, guideSpatialBindings} from './spatial.wgsl.js';
 export function guideDirectionalSource(capacity: number) {
   return guideSpatialBindings(capacity) + guideVmfSource + /* wgsl */ `
 override EM_ITERATIONS: u32 = 100u;
+override MIN_SAMPLES_FOR_SPLITTING: u32 = 4000u;
+override MIN_SAMPLES_FOR_MERGING: u32 = 8000u;
 const INIT_COMPONENTS = 16u;
 const MIN_PDF = 1e-16;
 const EPSILON = 1.1920929e-7;
@@ -541,14 +543,14 @@ fn fit(@builtin(workgroup_id) group: vec3u, @builtin(local_invocation_index) lan
       splitCounter += n;
       mergeCounter += n;
       selectedMask = 0u;
-      if (splitCounter >= 4000u) {
+      if (splitCounter >= MIN_SAMPLES_FOR_SPLITTING) {
         splitCandidates();
         splitCounter = 0u;
       }
     }
     let mask = workgroupUniformLoad(&selectedMask);
-    if (mask != 0u && n >= 4000u) { fitEM(lane, base, n, mask, true); }
-    if (lane == 0u && mergeCounter >= 8000u) {
+    if (mask != 0u && n >= MIN_SAMPLES_FOR_SPLITTING) { fitEM(lane, base, n, mask, true); }
+    if (lane == 0u && mergeCounter >= MIN_SAMPLES_FOR_MERGING) {
       mergeComponents();
       mergeCounter = 0u;
     }

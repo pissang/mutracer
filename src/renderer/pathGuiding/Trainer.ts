@@ -37,6 +37,7 @@ export class GuideTrainer {
 
   constructor(private readonly device: GPUDevice, options: GuideTrainerOptions = {}) {
     const capacity = options.capacity ?? GUIDE_MAX_SAMPLES;
+    const maxSamplesPerLeaf = options.maxSamplesPerLeaf ?? GUIDE_SAMPLES_PER_LEAF;
     this.rounds = options.maxSplitRounds ?? GUIDE_MAX_DEPTH;
     this.workspace = device.createBuffer({
       label: 'OpenPGL spatial workspace',
@@ -64,11 +65,16 @@ export class GuideTrainer {
       if (errors.length) throw new Error(errors.map(error => error.message).join('\n'));
       await Promise.all((Object.keys(spatialEntries) as SpatialEntry[]).map(async entryPoint => {
         const constants: Record<string, number> | undefined = entryPoint === 'split' ? {
-          MAX_SAMPLES_PER_LEAF: options.maxSamplesPerLeaf ?? GUIDE_SAMPLES_PER_LEAF,
+          MAX_SAMPLES_PER_LEAF: maxSamplesPerLeaf,
           MAX_SPLIT_ROUNDS: this.rounds
         } : entryPoint === 'bounds' || entryPoint === 'assign' ? {
           TRAIN_VOLUME: Number(!!options.volume)
-        } : entryPoint === 'fit' && options.emIterations !== undefined ? {EM_ITERATIONS: options.emIterations} : undefined;
+        } : entryPoint === 'fit' ? {
+          // OpenPGL derives the directional update thresholds from the spatial leaf threshold.
+          MIN_SAMPLES_FOR_SPLITTING: Math.floor(maxSamplesPerLeaf / 8),
+          MIN_SAMPLES_FOR_MERGING: Math.floor(maxSamplesPerLeaf / 4),
+          ...(options.emIterations === undefined ? {} : {EM_ITERATIONS: options.emIterations})
+        } : undefined;
         const pipeline = await device.createComputePipelineAsync({
           label: 'OpenPGL ' + entryPoint,
           layout: spatialEntries[entryPoint] === 'direct' ? dispatchLayout : ordinaryLayout,
