@@ -686,12 +686,16 @@ async function exerciseInteractiveMirrorHistory(device: GPUDevice) {
     return data;
   };
   try {
-    const colors = [[8, 0, 0, 1], [0, 0, 6, 1], [0, 3, 0, 1], [0, 0, 0, 1]];
-    for (const [i, color] of colors.entries()) {
-      await fixture.upload(i, meta, {hdr: fill(color), id: new Uint32Array(pixels * 4).fill(1),
+    const colors = [[8, 0, 0, 1], [0, 0, 6, 1], [0, 3, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]];
+    const interior = (3 * size + 3) * 4;
+    const upload = (i: number, shift: number) => {
+      const hdr = fill(colors[i]);
+      if (i === 2) hdr[interior + 1] = 0;
+      return fixture.upload(i, meta, {hdr, id: new Uint32Array(pixels * 4).fill(1),
         centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]), roughness: fill([0, 1, 0, 1]),
-        motion: fill([0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
-    }
+        motion: fill([shift, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
+    };
+    for (let i = 0; i < 4; i++) await upload(i, i === 3 ? .3125 : 0);
     const readRgb = async (radius: number) => {
       const output = await window.filter(3, [2, 1, 0], false, radius, radius);
       return [...new Float32Array(await window.read(output)).subarray(0, 3)];
@@ -702,6 +706,13 @@ async function exerciseInteractiveMirrorHistory(device: GPUDevice) {
       'An interactive mirror should reuse only two validated surface taps: ' + two);
     check(one.every((value, i) => Math.abs(value - [0, 1, 0][i]) < 1e-6),
       'An interactive mirror exceeded the configured history radius: ' + one);
+    // The two-step trace must interpolate the middle frame's motion even
+    // when the newest frame has wrapped to slot zero.
+    await upload(4, .3125);
+    const wrapped = await window.filter(4, [3, 2], false, 3, 3);
+    const data = new Float32Array(await window.read(wrapped));
+    check(Math.abs(data[interior + 1] - .5) < 1e-6,
+      'Subpixel mirror history was lost when the ring wrapped');
   } finally {
     window.dispose();
     fixture.dispose();
