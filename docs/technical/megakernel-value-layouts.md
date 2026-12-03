@@ -45,9 +45,16 @@ per WebGPU path. It stores the octahedral direction and the roughness threshold
 flags in that value. Surface sampling uses a 176-byte `GuideProposal` with
 one array of product masses. It reads the directional parameters from the frozen
 field for PDF evaluation and reconstructs the sampled component. A component
-weight threshold adds a retained-component mask for a 192-byte proposal. The frozen sampling variant
-omits the vertex array. The shader layout contract reflects both variants. See [OpenPGL path guiding](./openpgl-guiding.md) for training and
-sampling behavior.
+weight threshold adds a retained-component mask for a 192-byte proposal. The
+frozen sampling variant omits the vertex array. The shader layout contract
+reflects both variants.
+
+At 1280 pixels wide and 64 spp, the 176-byte layout reduced frozen-field GPU
+trace time by 12–19% across four views on an Apple M4 Max in headless Chrome.
+Unguided trace times varied while a CPU render was running on the same machine.
+For layout changes, compare fixed fields and retain the per-sample GPU
+timestamps for each variant. See [OpenPGL path guiding](./openpgl-guiding.md) for
+training and sampling behavior.
 
 ## Editing continuation storage
 
