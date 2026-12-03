@@ -46,6 +46,14 @@ geometry, displacement and BVH settings match. Loading still works if storage
 is unavailable or full.
 Clear the site's browser storage to remove the cache.
 
+## Radiance cache
+
+On WebGPU, **Render → Quality → Radiance cache** is on by default. The setting
+applies to interactive preview, the final render and independent image exports.
+The viewer remembers your choice. Changing it starts a fresh temporal history.
+See [reuse indirect lighting](progressive-rendering.md#reuse-indirect-lighting)
+for convergence and repeatability.
+
 ## MaterialX
 
 Import a `.mtlx` file with its textures, a ZIP containing them, or a folder.

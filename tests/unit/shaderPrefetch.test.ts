@@ -150,6 +150,20 @@ describe('editing shader prefetch', () => {
     } finally { setMaterialGraphPlanner(); }
   });
 
+  it('requests the same shader for compatible and isolated cache tables', () => {
+    const {pass} = fixture('off');
+    const plan = pass.graphs.candidate(false);
+    const request = () => pass._traceRequest(false, plan, '').signature;
+    const disabled = request();
+    pass._radianceCache = {buffer: {}};
+    const enabled = request();
+    expect(enabled).not.toBe(disabled);
+    pass._radianceCache = {buffer: {}};
+    expect(request()).toBe(enabled);
+    pass._radianceCache = undefined;
+    expect(request()).toBe(disabled);
+  });
+
   it('installs the prefetched variant for a lobe edit, then returns to the lean variant', async () => {
     let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);

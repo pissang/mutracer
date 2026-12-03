@@ -481,7 +481,8 @@ output.color = color;
       encoder,
       clear,
       tiles,
-      activeTimeQuery ? { querySet: activeTimeQuery.querySet } : undefined
+      activeTimeQuery ? { querySet: activeTimeQuery.querySet } : undefined,
+      sampleCount
     );
     sampledOutput = rayTracePass.getOutputBuffer();
     if (activeTimeQuery) {

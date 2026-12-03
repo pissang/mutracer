@@ -10,14 +10,14 @@ import {generateVertexTangents} from '../../src/util/geometry.js';
 type Quality = Partial<Pick<Render, 'samplingPattern' | 'bounces' | 'dispersionWavelengths' |
   'alphaBlendStrategy' | 'directLightCandidates' | 'transmissiveOutputAlphaMin'>>;
 
-export async function capture(layout: Engine['bvhLayout'] = 'bvh2', names?: readonly string[], samples = 8, sampleSequenceOffset = 17) {
+export async function capture(layout: Engine['bvhLayout'] = 'bvh2', names?: readonly string[], samples = 8, sampleSequenceOffset = 17, radianceCache = false) {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
   const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
   engine.bvhLayout = layout;
   engine.bvhBuilder = layout === 'bvh2' ? 'builtin' : 'tinybvh';
   engine.display.setSize(32, 24);
-  const render = new Render(engine, {width: 32, height: 24, bounces: 4, batchSamples: true});
+  const render = new Render(engine, {width: 32, height: 24, bounces: 4, batchSamples: true, radianceCache});
   try {
     const info = await engine.init();
     const camera = new Camera({projection: 'perspective', aspect: 4 / 3});

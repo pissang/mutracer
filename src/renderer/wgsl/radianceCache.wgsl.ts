@@ -54,8 +54,8 @@ fn cacheHash(value: u32) -> u32 {
 
 fn cacheBeginPath(rgb: bool) {
   cacheObservationCount = 0u;
-  // The sequence base changes randomness without advancing accumulation.
-  cacheActive = rgb && rtUniform.sampleCount - f32(rtUniform.sampleSequenceOffset) < ${RADIANCE_CACHE_SAMPLES}.0;
+  // Undo the random sequence offset in u32 so large bases preserve the cutoff.
+  cacheActive = rgb && pixelSampleIndex - rtUniform.sampleSequenceOffset < ${RADIANCE_CACHE_SAMPLES}u;
   cacheTraining = false;
   if (cacheActive) {
     let pixelSeed = sampleSeed(samplingPixel.x, samplingPixel.y);

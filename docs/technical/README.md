@@ -22,6 +22,7 @@ limits. Usage stays in the [guides](../).
   boundaries and acceptance rules.
 - [Path guiding findings](./path-guiding-findings.md): evaluated guides,
   ceiling measurement and why guiding was not adopted.
+- [Radiance cache](./radiance-cache.md): diffuse suffix reuse, recursive training and limits.
 - [PBRT import mapping](./pbrt-import.md): coordinate, material, light and
   comparison conversions.
 - [Temporal denoising](./temporal-denoising.md): window, correspondence chain,

@@ -1871,7 +1871,8 @@ class WGPURayTracePass {
     encoder: GPUCommandEncoder,
     clear: boolean,
     tiles: [number, number],
-    timing?: WGPURayTraceTimingCapture
+    timing?: WGPURayTraceTimingCapture,
+    accumulatedSamples = 0
   ) {
     // Update light buffer.
     if (this._needsUpdateAnalyticLightsBuffer) {
@@ -1909,8 +1910,7 @@ class WGPURayTracePass {
     const offset = this._rtUniform.views.scaleOffset;
     const lastTile = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
     const causticBatch = this._lightTracing && lastTile;
-    const cache = this._rtUniform.views.sampleCount[0] - this._rtUniform.views.sampleSequenceOffset[0] < RADIANCE_CACHE_SAMPLES
-      ? this._radianceCache : undefined;
+    const cache = accumulatedSamples < RADIANCE_CACHE_SAMPLES ? this._radianceCache : undefined;
     if (cache) this._radianceCaches!.prepare(encoder, cache);
     const updateCache = cache && lastTile;
     const photonBatch = this._photonMapping && offset[2] === 0 && offset[3] === 0;

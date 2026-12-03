@@ -75,7 +75,7 @@ run.onclick = async () => {
       GPUDevice.prototype.createTexture = createTexture;
       Engine.prototype._enqueueDenoise = enqueue;
     };
-    setSettings({resolutionScale: 1, maxSamples: 64, denoise: true, denoiseModel: 'standard', oidnModel: 'standard',
+    setSettings({radianceCache: false, resolutionScale: 1, maxSamples: 64, denoise: true, denoiseModel: 'standard', oidnModel: 'standard',
       denoiseWhileConverging: true, autoRotate: false});
     viewer = new WebEngine(document.querySelector('canvas')!);
     const current = viewer;

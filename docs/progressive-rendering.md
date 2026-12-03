@@ -85,6 +85,32 @@ it runs, object edits and scene/camera replacement have no effect on tracing.
 Call it once after updating your scene and controls, even when several renders
 are refined that frame. See [scene updates](updates.md) for notifications.
 
+## Reuse indirect lighting
+
+Enable `radianceCache` on both preview and final to carry indirect lighting
+learned during interaction into the final render.
+
+```ts
+const preview = new Render(engine, {resolutionScale: 0.5, bounces: 2, radianceCache: true});
+const final = new Render(engine, {fallback: preview, radianceCache: true});
+```
+
+The [cache option](api.md#render) is off by default. Compatible renders on the
+same engine share the cache even with different bounce limits. Clamping,
+caustics and bevel shading can require separate tables. Set
+`radianceCache: {shareAcrossRenders: false}` to isolate a render for a comparison
+or an export from a different viewpoint.
+
+Camera movement keeps the cache warm. Committing changes to geometry,
+materials, lights, the environment or the background clears it. Each table
+uses 1.5 MiB of GPU memory. The early samples can blur or bias indirect
+lighting and can vary between runs with the same sample sequence. Subsequent
+samples trace full paths. Disable the option for repeatable comparisons or
+low-sample renders that need the full spatial detail of indirect lighting.
+
+See the [radiance cache design](technical/radiance-cache.md) for the algorithm
+and measured limits.
+
 ## Sample batching
 
 Without batching, each call advances one sample or tile, so a fast GPU can idle
