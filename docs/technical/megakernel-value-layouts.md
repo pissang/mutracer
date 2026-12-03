@@ -38,6 +38,16 @@ that type in declarations only because the current reflection dependency reports
 zero-sized non-host-shareable booleans. See the
 [WGSL layout rules](https://gpuweb.github.io/gpuweb/wgsl/#alignment-and-size).
 
+## Path guiding state
+
+The recording variant uses an 80-byte `GuideVertex` and retains up to 51 vertices
+per WebGPU path. It stores the octahedral direction and the roughness threshold
+flags in that value. Surface sampling uses a 784-byte `GuideProposal` with
+separate arrays for directional coefficients and their PDF weights. The frozen
+sampling variant omits the vertex array. The shader layout contract reflects both
+variants. See [OpenPGL path guiding](./openpgl-guiding.md) for training and
+sampling behavior.
+
 ## Editing continuation storage
 
 Unified editing queries retain the existing value layouts above. Their private

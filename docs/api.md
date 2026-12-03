@@ -53,7 +53,8 @@ values are clamped and reported while rendering continues.
 Use `new Engine({pathGuiding: true})` to enable experimental path guiding.
 Set `engine.pathGuiding = false` to disable it. Changing this setting restarts
 accumulation and training. Renders attached to the same engine share the field.
-Camera moves and accumulation resets reuse it. Scene edits rebuild it.
+Camera moves and accumulation resets reuse it. Scene edits restart training.
+Interactive preview and final renders count toward the same training budget.
 The viewer switch is under **Render → Quality**.
 
 | Option | Default | Meaning |
@@ -65,16 +66,24 @@ The viewer switch is under **Render → Quality**.
 | `guidedRR` | `false` | Use the learned radiance to set Russian roulette survival probability |
 | `incomingRadianceRIS` | `false` | Use the learned incoming radiance PDF to rank multiple direct-light candidates |
 | `adaptiveAlpha` | `false` | Draw fewer guide directions on sparsely sampled or smooth glossy surfaces |
-| `capacity` | `1048576` | Stored samples per batch. Lower values reduce GPU memory use and can discard training samples |
+| `firstBounceOnly` | `false` | Guide only the first scattering event |
+| `cosineProduct` | `true` | Multiply the surface field by a cosine approximation before sampling |
+| `minGuideSamplesPerLeaf` | `0` | Minimum positive samples in a leaf before it guides continuation directions, in [0, 1048576] |
+| `minGuideIterations` | `0` | Minimum field updates before guiding continuation directions, in [0, 2147483647] |
+| `trainingSamples` | `128` | Complete samples per pixel before training stops and renders reuse the frozen field, in [0, 2147483647]. Zero trains throughout rendering |
+| `trainingBatchSamples` | `32` | Maximum complete samples per pixel in a training batch, in [1, 32] |
+| `uniformOverflow` | `true` | Select a uniform subset of potential path events when a batch exceeds capacity. Empty slots can leave the retained batch below capacity |
+| `capacity` | `1048576` | Maximum retained samples per batch. Lower values reduce GPU memory use and can discard training samples |
 | `maxSamplesPerLeaf` | `32000` | Positive samples per spatial leaf before it can split |
 | `maxSplitRounds` | `32` | Maximum spatial subdivision rounds per batch |
 | `emIterations` | `100` | Maximum fitting iterations per region and pass |
 
-Training adds GPU time and uses approximately 100 MiB of additional shared
-GPU memory at the defaults. Savings in render noise depend on the scene and
-sample budget. WebGL 2, WebGPU devices with insufficient compute or storage limits, and
-transport variants for spectral dispersion or caustic estimation use the
-standard sampler. Surface guiding applies to opaque, reflective BSDFs.
+Training adds GPU time. An enabled engine uses approximately 163 MiB of
+additional GPU memory at the defaults, including after training. Setting
+`uniformOverflow: false` saves about 64 MiB and keeps the first records that
+reach the pool when it fills. Savings in render noise depend on the scene and
+sample budget. WebGL 2, WebGPU devices with insufficient compute or storage
+limits, and spectral dispersion or caustic variants use the standard sampler. Surface guiding applies to opaque, reflective BSDFs.
 See the [OpenPGL design note](./technical/openpgl-guiding.md) for the algorithm
 and its limits.
 
