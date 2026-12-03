@@ -9,12 +9,12 @@ CPU_4 reference uses deterministic kd-leaf lookup.
 
 ## Sampling and training
 
-The renderer samples a mixture of the BSDF and the learned distribution times
-a cosine approximation. For medium scattering the guide uses the product with
+Surface vertices use RIS by default, following Cycles. The `'mixture'`
+sampler instead picks between the BSDF and the learned distribution times a
+cosine approximation. For medium scattering the guide uses the product with
 OpenPGL's Henyey–Greenstein oracle and evaluates the actual phase function
 against the mixed PDF. Next-event estimation and emitter-hit MIS use the
-same continuation density for the mixture. The optional surface RIS sampler
-evaluates one BSDF direction and one guide direction. Its target is the mean
+same continuation density for the mixture. The surface RIS sampler evaluates one BSDF direction and one guide direction. Its target is the mean
 BSDF response times a blend of the unprojected incoming directional density
 and a uniform hemisphere density. The contributions use the reciprocal of the
 selected target times half the sum of the two RIS weights. Both light-sampled
@@ -52,7 +52,8 @@ copies the parent's mixture and decays the copied history.
 
 The renderer reads a frozen field while it records the next batch. Training
 starts after 1 spp, then uses intervals of 2, 4, 8, 16, and 32 spp. The
-configured batch limit caps that progression. The training budget shortens the
+configured batch limit caps that progression, and a fixed update interval can
+replace it. The training budget shortens the
 last batch and switches the render to a read-only sampling pipeline. The trace
 and training are ordered on the same GPU queue. Publishing swaps the two fields.
 Final and interactive targets share the field. Training needs no JavaScript GPU
@@ -61,6 +62,42 @@ readback.
 The spatial leaf threshold sets the directional update thresholds, following
 the OpenPGL public configuration. Split and partial refit use one eighth of
 the spatial threshold. Merge uses one quarter.
+
+## What determines quality
+
+Field resolution matters more than the sampler or schedule. Splits and fits
+use only retained positive surface samples. When the recorder kept positive
+samples only through a small overflow reserve, fields had a handful of leaves
+and guiding increased variance in open interiors. With independent uniform
+retention of positive samples, a field trained on 1M samples per batch recovers
+most of the gain of a field trained offline by OpenPGL on every recorded
+sample. Larger pools still help scenes that regress, at a memory and fitting
+cost. Updating more often with the same per-batch pool gives more total
+samples but not more useful leaves, and it was worse than the doubling
+schedule. Per-batch volume, not update count, limits the field.
+
+The RIS sampler is consistently better than the one-sample mixture at equal
+samples. The mixture spends half of its directions on the field even where the
+field is poor. RIS falls back to BSDF-like behavior there.
+
+At equal sample counts the default is roughly neutral across the evaluation
+scenes. It helps where indirect light arrives through narrow openings and costs
+up to about half a decibel in open diffuse interiors. After freezing, a traced
+sample costs about 1.3 times the unguided one, and training adds about a third
+during the training budget. Equal-time gains therefore need about 1 dB at equal
+samples, which only scenes dominated by narrow indirect paths reach. Cycles shows
+a similar pattern on CPU: large equal-sample gains in such scenes, small
+equal-time gains.
+
+Guided roulette needs a pixel contribution estimate that does not depend on the
+current path. Using the path's own accumulated radiance chose very small
+survival probabilities on bright prefixes, and a few pixels then dominated the
+error.
+
+Evaluation needs references well above the tested sample count. A reference
+with only a few times more samples adds its own noise to every measurement and
+pulls differences toward zero. Scenes dominated by fireflies need several
+independent sequences or a robust error metric.
 
 ## Limits
 
