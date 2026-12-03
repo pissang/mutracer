@@ -15,6 +15,12 @@ export interface WGPUPathGuidingOptions {
   fixedBin?: number;
   twoLevel?: boolean;
   cellSize?: number;
+  /** Experimental: weight NEE and emitter hits against the BSDF density only. */
+  bsdfMis?: boolean;
+  /** Experimental: exclude emission found by the next vertex from training. */
+  indirectTraining?: boolean;
+  /** Experimental: scale the guide share by the diffuse lobe probability. */
+  diffuseShare?: boolean;
 }
 
 const DEFAULT_CAPACITY = 32768;
@@ -42,6 +48,9 @@ export class WGPUPathGuiding {
   readonly probability: number;
   readonly cellSize: number;
   readonly fixedBin?: number;
+  readonly bsdfMis: boolean;
+  readonly indirectTraining: boolean;
+  readonly diffuseShare: boolean;
   private resetPending = false;
   private readonly update?: {finalize: GPUComputePipeline; aggregate?: GPUComputePipeline; group: GPUBindGroup};
 
@@ -55,6 +64,9 @@ export class WGPUPathGuiding {
     this.bounces = options.bounces ?? 2;
     this.probability = options.probability ?? 0.65;
     this.cellSize = options.cellSize ?? 0.25;
+    this.bsdfMis = !!options.bsdfMis;
+    this.indirectTraining = !!options.indirectTraining;
+    this.diffuseShare = !!options.diffuseShare;
     if (!(this.cellSize > 0 && Number.isFinite(this.cellSize))) throw new RangeError('Invalid path guiding cell size.');
     if (!(this.probability > 0 && this.probability < 1)) throw new RangeError('Invalid path guiding probability.');
     if (!Number.isInteger(this.capacity) || this.capacity <= 0 ||

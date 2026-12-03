@@ -109,7 +109,7 @@ function useFullPrecisionResolve() {
   };
 }
 
-export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' = 'histogram', extended = false) {
+export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' = 'histogram', extended = false, bsdfMis = false) {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
@@ -123,7 +123,7 @@ export async function runPathGuidingBiasTests(distribution: 'histogram' | 'vmf' 
     for (const [mixed, bounces, directLightCandidates] of [[false, 2, 1], [true, 2, 1], [true, 6, 4]] as const) {
       const tests = [false, true].map(guided => {
         const engine = new Engine({canvas: document.createElement('canvas'), device});
-        if (guided) internalPathGuiding.set(engine, {distribution, grid: 4, fixedBin: 10, probability: 0.5, fixedTiltedAxis: mixed});
+        if (guided) internalPathGuiding.set(engine, {distribution, grid: 4, fixedBin: 10, probability: 0.5, fixedTiltedAxis: mixed, bsdfMis});
         setupScene(engine, mixed);
         const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
           bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});

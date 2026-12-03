@@ -7,6 +7,8 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   earlyScattering &&= queryPoints;
   const vmf = pathGuiding?.distribution === 'vmf';
   const training = !!pathGuiding && pathGuiding.fixedBin === undefined;
+  const bsdfMis = !!pathGuiding?.bsdfMis;
+  const indirectTraining = training && !!pathGuiding?.indirectTraining;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
   if (earlyScattering) { continuation.scattering = 'ScatteringWork'; continuation.discrete = 'bool'; }
@@ -169,7 +171,7 @@ struct ScatteringWork {
   response: vec3f,
   pdf: f32,
   transmission: bool,
-${training ? '  guideObservation: vec2u,\n' : ''}${radianceOutputs ? `  specularFraction: vec3f,
+${training ? '  guideObservation: vec2u,\n' : ''}${bsdfMis ? '  misPdf: f32,\n' : ''}${radianceOutputs ? `  specularFraction: vec3f,
 ` : ''}}
 
 fn sampleScattering(
@@ -212,7 +214,7 @@ ${training ? /* wgsl */ `  var guideFineKey = 0u;
     if (guideSampleSlot != GUIDE_INVALID) {
       guideProbability = f32(${pathGuiding.probability}) * smoothstep(
         f32(GUIDE_MIN_SAMPLES), f32(GUIDE_FULL_SAMPLES), f32(guidingCells[guideSampleSlot].samples))
-        ${pathGuiding.adaptive ? '* smoothstep(0.04, 0.65, guidingCells[guideSampleSlot].distribution.concentration)' : ''};
+        ${pathGuiding.adaptive ? '* smoothstep(0.04, 0.65, guidingCells[guideSampleSlot].distribution.concentration)' : ''}${pathGuiding.diffuseShare ? '\n        // Leave specular and coat lobes to BSDF sampling.\n        * prepared.probabilities[OPENPBR_LOBE_DIFFUSE]' : ''};
     }
   }
 ` : `  let guideSampleSlot = 0u;
@@ -263,7 +265,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
           (*si).mediumAnisotropy, sample2D(bounceDim(PHASE_DIRECTION)));
         result.pdf = sampling_henyey_greenstein_phase(
           dot(result.direction, -(*path).ray.d), (*si).mediumAnisotropy);
-        return result;
+${bsdfMis ? '        result.misPdf = result.pdf;\n' : ''}        return result;
       }
       let matRnd = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
       discrete = !prepared.material.thinWalled &
@@ -312,8 +314,8 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
         response = vec3f(scatteringPdf);
       }
     }
-${pathGuiding ? /* wgsl */ `    if (guideProbability > 0.0 && !discrete) {
-      // NEE and continuation MIS must compare against exactly the same proposal.
+${bsdfMis ? '    let misPdf = scatteringPdf;\n' : ''}${pathGuiding ? /* wgsl */ `    if (guideProbability > 0.0 && !discrete${bsdfMis ? ' && continuation' : ''}) {
+      // ${bsdfMis ? 'MIS weights use the BSDF density on both sides; the mixture only divides throughput.' : 'NEE and continuation MIS must compare against exactly the same proposal.'}
       scatteringPdf = mix(scatteringPdf, guidePdf(guideSampleSlot, lightDir), guideProbability);
     }
 ` : ''}    if (continuation) {
@@ -331,7 +333,7 @@ ${vmf ? /* wgsl */ `        if (dot(guideAxisDirection(guideAxisBucket), lightDi
         }
       }
 ` : ''}      result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
-${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
+${bsdfMis ? '      result.misPdf = misPdf;\n' : ''}${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
 ` : ''}      return result;
     }
     var candidate: ShadowRayWork;
@@ -496,9 +498,9 @@ ${queryPoints ? '' : `
     }
 ${caustics?`    let emissionWeight=emissiveHitMisWeight(si,path);
     causticHotRecord(*path,emissionWeight*surfaceEmission,1u);causticEmitterRecord(*si,*path,emissionWeight,surfaceEmission);
-    (*path).li+=emissionWeight*surfaceEmission*(*path).beta;`:'    (*path).li += emissiveHitMisWeight(si, path) * surfaceEmission * (*path).beta;'}
+    (*path).li+=emissionWeight*surfaceEmission*(*path).beta;`:indirectTraining ? '    let guideEmission = emissiveHitMisWeight(si, path) * surfaceEmission * (*path).beta;\n    (*path).li += guideEmission;\n    guideExcludeEmission(guideEmission);' : '    (*path).li += emissiveHitMisWeight(si, path) * surfaceEmission * (*path).beta;'}
   }
-  if ((*ma).materialType == UNLIT) {
+${indirectTraining ? '  guideLastPoint = GUIDE_INVALID;\n' : ''}  if ((*ma).materialType == UNLIT) {
     (*path).abort = true;
     return;
   }
@@ -565,7 +567,7 @@ ${training ? /* wgsl */ `    if (scattered.guideObservation.x != 0u) {
       (*path).ray.o = offsetSurfaceRay((*si).position, ${hasCoatNormals ? originalFace : '(*si).faceNormal'}, scatterDir, incomingOrigin);
     }
   }
-  (*path).scatteringPdf = scatteringPdf;
+  (*path).scatteringPdf = ${bsdfMis ? 'scattered.misPdf' : 'scatteringPdf'};
   (*path).ray.d = scatterDir;
   if (${mediumSampled}) {${caustics ? /* wgsl */ `
     causticAdvance(path, *ma, false, false);` : ''}

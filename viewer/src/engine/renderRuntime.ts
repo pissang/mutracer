@@ -26,6 +26,9 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
         probability: probability > 0 && probability < 1 ? probability : undefined,
         retention: retention >= 0 && retention < 1 ? retention : undefined,
         cellSize: cellSize >= 0.01 && cellSize <= 10 ? cellSize : undefined,
+        bsdfMis: query.get('_pathGuidingMis') === 'bsdf',
+        indirectTraining: query.get('_pathGuidingTrain') === 'indirect',
+        diffuseShare: query.get('_pathGuidingDiffuseShare') === '1',
       });
     }
   }

@@ -21,8 +21,8 @@ try {
     const suite = process.argv[2] ?? 'grid';
     if (suite === 'grid') {
       console.log(JSON.stringify(await page.tab.evaluate('window.runPathGuidingGridTests()'), null, 2));
-    } else if (suite === 'bias' || suite === 'bias-vmf' || suite === 'bias-vmf-extended') {
-      const bias = await page.tab.evaluate(`window.runPathGuidingBiasTests('${suite.startsWith('bias-vmf') ? 'vmf' : 'histogram'}', ${suite === 'bias-vmf-extended'})`);
+    } else if (suite === 'bias' || suite === 'bias-vmf' || suite === 'bias-vmf-extended' || suite === 'bias-vmf-bsdf-mis') {
+      const bias = await page.tab.evaluate(`window.runPathGuidingBiasTests('${suite.startsWith('bias-vmf') ? 'vmf' : 'histogram'}', ${suite === 'bias-vmf-extended'}, ${suite === 'bias-vmf-bsdf-mis'})`);
       console.log(JSON.stringify(bias, null, 2));
       if (bias.results.some(row => !row.image.passed || !row.roi.passed || row.expectedUnitMean === false)) process.exitCode = 1;
     } else if (suite === 'furnace' || suite === 'furnace-baseline') {

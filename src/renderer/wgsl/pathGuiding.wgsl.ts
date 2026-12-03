@@ -21,6 +21,9 @@ export interface PathGuidingShaderOptions {
   coarseCapacity: number;
   cellSize: number;
   fixedBin?: number;
+  bsdfMis?: boolean;
+  indirectTraining?: boolean;
+  diffuseShare?: boolean;
 }
 
 // Six header words precede the directional distribution and observations.
@@ -217,7 +220,7 @@ ${vmf ? /* wgsl */ `  let added = atomicExchange(&guidingCells[slot].dirty, 0u);
 `;
 }
 
-export function pathGuidingTrainingWgsl(bounces: 1 | 2, vmf: boolean) {
+export function pathGuidingTrainingWgsl(bounces: 1 | 2, vmf: boolean, indirectTraining = false) {
   return /* wgsl */ `
 struct GuideVertex {
   liAfterNee: vec3f,
@@ -230,17 +233,22 @@ ${vmf ? '  massFactor: f32,\n' : ''}}
 // branches reset and flush their own records before combining radiance.
 var<private> guidePoints: array<GuideVertex, ${bounces}>;
 var<private> guidePointMask: u32;
-
+${indirectTraining ? 'var<private> guideLastPoint: u32;\n' : ''}
 fn guideBeginPath() {
   guidePointMask = 0u;
+${indirectTraining ? '  guideLastPoint = GUIDE_INVALID;\n' : ''}}
+${indirectTraining ? /* wgsl */ `
+// Direct emission at the vertex after a guided one is left to NEE.
+fn guideExcludeEmission(value: vec3f) {
+  if (guideLastPoint < ${bounces}u) { guidePoints[guideLastPoint].liAfterNee += value; }
 }
-
+` : ''}
 fn guideRecord(slot: u32, bin: u32, li: vec3f, beta: vec3f${vmf ? ', pdf: f32' : ''}) {
 ${vmf ? /* wgsl */ `  let axis = guideAxisDirection(guideAxisFromKey(atomicLoad(&guidingCells[slot].writeKey)));
   let massFactor = max(dot(axis, guideUnpackDirection(bin)), 0.0) / max(pdf, 1e-10);
 ` : ''}  guidePoints[samplingBounce] = GuideVertex(li, slot, beta, bin${vmf ? ', massFactor' : ''});
   guidePointMask |= 1u << samplingBounce;
-}
+${indirectTraining ? '  guideLastPoint = samplingBounce;\n' : ''}}
 
 fn guideFinishPath(li: vec3f) {
   for (var i = 0u; i < ${bounces}u; i++) {
