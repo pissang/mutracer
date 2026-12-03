@@ -75,7 +75,7 @@ export class TemporalPreview {
    * Resolves true once the frame is on the canvas.
    */
   async step(config: TemporalPreviewConfig, stage?: (stage: GpuFrameStage) => void,
-    canPresent?: () => boolean): Promise<boolean> {
+    canPresent?: () => boolean, onComplete?: () => Promise<void>): Promise<boolean> {
     if (this.running || this.preparation || this.disposed || !this.temporal) return false;
     const temporal = this.temporal;
     if (this.cutPending || this.render.bounces !== config.bounces) {
@@ -109,6 +109,7 @@ export class TemporalPreview {
       // Bound GPU work even for a discarded frame or a history without OIDN.
       const device = this.engine.device;
       if (device && !this.disposed) await this.engine._awaitDevice(device.queue.onSubmittedWorkDone());
+      if (shown && onComplete) await onComplete();
       return shown;
     } catch (error) {
       if (this.disposed || this.cutPending || !this.shot) return false;

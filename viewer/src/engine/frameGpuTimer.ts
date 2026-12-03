@@ -66,6 +66,7 @@ export class FrameGpuTimer {
     const beginRender = encoder.beginRenderPass;
     const resolve = encoder.resolveQuerySet;
     let existing: ExistingPass[] | undefined;
+    let splitPass: Omit<ExistingPass, 'end'> | undefined;
     const timestamp = (pass?: GPUComputePassDescriptor) => {
       if (this.batch !== batch || batch.incomplete) return;
       const stage = batch.stage;
@@ -73,11 +74,17 @@ export class FrameGpuTimer {
       const writes = pass?.timestampWrites;
       if (writes) {
         const {querySet: query, beginningOfPassWriteIndex: begin, endOfPassWriteIndex: end} = writes;
-        if (begin === undefined || end === undefined) batch.incomplete = true;
-        else {
+        // The radiance cache closes the tracer's timing interval in a second pass.
+        if (begin !== undefined && end === undefined && !splitPass) {
+          splitPass = {query, begin, stage, pathTrace};
+          batch.expectedCopies++;
+        } else if (begin === undefined && end !== undefined && splitPass?.query === query) {
+          (existing ??= []).push({...splitPass, end});
+          splitPass = undefined;
+        } else if (begin !== undefined && end !== undefined) {
           (existing ??= []).push({query, begin, end, stage, pathTrace});
           batch.expectedCopies++;
-        }
+        } else batch.incomplete = true;
         return;
       }
       const slot = this.getSlot(batch);

@@ -48,6 +48,8 @@ import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
 import { TemporalPreview, type TemporalPreviewConfig } from './temporalPreview';
 import { FrameTiming } from './frameTiming';
+import { PREVIEW_MIN_SCALE, PREVIEW_TARGET_FRAME_MS, TemporalPreviewResolution, temporalMotion,
+  type TemporalChange } from './temporalPreviewPolicy';
 
 import { DEFAULT_F_STOP, MATERIALX_IMPORT, type ExportFormat, type ExportOptions, type ViewerEngine, type ViewerEngineEvents, type PixelKind } from './ViewerEngine';
 
@@ -77,7 +79,7 @@ const AUTOFOCUS_SETTLE_MS = 160;
 /** Interval of continuous autofocus while the scene or the view keeps moving. */
 const AUTOFOCUS_TRACK_MS = 280;
 
-const TEMPORAL_HANDOFF_MAX_MS = 800;
+const TEMPORAL_HANDOFF_MAX_MS = 350;
 const TEMPORAL_HANDOFF_RAW_SAMPLES = 4;
 const TEMPORAL_HANDOFF_FADE_MS = 160;
 
@@ -154,7 +156,8 @@ export class WebEngine implements ViewerEngine {
   /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
   private temporalActive = false;
   private temporalFailed = false;
-  private temporalChange = -Infinity;
+  private temporalChange?: TemporalChange;
+  private readonly temporalResolution = new TemporalPreviewResolution();
   private temporalContinuation?: ReturnType<typeof setTimeout>;
   private temporalFrameOnCanvas = false;
   private temporalHandoffDeadline?: number;
@@ -196,7 +199,8 @@ export class WebEngine implements ViewerEngine {
     this.engine = createRenderEngine(canvas);
     this.engine._bvhCache = new ViewerBvhCache();
     this.outline = this.engine instanceof NativeRenderHost ? null : new SelectionOutline(canvas, this.modelGroup);
-    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: 80, adaptiveResolution: {targetFrameMs: 80, minScale: .125}, maxSamples: 1,
+    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: PREVIEW_TARGET_FRAME_MS,
+      adaptiveResolution: {targetFrameMs: PREVIEW_TARGET_FRAME_MS, minScale: PREVIEW_MIN_SCALE}, maxSamples: 1,
       bounces: 2, bevel: false, dispersionWavelengths: 1, directLightCandidates: 2});
     this.final = createRender(this.engine, {fallback: this.preview, batchSamples: true});
     if(benchmark)Object.assign(this.final,{directLightCandidates:2,bevel:false,dispersionWavelengths:1});
@@ -295,7 +299,7 @@ export class WebEngine implements ViewerEngine {
       timing.listeners.add(push);
       return () => {
         timing.listeners.delete(push);
-        if (!timing.listeners.size && this.frameTiming === timing) {
+        if (!timing.listeners.size && this.frameTiming === timing && !this.temporalEnabled) {
           timing.dispose();
           this.frameTiming = undefined;
         }
@@ -881,7 +885,7 @@ export class WebEngine implements ViewerEngine {
     r.fallback = s.previewEnabled && !this.temporalActive ? this.preview : null;
     this.loop.coalesceSceneUpdates = s.previewEnabled && s.denoiseWhileConverging;
     this.preview.resolutionScale = s.previewMaxResolutionScale;
-    this.preview.adaptiveResolution = {targetFrameMs: 80, minScale: Math.min(.125, s.previewMaxResolutionScale)};
+    this.preview.adaptiveResolution = {targetFrameMs: PREVIEW_TARGET_FRAME_MS, minScale: Math.min(PREVIEW_MIN_SCALE, s.previewMaxResolutionScale)};
     const displaySettings: DisplaySettings = {
       toneMapping: s.toneMapping, toneMappingExposure: s.exposure,
       hdrOutputEnabled: s.hdrOutputEnabled,
@@ -1970,7 +1974,8 @@ export class WebEngine implements ViewerEngine {
     this.lastTime = now;
     const timing = this.frameTiming;
     if (this.exporting) { timing?.suspend(); return; }
-    timing?.setDevice(get().ui.debug ? this.engine.device : undefined);
+    const debug = get().ui.debug;
+    timing?.setDevice(debug || this.temporalEnabled ? this.engine.device : undefined);
     if (this.needsResize) this.resize();
 
     const anim = get().animation;
@@ -1993,7 +1998,7 @@ export class WebEngine implements ViewerEngine {
       this.updateSelection(dt, true);
       return;
     }
-    timing?.beginProgressive();
+    timing?.beginProgressive(debug);
     const phase = this.loop.tick();
     if (phase === 'error' && this.temporalHandoffDeadline !== undefined) this.clearTemporalHandoff();
     timing?.endProgressive(phase !== 'previewing' && phase !== 'converging' && phase !== 'denoising');
@@ -2030,29 +2035,31 @@ export class WebEngine implements ViewerEngine {
     if (!enabled || this.awaitingFirstSample) {
       if (this.temporalFrameOnCanvas || this.temporalFade) this.clearTemporalHandoff();
       this.setTemporalActive(false);
+      this.temporalResolution.setMoving(false);
+      this.temporalChange = undefined;
       return false;
     }
-    const s = this.settings;
+    const s = this.settings, resolution = this.temporalResolution;
+    resolution.setMaxScale(s.previewMaxResolutionScale);
     const config: TemporalPreviewConfig = {
-      resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
+      resolutionScale: resolution.scale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
       denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
         maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,
     };
     const temporal = this.temporal ??= new TemporalPreview(this.engine, () => this.noteTemporalPresentation());
-    void temporal.prepare(config)?.catch(this.handleTemporalError);
-    this.setTemporalActive(!temporal.preparing);
-    if (temporal.preparing) {
-      if (this.temporalFrameOnCanvas || this.temporalFade) this.clearTemporalHandoff();
-      return false;
-    }
-    let changed: boolean;
+    if (!this.prepareTemporal(temporal, config)) return false;
+    const before = this.engine._inputs;
     try {
       this.sync.update(); this.viewSync.update();
-      changed = this.engine.update();
+      this.engine.update();
     } catch { return false; }
-    if (changed || this.dragging || this.sync.active || this.viewSync.active) this.temporalChange = now;
-    if (now - this.temporalChange >= this.loop.idleMs) {
+    const after = this.engine._inputs;
+    const motion = temporalMotion(this.temporalChange, now, this.loop.idleMs,
+      after.scene !== before.scene, after.camera !== before.camera, this.dragging || this.sync.active || this.viewSync.active);
+    this.temporalChange = motion.change;
+    resolution.setMoving(motion.moving);
+    if (!motion.moving) {
       if (this.temporalFrameOnCanvas && this.temporalHandoffDeadline === undefined) {
         this.temporalHandoffDeadline = now + TEMPORAL_HANDOFF_MAX_MS;
         this.captureTemporalHandoff();
@@ -2060,8 +2067,21 @@ export class WebEngine implements ViewerEngine {
       }
       return false;
     }
+    if (resolution.scale !== config.resolutionScale) {
+      config.resolutionScale = resolution.scale;
+      this.prepareTemporal(temporal, config);
+      return false;
+    }
     clearTimeout(this.temporalContinuation);
-    void temporal.step(config, this.frameTiming?.beginTemporal(), this.canPresentTemporal).then(shown => {
+    const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
+    timing.setDevice(this.engine.device);
+    const start = performance.now();
+    void temporal.step(config, timing.beginTemporal(), this.canPresentTemporal, async () => {
+      const elapsed = performance.now() - start;
+      const gpu = await timing.temporalGpu;
+      // The step's GPU fence also bounds timing when timestamps are unavailable.
+      resolution.record(gpu?.totalMs || elapsed);
+    }).then(shown => {
       if (shown && this.canPresentTemporal()) {
         // Yield to input and rendering tasks between GPU-backed frames.
         this.temporalContinuation = setTimeout(this.continueTemporal, 0);
@@ -2070,6 +2090,13 @@ export class WebEngine implements ViewerEngine {
     this.publishLens(this.activeCamera());
     this.updateAutofocus(now);
     return true;
+  }
+
+  private prepareTemporal(temporal: TemporalPreview, config: TemporalPreviewConfig) {
+    void temporal.prepare(config)?.catch(this.handleTemporalError);
+    this.setTemporalActive(!temporal.preparing);
+    if (temporal.preparing && (this.temporalFrameOnCanvas || this.temporalFade)) this.clearTemporalHandoff();
+    return !temporal.preparing;
   }
 
   private canPresentTemporal = () => !this.disposed && !this.exporting && !get().paused &&
@@ -2089,10 +2116,14 @@ export class WebEngine implements ViewerEngine {
   private presentTemporalHandoff(render: Render): Render | undefined {
     if (render !== this.final || !render._complete) return;
     const expired = performance.now() >= this.temporalHandoffDeadline!;
-    const ready = this.settings.denoise && this.settings.denoiseWhileConverging
-      ? render._denoisedSampleCount > 0
+    const waitForDenoise = this.settings.denoise && (this.settings.denoiseWhileConverging || render.maxSamples === 1);
+    const ready = waitForDenoise ? render._denoisedSampleCount > 0
       : render.samples >= Math.min(TEMPORAL_HANDOFF_RAW_SAMPLES, render.maxSamples);
-    if ((!ready || this.temporalHandoffSnapshot === undefined) && !expired) return;
+    // Keep a pending single sample off the canvas. If filtering fails, a
+    // finished single-sample render still has a terminal image to show.
+    const canRelease = render.samples >= 2 || render.status === 'finished';
+    if (!ready && (!expired || !canRelease)) return;
+    if (this.temporalHandoffSnapshot === undefined && !expired) return;
 
     const snapshot = this.temporalHandoffSnapshot;
     const shown = this.engine.display.present(render);

@@ -8,16 +8,18 @@ vi.hoisted(() => {
 });
 
 import {WebEngine} from '../src/engine/WebEngine';
+import {TemporalPreviewResolution} from '../src/engine/temporalPreviewPolicy';
 import {DEFAULT_SETTINGS} from '../src/store';
 
 function fixture(filter: boolean, maxSamples = 16) {
-  const final = {samples: 1, maxSamples, _complete: true, _denoisedSampleCount: 0};
+  const final = {samples: 1, maxSamples, status: 'converging', _complete: true, _denoisedSampleCount: 0};
   const present = vi.fn((render: unknown) => render);
   const setPresenter = vi.fn();
   const reset = vi.fn();
   const viewer = Object.assign(Object.create(WebEngine.prototype), {
     settings: {...DEFAULT_SETTINGS, temporalPreview: true, denoiseWhileConverging: filter},
-    temporalActive: true, temporalFrameOnCanvas: true, temporalHandoffDeadline: 800, temporalHandoffSnapshot: null,
+    temporalActive: true, temporalFrameOnCanvas: true, temporalHandoffDeadline: 350, temporalHandoffSnapshot: null,
+    temporalResolution: new TemporalPreviewResolution(),
     temporal: {busy: false, reset}, final, loop: {_setTickPresenter: setPresenter, addSync: vi.fn()},
     engine: {backend: 'webgpu', display: {present}}
   });
@@ -34,9 +36,10 @@ it.each(schedule.temporalHandoff)('$name', row => {
     if (event === 'two') final.samples = 2;
     if (event === 'three') final.samples = 3;
     if (event === 'four') final.samples = 4;
-    if (event.endsWith('Timeout') || event === 'timeout') clock.mockReturnValue(800);
+    if (event.endsWith('Timeout') || event === 'timeout') clock.mockReturnValue(350);
     if (event === 'staleTimeout') final._complete = false;
     if (event === 'complete') final._complete = true;
+    if (event === 'finished') final.status = 'finished';
     expect(Boolean(viewer.presentTemporalHandoff(event === 'preview' ? {} : final))).toBe(row.presented[index]);
   }
   expect(present).toHaveBeenCalledTimes(row.presented.filter(Boolean).length);

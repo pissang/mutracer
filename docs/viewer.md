@@ -156,17 +156,24 @@ the setting's supported range. Colors use URL-encoded hex, for example
 `groundedRadius`. Choices use the setting's value, for example
 `toneMapping=agx`, `envResolution=2k` or `denoiseModel=jnlm`.
 
-`temporalPreview` (WebGPU) shows camera and animation motion through the
-interactive [temporal denoiser](temporal-denoising.md) at
-`previewMaxResolutionScale`. The regular preview remains available while
-temporal preview prepares. A 736 × 752 preview budgets about 339 MB of GPU memory
-for temporal history and scratch space. After motion stops, the last temporal
-image stays visible while the final render accumulates. Final rendering takes
-over after the first denoised result. Without intermediate denoising, it takes
-over after four samples or the configured sample limit, whichever comes first.
-After 0.8 seconds of final rendering, the next available final image can take
-over. SDR views with an opaque background briefly fade into the final image
-when reduced motion is off. Ground shadows return with the final render.
+`temporalPreview` (WebGPU) uses the interactive
+[temporal denoiser](temporal-denoising.md) for camera and animation motion.
+It starts at `previewMaxResolutionScale` and can lower the resolution when
+frames exceed the preview budget. It can raise the resolution at the start of
+a later interaction if recent frames were fast. The regular preview is available
+while temporal history prepares at a new resolution. At 736 × 752, temporal
+history and scratch space require about 350 MB of GPU memory.
+
+Final rendering starts once camera inertia and any in-flight preview frame
+finish. Scene edits still need 150 ms without changes. The last temporal image
+stays visible while the final render accumulates. With intermediate denoising,
+the first denoised image takes over. Without intermediate denoising, the target
+is four samples or the configured sample limit, whichever comes first. A
+single-sample render with denoising enabled waits while the filter is running.
+After 350 ms of final rendering, a complete image with at least two samples can
+also take over.
+SDR views with an opaque background briefly fade into the final image when
+reduced motion is off. Ground shadows return with the final render.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.

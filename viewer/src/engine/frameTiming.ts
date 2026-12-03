@@ -26,6 +26,8 @@ export class FrameTiming {
   private shown?: Presentation;
   private pending?: Presentation;
   private mode?: 'progressive' | 'temporal';
+  private progressiveGpu = true;
+  temporalGpu?: Promise<GpuFrameTiming | undefined>;
   private device?: GPUDevice;
   private timer?: FrameGpuTimer;
   private gpu?: GpuFrameTiming;
@@ -45,22 +47,25 @@ export class FrameTiming {
     this.clearGpu();
   }
 
-  beginProgressive() {
+  beginProgressive(gpu = true) {
     this.begin('progressive');
-    this.timer?.start();
+    this.progressiveGpu = gpu;
+    if (gpu) this.timer?.start();
+    else this.timer?.discard();
   }
 
   endProgressive(idle: boolean) {
     if (this.pending) {
       this.publish(this.pending);
       this.pending = undefined;
-      if (!idle) this.timer?.start();
+      if (this.progressiveGpu && !idle) this.timer?.start();
     }
     if (idle) this.suspend();
   }
 
   beginTemporal() {
     this.begin('temporal');
+    this.temporalGpu = undefined;
     // A cut can discard a job before presentation.
     this.timer?.discard();
     this.timer?.start();
@@ -108,6 +113,7 @@ export class FrameTiming {
     if (this.shown?.source !== source) this.clearGpu();
     this.shown = presentation;
     const result = this.timer?.finish();
+    if (source === 'temporal') this.temporalGpu = result;
     if (result) {
       const id = ++this.nextFrameId, generation = this.generation;
       void result.then(timing => {

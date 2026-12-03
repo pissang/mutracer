@@ -78,8 +78,10 @@
     {"name": "wait for the first filtered frame", "filter": true, "maxSamples": 16, "events": ["preview", "raw", "filtered"], "presented": [false, false, true]},
     {"name": "wait for four raw samples", "filter": false, "maxSamples": 16, "events": ["raw", "three", "four"], "presented": [false, false, true]},
     {"name": "honor a lower sample limit", "filter": false, "maxSamples": 2, "events": ["raw", "two"], "presented": [false, true]},
-    {"name": "release a render at the deadline", "filter": true, "maxSamples": 16, "events": ["raw", "timeout"], "presented": [false, true]},
-    {"name": "release a stale render without displaying it", "filter": true, "maxSamples": 16, "events": ["staleTimeout", "complete"], "presented": [false, true]}
+    {"name": "release a complete render with multiple samples at the deadline", "filter": true, "maxSamples": 16, "events": ["raw", "timeout", "two"], "presented": [false, false, true]},
+    {"name": "wait for denoising when one sample is configured", "filter": false, "maxSamples": 1, "events": ["raw", "timeout", "filtered"], "presented": [false, false, true]},
+    {"name": "allow the terminal image if single-sample denoising fails", "filter": true, "maxSamples": 1, "events": ["timeout", "finished"], "presented": [false, true]},
+    {"name": "keep the last temporal image while the final render is stale", "filter": true, "maxSamples": 16, "events": ["two", "staleTimeout", "complete"], "presented": [false, false, true]}
   ],
   "interactiveTemporalOidn": [
     {"name": "interactive small model", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "wholeImage": true},
