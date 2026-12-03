@@ -9,6 +9,7 @@ import {GuideTrainer, guideSampleBufferBytes, type GuideTrainerOptions} from './
 export interface PathGuidingOptions extends Omit<GuideTrainerOptions, 'volume'>, Partial<GuideShaderOptions> {
   fixedField?: GuideFieldSnapshot;
   probability?: number;
+  trainingBatchSamples?: number;
   /** Evidence capture is encoded before the input batch is released. */
   captureBatch?: (encoder: GPUCommandEncoder, buffer: GPUBuffer, offset: number, bytes: number) => void;
 }
@@ -62,7 +63,11 @@ export class WGPUPathGuiding {
       volume: this.recording && options.volume !== false,
       guidedRR: options.guidedRR ?? false,
       incomingRadianceRIS: options.incomingRadianceRIS ?? false,
-      adaptiveAlpha: options.adaptiveAlpha ?? false
+      adaptiveAlpha: options.adaptiveAlpha ?? false,
+      firstBounceOnly: options.firstBounceOnly ?? false,
+      cosineProduct: options.cosineProduct ?? true,
+      minGuideSamplesPerLeaf: options.minGuideSamplesPerLeaf ?? 0,
+      minGuideIterations: options.minGuideIterations ?? 0
     };
     this.fieldBytes = fieldBytes;
     this.sampleBytes = sampleBytes;
@@ -141,7 +146,7 @@ export class WGPUPathGuiding {
     }
     if (!this.encodedFit) return;
     this.front = 1 - this.front;
-    this.interval = Math.min(this.interval * 2, 32);
+    this.interval = Math.min(this.interval * 2, this.options.trainingBatchSamples ?? 32);
     this.samplesUntilFit = this.interval;
     this.encodedFit = false;
   }

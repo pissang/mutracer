@@ -1,3 +1,4 @@
+import type {GuideShaderOptions} from './config.js';
 import {GUIDE_FIELD_STRIDE, GUIDE_INVALID, GUIDE_LEAF, GUIDE_MAX_COMPONENTS, guideFieldSource, guideSampleSource} from './layout.js';
 import {phaseOracleSource} from './phaseOracle.wgsl.js';
 import {guideRecordSource} from './record.wgsl.js';
@@ -78,7 +79,9 @@ fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
 }
 `;
 
-export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false) {
+export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false, options?: GuideShaderOptions) {
+  const minimumIterations = options?.minGuideIterations ?? 0;
+  const minimumSamples = options?.minGuideSamplesPerLeaf ?? 0;
   const field = recordEvents === undefined ? 'guideField' : 'guideTrace.field';
   const storage = recordEvents === undefined ? /* wgsl */ `
 @group(${group}) @binding(${binding}) var<storage, read> guideField: GuideField;
@@ -90,6 +93,9 @@ ${volume ? `  @size(${GUIDE_FIELD_STRIDE}) volumeField: GuideField,\n` : ''}  he
 }
 @group(${group}) @binding(${binding}) var<storage, read_write> guideTrace: GuideTraceStorage;
 ` + guideRecordSource(recordEvents, volume);
+  const eligible = (storage: string, index: string) =>
+    (minimumIterations ? ` || ${storage}.version < ${minimumIterations}u` : '') +
+    (minimumSamples ? ` || ${storage}.regions[${index}].sampleCount < ${minimumSamples}u` : '');
   return guideFieldSource + guideVmfSource + storage + regionLookup('guideFindRegion', field) + /* wgsl */ `
 fn guideIncomingRadiance(position: vec3f, direction: vec3f) -> vec2f {
   let region = guideFindRegion(position);
@@ -104,28 +110,32 @@ fn guideIncomingRadiance(position: vec3f, direction: vec3f) -> vec2f {
   return vec2f(pdf, ${field}.regions[region].fluence);
 }
 
-fn guideConfidence(position: vec3f) -> f32 {
-  let region = guideFindRegion(position);
-  if (region == GUIDE_INVALID) { return 0.0; }
-  let count = f32(${field}.regions[region].sampleCount);
+fn guideConfidence(sampleCount: u32) -> f32 {
+  let count = f32(sampleCount);
   return count / (count + 128.0);
 }
 
 struct GuideProposal {
   total: f32,
   count: u32,
+  sampleCount: u32,
   components: array<GuideProduct, ${GUIDE_MAX_COMPONENTS}>,
 }
 
 fn guidePrepare(proposal: ptr<function, GuideProposal>, position: vec3f, axis: vec3f) {
   let region = guideFindRegion(position);
-  if (region == GUIDE_INVALID) { return; }
+  if (region == GUIDE_INVALID${eligible(field, 'region')}) { return; }
+  (*proposal).sampleCount = ${field}.regions[region].sampleCount;
   let count = ${field}.regions[region].componentCount;
   let shift = ${field}.regions[region].pivot - position;
   var total = 0.0;
   for (var k = 0u; k < count; k++) {
     let mu = guideParallax(${field}.regions[region].means[k], ${field}.regions[region].distances[k], shift);
-    var component = guideProduct(mu, ${field}.regions[region].kappas[k], ${field}.regions[region].inverseAreas[k], axis, 2.18853);
+    let kappa = ${field}.regions[region].kappas[k];
+    let inverseArea = ${field}.regions[region].inverseAreas[k];
+    var component = ${options?.cosineProduct === false
+      ? 'GuideProduct(mu, kappa, 1.0, inverseArea)'
+      : 'guideProduct(mu, kappa, inverseArea, axis, 2.18853)'};
     component.mass *= ${field}.regions[region].weights[k];
     (*proposal).components[k] = component;
     total += component.mass;
@@ -156,7 +166,7 @@ fn guideSample(proposal: ptr<function, GuideProposal>, random: vec2f) -> vec3f {
   }
   return (*proposal).components[0].mean;
 }
-` + (volume ? regionLookup('guideFindVolumeRegion', 'guideTrace.volumeField') + phaseOracleSource + volumeQuerySource : '');
+` + (volume ? regionLookup('guideFindVolumeRegion', 'guideTrace.volumeField') + phaseOracleSource + volumeQuerySource(eligible('guideTrace.volumeField', 'r')) : '');
 }
 
 function regionLookup(name: string, field: string) {
@@ -176,7 +186,7 @@ fn ${name}(position: vec3f) -> u32 {
 `;
 }
 
-const volumeQuerySource = /* wgsl */ `
+const volumeQuerySource = (minimum: string) => /* wgsl */ `
 struct GuideVolumeProposal {
   shift: vec3f,
   region: u32,
@@ -201,7 +211,7 @@ fn guideVolumePrepare(position: vec3f, direction: vec3f, g: f32) -> GuideVolumeP
   var proposal: GuideVolumeProposal;
   let r = guideFindVolumeRegion(position);
   proposal.region = r;
-  if (r == GUIDE_INVALID) { return proposal; }
+  if (r == GUIDE_INVALID${minimum}) { return proposal; }
   proposal.axis = select(-direction, direction, g >= 0.0);
   proposal.row = min(127u, u32(abs(g) * (128.0 / 0.99))) * GUIDE_PHASE_LOBES;
   proposal.shift = guideTrace.volumeField.regions[r].pivot - position;

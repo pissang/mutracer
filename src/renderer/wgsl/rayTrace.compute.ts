@@ -317,7 +317,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined, options.guideOptions?.volume)}${options.guideOptions?.guidedRR ? guideRouletteSource : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording, options.guideOptions)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined, options.guideOptions?.volume, options.guideOptions)}${options.guideOptions?.guidedRR ? guideRouletteSource : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording, options.guideOptions)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation, options.guideRecording) + '\n' : ''}
 // Output

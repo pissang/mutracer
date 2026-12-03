@@ -11,6 +11,7 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   const roulette = guideOptions?.guidedRR;
   const glossy = guideOptions?.glossy;
   const adaptation = guideOptions?.adaptiveAlpha;
+  const guideBounce = guideOptions?.firstBounceOnly ? 'samplingBounce == 0u && ' : '';
   const surfaceLight = 'guideIncomingRadiance((*si).position, lightDir)';
   const guideRadiance = volume ? `var guideLight: vec2f;
     if (isSurface) { guideLight = ${surfaceLight}; }
@@ -196,7 +197,7 @@ fn sampleScattering(
   var scalarWeightSum = 0.0;
   var result: ScatteringWork;
 ${guideProbability === undefined ? '' : /* wgsl */ `  var guide: GuideProposal;
-  let guideEligible = isSurface && i32(samplingBounce) + 1 < rtUniform.bounces &&
+  let guideEligible = isSurface && ${guideBounce}i32(samplingBounce) + 1 < rtUniform.bounces &&
     ma.alpha >= 0.999 && ma.transmissionWeight == 0.0 && ma.subsurfaceWeight == 0.0 &&
     ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}(prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25${glossy ? ` ||
       ma.specularRoughness >= f32(${guideOptions.roughnessThreshold})` : ''});
@@ -204,11 +205,11 @@ ${guideProbability === undefined ? '' : /* wgsl */ `  var guide: GuideProposal;
   var guideAlpha = select(0.0, f32(${guideProbability}), guide.total > 0.0);
 ${adaptation ? `  if (guideAlpha > 0.0) {
     let roughness = select(ma.specularRoughness, 1.0, prepared.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.25);
-    guideAlpha *= guideConfidence((*si).position) * smoothstep(0.05, 0.3, roughness);
+    guideAlpha *= guideConfidence(guide.sampleCount) * smoothstep(0.05, 0.3, roughness);
   }
 ` : ''}${volume ? `  var volumeGuide: GuideVolumeProposal;
   volumeGuide.region = GUIDE_INVALID;
-  if (!isSurface && i32(samplingBounce) + 1 < rtUniform.bounces) {
+  if (!isSurface && ${guideBounce}i32(samplingBounce) + 1 < rtUniform.bounces) {
     volumeGuide = guideVolumePrepare((*si).position, (*path).ray.d, (*si).mediumAnisotropy);
     guideAlpha = select(0.0, f32(${guideProbability}), volumeGuide.total > 0.0);
   }

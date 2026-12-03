@@ -6,4 +6,8 @@ export interface GuideShaderOptions {
   guidedRR: boolean;
   incomingRadianceRIS: boolean;
   adaptiveAlpha: boolean;
+  firstBounceOnly: boolean;
+  cosineProduct: boolean;
+  minGuideSamplesPerLeaf: number;
+  minGuideIterations: number;
 }

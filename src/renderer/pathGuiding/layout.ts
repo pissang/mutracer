@@ -69,6 +69,7 @@ export const guideFieldSource = guideNode.source + guideRegion.source + guideFie
 
 type Vec3 = readonly number[];
 export interface GuideFieldSnapshot {
+  version?: number;
   lower: Vec3;
   upper: Vec3;
   nodes: ({axis: number; split: number; left: number} | {region: number})[];
@@ -90,7 +91,7 @@ export function packGuideField(field: GuideFieldSnapshot) {
   f32.set(field.upper, fields.upper / 4);
   u32[fields.nodesUsed / 4] = field.nodes.length;
   u32[fields.regionsUsed / 4] = field.regions.length;
-  u32[fields.version / 4] = 1;
+  u32[fields.version / 4] = field.version ?? 1;
   for (const [i, node] of field.nodes.entries()) {
     const offset = (fields.nodes + i * guideNode.type[1]) / 4;
     const n = guideNode.offsets;

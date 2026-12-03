@@ -16,6 +16,16 @@ export interface PathGuidingOptions {
   incomingRadianceRIS?: boolean;
   /** Reduce the guiding fraction on sparsely sampled or smooth glossy surfaces. Default false. */
   adaptiveAlpha?: boolean;
+  /** Guide the first scattering event only. Default false. */
+  firstBounceOnly?: boolean;
+  /** Multiply the surface field by a cosine approximation before sampling. Default true. */
+  cosineProduct?: boolean;
+  /** Minimum positive samples in a leaf for continuation guiding, in [0, 1048576]. Default 0. */
+  minGuideSamplesPerLeaf?: number;
+  /** Minimum field updates before continuation guiding, in [0, 2147483647]. Default 0. */
+  minGuideIterations?: number;
+  /** Maximum training batch length in spp, in [1, 32]. Default 32. */
+  trainingBatchSamples?: number;
   /** Maximum stored samples per training batch, an integer in [1, 1048576]. Default 1048576. */
   capacity?: number;
   /** Split a spatial leaf when its positive sample count exceeds this threshold, an integer in [1, 1048576]. Default 32000. */
@@ -33,7 +43,8 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
   const roughnessThreshold = options.roughnessThreshold ?? 0.05;
   if (!Number.isFinite(probability) || !(probability >= 0 && probability < 1)) throw new RangeError('Path guiding probability must be in [0, 1).');
   if (!Number.isFinite(roughnessThreshold) || !(roughnessThreshold >= 0 && roughnessThreshold <= 1)) throw new RangeError('Path guiding roughnessThreshold must be in [0, 1].');
-  const integer = (key: 'capacity' | 'maxSamplesPerLeaf' | 'maxSplitRounds' | 'emIterations',
+  const integer = (key: 'capacity' | 'maxSamplesPerLeaf' | 'maxSplitRounds' | 'emIterations' |
+    'minGuideSamplesPerLeaf' | 'minGuideIterations' | 'trainingBatchSamples',
     fallback: number, minimum: number, maximum: number) => {
     const option = options[key] ?? fallback;
     if (!Number.isInteger(option) || option < minimum || option > maximum) {
@@ -49,6 +60,11 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
     guidedRR: options.guidedRR ?? false,
     incomingRadianceRIS: options.incomingRadianceRIS ?? false,
     adaptiveAlpha: options.adaptiveAlpha ?? false,
+    firstBounceOnly: options.firstBounceOnly ?? false,
+    cosineProduct: options.cosineProduct ?? true,
+    minGuideSamplesPerLeaf: integer('minGuideSamplesPerLeaf', 0, 0, GUIDE_MAX_SAMPLES),
+    minGuideIterations: integer('minGuideIterations', 0, 0, 0x7fffffff),
+    trainingBatchSamples: integer('trainingBatchSamples', 32, 1, 32),
     capacity: integer('capacity', GUIDE_MAX_SAMPLES, 1, GUIDE_MAX_SAMPLES),
     maxSamplesPerLeaf: integer('maxSamplesPerLeaf', GUIDE_SAMPLES_PER_LEAF, 1, GUIDE_MAX_SAMPLES),
     maxSplitRounds: integer('maxSplitRounds', GUIDE_MAX_DEPTH, 0, GUIDE_MAX_DEPTH),
