@@ -387,8 +387,11 @@ export async function runOpenPGLExtensions() {
       for (const buffer of captures) {
         await buffer.mapAsync(GPUMapMode.READ);
         const data = new Uint32Array(buffer.getMappedRange());
-        const length = Math.min(data[0], capacity);
-        const start = (GUIDE_SAMPLE_HEADER_BYTES + guideSampleRecord.offsets.flags) / 4;
+        const poolBytes = GUIDE_SAMPLE_HEADER_BYTES + capacity * GUIDE_SAMPLE_BYTES;
+        const overflowed = buffer.size > poolBytes && data[0] > capacity;
+        const length = overflowed ? (data[3] <= capacity ? data[3] : 0) : Math.min(data[0], capacity);
+        const start = (GUIDE_SAMPLE_HEADER_BYTES + guideSampleRecord.offsets.flags +
+          (overflowed ? capacity * GUIDE_SAMPLE_BYTES : 0)) / 4;
         for (let i = 0; i < length; i++) {
           if (data[start + i * (GUIDE_SAMPLE_BYTES / 4)] & GUIDE_VOLUME_SAMPLE) volumeSamples++;
         }
