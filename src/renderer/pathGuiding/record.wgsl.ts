@@ -45,15 +45,18 @@ fn guideNee(value: vec3f) {
   if (guideVertexCount > 0u) { guideVertices[guideVertexCount - 1u].scattered += value; }
 }
 
-fn guideEmission(value: vec3f) {
-  if (guideVertexCount > 0u) { guideVertices[guideVertexCount - 1u].direct += value; }
+fn guideEmission(value: vec3f, misWeight: f32) {
+  if (guideVertexCount == 0u) { return; }
+  let index = guideVertexCount - 1u;
+  guideVertices[index].direct += misWeight * value;
+  if (any(value > vec3f(0.0))) { guideVertices[index].flags |= GUIDE_DIRECT_SAMPLE; }
 }
 
-fn guideTerminal(position: vec3f, value: vec3f) {
+fn guideTerminal(position: vec3f, value: vec3f, misWeight: f32) {
   if (guideVertexCount > 0u && guideVertices[guideVertexCount - 1u].pdf > 0.0) {
     guideBeginVertex(position, vec3f(1.0), false);
   }
-  guideEmission(value);
+  guideEmission(value, misWeight);
 }
 
 fn guideScatter(direction: vec3f, pdf: f32, roughness: f32, delta: bool, scattering: vec3f, distanceScale: f32) {
@@ -94,13 +97,17 @@ fn guideFinishPath() {
     for (var j = i + 1; j < i32(guideVertexCount); j++) {
       let endpoint = guideVertices[j];
       throughput *= endpoint.transmittance;
-      incident += min(throughput, vec3f(10.0)) * (endpoint.scattered + endpoint.direct);
-      throughput *= endpoint.scattering / max(endpoint.survival, 1e-30);
+      let clamped = min(throughput, vec3f(10.0));
+      incident += clamped * endpoint.scattered;
+      incident += clamped * endpoint.direct;
+      throughput = select(vec3f(0.0), throughput * endpoint.scattering / max(endpoint.survival, 1e-30),
+        endpoint.survival > 0.0);
     }
     let pdf = max(vertex.pdf, 0.01);
     let nextVolume = select(0u, GUIDE_NEXT_VOLUME_SAMPLE, (next.flags & GUIDE_VOLUME_SAMPLE) != 0u);
-    let direct = select(0u, GUIDE_DIRECT_SAMPLE, any(next.direct > vec3f(0.0)) && all(next.scattered <= vec3f(0.0)));
-    guideAppend(vertex.position, vertex.direction, pdf, distanceToSource, vertex.flags | nextVolume | direct,
+    let direct = select(0u, GUIDE_DIRECT_SAMPLE, (next.flags & GUIDE_DIRECT_SAMPLE) != 0u &&
+      all(next.transmittance * next.scattered <= vec3f(0.0)));
+    guideAppend(vertex.position, vertex.direction, pdf, distanceToSource, (vertex.flags & GUIDE_VOLUME_SAMPLE) | nextVolume | direct,
       max(0.0, max(incident.x, max(incident.y, incident.z))) / pdf);
   }
   guideVertexCount = 0u;

@@ -201,7 +201,7 @@ export async function runOpenPGLRecording() {
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) throw new Error('WebGPU is unavailable');
   const device = await adapter.requestDevice();
-  const bytes = guideSampleBufferBytes(2);
+  const bytes = guideSampleBufferBytes(4);
   const sampleOffset = 2 * GUIDE_FIELD_STRIDE;
   const trace = device.createBuffer({size: sampleOffset + bytes,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
@@ -219,7 +219,19 @@ fn main() {
   guideScatter(vec3f(1.0, 0.0, 0.0), 0.25, 1.0, false, vec3f(0.5), 1.0);
   guideRoulette(0.5);
   guideBeginVertex(vec3f(3.0, 0.0, 0.0), vec3f(0.25), false);
-  guideEmission(vec3f(4.0));
+  guideEmission(vec3f(8.0), 0.5);
+  guideFinishPath();
+
+  guideBeginVertex(vec3f(5.0, 0.0, 0.0), vec3f(1.0), false);
+  guideScatter(vec3f(1.0, 0.0, 0.0), 0.005, 1.0, false, vec3f(1.0), 1.0);
+  guideTerminal(vec3f(6.0, 0.0, 0.0), vec3f(0.0), 1.0);
+  guideFinishPath();
+
+  guideBeginVertex(vec3f(8.0, 0.0, 0.0), vec3f(1.0), false);
+  guideScatter(vec3f(1.0, 0.0, 0.0), 0.5, 1.0, false, vec3f(1.0), 1.0);
+  guideBeginVertex(vec3f(9.0, 0.0, 0.0), vec3f(0.0), false);
+  guideNee(vec3f(2.0));
+  guideEmission(vec3f(4.0), 0.3);
   guideFinishPath();
   guideFinishPath();
 }
@@ -240,15 +252,21 @@ fn main() {
     await output.mapAsync(GPUMapMode.READ);
     const range = output.getMappedRange();
     const u32 = new Uint32Array(range), f32 = new Float32Array(range);
-    if (u32[0] !== 2 || u32[2] !== 0) throw new Error('Path did not record two samples');
-    const rows = Array.from({length: 2}, (_, index) => {
+    if (u32[0] !== 4 || u32[2] !== 0) throw new Error('Path did not record four samples');
+    const rows = Array.from({length: 4}, (_, index) => {
       const start = (GUIDE_SAMPLE_HEADER_BYTES + index * GUIDE_SAMPLE_BYTES) / 4;
       return {x: f32[start], weight: f32[start + guideSampleRecord.offsets.weight / 4],
         distance: f32[start + guideSampleRecord.offsets.distanceToSource / 4],
+        pdf: f32[start + guideSampleRecord.offsets.pdf / 4],
         flags: u32[start + guideSampleRecord.offsets.flags / 4]};
     });
     output.unmap();
-    const expected = [{x: 1, weight: 4, distance: 2, flags: 3}, {x: 0, weight: 7.5, distance: 1, flags: 4}];
+    const expected = [
+      {x: 1, weight: 4, distance: 2, pdf: 0.25, flags: 3},
+      {x: 0, weight: 7.5, distance: 1, pdf: Math.fround(0.2), flags: 4},
+      {x: 5, weight: 0, distance: 1, pdf: Math.fround(0.01), flags: 0},
+      {x: 8, weight: 0, distance: 1, pdf: 0.5, flags: 2}
+    ];
     if (JSON.stringify(rows) !== JSON.stringify(expected)) throw new Error(JSON.stringify({rows, expected}));
     return rows;
   } finally {

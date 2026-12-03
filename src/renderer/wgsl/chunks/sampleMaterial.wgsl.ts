@@ -32,7 +32,7 @@ struct ShadowRayWork {
   maxDistance: f32,
   triangleIndex: i32,
   contribution: vec3f,
-${radianceOutputs ? `  radianceSpecular: vec3f,
+${guideRecording ? '  guideContribution: vec3f,\n' : ''}${radianceOutputs ? `  radianceSpecular: vec3f,
 ` : ''}  // RIS target of the candidate. The discrete light-selection PMF is excluded
   // and represented by the candidate's unbiased contribution weight instead.
   risTarget: f32,
@@ -151,7 +151,9 @@ ${hasCoatNormals ? /* wgsl */ `    if (ma.coatNormalEnabled) { normalLight = dot
     (*shadowWork).ray = lightRay;
     (*shadowWork).maxDistance = visibilityDistance;
     (*shadowWork).triangleIndex = (*si).triangleIndex;
-    (*shadowWork).contribution = misWeight * unweightedContribution;${channelIndependentRis ? /* wgsl */ `
+    (*shadowWork).contribution = misWeight * unweightedContribution;${guideRecording ? `
+    (*shadowWork).guideContribution = misWeight * (Li * f / lightPdf);
+` : ''}${channelIndependentRis ? /* wgsl */ `
     // Give each RGB component equal target weight for all three wavelengths.
     // Single-wavelength preview keeps its original luminance target. Filtering
     // only the estimator preserves the common reservoir and UCW normalization.
@@ -238,12 +240,12 @@ ${radianceOutputs ? `    var responseSpecular = vec3f(0.0);
 ${queryPoints ? /* wgsl */ `      if (valid && !resume) {
         ${pendingQuery}.contribution = selected.contribution;
         ${pendingQuery}.weight = candidateUCW;
-        requestSceneVisibility(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex, 1);
+${guideRecording ? `        ${pendingQuery}.guideContribution = selected.guideContribution;\n` : ''}        requestSceneVisibility(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex, 1);
 ${radianceOutputs ? `        ${pendingQuery}.radianceSpecular = selected.radianceSpecular;
 ` : ''}${earlyScattering ? '' : '        return result;'}
       }
 ${earlyScattering ? '' : `      if (resume && !${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${guideRecording ? `
-      guideNee(${pendingQuery}.contribution * ${pendingQuery}.weight / max((*path).beta, vec3f(1e-30)));
+      guideNee(${pendingQuery}.guideContribution * ${pendingQuery}.weight);
 ` : ''}${radianceOutputs ? `
         if ((*path).fromEye) { primarySpecularDirect += ${pendingQuery}.radianceSpecular * ${pendingQuery}.weight; }
       ` : ''} }`}
@@ -252,7 +254,7 @@ ${caustics?`        var connection=*path;
         if(isSurface&&isCausticSpecular(ma)){causticAdvance(&connection,ma,dot(ffnormal,selected.ray.d)<0.0,true);}
         connection.beta=vec3f(1.0);causticHotRecord(connection,selected.contribution*candidateUCW,0u);
 `:''}        (*path).li += selected.contribution * candidateUCW;
-${guideRecording ? '        guideNee(selected.contribution * candidateUCW / max((*path).beta, vec3f(1e-30)));\n' : ''}${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += selected.radianceSpecular * candidateUCW; }
+${guideRecording ? '        guideNee(selected.guideContribution * candidateUCW);\n' : ''}${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += selected.radianceSpecular * candidateUCW; }
 ` : ''}      }
 `}      if (!isSurface) {
 ${volume ? /* wgsl */ `        let phaseRandom = sample2D(bounceDim(PHASE_DIRECTION));
@@ -477,7 +479,7 @@ ${guideRecording ? '  var guideTransmittance = vec3f(1.0);\n' : ''}  if (HAS_MED
       if (${mediumSampled}) {
 ${guideRecording ? '        guideTransmittance = transmittance * scattering / mediumPdf;\n' : ''}        (*path).beta *= transmittance * scattering / mediumPdf;
         // Zero throughput cannot contribute at subsequent vertices or light connections.
-        if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
+        if (all((*path).beta == vec3f(0.0))) {${guideRecording ? '\n          guideBeginVertex(segmentOrigin + scatterDist * (*path).ray.d, guideTransmittance, true);\n         ' : ''} (*path).abort = true; return;${guideRecording ? '\n       ' : ''} }
         // Move from the start of the segment, not from its end surface.
         (*path).ray.o = segmentOrigin + scatterDist * (*path).ray.d;
         (*si).position = (*path).ray.o;
@@ -488,7 +490,7 @@ ${guideRecording ? '        guideTransmittance = transmittance * scattering / me
       else {
 ${guideRecording ? '        guideTransmittance = transmittance / mediumPdf;\n' : ''}        (*path).beta *= transmittance / mediumPdf;
         // Zero throughput cannot contribute at subsequent vertices or light connections.
-        if (all((*path).beta == vec3f(0.0))) { (*path).abort = true; return; }
+        if (all((*path).beta == vec3f(0.0))) {${guideRecording ? '\n          guideBeginVertex((*si).position, guideTransmittance, false);\n         ' : ''} (*path).abort = true; return;${guideRecording ? '\n       ' : ''} }
       }
     }
   }
@@ -500,7 +502,7 @@ ${guideRecording ? `  guideBeginVertex((*si).position, guideTransmittance, ${med
     if (SPECTRAL) {
       surfaceEmission = sampling_spectral_rgb_filter(surfaceEmission, (*si).spectralChannel);
     }
-${guideRecording ? '    guideEmission(emissiveHitMisWeight(si, path) * surfaceEmission);\n' : ''}${caustics?`    let emissionWeight=emissiveHitMisWeight(si,path);
+${guideRecording ? '    guideEmission(surfaceEmission, emissiveHitMisWeight(si, path));\n' : ''}${caustics?`    let emissionWeight=emissiveHitMisWeight(si,path);
     causticHotRecord(*path,emissionWeight*surfaceEmission,1u);causticEmitterRecord(*si,*path,emissionWeight,surfaceEmission);
     (*path).li+=emissionWeight*surfaceEmission*(*path).beta;`:'    (*path).li += emissiveHitMisWeight(si, path) * surfaceEmission * (*path).beta;'}
   }
@@ -524,7 +526,7 @@ ${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
   ${state.refs.discrete} = ${discrete};
 ` : ''}${queryPoints ? `  }${earlyScattering ? ` else {
     if (!${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${guideRecording ? `
-      guideNee(${pendingQuery}.contribution * ${pendingQuery}.weight / max((*path).beta, vec3f(1e-30)));
+      guideNee(${pendingQuery}.guideContribution * ${pendingQuery}.weight);
 ` : ''}${radianceOutputs ? `
       if ((*path).fromEye) { primarySpecularDirect += ${pendingQuery}.radianceSpecular * ${pendingQuery}.weight; }
     ` : ''} }

@@ -139,6 +139,10 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     compactVertices && sharedGraph && !!materialHooks.graph?.opacity && !enabled && !lightTracing && !photonMapping;
   const earlyScattering = queryPoints && (options.samplingPattern === 0 || options.samplingPattern === 1);
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
+  const guideEndUnshaded = (path: string, si: string) => options.guideRecording ? /* wgsl */ `
+      guideTerminal(select(${path}.ray.o + RAY_MAX_DISTANCE * ${path}.ray.d, ${si}.position, ${si}.hit),
+        vec3f(0.0), 1.0);
+` : '';
   // A vertex runs its camera query and then each visibility query in one of
   // eight stages (twice the runtime loop guard of four): one NEE ray, or the
   // primary catcher's light samples. A query left pending would drop shading.
@@ -315,7 +319,7 @@ const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
 `+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${options.guideProbability === undefined ? '' : guideQuerySource(3, GUIDE_BINDING, options.guideRecording ? maxPathEvents : undefined, options.guideOptions?.volume)}${options.guideOptions?.guidedRR ? guideRouletteSource : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, options.guideProbability, options.guideRecording, options.guideOptions)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
-${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
+${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation, options.guideRecording) + '\n' : ''}
 // Output
 @group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
 @group(3) @binding(1) var<storage, read_write> outNormal: array<vec4f>;
@@ -419,7 +423,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
           let backgroundMisWeight = select(bsdfMISWeight((*path).scatteringPdf,
             envMapPdf(environmentUv((*path).ray.d)) * rtUniform.envLightPmf),
             1.0, (*path).scatteringIsDelta);
-${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, backgroundMisWeight * bg.rgb * bg.a);\n' : ''}          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
+${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, bg.rgb * bg.a, backgroundMisWeight);\n' : ''}          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
           (*path).alpha = max((*path).alpha, bg.a);
         }
         else {
@@ -428,7 +432,7 @@ ${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DIST
           if (SPECTRAL) {
             emission = sampling_spectral_rgb_filter(emission, (*si).spectralChannel);
           }
-          (*path).li += (*path).beta * emission *
+${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, emission, bsdfMISWeight((*path).scatteringPdf, envMapPdf(envUv)));\n' : ''}          (*path).li += (*path).beta * emission *
             bsdfMISWeight((*path).scatteringPdf, envMapPdf(envUv));
         }
       }
@@ -437,7 +441,7 @@ ${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DIST
           (*path).ray,
           (*si).spectralChannel
         );
-        (*path).li += (*path).beta * bg.rgb * bg.a;
+${options.guideRecording ? '        guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, bg.rgb * bg.a, 1.0);\n' : ''}        (*path).li += (*path).beta * bg.rgb * bg.a;
       }
       (*path).abort = true;
       return;
@@ -475,9 +479,11 @@ ${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DIST
         if (towardsCam) {
           // This is a terminal BSDF-hit contribution, not a replacement for
           // NEE accumulated at earlier vertices on the same path.
-${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, bsdfMISWeight((*path).scatteringPdf, 1.0) * bg.rgb);\n' : ''}          (*path).li += (*path).beta *
+${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, bg.rgb, bsdfMISWeight((*path).scatteringPdf, 1.0));\n' : ''}          (*path).li += (*path).beta *
             bsdfMISWeight((*path).scatteringPdf, 1.0) * bg.rgb;
-        }
+        }${options.guideRecording ? ` else {
+          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, vec3f(0.0), 1.0);
+        }` : ''}
       }
     }
     (*path).abort = true;
@@ -619,7 +625,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
       }
       ${enabled || lightTracing || photonMapping ? 'if (!causticHitOwned(*path, true, true)) { causticHotRecord(*path,misWeight*lightSample.emission,2u); ' : ''}(*path).li += misWeight * (*path).beta * lightSample.emission;${enabled || lightTracing || photonMapping ? ' }' : ''}
-${options.guideRecording ? '      guideTerminal((*path).ray.o + d * (*path).ray.d, misWeight * lightSample.emission);\n' : ''}      (*path).alpha = 1.0;
+${options.guideRecording ? '      guideTerminal((*path).ray.o + d * (*path).ray.d, lightSample.emission, misWeight);\n' : ''}      (*path).alpha = 1.0;
       (*path).abort = true;
     }
   }
@@ -638,7 +644,7 @@ ${options.guideRecording ? '      guideTerminal((*path).ray.o + d * (*path).ray.
         let backgroundMisWeight = select(bsdfMISWeight((*path).scatteringPdf,
             envMapPdf(environmentUv((*path).ray.d)) * rtUniform.envLightPmf),
             1.0, (*path).scatteringIsDelta);
-${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, backgroundMisWeight * bg.rgb * bg.a);\n' : ''}          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
+${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, bg.rgb * bg.a, backgroundMisWeight);\n' : ''}          (*path).li += backgroundMisWeight * (*path).beta * bg.rgb * bg.a;
         (*path).alpha = max((*path).alpha, bg.a);
         (*path).abort = true;
         return;
@@ -656,7 +662,7 @@ ${options.guideRecording ? '          guideTerminal((*path).ray.o + RAY_MAX_DIST
       if (!USE_BACKGROUND) {
         (*path).alpha = 1.0;
       }
-${options.guideRecording ? '      guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, emission * misWeight);\n' : ''}      (*path).li += (*path).beta * emission * misWeight;
+${options.guideRecording ? '      guideTerminal((*path).ray.o + RAY_MAX_DISTANCE * (*path).ray.d, emission, misWeight);\n' : ''}      (*path).li += (*path).beta * emission * misWeight;
       (*path).abort = true;
     }
   }
@@ -844,7 +850,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
       completeVertex(&path, &depth, si, ma, sampleIgnored);
     }
 ${sharePrefix ? '    spResume = false;\n' : ''}    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
-    if (path.abort | (event >= eventLimit)) { break; }
+    if (path.abort | (event >= eventLimit)) {${guideEndUnshaded('path', '(*si)')} break; }
     shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''});
     if (path.abort) { break; }
   }
@@ -950,7 +956,7 @@ ${primaryGuides}
     if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (!path.abort & (event < eventLimit)) {
       shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''});
-    }
+    }${options.guideRecording ? ` else {${guideEndUnshaded('path', 'si')}    }` : ''}
     if (path.abort | (event >= eventLimit)) {
       let result = vec4f(path.li, path.alpha);
 ${options.guideRecording ? '      guideFinishPath();\n' : ''}${radianceInstrumentation ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      if (!split | (coverage <= 0.0)) { return result; }
@@ -1019,7 +1025,7 @@ ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
       completeVertex(&${mainPath}, &depth, &${mainSi}, &${mainMaterial}, sampleIgnored);
     }
     if (isNotTransparent && event > bounceLimit) { ${mainPath}.abort = true; }
-    if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+    if (${mainPath}.abort || event >= eventLimit) {${guideEndUnshaded(mainPath, mainSi)} ${queryPoints ? `${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? '      }' : ''}
     shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored${queryPoints ? ', queryStage != 0u' : ''});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}

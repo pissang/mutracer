@@ -21,7 +21,7 @@ export function pendingSceneQueryRef(addressable = false) {
   return addressable ? 'pendingSceneQuery[(rtUniform.loopUnrollGuard - 4u) & 1u]' : 'pendingSceneQuery';
 }
 
-export function createQueryPointsWgsl(addressable = false, radianceOutputs = false) {
+export function createQueryPointsWgsl(addressable = false, radianceOutputs = false, guideRecording = false) {
   const pendingQuery = pendingSceneQueryRef(addressable);
   return /* wgsl */ `
 struct PendingSceneQuery {
@@ -33,7 +33,7 @@ struct PendingSceneQuery {
   pending: bool,
   occluded: bool,
   contribution: vec3f,
-${radianceOutputs ? '  radianceSpecular: vec3f,\n' : ''}  weight: f32,
+${guideRecording ? '  guideContribution: vec3f,\n' : ''}${radianceOutputs ? '  radianceSpecular: vec3f,\n' : ''}  weight: f32,
 };
 var<private> pendingSceneQuery: ${addressable ? 'array<PendingSceneQuery, 2>' : 'PendingSceneQuery'};
 
