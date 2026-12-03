@@ -7,6 +7,8 @@ type Descriptor<K extends keyof Render> = {
   backends: readonly ('webgpu' | 'webgl')[]; submit?: (render: Render) => Render[K];
 };
 const both = ['webgpu', 'webgl'] as const;
+export const DEFAULT_MAX_CACHED_SAMPLES = 8;
+export const MAX_CACHED_SAMPLES = 16384;
 // Trace fields are exhaustive: adding a pipeline setting requires a descriptor.
 export const traceSchema = {
   aovs: {key: 'aovs', default: [], kind: 'execution', backends: both},
@@ -19,9 +21,15 @@ export const traceSchema = {
   dispersionWavelengths: {key: 'dispersionWavelengths', default: 3, kind: 'image', backends: both},
   radianceCache: {key: 'radianceCache', default: false, kind: 'image', backends: ['webgpu'],
     submit: render => {
-      const cache = render.radianceCache;
-      if (typeof cache === 'object' && cache.shareAcrossRenders === false) return {shareAcrossRenders: false};
-      return !!cache;
+      const cache = render.radianceCache ?? false;
+      if (typeof cache === 'boolean') return cache;
+      const share = cache.shareAcrossRenders !== false;
+      const limit = cache.maxCachedSamples ?? DEFAULT_MAX_CACHED_SAMPLES;
+      if (share && limit === DEFAULT_MAX_CACHED_SAMPLES) return true;
+      return {
+        ...(!share ? {shareAcrossRenders: false} : {}),
+        ...(limit !== DEFAULT_MAX_CACHED_SAMPLES ? {maxCachedSamples: limit} : {})
+      };
     }},
   caustics: {key: 'caustics', default: undefined, kind: 'image', backends: both},
   directLightCandidates: {key: 'directLightCandidates', default: 4, kind: 'image', backends: ['webgpu'], submit: render => render.directLightCandidates === 'auto' ? 'auto' : normalizeDirectLightCandidates(render.directLightCandidates)},

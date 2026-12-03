@@ -116,8 +116,8 @@ export async function captureRadianceCache() {
   };
   const engine = new Engine({canvas: document.createElement('canvas'), device});
   const {camera, scene, light} = createFurnace(1);
-  const preview = new Render(engine, {width: 48, height: 48, bounces: 2, bevel: false, maxTiles: 1, radianceCache: true});
-  const final = new Render(engine, {width: 48, height: 48, bounces: 18, maxTiles: 1, radianceCache: true});
+  const preview = new Render(engine, {width: 48, height: 48, bounces: 2, bevel: false, maxTiles: 1, radianceCache: {maxCachedSamples: 64}});
+  const final = new Render(engine, {width: 48, height: 48, bounces: 18, maxTiles: 1, radianceCache: {maxCachedSamples: 64}});
   const baseline = new Render(engine, {width: 48, height: 48, bounces: 18, maxTiles: 1, radianceCache: false});
   const draw = async (render: Render, samples: number, offset: number) => {
     await render.converge({samples, sampleSequenceOffset: offset, samplesPerBatch: 16, timeoutMs: 120_000});
@@ -143,6 +143,13 @@ export async function captureRadianceCache() {
     const finalUpdates = updates - beforeFinal;
     requireResult(finalUpdates === 64, 'The cache must update only for the first 64 samples');
     requireResult(tables.length === 1 && clears.length === oldClears, 'Final did not keep the preview cache across a camera edit');
+    final.radianceCache = true;
+    const beforeDefault = updates;
+    await draw(final, 9, 1_000_000_000);
+    const defaultUpdates = updates - beforeDefault;
+    requireResult(defaultUpdates === 8, 'Boolean true must use the cache only for the first eight samples');
+    requireResult(tables.length === 1, 'A different cutoff allocated a separate cache');
+    final.radianceCache = {maxCachedSamples: 64};
     const control = await draw(baseline, 1024, 1_000_000_000);
     const independent = await draw(baseline, 1024, 49152);
     const difference = rms(warmedFinal, control), noise = rms(independent, control);
@@ -187,7 +194,7 @@ export async function captureRadianceCache() {
     return {
       adapter: info.adapterName, settled, shortControl, compactMean, compactCells, warm, dynamicRange,
       convergence: {difference, noise, mean: mean(warmedFinal), baselineMean: mean(control)},
-      sharedBuffer: true, cacheUpdates: finalUpdates, clears: clears.length
+      sharedBuffer: true, cacheUpdates: finalUpdates, defaultUpdates, clears: clears.length
     };
   } finally {
     preview.dispose(); final.dispose(); baseline.dispose(); engine.dispose(); device.destroy();

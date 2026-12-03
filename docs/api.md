@@ -142,7 +142,7 @@ other sequences retain their completed samples.
 | `aovs` / `aovSamples` | `[]` / `16` | Optional [surface outputs](#surface-outputs) / independent positive integer sample cap |
 | `bounces` / `clamping` | `3` / `0` | Scattering depth / per-sample radiance clamp; 0 disables clamping |
 | `samplingPattern` | `'sobol'` | Sobol, ZSobol or random; see [sampling](./sampling.md) |
-| `radianceCache` | `false` | Reuse indirect lighting for the first 64 samples of each WebGPU accumulation, including image exports. Compatible renders on the same Engine share by default. Use `{shareAcrossRenders: false}` for an isolated cache. WebGL 2 and devices with insufficient storage bindings ignore this setting. See [reuse indirect lighting](./progressive-rendering.md#reuse-indirect-lighting). |
+| `radianceCache` | `false` | Reuse indirect lighting for the first `maxCachedSamples` samples of each WebGPU accumulation, then trace full paths. Set `true` or pass an object with `maxCachedSamples` (integer 1–16384, default 8) and `shareAcrossRenders` (default `true`). Compatible renders on the same Engine can share even with different limits. WebGL 2 and devices with insufficient storage bindings ignore this setting. See [reuse indirect lighting](./progressive-rendering.md#reuse-indirect-lighting). |
 | `caustics` | `undefined` | Optional caustics; all estimators default to off. See [caustics](#caustics) |
 | `directLightCandidates` | `4` | WebGPU light candidates per vertex. Use a number (clamped to 1–16) or `'auto'`. WebGL ignores this option |
 | `bevel` / `bevelSamples` | `true` / `8` | Bevel shading / probes, clamped 1–32 |

@@ -1,5 +1,6 @@
+import {DEFAULT_MAX_CACHED_SAMPLES} from '../settings/render.js';
 import {WGPURadianceCache, radianceCacheFits, type RadianceCacheTable} from './WGPURadianceCache.js';
-import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_SAMPLES} from './wgsl/radianceCache.wgsl.js';
+import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_LIMIT_BINDING} from './wgsl/radianceCache.wgsl.js';
 import type {RadianceCacheSettings} from '../Render.js';
 import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
@@ -373,6 +374,8 @@ class WGPURayTracePass {
   private _radianceCaches?: WGPURadianceCache;
   private _radianceCache?: RadianceCacheTable;
   private _radianceCacheOption: RadianceCacheSettings = false;
+  private _radianceCacheLimit?: GPUBuffer;
+  private _radianceCacheLimitData?: Uint32Array;
   private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; cache?: RadianceCacheTable }>();
 
   releaseTarget(target: object) {
@@ -913,9 +916,11 @@ class WGPURayTracePass {
             }]};
           }
           if (radianceCache && index === (bindless ? 2 : 3)) {
-            layout = {...layout, entries: [...layout.entries, {
-              binding: RADIANCE_CACHE_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
-            }]};
+            layout = {...layout, entries: [
+              ...layout.entries,
+              {binding: RADIANCE_CACHE_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}},
+              {binding: RADIANCE_CACHE_LIMIT_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'uniform'}}
+            ]};
           }
           return this._shaderCache.createBindGroupLayout(layout);
         }
@@ -1852,7 +1857,10 @@ class WGPURayTracePass {
             binding: i === 4 ? 14 : i,
             resource: {buffer}
           })),
-          ...(cache ? [{binding: RADIANCE_CACHE_BINDING, resource: {buffer: cache.buffer}}] : [])
+          ...(cache ? [
+            {binding: RADIANCE_CACHE_BINDING, resource: {buffer: cache.buffer}},
+            {binding: RADIANCE_CACHE_LIMIT_BINDING, resource: {buffer: this._radianceCacheLimit!}}
+          ] : [])
         ]
       });
 
@@ -1910,9 +1918,19 @@ class WGPURayTracePass {
     const offset = this._rtUniform.views.scaleOffset;
     const lastTile = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
     const causticBatch = this._lightTracing && lastTile;
-    const cache = accumulatedSamples < RADIANCE_CACHE_SAMPLES ? this._radianceCache : undefined;
-    if (cache) this._radianceCaches!.prepare(encoder, cache);
-    const updateCache = cache && lastTile;
+    let cache = this._radianceCache;
+    if (cache) {
+      const option = this._radianceCacheOption;
+      const limit = (typeof option === 'object' ? option.maxCachedSamples : undefined) ?? DEFAULT_MAX_CACHED_SAMPLES;
+      const data = this._radianceCacheLimitData!;
+      if (data[0] !== limit) {
+        data[0] = limit;
+        this._device.queue.writeBuffer(this._radianceCacheLimit!, 0, data);
+      }
+      if (accumulatedSamples < limit) this._radianceCaches!.prepare(encoder, cache);
+      else cache = undefined;
+    }
+    const updateCache = lastTile ? cache : undefined;
     const photonBatch = this._photonMapping && offset[2] === 0 && offset[3] === 0;
     if (photonBatch && this._photonMap) {
       const requested = this._causticSettings?.photonMapping,
@@ -1984,7 +2002,7 @@ class WGPURayTracePass {
       1
     );
     pass.end();
-    if (updateCache) this._radianceCaches!.update(encoder, cache, querySet);
+    if (updateCache) this._radianceCaches!.update(encoder, updateCache, querySet);
     if (this._lightTracing && this._causticLight) {
       const viewProjection = mat4.create();
       mat4.invert(viewProjection, this._viewProjInv);
@@ -2192,6 +2210,10 @@ class WGPURayTracePass {
       const key = JSON.stringify([views.clamping[0], this._constants.HAS_BEVEL && views.bevel[0] ? this._bevelSamples : 0,
         this._causticKey, photonRadius]);
       this._radianceCaches ??= new WGPURadianceCache(this._device);
+      if (!this._radianceCacheLimit) {
+        this._radianceCacheLimitData = new Uint32Array(1);
+        this._radianceCacheLimit = this._uniformBuffer(this._radianceCacheLimitData.byteLength);
+      }
       cache = this._radianceCaches.select(target, key, option === true || option.shareAcrossRenders !== false);
     } else {
       this._radianceCaches?.release(target);
@@ -3433,6 +3455,7 @@ class WGPURayTracePass {
     const buffers = new Set<GPUBuffer | undefined>([
       ...Array.from(this._targetOutputs.values()).flatMap((target) => target.buffers),
       this._mapInfoUniform,
+      this._radianceCacheLimit,
       this._attrBuffers,
       this._materialsBuffer,
       this._bvhBuffer,

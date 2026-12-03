@@ -1,5 +1,5 @@
 export const RADIANCE_CACHE_BINDING = 15;
-export const RADIANCE_CACHE_SAMPLES = 64;
+export const RADIANCE_CACHE_LIMIT_BINDING = 16;
 export const RADIANCE_CACHE_CAPACITY = 1 << 15;
 // Four header words, an aligned vec3, and three atomic sums. The struct
 // alignment rounds the storage array stride up to 48 bytes.
@@ -29,6 +29,8 @@ struct RadianceCacheCell {
 
 export function radianceCacheWgsl(group: number, binding: number) {
   return cacheBindings(group, binding) + /* wgsl */ `
+@group(${group}) @binding(${RADIANCE_CACHE_LIMIT_BINDING}) var<uniform> radianceCacheSampleLimit: u32;
+
 const CACHE_INVALID = 0xffffffffu;
 const CACHE_MAX_PROBE = 8u;
 const CACHE_TRAIN_VERTICES = 3u;
@@ -53,7 +55,7 @@ fn cacheHash(value: u32) -> u32 {
 fn cacheBeginPath(rgb: bool) {
   cacheObservationCount = 0u;
   // Undo the random sequence offset in u32 so large bases preserve the cutoff.
-  cacheActive = rgb && pixelSampleIndex - rtUniform.sampleSequenceOffset < ${RADIANCE_CACHE_SAMPLES}u;
+  cacheActive = rgb && pixelSampleIndex - rtUniform.sampleSequenceOffset < radianceCacheSampleLimit;
   cacheTraining = false;
   if (cacheActive) {
     let pixelSeed = sampleSeed(samplingPixel.x, samplingPixel.y);

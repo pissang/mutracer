@@ -8,7 +8,7 @@ import type Engine from './Engine.js';
 import type Camera from './scene/Camera.js';
 import { cameraSnapshot } from './renderer/cameraSnapshot.js';
 import type { AlphaBlendStrategy } from './renderer/RenderingPipeline.js';
-import { collectTraceSettings, imageSettingsKey } from './settings/render.js';
+import { MAX_CACHED_SAMPLES, collectTraceSettings, imageSettingsKey } from './settings/render.js';
 import type { SamplingPattern } from './renderer/sampling.js';
 import type { RenderTarget, TraceSettings } from './renderer/renderPipeline.js';
 import type {DenoiserHandle} from './renderer/denoiser.js';
@@ -90,6 +90,10 @@ export interface CausticSettings {
 export type RadianceCacheSettings = boolean | {
   /** Share cached radiance with compatible renders on the same Engine. Default true. Set false for an isolated cache. */
   shareAcrossRenders?: boolean;
+  /**
+   * Maximum number of samples that can use cached radiance in each accumulation.
+   * Subsequent samples trace full paths. Integer from 1 to 16384. Default 8.
+   */ maxCachedSamples?: number;
 };
 
 /** Optional per-render execution and image-quality settings. */
@@ -111,7 +115,8 @@ export interface RenderSettings {
   /** Radiance clamp; 0 disables it. Default 0. */ clamping?: number;
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
   /**
-   * Reuse indirect radiance in the first 64 samples of each accumulation.
+   * Reuse indirect radiance for up to `maxCachedSamples` samples per
+   * accumulation (8 by default). Subsequent samples trace full paths.
    * Compatible renders on the same Engine share by default. WebGL 2 and
    * WebGPU devices with insufficient storage bindings ignore this setting.
    * Default false.
@@ -220,7 +225,8 @@ export default class Render {
   /** Per-sample radiance clamp; 0 disables it. Default 0. */ clamping = 0;
   /** Sampling sequence. Default sobol. */ samplingPattern: SamplingPattern = 'sobol';
   /**
-   * Reuse indirect radiance in the first 64 samples of each accumulation.
+   * Reuse indirect radiance for up to `maxCachedSamples` samples per
+   * accumulation (8 by default). Subsequent samples trace full paths.
    * Compatible renders on the same Engine share by default. WebGL 2 and
    * WebGPU devices with insufficient storage bindings ignore this setting.
    * Default false.
@@ -530,7 +536,13 @@ export default class Render {
     if (typeof cache !== 'boolean' && (
       !cache || typeof cache !== 'object' || Array.isArray(cache) ||
       (cache.shareAcrossRenders !== undefined && typeof cache.shareAcrossRenders !== 'boolean')
-    )) throw new TypeError('radianceCache must be a boolean or an object with optional boolean shareAcrossRenders.');
+    )) throw new TypeError('radianceCache must be a boolean or an options object with optional boolean shareAcrossRenders.');
+    if (typeof cache === 'object') {
+      const limit = cache.maxCachedSamples;
+      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_CACHED_SAMPLES)) {
+        throw new RangeError(`radianceCache.maxCachedSamples must be an integer from 1 to ${MAX_CACHED_SAMPLES}.`);
+      }
+    }
     if (!Number.isFinite(this.maxSamples) || this.maxSamples < 1) throw new Error('maxSamples must be positive.');
     if (this.dispersionWavelengths !== 1 && this.dispersionWavelengths !== 3) throw new Error('dispersionWavelengths must be 1 or 3.');
     const adaptive = this.adaptiveResolution;
