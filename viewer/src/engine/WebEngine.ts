@@ -875,7 +875,7 @@ export class WebEngine implements ViewerEngine {
     r.maxSamples = s.maxSamples; r.bounces = s.bounces; r.resolutionScale = renderResolutionScale(s, display.canvas.height);
     this.configureUpscale(s);
     r.caustics = this.preview.caustics = causticOptions(s);
-    if (!(this.engine instanceof NativeRenderHost) && changed('radianceCache')) {
+    if (changed('radianceCache')) {
       r.radianceCache = this.preview.radianceCache = s.radianceCache;
       this.temporal?.reset();
     }

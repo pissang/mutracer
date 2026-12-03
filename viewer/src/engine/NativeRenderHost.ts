@@ -35,7 +35,7 @@ export interface TargetState {
     denoising: boolean;
     frameTimeMs?: number;
 }
-const renderKeys = ['maxSamples', 'bounces', 'clamping', 'samplingPattern', 'alphaBlendStrategy', 'directLightCandidates', 'bevel', 'bevelSamples', 'dispersionWavelengths', 'transmissiveOutputAlphaMin', 'timeBudgetMs', 'batchSamples', 'resolutionScale', 'adaptiveResolution', 'aovs', 'aovSamples', 'aovResolution', 'caustics'] as const;
+const renderKeys = ['maxSamples', 'bounces', 'clamping', 'samplingPattern', 'alphaBlendStrategy', 'directLightCandidates', 'bevel', 'bevelSamples', 'dispersionWavelengths', 'transmissiveOutputAlphaMin', 'timeBudgetMs', 'batchSamples', 'resolutionScale', 'adaptiveResolution', 'aovs', 'aovSamples', 'aovResolution', 'caustics', 'radianceCache'] as const;
 const displayKeys = ['toneMapping', 'toneMappingExposure', 'contrast', 'saturation', 'temperature', 'tint', 'channel', 'vignette', 'bloomIntensity', 'bloomThreshold', 'bloomRadius', 'shadowCatcherColor', 'shadowCatcherAlpha', 'hdrOutputEnabled', 'aovDepthRange', 'aovPositionScale', 'aovMotionScale', 'aovIdComponent'] as const;
 // Three.js decomposes the native matrix to keep the camera inspector current.
 // Recomposition can perturb the unit rotation, including entries near zero.

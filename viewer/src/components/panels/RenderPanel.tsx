@@ -58,7 +58,7 @@ export function RenderPanel() {
             onChange={(v) => update({ bvhBuilder: v })}
           />
         </Field>}
-        {backend === 'WebGPU' && <Switch label="Radiance cache" checked={s.radianceCache}
+        {(native || backend === 'WebGPU') && <Switch label="Radiance cache" checked={s.radianceCache}
           onChange={(radianceCache) => update({radianceCache})}>
           <span className="field-label">Radiance cache</span>
         </Switch>}

@@ -168,6 +168,25 @@ pub fn render(v: &Value, fixed: &Value) -> Result<(api::RenderSettings, bool)> {
         s.caustics.photon_map_photons = c["photonMapPhotons"].as_u64().unwrap_or(0) as u32;
         s.caustics.photon_map_radius = c["photonMapRadius"].as_f64().unwrap_or(0.) as f32;
     }
+    if let Some(cache) = v.get("radianceCache") {
+        match cache {
+            Value::Bool(false) => {}
+            Value::Bool(true) => s.radiance_cache_samples = api::DEFAULT_RADIANCE_CACHE_SAMPLES,
+            Value::Object(options) => {
+                s.radiance_cache_samples = if options.contains_key("maxCachedSamples") {
+                    let samples = u(cache, "maxCachedSamples")?;
+                    ensure!(samples > 0, "maxCachedSamples must be positive");
+                    samples
+                } else {
+                    api::DEFAULT_RADIANCE_CACHE_SAMPLES
+                };
+                if options.contains_key("shareAcrossRenders") {
+                    s.radiance_cache_share_across_renders = b(cache, "shareAcrossRenders")?;
+                }
+            }
+            _ => bail!("Invalid radianceCache option"),
+        }
+    }
     s.validate()?;
     Ok((s, auto_candidates))
 }
@@ -302,6 +321,29 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn radiance_cache_preserves_viewport_cutoff_and_isolation() {
+        let mut wire = serde_json::json!({
+            "maxSamples": 64, "bounces": 6, "clamping": 0,
+            "directLightCandidates": 4, "bevel": true, "bevelSamples": 8,
+            "dispersionWavelengths": 3, "transmissiveOutputAlphaMin": 1,
+            "timeBudgetMs": 21, "batchSamples": false, "aovSamples": 16,
+            "samplingPattern": "sobol", "alphaBlendStrategy": "stochastic",
+            "aovs": [], "resolutionScale": 1
+        });
+        let read = |wire: &Value| render(wire, &Value::Null).map(|pair| pair.0);
+        assert_eq!(read(&wire).unwrap().radiance_cache_samples, 0);
+        wire["radianceCache"] = serde_json::json!(true);
+        assert_eq!(read(&wire).unwrap().radiance_cache_samples, 8);
+        assert!(read(&wire).unwrap().radiance_cache_share_across_renders);
+        wire["radianceCache"] =
+            serde_json::json!({"shareAcrossRenders": false, "maxCachedSamples": 64});
+        assert_eq!(read(&wire).unwrap().radiance_cache_samples, 64);
+        assert!(!read(&wire).unwrap().radiance_cache_share_across_renders);
+        wire["radianceCache"]["maxCachedSamples"] = serde_json::json!(0);
+        assert!(read(&wire).is_err());
+    }
+
     fn packet(words: &[u32]) -> Vec<u8> {
         words.iter().flat_map(|v| v.to_le_bytes()).collect()
     }

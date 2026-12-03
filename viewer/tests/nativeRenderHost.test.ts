@@ -38,6 +38,24 @@ function setup(responses:Record<string,unknown>={}) {
     return { host, commands, uploads, gpu, setFailure: (fail: boolean) => { failCommit = fail; } };
 }
 describe('native Engine boundary', () => {
+    it('sends radiance cache changes for each target without creating a browser GPU', async () => {
+        const {host, commands, gpu} = setup();
+        const viewport = new NativeRender(host, {radianceCache: true});
+        const exportRender = new NativeRender(host, {width: 96, height: 64, radianceCache: false});
+        host.finalId = viewport.id;
+        const targets = () => (commands.filter(command => command.command === 'commit' && command.args.settings).at(-1)?.args.settings as {targets?: unknown})?.targets;
+        await host.flush();
+        expect(targets()).toEqual(expect.arrayContaining([
+            expect.objectContaining({id: viewport.id, settings: expect.objectContaining({radianceCache: true})}),
+            expect.objectContaining({id: exportRender.id, settings: expect.objectContaining({radianceCache: false})})
+        ]));
+        viewport.radianceCache = {shareAcrossRenders: false, maxCachedSamples: 64};
+        await host.flush();
+        expect(targets()).toEqual(expect.arrayContaining([
+            expect.objectContaining({id: viewport.id, settings: expect.objectContaining({radianceCache: {shareAcrossRenders: false, maxCachedSamples: 64}})})
+        ]));
+        expect(gpu).not.toHaveBeenCalled();
+    });
     it('keeps context failure, sample counters and restart available through the native bridge', async () => {
         const {host, commands} = setup();
         const render = new NativeRender(host, {maxSamples: 256});
