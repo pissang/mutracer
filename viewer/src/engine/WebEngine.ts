@@ -871,6 +871,10 @@ export class WebEngine implements ViewerEngine {
     r.maxSamples = s.maxSamples; r.bounces = s.bounces; r.resolutionScale = renderResolutionScale(s, display.canvas.height);
     this.configureUpscale(s);
     r.caustics = this.preview.caustics = causticOptions(s);
+    if (!(this.engine instanceof NativeRenderHost) && changed('radianceCache')) {
+      r.radianceCache = this.preview.radianceCache = s.radianceCache;
+      this.temporal?.reset();
+    }
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
     this.preview.bounces = Math.min(2, s.bounces);
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
@@ -1844,6 +1848,7 @@ export class WebEngine implements ViewerEngine {
       image = createRender(this.engine, {width: options.width, height: options.height,
         aovs: exr ? [] : VIEWER_AOVS.filter(kind => kind === this.settings.output), aovSamples: this.final.aovSamples,
         maxSamples: options.samples, bounces: this.final.bounces, clamping: this.final.clamping, caustics: this.final.caustics,
+        radianceCache: this.final.radianceCache,
         samplingPattern: this.final.samplingPattern, bevel: this.final.bevel, bevelSamples: this.final.bevelSamples,
         dispersionWavelengths: this.final.dispersionWavelengths, directLightCandidates: this.final.directLightCandidates,
         alphaBlendStrategy: this.final.alphaBlendStrategy, transmissiveOutputAlphaMin: this.final.transmissiveOutputAlphaMin,
@@ -2030,7 +2035,7 @@ export class WebEngine implements ViewerEngine {
     const s = this.settings;
     const config: TemporalPreviewConfig = {
       resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
-      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
+      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
       denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
         maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,
     };

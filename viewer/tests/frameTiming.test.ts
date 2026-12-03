@@ -23,7 +23,7 @@ it('reports the successful temporal presentation and resets cadence after return
     .mockImplementationOnce(async function* () { yield frame(false); })
     .mockImplementation(async function* () { yield frame(true); });
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
-    clamping: 0, caustics: undefined, denoiser: null};
+    clamping: 0, caustics: undefined, denoiser: null, radianceCache: false};
   try {
     await preview.converge({samples: 1});
     await temporal.prepare(config);

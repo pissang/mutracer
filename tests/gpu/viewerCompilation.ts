@@ -16,7 +16,7 @@ function firstMaterial(nodes: TreeNode[]): string | undefined {
 // Exercise actual material uploads, fallback presentation and emitter caches.
 // Distinct bevel probe counts require different preview/final pipeline variants.
 export async function capture(lightTracing = true, photonMapping = true, slot: 'map' | 'normalMap' = 'map') {
-  setSettings({maxSamples: 2, resolutionScale: 1, denoise: false, autoRotate: false,
+  setSettings({radianceCache: false, maxSamples: 2, resolutionScale: 1, denoise: false, autoRotate: false,
     envId: 'sky', caustics: true, causticLightTracing: lightTracing, causticPhotonMapping: photonMapping});
   useViewer.setState({paused: true});
   const viewer = new WebEngine(document.querySelector('canvas')!);
@@ -86,7 +86,7 @@ export async function capture(lightTracing = true, photonMapping = true, slot: '
 }
 
 export async function stress(iterations = 32, denoise = false) {
-  setSettings({maxSamples: 8, resolutionScale: 1, denoise, denoiseModel: 'standard', oidnModel: 'standard',
+  setSettings({radianceCache: false, maxSamples: 8, resolutionScale: 1, denoise, denoiseModel: 'standard', oidnModel: 'standard',
     denoiseWhileConverging: denoise, autoRotate: false,
     envId: 'sky', caustics: true, causticLightTracing: true, causticPhotonMapping: true});
   useViewer.setState({paused: false});
