@@ -37,7 +37,6 @@ try {
       query: 'window.runOpenPGLQuery()',
       recording: 'window.runOpenPGLRecording()',
       overflow: 'window.runOpenPGLOverflow()',
-
       online: 'window.runOpenPGLOnlineSmoke()',
       freeze: 'window.runOpenPGLOnlineSmoke(6)',
       extensions: 'window.runOpenPGLExtensions()',
@@ -50,6 +49,7 @@ try {
       furnace: '(async () => [await window.runPathGuidingWhiteFurnace("webgpu"), await window.runPathGuidingWhiteFurnace("webgl"), await window.runPathGuidingWhiteFurnace("webgpu", "fixed"), await window.runPathGuidingWhiteFurnace("webgpu", "online")])()',
       'public-toggle': 'window.runOpenPGLPublicToggle()',
       webgl: 'window.runPathGuidingWebGLFallback()',
+      'variant-fallbacks': 'window.runOpenPGLVariantFallbacks()',
       limits: 'window.runPathGuidingStorageLimitTest()'
     };
     if (!expressions[suite]) throw new Error(`Unknown test suite: ${suite}`);

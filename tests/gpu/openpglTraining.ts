@@ -283,7 +283,11 @@ export async function runOpenPGLOverflow() {
   const trace = device.createBuffer({size: GUIDE_FIELD_STRIDE + bytes,
     usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
   const output = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+  const fitField = device.createBuffer({size: GUIDE_FIELD_BYTES,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+  const trainer = new GuideTrainer(device, {capacity, maxSplitRounds: 0});
   try {
+    await trainer.ready;
     const code = guideQuerySource(0, 0, 3, false, {
       minGuideIterations: 0, minGuideSamplesPerLeaf: 0, cosineProduct: true, uniformOverflow: true
     }) + /* wgsl */ `
@@ -329,8 +333,23 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     if (String(forward.header) !== '48,3,36,4' || String(reverse.header) !== String(forward.header) ||
         String(forward.first) === String(reverse.first) || String(forward.alternate) !== String(reverse.alternate) ||
         new Set(forward.alternate).size !== 4) throw new Error(JSON.stringify(runs));
-    return {attempted: 48, capacity, retained: forward.alternate, arrivalOrderIndependent: true};
+    const encoder = device.createCommandEncoder();
+    trainer.encode(encoder, trainer.bind({
+      field: {buffer: fitField}, samples: {buffer: trace, offset: GUIDE_FIELD_STRIDE, size: bytes}
+    }));
+    encoder.copyBufferToBuffer(fitField, 0, output, 0, 32);
+    device.queue.submit([encoder.finish()]);
+    await output.mapAsync(GPUMapMode.READ);
+    const bounds = new Float32Array(output.getMappedRange());
+    const lo = forward.alternate[0], hi = forward.alternate.at(-1)!;
+    const center = (lo + hi) / 2, radius = (hi - lo) * 1.5;
+    const fittedBounds = [bounds[guideField.offsets.lower / 4], bounds[guideField.offsets.upper / 4]];
+    output.unmap();
+    if (fittedBounds[0] !== center - radius || fittedBounds[1] !== center + radius)
+      throw new Error('Did not fit the alternate pool: ' + JSON.stringify(fittedBounds));
+    return {attempted: 48, capacity, retained: forward.alternate, arrivalOrderIndependent: true, fittedBounds};
   } finally {
+    trainer.dispose();
     device.destroy();
   }
 }

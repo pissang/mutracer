@@ -473,3 +473,63 @@ export async function runOpenPGLPublicToggle() {
     device.destroy();
   }
 }
+
+export async function runOpenPGLVariantFallbacks() {
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('WebGPU is unavailable');
+  const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
+  const beginComputePass = GPUCommandEncoder.prototype.beginComputePass;
+  let photonPasses = 0;
+  GPUCommandEncoder.prototype.beginComputePass = function (descriptor) {
+    if (descriptor?.label === 'Photon grid' || descriptor?.label === 'Photon count') photonPasses++;
+    return beginComputePass.call(this, descriptor);
+  };
+  try {
+    const variants = [];
+    for (const mode of ['spectral', 'photonMapping'] as const) {
+      const fingerprints: string[] = [];
+      const images: Float32Array[] = [];
+      let batches = 0;
+      const errors: string[] = [];
+      const onError: EventListener = event => { errors.push((event as GPUUncapturedErrorEvent).error.message); };
+      device.addEventListener('uncapturederror', onError);
+      try {
+        for (const requested of [false, true]) {
+          const engine = new Engine({canvas: document.createElement('canvas'), device});
+          if (requested) internalPathGuiding.set(engine, {capacity: 8192, captureBatch() { batches++; }});
+          setupScene(engine, true);
+          const glass = new Mesh(createSphereGeometry(16, 8), new OpenPBRMaterial({
+            transmissionWeight: 1, specularIor: 1.5, specularRoughness: 0,
+            transmissionDispersionScale: mode === 'spectral' ? 1 : 0
+          }));
+          glass.position = [0, 0, 0.55];
+          glass.transform[0] = glass.transform[5] = glass.transform[10] = 0.4;
+          const scene = engine.scene!;
+          engine.scene = {...scene, meshes: [...scene.meshes, glass]};
+          engine.update();
+          const render = new Render(engine, {width: 24, height: 24, bounces: 4, bevel: false,
+            clamping: 0, samplingPattern: 'sobol', maxTiles: 1,
+            caustics: mode === 'photonMapping' ? {photonMapping: {photonsPerSample: 2048}} : {}});
+          try {
+            await render.converge({samples: 8, sampleSequenceOffset: 16384, timeoutMs: 30000});
+            const diagnostics = engine.getDiagnostics()?.shaderCompilation;
+            const source = diagnostics?.modules[0]?.sourceFingerprint;
+            if (engine.lastError || !source) throw engine.lastError ?? new Error('Missing trace fingerprint');
+            fingerprints.push(source);
+            images.push((await render.readPixels('hdr')).data);
+          } finally { render.dispose(); engine.dispose(); }
+        }
+      } finally { device.removeEventListener('uncapturederror', onError); }
+      const equal = images[0].every((value, i) => Number.isFinite(value) && Object.is(value, images[1][i]));
+      if (batches !== 0 || fingerprints[0] !== fingerprints[1] || !equal || errors.length ||
+          (mode === 'photonMapping' && photonPasses === 0)) {
+        throw new Error(JSON.stringify({mode, batches, fingerprints, equal, errors, photonPasses}));
+      }
+      variants.push({mode, batches, bitwiseEqual: equal, fingerprint: fingerprints[0], photonPasses});
+    }
+    return variants;
+  } finally {
+    GPUCommandEncoder.prototype.beginComputePass = beginComputePass;
+    device.destroy();
+  }
+}
