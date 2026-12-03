@@ -51,3 +51,6 @@ patches in the cached lighting nearby. The clamp can dim indirect features
 when rare bright paths carry much of the lighting. Bias from early cached
 samples can linger as full tracing takes over. Atomic slot claims and capped
 writes can make pixel values vary between runs with the same sampling sequence.
+
+During Metal replay, writes from another render target since the checkpoint
+cause the shared cache table to be cleared, so the replay loses the warmed cache.
