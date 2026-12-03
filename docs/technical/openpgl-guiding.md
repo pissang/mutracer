@@ -13,7 +13,16 @@ The renderer samples a mixture of the BSDF and the learned distribution times
 a cosine approximation. For medium scattering the guide uses the product with
 OpenPGL's Henyey–Greenstein oracle and evaluates the actual phase function
 against the mixed PDF. Next-event estimation and emitter-hit MIS use the
-same continuation density. The surface query caches the product masses and
+same continuation density for the mixture. The optional surface RIS sampler
+evaluates one BSDF direction and one guide direction. Its target is the mean
+BSDF response times a blend of the unprojected incoming directional density
+and a uniform hemisphere density. The contributions use the reciprocal of the
+selected target times half the sum of the two RIS weights. Both light-sampled
+and emitter-hit MIS use the equal mixture of the two candidate densities.
+Rejected directions have zero reservoir weight and still count toward the two
+candidates. Guide probability controls the target blend. Surface eligibility
+uses an OpenPBR lobe-weighted roughness in this mode. The surface query caches
+the product masses and
 evaluates the PDF as the incoming mixture times the shared cosine lobe. Sampling
 reconstructs the selected product component. When the component weight threshold
 is enabled, the same retained masses determine the CDF and PDF. Direct-light RIS
@@ -68,8 +77,12 @@ Unselected events can then skip suffix reconstruction. The reference and GPU can
 different directional components because of rounding and merge costs.
 
 The solid-material medium path is the volume integration point. Guided
-roulette uses the current path estimate and the fitted scalar incoming
-radiance. OpenPGL's optional radiance cache estimates RGB fluence and radiance
-per lobe. Its image-space guiding buffer can supply the expected pixel
-contribution to guided roulette. The direct-light RIS weight is bounded to
-preserve candidates in directions that the guide has only sparsely sampled.
+roulette multiplies the directional PDF by the fitted scalar incoming fluence
+to estimate suffix radiance. It reads the mean of at least 16 completed
+beauty samples at the same pixel as the contribution estimate. Standard
+roulette applies while either estimate is unavailable. Guided survival is
+bounded below by 0.05 and half the standard survival. OpenPGL can estimate
+RGB radiance per lobe and denoise its image-space pixel estimate. The running
+beauty mean reuses existing accumulation and requires no extra buffer. The
+direct-light RIS weight is bounded to preserve candidates in directions that
+the guide has only sparsely sampled.

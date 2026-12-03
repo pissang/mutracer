@@ -83,7 +83,12 @@ fn guideParallax(mu: vec3f, distanceToSource: f32, shift: vec3f) -> vec3f {
 }
 `;
 
-export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false, options?: Pick<GuideShaderOptions, 'minGuideIterations' | 'minGuideSamplesPerLeaf' | 'cosineProduct' | 'uniformOverflow' | 'minSurfaceComponentWeight'>, alphaBranches = false) {
+type GuideQueryOptions = Pick<GuideShaderOptions,
+  'minGuideIterations' | 'minGuideSamplesPerLeaf' | 'cosineProduct' | 'uniformOverflow' | 'minSurfaceComponentWeight'> &
+  Partial<Pick<GuideShaderOptions, 'surfaceSampling'>>;
+
+export function guideQuerySource(group: number, binding: number, recordEvents?: number, volume = false,
+  options?: GuideQueryOptions, alphaBranches = false) {
   const cosine = options?.cosineProduct !== false;
   const minSurfaceComponentWeight = options?.minSurfaceComponentWeight ?? 0;
   const truncate = minSurfaceComponentWeight > 0;
@@ -202,7 +207,26 @@ ${cosine ? `  let cosinePdf = guideVmfPdf((*proposal).axis, GUIDE_COSINE_KAPPA, 
 ` : ''}  return result / max(1e-30, (*proposal).total);
 }
 
-fn guideSample(proposal: ptr<function, GuideProposal>, random: vec2f) -> vec3f {
+${options?.surfaceSampling === 'ris' ? /* wgsl */ `// Continuation RIS needs both densities. Reuse each parallax-shifted lobe.
+fn guideSurfacePdfs(proposal: ptr<function, GuideProposal>, direction: vec3f) -> vec2f {
+  let region = (*proposal).region;
+  var incoming = 0.0;
+  ${cosine || truncate ? 'var product = 0.0;\n  ' : ''}for (var k = 0u; k < (*proposal).count; k++) {
+    let mu = guideParallax(${field}.regions[region].means[k], ${field}.regions[region].distances[k], (*proposal).shift);
+    let density = ${field}.regions[region].weights[k] * guideVmfPdf(mu, ${field}.regions[region].kappas[k],
+      ${field}.regions[region].inverseAreas[k], direction);
+    incoming += density;
+${cosine || truncate ? `    if (${[
+      ...(cosine ? ['((*proposal).uniformMask & (1u << k)) == 0u'] : []),
+      ...(truncate ? ['((*proposal).retained & (1u << k)) != 0u'] : [])
+    ].join(' && ')}) { product += density; }
+` : ''}  }
+${cosine ? `  let cosinePdf = guideVmfPdf((*proposal).axis, GUIDE_COSINE_KAPPA, guideVmfNormalization(GUIDE_COSINE_KAPPA), direction);
+  product = product * cosinePdf + (*proposal).uniformMass * GUIDE_UNIFORM_PDF;
+` : ''}  return vec2f(${cosine || truncate ? 'product' : 'incoming'} / max(1e-30, (*proposal).total), incoming);
+}
+
+` : ''}fn guideSample(proposal: ptr<function, GuideProposal>, random: vec2f) -> vec3f {
   var remaining = min(random.x, 0.99999994) * (*proposal).total;
   var selected = 0u;
   var uv = vec2f(0.0, random.y);
@@ -342,13 +366,16 @@ fn guideVolumeIncomingRadiance(proposal: GuideVolumeProposal, direction: vec3f) 
 // https://github.com/OpenPathGuidingLibrary/openpgl/blob/6a759d09b186d69085e958a526e365444a4c366c/openpgl/include/openpgl/cpp/RussianRoulette.h
 export const guideRouletteSource = /* wgsl */ `
 var<private> guideAdjoint: f32;
+var<private> guidePixelEstimate: vec3f;
 
-// The partial pixel estimate comes from the current path, which avoids an
-// image-space cache and remains available across output targets.
-fn guideRouletteSurvival(beta: vec3f, contribution: vec3f, fallback: f32) -> f32 {
-  let contributionSum = contribution.x + contribution.y + contribution.z;
-  if (!(guideAdjoint > 0.0 && guideAdjoint < 1e30 && contributionSum > 0.0)) { return fallback; }
-  let betaSum = beta.x + beta.y + beta.z;
-  return clamp(3.0 * guideAdjoint * (betaSum / contributionSum), 0.0, 1.0);
+fn guideRouletteSurvival(beta: vec3f, fallback: f32) -> f32 {
+  let contributionSum = dot(guidePixelEstimate, vec3f(1.0));
+  if (!(guideAdjoint > 0.0 && guideAdjoint < 1e30 &&
+      contributionSum > 0.0 && contributionSum < 1e30)) { return fallback; }
+  let betaSum = dot(beta, vec3f(1.0));
+  let estimate = 3.0 * guideAdjoint * (betaSum / contributionSum);
+  // Scalar leaf radiance and the running pixel estimate are noisy. Bound the
+  // inverse survival weight to at most twice the multiplier from standard RR.
+  return clamp(estimate, min(1.0, max(0.05, 0.5 * fallback)), 1.0);
 }
 `;

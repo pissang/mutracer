@@ -59,11 +59,12 @@ The viewer switch is under **Render → Quality**.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `probability` | `0.5` | Fraction of eligible continuation directions drawn from the field, in [0, 1) |
+| `probability` | `0.5` | Guide weight in [0, 1). Sets the sampling fraction for the mixture or the radiance weight for surface RIS. Zero disables continuation guiding |
+| `surfaceSampling` | `'mixture'` | Use one continuation candidate (`'mixture'`) or evaluate and resample a BSDF candidate and a guide candidate (`'ris'`) |
 | `glossy` | `true` | Also guide rough reflective surfaces, including metals |
-| `roughnessThreshold` | `0.05` | Minimum specular roughness for glossy guiding, in [0, 1] |
+| `roughnessThreshold` | `0.05` | Minimum roughness in [0, 1]. The mixture tests specular roughness for glossy guiding. RIS uses a lobe-weighted roughness |
 | `volume` | `true` | Guide scattering inside transmissive and subsurface materials |
-| `guidedRR` | `false` | Use the learned radiance and the current path contribution to set Russian roulette survival probability |
+| `guidedRR` | `false` | Use learned radiance and the pixel’s running mean to set Russian roulette survival after 16 samples per pixel |
 | `incomingRadianceRIS` | `false` | Use the learned incoming radiance PDF to rank multiple direct-light candidates |
 | `adaptiveAlpha` | `false` | Draw fewer guide directions on sparsely sampled or smooth glossy surfaces |
 | `firstBounceOnly` | `false` | Guide only the first scattering event |
@@ -81,9 +82,9 @@ The viewer switch is under **Render → Quality**.
 | `emIterations` | `100` | Maximum fitting iterations per region and pass |
 
 Path guiding adds GPU time during training and while sampling the frozen field.
+Surface RIS evaluates an extra continuation candidate at each guided surface.
 Reducing the number of components can lower sampling cost and change the noise
-at a given sample count. Guided Russian roulette can produce bright outliers
-at low sample counts. An enabled engine uses approximately 163 MiB of
+at a given sample count. An enabled engine uses approximately 163 MiB of
 additional GPU memory at the defaults, including after training. Setting
 `uniformOverflow: false` saves about 64 MiB and keeps the first records that
 reach the pool when it fills. Surface guiding applies to opaque, reflective

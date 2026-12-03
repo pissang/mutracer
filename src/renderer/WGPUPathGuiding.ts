@@ -65,6 +65,7 @@ export class WGPUPathGuiding {
     this.recording = !options.fixedField;
     this.trainingSamples = options.trainingSamples ?? DEFAULT_GUIDE_TRAINING_SAMPLES;
     this.shader = {
+      surfaceSampling: options.surfaceSampling ?? 'mixture',
       glossy: options.glossy ?? this.recording,
       roughnessThreshold: options.roughnessThreshold ?? 0.05,
       volume: this.recording && options.volume !== false,

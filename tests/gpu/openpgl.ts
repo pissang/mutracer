@@ -57,14 +57,14 @@ async function runOpenPGLQuery(minSurfaceComponentWeight = 0) {
   device.queue.writeBuffer(field, 0, data);
   const samples = 65536;
   const count = 3 * samples;
-  const bytes = count * 8;
+  const bytes = count * 16;
   const output = device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
   const readback = device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
   try {
     const code = guideQuerySource(0, 0, undefined, false, {
-      minGuideIterations: 0, minGuideSamplesPerLeaf: 0, cosineProduct: true, uniformOverflow: false, minSurfaceComponentWeight
+      minGuideIterations: 0, minGuideSamplesPerLeaf: 0, cosineProduct: true, uniformOverflow: false, minSurfaceComponentWeight, surfaceSampling: 'ris'
     }) + /* wgsl */ `
-@group(0) @binding(1) var<storage, read_write> output: array<vec2f>;
+@group(0) @binding(1) var<storage, read_write> output: array<vec4f>;
 
 @compute @workgroup_size(64)
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -82,7 +82,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let direction = vec3f(radius * cos(angle), radius * sin(angle), z);
   let draw = guideSample(&proposal, vec2f((f32(sampleIndex) + 0.5) / f32(${samples}),
     f32(reverseBits(sampleIndex) >> 8u) / 16777216.0));
-  output[id.x] = vec2f(guidePdf(&proposal, direction), draw.z);
+  let pdf = guidePdf(&proposal, direction);
+  let incoming = guideIncomingRadiance(positions[group], direction).x;
+  let densities = guideSurfacePdfs(&proposal, direction);
+  output[id.x] = vec4f(pdf, draw.z, abs(pdf - densities.x), abs(incoming - densities.y));
 }
 `;
     const module = device.createShaderModule({code});
@@ -107,10 +110,15 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       const reference = truncated?.pdfs ?? fullReference;
       let relativeL1 = 0;
       let integral = 0;
+      let maxProposalPdfError = 0;
+      let maxIncomingPdfError = 0;
       const expected = new Float64Array(16);
       const measured = new Float64Array(16);
       for (let i = 0; i < samples; i++) {
-        const [pdf, drawZ] = results.subarray(2 * (group * samples + i), 2 * (group * samples + i + 1));
+        const start = 4 * (group * samples + i);
+        const [pdf, drawZ, proposalError, incomingError] = results.subarray(start, start + 4);
+        maxProposalPdfError = Math.max(maxProposalPdfError, proposalError);
+        maxIncomingPdfError = Math.max(maxIncomingPdfError, incomingError);
         measured[Math.min(15, Math.max(0, Math.floor((drawZ + 1) * 8)))] += 1 / samples;
         if (i < 256) {
           relativeL1 += Math.abs(pdf - reference[i]);
@@ -123,9 +131,10 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       }
       relativeL1 /= reference.reduce((a, b) => a + b, 0);
       const histogramL1 = expected.reduce((sum, mass, bin) => sum + Math.abs(mass - measured[bin]), 0);
-      if (!(Math.abs(integral - 1) <= 0.01 && relativeL1 <= 0.02 && histogramL1 <= 0.02))
-        throw new Error(JSON.stringify({group, relativeL1, integral, histogramL1}));
-      return {relativeL1, integral, histogramL1, retainedComponents: truncated?.components};
+      const stats = {relativeL1, integral, histogramL1, maxProposalPdfError, maxIncomingPdfError};
+      if (!(Math.abs(integral - 1) <= 0.01 && relativeL1 <= 0.02 && histogramL1 <= 0.02 &&
+        maxProposalPdfError <= 1e-5 && maxIncomingPdfError <= 1e-5)) throw new Error(JSON.stringify({group, ...stats}));
+      return {...stats, retainedComponents: truncated?.components};
     });
     readback.unmap();
     return {adapter: (adapter as GPUAdapter & {info?: GPUAdapterInfo}).info, rows};

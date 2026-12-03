@@ -574,15 +574,17 @@ ${queryPoints ? /* wgsl */ `  }
       let rouletteBeta = (*path).beta;
       // Max-component survival (pbrt-v4) avoids over-amplifying saturated paths.
       let maxComponent = max(max(rouletteBeta.x, rouletteBeta.y), rouletteBeta.z);
-      let q: f32 = ${options.guideOptions?.guidedRR ? '1.0 - guideRouletteSurvival(rouletteBeta, (*path).li, min(1.0, maxComponent))' : 'max(0.0, 1.0 - maxComponent)'};
-${options.guideRecording ? '      if (!(*path).abort && !(*path).fromEye) { guideRoulette(1.0 - q); }\n' : ''}      if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
+${options.guideOptions?.guidedRR ? /* wgsl */ `      let survival = guideRouletteSurvival(rouletteBeta, clamp(maxComponent, 0.0, 1.0));
+` : '      let q: f32 = max(0.0, 1.0 - maxComponent);\n'}${options.guideRecording ?
+        `      if (!(*path).abort && !(*path).fromEye) { guideRoulette(${options.guideOptions?.guidedRR ? 'survival' : '1.0 - q'}); }\n` : ''}      if (${options.guideOptions?.guidedRR ?
+        '1.0 - sample1D(bounceDim(RUSSIAN_ROULETTE)) > survival' : 'sample1D(bounceDim(RUSSIAN_ROULETTE)) < q'}) {
         // TODO we force use alpha 1.0 here.
         // To avoid the glass pixels is transparent even if it's on an opaque object.
         (*path).alpha = 1.0;
         (*path).abort = true;
       }
       else {
-        (*path).beta /= 1.0 - q;
+        (*path).beta /= ${options.guideOptions?.guidedRR ? 'survival' : '1.0 - q'};
       }
     }
   }
@@ -1292,7 +1294,11 @@ ${rasterWindow ? `  let rayPixel = rasterPixel(coord);
 ` : ''}  let uv = (vec2<f32>(f32(${rasterWindow ? 'rayPixel' : 'coord'}.x), f32(${rasterWindow ? 'rayPixel' : 'coord'}.y)) + vec2f(0.5)) / ${rasterWindow ? 'raySize' : 'outputSize'};
 
 ${options.guideRecording && options.guideOptions?.uniformOverflow ? '  guideRecordPixel = coord;\n' : ''}  samplingPixel = ${rasterWindow ? 'rayPixel' : 'coord'};
-  pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
+${options.guideOptions?.guidedRR ? /* wgsl */ `  // Only read the preceding samples for this pixel, before tracing this path.
+  let priorSamples = outNormal[idx].a;
+  guidePixelEstimate = vec3f(0.0);
+  if (priorSamples >= 16.0) { guidePixelEstimate = max(outColor[idx].rgb / priorSamples, vec3f(0.0)); }
+` : ''}  pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
 ${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter, !!inputHooks?.uniformJitter)}
   rng_initialize(${rasterWindow ? 'rayPixel' : 'coord'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));

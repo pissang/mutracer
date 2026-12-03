@@ -140,7 +140,7 @@ export async function runPathGuidingBiasTests(online = false, extended = false, 
       const tests = [false, true].map(guided => {
         const engine = new Engine({canvas: document.createElement('canvas'), device});
         if (medium) internalPathGuiding.set(engine, {...options, volume: guided});
-        else if (guided) internalPathGuiding.set(engine, online ? options : {fixedField: fixture.surface});
+        else if (guided) internalPathGuiding.set(engine, online ? options : {...options, fixedField: fixture.surface});
         setupScene(engine, mixed, medium);
         const render = new Render(engine, {width: SIZE, height: SIZE, bounces, directLightCandidates,
           bevel: false, samplingPattern: 'random', clamping: 0, maxTiles: 1});
@@ -179,10 +179,11 @@ export async function runPathGuidingBiasTests(online = false, extended = false, 
   } finally { restoreResolve(); device.destroy(); }
 }
 
-export async function runPathGuidingWhiteFurnace(backend: 'webgpu' | 'webgl', mode: 'off' | 'fixed' | 'online' = 'off') {
+export async function runPathGuidingWhiteFurnace(backend: 'webgpu' | 'webgl', mode: 'off' | 'fixed' | 'online' = 'off', options: PathGuidingOptions = {}) {
   const restoreResolve = useFullPrecisionResolve();
   const engine = new Engine({canvas: document.createElement('canvas'), backend, pathGuiding: mode === 'online'});
-  if (mode === 'fixed') internalPathGuiding.set(engine, {fixedField: fixture.surface});
+  if (mode === 'online') internalPathGuiding.set(engine, options);
+  if (mode === 'fixed') internalPathGuiding.set(engine, {...options, fixedField: fixture.surface});
   const render = new Render(engine, {width: SIZE, height: SIZE, bounces: 2, bevel: false,
     samplingPattern: 'random', clamping: 0, maxTiles: 1});
   try {

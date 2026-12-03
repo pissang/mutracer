@@ -1,18 +1,22 @@
 import {GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX_SAMPLES, GUIDE_SAMPLES_PER_LEAF} from './layout.js';
 
+import type {GuideSurfaceSampling} from './config.js';
+
 export const DEFAULT_GUIDE_TRAINING_SAMPLES = 128;
 
 /** Experimental options for learning and sampling a world-space light distribution on WebGPU. */
 export interface PathGuidingOptions {
-  /** Fraction of eligible continuation directions drawn from the field, in [0, 1). Default 0.5. */
+  /** Guide weight in [0, 1). Sets the sampling fraction for the mixture or the radiance weight for surface RIS. Default 0.5. */
   probability?: number;
+  /** Surface continuation sampler. RIS evaluates one BSDF and one guide candidate. Default 'mixture'. */
+  surfaceSampling?: GuideSurfaceSampling;
   /** Also guide rough reflective materials. Default true. */
   glossy?: boolean;
-  /** Minimum specular roughness for glossy guiding, in [0, 1]. Default 0.05. */
+  /** Minimum roughness for guiding, in [0, 1]. The mixture uses specular roughness for glossy surfaces and RIS weights roughness across lobes. Default 0.05. */
   roughnessThreshold?: number;
   /** Train and sample a separate field inside scattering materials. Default true. */
   volume?: boolean;
-  /** Use the field's radiance estimate to set Russian roulette survival probability. Default false. */
+  /** Use learned radiance and the pixel's running mean to set Russian roulette survival after 16 spp. Default false. */
   guidedRR?: boolean;
   /** Use the incoming radiance PDF to rank multiple direct-light candidates. Default false. */
   incomingRadianceRIS?: boolean;
@@ -51,6 +55,10 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
   if (value === false) return false;
   const options = value === true ? {} : value;
   const probability = options.probability ?? 0.5;
+  const surfaceSampling = options.surfaceSampling ?? 'mixture';
+  if (surfaceSampling !== 'mixture' && surfaceSampling !== 'ris') {
+    throw new RangeError('Path guiding surfaceSampling must be mixture or ris.');
+  }
   const roughnessThreshold = options.roughnessThreshold ?? 0.05;
   const minSurfaceComponentWeight = options.minSurfaceComponentWeight ?? 0;
   if (!Number.isFinite(probability) || !(probability >= 0 && probability < 1)) throw new RangeError('Path guiding probability must be in [0, 1).');
@@ -69,6 +77,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
   };
   return {
     probability,
+    surfaceSampling,
     glossy: options.glossy ?? true,
     roughnessThreshold,
     volume: options.volume ?? true,

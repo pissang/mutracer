@@ -74,6 +74,13 @@ The WGSL path-guiding code and Henyey–Greenstein fit coefficients adapt
 Copyright 2020 Intel Corporation. Apache License 2.0
 ([license](./LICENSES/Apache-2.0.txt), [attribution](./LICENSES/OpenPGL-NOTICE.txt)).
 
+## Blender Cycles surface guiding
+
+The WebGPU surface RIS target and PDF conventions follow
+[Blender Cycles at fbe6228777e7](https://github.com/blender/blender/tree/fbe6228777e7/intern/cycles/kernel/integrator).
+Copyright 2011–2022 Blender Foundation. Apache License 2.0
+([license](./LICENSES/Apache-2.0.txt)). Adapted to OpenPBR and WebGPU.
+
 ## GLSL-PathTracer
 
 The PCG random number generator in the `rand` shader chunks, and parts of the

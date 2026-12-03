@@ -1,5 +1,8 @@
+export type GuideSurfaceSampling = 'mixture' | 'ris';
+
 /** Compile-time switches for the WebGPU guiding integrator. */
 export interface GuideShaderOptions {
+  surfaceSampling: GuideSurfaceSampling;
   glossy: boolean;
   roughnessThreshold: number;
   volume: boolean;
