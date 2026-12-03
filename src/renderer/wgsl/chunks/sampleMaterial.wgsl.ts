@@ -3,8 +3,10 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, pathGuiding?: PathGuidingShaderOptions) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guidingOptions?: PathGuidingShaderOptions) {
   earlyScattering &&= queryPoints;
+  const cacheBounce = guidingOptions?.radianceCache;
+  const pathGuiding = cacheBounce ? undefined : guidingOptions;
   const vmf = pathGuiding?.distribution === 'vmf';
   const training = !!pathGuiding && pathGuiding.fixedBin === undefined;
   const candidates = training && vmf && !!pathGuiding?.candidates;
@@ -16,6 +18,7 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
   if (earlyScattering) { continuation.scattering = 'ScatteringWork'; continuation.discrete = 'bool'; }
   else { continuation.prepared = 'OpenPbrPreparedBsdf'; }
+  if (cacheBounce) continuation.cacheEligible = 'bool';
   const state = queryState(queryPoints, 'MaterialQueryState', 'materialQueryState', continuation, queryPoints);
   const {originalFace, ndv1, ffnormal, mediumSampled} = state.refs;
   const prepared = earlyScattering ? 'prepared' : state.refs.prepared;
@@ -528,7 +531,10 @@ ${hasAnisotropyDirections ? /* wgsl */ `
 ` : /* wgsl */ ``}
     ${prepared} = openpbr_prepare((*si).tangent, *ma, -(*path).ray.d, ${ffnormal});
   }
-${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
+${cacheBounce ? `  ${state.init('cacheEligible', `samplingBounce == ${cacheBounce}u && !${mediumSampled} &&
+    (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
+    (*ma).subsurfaceWeight == 0.0 && ${prepared}.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.5`, true, false)}
+` : ''}${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
   ${state.refs.discrete} = ${discrete};
 ` : ''}${queryPoints ? `  }${earlyScattering ? ` else {
     if (!${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${radianceOutputs ? `
@@ -538,7 +544,11 @@ ${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
   var scatteringPdf: f32;
   var scatterDir: vec3f;\n` : ''}${researchContribution}${photonMapping?/* wgsl */ `  if(!${mediumSampled}){let value=(*path).beta*photonContribution(*si,${prepared},(*path).fromEye,!(*path).causticHasReceiver);causticEstimateRecord(value,1u);(*path).li+=value;}
 ` : ''}  let scattered = ${earlyScattering ? state.refs.scattering : scatter};
-${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}  scatterDir = scattered.direction;
+${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${cacheBounce ? /* wgsl */ `  if (${state.refs.cacheEligible} && cacheIndirect((*si).position, (*si).faceNormal, path)) {
+    (*path).abort = true;
+    return;
+  }
+` : ''}  scatterDir = scattered.direction;
   scatteringPdf = scattered.pdf;
 ${radianceOutputs ? `  if ((*path).fromEye) {
     primarySpecularFraction = scattered.specularFraction;

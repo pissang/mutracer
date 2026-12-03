@@ -7,9 +7,18 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
   const query = new URLSearchParams(location.search);
   const engine = new Engine({canvas, backend: query.has('webgl') ? 'webgl' : 'auto', shaderPrefetch: 'editing'});
   if (import.meta.env.DEV) {
+    const cacheBounce = Number(query.get('_radianceCache'));
+    const cacheWarmup = Number(query.get('_radianceCacheWarmup'));
     const guide = query.get('_pathGuiding');
     const grid = guide === 'vmf' ? 6 : Number(guide);
-    if (grid === 4 || grid === 6 || grid === 8) {
+    if (cacheBounce === 1 || cacheBounce === 2) {
+      internalPathGuiding.set(engine, {
+        radianceCache: cacheBounce,
+        cacheJitter: query.get('_radianceCacheJitter') === '1',
+        cacheWarmup: Number.isInteger(cacheWarmup) && cacheWarmup > 0 && cacheWarmup <= 0x1000000
+          ? cacheWarmup : undefined,
+      });
+    } else if (grid === 4 || grid === 6 || grid === 8) {
       const capacity = Number(query.get('_pathGuidingCapacity'));
       const normalBuckets = Number(query.get('_pathGuidingNormalBuckets'));
       const probability = Number(query.get('_pathGuidingProbability'));

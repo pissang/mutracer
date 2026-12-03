@@ -28,6 +28,9 @@ export interface PathGuidingShaderOptions {
   target?: boolean;
   kappaPrior?: number;
   candidates?: 2 | 4;
+  radianceCache?: 1 | 2;
+  cacheWarmup?: number;
+  cacheJitter?: boolean;
 }
 
 // Six header words precede the directional distribution and observations.
@@ -38,7 +41,18 @@ export const PATH_GUIDING_BINDING = 15;
 export function pathGuidingWgsl(grid: PathGuidingGrid, group: number, binding: number, coarseCapacity = 0, normalBuckets: PathGuidingNormalBuckets = 6, includeCosineHemisphere = true, distribution: PathGuidingDistribution = 'histogram', target = false, kappaPrior = 0) {
   const vmf = distribution === 'vmf';
   target &&= vmf;
-  return (vmf ? pathGuidingVmfLayout(target) : pathGuidingHistogramLayout(grid)) + /* wgsl */ `
+  const cell = /* wgsl */ `  distribution: GuideDistribution,
+  observations: GuideObservations,
+${target ? '  parentOffset: u32,\n' : ''}`;
+  return (vmf ? pathGuidingVmfLayout(target) : pathGuidingHistogramLayout(grid)) +
+    pathGuidingTableWgsl(group, binding, coarseCapacity, normalBuckets, cell, target) +
+    (vmf ? pathGuidingVmfSampling(target, kappaPrior) + pathGuidingVmfObservations(target)
+      : pathGuidingHistogramSampling(includeCosineHemisphere) + pathGuidingHistogramObservations);
+}
+
+export function pathGuidingTableWgsl(group: number, binding: number, coarseCapacity: number,
+  normalBuckets: PathGuidingNormalBuckets, cell: string, target = false) {
+  return /* wgsl */ `
 const GUIDE_COARSE_CAPACITY = ${coarseCapacity}u;
 const GUIDE_MAX_PROBE = 8u;
 const GUIDE_TTL = 96u;
@@ -53,9 +67,7 @@ struct GuideCell {
   age: u32,
   samples: u32,
   dirty: atomic<u32>,
-  distribution: GuideDistribution,
-  observations: GuideObservations,
-${target ? '  parentOffset: u32,\n' : ''}}
+${cell}}
 
 @group(${group}) @binding(${binding}) var<storage, read_write> guidingCells: array<GuideCell>;
 
@@ -166,8 +178,7 @@ fn guideSelectSlot(fineSlot: u32, coarseKey: u32) -> u32 {
   let coarseSlot = guideFind(coarseKey, true);
   return select(GUIDE_INVALID, coarseSlot, guideReady(coarseSlot));
 }
-` + (vmf ? pathGuidingVmfSampling(target, kappaPrior) + pathGuidingVmfObservations(target)
-  : pathGuidingHistogramSampling(includeCosineHemisphere) + pathGuidingHistogramObservations);
+`;
 }
 
 export function pathGuidingUpdateWgsl(grid: PathGuidingGrid, retention: number, coarseCapacity: number,

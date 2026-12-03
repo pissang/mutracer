@@ -1,5 +1,7 @@
 import {pathGuidingCellBytes, pathGuidingUpdateWgsl, type PathGuidingDistribution, type PathGuidingGrid, type PathGuidingNormalBuckets} from './wgsl/pathGuiding.wgsl.js';
 
+import {radianceCacheCellBytes, radianceCacheUpdateWgsl} from './wgsl/radianceCache.wgsl.js';
+
 import type Engine from '../Engine.js';
 
 export interface WGPUPathGuidingOptions {
@@ -24,6 +26,9 @@ export interface WGPUPathGuidingOptions {
   target?: boolean;
   kappaPrior?: number;
   candidates?: 2 | 4;
+  radianceCache?: 1 | 2;
+  cacheWarmup?: number;
+  cacheJitter?: boolean;
 }
 
 const DEFAULT_CAPACITY = 32768;
@@ -57,10 +62,16 @@ export class WGPUPathGuiding {
   readonly target: boolean;
   readonly kappaPrior: number;
   readonly candidates?: 2 | 4;
+  readonly radianceCache?: 1 | 2;
+  readonly cacheWarmup?: number;
+  readonly cacheJitter: boolean;
   private resetPending = false;
   private readonly update?: {finalize: GPUComputePipeline; aggregate?: GPUComputePipeline; group: GPUBindGroup};
 
   constructor(device: GPUDevice, options: WGPUPathGuidingOptions = {}) {
+    this.radianceCache = options.radianceCache;
+    this.cacheWarmup = options.cacheWarmup;
+    this.cacheJitter = options.cacheJitter === true;
     this.grid = options.grid ?? 6;
     this.distribution = options.distribution ?? DEFAULT_DISTRIBUTION;
     this.normalBuckets = options.normalBuckets ?? 26;
@@ -86,12 +97,13 @@ export class WGPUPathGuiding {
         this.capacity > MAX_CAPACITY || (this.capacity & (this.capacity - 1)) !== 0) {
       throw new RangeError('Path guiding capacity must be a power of two between 1 and 65536.');
     }
-    this.coarseCapacity = this.fixedBin === undefined && options.twoLevel !== false ? Math.floor(this.capacity / 8) : 0;
+    this.coarseCapacity = !this.radianceCache && this.fixedBin === undefined && options.twoLevel !== false ? Math.floor(this.capacity / 8) : 0;
     const retention = options.retention ?? 0.88;
     if (!(retention >= 0 && retention < 1)) throw new RangeError('Invalid path guiding retention.');
     this.buffer = device.createBuffer({
-      label: 'Path guiding cells',
-      size: this.capacity * pathGuidingCellBytes(this.grid, this.distribution, this.target),
+      label: this.radianceCache ? 'Radiance cache cells' : 'Path guiding cells',
+      size: this.capacity * (this.radianceCache ? radianceCacheCellBytes :
+        pathGuidingCellBytes(this.grid, this.distribution, this.target)),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST
     });
     if (this.fixedBin !== undefined) {
@@ -129,14 +141,16 @@ export class WGPUPathGuiding {
       floats[means + bins + Math.floor(this.fixedBin / this.grid)] += 9;
       device.queue.writeBuffer(this.buffer, 0, data);
     } else {
-      const code = pathGuidingUpdateWgsl(this.grid, retention, this.coarseCapacity, this.normalBuckets, this.distribution, this.target);
-      const module = device.createShaderModule({label: 'Path guiding update', code});
+      const code = this.radianceCache ? radianceCacheUpdateWgsl(this.normalBuckets, retention) :
+        pathGuidingUpdateWgsl(this.grid, retention, this.coarseCapacity, this.normalBuckets, this.distribution, this.target);
+      const label = this.radianceCache ? 'Radiance cache update' : 'Path guiding update';
+      const module = device.createShaderModule({label, code});
       const groupLayout = device.createBindGroupLayout({entries: [
         {binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}}
       ]});
       const layout = device.createPipelineLayout({bindGroupLayouts: [groupLayout]});
       const finalize = device.createComputePipeline({
-        label: 'Path guiding update', layout, compute: {module, entryPoint: 'updateGuide'}
+        label, layout, compute: {module, entryPoint: 'updateGuide'}
       });
       const aggregate = this.coarseCapacity ? device.createComputePipeline({
         label: 'Path guiding aggregation', layout, compute: {module, entryPoint: 'aggregateGuide'}
@@ -150,7 +164,8 @@ export class WGPUPathGuiding {
 
   static create(device: GPUDevice, options: WGPUPathGuidingOptions, bindless: boolean) {
     const bytes = (options.fixedBin === undefined ? options.capacity ?? DEFAULT_CAPACITY : 1) *
-      pathGuidingCellBytes(options.grid ?? 6, options.distribution ?? DEFAULT_DISTRIBUTION, options.target);
+      (options.radianceCache ? radianceCacheCellBytes :
+        pathGuidingCellBytes(options.grid ?? 6, options.distribution ?? DEFAULT_DISTRIBUTION, options.target));
     return pathGuidingFits(device, WGPU_TRACE_STORAGE_BUFFERS + Number(bindless), bytes)
       ? new WGPUPathGuiding(device, options) : undefined;
   }
@@ -165,7 +180,7 @@ export class WGPUPathGuiding {
       pass.dispatchWorkgroups(Math.ceil((this.capacity - this.coarseCapacity) / 64));
       pass.end();
     }
-    const pass = encoder.beginComputePass({label: 'Path guiding update'});
+    const pass = encoder.beginComputePass({label: finalize.label});
     pass.setPipeline(finalize);
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroups(Math.ceil(this.capacity / 64));

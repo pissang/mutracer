@@ -1369,7 +1369,7 @@ class WGPURayTracePass {
       // quality edit can share the module that the driver has already parsed.
       const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['path-guiding'] : [])]);
+        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(pathGuiding ? ['path-guiding', pathGuiding.radianceCache, pathGuiding.cacheWarmup, pathGuiding.cacheJitter] : [])]);
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
@@ -1976,7 +1976,8 @@ class WGPURayTracePass {
       1
     );
     pass.end();
-    if (lastTile) guiding?.encodeUpdate(encoder);
+    if (lastTile && (guiding?.cacheWarmup === undefined ||
+        this._rtUniform.views.sampleCount[0] < guiding.cacheWarmup)) guiding?.encodeUpdate(encoder);
     if (this._lightTracing && this._causticLight) {
       const viewProjection = mat4.create();
       mat4.invert(viewProjection, this._viewProjInv);
