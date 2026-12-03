@@ -19,7 +19,9 @@ One in 16 paths records up to three eligible vertices. The training path can
 extend by two bounces, and uses the cache at its own tail. Each observation
 subtracts the radiance accumulated through the vertex's direct lighting and
 divides the remainder by the throughput at that vertex. The color channels
-are clipped at 128 and added as fixed-point atomics. An update after each
+accumulate in floating point through atomic compare-and-exchange. For a ready
+cell with a positive mean, an observation above 1,024 times the largest mean
+channel is scaled down uniformly across its channels. An update after each
 complete sample combines up to 4,096 observations per cell, using an exponential
 moving average with retention 0.88. A cell is readable after 16 observations.
 The accumulation switches to full tracing after 64 samples.
@@ -41,8 +43,8 @@ Each cell averages nearby diffuse responses over its normal bucket. Lighting
 boundaries and view-dependent transport can lose detail. The Kitchen
 window lintel showed a brightness bias of about 1% in the preceding low-sample
 evaluation. Local bias can reach several percent near lighting boundaries. Mirror-dominated paths benefit only if they reach an eligible
-diffuse surface. The observation clamp can dim bright indirect features,
-especially when rare bright paths carry much of the lighting. The first
+diffuse surface. The relative clamp can dim indirect features when rare bright paths carry
+much of the lighting. The first
 64 samples can retain some cache bias in the accumulated image as full tracing
 takes over. Atomic slot claims and capped writes can make pixel values vary
 between runs with the same sampling sequence.

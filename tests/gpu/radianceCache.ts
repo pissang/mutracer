@@ -45,6 +45,24 @@ function mean(a: Float32Array) {
   return sum / (a.length * .75);
 }
 
+function blockMeanNoise(a: Float32Array, b: Float32Array, width: number, side: number) {
+  const height = a.length / (4 * width);
+  const blockMeans: number[] = [];
+  for (let y = 0; y < height; y += side) {
+    for (let x = 0; x < width; x += side) {
+      let sum = 0;
+      for (let j = y; j < y + side; j++) for (let i = x; i < x + side; i++) {
+        const index = (j * width + i) * 4;
+        for (let channel = 0; channel < 3; channel++) sum += a[index + channel] - b[index + channel];
+      }
+      blockMeans.push(sum / (side * side * 3));
+    }
+  }
+  const mean = blockMeans.reduce((sum, value) => sum + value, 0) / blockMeans.length;
+  const variance = blockMeans.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (blockMeans.length - 1);
+  return Math.sqrt(variance / blockMeans.length);
+}
+
 async function readReadyCells(device: GPUDevice, table: GPUBuffer) {
   const readback = device.createBuffer({size: table.size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
   try {
@@ -131,20 +149,28 @@ export async function captureRadianceCache() {
     requireResult(difference <= noise, `1024-spp cache difference ${difference} exceeded baseline noise ${noise}`);
     requireResult(Math.abs(mean(control) - 1) < .015, `The white furnace control should return unit radiance (got ${mean(control)})`);
 
-    light.intensity = 64;
-    engine.update();
-    const bright = await draw(final, 64, 8192);
-    const brightCells = await readReadyCells(device, previewTable);
-    requireResult(clears.length === oldClears + 1 && clears.at(-1) === previewTable, 'An environment edit did not clear the shared cache');
-    const brightControl = await draw(baseline, 1024, 8192);
-    const normalizedBright = mean(bright) / 64, normalizedControl = mean(brightControl) / 64;
-    requireResult(Math.abs(normalizedBright - normalizedControl) < .03, `Bright furnace mean ${normalizedBright}, control ${normalizedControl}`);
-    light.intensity = 256;
-    engine.update();
-    const clipStress = mean(await draw(final, 64, 8192)) / 256;
-    const clipControl = mean(await draw(baseline, 1024, 8192)) / 256;
-    const saturated = await readReadyCells(device, previewTable);
-    requireResult(saturated.ready > 0 && saturated.peak <= 128.001, 'The observation cap did not bound the bright cache cells');
+    const dynamicRange = [];
+    for (const intensity of [1e-3, 256, 1e4]) {
+      light.intensity = intensity;
+      const previousClears = clears.length;
+      engine.update();
+      const cached = await draw(final, 64, 8192);
+      const cells = await readReadyCells(device, previewTable);
+      requireResult(cells.ready > 0 && cells.peak > 0, `Furnace at ${intensity} did not learn radiance`);
+      requireResult(clears.length === previousClears + 1 && clears.at(-1) === previewTable,
+        'An environment edit did not clear the shared cache');
+      const controlA = await draw(baseline, 64, 8192);
+      const controlB = await draw(baseline, 64, 49152);
+      const normalizedMean = mean(cached) / intensity;
+      const normalizedControl = mean(controlA) / intensity;
+      const meanBias = Math.abs(normalizedMean - normalizedControl);
+      // Compare image-wide means against the standard error of the control
+      // difference, measured in spatial blocks to account for local correlation.
+      const meanNoise = blockMeanNoise(controlA, controlB, 48, 8) / intensity;
+      requireResult(meanBias <= meanNoise,
+        `Furnace at ${intensity} has mean bias ${meanBias}, above control noise ${meanNoise}`);
+      dynamicRange.push({intensity, normalizedMean, normalizedControl, meanBias, meanNoise, ...cells});
+    }
     requireResult(settled >= shortControl - .02 && settled <= 1.03,
       `The recursive preview tail returned ${settled}, its short control was ${shortControl}`);
 
@@ -159,8 +185,7 @@ export async function captureRadianceCache() {
       `The densely trained recursive tail returned ${compactMean}, expected unit radiance`);
     requireResult(!errors.length, errors.join('\n'));
     return {
-      adapter: info.adapterName, settled, shortControl, compactMean, compactCells, warm, brightCells, normalizedBright, normalizedControl,
-      observationCap: {intensity: 256, mean: clipStress, baselineMean: clipControl, ...saturated},
+      adapter: info.adapterName, settled, shortControl, compactMean, compactCells, warm, dynamicRange,
       convergence: {difference, noise, mean: mean(warmedFinal), baselineMean: mean(control)},
       sharedBuffer: true, cacheUpdates: finalUpdates, clears: clears.length
     };

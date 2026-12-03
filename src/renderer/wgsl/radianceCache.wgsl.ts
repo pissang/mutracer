@@ -10,7 +10,8 @@ function cacheBindings(group: number, binding: number) {
   return /* wgsl */ `
 const CACHE_TTL = 96u;
 const CACHE_MAX_WRITES = 4096u;
-const CACHE_FIXED_POINT_SCALE = 4096.0;
+const CACHE_MIN_OBSERVATIONS = 16u;
+const CACHE_FIREFLY_RATIO = 1024.0;
 
 struct RadianceCacheCell {
   writeKey: atomic<u32>,
@@ -19,9 +20,7 @@ struct RadianceCacheCell {
   observations: u32,
   indirect: vec3f,
   writes: atomic<u32>,
-  red: atomic<u32>,
-  green: atomic<u32>,
-  blue: atomic<u32>,
+  sum: array<atomic<u32>, 3>,
 }
 
 @group(${group}) @binding(${binding}) var<storage, read_write> radianceCells: array<RadianceCacheCell>;
@@ -32,7 +31,6 @@ export function radianceCacheWgsl(group: number, binding: number) {
   return cacheBindings(group, binding) + /* wgsl */ `
 const CACHE_INVALID = 0xffffffffu;
 const CACHE_MAX_PROBE = 8u;
-const CACHE_MIN_OBSERVATIONS = 16u;
 const CACHE_TRAIN_VERTICES = 3u;
 
 struct CacheObservation {
@@ -145,6 +143,17 @@ fn cacheIndirect(position: vec3f, face: vec3f, path: ptr<function, Path>) -> boo
   return false;
 }
 
+fn cacheAtomicAdd(slot: u32, channel: u32, value: f32) {
+  if (value == 0.0) { return; }
+  var bits = atomicLoad(&radianceCells[slot].sum[channel]);
+  loop {
+    let next = bitcast<u32>(bitcast<f32>(bits) + value);
+    let result = atomicCompareExchangeWeak(&radianceCells[slot].sum[channel], bits, next);
+    if (result.exchanged) { return; }
+    bits = result.old_value;
+  }
+}
+
 fn cacheFinishPath(li: vec3f) {
   for (var i = 0u; i < cacheObservationCount; i++) {
     let observation = cacheObservations[i];
@@ -153,11 +162,17 @@ fn cacheFinishPath(li: vec3f) {
     if (!all(suffix >= vec3f(0.0)) || !all(suffix < vec3f(3.402823e38))) { continue; }
     let writes = atomicAdd(&radianceCells[slot].writes, 1u);
     if (writes >= CACHE_MAX_WRITES) { continue; }
-    // Fixed-point sums fit in u32 even when all accepted observations saturate.
-    let value = vec3u(round(min(suffix, vec3f(128.0)) * CACHE_FIXED_POINT_SCALE));
-    atomicAdd(&radianceCells[slot].red, value.x);
-    atomicAdd(&radianceCells[slot].green, value.y);
-    atomicAdd(&radianceCells[slot].blue, value.z);
+    var value = suffix;
+    if (radianceCells[slot].observations >= CACHE_MIN_OBSERVATIONS) {
+      let mean = radianceCells[slot].indirect;
+      let limit = CACHE_FIREFLY_RATIO * max(mean.x, max(mean.y, mean.z));
+      let peak = max(suffix.x, max(suffix.y, suffix.z));
+      // Preserve chromaticity and let empty or black cells learn new radiance.
+      if (limit > 0.0 && peak > limit) { value *= limit / peak; }
+    }
+    cacheAtomicAdd(slot, 0u, value.x);
+    cacheAtomicAdd(slot, 1u, value.y);
+    cacheAtomicAdd(slot, 2u, value.z);
   }
 }
 `;
@@ -182,16 +197,18 @@ fn updateRadianceCache(@builtin(global_invocation_id) id: vec3u) {
     radianceCells[slot].indirect = vec3f(0.0);
     return;
   }
-  let r = atomicExchange(&radianceCells[slot].red, 0u);
-  let g = atomicExchange(&radianceCells[slot].green, 0u);
-  let b = atomicExchange(&radianceCells[slot].blue, 0u);
-  let observed = vec3f(f32(r), f32(g), f32(b)) / (f32(added) * CACHE_FIXED_POINT_SCALE);
+  let r = bitcast<f32>(atomicExchange(&radianceCells[slot].sum[0], 0u));
+  let g = bitcast<f32>(atomicExchange(&radianceCells[slot].sum[1], 0u));
+  let b = bitcast<f32>(atomicExchange(&radianceCells[slot].sum[2], 0u));
+  let observed = vec3f(r, g, b) / f32(added);
+  // A sum outside the f32 range must not poison the learned mean.
+  if (!all(observed <= vec3f(3.402823e38))) { return; }
   let weight = select(1.0, 1.0 - 0.88, radianceCells[slot].readKey == key);
   radianceCells[slot].indirect = mix(radianceCells[slot].indirect, observed, weight);
   radianceCells[slot].readKey = key;
   radianceCells[slot].age = 0u;
   // The count is a readiness threshold. EMA weights do not depend on it.
-  radianceCells[slot].observations = min(radianceCells[slot].observations + added, 16u);
+  radianceCells[slot].observations = min(radianceCells[slot].observations + added, CACHE_MIN_OBSERVATIONS);
 }
 `;
 }
