@@ -1,7 +1,9 @@
+export const aovResolveRecordTypes = /* wgsl */ `struct AovResolvedAccumulation { geometry: vec4f, position: vec4f, diffuse: vec4f, specular: vec4f, }
+struct AovResolvedCenter { identity: vec4u, motion: vec4f, }`;
+
 /** Shared normalization for readback and GPU denoiser snapshots. */
 function resolveCommon(primary: boolean, primaryStart = 9, exposePreviousDepth = true) { return /* wgsl */ `
-struct AovResolvedAccumulation { geometry: vec4f, position: vec4f, diffuse: vec4f, specular: vec4f, }
-struct AovResolvedCenter { identity: vec4u, motion: vec4f, }
+${aovResolveRecordTypes}
 @group(0) @binding(0) var<storage,read> accumulation: array<AovResolvedAccumulation>;
 @group(0) @binding(1) var<storage,read> center: array<AovResolvedCenter>;
 @group(0) @binding(3) var<uniform> parameters: vec4u;

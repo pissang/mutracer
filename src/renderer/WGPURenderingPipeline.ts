@@ -1321,11 +1321,21 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 
   async function captureTemporalInput(
     requestedAovs: readonly import('./aov.js').AovKind[],
-    capture: (input: import('./accumulationTarget.js').TemporalCaptureInput) => Promise<void>
+    capture: (input: import('./accumulationTarget.js').TemporalCaptureInput) => Promise<void>,
+    useAovRecords: boolean
   ) {
     if (disposed || !presentationTexture) throw new Error('Temporal capture requires a complete render.');
     if (requestedAovs.length && (aov.width !== renderWidth || aov.height !== renderHeight)) {
       throw new Error('Temporal capture requires AOVs at the render resolution.');
+    }
+    if (useAovRecords) {
+      if (!aov.center || !aov.accumulation || !aov.primary || aov.compact || !aov.samples || temporalReflections) {
+        throw new Error('Direct temporal capture requires full-resolution primary and accumulated AOV records.');
+      }
+      await capture({width: renderWidth, height: renderHeight,
+        color: getFrameInput('color'), albedo: getFrameInput('albedo'), normal: getFrameInput('normal'),
+        records: {center: aov.center, accumulation: aov.accumulation, samples: aov.samples}});
+      return;
     }
     const color = copyGuide('Temporal HDR input', getFrameInput('color'), true);
     const albedo = copyGuide('Temporal albedo input', getFrameInput('albedo'), true);

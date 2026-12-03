@@ -51,6 +51,7 @@ async function run() {
     let max = 0; for (let i = 0; i < source.length; i++) max = Math.max(max, Math.abs(source[i] - accumulated![i]));
     check(max <= 1e-3, `Radius-zero accumulated identity failed: ${max}`);
     temporal.dispose();
+    await exerciseAovRecordCapture(engine, render);
     const warmRender = new Render(engine, {resolutionScale: .6, maxSamples: 1});
     const warm = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 2, postRadius: 1, denoiser: null});
     warm.attach(warmRender);
@@ -315,6 +316,66 @@ async function run() {
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
     return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
+}
+
+async function exerciseAovRecordCapture(engine: Engine, render: Render) {
+  const device = engine.device!;
+  const {width, height} = render._temporalCaptureSize();
+  const legacy = await TemporalHistoryGPU.create(device, width, height, 2, 1, false);
+  const direct = await TemporalHistoryGPU.create(device, width, height, 2, 1, false, false, false, false, true);
+  const detach = render._attachTemporal(['centerDepth', 'centerNormal', 'roughness', 'motion', 'id']);
+  const camera = engine.camera!;
+  const position = [...camera.position] as [number, number, number];
+  const projection = camera.getProjectionMatrix(width / height);
+  const metadata = {projection, viewProjection: projection, apertureRadius: 0, focusDistance: 1};
+
+  async function readTexture(texture: GPUTexture, bytesPerPixel: number) {
+    const bytesPerRow = Math.ceil(width * bytesPerPixel / 256) * 256;
+    const size = bytesPerRow * height * texture.depthOrArrayLayers;
+    const buffer = device.createBuffer({size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+    try {
+      const encoder = device.createCommandEncoder();
+      encoder.copyTextureToBuffer({texture}, {buffer, bytesPerRow, rowsPerImage: height},
+        [width, height, texture.depthOrArrayLayers]);
+      device.queue.submit([encoder.finish()]);
+      await buffer.mapAsync(GPUMapMode.READ);
+      return new Uint8Array(buffer.getMappedRange().slice(0));
+    } finally { buffer.destroy(); }
+  }
+
+  try {
+    const materialId = engine._temporalMaterialRevisionEntries[0][0];
+    for (let frame = 0; frame < 3; frame++) {
+      camera.position = [position[0] + frame * .025, position[1], position[2]];
+      engine.update();
+      await render.converge({samples: 3, sampleSequenceOffset: frame * 3});
+      // Exercise revision-table growth across a history ring wrap.
+      const revisions = Array.from({length: frame + 1}, (_, i) => [materialId + i, frame + 1] as const);
+      await render._captureTemporal(async input => {
+        check(!('records' in input) && input.aovs, 'Expected the resolved AOV snapshot');
+        const aovs = input.aovs;
+        await legacy.capture(frame, metadata, {color: input.color, albedo: input.albedo, normal: input.normal,
+          centerDepth: aovs.centerDepth!, centerNormal: aovs.centerNormal!, roughness: aovs.roughness!,
+          motion: aovs.motion!, id: aovs.id!}, revisions);
+      });
+      await render._captureTemporal(async input => {
+        check('records' in input, 'Expected the original AOV records');
+        direct.captureAovRecords(frame, metadata, input, revisions);
+      }, undefined, true);
+    }
+    for (const [key, bytesPerPixel] of [
+      ['surface', 8], ['raw', 8], ['motion', 16], ['material', 4], ['id', 16], ['guides', 8],
+    ] as const) {
+      const [expected, actual] = await Promise.all([legacy, direct].map(history => readTexture(history[key], bytesPerPixel)));
+      check(expected.every((value, i) => value === actual[i]), `Direct AOV capture changed ${key} bytes`);
+    }
+  } finally {
+    detach();
+    camera.position = position;
+    engine.update();
+    legacy.dispose();
+    direct.dispose();
+  }
 }
 
 async function exerciseInteractiveEmissionCut(engine: Engine) {

@@ -243,14 +243,9 @@ struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, axis: u32, 
 }
 `;
 
-export const idSnapshot = /* wgsl */ `
-struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, axis: u32, pad: u32 }
-@group(0) @binding(0) var<uniform> p: Params;
-@group(0) @binding(1) var<storage,read> input: array<vec4u>;
-@group(0) @binding(2) var<storage,read> revisions: array<vec2u>;
-@group(0) @binding(3) var dst: texture_storage_2d_array<rgba32uint,write>;
+export const temporalMaterialRevisionWGSL = (count: string) => /* wgsl */ `
 fn materialRevision(id:u32)->u32 {
-  var low=0u; var high=p.pad;
+  var low=0u; var high=${count};
   for(var iteration=0u;iteration<32u && low<high;iteration++){
     let mid=low+(high-low)/2u; let entry=revisions[mid];
     if(entry.x==id){return entry.y;}
@@ -258,7 +253,14 @@ fn materialRevision(id:u32)->u32 {
   }
   return 0u;
 }
-@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+`;
+
+export const idSnapshot = /* wgsl */ `
+struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, axis: u32, pad: u32 }
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage,read> input: array<vec4u>;
+@group(0) @binding(2) var<storage,read> revisions: array<vec2u>;
+@group(0) @binding(3) var dst: texture_storage_2d_array<rgba32uint,write>;${temporalMaterialRevisionWGSL('p.pad')}@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy>=p.size)) { return; }
   let identity=input[g.y*p.size.x+g.x];
   textureStore(dst,vec2i(g.xy),i32(p.a),vec4u(identity.xyz,materialRevision(identity.z)));

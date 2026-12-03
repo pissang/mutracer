@@ -404,14 +404,14 @@ export default class Render {
   }
   /** @internal Capture converged GPU inputs for the optional temporal sub-path. */
   async _captureTemporal(capture: (input: import('./renderer/accumulationTarget.js').TemporalCaptureInput) => Promise<void>,
-    frameSequence = this._temporalFrameSequence) {
+    frameSequence = this._temporalFrameSequence, useAovRecords = false) {
     if (this._disposed) throw new Error('Render is disposed.');
     if (this._busy || !this._lastConvergeCamera || frameSequence !== this._temporalFrameSequence) {
       throw new Error('Temporal push requires a completed converge call for the current accumulation.');
     }
     if (!this.converged || !this._target?.captureTemporalInput) throw new Error('Temporal push requires a converged WebGPU render.');
     this._target.activate(); this._engine.display._configure(this); this._target.drawPostProcess();
-    await this._target.captureTemporalInput(this._temporalAovs ?? [], capture);
+    await this._target.captureTemporalInput(this._temporalAovs ?? [], capture, useAovRecords);
   }
   /** @internal Compose caller-owned HDR and guides through this render's captured display settings. */
   _composeExternalDenoiseInput(input: {width: number; height: number; samples: number; color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}, sceneLinear = false) {

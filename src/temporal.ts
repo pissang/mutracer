@@ -129,6 +129,9 @@ export class TemporalFrame {
 export class TemporalDenoiser {
   /** Number of pushes before an output can become drainable. A budget-reduced value becomes active after the first push. */
   get latency() { return temporalLatency(this.activeOptions); }
+  private get useAovRecords() {
+    return this.options.mode === 'interactive' && this.options.denoiser?.type !== 'custom';
+  }
   private readonly options: NormalizedTemporalOptions;
   private activeOptions: NormalizedTemporalOptions;
   /** Effective allocation after budgeting; undefined until the first push. */
@@ -293,14 +296,19 @@ export class TemporalDenoiser {
         const view = mat4.create();
         mat4.invert(view, targetCamera.transform);
         const viewProjection = direct.viewProjection ?? mat4.mul(mat4.create(), projection, view);
+        const captureMeta = {viewProjection, projection,
+          apertureRadius: direct.apertureRadius ?? cameraApertureRadius(targetCamera),
+          focusDistance: direct.focusDistance ?? targetCamera.focusDistance};
+        if ('records' in input) {
+          this.history!.captureAovRecords(frame, captureMeta, input, revisionEntries);
+          return;
+        }
         const aovs = input.aovs!;
         if (this.activeOptions.denoiser?.type === 'custom') for (const kind of this.activeOptions.denoiser.aovs ?? []) {
           if (!aovs[kind]) throw new Error(`Temporal capture is missing custom denoiser AOV ${kind}.`);
         }
-        await this.history!.capture(frame, {
-          viewProjection, projection, apertureRadius: direct.apertureRadius ?? cameraApertureRadius(targetCamera),
-          focusDistance: direct.focusDistance ?? targetCamera.focusDistance
-        }, {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
+        await this.history!.capture(frame, captureMeta,
+          {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
           centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!},
           revisionEntries, input.reflection, input.centerRecords);
         if (auto && this.activeOptions.mode === 'offline' && aovs.centerPosition && frame > 0 && this.activeOptions.historyRadius.max > 0 &&
@@ -320,7 +328,7 @@ export class TemporalDenoiser {
           }
           this.engine.device!.queue.submit([encoder.finish()]); this.customAovs.set(frame, copies);
         }
-      }, metadata.frameSequence);
+      }, metadata.frameSequence, this.useAovRecords);
       if (hasTemporalFrameGap(this.previousFrameSequence, metadata.frameSequence)) this.epoch++;
       if (auto && this.previousScene !== undefined && metadata.scene !== this.previousScene) this.epoch++;
       if (auto && this.previousSceneRevision !== undefined && metadata.sceneRevision !== this.previousSceneRevision) this.epoch++;
@@ -475,7 +483,7 @@ export class TemporalDenoiser {
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
     this.history = await TemporalHistoryGPU.create(device, width, height, temporalHistorySlots(this.activeOptions),
-      temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility);
+      temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility, this.useAovRecords);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
       accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, interactiveOptions);

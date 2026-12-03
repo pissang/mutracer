@@ -15,13 +15,12 @@ export class TemporalRevisionTable {
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
   }
 
-  async write(entries: readonly (readonly [number, number])[]) {
+  write(entries: readonly (readonly [number, number])[]) {
     const size = Math.max(8, entries.length * 8);
     if (size > this.buffer.size) {
-      await this.device.queue.onSubmittedWorkDone();
       const previous = this.buffer;
       this.buffer = this.create(size);
-      previous.destroy();
+      void this.device.queue.onSubmittedWorkDone().catch(() => undefined).then(() => previous.destroy());
     }
     const values = new Uint32Array(Math.max(2, entries.length * 2));
     for (let i = 0; i < entries.length; i++) {
