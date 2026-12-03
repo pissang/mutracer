@@ -7,6 +7,7 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   earlyScattering &&= queryPoints;
   const cacheBounce = guidingOptions?.radianceCache;
   const cacheTail = cacheBounce && guidingOptions?.cacheTail;
+  const cacheTrainDepth = cacheTail && guidingOptions?.cacheTrainDepth;
   const cacheSpread = cacheBounce && guidingOptions?.cacheSpread !== undefined;
   const pathGuiding = cacheBounce ? undefined : guidingOptions;
   const vmf = pathGuiding?.distribution === 'vmf';
@@ -539,7 +540,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
 ` : /* wgsl */ ``}
     ${prepared} = openpbr_prepare((*si).tangent, *ma, -(*path).ray.d, ${ffnormal});
   }
-${cacheBounce ? `  ${state.init('cacheEligible', `${cacheTail ? `(atBounceLimit || samplingBounce == ${cacheBounce}u)` : `samplingBounce == ${cacheBounce}u`} && !${mediumSampled} &&
+${cacheBounce ? `  ${state.init('cacheEligible', `${cacheTrainDepth ? `(atBounceLimit || samplingBounce == ${cacheBounce}u || (cacheTraining && samplingBounce > ${cacheBounce}u))` : cacheTail ? `(atBounceLimit || samplingBounce == ${cacheBounce}u)` : `samplingBounce == ${cacheBounce}u`} && !${mediumSampled} &&
     (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
     (*ma).subsurfaceWeight == 0.0 && ${prepared}.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.5`, true, false)}
 ` : ''}${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
@@ -552,9 +553,12 @@ ${cacheBounce ? `  ${state.init('cacheEligible', `${cacheTail ? `(atBounceLimit 
   var scatteringPdf: f32;
   var scatterDir: vec3f;\n` : ''}${researchContribution}${photonMapping?/* wgsl */ `  if(!${mediumSampled}){let value=(*path).beta*photonContribution(*si,${prepared},(*path).fromEye,!(*path).causticHasReceiver);causticEstimateRecord(value,1u);(*path).li+=value;}
 ` : ''}  let scattered = ${earlyScattering ? state.refs.scattering : scatter};
-${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${cacheBounce ? /* wgsl */ `  if (${state.refs.cacheEligible} && ${cacheTail ? /* wgsl */ `(
+${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${cacheTrainDepth ? /* wgsl */ `  if (${state.refs.cacheEligible} && cacheTraining && !atBounceLimit) {
+    cacheRecordVertex((*si).position, (*si).faceNormal, path);
+  }
+` : ''}${cacheBounce ? /* wgsl */ `  if (${state.refs.cacheEligible} && ${cacheTail ? /* wgsl */ `(
     (atBounceLimit && cacheTailIndirect((*si).position, (*si).faceNormal, path)) ||
-    (samplingBounce == ${cacheBounce}u && cacheIndirect((*si).position, (*si).faceNormal, path))
+    (${cacheTrainDepth ? '!cacheTraining && ' : ''}samplingBounce == ${cacheBounce}u && cacheIndirect((*si).position, (*si).faceNormal, path))
   )` : 'cacheIndirect((*si).position, (*si).faceNormal, path)'}) {
     (*path).abort = true;
     return;

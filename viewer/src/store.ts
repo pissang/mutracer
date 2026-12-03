@@ -99,6 +99,7 @@ export interface Settings {
   previewMaxResolutionScale: number;
   /** Temporally denoise interactive frames (WebGPU). */
   temporalPreview: boolean;
+  radianceCache: boolean;
 
   /** `-1` is the orbit camera; otherwise an index into the model's cameras. */
   cameraIndex: number;
@@ -178,6 +179,7 @@ export const DEFAULT_SETTINGS: Settings = {
   previewEnabled: true,
   previewMaxResolutionScale: 0.5,
   temporalPreview: false,
+  radianceCache: false,
   cameraIndex: -1,
   projection: 'perspective',
   fov: 35,
@@ -342,7 +344,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'displayUpscale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
-  'toneMapping', 'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview'
+  'toneMapping', 'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'radianceCache'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -408,6 +410,7 @@ function validateSettings(settings: Settings): Settings {
     studioAmbientColor: /^#[0-9a-f]{6}$/i.test(settings.studioAmbientColor) ? settings.studioAmbientColor : DEFAULT_SETTINGS.studioAmbientColor,
     toneMapping: allowed.includes(settings.toneMapping) ? settings.toneMapping : 'agx',
     hdrOutputEnabled: settings.hdrOutputEnabled === true,
+    radianceCache: settings.radianceCache === true,
     fStop: settings.fStop > 0 ? number('fStop', 0.5, 64) : 0,
     metersPerUnit: typeof settings.metersPerUnit === 'number' && settings.metersPerUnit > 0 && Number.isFinite(settings.metersPerUnit)
       ? settings.metersPerUnit : null,

@@ -1,6 +1,7 @@
 import { Render, type Engine } from '@meimu/mutracer';
 import { TemporalDenoiser, type TemporalSpatialDenoiser } from '@meimu/mutracer/temporal';
 import type { GpuFrameStage } from './frameGpuTimer';
+import { configureRadianceCache } from './radianceCache';
 
 export interface TemporalPreviewConfig {
   /** Render scale relative to the display canvas; fixed for each history. */
@@ -12,6 +13,7 @@ export interface TemporalPreviewConfig {
   clamping: number;
   caustics: Render['caustics'];
   denoiser: TemporalSpatialDenoiser;
+  radianceCache?: boolean;
 }
 
 /**
@@ -43,7 +45,7 @@ export class TemporalPreview {
   /** Starts compiling and loading the history for this size and filter. */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
-    const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser]);
+    const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser, config.radianceCache === true]);
     if (shot === this.shot || this.disposed) return;
     if (this.running || this.preparation) {
       this.reset();
@@ -53,6 +55,7 @@ export class TemporalPreview {
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
     this.render.bounces = config.bounces;
+    configureRadianceCache(this.render, config.radianceCache === true);
     this.preparation = this.temporal!._prepareInteractive(this.render, {
       _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
       _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},

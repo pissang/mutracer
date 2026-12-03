@@ -245,6 +245,7 @@ interface TraceRequest {
   pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
   signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
   captureReflections: boolean;
+  guiding?: WGPUPathGuiding;
 }
 /** Background compiles (gated upgrades, the editing-interpreter prefetch) leave this many
  * slots to compiles that render an edit correctly, which never wait behind them. */
@@ -349,6 +350,8 @@ class WGPURayTracePass {
   private _bindless?: WGPUBindlessTextures;
   private _retiredBindless = new Set<WGPUBindlessTextures>();
   private readonly _pathGuiding?: WGPUPathGuiding;
+  private _renderPathGuiding?: {id: number; cache: WGPUPathGuiding};
+  private readonly _renderGuides = new Map<WGPUPathGuidingOptions, typeof this._renderPathGuiding>();
   private _disposed = false;
   private _maxTextureArrayBytes = DEFAULT_MAX_TEXTURE_ARRAY_BYTES;
   private _pendingGeometryUpdates = new Set<Geometry>();
@@ -991,6 +994,24 @@ class WGPURayTracePass {
     if (before !== after.data) this._needsUpdateBindGroups = true;
   }
 
+  setRenderPathGuiding(options?: WGPUPathGuidingOptions) {
+    // Engine-wide query experiments take precedence over viewer settings.
+    if (!options || this._pathGuiding) {
+      this._renderPathGuiding = undefined;
+      return;
+    }
+    if (!this._renderGuides.has(options)) {
+      const cache = WGPUPathGuiding.create(this._device, options, !!this._bindless);
+      this._renderGuides.set(options, cache && {id: this._renderGuides.size + 1, cache});
+    }
+    this._renderPathGuiding = this._renderGuides.get(options);
+  }
+
+  private _invalidatePathGuiding() {
+    this._pathGuiding?.invalidate();
+    for (const guide of this._renderGuides.values()) guide?.cache.invalidate();
+  }
+
   /**
    * Prepares the pipeline for the settings currently written to this pass.
    * Everything except compilation runs synchronously, and compilation only
@@ -1040,7 +1061,10 @@ class WGPURayTracePass {
       this.graphs.tick(this._activeCompiles + this._queuedCompiles.length);
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
-      const fallbackSignature = JSON.stringify([this._constants, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : [])]);
+      const renderGuideKey = this._renderPathGuiding ? ['render-guiding', this._renderPathGuiding.id] : [];
+      const fallbackSignature = JSON.stringify([this._constants, this._hasDisplacement, this._alphaBlendStrategy,
+        this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : []),
+        ...renderGuideKey]);
       // A variant request: lean (what the scene needs) or, with editing prefetch, the
       // editing variant that also enables every lobe and code-adding structure flag.
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
@@ -1080,7 +1104,8 @@ class WGPURayTracePass {
         this._bakePipelineConstants,
         this._causticKey,
         !!this._bindless,
-        ...(this._captureReflections ? ['reflections'] : [])
+        ...(this._captureReflections ? ['reflections'] : []),
+        ...renderGuideKey
       ]);
       // Steady rendering must not repeat capability retention and pipeline-key
       // preparation. Dirty resources still take the normal bind-group path.
@@ -1131,7 +1156,7 @@ class WGPURayTracePass {
       const previousVariant = this._traceVariants.get(signature);
       if(previousVariant?.status === 'failed' && previousVariant.graphKey && previousVariant.graphRevision < this.graphs.revision) this._traceVariants.delete(signature);
       const variant = this._traceVariants.get(signature) ??
-        this._startTraceVariant(signature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, graphPlan: chosen.graphPlan, baseSignature:fallbackSignature, blasLayoutMask: chosen.blasLayoutMask, editingFamily: chosen.editingFamily, captureReflections: chosen.captureReflections}, this.graphs.compileRole(chosen.graphPlan));
+        this._startTraceVariant(signature, constants, {...chosen, baseSignature: fallbackSignature}, this.graphs.compileRole(chosen.graphPlan));
       this._requestedVariant = variant;
       this._canTraceOldGraph = !!this._activeVariant && this._activeVariant.baseSignature === fallbackSignature && this._activeVariant.graphKey !== variant.graphKey;
       // A gated upgrade or a structure edit that needs a new variant compiles while
@@ -1160,7 +1185,7 @@ class WGPURayTracePass {
         } else {
           const prefetchSignature = baseSignature + '\n' + graphShaderKey(prefetch);
           if (!this._traceVariants.has(prefetchSignature))
-            this._startTraceVariant(prefetchSignature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, capabilities, graphPlan: prefetch, baseSignature: fallbackSignature, captureReflections: chosen.captureReflections,
+            this._startTraceVariant(prefetchSignature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, capabilities, graphPlan: prefetch, baseSignature: fallbackSignature, captureReflections: chosen.captureReflections, guiding: chosen.guiding,
               structureKey: JSON.stringify({...JSON.parse(structureKey), graph: graphShaderKey(prefetch)})}, 'prefetch');
         }
       }
@@ -1198,7 +1223,8 @@ class WGPURayTracePass {
       hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
       blasLayoutMask: canonical ? this._blasLayoutMask | 1 : this._blasLayoutMask,
       bakePipelineConstants: this._bakePipelineConstants,
-      ...(this._captureReflections ? {captureReflections: true} : {})
+      ...(this._captureReflections ? {captureReflections: true} : {}),
+      ...(this._renderPathGuiding ? {renderPathGuiding: this._renderPathGuiding.id} : {})
     };
     const structureKey = JSON.stringify({
       graph: graphShaderKey(plan),
@@ -1228,7 +1254,7 @@ class WGPURayTracePass {
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
     return {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
-      graphPlan: plan, fallbackSignature, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections};
+      graphPlan: plan, fallbackSignature, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, guiding: this._pathGuiding ?? this._renderPathGuiding?.cache};
   }
 
   /** Start scene-independent work as soon as the device/resources exist. */
@@ -1266,7 +1292,7 @@ class WGPURayTracePass {
   /** Runs only for a ready variant, without yielding, so tracing can start in this call. */
   private _installTraceVariant(variant: TraceVariant, pipelineInputs: string) {
     if (this.graphs.installShader(variant.graphKey)) {
-      this._pathGuiding?.invalidate();
+      this._invalidatePathGuiding();
       this.graphs.compilation={sourceBytes:variant.diagnostics.sourceBytes,sourceGenerationTimeMs:variant.diagnostics.sourceGenerationTimeMs,moduleCreationTimeMs:variant.diagnostics.moduleCreationTimeMs,totalTimeMs:variant.diagnostics.totalTimeMs};
       this._emissiveTriangles=this._collectEmissiveTriangles();
       this._updateLightSamplingData();
@@ -1313,7 +1339,7 @@ class WGPURayTracePass {
   /** Snapshots everything compilation needs. The task must not read mutable pass state afterwards. */
   private _startTraceVariant(signature: string, constants: Record<string, boolean | number>, shader: {
     hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string; pipelineConstantsKeys: string[];
-    structureKey: string; capabilities: ShaderCapabilities; graphPlan: GraphPlan; baseSignature: string; blasLayoutMask?: number; editingFamily?: string; captureReflections: boolean;
+    structureKey: string; capabilities: ShaderCapabilities; graphPlan: GraphPlan; baseSignature: string; blasLayoutMask?: number; editingFamily?: string; captureReflections: boolean; guiding?: WGPUPathGuiding;
   }, role: CompileRole = 'edit') {
     this._hasUniversalVariant ||= !!shader.graphPlan.shape?.universal;
     if (shader.editingFamily) this._acceptedEditingFamily = shader.editingFamily;
@@ -1327,7 +1353,7 @@ class WGPURayTracePass {
     const causticKey = this._causticKey, transport = this._transport;
     const {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, captureReflections} = shader;
     const causticGraphFlags = this._causticGraphFlags;
-    const guiding = this._pathGuiding;
+    const guiding = shader.guiding;
     const pathGuiding = guiding && !causticKey && !constants.SPECTRAL &&
       pathGuidingFits(this._device, WGPU_TRACE_STORAGE_BUFFERS + Number(!!bindless) + Number(captureReflections), guiding.buffer.size)
       ? guiding : undefined;
@@ -1371,7 +1397,8 @@ class WGPURayTracePass {
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []),
         ...(pathGuiding ? ['path-guiding', pathGuiding.radianceCache, pathGuiding.cacheWarmup, pathGuiding.cacheJitter,
-          pathGuiding.cacheSchedule, pathGuiding.cacheSpread, pathGuiding.cacheTail] : [])]);
+          pathGuiding.cacheSchedule, pathGuiding.cacheSpread, pathGuiding.cacheTail, pathGuiding.cacheTrainDepth,
+          pathGuiding.cacheShortRay, pathGuiding.cacheProjected, pathGuiding.coarseCapacity] : [])]);
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
@@ -2293,7 +2320,7 @@ class WGPURayTracePass {
   private _visibleMeshes() { return this._meshes.filter(mesh => mesh.visible); }
 
   setMeshes(meshes: Mesh[], update?: { transforms?: readonly Mesh[]; colors?: readonly Mesh[]; geometries?: readonly Geometry[]; materials?: readonly OpenPBRMaterial[]; visibility?: readonly Mesh[]; added?: readonly Mesh[] }) {
-    this._pathGuiding?.invalidate();
+    this._invalidatePathGuiding();
     this._appendOnly = !!update?.added?.length;
     for (const mesh of update?.colors ?? []) this._dirtyColorMeshes.add(mesh);
     if (meshesNeedGeneratedTangents(meshes)) this._needsUpdateMeshData = true;
@@ -2500,7 +2527,7 @@ class WGPURayTracePass {
   }
 
   setBackground(background?: SceneBackground) {
-    this._pathGuiding?.invalidate();
+    this._invalidatePathGuiding();
     this._rtUniform.views.backgroundMapTransform.set(backgroundMapTransform(background));
     this._rtUniform.views.backgroundMapRotation.set(backgroundMapRotation(background));
     this._constants.USE_BACKGROUND = !!background;
@@ -3231,7 +3258,7 @@ class WGPURayTracePass {
   }
 
   setLights(lights: SceneLight[]) {
-    this._pathGuiding?.invalidate();
+    this._invalidatePathGuiding();
     const analyticLights = lights.filter(
       (light) =>
         light.type === 'DirectionalLight' ||
@@ -3397,6 +3424,8 @@ class WGPURayTracePass {
   dispose() {
     this._disposed = true;
     this._pathGuiding?.dispose();
+    for (const guide of this._renderGuides.values()) guide?.cache.dispose();
+    this._renderGuides.clear();
     this._envDistribution?.dispose();
     this._skyBaker?.dispose(); this._skyTasks.clear();
     this._bindless?.dispose();

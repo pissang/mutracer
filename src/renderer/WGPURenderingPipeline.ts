@@ -1735,6 +1735,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
   // invalidate a new caustic pipeline while it is compiling.
   function applyTraceQuality() {
     if (execution) {
+      rayTracePass.setRenderPathGuiding(execution.pathGuiding);
       rayTracePass.setQuality(execution);
       rayTracePass.setBevelSamples(execution.bevelSamples);
       rayTracePass.setAlphaBlendStrategy(execution.alphaBlendStrategy);
@@ -1782,7 +1783,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     invalidateTiming: invalidateTilePrediction,
     invalidateDenoisedOutput() { cancelDenoise(); denoiseValid = false; preserveDenoisedOutput = false; },
     configure(settings: TraceSettings) {
-      const timingKeys = ['bounces', 'bevel', 'bevelSamples', 'directLightCandidates', 'dispersionWavelengths', 'alphaBlendStrategy', 'samplingPattern', 'clamping', 'transmissiveOutputAlphaMin', 'caustics'] as const;
+      const timingKeys = ['bounces', 'bevel', 'bevelSamples', 'directLightCandidates', 'dispersionWavelengths', 'alphaBlendStrategy', 'samplingPattern', 'clamping', 'transmissiveOutputAlphaMin', 'caustics', 'pathGuiding'] as const;
       if (!execution || timingKeys.some(key => execution![key] !== settings[key])) invalidateTilePrediction();
       if (settings.aovs?.length && (!Number.isInteger(settings.aovSamples ?? 16) || (settings.aovSamples ?? 16) < 1)) throw new RangeError('aovSamples must be a positive integer');
       const previousMask = aovMask(execution?.aovs ?? []), nextMask = aovMask(settings.aovs ?? []);

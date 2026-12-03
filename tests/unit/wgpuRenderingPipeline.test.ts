@@ -10,6 +10,7 @@ import {makeWGPURenderTargets} from '../../src/renderer/WGPURenderingPipeline';
 import WGPUBloomPass from '../../src/renderer/WGPUBloomPass';
 import type { OIDNWeb } from '../../src/renderer/denoiser';
 import {WGPUAov} from '../../src/renderer/WGPUAov';
+import type {WGPUPathGuidingOptions} from '../../src/renderer/WGPUPathGuiding';
 import type {MaterialGraphCompilationState} from '../../src/renderer/materialGraph/state';
 
 // Keep the real pipeline and tile scheduler; replace GPU execution at the pass boundary.
@@ -66,6 +67,7 @@ const mocks = vi.hoisted(() => {
     setTransmissiveOutputAlphaMin() {}
     setReflectedMetalGuides() {}
     useTarget() {}
+    setRenderPathGuiding(_options?: WGPUPathGuidingOptions) {}
     setQuality(_options: {caustics?: {photonMapping?: boolean | object}}) {}
     updatePipeline() {}
     isCompilingShader() { return false; }
@@ -226,17 +228,18 @@ it.each([false, true])('finishes a caustic pipeline switch while presenting the 
   preview.manager.dispose();
 });
 
-it.each(['bevelSamples', 'alphaBlendStrategy', 'samplingPattern'] as const)(
+it.each(['bevelSamples', 'alphaBlendStrategy', 'samplingPattern', 'pathGuiding'] as const)(
   'does not change %s while presenting a fallback during compilation', key => {
     const preview = createPipeline(false), camera = new Camera({projection: 'perspective'});
     const final = preview.manager.createTarget('final');
     const settings = {bounces: 3, clamping: 0, bevel: true, bevelSamples: 8, directLightCandidates: 4,
       dispersionWavelengths: 3 as const, alphaBlendStrategy: 'stochastic' as const,
       samplingPattern: 'sobol' as const, maxSamples: 8, transmissiveOutputAlphaMin: 1,
-      timeBudgetMs: 21, maxTiles: Infinity, batchSamples: false};
+      timeBudgetMs: 21, maxTiles: Infinity, batchSamples: false, pathGuiding: undefined};
     preview.configure(settings);
     preview.trace(camera, 8); preview.trace(camera, 8);
-    final.configure({...settings, bevelSamples: 4, alphaBlendStrategy: 'deterministic-source-over', samplingPattern: 'random'});
+    final.configure({...settings, bevelSamples: 4, alphaBlendStrategy: 'deterministic-source-over', samplingPattern: 'random',
+      pathGuiding: {radianceCache: 1, cacheSchedule: 64}});
     final.setSize(80, 64);
     const pass = mocks.TracePass.latest;
     let value: unknown = settings[key], revision = 0, compiling = false, ready = false;
@@ -247,6 +250,7 @@ it.each(['bevelSamples', 'alphaBlendStrategy', 'samplingPattern'] as const)(
     if (key === 'bevelSamples') vi.spyOn(pass, 'setBevelSamples').mockImplementation(change);
     if (key === 'alphaBlendStrategy') vi.spyOn(pass, 'setAlphaBlendStrategy').mockImplementation(change);
     if (key === 'samplingPattern') vi.spyOn(pass, 'setSamplingPattern').mockImplementation(change);
+    if (key === 'pathGuiding') vi.spyOn(pass, 'setRenderPathGuiding').mockImplementation(change);
     vi.spyOn(pass, 'isCompilingShader').mockImplementation(() => compiling);
     vi.spyOn(pass, 'isPipelineReady').mockImplementation(() => ready);
     let complete!: () => void;

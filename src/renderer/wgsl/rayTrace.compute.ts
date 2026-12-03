@@ -110,6 +110,7 @@ export interface RayTraceShaderOptions {
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
   const cache = options.pathGuiding?.radianceCache ? options.pathGuiding : undefined;
   const pathGuiding = cache ? undefined : options.pathGuiding;
+  const cacheTrainingBounces = cache?.cacheTrainDepth ? ' + cacheTrainingBounces()' : '';
   const cacheTailParameter = cache?.cacheTail ? ', atBounceLimit: bool' : '';
   const cacheTailArgument = cache?.cacheTail ? ', atBounceLimit' : '';
   const cacheTailLimit = cache?.cacheTail
@@ -821,7 +822,7 @@ ${sharePrefix ? spectralPrefixWgsl(!enabled, radianceInstrumentation) + prefixCh
   path.isNextRefraction = false;
   path.abort = false;
 ${trainingPath ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}
-  let bounceLimit = max(rtUniform.bounces, 0);
+  let bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
   let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
   var depth = 0;
   var sampleIgnored = false;
@@ -926,7 +927,7 @@ ${primaryVariables}
   var path: Path; path.ray = ray;
   path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
   path.beta = vec3f(1.0); path.fromEye = true;
-${trainingPath ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
+${trainingPath ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
   let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
   var event = 0; var depth = 0; var sampleIgnored = false;
   var isNotTransparent = false;
@@ -996,7 +997,7 @@ ${queryPoints ? primaryVariablesFor(mainSi, 'var querySurfaces: array<SurfaceInt
   ${mainPath}.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
   ${mainPath}.beta = vec3f(1.0);
   ${mainPath}.fromEye = true;
-${trainingPath ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
+${trainingPath ? '  guideBeginPath();\n' : ''}${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
   let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
   var isNotTransparent = false;
   var depth = 0;

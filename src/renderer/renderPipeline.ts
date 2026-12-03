@@ -5,6 +5,7 @@ import type { Scene } from '../scene/Scene.js';
 import type { SceneResources, AlphaBlendStrategy, ToneMappingParams, DisplayChannel } from './RenderingPipeline.js';
 import type { SamplingPattern } from './sampling.js';
 import type { TargetPipeline } from './accumulationTarget.js';
+import type { WGPUPathGuidingOptions } from './WGPUPathGuiding.js';
 
 /** Immutable execution settings restored before every operation on a target. */
 export interface TraceSettings {
@@ -17,6 +18,7 @@ export interface TraceSettings {
   timeBudgetMs: number; maxTiles: number; batchSamples: boolean;
   /** Metal guide rule: true blends near-specular metals toward their reflection (OIDN); default false. */
   reflectedMetalGuides?: boolean;
+  pathGuiding?: WGPUPathGuidingOptions;
 }
 export interface DisplaySettings {
   toneMapping: ToneMappingParams;

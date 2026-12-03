@@ -34,6 +34,9 @@ export interface PathGuidingShaderOptions {
   cacheSchedule?: number;
   cacheTail?: boolean;
   cacheSpread?: number;
+  cacheTrainDepth?: 2 | 3;
+  cacheShortRay?: boolean;
+  cacheProjected?: boolean;
 }
 
 // Six header words precede the directional distribution and observations.

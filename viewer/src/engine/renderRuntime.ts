@@ -10,6 +10,8 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
     const cacheBounce = Number(query.get('_radianceCache'));
     const cacheWarmup = Number(query.get('_radianceCacheWarmup'));
     const cacheSchedule = Number(query.get('_radianceCacheSchedule'));
+    const cacheMaxFrames = Number(query.get('_radianceCacheMaxFrames'));
+    const cacheTrainDepth = Number(query.get('_radianceCacheTrainDepth'));
     const cacheSpread = Math.fround(Number(query.get('_radianceCacheSpread')));
     const guide = query.get('_pathGuiding');
     const grid = guide === 'vmf' ? 6 : Number(guide);
@@ -18,6 +20,13 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
         radianceCache: cacheBounce,
         cacheJitter: query.get('_radianceCacheJitter') === '1',
         cacheTail: query.get('_radianceCacheTail') === '1',
+        cacheShortRay: query.get('_radianceCacheShortRay') === '1',
+        cacheProjected: query.get('_radianceCacheProjected') === '1',
+        cacheCoarse: query.get('_radianceCacheCoarse') === '1',
+        cacheMaxSamples: query.get('_radianceCacheAccum') === 'count'
+          ? (Number.isInteger(cacheMaxFrames) && cacheMaxFrames >= 16 && cacheMaxFrames <= 65535 ? cacheMaxFrames : 64)
+          : undefined,
+        cacheTrainDepth: cacheTrainDepth === 2 || cacheTrainDepth === 3 ? cacheTrainDepth : undefined,
         cacheWarmup: Number.isInteger(cacheWarmup) && cacheWarmup > 0 && cacheWarmup <= 0x1000000
           ? cacheWarmup : undefined,
         cacheSchedule: Number.isInteger(cacheSchedule) && cacheSchedule > 0 && cacheSchedule <= 0x1000000

@@ -11,6 +11,7 @@ import type { AlphaBlendStrategy } from './renderer/RenderingPipeline.js';
 import { collectTraceSettings, imageSettingsKey } from './settings/render.js';
 import type { SamplingPattern } from './renderer/sampling.js';
 import type { RenderTarget, TraceSettings } from './renderer/renderPipeline.js';
+import {internalRenderPathGuiding} from './renderer/WGPUPathGuiding.js';
 import type {DenoiserHandle} from './renderer/denoiser.js';
 import type {OwnedDenoiser} from './renderer/ownedDenoiser.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from './oidnOptions.js';
@@ -276,7 +277,7 @@ export default class Render {
   private _refineOptions?: RefineOptions;
   private _refillController?: AbortController;
   private _offlineCamera = false;
-  private _input = {scene: -1, camera: -1, settings: ''};
+  private _input: {scene: number; camera: number; settings: string; pathGuiding?: TraceSettings['pathGuiding']} = {scene: -1, camera: -1, settings: ''};
   private _adaptiveScale = 1;
   private _lastScale = 1;
   private _frameTime = 0;
@@ -575,6 +576,7 @@ export default class Render {
     settings.batchSamples = this._refineOptions?.batchSamples ?? settings.batchSamples;
     settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(this._temporalAovs ?? [])])];
     settings.reflectedMetalGuides = this._reflectedMetalGuides();
+    if (this._engine.backend === 'webgpu') settings.pathGuiding = internalRenderPathGuiding.get(this);
     return settings;
   }
   /**
@@ -600,7 +602,8 @@ export default class Render {
     target.configure(settings); target.activate();
     target.setRealtimeBatchBudget?.(this._refineOptions?.targetBatchTimeMs ?? Infinity);
     target.setRealtimeDeferPostProcess?.(!!this._refineOptions?.deferResolve);
-    if ((!offline && this._offlineCamera) || inputs.scene !== this._input.scene || inputs.camera !== this._input.camera || key !== this._input.settings) {
+    if ((!offline && this._offlineCamera) || inputs.scene !== this._input.scene || inputs.camera !== this._input.camera || key !== this._input.settings ||
+      settings.pathGuiding !== this._input.pathGuiding) {
       if (!offline) this._offlineCamera = false;
       this._lastConvergeCamera = undefined;
       this._cancelDenoise(); target.restartSamples();
@@ -608,7 +611,7 @@ export default class Render {
       if (raster) target.setSize(size.width, size.height, raster);
       else target.setSize(size.width, size.height);
       this._raster = raster;
-      this._input = {scene: inputs.scene, camera: inputs.camera, settings: key};
+      this._input = {scene: inputs.scene, camera: inputs.camera, settings: key, pathGuiding: settings.pathGuiding};
     }
     target.setOnSampleRendered((samples, isFirstFrame, frameTimeMs) => {
       // A preview's latency includes every tile, not just its last dispatch.

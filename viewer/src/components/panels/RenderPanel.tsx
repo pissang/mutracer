@@ -58,6 +58,10 @@ export function RenderPanel() {
             onChange={(v) => update({ bvhBuilder: v })}
           />
         </Field>}
+        {backend === 'WebGPU' && <Switch label="Radiance cache" checked={s.radianceCache}
+          onChange={(v) => update({ radianceCache: v })}>
+          <span className="field-label">Radiance cache</span>
+        </Switch>}
         <Scrub label="Clamping" value={s.clamping} min={0} max={100} step={1} format={(v) => (v === 0 ? 'Off' : String(v))} onChange={(v) => update({ clamping: v })} />
       </Section>
 

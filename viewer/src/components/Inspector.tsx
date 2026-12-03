@@ -32,7 +32,7 @@ export function Inspector() {
             onClick={() => setUi({ mobileTab: t.id })}>{t.label}</button>
         ))}
       </div>
-      {Panel ? <div className="insp-body"><Panel /></div> : <SceneTree />}
+      {Panel ? <div className="insp-body" data-panel={tab}><Panel /></div> : <SceneTree />}
     </section>
   );
 }
@@ -40,5 +40,5 @@ export function Inspector() {
 /** One inspector panel, shown as a tab of the desktop workspace. */
 export function InspectorPanel({ tab }: { tab: InspectorTab }) {
   const Panel = PANELS[tab];
-  return <section className="panel inspector"><div className="insp-body"><Panel /></div></section>;
+  return <section className="panel inspector"><div className="insp-body" data-panel={tab}><Panel /></div></section>;
 }

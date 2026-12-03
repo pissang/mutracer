@@ -482,6 +482,7 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .insp-head strong { display: block; font-size: 12px; font-weight: 650; }
 .insp-head small { display: block; margin-top: 2px; color: var(--cv-text-3); font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .insp-body { --insp-pad: 12px; overflow: auto; display: grid; grid-auto-rows: max-content; align-content: start; min-height: 0; }
+.insp-body[data-panel="render"], .insp-body[data-panel="render"] .section__body { grid-template-columns: minmax(0, 1fr); }
 /* Panel contents bleed to the panel edges; dividers separate the blocks. */
 .insp-body > :not(.section, .empty-panel, .material-panel),
 .material-panel > :not(.section) { padding: 12px var(--insp-pad); border-bottom: 1px solid var(--cv-divider-subtle); }

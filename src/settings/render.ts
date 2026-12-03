@@ -26,8 +26,8 @@ export const traceSchema = {
   timeBudgetMs: {key: 'timeBudgetMs', default: 21, kind: 'execution', backends: both},
   maxTiles: {key: 'maxTiles', default: Infinity, kind: 'execution', backends: both},
   batchSamples: {key: 'batchSamples', default: false, kind: 'execution', backends: both},
-// The metal guide rule is derived from the denoiser, not a Render setting.
-} satisfies {[K in Exclude<keyof TraceSettings, 'reflectedMetalGuides'>]: Descriptor<K>};
+// These fields are derived from denoiser and experimental renderer state.
+} satisfies {[K in Exclude<keyof TraceSettings, 'reflectedMetalGuides' | 'pathGuiding'>]: Descriptor<K>};
 export const renderSchema = [
   ...Object.values(traceSchema),
   {key: 'resolutionScale', default: 1, kind: 'resolution', backends: both},

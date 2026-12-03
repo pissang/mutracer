@@ -1,4 +1,5 @@
 import {createRenderEngine,createRender,createRenderLoop} from './renderRuntime';
+import {configureRadianceCache} from './radianceCache';
 import {NativeRenderHost} from './NativeRenderHost';
 import {ViewerBvhCache} from './bvhCache';
 import {causticOptions} from '../caustics';
@@ -858,6 +859,11 @@ export class WebEngine implements ViewerEngine {
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
     if (this.temporalHandoffDeadline !== undefined || this.temporalFade) this.clearTemporalHandoff();
     const r = this.final, display = this.engine.display;
+    if (changed('radianceCache')) {
+      configureRadianceCache(this.preview, s.radianceCache);
+      configureRadianceCache(r, s.radianceCache, true);
+      this.temporal?.reset();
+    }
     if (this.engine instanceof NativeRenderHost && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
       const azimuth = THREE.MathUtils.degToRad(s.nativeKeyAzimuth), elevation = THREE.MathUtils.degToRad(s.nativeKeyElevation);
       this.nativeKey.visible = s.nativeKeyEnabled;
@@ -1848,6 +1854,7 @@ export class WebEngine implements ViewerEngine {
         dispersionWavelengths: this.final.dispersionWavelengths, directLightCandidates: this.final.directLightCandidates,
         alphaBlendStrategy: this.final.alphaBlendStrategy, transmissiveOutputAlphaMin: this.final.transmissiveOutputAlphaMin,
         denoiser: !exr && this.final.denoiser ? {...this.final.denoiser, schedule: 'converged'} : null});
+      configureRadianceCache(image, this.settings.radianceCache, true);
       const clayCamera = this.lensCamera(camera, this.pull?.to ?? this.settings.focusDistance);
       await image.converge({samples: options.samples, camera: clayCamera, signal: this.exportAbort.signal, previewIntervalMs: 250,
         onProgress: ({stage, samples, targetSamples}) => set({export: {stage, samples, target: targetSamples}})});
@@ -2029,6 +2036,7 @@ export class WebEngine implements ViewerEngine {
     }
     const s = this.settings;
     const config: TemporalPreviewConfig = {
+      radianceCache: s.radianceCache,
       resolutionScale: s.previewMaxResolutionScale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
       denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
