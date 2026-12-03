@@ -82,7 +82,8 @@ The viewer switch is under **Render → Quality**.
 
 Path guiding adds GPU time during training and while sampling the frozen field.
 Reducing the number of components can lower sampling cost and change the noise
-at a given sample count. An enabled engine uses approximately 163 MiB of
+at a given sample count. Guided Russian roulette can produce bright outliers
+at low sample counts. An enabled engine uses approximately 163 MiB of
 additional GPU memory at the defaults, including after training. Setting
 `uniformOverflow: false` saves about 64 MiB and keeps the first records that
 reach the pool when it fills. Surface guiding applies to opaque, reflective
