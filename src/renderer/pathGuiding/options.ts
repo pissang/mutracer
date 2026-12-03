@@ -3,6 +3,7 @@ import {GUIDE_DEFAULT_CAPACITY, GUIDE_MAX_COMPONENTS, GUIDE_MAX_DEPTH, GUIDE_MAX
 import type {GuideSurfaceSampling} from './config.js';
 
 export const DEFAULT_GUIDE_TRAINING_SAMPLES = 128;
+export const DEFAULT_GUIDE_TRAINING_UPDATE_INTERVAL = 0;
 export const DEFAULT_GUIDE_SURFACE_SAMPLING: GuideSurfaceSampling = 'ris';
 
 /** Experimental options for learning and sampling a world-space light distribution on WebGPU. */
@@ -38,7 +39,11 @@ export interface PathGuidingOptions {
   /** Complete samples per pixel to train before freezing the field, in [0, 2147483647].
    * Zero trains throughout rendering. Default 128. */
   trainingSamples?: number;
-  /** Maximum training batch length in spp, in [1, 32]. Default 32. */
+  /** Publish the field every N complete spp, an integer in [0, 32].
+   * Zero starts with one spp and doubles the batch length up to `trainingBatchSamples`.
+   * A final partial batch is published before freezing. Default 0. */
+  trainingUpdateInterval?: number;
+  /** Maximum training batch length for doubling, in spp in [1, 32]. Default 32. */
   trainingBatchSamples?: number;
   /** Uniformly retain positive surface samples when a batch exceeds capacity, with separate quotas for zero-radiance and volume samples. Default true. */
   uniformOverflow?: boolean;
@@ -68,7 +73,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
     throw new RangeError('Path guiding minSurfaceComponentWeight must be in [0, 1].');
   }
   const integer = (key: 'capacity' | 'maxSamplesPerLeaf' | 'maxSplitRounds' | 'emIterations' |
-    'minGuideSamplesPerLeaf' | 'minGuideIterations' | 'trainingSamples' | 'trainingBatchSamples' | 'maxComponents',
+    'minGuideSamplesPerLeaf' | 'minGuideIterations' | 'trainingSamples' | 'trainingUpdateInterval' | 'trainingBatchSamples' | 'maxComponents',
     fallback: number, minimum: number, maximum: number) => {
     const option = options[key] ?? fallback;
     if (!Number.isInteger(option) || option < minimum || option > maximum) {
@@ -92,6 +97,7 @@ export function normalizePathGuiding(value: boolean | PathGuidingOptions = false
     minGuideSamplesPerLeaf: integer('minGuideSamplesPerLeaf', 0, 0, GUIDE_MAX_SAMPLES),
     minGuideIterations: integer('minGuideIterations', 0, 0, 0x7fffffff),
     trainingSamples: integer('trainingSamples', DEFAULT_GUIDE_TRAINING_SAMPLES, 0, 0x7fffffff),
+    trainingUpdateInterval: integer('trainingUpdateInterval', DEFAULT_GUIDE_TRAINING_UPDATE_INTERVAL, 0, 32),
     trainingBatchSamples: integer('trainingBatchSamples', 32, 1, 32),
     uniformOverflow: options.uniformOverflow ?? true,
     capacity: integer('capacity', GUIDE_DEFAULT_CAPACITY, 1, GUIDE_MAX_SAMPLES),

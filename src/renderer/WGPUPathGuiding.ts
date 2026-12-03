@@ -3,7 +3,9 @@ import {
   GUIDE_FIELD_BYTES, GUIDE_FIELD_STRIDE, GUIDE_DEFAULT_CAPACITY, GUIDE_SAMPLE_HEADER_BYTES, GUIDE_TRACE_RECORD_LIMIT,
   guidePoolCapacity, guideSampleHeader, packGuideField, type GuideFieldSnapshot
 } from './pathGuiding/layout.js';
-import {DEFAULT_GUIDE_SURFACE_SAMPLING, DEFAULT_GUIDE_TRAINING_SAMPLES} from './pathGuiding/options.js';
+import {
+  DEFAULT_GUIDE_SURFACE_SAMPLING, DEFAULT_GUIDE_TRAINING_SAMPLES, DEFAULT_GUIDE_TRAINING_UPDATE_INTERVAL
+} from './pathGuiding/options.js';
 import type {GuideShaderOptions} from './pathGuiding/config.js';
 import {GuideRetention} from './pathGuiding/Retention.js';
 import {GUIDE_DISPATCH_WIDTH} from './pathGuiding/spatial.wgsl.js';
@@ -13,6 +15,7 @@ export interface PathGuidingOptions extends Omit<GuideTrainerOptions, 'volume'>,
   fixedField?: GuideFieldSnapshot;
   probability?: number;
   trainingSamples?: number;
+  trainingUpdateInterval?: number;
   trainingBatchSamples?: number;
   /** Evidence capture is encoded before the input batch is released. */
   captureBatch?: (encoder: GPUCommandEncoder, buffer: GPUBuffer, offset: number, bytes: number) => void;
@@ -35,10 +38,12 @@ export class WGPUPathGuiding {
   private readonly retention?: GuideRetention;
   private readonly retentionGroups: GPUBindGroup[] = [];
   private readonly trainingSamples: number;
+  private readonly updateInterval: number;
+  private readonly firstInterval: number;
   private trainedSamples = 0;
   private front = 0;
-  private samplesUntilFit = 1;
-  private interval = 1;
+  private samplesUntilFit: number;
+  private interval: number;
   private reset = false;
   private encodedFit = false;
   private encodedReset = false;
@@ -70,6 +75,10 @@ export class WGPUPathGuiding {
     }
     this.recording = !options.fixedField;
     this.trainingSamples = options.trainingSamples ?? DEFAULT_GUIDE_TRAINING_SAMPLES;
+    this.updateInterval = options.trainingUpdateInterval ?? DEFAULT_GUIDE_TRAINING_UPDATE_INTERVAL;
+    const firstBatch = this.updateInterval || 1;
+    this.firstInterval = this.trainingSamples > 0 ? Math.min(firstBatch, this.trainingSamples) : firstBatch;
+    this.interval = this.samplesUntilFit = this.firstInterval;
     this.shader = {
       surfaceSampling: options.surfaceSampling ?? DEFAULT_GUIDE_SURFACE_SAMPLING,
       glossy: options.glossy ?? this.recording,
@@ -165,14 +174,14 @@ export class WGPUPathGuiding {
     const trainer = this.trainer;
     if (!trainer || !this.available || !completeSample || !this.isTraining) return;
     this.encodedCompleteSample = true;
-    if (!this.encodedReset && this.samplesUntilFit > 1) return;
+    if ((this.encodedReset ? this.firstInterval : this.samplesUntilFit) > 1) return;
     const source = this.buffer, destination = this.buffers[1 - this.front];
     this.retention?.encode(encoder, this.retentionGroups[this.front], true);
     encoder.copyBufferToBuffer(source, 0, destination, 0, this.fieldBytes);
     this.options.captureBatch?.(encoder, source, this.fieldBytes, this.sampleBytes);
     // A fresh field puts the entire batch in one leaf. Established fields
     // already distribute their work across leaves, so use the shorter schedule.
-    const coldFit = this.encodedReset || this.trainedSamples === 0;
+    const coldFit = this.encodedReset || this.trainedSamples < this.firstInterval;
     trainer.encode(encoder, this.groups[this.front], undefined, coldFit);
     if (hasMedium) this.volumeTrainer?.encode(encoder, this.volumeGroups[this.front], undefined, coldFit);
     this.clearSamples(encoder, source);
@@ -183,7 +192,7 @@ export class WGPUPathGuiding {
     if (this.encodedReset) {
       this.reset = false;
       this.trainedSamples = 0;
-      this.interval = this.samplesUntilFit = 1;
+      this.interval = this.samplesUntilFit = this.firstInterval;
       this.encodedReset = false;
     }
     if (this.encodedCompleteSample) {
@@ -193,7 +202,7 @@ export class WGPUPathGuiding {
     }
     if (!this.encodedFit) return;
     this.front = 1 - this.front;
-    this.interval = Math.min(this.interval * 2, this.options.trainingBatchSamples ?? 32);
+    this.interval = this.updateInterval || Math.min(this.interval * 2, this.options.trainingBatchSamples ?? 32);
     this.samplesUntilFit = this.hasTrainingLimit
       ? Math.min(this.interval, this.trainingSamples - this.trainedSamples)
       : this.interval;

@@ -74,7 +74,8 @@ The viewer switch is under **Render → Quality**.
 | `minGuideSamplesPerLeaf` | `0` | Minimum retained positive samples in a leaf before it guides continuation directions, in [0, 4194304] |
 | `minGuideIterations` | `0` | Minimum field updates before guiding continuation directions, in [0, 2147483647] |
 | `trainingSamples` | `128` | Complete samples per pixel before training stops and renders reuse the frozen field, in [0, 2147483647]. Zero trains throughout rendering |
-| `trainingBatchSamples` | `32` | Maximum complete samples per pixel in a training batch, in [1, 32] |
+| `trainingUpdateInterval` | `0` | Publish every N complete spp, in [0, 32]. Zero starts with one spp and doubles the batch length up to `trainingBatchSamples`. The last batch can be shorter so the field is published at the training limit |
+| `trainingBatchSamples` | `32` | Maximum batch length in spp when doubling, in [1, 32] |
 | `uniformOverflow` | `true` | Uniformly retain positive surface samples when a batch exceeds capacity. Zero-radiance and volume samples have smaller independent quotas |
 | `capacity` | `1048576` | Maximum positive surface samples retained per batch, in [1, 4194304]. With `uniformOverflow: false`, the limit applies to all training samples together |
 | `maxSamplesPerLeaf` | `32000` | Retained positive samples per spatial leaf before it can split, in [1, 4194304] |
