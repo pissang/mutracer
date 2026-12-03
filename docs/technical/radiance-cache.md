@@ -40,10 +40,14 @@ limits the visible payoff of spending the trace savings on more final samples.
 ## Limits
 
 Each cell averages nearby diffuse responses over its normal bucket. Lighting
-boundaries and view-dependent transport can lose detail. The Kitchen
-window lintel showed a brightness bias of about 1% in the preceding low-sample
-evaluation. Local bias can reach several percent near lighting boundaries. Mirror-dominated paths benefit only if they reach an eligible
-diffuse surface. The relative clamp can dim indirect features when rare bright paths carry
-much of the lighting. Bias from early cached samples can linger in the accumulated image as full
-tracing takes over. Atomic slot claims and capped writes can make pixel values vary
-between runs with the same sampling sequence.
+boundaries and view-dependent transport can lose detail. The Kitchen window
+lintel showed a brightness bias of about 1% in the preceding low-sample
+evaluation. Local bias can reach several percent near lighting boundaries.
+Mirror-dominated paths benefit only if they reach an eligible diffuse surface.
+
+The observation clamp is 1,024 times the largest channel of the cell mean, so
+it catches mainly extreme values. Small, bright lights can still produce
+patches in the cached lighting nearby. The clamp can dim indirect features
+when rare bright paths carry much of the lighting. Bias from early cached
+samples can linger as full tracing takes over. Atomic slot claims and capped
+writes can make pixel values vary between runs with the same sampling sequence.
