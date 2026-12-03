@@ -17,6 +17,7 @@ export function createRenderEngine(canvas: HTMLCanvasElement): Engine {
       internalPathGuiding.set(engine, {
         radianceCache: cacheBounce,
         cacheJitter: query.get('_radianceCacheJitter') === '1',
+        cacheTail: query.get('_radianceCacheTail') === '1',
         cacheWarmup: Number.isInteger(cacheWarmup) && cacheWarmup > 0 && cacheWarmup <= 0x1000000
           ? cacheWarmup : undefined,
         cacheSchedule: Number.isInteger(cacheSchedule) && cacheSchedule > 0 && cacheSchedule <= 0x1000000

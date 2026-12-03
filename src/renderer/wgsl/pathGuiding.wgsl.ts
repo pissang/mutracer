@@ -32,6 +32,7 @@ export interface PathGuidingShaderOptions {
   cacheWarmup?: number;
   cacheJitter?: boolean;
   cacheSchedule?: number;
+  cacheTail?: boolean;
   cacheSpread?: number;
 }
 

@@ -6,6 +6,7 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, guidingOptions?: PathGuidingShaderOptions) {
   earlyScattering &&= queryPoints;
   const cacheBounce = guidingOptions?.radianceCache;
+  const cacheTail = cacheBounce && guidingOptions?.cacheTail;
   const cacheSpread = cacheBounce && guidingOptions?.cacheSpread !== undefined;
   const pathGuiding = cacheBounce ? undefined : guidingOptions;
   const vmf = pathGuiding?.distribution === 'vmf';
@@ -412,7 +413,7 @@ fn coat_frame_normal(input: vec3f, face: vec3f, view: vec3f) -> vec3f {
 fn SampleMaterial(
   si: ptr<function, SurfaceInteraction>,
   ma: ptr<function, OpenPbrResolvedMaterial>,
-  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}
+  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${cacheTail ? ', atBounceLimit: bool' : ''}
 ) {
 ${queryPoints ? `  var crossedBoundary = false;
   if (!resume) {\n` : ''}${hasCoatNormals ? /* wgsl */ `
@@ -538,7 +539,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
 ` : /* wgsl */ ``}
     ${prepared} = openpbr_prepare((*si).tangent, *ma, -(*path).ray.d, ${ffnormal});
   }
-${cacheBounce ? `  ${state.init('cacheEligible', `samplingBounce == ${cacheBounce}u && !${mediumSampled} &&
+${cacheBounce ? `  ${state.init('cacheEligible', `${cacheTail ? `(atBounceLimit || samplingBounce == ${cacheBounce}u)` : `samplingBounce == ${cacheBounce}u`} && !${mediumSampled} &&
     (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
     (*ma).subsurfaceWeight == 0.0 && ${prepared}.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.5`, true, false)}
 ` : ''}${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
@@ -551,7 +552,10 @@ ${cacheBounce ? `  ${state.init('cacheEligible', `samplingBounce == ${cacheBounc
   var scatteringPdf: f32;
   var scatterDir: vec3f;\n` : ''}${researchContribution}${photonMapping?/* wgsl */ `  if(!${mediumSampled}){let value=(*path).beta*photonContribution(*si,${prepared},(*path).fromEye,!(*path).causticHasReceiver);causticEstimateRecord(value,1u);(*path).li+=value;}
 ` : ''}  let scattered = ${earlyScattering ? state.refs.scattering : scatter};
-${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${cacheBounce ? /* wgsl */ `  if (${state.refs.cacheEligible} && cacheIndirect((*si).position, (*si).faceNormal, path)) {
+${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${cacheBounce ? /* wgsl */ `  if (${state.refs.cacheEligible} && ${cacheTail ? /* wgsl */ `(
+    (atBounceLimit && cacheTailIndirect((*si).position, (*si).faceNormal, path)) ||
+    (samplingBounce == ${cacheBounce}u && cacheIndirect((*si).position, (*si).faceNormal, path))
+  )` : 'cacheIndirect((*si).position, (*si).faceNormal, path)'}) {
     (*path).abort = true;
     return;
   }

@@ -30,6 +30,7 @@ export interface WGPUPathGuidingOptions {
   cacheWarmup?: number;
   cacheJitter?: boolean;
   cacheSchedule?: number;
+  cacheTail?: boolean;
   cacheSpread?: number;
 }
 
@@ -68,6 +69,7 @@ export class WGPUPathGuiding {
   readonly cacheWarmup?: number;
   readonly cacheJitter: boolean;
   readonly cacheSchedule?: number;
+  readonly cacheTail: boolean;
   readonly cacheSpread?: number;
   private resetPending = false;
   private readonly update?: {finalize: GPUComputePipeline; aggregate?: GPUComputePipeline; group: GPUBindGroup};
@@ -77,6 +79,7 @@ export class WGPUPathGuiding {
     this.cacheWarmup = options.cacheWarmup;
     this.cacheJitter = options.cacheJitter === true;
     this.cacheSchedule = options.cacheSchedule;
+    this.cacheTail = options.cacheTail === true;
     this.cacheSpread = options.cacheSpread;
     this.grid = options.grid ?? 6;
     this.distribution = options.distribution ?? DEFAULT_DISTRIBUTION;

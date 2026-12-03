@@ -110,6 +110,11 @@ export interface RayTraceShaderOptions {
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
   const cache = options.pathGuiding?.radianceCache ? options.pathGuiding : undefined;
   const pathGuiding = cache ? undefined : options.pathGuiding;
+  const cacheTailParameter = cache?.cacheTail ? ', atBounceLimit: bool' : '';
+  const cacheTailArgument = cache?.cacheTail ? ', atBounceLimit' : '';
+  const cacheTailLimit = cache?.cacheTail
+    ? ', event + 1 >= select(eventLimit, min(eventLimit, bounceLimit + 1), isNotTransparent)'
+    : '';
   const trainingGuiding = !!pathGuiding && pathGuiding.fixedBin === undefined;
   const trainingPath = trainingGuiding || !!cache;
   const targetGuiding = trainingGuiding && pathGuiding.distribution === 'vmf' && !!pathGuiding.target;
@@ -400,7 +405,7 @@ ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec
 
 // Split shading from hit completion so primary and secondary rays can share
 // one traversal/material-load call site in the common RGB integrator.
-fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>${queryPoints ? ', resume: bool' : ''}) {
+fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>${queryPoints ? ', resume: bool' : ''}${cacheTailParameter}) {
 ${queryPoints ? `  let matType = (*ma).materialType;
   var shadeMaterial = false; if (!resume) {\n` : ''}  *sampleIgnoredOut = false;
   samplingBounce = u32(max(*depth, 0));
@@ -509,7 +514,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
     }
     if (!(*sampleIgnoredOut)) {
       bounceIndex = u32(max(*depth, 0));
-${queryPoints ? '      shadeMaterial = true;' : '      SampleMaterial(si, ma, path);'}
+${queryPoints ? '      shadeMaterial = true;' : `      SampleMaterial(si, ma, path${cacheTailArgument});`}
     }
     else {
       // Alpha-null traversal does not consume the receiver event. The first
@@ -520,7 +525,7 @@ ${queryPoints ? '      shadeMaterial = true;' : '      SampleMaterial(si, ma, pa
 
 ${queryPoints ? /* wgsl */ `  }
   if (resume || shadeMaterial) {
-    SampleMaterial(si, ma, path, resume);
+    SampleMaterial(si, ma, path, resume${cacheTailArgument});
     if (${pendingQuery}.pending) { return; }
   }
 ` : ''}  if (!(*si).albedoSampled && !(*sampleIgnoredOut)) {
@@ -856,7 +861,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
     }
 ${sharePrefix ? '    spResume = false;\n' : ''}    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (path.abort | (event >= eventLimit)) { break; }
-    shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''});
+    shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''}${cacheTailLimit});
     if (path.abort) { break; }
   }
 
@@ -960,7 +965,7 @@ ${primaryGuides}
     }
     if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (!path.abort & (event < eventLimit)) {
-      shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''});
+      shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''}${cacheTailLimit});
     }
     if (path.abort | (event >= eventLimit)) {
 ${trainingPath ? '      guideFinishPath(path.li);\n' : ''}      let result = vec4f(path.li, path.alpha);
@@ -1032,7 +1037,7 @@ ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
     if (isNotTransparent && event > bounceLimit) { ${mainPath}.abort = true; }
     if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `${trainingPath ? `guideFinishPath(${mainPath}.li); ` : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? '      }' : ''}
-    shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored${queryPoints ? ', queryStage != 0u' : ''});
+    shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored${queryPoints ? ', queryStage != 0u' : ''}${cacheTailLimit});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}
     if (${mainPath}.abort) { ${queryPoints ? `${trainingPath ? `guideFinishPath(${mainPath}.li); ` : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? `      break;
@@ -1123,7 +1128,7 @@ ${sharePrefix ? /* wgsl */ `      if (spActive && wavelengthIndex > 0 && spForkC
     }`}
     if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (!path.abort & (event < eventLimit)) {
-      shadeVertex(uv, &path, &depth, &si, &ma, &wavelengthAux, &sampleIgnored${queryPoints ? ', false' : ''});
+      shadeVertex(uv, &path, &depth, &si, &ma, &wavelengthAux, &sampleIgnored${queryPoints ? ', false' : ''}${cacheTailLimit});
     }
     if (path.abort | (event >= eventLimit)) {
 ${radianceInstrumentation ? '      finalizeRadianceSplit(&path, &wavelengthAux);\n' : ''}      let result = vec4f(path.li, path.alpha);

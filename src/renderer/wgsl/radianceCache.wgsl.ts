@@ -18,7 +18,10 @@ const GUIDE_MIN_SAMPLES = 16u;
 }
 
 export function radianceCacheWgsl(group: number, binding: number,
-  {normalBuckets, cellSize, cacheWarmup: warmup, cacheJitter: jitter, cacheSchedule: schedule, cacheSpread: spread}: PathGuidingShaderOptions) {
+  {normalBuckets, cellSize, cacheWarmup: warmup, cacheJitter: jitter, cacheSchedule: schedule, cacheSpread: spread, cacheTail: tail}: PathGuidingShaderOptions) {
+  const scheduleGuard = schedule === undefined ? '' : /* wgsl */ `  // Sequence offsets select random samples without advancing the accumulation.
+  if (rtUniform.sampleCount - f32(rtUniform.sampleSequenceOffset) >= f32(${schedule})) { return false; }
+`;
   return radianceTable(group, binding, normalBuckets) + /* wgsl */ `
 var<private> cacheSlot: u32;
 var<private> cachePrefix: vec3f;
@@ -33,12 +36,27 @@ fn guideBeginPath() {
   cacheSlot = GUIDE_INVALID;
 ${spread === undefined ? '' : '  cachePathArea = 0.0;\n'}}
 
-// A separate key for each bounce budget prevents the preview and final
+${tail ? /* wgsl */ `// A bootstrapped suffix can be reused across bounce budgets.
+fn radianceKey(position: vec3f, axis: u32, level: u32) -> u32 {
+  return guideKey(position, axis, level, f32(${cellSize}));
+}
+
+fn cacheTailIndirect(position: vec3f, face: vec3f, path: ptr<function, Path>) -> bool {
+${scheduleGuard}  let normal = select(face, -face, dot(face, (*path).ray.d) > 0.0);
+  let axis = guideAxis(normal);
+  let level = guideCellLevel(position, cameraUniform.viewInv[3].xyz, f32(${cellSize}));
+  let slot = guideFind(radianceKey(position, axis, level), false);
+  if (!guideReady(slot)) { return false; }
+  // Replace the remaining BSDF ray, including any light hit. An observation
+  // started at an earlier vertex includes this term in guideFinishPath.
+  (*path).li += (*path).beta * guidingCells[slot].indirect;
+  return true;
+}` : /* wgsl */ `// A separate key for each bounce budget prevents the preview and final
 // from training each other.
 fn radianceKey(position: vec3f, axis: u32, level: u32) -> u32 {
   let key = guideKey(position, axis, level, f32(${cellSize}));
   return (guideHash(key ^ guideHash(u32(rtUniform.bounces))) & 0xffffffe0u) | (key & 31u);
-}
+}`}
 
 ${jitter ? /* wgsl */ `fn cacheRandom(seed: u32) -> f32 {
   return f32(guideHash(seed) >> 8u) * (1.0 / 16777216.0);
@@ -46,9 +64,7 @@ ${jitter ? /* wgsl */ `fn cacheRandom(seed: u32) -> f32 {
 ` : ''}
 // One observation per path, at the configured bounce.
 fn cacheIndirect(position: vec3f, face: vec3f, path: ptr<function, Path>) -> bool {
-${schedule === undefined ? '' : /* wgsl */ `  // Sequence offsets select random samples without advancing the accumulation.
-  if (rtUniform.sampleCount - f32(rtUniform.sampleSequenceOffset) >= f32(${schedule})) { return false; }
-`}  let normal = select(face, -face, dot(face, (*path).ray.d) > 0.0);
+${scheduleGuard}  let normal = select(face, -face, dot(face, (*path).ray.d) > 0.0);
   let axis = guideAxis(normal);
   let level = guideCellLevel(position, cameraUniform.viewInv[3].xyz, f32(${cellSize}));
   let key = radianceKey(position, axis, level);

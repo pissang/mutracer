@@ -1371,7 +1371,7 @@ class WGPURayTracePass {
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []),
         ...(pathGuiding ? ['path-guiding', pathGuiding.radianceCache, pathGuiding.cacheWarmup, pathGuiding.cacheJitter,
-          pathGuiding.cacheSchedule, pathGuiding.cacheSpread] : [])]);
+          pathGuiding.cacheSchedule, pathGuiding.cacheSpread, pathGuiding.cacheTail] : [])]);
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
