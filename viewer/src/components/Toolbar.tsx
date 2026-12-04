@@ -1,7 +1,7 @@
 import { changeNativeDevice, nativeWindowAction } from '../engine/nativeCapabilities';
 import { type PointerEvent as ReactPointerEvent, type MouseEvent as ReactMouseEvent, useRef, useState } from 'react';
 import {
-  Button, Dialog, DialogTrigger, Heading, Menu, MenuItem, MenuTrigger, Modal, ModalOverlay, Popover, Separator
+  Button, Dialog, DialogTrigger, Heading, Menu, MenuItem, MenuTrigger, Modal, ModalOverlay, Popover, Separator, Text
 } from 'react-aria-components';
 import {
   ChevronDown, Code2, Download, FileUp, Folder, Globe, HelpCircle, Link, MoreHorizontal, PanelLeft, PanelRight, Redo2, RotateCcw, Undo2, Upload, X
@@ -250,33 +250,59 @@ function UrlDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   );
 }
 
+function BackendMenuItem({ id, label, active, isDisabled }: {
+  id: string; label: string; active: boolean; isDisabled?: boolean;
+}) {
+  return (
+    <MenuItem id={id} className="menu-item backend-menu__item" textValue={label} isDisabled={isDisabled}>
+      <Text slot="label">{label}</Text>
+      {active && <Text slot="description" className="backend-menu__status">Active</Text>}
+    </MenuItem>
+  );
+}
+
 function BackendMenu({ name, adapter }: { name: string | null; adapter: string }) {
   const webgl = name === 'WebGL 2';
-  const native=useViewer(state=>state.nativeCapabilities);
+  const native = useViewer((state) => state.nativeCapabilities);
   return (
     <MenuTrigger>
       <Button className="backend-pill hide-m" aria-label="Rendering backend">
         <i className="dot" data-tone={webgl ? 'warn' : name ? 'ok' : 'idle'} />
-        <b>{name ?? 'Starting'}</b>{adapter && <span className="adapter">· {adapter}</span>}
+        <b>{name ?? 'Starting'}</b>{adapter && <span className="adapter" title={adapter}>· {adapter}</span>}
       </Button>
-      <Popover className="popover menu" offset={8} placement="bottom end" style={{ width: 260 }}>
+      <Popover className="popover menu backend-menu" offset={8} placement="bottom end" style={{ width: 260 }}>
         <Menu className="menu-list" aria-label="Backend" onAction={(key) => {
-          if(native){void changeNativeDevice(String(key).startsWith('gpu:')?{gpu:String(key).slice(4)}:{backend:key==='hardware'?'hardware':'software'});return;}
+          if (native) {
+            const choice = String(key);
+            void changeNativeDevice(choice.startsWith('gpu:') ? { gpu: choice.slice(4) } : { backend: choice === 'hardware' ? 'hardware' : 'software' });
+            return;
+          }
           const url = new URL(location.href);
           if (key === 'webgl') url.searchParams.set('webgl', '');
           else url.searchParams.delete('webgl');
           location.href = url.toString();
         }}>
-          {native?<>
-            <MenuItem id="hardware" className="menu-item" isDisabled={!native.hwrt}>Hardware ray tracing<kbd>{native.backend==='hardware'?'active':''}</kbd></MenuItem>
-            <MenuItem id="software" className="menu-item">Software traversal<kbd>{native.backend==='software'?'active':''}</kbd></MenuItem>
-            {native.gpuSelection&&native.adapters.map(adapter=><MenuItem key={adapter} id={`gpu:${adapter}`} className="menu-item">{adapter}</MenuItem>)}
-          </>:<>
-          <MenuItem id="webgpu" className="menu-item">WebGPU<kbd>{!webgl && name ? 'active' : ''}</kbd></MenuItem>
-          <MenuItem id="webgl" className="menu-item">WebGL 2 fallback<kbd>{webgl ? 'active' : ''}</kbd></MenuItem>
-          </>}
+          {native ? (
+            <>
+              <BackendMenuItem id="hardware" label="Hardware ray tracing" active={native.backend === 'hardware'} isDisabled={!native.hwrt} />
+              <BackendMenuItem id="software" label="Software traversal" active={native.backend === 'software'} />
+              {native.gpuSelection && native.adapters.length > 0 && (
+                <>
+                  <Separator className="menu-sep" />
+                  {native.adapters.map((device) => (
+                    <BackendMenuItem key={device} id={`gpu:${device}`} label={device} active={device === native.adapterName} />
+                  ))}
+                </>
+              )}
+            </>
+          ) : (
+            <>
+              <BackendMenuItem id="webgpu" label="WebGPU" active={Boolean(name) && !webgl} />
+              <BackendMenuItem id="webgl" label="WebGL 2 fallback" active={webgl} />
+            </>
+          )}
         </Menu>
-        <div className="menu-note">{native?'Changing the device or traversal restarts the app.':'Switching reloads the page. OIDN and auto exposure need WebGPU.'}</div>
+        <div className="menu-note">{native ? 'Changing the device or traversal restarts the app.' : 'Switching reloads the page. OIDN and auto exposure need WebGPU.'}</div>
       </Popover>
     </MenuTrigger>
   );

@@ -176,7 +176,7 @@ kbd { font: 10px var(--cv-mono); color: var(--cv-text-4); }
 .backend-pill .dot[data-tone='ok'] { background: var(--cv-success); box-shadow: 0 0 0 3px rgb(114 198 156 / 0.15); }
 .backend-pill .dot[data-tone='warn'] { background: var(--cv-warning); box-shadow: 0 0 0 3px rgb(230 183 106 / 0.15); }
 .backend-pill b { flex: none; color: var(--cv-text); font-weight: 600; white-space: nowrap; }
-.backend-pill .adapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backend-pill .adapter { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; letter-spacing: normal; }
 
 .workspace { display: grid; min-height: 0; grid-template-columns: minmax(0, 1fr); padding: 8px; }
 .workspace--desktop { padding: 6px; }
@@ -387,6 +387,7 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   .backend-pill { max-width: 165px; }
 }
 @container header (max-width: 1060px) {
+  .header__right > .backend-pill { flex-shrink: 0; }
   .backend-pill .adapter { display: none; }
 }
 @container header (max-width: 940px) {
@@ -789,6 +790,10 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .menu-item small { color: var(--cv-text-4); font-size: 10px; }
 .menu-sep { height: 1px; margin: 5px 6px; background: rgb(255 255 255 / 0.07); }
 .menu-note { max-width: 250px; padding: 6px 10px 4px; color: var(--cv-text-4); font-size: 10px; line-height: 1.45; white-space: normal; }
+.backend-menu__item { grid-template-columns: minmax(0, 1fr) auto; padding-block: 5px;
+  white-space: normal; overflow-wrap: anywhere; }
+.backend-menu__status { color: var(--cv-text-2); font-size: 10px; white-space: nowrap; }
+.backend-menu .menu-note { color: var(--cv-text-3); }
 .examples { width: min(580px, calc(100vw - 24px)); max-height: calc(100vh - 80px); overflow: hidden; padding: 12px; display: flex; }
 .examples [role='dialog'] { outline: none; display: flex; flex-direction: column; min-height: 0; width: 100%; }
 .examples-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
