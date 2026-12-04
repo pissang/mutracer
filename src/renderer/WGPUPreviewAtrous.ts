@@ -1,7 +1,7 @@
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
 import type {DirectWindowGPU} from './WGPUTemporalWindow.js';
 import type {TemporalRecordCapture} from './accumulationTarget.js';
-import {createPreviewAtrousIterationWGSL, createPreviewAtrousPrepareWGSL, createPreviewAtrousVarianceWGSL,
+import {createPreviewAtrousClampWGSL, createPreviewAtrousIterationWGSL, createPreviewAtrousPrepareWGSL, createPreviewAtrousVarianceWGSL,
   packPreviewAtrousParams, previewAtrousCaptureWGSL, PREVIEW_ATROUS_PARAMS_WORDS} from './previewAtrousShader.js';
 
 export interface PreviewAtrousSettings {
@@ -20,6 +20,7 @@ export class PreviewAtrousGPU {
   private readonly scratch: {illumination: [GPUBuffer, GPUBuffer]; geometry: GPUBuffer; normals: GPUBuffer; albedo: GPUBuffer; lobe?: GPUBuffer};
   private readonly params: GPUBuffer[] = [];
   private prepare!: GPUComputePipeline;
+  private clamp!: GPUComputePipeline;
   private variance!: GPUComputePipeline;
   private iteration!: GPUComputePipeline;
   private capturePipeline?: GPUComputePipeline;
@@ -41,7 +42,7 @@ export class PreviewAtrousGPU {
   }
 
   static async create(history: TemporalHistoryGPU, window: DirectWindowGPU, settings: PreviewAtrousSettings) {
-    if (!window.albedoHistory || !window.moments || settings.specular !== !!window.specular) {
+    if (!window.albedoHistory || !window.moments || !window.recursiveHistory(0) || settings.specular !== !!window.specular) {
       throw new Error('The preview à-trous filter requires matching interactive albedo, moment and specular history.');
     }
     const filter = new PreviewAtrousGPU(history, window, settings);
@@ -49,8 +50,9 @@ export class PreviewAtrousGPU {
       const d = history.device, split = settings.specular;
       const pipeline = (label: string, code: string) => d.createComputePipelineAsync({label, layout: 'auto',
         compute: {module: d.createShaderModule({label, code}), entryPoint: 'main'}});
-      [filter.prepare, filter.variance, filter.iteration, filter.capturePipeline] = await Promise.all([
+      [filter.prepare, filter.clamp, filter.variance, filter.iteration, filter.capturePipeline] = await Promise.all([
         pipeline('Preview à-trous preparation', createPreviewAtrousPrepareWGSL(split)),
+        pipeline('Preview à-trous history clamp', createPreviewAtrousClampWGSL(split)),
         pipeline('Preview à-trous variance', createPreviewAtrousVarianceWGSL(split)),
         pipeline('Preview à-trous iteration', createPreviewAtrousIterationWGSL(split)),
         split ? pipeline('Preview à-trous specular capture', previewAtrousCaptureWGSL) : undefined,
@@ -113,6 +115,9 @@ export class PreviewAtrousGPU {
     write(1, 0, false);
     this.dispatch(encoder, this.prepare, this.group(this.prepare, [this.params[1], accumulated, w.albedoHistory!, h.surface, h.motion,
       h.material, h.meta, illumination[0], geometry, normals, albedo, moments, ...(specular ? [this.bank(w.specular!, bank), lobe!] : [])]));
+    // The clamp only needs the size, so it shares the preparation parameters.
+    this.dispatch(encoder, this.clamp, this.group(this.clamp, [this.params[1], illumination[0], moments, geometry, normals, albedo,
+      w.recursiveHistory(current)!, ...(specular ? [this.bank(w.specular!, bank), lobe!] : [])]));
     write(2, 0, false);
     this.dispatch(encoder, this.variance, this.group(this.variance, [this.params[2], illumination[0], illumination[1], geometry, normals, albedo, moments]));
     let source = 1;

@@ -205,9 +205,76 @@ fn geometryWeight(center: vec4f, centerNormal: vec3f, q: u32, offset: f32) -> f3
 `;
 
 /**
+ * Clamps the long history's demodulated luminance to the fast history's
+ * same-surface 5×5 mean ± HISTORY_CLAMP standard deviations, and writes the
+ * correction back into the recursive radiance (and specular) history. This
+ * limits lag after lighting or visibility changes; it adds no spatial filter
+ * to the history.
+ */
+export function createPreviewAtrousClampWGSL(split: boolean) {
+  const stride = split ? 2 : 1;
+  return /* wgsl */ `${commonWGSL}
+@group(0) @binding(1) var<storage,read_write> illumination: array<vec4f>;
+@group(0) @binding(2) var<storage,read> moments: array<vec4f>;
+${geometryWeightWGSL}
+@group(0) @binding(6) var<storage,read_write> history: array<vec4f>;
+${split ? `@group(0) @binding(7) var<storage,read_write> specularHistory: array<vec4f>;
+@group(0) @binding(8) var<storage,read> lobe: array<vec4f>;
+` : ''}const FAST_HISTORY = 3.;
+const HISTORY_CLAMP = 3.;
+// Fast luminance: the diffuse (or only) signal's in w, the specular signal's in z.
+fn fast(q: u32, k: u32) -> f32 { return select(moments[${stride}u*q].w,moments[${stride}u*q+1u].z,k == 1u); }
+// Returns the clamped value's change.
+fn clampSignal(at: vec2i, index: u32, k: u32) -> vec3f {
+  let position = geometry[index];
+  let normal = normals[index].xyz;
+  var m = vec2f(0.); var total = 0.;
+  for (var dy = -2; dy <= 2; dy++) { for (var dx = -2; dx <= 2; dx++) {
+    let q = at+vec2i(dx,dy);
+    if (!inside(q)) { continue; }
+    let qi = pixel(q);
+    if (albedo[qi].w < 0.) { continue; }
+    let w = select(geometryWeight(position,normal,qi,length(vec2f(f32(dx),f32(dy)))),1.,dx == 0 && dy == 0);
+    let l = fast(qi,k);
+    m += vec2f(l,l*l)*w; total += w;
+  }}
+  m /= max(total,1e-6);
+  let sigma = sqrt(max(m.y-m.x*m.x,0.));
+  let value = illumination[${stride}u*index+k];
+  let l = dot(value.rgb,LUMA);
+  let bound = clamp(l,m.x-HISTORY_CLAMP*sigma,m.x+HISTORY_CLAMP*sigma);
+  if (!(l > 0.) || bound == l) { return vec3f(0.); }
+  let clamped = value.rgb*(bound/l);
+  illumination[${stride}u*index+k] = vec4f(clamped,value.a);
+  return clamped-value.rgb;
+}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy >= p.size)) { return; }
+  let at = vec2i(g.xy);
+  let index = pixel(at);
+  let base = albedo[index];
+  // Below the fast length both histories hold the same frames.
+  if (base.w <= FAST_HISTORY) { return; }
+  var change = clampSignal(at,index,0u)*base.rgb;${split ? `
+  let specularChange = clampSignal(at,index,1u)*lobe[index].rgb;
+  change += specularChange;
+  // Metals keep their whole radiance in the specular signal and no specular history.
+  if (normals[index].w < 2. && any(specularChange != vec3f(0.))) {
+    let previous = specularHistory[index];
+    specularHistory[index] = vec4f(max(previous.rgb+specularChange,vec3f(0.)),previous.a);
+  }` : ''}
+  let previous = history[index];
+  if (previous.a > 0. && any(change != vec3f(0.))) { history[index] = vec4f(max(previous.rgb+change,vec3f(0.)),previous.a); }
+}
+`;
+}
+
+/**
  * Per-pixel variance of the demodulated luminance. History of four or more
- * frames uses the temporal moments; shorter history uses a 7×7 same-surface
- * spatial estimate of the moments.
+ * frames uses the temporal moments. Shorter history uses a same-surface
+ * spatial estimate of the moments, and fixes the value itself with a 7×7
+ * same-surface blur whose spacing grows as the history shortens. The fixed
+ * value reaches only the output.
  */
 export function createPreviewAtrousVarianceWGSL(split: boolean) {
   const stride = split ? 2 : 1;
@@ -216,6 +283,7 @@ export function createPreviewAtrousVarianceWGSL(split: boolean) {
 @group(0) @binding(2) var<storage,read_write> destination: array<vec4f>;
 ${geometryWeightWGSL}
 @group(0) @binding(6) var<storage,read> moments: array<vec4f>;
+const FIX_HISTORY = 4.;
 fn spread(m: vec2f) -> f32 { return max(m.y-m.x*m.x,0.); }
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy >= p.size)) { return; }
@@ -226,25 +294,34 @@ fn spread(m: vec2f) -> f32 { return max(m.y-m.x*m.x,0.); }
     for (var k = 0u; k < ${stride}u; k++) { destination[${stride}u*index+k] = source[${stride}u*index+k]; }
     return;
   }
-  var m = moments[${stride}u*index].xy;${split ? `
-  var s = moments[2u*index+1u].xy;` : ''}
-  if (center.w < 4.) {
+  var m = moments[${stride}u*index].xy;
+  var value = source[${stride}u*index].rgb;${split ? `
+  var s = moments[2u*index+1u].xy;
+  var specular = source[2u*index+1u].rgb;` : ''}
+  if (center.w < FIX_HISTORY) {
     let position = geometry[index];
-    let normal = normals[index].xyz;
-    var sum = vec2f(0.);${split ? ' var sumS = vec2f(0.);' : ''} var total = 0.;
+    let normal = normals[index].xyz;${split ? `
+    // Only broad specular lobes may borrow from distant pixels.
+    let material = normals[index].w;
+    let rough = material < 2. && material >= .35;` : ''}
+    let spacing = clamp(i32(FIX_HISTORY-center.w),1,2);
+    var sum = vec2f(0.); var color = vec3f(0.);${split ? ' var sumS = vec2f(0.); var colorS = vec3f(0.);' : ''} var total = 0.;
     for (var dy = -3; dy <= 3; dy++) { for (var dx = -3; dx <= 3; dx++) {
-      let q = at+vec2i(dx,dy);
+      let q = at+vec2i(dx,dy)*spacing;
       if (!inside(q)) { continue; }
       let qi = pixel(q);
       if (albedo[qi].w < 0.) { continue; }
-      let w = geometryWeight(position,normal,qi,length(vec2f(f32(dx),f32(dy))));
-      sum += moments[${stride}u*qi].xy*w;${split ? ' sumS += moments[2u*qi+1u].xy*w;' : ''} total += w;
+      let w = select(geometryWeight(position,normal,qi,length(vec2f(f32(dx),f32(dy)))*f32(spacing)),1.,dx == 0 && dy == 0);
+      sum += moments[${stride}u*qi].xy*w; color += source[${stride}u*qi].rgb*w;${split ? `
+      sumS += moments[2u*qi+1u].xy*w; colorS += source[2u*qi+1u].rgb*w;` : ''} total += w;
     }}
-    m = sum/max(total,1e-6);${split ? '\n    s = sumS/max(total,1e-6);' : ''}
+    m = sum/total; value = color/total;${split ? `
+    s = sumS/total;
+    if (rough) { specular = colorS/total; }` : ''}
   }
   // Like SVGF, compare against the per-frame spread; the radius carries the history length.
-  destination[${stride}u*index] = vec4f(source[${stride}u*index].rgb,spread(m));${split ? `
-  destination[2u*index+1u] = vec4f(source[2u*index+1u].rgb,spread(s));` : ''}
+  destination[${stride}u*index] = vec4f(value,spread(m));${split ? `
+  destination[2u*index+1u] = vec4f(specular,spread(s));` : ''}
 }
 `;
 }

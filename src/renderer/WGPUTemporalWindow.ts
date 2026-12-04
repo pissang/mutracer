@@ -211,6 +211,11 @@ export class DirectWindowGPU {
     } finally { staging.destroy(); }
   }
 
+  /** Recursive radiance history written by frame `frame`, if the window keeps one. */
+  recursiveHistory(frame: number) {
+    return this.recursive?.[frame % 2];
+  }
+
   memory() {
     const window = this.total.size + this.output.size + this.rejects.size + this.params.size;
     const guides = this.guides ? this.guides.albedo.size + this.guides.normal.size : 0;
