@@ -9,9 +9,10 @@ chains it across frames; see [temporal denoising](./temporal-denoising.md).
 ## Correspondence
 
 The center pass (`aovTraceCenter` in `aovTrace.wgsl.ts`, `aovTrace.frag.ts` on
-WebGL) traces the unjittered pixel-center ray without depth of field. It finds
+WebGL) normally traces the unjittered pixel-center ray without depth of field. It finds
 the hit's previous world position, projects it with the previous
 view-projection, and validates it against the previous frame's center buffer.
+[Interactive preview TAA](./preview-taa.md) shifts both grids by their frame jitter.
 
 The AOV scene buffer (`packAovScene` in `aovScene.ts`) carries the data for
 this. Word offsets:

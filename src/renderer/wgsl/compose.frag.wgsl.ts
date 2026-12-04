@@ -102,7 +102,7 @@ fn gradeColor(inputColor: vec3f) -> vec3f {
 }
 `;
 
-export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb', region = false): string {
+export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb', region = false, temporalCoverage = false): string {
   return /* wgsl */ `
 
 var finalColor = load_colorTex(uv, 0);
@@ -127,11 +127,11 @@ let encodedDisplay = select(
 var displayColor = encodedDisplay;
 if (flatBackgroundColor.a > 0.5) {
   let surfaceCoverage = clamp(
-    load_flatBackgroundMaskTex(uv, 0).a,
+    ${temporalCoverage ? 'select(load_flatBackgroundMaskTex(uv, 0).a, finalColor.a, useTemporalCoverage > .5)' : 'load_flatBackgroundMaskTex(uv, 0).a'},
     0.0,
     1.0
   );
-  let flatBackgroundDisplay = linearToSrgb(max(flatBackgroundColor.rgb, vec3f(0.0)));
+${temporalCoverage ? '  if (useTemporalCoverage > .5) { finalColor.a = 1.; }\n' : ''}  let flatBackgroundDisplay = linearToSrgb(max(flatBackgroundColor.rgb, vec3f(0.0)));
   displayColor = mix(flatBackgroundDisplay, encodedDisplay, surfaceCoverage);
   if (bloomIntensity > 0.0) {
     var unbloomedColor = gradeColor(

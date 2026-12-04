@@ -122,8 +122,8 @@ fn coc(depth:f32, frame:u32)->f32 {
 `;
 
 // Direct temporal window. Each neighbor is projected once into the current frame.
-const createWindowBindingsAndGeometry = (interactive = false) => /* wgsl */ `
-struct Params { size: vec2u, current: u32, source: u32, delta: i32, symmetric: u32, stage: u32, mode: u32, radiusMin: u32, radiusMax: u32${interactive ? ', guideBank: u32' : ''} }
+const createWindowBindingsAndGeometry = (interactive = false, jittered = false) => /* wgsl */ `
+struct Params { size: vec2u, current: u32, source: u32, delta: i32, symmetric: u32, stage: u32, mode: u32, radiusMin: u32, radiusMax: u32${interactive ? ', guideBank: u32' : ''}${jittered ? ', jitterMotion: vec2f' : ''} }
 struct Camera { vp: mat4x4f, lens: vec4f }
 ${temporalOverflowWGSL}
 @group(0) @binding(0) var<uniform> p: Params;
@@ -589,6 +589,7 @@ ${diagnostics ? '  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
 export const mixedWindowWGSL = createMixedWindowWGSL(false);
 
 export interface InteractiveWindowOptions {
+  _jittered?: boolean;
   _stationaryHistoryWeight?: number;
   _fillEdges?: boolean;
   _carryMixedHistory?: boolean;
@@ -796,7 +797,7 @@ ${validateNeighborhood ? /* wgsl */ `  let shiftVote = 1.-smoothstep(.18,.45,max
 }
 `;
 
-const interactiveGuideHistoryWGSL = (stationary: number, moving: number) => /* wgsl */ `
+const interactiveGuideHistoryWGSL = (stationary: number, moving: number, jittered: boolean) => /* wgsl */ `
 @group(0) @binding(13) var currentGuides: texture_2d_array<f32>;
 @group(0) @binding(14) var<storage, read_write> albedoHistory: array<vec2u>;
 
@@ -811,7 +812,7 @@ fn blendInteractiveAlbedo(q: vec3f, x: vec2i, tap: HistoryTap, current: vec4f) -
   }
   let source = albedoHistory[interactiveGuideIndex(tap.at,1u-p.guideBank)];
   let bw = unpack2x16float(source.y);
-  let motion = length(q.xy-vec2f(x));
+  let motion = length(q.xy-vec2f(x)${jittered ? ' - p.jitterMotion' : ''});
   let cap = mix(f32(${stationary}),f32(${moving}),smoothstep(.15,.75,motion));
   let weight = min(bw.y,max(0.,cap-1.));
   let previous = vec3f(unpack2x16float(source.x),bw.x);
@@ -927,14 +928,15 @@ export function createInteractiveWindowWGSL(recursive: boolean, options: Interac
   const historyCap = maxWeight > 0 ? `max(f32(p.radiusMax),f32(${maxWeight}))` : 'f32(p.radiusMax)';
   const adjustHistory = stationaryHistoryWeight > 0 || movingHistoryWeight > 0;
   const needsMaterialClass = fillEdges || movingHistoryWeight > 0;
-  return /* wgsl */ `${createWindowBindingsAndGeometry(true)}
+  const jittered = options._jittered === true;
+  return /* wgsl */ `${createWindowBindingsAndGeometry(true, jittered)}
 ${interactiveMotionTraceWGSL}
 ${recoverHistoryWGSL(false)}${lightingConfidenceWGSL(false)}
 ${recursive ? /* wgsl */ `
 @group(0) @binding(11) var<storage, read> previousWindow: array<vec4f>;
 @group(0) @binding(12) var<storage, read_write> currentWindow: array<vec4f>;
 ` : ''}
-${guideHistory ? interactiveGuideHistoryWGSL(guideHistory.stationary,guideHistory.moving) : ''}
+${guideHistory ? interactiveGuideHistoryWGSL(guideHistory.stationary,guideHistory.moving,jittered) : ''}
 ${moments ? (specular ? interactiveSpecularMomentsWGSL : interactiveMomentsWGSL) : ''}
 ${fillEdges ? interactiveEdgeFillWGSL + interactiveEdgeHistoryWGSL : ''}
 ${carryMixed || fillEdges ? interactiveSurfaceHistoryWGSL : ''}
@@ -952,7 +954,14 @@ fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${needsMa
 ${fillEdges ? '    if (useRecursive && roughNonMetal) { return recoverInteractiveEdge(x,pos); }\n' : ''}    return vec4f(0);
   }
   let q = path.xyz;
-  let nearest = clamp(vec2i(floor(q.xy+.5)),vec2i(0),vec2i(p.size)-1);
+  ${jittered ? 'var' : 'let'} nearest = clamp(vec2i(floor(q.xy+.5)),vec2i(0),vec2i(p.size)-1);
+${jittered ? /* wgsl */ `  // For a still surface, prefer the same pixel if its prior jittered
+  // sample also passes the geometry tests. This avoids shift-induced feedback.
+  if (p.delta == -1 && length(q.xy - vec2f(x) - p.jitterMotion) < .10 &&
+      rejection(x,q,x,true) == 0u && hitCoverage(x,p.source) >= .98) {
+    nearest = x;
+  }
+` : ''}
   let reason = rejection(x,q,nearest,true);
 ${carryMixed ? /* wgsl */ `  if (!useRecursive && (p.mode & (256u | 16u)) == 256u && hitCoverage(x,p.current) < .98 &&
       (frameFlags(x,p.current) & NEARER_FOREGROUND) == 0u && reason != 3u && reason != 4u) {
@@ -974,7 +983,7 @@ ${recursive ? /* wgsl */ `  if (useRecursive && (p.mode & 256u) != 0u) {
       rgb = previous.rgb;
 ${moments ? `      let previousMoments = moments[previousMoment(sourceIndex)];\n      *tapMoments = vec4f(previousMoments.xy,1.,previousMoments.w);\n` : ''}${specular ? `      *tapSpecular = specular[interactiveBank(1u-p.guideBank,1u)+sourceIndex];
       *tapSpecularMoments = moments[previousMoment(sourceIndex)+1u];
-` : ''}${adjustHistory ? /* wgsl */ `      let motion = length(q.xy-vec2f(x));
+` : ''}${adjustHistory ? /* wgsl */ `      let motion = length(q.xy-vec2f(x)${jittered ? ' - p.jitterMotion' : ''});
       var cap = mix(radius,max(radius,f32(${stationaryHistoryWeight})),1.-smoothstep(.15,.75,motion));
 ${movingHistoryWeight > 0 ? /* wgsl */ `      var softLimit = 0.;
       if (motion > .15 && roughNonMetal) {

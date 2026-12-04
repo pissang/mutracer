@@ -2,7 +2,7 @@ import {aovReflectionWgsl} from './aovReflection.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation. Storage usage remains four scene + three AOV buffers.
-export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false) { return /* wgsl */ `
+export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false) { return /* wgsl */ `
 override AOV_REFLECTANCE: bool = true;
 override AOV_PRIMARY: bool = false;
 struct AovAccumulation {
@@ -97,7 +97,12 @@ ${cameraWindow ? `  let rayPixel = rasterPixel(id.xy);
 ` : ''}  samplingPixel = ${cameraWindow ? 'rayPixel' : 'id.xy'}; pixelSampleIndex = sample + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
   rng_initialize(${cameraWindow ? 'rayPixel' : 'id.xy'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
-  let uv = (vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + sample2D(CAMERA_PIXEL)) / ${cameraWindow ? 'raySize' : 'vec2f(size)'};
+${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + .5;
+  let raster = ${cameraWindow ? 'raySize' : 'vec2f(size)'};
+  var uv: vec2f;
+  if (hasPreviewJitter()) { uv = px / raster + previewSampleOffset(sample, raster); }
+  else { uv = (vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + sample2D(CAMERA_PIXEL)) / raster; }`
+    : `  let uv = (vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + sample2D(CAMERA_PIXEL)) / ${cameraWindow ? 'raySize' : 'vec2f(size)'};`}
   var ray = initCameraRay(uv);
   if (cameraUniform.apertureRadius > 0.0) {
     let eye = cameraUniform.viewInv[3].xyz;
@@ -147,7 +152,7 @@ fn aovTraceCenter(@builtin(global_invocation_id) id: vec3u) {
 ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y, AOV_PRIMARY);
   aovCenter[reflectionIndex] = AovCenter(vec4u(0u), vec4f(1e20));
 ` : ''}  let uv = (vec2f(${cameraWindow ? 'rasterPixel(id.xy)' : 'id.xy'}) + 0.5) / ${cameraWindow ? 'rasterSize(vec2f(size))' : 'vec2f(size)'};
-  let ray = initCameraRay(uv);
+  let ray = initCameraRay(uv${previewJitter ? ' + select(vec2f(0.), rtUniform.jitter, hasPreviewJitter())' : ''});
   var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
   if (!aovSurface(ray, &si, &material)) { return; }
   if (AOV_PRIMARY) {

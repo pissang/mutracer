@@ -22,6 +22,7 @@ limits. Usage stays in the [guides](../).
   boundaries and acceptance rules.
 - [Preview à-trous filter](./preview-atrous.md): SVGF-style interactive
   filter, specular split, history clamp and fix, public sources.
+- [Preview temporal antialiasing](./preview-taa.md) for interactive WebGPU edges.
 - [Path guiding findings](./path-guiding-findings.md): evaluated guides,
   ceiling measurement and why guiding was not adopted.
 - [Radiance cache](./radiance-cache.md): diffuse suffix reuse, recursive training and limits.

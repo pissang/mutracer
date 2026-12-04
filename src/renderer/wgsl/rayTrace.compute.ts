@@ -1,3 +1,4 @@
+import {previewJitterWGSL} from '../previewJitter.js';
 import {RADIANCE_CACHE_BINDING, radianceCacheWgsl} from './radianceCache.wgsl.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
@@ -67,6 +68,7 @@ export interface RayTraceShaderOptions {
   hasDisplacement: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
+  previewJitter?: boolean;
   rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native. */
   analyticLightStorage?: boolean;
@@ -1270,7 +1272,7 @@ fn sampleCircle(ip: vec2f) -> vec2f {
 }
 
 
-@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
+${options.previewJitter ? previewJitterWGSL : ''}@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
 fn main(@builtin(global_invocation_id) globalId: vec3u) {
   let outputSize = rtUniform.outputSize;
   let scaleOffset = rtUniform.scaleOffset;
@@ -1305,9 +1307,12 @@ ${rasterWindow ? `  let rayPixel = rasterPixel(coord);
   samplingPixel = ${rasterWindow ? 'rayPixel' : 'coord'};
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
-${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter, !!inputHooks?.uniformJitter)}
-  rng_initialize(${rasterWindow ? 'rayPixel' : 'coord'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
-  var cam = initCameraRay(uv + jitter);
+${options.previewJitter ? '  if (!hasPreviewJitter()) {\n' : ''}${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter, !!inputHooks?.uniformJitter)}
+${options.previewJitter ? '  }\n' : ''}  rng_initialize(${rasterWindow ? 'rayPixel' : 'coord'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
+${options.previewJitter ? `  if (hasPreviewJitter()) {
+    jitter = previewSampleOffset(u32(outNormal[idx].a), ${rasterWindow ? 'raySize' : 'outputSize'});
+  }
+` : ''}  var cam = initCameraRay(uv + jitter);
 
   if (cameraUniform.apertureRadius > 0.0) {
     // Thin lens: the focus plane is perpendicular to the view direction.
@@ -1390,7 +1395,7 @@ ${radianceOutputs ? `  if (!outAux.isShadowCatcher) {
   // It has no effect on the beauty entry point or its bindings.
   // Gate optional material layers on scene-level feature flags so drivers can
   // skip the unused BSDF lobes.
-  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow));
+  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,
     USE_BACKGROUND_MAP: 2,

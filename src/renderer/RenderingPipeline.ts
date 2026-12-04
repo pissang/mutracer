@@ -224,6 +224,8 @@ export interface RenderPasses {
   getOutputTexture?(kind: 'hdr' | 'display'): GPUTexture | undefined;
   /** Configure deterministic headless batches used by offline frame export. */
   setOfflineRenderOptions(options: {
+    previewJitter?: import('./previewJitter.js').PreviewJitter;
+    skipAovs?: boolean;
     samplesPerBatch: number;
     deferPostProcess: boolean;
     sampleSequenceOffset: number;

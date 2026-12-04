@@ -13,6 +13,7 @@ export interface TemporalPreviewConfig {
   caustics: Render['caustics'];
   radianceCache: boolean;
   denoiser: TemporalSpatialDenoiser;
+  taa?: boolean;
 }
 
 /**
@@ -44,13 +45,13 @@ export class TemporalPreview {
   /** Starts compiling and loading the history for this size and filter. */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
-    const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser, config.radianceCache]);
+    const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser, config.radianceCache, config.taa]);
     if (shot === this.shot || this.disposed) return;
     if (this.running || this.preparation) {
       this.reset();
       return;
     }
-    this.restart(config.denoiser, shot);
+    this.restart(config, shot);
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
     this.render.bounces = config.bounces;
@@ -139,10 +140,10 @@ export class TemporalPreview {
     this.render.dispose();
   }
 
-  private restart(denoiser: TemporalSpatialDenoiser, shot: string) {
+  private restart({denoiser, taa}: TemporalPreviewConfig, shot: string) {
     this.reset();
     this.temporal = new TemporalDenoiser(this.engine, {
-      mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser,
+      mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser, taa,
     });
     this.temporal.attach(this.render);
     this.shot = shot;

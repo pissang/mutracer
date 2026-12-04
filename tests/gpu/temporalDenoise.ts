@@ -8,6 +8,7 @@ import {createComposePackWGSL} from '../../src/renderer/temporalComposeShader';
 import {TemporalHistoryGPU} from '../../src/renderer/WGPUTemporalHistory';
 import {TemporalPostGPU} from '../../src/renderer/WGPUTemporalPost';
 import {THREESync, fromTHREECamera} from '../../src/three';
+import {runPreviewTaaTests} from './previewTaa';
 import displayOrder from '../fixtures/display-order.json';
 import * as THREE from 'three';
 
@@ -1607,4 +1608,4 @@ async function readPackedWindowGuides(device: GPUDevice,
 
 async function blobPixels(blob:Blob){const image=await createImageBitmap(blob);const canvas=new OffscreenCanvas(image.width,image.height);const context=canvas.getContext('2d')!;context.drawImage(image,0,0);return context.getImageData(0,0,image.width,image.height).data;}
 
-Object.assign(window, {runTemporalDenoiseTests: run});
+Object.assign(window, {runTemporalDenoiseTests: run, runPreviewTaaTests});

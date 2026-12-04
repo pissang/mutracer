@@ -1,3 +1,4 @@
+import {jitteredProjection, PREVIEW_JITTER_BIT, type PreviewJitter} from './previewJitter.js';
 import {DEFAULT_MAX_CACHED_SAMPLES} from '../settings/render.js';
 import {WGPURadianceCache, radianceCacheFits, type RadianceCacheTable} from './WGPURadianceCache.js';
 import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_LIMIT_BINDING} from './wgsl/radianceCache.wgsl.js';
@@ -1401,6 +1402,7 @@ class WGPURayTracePass {
             hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
             blasLayoutMask,
             cameraProjectionInverse: true,
+            previewJitter: true,
             perInstanceBounds: true,
             compactVertices: true,
             runtimeVertexLayout,
@@ -1611,7 +1613,7 @@ class WGPURayTracePass {
     return !!pipelines?.accumulation && !!pipelines.center;
   }
 
-  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}) {
+  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}, jitter?: PreviewJitter) {
     const groups = this._rayTraceBindGroups;
     if (!groups || !this._tlas || !this._preparedMeshData || !kinds.length) return false;
     state.history.captureDeformation = kinds.includes('motion');
@@ -1627,8 +1629,11 @@ class WGPURayTracePass {
       // Only the center pass reads primitive IDs and compact display AOVs skip
       // it; building the map walks every BVH leaf on the main thread.
       const primitiveIds = compact ? undefined : this._aovPrimitiveCache.get(this._preparedMeshData, this._tlas, this._blasBase / 16);
+      const projection = this._raster && windowProjection(camera, this._raster);
+      const jittered = jitter && jitteredProjection(projection ?? camera.getProjectionMatrix(this._targetAspect),
+        jitter, state.width, state.height);
       const packed = packAovScene(this._preparedMeshData, this._tlas, camera, state.width, state.height, state.history, primitiveIds, false,
-        this._raster && windowProjection(camera, this._raster));
+        jittered ?? projection);
       state.frame = packed.frame; state.setScene(packed.words, primitiveIds);
     }
     this._device.queue.writeBuffer(this._uniforms.rtUniform, 0, this._rtUniform.buffer);
@@ -3393,7 +3398,9 @@ class WGPURayTracePass {
       .then(() => previousBuffers.forEach((buffer) => buffer.destroy()));
   }
 
-  setJitter(x: number, y: number) {
+  setJitter(x: number, y: number, preview = false) {
+    const flags = this._rtUniform.views.sceneFeatureFlags;
+    flags[0] = (flags[0] & ~PREVIEW_JITTER_BIT) | (preview ? PREVIEW_JITTER_BIT : 0);
     const arr = this._rtUniform.views.jitter;
     arr[0] = x;
     arr[1] = y;

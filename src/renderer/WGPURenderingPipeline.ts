@@ -1,3 +1,4 @@
+import type {PreviewJitter} from './previewJitter.js';
 import {WEBGPU_RASTER_ALIGNMENT, type RasterWindow} from './rasterWindow.js';
 import {oidnHighlightWGSL} from './wgsl/oidnHighlight.wgsl.js';
 import type {DisplayParityAccumulation, DisplayParityGPUAccumulation, DisplayParityTarget} from './displayParityDiagnostics.js';
@@ -27,7 +28,7 @@ import { WGPUFullQuadPass } from './WGPUFullQuadPass.js';
 import WGPURayTracePass from './WGPURayTracePass.js';
 import type {MaterialTextureSelection} from './wgpuBindless.js';
 import {
-  composeMain, createComposeMain,
+  createComposeMain,
   composeDefine,
   compositeDenoiseOutputMain,
   compositeDenoiseDisplayMain,
@@ -149,6 +150,7 @@ function makeWGPUAccumulationTarget(
   let resolvedSamples = 0;
   let resolvedHasShadowCatcher = false;
   let pendingFlatBackground = [0, 0, 0, 0];
+  let temporalCoverageOutput = false;
   let resolvedFlatBackground = [0, 0, 0, 0];
   let presentationTexture: GPUTexture | undefined;
   let presentationDenoised = false;
@@ -336,7 +338,7 @@ output.color = color;
   let hdrPeakMeter: WGPUHDRPeakMeter | undefined;
   const getComposePass = (regional: boolean) => scratch.get(regional ? 'composePassRegion' : 'composePass', () => new WGPUFullQuadPass('compose', device, {
     textureWillBeRead: true,
-    fsMain: (regional ? createComposeMain('srgb', true) : composeMain) + compositeDenoiseOutputMain,
+    fsMain: createComposeMain('srgb', regional, true) + compositeDenoiseOutputMain,
     fsDefine: composeDefine,
     uniforms: [
       ...(regional ? [{label: 'rasterWindow', type: 'vec4f' as const, data: [0, 0, 0, 0]}] : []),
@@ -364,6 +366,11 @@ output.color = color;
         label: 'flatBackgroundColor',
         type: 'vec4f',
         data: [0, 0, 0, 0]
+      },
+      {
+        label: 'useTemporalCoverage',
+        type: 'f32',
+        data: 0
       },
       {
         label: 'shadowCatcherColor',
@@ -458,13 +465,16 @@ output.color = color;
     });
   }
 
+  let previewJitter: PreviewJitter | undefined;
+  let skipAovs = false;
+
   function _updateSeed(width: number, height: number) {
     const sequenceSample = sampleCount + sampleSequenceOffset;
     // Each ray includes a .5 pixel center, so its Halton jitter in [-.5,.5)
     // becomes a sub-pixel offset in [0,1).
-    const jitterX = halton(sequenceSample, 2) - 0.5;
-    const jitterY = halton(sequenceSample, 3) - 0.5;
-    rayTracePass.setJitter(jitterX / width, jitterY / height);
+    const jitterX = previewJitter?.[0] ?? halton(sequenceSample, 2) - 0.5;
+    const jitterY = previewJitter?.[1] ?? halton(sequenceSample, 3) - 0.5;
+    rayTracePass.setJitter(jitterX / width, jitterY / height, !!previewJitter);
   }
 
   function sample(clear: boolean, tiles: [number, number]) {
@@ -712,6 +722,7 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
     coverage.createPass(encoder, {filtered: {buffer: filtered, channels: 4}, original: {buffer: original, channels: 4}});
     denoisedBuffer = copyDenoisedOutput(encoder, {data: coverage.getOutput('color'), width: renderWidth, height: renderHeight}, denoisedBuffer);
     denoisedHDR = true;
+    temporalCoverageOutput = false;
     denoisedOIDNScene = false;
     denoisedDisplayLinear = false;
     denoiseValid = true;
@@ -728,6 +739,7 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
       resolvedHasShadowCatcher = rayTracePass.hasShadowCatcher();
       resolvedFlatBackground = pendingFlatBackground.slice();
     }
+    composePass.setUniform('useTemporalCoverage', Number(denoiseValid && denoisedHDR && temporalCoverageOutput));
     composePass.setUniform('flatBackgroundColor', resolvedFlatBackground);
     rawOutputPass.setUniform('flatBackgroundColor', resolvedFlatBackground);
     const aovKind = displayAovKind(output);
@@ -909,7 +921,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     // Waiting for a shader is not an input change: this render's samples and
     // complete image stay valid, and only Render's restart discards them.
     if (rayTracePass.isCompilingShader() || !rayTracePass.isPipelineReady()) return true;
-    if (execution?.aovs?.length && !rayTracePass.prepareAovs(execution.aovs, compactAov())) return true;
+    if (!skipAovs && execution?.aovs?.length && !rayTracePass.prepareAovs(execution.aovs, compactAov())) return true;
 
     const resetAccumulation = isFirstFrame;
     if (resetAccumulation) aov.reset();
@@ -1034,13 +1046,13 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     }
     rayTracePass.graphs?.recordFrame(sampleCount - frameSampleCount, sampleCount, renderSampleTarget, tileTimingGeneration);
 
-    if (sampleCount !== frameSampleCount && execution?.aovs?.length) {
+    if (!skipAovs && sampleCount !== frameSampleCount && execution?.aovs?.length) {
       // Display AOVs only add detail: keep the first beauty image's latency and
       // spread their full-canvas samples over frames instead of batching them.
       // The converging trace completes any remaining samples.
       const display = aovResolution();
       const aovTarget = display && sampleCount < maxSamples ? Math.min(sampleCount - 1, aov.samples + 1) : sampleCount;
-      if (aovTarget > 0) rayTracePass.renderAovs(aov, camera, aovTarget, Math.min(execution.aovSamples ?? 16, display ? DISPLAY_AOV_SAMPLE_CAP : Infinity), execution.aovs, display);
+      if (aovTarget > 0) rayTracePass.renderAovs(aov, camera, aovTarget, Math.min(execution.aovSamples ?? 16, display ? DISPLAY_AOV_SAMPLE_CAP : Infinity), execution.aovs, display, previewJitter);
     }
     if (sampleCount !== frameSampleCount && realtime && realtimeDeferPostProcess && sampleCount < renderSampleTarget) {
       postProcessPending = true;
@@ -1383,9 +1395,13 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       normal: copyGuide('Temporal composed normal', getFrameInput('normal'), true)};
   }
 
-  function composeExternalHDRDenoisedOutput(input: GPUBuffer, original: GPUBuffer, output: GPUBuffer) {
+  function composeExternalHDRDenoisedOutput(input: GPUBuffer, original: GPUBuffer, output: GPUBuffer, temporalCoverage = false) {
     const encoder = device.createCommandEncoder({label: 'Temporal HDR denoise composition'});
-    retainSceneDenoise(encoder, input, original);
+    if (temporalCoverage) {
+      denoisedBuffer = copyDenoisedOutput(encoder, {data: input, width: renderWidth, height: renderHeight}, denoisedBuffer);
+      denoisedHDR = denoiseValid = temporalCoverageOutput = true;
+      denoisedOIDNScene = denoisedDisplayLinear = false;
+    } else retainSceneDenoise(encoder, input, original);
     drawPostProcess(encoder);
     const copy = device.createCommandEncoder({label: 'Temporal display-linear output'});
     copy.copyTextureToBuffer({texture: composePass.getOutput('denoiseColor')},
@@ -1397,7 +1413,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
   let temporalAdjustPipeline: GPUComputePipeline | undefined;
   let temporalFilteredBuffer: GPUBuffer | undefined;
   function setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
-    capturedBaseline?: GPUBuffer, deferComposition = false) {
+    capturedBaseline?: GPUBuffer, deferComposition = false, temporalCoverage = false) {
     if (disposed) throw new Error('Render target is disposed.');
     let currentBaseline: GPUBuffer | undefined;
     if (displayLinear && capturedBaseline) {
@@ -1462,6 +1478,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       const pass=encoder.beginComputePass();pass.setPipeline(temporalAdjustPipeline);pass.setBindGroup(0,group);
       pass.dispatchWorkgroups(Math.ceil(renderWidth*renderHeight/64));pass.end();
     }
+    temporalCoverageOutput = temporalCoverage;
     denoisedDisplayLinear=displayLinear; denoisedHDR=!displayLinear; denoisedOIDNScene=false; denoiseValid=true;
     displayTrace?.push(displayLinear?'TemporalDenoise:DisplayLinear':'TemporalDenoise:SceneLinear');
     // Present and export will compose the installed result with current display settings.
@@ -1991,6 +2008,8 @@ width: renderWidth, height: renderHeight,
       preserveDenoisedOutput = preserve;
     },
     setOfflineRenderOptions(options) {
+      previewJitter = options.previewJitter;
+      skipAovs = options.skipAovs ?? false;
       const wasOffline = offlineSamplesPerBatch > 0;
       offlineSamplesPerBatch = Math.max(0, Math.round(options.samplesPerBatch));
       deferPostProcess = options.deferPostProcess;

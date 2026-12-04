@@ -52,6 +52,7 @@ independent noise. The example advances by its samples-per-frame count.
 | --- | --- | --- |
 | `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` reuses validated history from earlier frames. |
 | `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `17`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
+| `taa` | `false` | Adds [temporal antialiasing](#interactive-à-trous-filter) to the interactive à-trous preview. |
 | `postRadius` | `3` | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
 | `stabilizeSparkle` | `true` | Suppresses one-frame bright impulses while preserving persistent highlights. |
 | `denoiser` | OIDN `cleanAuxLarge` | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
@@ -77,7 +78,7 @@ previews. It needs interactive mode with a positive `historyRadius`.
 
 ```ts
 const temporal = new TemporalDenoiser(engine, {
-  mode: 'interactive', postRadius: 0, stabilizeSparkle: false,
+  mode: 'interactive', taa: true, postRadius: 0, stabilizeSparkle: false,
   denoiser: { type: 'atrous' },
 });
 ```
@@ -88,7 +89,16 @@ const temporal = new TemporalDenoiser(engine, {
 | `strength` | `1` | Noise tolerance, from 0.1 to 10. Higher values remove more noise and more detail. |
 | `specular` | `true` | Filters the first surface's specular reflection separately, with a radius set by roughness and reflection distance. |
 
-It costs about a fifth of OIDN `small` per frame. It keeps 256 bytes per
+Enable `taa: true` on a full-frame render to smooth geometric edges and reduce
+speckle across frames. It adds 48 GPU bytes per render pixel plus uniforms,
+about 42 MiB at 720p. It uses less history as samples per frame increase and
+switches to à-trous alone starting at 16 samples per frame. Moving details can
+soften, especially in reflections. Set `postRadius: 0` and
+`stabilizeSparkle: false` to use TAA alone or retain antialiased transparency.
+With a positive `postRadius`, the display-space post filter runs after TAA.
+[TAA design](technical/preview-taa.md)
+
+The à-trous filter costs about a fifth of OIDN `small` per frame. It keeps 256 bytes per
 render pixel with `specular` and 128 without, about 236 MB and 118 MB at
 720p. It needs 9 storage buffers per shader stage, or 10 with `specular`.
 Sharp reflections and mirrors keep more noise than with OIDN, and a still
@@ -119,8 +129,11 @@ rest of the shot. Other renderer and OIDN allocations are additional.
   Transmission uses surface motion.
 - `frame.readPixels('denoised')` returns final RGBA float32 pixels in the
   captured display's linear color space with OIDN, or in scene-linear HDR with
-  the à-trous filter, a custom filter or no spatial filter. `frame.readPixels('accumulated')`
-  returns the windowed scene-linear HDR before spatial filtering.
+  the à-trous filter, a custom filter or no spatial filter. TAA with post
+  stabilization returns display-linear pixels. With TAA alone on an opaque
+  flat backdrop, the HDR alpha represents surface coverage before composition.
+  `frame.readPixels('accumulated')` returns windowed scene-linear HDR before
+  spatial filtering.
 - History needs valid correspondence across the frames it traverses. Surfaces
   that become hidden can have fewer usable samples and retain more noise.
 - Moving shadows, reflections and refraction can leave trails. Use per-frame

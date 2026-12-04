@@ -28,6 +28,8 @@ export interface WGPUShaderFeatures {
   hasDisplacement: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
+  /** Enable the browser preview jitter control. Default false. */
+  previewJitter?: boolean;
   /** Append the full-frame raster coordinates to the camera block. Default false. */
   rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native generation. */

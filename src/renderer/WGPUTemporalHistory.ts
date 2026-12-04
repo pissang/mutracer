@@ -1,3 +1,4 @@
+import type {PreviewJitter} from './previewJitter.js';
 import {createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from './temporalReflectionLayout.js';
 import type {TemporalCaptureInput, TemporalRecordCapture} from './accumulationTarget.js';
@@ -6,6 +7,7 @@ import {TemporalRevisionTable} from './temporalRevisionTable.js';
 import {idSnapshot, snapshot, temporalMaterialBytes, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
 
 interface CaptureMetadata {
+  jitter?: PreviewJitter;
   viewProjection: ArrayLike<number>;
   projection: ArrayLike<number>;
   apertureRadius: number;
@@ -20,6 +22,7 @@ const writeArrayTexture = (format: GPUTextureFormat) => ({storageTexture: {forma
 export class TemporalHistoryGPU {
   readonly bytes: number;
   readonly frames = new Map<number, number>();
+  private readonly jitters = new Map<number, PreviewJitter>();
   private readonly resources = new Map<GPUBuffer | GPUTexture, number>();
   private readonly guideFrames = new Map<number, number>();
   private revisions!: TemporalRevisionTable;
@@ -152,6 +155,11 @@ export class TemporalHistoryGPU {
 
   slot(frame: number) { return frame % this.capacity; }
   guideSlot(frame: number) { return frame % this.guideCapacity; }
+  /** The jitter contribution to backward motion, in top-left raster coordinates. */
+  jitterMotion(current: number, source: number): PreviewJitter {
+    const from = this.jitters.get(this.slot(current)), to = this.jitters.get(this.slot(source));
+    return from && to ? [from[0] - to[0], to[1] - from[1]] : [0, 0];
+  }
 
   captureAovRecords(frame: number, meta: CaptureMetadata, input: TemporalRecordCapture,
     revisionEntries: readonly (readonly [number, number])[]) {
@@ -173,6 +181,8 @@ export class TemporalHistoryGPU {
     ]);
     queue.submit([encoder.finish()]);
     this.writeCamera(meta, slot);
+    if (meta.jitter) this.jitters.set(slot, meta.jitter);
+    else this.jitters.delete(slot);
     this.frames.set(slot, frame);
     this.guideFrames.set(guideSlot, frame);
   }

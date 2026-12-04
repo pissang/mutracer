@@ -1,3 +1,4 @@
+import {previewJitter, usesPreviewTaa, type PreviewJitter} from './renderer/previewJitter.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
 import {aovMask} from './renderer/aov.js';
@@ -323,6 +324,8 @@ export default class Render {
   private _filterPending?: Promise<void>;
   private _temporalAovs?: readonly AovKind[];
   private _temporalReflections = false;
+  private _temporalAA = false;
+  private _lastPreviewJitter?: PreviewJitter;
   private _temporalReflectedGuides = false;
   private _lastConvergeCamera?: Camera;
   private _lastSequenceOffset?: number;
@@ -420,27 +423,29 @@ export default class Render {
     return this._target.composeExternalDenoiseInput(input, sceneLinear);
   }
   /** @internal Compose the scene-linear temporal result for display-space stabilization. */
-  _composeExternalHDRDenoisedOutput(input: GPUBuffer, original: GPUBuffer, output: GPUBuffer) {
+  _composeExternalHDRDenoisedOutput(input: GPUBuffer, original: GPUBuffer, output: GPUBuffer, temporalCoverage = false) {
     if (!this._target?.composeExternalHDRDenoisedOutput) throw new Error('External HDR composition requires WebGPU.');
-    this._target.composeExternalHDRDenoisedOutput(input, original, output);
+    this._target.composeExternalHDRDenoisedOutput(input, original, output, temporalCoverage);
   }
   /** @internal Install a temporal result at the renderer's denoiser slot. */
   _setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
-    capturedBaseline?: GPUBuffer, deferComposition = false) {
+    capturedBaseline?: GPUBuffer, deferComposition = false, temporalCoverage = false) {
     if (!this._target?.setExternalDenoisedOutput) throw new Error('External denoised output requires WebGPU.');
-    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline, deferComposition);
+    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline, deferComposition, temporalCoverage);
   }
   /** @internal Register hidden AOV inputs without changing Render.aovs. */
-  _attachTemporal(aovs: readonly AovKind[], reflectionMotion = false, oidn = false) {
+  _attachTemporal(aovs: readonly AovKind[], reflectionMotion = false, oidn = false, taa = false) {
     if (this._temporalAovs) throw new Error('This render is already attached to a temporal denoiser.');
     const request = this._temporalAovs = Object.freeze([...aovs]);
     this._temporalReflections = reflectionMotion;
+    this._temporalAA = taa;
     this._temporalReflectedGuides = oidn;
     this.restart();
     return () => {
       if (this._temporalAovs !== request) return;
       this._temporalAovs = undefined;
       this._temporalReflections = false;
+      this._temporalAA = false;
       this._temporalReflectedGuides = false;
       if (!this._disposed) this.restart();
     };
@@ -459,7 +464,8 @@ export default class Render {
     const raster = this._raster;
     const offAxis = raster && (raster.width !== raster.fullWidth || raster.height !== raster.fullHeight);
     const projection = targetCamera && offAxis ? windowProjection(targetCamera, raster) : undefined;
-    return {camera, targetCamera, projection,
+    const {width, height} = this._size();
+    return {camera, targetCamera, projection, jitter: this._lastPreviewJitter, aspect: width / height,
       captureWidth: memory?.width, captureHeight: memory?.height,
       sampleSequenceOffset: this._lastSequenceOffset, samples: this.samples, sampleTiles: this._lastSampleTiles,
       frameSequence: this._temporalFrameSequence, scene: this._engine.scene, cameraSource: this._engine.camera,
@@ -1028,6 +1034,8 @@ export default class Render {
       if (!target) throw new Error('The render target is not ready.');
       this._cancelDenoise(); target.restartSamples();
       this._reloadDenoiser(); await this._engine._awaitDevice(Promise.resolve(this._filterPending)); check();
+      const jitter = this._temporalAA && this._engine.backend === 'webgpu' && usesPreviewTaa(samples)
+        ? previewJitter(this._temporalFrameSequence) : undefined;
       const stage = async (cap: number, name: 'pilot' | 'final', offset: number) => {
         check(); this._cancelDenoise(); target!.activate(); target!.restartSamples();
         target!.configure({...this._settings(cap), batchSamples: true});
@@ -1035,7 +1043,8 @@ export default class Render {
         let previous = -1, lastPreview = performance.now(); const started = performance.now();
         for (;;) {
           check(); if (performance.now() - started > timeout) throw new Error(`Timed out rendering the offline ${name} pass.`);
-          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch, deferPostProcess: true, sampleSequenceOffset: offset});
+          target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch, deferPostProcess: true, sampleSequenceOffset: offset,
+            ...(jitter && (name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
           const before = target!.getTotalSamplesRendered(), batchStarted = performance.now();
           this._status = target!.trace(this._targetCamera(camera), cap) ? 'compiling' : 'converging';
           const count = target!.getTotalSamplesRendered();
@@ -1080,6 +1089,7 @@ export default class Render {
       }
       this._lastConvergeCamera = camera;
       this._lastSequenceOffset = sequenceOffset;
+      this._lastPreviewJitter = jitter;
       this._lastSampleTiles = sampleTiles;
       this._temporalFrameSequence++;
       this._status = 'finished'; return result;

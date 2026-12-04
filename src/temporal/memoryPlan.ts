@@ -1,3 +1,4 @@
+import {PREVIEW_TAA_PARAMS_BYTES} from '../renderer/previewTaaShader.js';
 import {DEFAULT_ATROUS_OPTIONS, type NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
 import {temporalMaterialBytes} from '../renderer/temporalKernels.js';
@@ -80,6 +81,8 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   const atrous = options.denoiser?.type === 'atrous' && options.historyRadius.max > 0
     ? previewAtrousWindowBytes(pixels, split) + pixels * previewAtrousScratchBytes(split) + ((options.denoiser.iterations ?? DEFAULT_ATROUS_OPTIONS.iterations) + 3) * PREVIEW_ATROUS_PARAMS_WORDS * 4 : 0;
 
+  // Two resolve history buffers, one extra transient output, the resolve uniform and window padding.
+  const taa = options.taa ? pixels * 48 + PREVIEW_TAA_PARAMS_BYTES + 16 : 0;
   const pyramidBytes = scales.reduce((sum, scale) => sum + ceilDiv(width, scale) * ceilDiv(height, scale) * 8, 0);
   const grids = gridScratchBytes(width, height);
   const post = postSlots ? postSlots * (pixels * 16 + pyramidBytes) + pixels * 76 + grids + 120 : 0;
@@ -95,7 +98,7 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   // Two history textures, one window sum, the extended center AOV and the beauty sum.
   const reflection = usesTemporalReflectionWindow(options) ? pixels * (24 * historySlots + 64) : 0;
   const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
-  return history + window + atrous + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
+  return history + window + atrous + taa + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
 
 const scales = [2, 4, 8] as const;

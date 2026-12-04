@@ -12,6 +12,8 @@ import {DirectWindowGPU} from './renderer/WGPUTemporalWindow.js';
 import type {InteractiveWindowOptions} from './renderer/temporalWindowShader.js';
 import {createSparklePost} from './renderer/WGPUTemporalSparkle.js';
 import {previewAtrousStorageBuffers} from './renderer/previewAtrousShader.js';
+import {jitteredProjection, usesPreviewTaa} from './renderer/previewJitter.js';
+import type {PreviewTaaGPU} from './renderer/WGPUPreviewTaa.js';
 import type {PreviewAtrousGPU} from './renderer/WGPUPreviewAtrous.js';
 import type {OIDNBufferFilter} from './renderer/oidnBufferFilter.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
@@ -59,6 +61,7 @@ export class TemporalFrame {
   private source!: {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer; baseline?: GPUBuffer; samples: number; settings: Required<DisplaySettings>};
   private displayLinear!: boolean;
   private encodedCodes!: boolean;
+  private temporalCoverage!: boolean;
   private device!: GPUDevice;
   private presentation!: Render;
   private storageWidth!: number;
@@ -67,9 +70,9 @@ export class TemporalFrame {
 
   /** @internal */
   constructor(device: GPUDevice, presentation: Render, index: number, storageWidth: number, storageHeight: number,
-    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrame['source'], displayLinear: boolean, encodedCodes: boolean) {
+    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrame['source'], displayLinear: boolean, encodedCodes: boolean, temporalCoverage = false) {
     Object.assign(this, {device, presentation, index, width: presentation.width, height: presentation.height,
-      storageWidth, storageHeight, buffers, source, displayLinear, encodedCodes});
+      storageWidth, storageHeight, buffers, source, displayLinear, encodedCodes, temporalCoverage});
   }
 
   /** Reads RGBA float32 pixels. Default `'denoised'`. */
@@ -116,7 +119,7 @@ export class TemporalFrame {
       if (changed && this.displayLinear) baseline = this.source.baseline ?? composed.color;
     }
     display._configure(this.presentation);
-    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline, reuse);
+    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline, reuse, this.temporalCoverage);
     return callback(this.presentation);
   }
   /** @internal */ _release() {
@@ -153,6 +156,7 @@ export class TemporalDenoiser {
   private sparkle?: Awaited<ReturnType<typeof createSparklePost>>;
   private oidn?: OIDNBufferFilter;
   private atrous?: PreviewAtrousGPU;
+  private taa?: PreviewTaaGPU;
   private frames = 0;
   private pushIndex = 0;
   private nextWindow = 0;
@@ -165,6 +169,7 @@ export class TemporalDenoiser {
   private deviceGeneration?: number;
   private watchedDevice?: GPUDevice;
   private previousOffset?: number;
+  private previousJittered?: boolean;
   private previousFrameSequence?: number;
   private previousScene?: Engine['scene'];
   private previousCameraSource?: Engine['camera'];
@@ -181,6 +186,7 @@ export class TemporalDenoiser {
   private materialRevisionFrames = new Map<number,Map<number,number>>();
   private globalIndices: number[] = [];
   private sampleCounts: number[] = [];
+  private flatBackground = false;
   private displaySettings: Required<DisplaySettings>[] = [];
   private customAovs = new Map<number, Partial<Record<import('./renderer/aov.js').AovKind, GPUBuffer>>>();
   private replay?: Render;
@@ -217,6 +223,7 @@ export class TemporalDenoiser {
     if (render.engine !== this.engine) throw new Error('Temporal denoiser and render must use the same engine.');
     if (this.attached && this.attached !== render) throw new Error('A temporal denoiser can attach to only one render at a time.');
     if (this.attached === render) throw new Error('This render is already attached.');
+    if (this.options.taa && render.region) throw new Error('Preview TAA requires a full-frame render.');
     if (render.denoiser) console.warn('The attached render has its own denoiser; temporal capture ignores that result.');
     const split = this.usesSpecularSplit;
     const custom = this.activeOptions.denoiser?.type === 'custom' ? this.activeOptions.denoiser.aovs ?? []
@@ -224,7 +231,8 @@ export class TemporalDenoiser {
     const coverage = this.options.mode === 'offline' ? ['centerPosition' as const] : [];
     const guided = this.activeOptions.denoiser?.type === 'oidn' || this.activeOptions.denoiser?.type === 'atrous';
     const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, ...coverage, ...custom])],
-      usesTemporalReflectionWindow(this.activeOptions) || split, guided);
+      usesTemporalReflectionWindow(this.activeOptions) || split, guided, this.options.taa);
+    if (this.options.taa && this.frames) this.epoch++;
     this.attached = render;
     this.detachRender = () => {
       if (this.attached !== render) return;
@@ -265,6 +273,7 @@ export class TemporalDenoiser {
       if (this.engine.backend !== 'webgpu' || !this.engine.device) throw new Error('Temporal denoising requires WebGPU.');
       if (this.deviceLost || (this.deviceGeneration !== undefined && this.engine._deviceGeneration !== this.deviceGeneration)) throw new Error('The WebGPU device was lost; create a new temporal denoiser.');
       if (render !== this.attached) throw new Error('Temporal push requires the attached render.');
+      if (this.options.taa && render.region) throw new Error('Preview TAA requires a full-frame render.');
       if (!render.converged) throw new Error('Temporal push requires a converged render.');
       if (this.finished.length >= TEMPORAL_MAX_FINISHED) throw new Error('Too many finished temporal frames are waiting; drain output before pushing.');
       if (this.replay && (render.width !== this.replay.width || render.height !== this.replay.height)) {
@@ -295,6 +304,7 @@ export class TemporalDenoiser {
       }
       const direct = metadata as typeof metadata & {projection?: number[]; viewProjection?: number[]; apertureRadius?: number; focusDistance?: number};
       const targetCamera = metadata.targetCamera ?? metadata.camera;
+      if (this.taa && usesPreviewTaa(metadata.samples) && !metadata.jitter) throw new Error('Converge the attached render before capturing a TAA frame.');
       const frame = this.frames;
       if (metadata.sampleTiles) this.window!.setSampleTiles(frame, metadata.sampleTiles);
       const sampleCount = metadata.samples;
@@ -303,11 +313,12 @@ export class TemporalDenoiser {
         if (input.width !== captureWidth || input.height !== captureHeight) {
           throw new Error('Temporal render dimensions changed during capture.');
         }
-        const projection = direct.projection ?? targetCamera.getProjectionMatrix(input.width / input.height);
+        const baseProjection = direct.projection ?? targetCamera.getProjectionMatrix(metadata.jitter ? metadata.aspect : input.width / input.height);
+        const projection = metadata.jitter ? jitteredProjection(baseProjection, metadata.jitter, input.width, input.height) : baseProjection;
         const view = mat4.create();
         mat4.invert(view, targetCamera.transform);
         const viewProjection = direct.viewProjection ?? mat4.mul(mat4.create(), projection, view);
-        const captureMeta = {viewProjection, projection,
+        const captureMeta = {viewProjection, projection, jitter: metadata.jitter,
           apertureRadius: direct.apertureRadius ?? cameraApertureRadius(targetCamera),
           focusDistance: direct.focusDistance ?? targetCamera.focusDistance};
         if ('records' in input) {
@@ -341,6 +352,9 @@ export class TemporalDenoiser {
           this.engine.device!.queue.submit([encoder.finish()]); this.customAovs.set(frame, copies);
         }
       }, metadata.frameSequence, this.useAovRecords);
+      const jittered = !!metadata.jitter;
+      if (this.taa && this.previousJittered !== undefined && this.previousJittered !== jittered) this.epoch++;
+      this.previousJittered = jittered;
       if (hasTemporalFrameGap(this.previousFrameSequence, metadata.frameSequence)) this.epoch++;
       if (auto && this.previousScene !== undefined && metadata.scene !== this.previousScene) this.epoch++;
       if (auto && this.previousSceneRevision !== undefined && metadata.sceneRevision !== this.previousSceneRevision) this.epoch++;
@@ -368,6 +382,8 @@ export class TemporalDenoiser {
       this.epochs[frame] = this.epoch;
       this.sampleCounts[frame] = sampleCount;
       this.displaySettings[frame] = settings;
+      const background = metadata.scene?.background;
+      this.flatBackground = Array.isArray(background) && background[3] >= .99999;
       await this.process(false);
     } finally { this.pushing = false; }
   }
@@ -457,7 +473,7 @@ export class TemporalDenoiser {
       // The filter demodulates by the albedo history and needs the luminance moments.
       this.interactiveWindowOptions = {...this.interactiveWindowOptions,
         _guideHistory: this.interactiveWindowOptions?._guideHistory ?? {stationary: 16, moving: 4}, _moments: true,
-        _specular: this.usesSpecularSplit};
+        _specular: this.usesSpecularSplit, _jittered: this.options.taa};
     }
     const options = this.interactiveWindowOptions?._guideHistory
       ? {...this.options, _accumulateInteractiveAlbedo: true} : this.options;
@@ -520,6 +536,10 @@ export class TemporalDenoiser {
       const {PreviewAtrousGPU} = await import('./renderer/WGPUPreviewAtrous.js');
       const {iterations, strength, specular} = this.activeOptions.denoiser;
       this.atrous = await PreviewAtrousGPU.create(this.history, this.window, {iterations: iterations!, strength: strength!, specular: specular!});
+    }
+    if (this.activeOptions.taa) {
+      const {PreviewTaaGPU} = await import('./renderer/WGPUPreviewTaa.js');
+      this.taa = await PreviewTaaGPU.create(this.history);
     }
     if (this.activeOptions.denoiser?.type === 'oidn') {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;
@@ -661,10 +681,37 @@ export class TemporalDenoiser {
       this.accumulated.set(i, copyBuffer(device, output, this.history.bytes, 'Temporal accumulated history'));
       this.packExternal(i, output);
       if (this.oidn) this._onSpatialStage?.('oidn');
-      const denoised = await this.spatial(i, output);
+      let denoised = await this.spatial(i, output);
+      const antialias = this.taa && usesPreviewTaa(this.sampleCounts[i]);
+      if (antialias) {
+        const resolved = device.createBuffer({label: 'Temporal antialiased output', size: this.history.bytes,
+          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+        try {
+          this.taa!.resolve(i, epoch, this.sampleCounts[i], denoised, resolved, window.rejects, inspect, this.flatBackground);
+        } catch (error) { resolved.destroy(); throw error; }
+        finally { denoised.destroy(); }
+        denoised = resolved;
+      }
       this._onSpatialStage?.('temporal');
       if (!this.post) this.spatialOutputs.set(i, denoised);
-      else { await this.post.setDisplayBuffer(i, denoised); denoised.destroy(); }
+      else {
+        // The existing image matcher and sparkle filter operate on display color.
+        try {
+          if (this.taa) {
+            const packed = this.presentationInputs.get(i)!;
+            const composed = device.createBuffer({label: 'Temporal TAA display input', size: this.history.bytes,
+              usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+            try {
+              this.engine.display._withSettings(this.displaySettings[i], () => {
+                const input = this.replay!._composeExternalDenoiseInput({width: this.history!.width, height: this.history!.height,
+                  samples: this.sampleCounts[i], ...packed}, true);
+                this.replay!._composeExternalHDRDenoisedOutput(denoised, input.color, composed, !!antialias);
+              });
+              await this.post.setDisplayBuffer(i, composed);
+            } finally { composed.destroy(); }
+          } else await this.post.setDisplayBuffer(i, denoised);
+        } finally { denoised.destroy(); }
+      }
       await this.publishReady(this.activeOptions.mode === 'interactive' ? this.nextWindow - 1 : this.nextWindow - 1 - this.activeOptions.postRadius);
     }
     if (flush) await this.publishReady(this.nextWindow - 1);
@@ -704,7 +751,7 @@ export class TemporalDenoiser {
       this.finished.push(new TemporalFrame(device, this.replay!, this.globalIndices[i], this.history!.width, this.history!.height, {
         denoised,
         accumulated: this.accumulated.get(i)!
-      },source,this.activeOptions.denoiser?.type === 'oidn',this.activeOptions.postRadius > 0));
+      },source,this.activeOptions.denoiser?.type === 'oidn' || !!(this.taa && this.post), this.activeOptions.postRadius > 0, !!(this.taa && !this.post && usesPreviewTaa(source.samples))));
       this.accumulated.delete(i);
       this.presentationInputs.delete(i);
       this.materialRevisionFrames.delete(i-this.activeOptions.postRadius);
@@ -712,6 +759,7 @@ export class TemporalDenoiser {
   }
 
   private resetShot() {
+    this.previousJittered = undefined;
     this.previousEmissions = undefined;
     this.emissionRevision = 0;
     this.frames = this.nextWindow = this.nextOutput = this.epoch = 0; this.epochs.length = 0; this.lightingRevisions.length = 0; this.materialRevisionFrames.clear(); this.globalIndices.length = 0; this.sampleCounts.length = 0; this.displaySettings.length = 0; this.previousOffset = undefined; this.previousFrameSequence = undefined; this.previousScene = undefined; this.previousCameraSource = undefined; this.previousSceneRevision = undefined;
@@ -728,6 +776,7 @@ export class TemporalDenoiser {
   private releaseResources() {
     this.sparkle?.dispose(); this.sparkle = undefined;
     this.oidn?.dispose(); this.oidn = undefined;
+    this.taa?.dispose(); this.taa = undefined;
     this.atrous?.dispose(); this.atrous = undefined;
     this.history?.dispose(); this.history = undefined;
     this.window?.dispose(); this.window = undefined;

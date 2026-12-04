@@ -257,7 +257,7 @@ rendering cost and image-quality limitations.
 Pass `accumulateGuides: true` or `reflectionMotion: true` to opt into guide
 accumulation or virtual-image reflection motion. In interactive mode,
 `denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
-built-in à-trous filter. See the
+built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it. See the
 [temporal options](./temporal-denoising.md#options) for defaults, applicability
 and memory cost.
 

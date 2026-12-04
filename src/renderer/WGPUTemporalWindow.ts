@@ -29,7 +29,8 @@ export class DirectWindowGPU {
 
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
     accumulateGuides: boolean, private readonly sampleTileSize: number | undefined, private readonly offAxis: boolean,
-    private readonly interactive: boolean, recursive: boolean, guideHistory: boolean, moments = false, specular = false) {
+    private readonly interactive: boolean, recursive: boolean, guideHistory: boolean, moments = false, specular = false,
+    private readonly jittered = false) {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
@@ -66,7 +67,7 @@ export class DirectWindowGPU {
     if (sampleTileSize) this.experimentBuffer = d.createBuffer({label: 'Offline temporal sampling',
       size: history.capacity * (this.tilesPerFrame + 1) * 4, usage});
     this.rejects = d.createBuffer({label: 'Direct window validation counts', size: 64, usage});
-    this.params = d.createBuffer({label: 'Direct window parameters', size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+    this.params = d.createBuffer({label: 'Direct window parameters', size: jittered ? 64 : 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   }
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
@@ -74,7 +75,7 @@ export class DirectWindowGPU {
     const recursive = interactive && historyRadius > 0;
     const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis,
       interactive, recursive, recursive && !!interactiveOptions?._guideHistory, !!interactiveOptions?._moments,
-      !!interactiveOptions?._moments && !!interactiveOptions._specular);
+      !!interactiveOptions?._moments && !!interactiveOptions._specular, !!interactiveOptions?._jittered);
     try {
       window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive, interactiveOptions) :
         createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
@@ -134,8 +135,11 @@ export class DirectWindowGPU {
     const h = this.history;
     const hasPrevious = stage === 0 && source === current - 1 && this.recursiveFrame === source;
     const mode = 4 | (Number(checkLighting) << 4) | (Number(countCameraCoverage) << 6) | (Number(hasPrevious) << 8);
-    h.device.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
-      source - current, 0, stage, mode, radius, radius, current % 2]));
+    const params = new ArrayBuffer(this.params.size);
+    new Uint32Array(params).set([h.width, h.height, h.slot(current), h.slot(source),
+      source - current, 0, stage, mode, radius, radius, current % 2]);
+    if (this.jittered) new Float32Array(params, 48, 2).set(h.jitterMotion(current, source));
+    h.device.queue.writeBuffer(this.params, 0, params);
     const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];
     if (this.recursive) {
       const target = current % 2;
