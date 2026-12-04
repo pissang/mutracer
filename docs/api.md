@@ -255,7 +255,9 @@ rendering cost and image-quality limitations.
 ## TemporalDenoiser
 
 Pass `accumulateGuides: true` or `reflectionMotion: true` to opt into guide
-accumulation or virtual-image reflection motion. See the
+accumulation or virtual-image reflection motion. In interactive mode,
+`denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
+built-in à-trous filter. See the
 [temporal options](./temporal-denoising.md#options) for defaults, applicability
 and memory cost.
 

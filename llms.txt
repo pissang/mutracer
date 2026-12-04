@@ -28,6 +28,7 @@
 - Radiance cache: set `radianceCache:true` on WebGPU preview and final to reuse indirect lighting. [Usage and limits](docs/progressive-rendering.md#reuse-indirect-lighting).
 - Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` (both backends) or `{type:'oidn',model:'standard'}` (WebGPU, ignored with a warning on WebGL). Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).
 - Use the WebGPU-only `TemporalDenoiser` from `@meimu/mutracer/temporal` with offline lookahead or interactive past history. [Usage and memory](docs/temporal-denoising.md).
+- Interactive temporal previews can use the built-in `denoiser: {type:'atrous'}` instead of OIDN at a fraction of the cost; [options](docs/temporal-denoising.md#interactive-à-trous-filter).
 - Sampling: `render.samplingPattern` is sobol (default), zsobol or random; [sampling](docs/sampling.md).
 - GPU output/overlays: `render.getOutputTexture('hdr'|'display')` and `display.addPostProcess(pass)` are WebGPU-only; present/export run display passes, raw readbacks do not. [Formats and lifetime](docs/post-processing.md).
 - Export: `await final.converge({samples:64,sampleSequenceOffset:0,camera?})`, `await final.readPixels('hdr')`, `await engine.display.toBlob(final)`. Fixed width/height are constructor-only; Blob uses render dimensions and leaves canvas unchanged.

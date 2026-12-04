@@ -20,6 +20,8 @@ limits. Usage stays in the [guides](../).
   deformation.
 - [OpenPBR implementation](./openpbr.md): data flow, BSDF, energy tables, medium
   boundaries and acceptance rules.
+- [Preview à-trous filter](./preview-atrous.md): SVGF-style interactive
+  filter, specular split, history clamp and fix, public sources.
 - [Path guiding findings](./path-guiding-findings.md): evaluated guides,
   ceiling measurement and why guiding was not adopted.
 - [Radiance cache](./radiance-cache.md): diffuse suffix reuse, recursive training and limits.

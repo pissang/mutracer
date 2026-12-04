@@ -24,6 +24,11 @@ export function previewAtrousWindowBytes(pixels: number, split: boolean) {
   return 2 * previewAtrousBankBytes(pixels, split ? 2 : 1) + (split ? 3 * previewAtrousBankBytes(pixels, 1) : 0);
 }
 
+/** Storage buffers the interactive window binds per stage with the filter's moment (and specular) history. */
+export function previewAtrousStorageBuffers(split: boolean) {
+  return split ? 10 : 9;
+}
+
 /** Uniform layout shared by every pass: 12 words. */
 export const PREVIEW_ATROUS_PARAMS_WORDS = 12;
 export interface PreviewAtrousPassParams {

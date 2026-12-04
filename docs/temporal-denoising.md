@@ -54,7 +54,7 @@ independent noise. The example advances by its samples-per-frame count.
 | `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `17`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
 | `postRadius` | `3` | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
 | `stabilizeSparkle` | `true` | Suppresses one-frame bright impulses while preserving persistent highlights. |
-| `denoiser` | OIDN `cleanAuxLarge` | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, or `null`. |
+| `denoiser` | OIDN `cleanAuxLarge` | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
 | `reflectionMotion` | `false` | Follows apparent reflection motion in the offline window, with curvature correction in perspective views. |
 | `accumulateGuides` | `false` | Averages OIDN albedo and normal guides across the offline window when the history radius is positive to reduce flicker. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce offline history locally. Interactive history splits on light edits. An interactive camera jump can use some old history on its first frame. Call `cut()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
@@ -69,6 +69,33 @@ reflections. Above 16 samples per frame, the offline window relies more on the
 current frame for reflections of smooth, opaque objects. Moving reflections
 can retain more noise where motion is uncertain.
 [Reflection motion design](technical/temporal-reflection-motion.md)
+
+### Interactive à-trous filter
+
+`{ type: 'atrous' }` is a fast built-in spatial filter for interactive
+previews. It needs interactive mode with a positive `historyRadius`.
+
+```ts
+const temporal = new TemporalDenoiser(engine, {
+  mode: 'interactive', postRadius: 0, stabilizeSparkle: false,
+  denoiser: { type: 'atrous' },
+});
+```
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `iterations` | `4` | Filter passes, from 1 to 5. Pass `n` reaches 2^n pixels. |
+| `strength` | `1` | Noise tolerance, from 0.1 to 10. Higher values remove more noise and more detail. |
+| `specular` | `true` | Filters the first surface's specular reflection separately, with a radius set by roughness and reflection distance. |
+
+It costs about a fifth of OIDN `small` per frame. It keeps 256 bytes per
+render pixel with `specular` and 128 without, about 236 MB and 118 MB at
+720p. It needs 9 storage buffers per shader stage, or 10 with `specular`.
+Sharp reflections and mirrors keep more noise than with OIDN, and a still
+camera keeps a slight blur because interactive history is capped. History is
+clamped behind moving objects to limit shadow trails, which can slightly
+darken rare bright samples.
+[Design and sources](technical/preview-atrous.md)
 
 The default offline latency is 19 frames. Inspect `latency` and, after the
 first `push`, `plan` for the effective radii and GPU byte estimate.
@@ -92,7 +119,7 @@ rest of the shot. Other renderer and OIDN allocations are additional.
   Transmission uses surface motion.
 - `frame.readPixels('denoised')` returns final RGBA float32 pixels in the
   captured display's linear color space with OIDN, or in scene-linear HDR with
-  a custom filter or no spatial filter. `frame.readPixels('accumulated')`
+  the à-trous filter, a custom filter or no spatial filter. `frame.readPixels('accumulated')`
   returns the windowed scene-linear HDR before spatial filtering.
 - History needs valid correspondence across the frames it traverses. Surfaces
   that become hidden can have fewer usable samples and retain more noise.

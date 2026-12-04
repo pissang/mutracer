@@ -4,21 +4,23 @@ export type TemporalMode = 'offline' | 'interactive';
 export type TemporalHistoryRadius = number | Readonly<{min: number; max: number}>;
 
 /**
- * Built-in edge-stopping à-trous filter for interactive mode. It filters the
- * accumulated radiance divided by the accumulated albedo, guided by depth,
- * normals and the per-pixel variance of the history. Its radius shrinks as
- * history accumulates. WebGPU only, like the temporal denoiser.
+ * Built-in edge-stopping à-trous filter for interactive previews, much cheaper
+ * than OIDN. It filters the accumulated radiance divided by the accumulated
+ * albedo, guided by depth, normals and the per-pixel variance of the history,
+ * and its radius shrinks as history accumulates. The filtered image never
+ * feeds back into history. Requires interactive mode with a positive
+ * `historyRadius`, and 9 storage buffers per shader stage (10 with `specular`).
  */
 export interface AtrousDenoiserOptions {
   type: 'atrous';
-  /** Filter passes, integer 1–5; pass `n` reaches 2^(n+1) pixels. Default `4`. */
+  /** Filter passes, integer 1–5; pass `n` reaches 2^n pixels. Default `4`. */
   iterations?: number;
   /** Scales the noise tolerance, from 0.1 through 10. Higher values remove more noise and more detail. Default `1`. */
   strength?: number;
   /**
    * Filter the first surface's specular reflection separately, with a radius
-   * set by roughness and reflection distance. Costs one reflection ray and
-   * specular reflectance per pixel, and 96 extra bytes per pixel. Default `true`.
+   * set by roughness and reflection distance. Captures the primary-hit
+   * reflection and specular reflectance, and adds 128 bytes per pixel. Default `true`.
    */
   specular?: boolean;
 }

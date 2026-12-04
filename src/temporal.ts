@@ -11,6 +11,7 @@ import {TemporalPostGPU} from './renderer/WGPUTemporalPost.js';
 import {DirectWindowGPU} from './renderer/WGPUTemporalWindow.js';
 import type {InteractiveWindowOptions} from './renderer/temporalWindowShader.js';
 import {createSparklePost} from './renderer/WGPUTemporalSparkle.js';
+import {previewAtrousStorageBuffers} from './renderer/previewAtrousShader.js';
 import type {PreviewAtrousGPU} from './renderer/WGPUPreviewAtrous.js';
 import type {OIDNBufferFilter} from './renderer/oidnBufferFilter.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
@@ -499,6 +500,12 @@ export class TemporalDenoiser {
     const interactiveOptions = interactiveAlbedo ? windowOptions : windowOptions && {...windowOptions, _guideHistory: undefined};
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
+    if (denoiser?.type === 'atrous') {
+      const required = previewAtrousStorageBuffers(denoiser.specular !== false);
+      if (device.limits.maxStorageBuffersPerShaderStage < required) {
+        throw new Error(`The atrous temporal denoiser${denoiser.specular !== false ? ' with specular' : ''} requires ${required} storage buffers per shader stage.`);
+      }
+    }
     this.history = await TemporalHistoryGPU.create(device, width, height, temporalHistorySlots(this.activeOptions),
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility, this.useAovRecords);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
