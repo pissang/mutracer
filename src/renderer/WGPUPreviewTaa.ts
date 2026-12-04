@@ -29,7 +29,7 @@ export class PreviewTaaGPU {
     // High-spp renders already cover the pixel and need less temporal filtering.
     const weight = reuse ? .9 / Math.sqrt(samples) : 0;
     device.queue.writeBuffer(this.params, 0, packPreviewTaaParams(h.width, h.height, h.slot(frame), h.slot(previous),
-      h.jitterMotion(frame, previous), weight, reuse && checkCameraCut, flatBackground));
+      h.jitterMotion(frame, previous), h.jitter(frame), weight, reuse && checkCameraCut, flatBackground));
     const bindings = [this.params, input, this.buffers[1 - bank], this.buffers[bank], output, h.motion, h.surface, h.id, coverage, h.guides];
     const group = device.createBindGroup({layout: this.pipeline.getBindGroupLayout(0), entries: bindings.map((value, binding) => ({
       binding, resource: value instanceof GPUBuffer ? {buffer: value} : value.createView({dimension: '2d-array'}),

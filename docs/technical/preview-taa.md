@@ -4,11 +4,12 @@
 
 ## Sample coordinates
 
-The WebGPU preview cycles through 16 Halton (2, 3) offsets in render pixels.
-The first beauty sample and pinhole surface guides use the same offset.
-Additional beauty samples cover the pixel with the same phase applied to their
-sampling sequence. Accumulated AOVs use those same raster offsets. Depth of
-field still samples the lens for beauty and uses pinhole geometry for motion.
+The WebGPU preview cycles through 16 Halton (2, 3) offsets, within 1/16
+of a render pixel on each axis. The first beauty sample and pinhole surface
+guides share the offset. Additional beauty samples cover the pixel with the
+same phase applied to their sampling sequence. Accumulated AOVs use the beauty
+sample offsets. With depth of field, beauty samples the lens and motion uses
+pinhole geometry.
 
 The AOV reprojection subtracts the previous jitter in the projection matrix,
 so the visibility check compares the tangent-plane depth at the previous
@@ -28,15 +29,16 @@ normal at the validated AOV landing. At a depth edge, a nearby confirmed
 foreground vector can carry coverage across phases. Fast or divergent motion
 and disocclusions have less history.
 
-YCoCg variance clipping uses the current 3×3 neighborhood in signed
-log-compressed premultiplied color. The resolve blends 10% current color with
-90% history at one sample per frame when motion is small and matches.
-History weight falls as samples per frame increase. At 16 or more samples per
-frame the render uses its normal sampling and skips the resolve. Crossing that
-threshold starts a new history epoch. Explicit cuts, gaps
-and epoch changes replace the old resolve with the current sample. The
-browser can also bypass reuse on the frame where window correspondence
-coverage detects a camera jump.
+On frames eligible for history reuse, a bilinear tent recenters current
+premultiplied radiance and coverage using the subpixel sample offset. A pixel
+with rejected motion uses this reconstructed color directly. The same 3×3
+neighborhood bounds previous color with YCoCg variance clipping in signed
+log-compressed premultiplied color. With slow, validated motion at one sample
+per frame, the resolve blends 10% reconstructed color with 90% history.
+History weight falls as samples per frame increase. At 16 or more samples
+per frame the render restores ordinary sampling and skips the resolve.
+Crossing that threshold starts a new history epoch. Explicit cuts, gaps,
+epoch changes and detected camera jumps start from the current sample.
 
 The radiance window retains responsibility for accumulation. Its history only
 receives samples accepted by the window and its own history clamp. TAA runs
@@ -44,6 +46,25 @@ after à-trous and before display composition. If the caller enables the
 existing image-matching post filter, that filter sees the composed TAA result.
 The viewer's progressive render has a separate accumulation and uses its
 existing snapshot fade from the last preview image.
+
+## Phase-correlated edge flicker
+
+In two-seed comparisons, full-width synchronized jitter raised seed-shared
+edge flicker in the radiance window even with pixel-center guides. Jittering
+the guides raised it further. The à-trous stage could raise or lower the
+shared component depending on the scene. The resolve reduced it in each
+scene, with more shared flicker remaining than in à-trous with ordinary
+sampling.
+
+Reducing the amplitude of the shared beauty and guide offset curbs changes in
+surface coverage before the window. Reconstructing the current sample at the
+pixel center further reduces the phase dependence of the resolve. Adjusting
+the blend, clip width, window coverage weights, short-history edge rules or
+sequence alone did little to address both moving and stopped views. Broader
+spatial reconstruction reduced stopped-frame flicker at the expense of
+moving-edge error. The narrow cycle and bilinear tent preserve the edge PSNR
+gains of TAA while reducing shared flicker, with residual moving-edge error
+above the ordinary-sampling baseline.
 
 ## Sources
 

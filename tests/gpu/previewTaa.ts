@@ -123,12 +123,33 @@ export async function runPreviewTaaTests() {
     await render.converge({samples: 1, sampleSequenceOffset: 5}); await temporal.push(render);
     for await (const frame of temporal.drain()) await readStages(frame, true);
     render.maxSamples = 16;
-    await render.converge({samples: 16, sampleSequenceOffset: 16});
-    check(!render._temporalMetadata.jitter, 'TAA jittered a high-sample render');
-    events.length = 0;
-    await temporal.push(render);
-    for await (const frame of temporal.drain()) check((await frame.readPixels()).data.every(Number.isFinite), 'Invalid 16 spp result');
-    check(events.length === 1 && events[0] === 'Atrous:SceneLinear', '16 spp ran the TAA resolve');
+    const ordinaryRender = new Render(engine, {width: 64, height: 64, maxSamples: 16, aovs: ['motion']});
+    const ordinaryTemporal = new TemporalDenoiser(engine, {...options, taa: false});
+    ordinaryTemporal.attach(ordinaryRender);
+    try {
+      for (const sampleSequenceOffset of [16, 32]) {
+        await render.converge({samples: 16, sampleSequenceOffset});
+        check(!render._temporalMetadata.jitter, 'TAA jittered a high-sample render');
+        events.length = 0;
+        await temporal.push(render);
+        let restored: Float32Array | undefined;
+        for await (const frame of temporal.drain()) restored = (await frame.readPixels()).data;
+        check(restored && restored.every(Number.isFinite), 'Invalid 16 spp result');
+        check(events.length === 1 && events[0] === 'Atrous:SceneLinear', '16 spp ran the TAA resolve');
+
+        await ordinaryRender.converge({samples: 16, sampleSequenceOffset});
+        await ordinaryTemporal.push(ordinaryRender);
+        let ordinary: Float32Array | undefined;
+        for await (const frame of ordinaryTemporal.drain()) ordinary = (await frame.readPixels()).data;
+        check(ordinary && ordinary.length === restored.length, 'Missing ordinary 16 spp result');
+        const restoredBits = new Uint32Array(restored.buffer, restored.byteOffset, restored.length);
+        const ordinaryBits = new Uint32Array(ordinary.buffer, ordinary.byteOffset, ordinary.length);
+        check(restoredBits.every((value, index) => value === ordinaryBits[index]), '16 spp changed with TAA enabled');
+      }
+    } finally {
+      ordinaryTemporal.dispose();
+      ordinaryRender.dispose();
+    }
     render.maxSamples = 1;
     await render.converge({samples: 1, sampleSequenceOffset: 6});
     await temporal.push(render);

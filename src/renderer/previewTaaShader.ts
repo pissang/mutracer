@@ -1,21 +1,23 @@
 import type {PreviewJitter} from './previewJitter.js';
 import {temporalMetadataWGSL} from './temporalKernels.js';
 
-export const PREVIEW_TAA_PARAMS_BYTES = 32;
+export const PREVIEW_TAA_PARAMS_BYTES = 40;
 
 export function packPreviewTaaParams(width: number, height: number, current: number, previous: number,
-  jitterMotion: PreviewJitter, historyWeight: number, checkCameraCut: boolean, flatBackground = false) {
+  jitterMotion: PreviewJitter, jitter: PreviewJitter | undefined, historyWeight: number, checkCameraCut: boolean,
+  flatBackground = false) {
   const data = new ArrayBuffer(PREVIEW_TAA_PARAMS_BYTES);
   new Uint32Array(data, 0, 4).set([width, height, current, previous]);
   new Float32Array(data, 16, 3).set([...jitterMotion, historyWeight]);
   new Uint32Array(data, 28, 1)[0] = Number(checkCameraCut) | (Number(flatBackground) << 1);
+  if (jitter) new Float32Array(data, 32, 2).set([jitter[0], -jitter[1]]);
   return data;
 }
 
 export const previewTaaWGSL = /* wgsl */ `
 struct Params {
   size: vec2u, current: u32, previous: u32,
-  jitterMotion: vec2f, historyWeight: f32, flags: u32,
+  jitterMotion: vec2f, historyWeight: f32, flags: u32, jitter: vec2f,
 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> current: array<vec4f>;
@@ -105,9 +107,11 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   let i = pixel(at);
   let source = sourceColor(at);
   let color = encode(source);
-  nextHistory[i] = color;
-  output[i] = source;
-  if (p.historyWeight == 0. || ((p.flags & 1u) != 0u && (cameraCounts[1] == 0u || cameraCounts[0] * 10u < cameraCounts[1]))) { return; }
+  if (p.historyWeight == 0. || ((p.flags & 1u) != 0u && (cameraCounts[1] == 0u || cameraCounts[0] * 10u < cameraCounts[1]))) {
+    nextHistory[i] = color;
+    output[i] = source;
+    return;
+  }
 
   let surface = guide(at, p.current);
   let centerMotion = checkedMotion(at, surface);
@@ -117,12 +121,19 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   var hasSky = surface.w == 0.;
   var mean = vec4f(0.);
   var squares = vec4f(0.);
+  var centered = vec4f(0.);
   var low = color;
   var high = color;
   for (var y = -1; y <= 1; y++) {
     for (var x = -1; x <= 1; x++) {
       let q = clamp(at + vec2i(x, y), vec2i(0), vec2i(p.size) - 1);
-      let sample = encode(sourceColor(q));
+      let tap = sourceColor(q);
+      let sample = encode(tap);
+      // Reconstruct on the nominal pixel center using premultiplied radiance.
+      // The same taps supply the current neighborhood's clipping bounds.
+      let offset = abs(vec2f(f32(x), f32(y)) + p.jitter);
+      let tent = max(1. - offset, vec2f(0.));
+      centered += (tent.x * tent.y) * vec4f(tap.rgb * tap.a, tap.a);
       mean += sample;
       squares += sample * sample;
       low = min(low, sample);
@@ -153,12 +164,18 @@ fn main(@builtin(global_invocation_id) gid: vec3u) {
   }
   let q = vec2f(at) + motion.xy;
   let weight = p.historyWeight * confidence * (1. - smoothstep(.5, 8., length(motion.xy)));
-  if (motion.z == 0. || weight <= 0. || any(q < vec2f(0.)) || any(q > vec2f(p.size) - 1.)) { return; }
+  let reconstructed = vec4f(centered.rgb / max(centered.a, 1e-5), centered.a);
+  let currentColor = encode(reconstructed);
+  if (motion.z == 0. || weight <= 0. || any(q < vec2f(0.)) || any(q > vec2f(p.size) - 1.)) {
+    nextHistory[i] = currentColor;
+    output[i] = reconstructed;
+    return;
+  }
 
   mean /= 9.;
   let sigma = sqrt(max(vec4f(0.), squares / 9. - mean * mean));
   let previous = clippedHistory(reproject(q), mean, sigma, low, high);
-  let resolved = mix(color, previous, weight);
+  let resolved = mix(currentColor, previous, weight);
   nextHistory[i] = resolved;
   output[i] = decode(resolved);
 }

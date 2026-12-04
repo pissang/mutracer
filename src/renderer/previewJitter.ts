@@ -6,6 +6,8 @@ import halton from './halton.js';
 export type PreviewJitter = readonly [number, number];
 
 export const PREVIEW_JITTER_PHASES = 16;
+// Full-pixel shifts change thin-surface coverage in phase across the image.
+const PREVIEW_JITTER_SCALE = 0.125;
 // This browser-only control shares the scene flag word without changing the uniform layout.
 export const PREVIEW_JITTER_BIT = 0x8000_0000;
 
@@ -17,7 +19,7 @@ export function usesPreviewTaa(samples: number) {
 
 export function previewJitter(frame: number): PreviewJitter {
   const phase = frame % PREVIEW_JITTER_PHASES + 1;
-  return [halton(phase, 2) - .5, halton(phase, 3) - .5];
+  return [(halton(phase, 2) - .5) * PREVIEW_JITTER_SCALE, (halton(phase, 3) - .5) * PREVIEW_JITTER_SCALE];
 }
 
 /** Shift projected points into the grid of samples whose rays were offset by jitter. */

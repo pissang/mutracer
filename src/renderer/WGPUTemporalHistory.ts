@@ -155,9 +155,11 @@ export class TemporalHistoryGPU {
 
   slot(frame: number) { return frame % this.capacity; }
   guideSlot(frame: number) { return frame % this.guideCapacity; }
+  jitter(frame: number): PreviewJitter | undefined { return this.jitters.get(this.slot(frame)); }
+
   /** The jitter contribution to backward motion, in top-left raster coordinates. */
   jitterMotion(current: number, source: number): PreviewJitter {
-    const from = this.jitters.get(this.slot(current)), to = this.jitters.get(this.slot(source));
+    const from = this.jitter(current), to = this.jitter(source);
     return from && to ? [from[0] - to[0], to[1] - from[1]] : [0, 0];
   }
 
