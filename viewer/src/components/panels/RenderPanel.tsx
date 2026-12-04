@@ -71,23 +71,17 @@ export function RenderPanel() {
           {(webgpu || native) && <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
             <span className="field-label">Temporal preview</span>
           </Switch>}
-          {webgpu && !native && s.temporalPreview && <>
-            <Select
-              label="Preview denoiser"
-              prefix="Denoiser"
-              value={s.temporalDenoiser}
-              disabled={!s.denoise || !s.denoiseWhileConverging}
-              options={[
-                { value: 'oidn', label: 'OIDN small' },
-                { value: 'atrous', label: 'À-trous' }
-              ]}
-              onChange={(v) => update({ temporalDenoiser: v })}
-            />
-            <Switch label="TAA" checked={s.temporalTaa} disabled={s.temporalDenoiser !== 'atrous' || !s.denoise || !s.denoiseWhileConverging}
-              onChange={(v) => update({ temporalTaa: v })}>
-              <span className="field-label">TAA</span>
-            </Switch>
-          </>}
+          {webgpu && !native && s.temporalPreview && <Select
+            label="Preview denoiser"
+            prefix="Denoiser"
+            value={s.temporalDenoiser}
+            disabled={!s.denoise || !s.denoiseWhileConverging}
+            options={[
+              { value: 'oidn', label: 'OIDN small' },
+              { value: 'atrous', label: 'À-trous + TAA' }
+            ]}
+            onChange={(v) => update({ temporalDenoiser: v })}
+          />}
         </>}
         {!webgl && <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
           <span className="field-label">Display upscale</span>

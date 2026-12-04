@@ -99,10 +99,8 @@ export interface Settings {
   previewMaxResolutionScale: number;
   /** Temporally denoise interactive frames (WebGPU). */
   temporalPreview: boolean;
-  /** Spatial filter of the WebGPU temporal preview. */
+  /** Spatial filter of the WebGPU temporal preview; à-trous runs with TAA. */
   temporalDenoiser: 'oidn' | 'atrous';
-  /** Jittered TAA after the à-trous temporal preview filter. */
-  temporalTaa: boolean;
   radianceCache: boolean;
 
   /** `-1` is the orbit camera; otherwise an index into the model's cameras. */
@@ -184,7 +182,6 @@ export const DEFAULT_SETTINGS: Settings = {
   previewMaxResolutionScale: 0.5,
   temporalPreview: false,
   temporalDenoiser: 'oidn',
-  temporalTaa: false,
   radianceCache: true,
   cameraIndex: -1,
   projection: 'perspective',
@@ -350,7 +347,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'displayUpscale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
-  'toneMapping', 'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'temporalDenoiser', 'temporalTaa', 'radianceCache'
+  'toneMapping', 'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'temporalDenoiser', 'radianceCache'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -494,7 +491,7 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   maxSamples: 'Samples', displayUpscale: 'Display upscale', resolutionScale: 'Resolution', resolutionHeight: 'Resolution',
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', temporalDenoiser: 'Preview denoiser', temporalTaa: 'Preview TAA', radianceCache: 'Radiance cache',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', temporalDenoiser: 'Preview denoiser', radianceCache: 'Radiance cache',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'

@@ -39,7 +39,7 @@ const parsers = {
   bloomIntensity: number(0), bloomThreshold: number(0), bloomRadius: number(0, 1), vignette: number(0, 1),
   output: (raw: string) => output(raw === 'shadow' ? 'final' : raw),
   aovDepthFar: number(0.01, 10000), aovPositionScale: number(0.001, 10000), aovMotionScale: number(0.01, 1000), aovIdComponent: choice('object', 'instance', 'material', 'primitive'), previewEnabled: boolean, previewMaxResolutionScale: number(Number.MIN_VALUE, 1), temporalPreview: boolean,
-  temporalDenoiser: choice('oidn', 'atrous'), temporalTaa: boolean
+  temporalDenoiser: choice('oidn', 'atrous')
 } satisfies Partial<Record<keyof Settings, Parser>>;
 
 export const URL_SETTINGS_FIELDS = Object.keys(parsers) as (keyof typeof parsers)[];

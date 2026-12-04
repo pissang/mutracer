@@ -169,8 +169,8 @@ and Native. It applies to Final output with **Interactive preview** enabled.
 With **Denoise** and **Live denoise** enabled, it also uses the filter chosen in
 **Preview denoiser** (`temporalDenoiser`): small OIDN, or on WebGPU the faster
 [à-trous filter](temporal-denoising.md#interactive-à-trous-filter), which keeps more
-noise in sharp reflections. With à-trous, **TAA** (`temporalTaa`) smooths geometric
-edges and can soften fine moving detail.
+noise in sharp reflections. À-trous runs with TAA, which smooths geometric edges
+and can soften fine moving detail.
 On Native, active DLSS Ray Reconstruction takes precedence over Temporal preview.
 
 On WebGPU, Temporal preview starts at `previewMaxResolutionScale` and can lower

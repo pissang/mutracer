@@ -2057,7 +2057,7 @@ export class WebEngine implements ViewerEngine {
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
       denoiser: !s.denoise || !s.denoiseWhileConverging ? null : atrous ? {type: 'atrous'} : {type: 'oidn', model: 'small',
         maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS},
-      taa: atrous && s.temporalTaa,
+      taa: atrous,
     };
     const temporal = this.temporal ??= new TemporalPreview(this.engine, () => this.noteTemporalPresentation());
     if (!this.prepareTemporal(temporal, config)) return false;

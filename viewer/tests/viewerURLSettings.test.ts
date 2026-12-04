@@ -84,9 +84,9 @@ describe('viewer URL settings', () => {
       .toEqual({ backgroundColor: '#aBcD12', groundedHeight: null, groundedRadius: 20, denoiseModel: 'jnlm', jnlmIterations: 3 });
   });
 
-  it('reads the temporal preview denoiser and TAA', () => {
-    expect(readURLSettings('?temporalPreview=1&temporalDenoiser=atrous&temporalTaa=true', ''))
-      .toEqual({ temporalPreview: true, temporalDenoiser: 'atrous', temporalTaa: true });
+  it('reads the temporal preview denoiser', () => {
+    expect(readURLSettings('?temporalPreview=1&temporalDenoiser=atrous', ''))
+      .toEqual({ temporalPreview: true, temporalDenoiser: 'atrous' });
     expect(readURLSettings('?temporalDenoiser=jnlm', '')).toEqual({});
   });
 
