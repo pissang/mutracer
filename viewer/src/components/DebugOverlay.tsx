@@ -174,7 +174,7 @@ function TimingDiagnostics() {
     ['GPU frame passes', gpu?.totalMs],
     temporal ? ['GPU path trace', gpu?.pathTraceMs] : ['GPU trace / sample', timing?.traceSampleMs],
   ];
-  if (temporal) rows.push(['GPU temporal window', gpu?.temporalMs], ['GPU OIDN', gpu?.oidnMs], ['GPU presentation', gpu?.presentMs]);
+  if (temporal) rows.push(['GPU temporal window', gpu?.temporalMs], ['GPU denoiser', gpu?.denoiseMs], ['GPU presentation', gpu?.presentMs]);
   return <>{rows.map(([label, ms]) => (
     <div key={label}><dt>{label}</dt><dd className="mono">{ms === undefined ? '–' : `${ms.toFixed(1)} ms`}</dd></div>
   ))}</>;

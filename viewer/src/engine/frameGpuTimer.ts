@@ -1,10 +1,10 @@
-export type GpuFrameStage = 'render' | 'temporal' | 'oidn' | 'present';
+export type GpuFrameStage = 'render' | 'temporal' | 'denoise' | 'present';
 
 export interface GpuFrameTiming {
   totalMs: number;
   pathTraceMs?: number;
   temporalMs?: number;
-  oidnMs?: number;
+  denoiseMs?: number;
   presentMs?: number;
 }
 
@@ -206,7 +206,7 @@ export class FrameGpuTimer {
         add('totalMs', start, end);
         if (pathTrace) add('pathTraceMs', start, end);
         if (stage === 'temporal') add('temporalMs', start, end);
-        if (stage === 'oidn') add('oidnMs', start, end);
+        if (stage === 'denoise') add('denoiseMs', start, end);
         if (stage === 'present') add('presentMs', start, end);
       }
       return result;
