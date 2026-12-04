@@ -422,7 +422,8 @@ export class NativeRender extends Render {
         const denoiser = dlss ? {type: 'dlss'} : temporal ? {
             type: 'temporal',
             oidn: settings.denoise && settings.denoiseWhileConverging,
-            maxTileSize: settings.oidnMaxTileSize,
+            // Temporal preview always denoises the whole image in one pass.
+            maxTileSize: 0,
             cut: this.host.temporalCut,
         } : this.remoteDenoiser;
         return {

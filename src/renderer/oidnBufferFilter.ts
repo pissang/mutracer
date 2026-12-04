@@ -6,11 +6,9 @@ import type {OwnedDenoiser} from './ownedDenoiser.js';
 import {loadOIDNNetwork} from './oidnNetwork.js';
 
 type Network = Extract<OwnedDenoiser, {kind: 'oidn'}>;
-const WHOLE_IMAGE_ALIGNMENT = 16;
-const WHOLE_IMAGE_MAX_PIXELS = 768 ** 2;
 
 interface BufferFilterCallOptions extends OIDNFilterCallOptions {
-  /** @internal Prefers whole-image inference when the model and dimensions fit. */
+  /** @internal Prefers whole-image inference for the small model without an explicit tile limit. */
   _wholeImage?: boolean;
 }
 
@@ -156,10 +154,8 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
           const guides = network.auxiliaryDenoisers
             ? await prefilter(engine, device, network.auxiliaryDenoisers, size, data.albedo!, data.normal!, jobSignal)
             : data;
-          // Bound the small model's padded activation footprint and honor explicit tile limits.
-          const wholeImage = _wholeImage && settings.model === 'small' && settings.maxTileSize === undefined &&
-            Math.ceil(width / WHOLE_IMAGE_ALIGNMENT) * Math.ceil(height / WHOLE_IMAGE_ALIGNMENT) <=
-            WHOLE_IMAGE_MAX_PIXELS / WHOLE_IMAGE_ALIGNMENT ** 2;
+          // Interactive frames run as one pass; explicit tile limits still apply.
+          const wholeImage = _wholeImage && settings.model === 'small' && settings.maxTileSize === undefined;
           const filtered = await infer(network, {color: {data: color, ...size},
             albedo: guides.albedo && {data: guides.albedo, ...size},
             normal: guides.normal && {data: guides.normal, ...size}}, jobSignal, wholeImage);

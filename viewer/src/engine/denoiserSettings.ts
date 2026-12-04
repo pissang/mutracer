@@ -14,5 +14,6 @@ export function getDenoiserOptions(s: Settings, webgpu: boolean, weightsBaseUrl:
     patchRadius: s.jnlmPatchRadius, albedoBandwidth: s.jnlmAlbedoBandwidth,
     normalBandwidth: s.jnlmNormalBandwidth, iterations: s.jnlmIterations
   } : {schedule, type: 'oidn', model: preview ? 'small' : s.denoiseModel,
-    maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl};
+    // Preview frames are small and latency-bound: denoise them as one whole image.
+    maxTileSize: preview ? undefined : s.oidnMaxTileSize || undefined, weightsBaseUrl};
 }
