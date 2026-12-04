@@ -413,7 +413,10 @@ export default class Render {
       throw new Error('Temporal push requires a completed converge call for the current accumulation.');
     }
     if (!this.converged || !this._target?.captureTemporalInput) throw new Error('Temporal push requires a converged WebGPU render.');
-    this._target.activate(); this._engine.display._configure(this); this._target.drawPostProcess();
+    this._target.activate();
+    this._engine.display._configure(this);
+    // Direct record capture uses the color and guides resolved by the final trace.
+    if (!useAovRecords) this._target.drawPostProcess();
     await this._target.captureTemporalInput(this._temporalAovs ?? [], capture, useAovRecords);
   }
   /** @internal Compose caller-owned HDR and guides through this render's captured display settings. */
