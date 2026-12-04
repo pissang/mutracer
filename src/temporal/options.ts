@@ -13,7 +13,7 @@ export type TemporalHistoryRadius = number | Readonly<{min: number; max: number}
  */
 export interface AtrousDenoiserOptions {
   type: 'atrous';
-  /** Filter passes, integer 1–5; pass `n` reaches 2^n pixels. Default `4`. */
+  /** Filter passes, integer 1–5; pass `n` reaches 2^n pixels. Default `5`. */
   iterations?: number;
   /** Scales the noise tolerance, from 0.1 through 10. Higher values remove more noise and more detail. Default `1`. */
   strength?: number;
@@ -29,7 +29,7 @@ export type TemporalSpatialDenoiser = Omit<OIDNDenoiserOptions, 'schedule'> |
   Omit<CustomDenoiserOptions, 'schedule'> | AtrousDenoiserOptions | null;
 
 /** Default settings of the interactive à-trous filter. */
-export const DEFAULT_ATROUS_OPTIONS: Readonly<Required<Omit<AtrousDenoiserOptions, 'type'>>> = Object.freeze({iterations: 4, strength: 1, specular: true});
+export const DEFAULT_ATROUS_OPTIONS: Readonly<Required<Omit<AtrousDenoiserOptions, 'type'>>> = Object.freeze({iterations: 5, strength: 1, specular: true});
 
 function normalizeAtrous(value: AtrousDenoiserOptions, mode: TemporalMode, historyRadius: number): Readonly<Required<AtrousDenoiserOptions>> {
   for (const key of Object.keys(value)) {

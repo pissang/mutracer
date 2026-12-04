@@ -84,7 +84,7 @@ const temporal = new TemporalDenoiser(engine, {
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `iterations` | `4` | Filter passes, from 1 to 5. Pass `n` reaches 2^n pixels. |
+| `iterations` | `5` | Filter passes, from 1 to 5. Pass `n` reaches 2^n pixels. |
 | `strength` | `1` | Noise tolerance, from 0.1 to 10. Higher values remove more noise and more detail. |
 | `specular` | `true` | Filters the first surface's specular reflection separately, with a radius set by roughness and reflection distance. |
 

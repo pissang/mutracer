@@ -1,4 +1,4 @@
-import type {NormalizedTemporalOptions} from './options.js';
+import {DEFAULT_ATROUS_OPTIONS, type NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
 import {temporalMaterialBytes} from '../renderer/temporalKernels.js';
 import {PREVIEW_ATROUS_PARAMS_WORDS, previewAtrousScratchBytes, previewAtrousWindowBytes} from '../renderer/previewAtrousShader.js';
@@ -78,7 +78,7 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   // Moment banks in the window plus the filter's scratch and one uniform per pass.
   const split = options.denoiser?.type === 'atrous' && options.denoiser.specular !== false;
   const atrous = options.denoiser?.type === 'atrous' && options.historyRadius.max > 0
-    ? previewAtrousWindowBytes(pixels, split) + pixels * previewAtrousScratchBytes(split) + ((options.denoiser.iterations ?? 4) + 3) * PREVIEW_ATROUS_PARAMS_WORDS * 4 : 0;
+    ? previewAtrousWindowBytes(pixels, split) + pixels * previewAtrousScratchBytes(split) + ((options.denoiser.iterations ?? DEFAULT_ATROUS_OPTIONS.iterations) + 3) * PREVIEW_ATROUS_PARAMS_WORDS * 4 : 0;
 
   const pyramidBytes = scales.reduce((sum, scale) => sum + ceilDiv(width, scale) * ceilDiv(height, scale) * 8, 0);
   const grids = gridScratchBytes(width, height);

@@ -13,10 +13,10 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('atrous denoiser options', () => {
   it('fills defaults in interactive mode', () => {
     const options = normalizeTemporalOptions({mode: 'interactive', denoiser: {type: 'atrous'}});
-    expect(options.denoiser).toEqual({type: 'atrous', iterations: 4, strength: 1, specular: true});
+    expect(options.denoiser).toEqual({type: 'atrous', iterations: 5, strength: 1, specular: true});
     expect(Object.isFrozen(options.denoiser)).toBe(true);
-    expect(normalizeTemporalOptions({mode: 'interactive', denoiser: {type: 'atrous', iterations: 5, strength: 2, specular: false}}).denoiser)
-      .toEqual({type: 'atrous', iterations: 5, strength: 2, specular: false});
+    expect(normalizeTemporalOptions({mode: 'interactive', denoiser: {type: 'atrous', iterations: 3, strength: 2, specular: false}}).denoiser)
+      .toEqual({type: 'atrous', iterations: 3, strength: 2, specular: false});
   });
 
   it('rejects offline mode, zero history and invalid values', () => {
