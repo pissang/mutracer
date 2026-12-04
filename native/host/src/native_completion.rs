@@ -238,6 +238,20 @@ impl ObservedQueue {
         #[cfg(not(target_os = "macos"))]
         false
     }
+    pub(crate) fn generation(&self) -> u64 {
+        #[cfg(target_os = "macos")]
+        if let Some(queue) = &self.queue {
+            unsafe extern "C" {
+                fn mt_native_metal_queue_generation(queue: *mut std::ffi::c_void) -> u64;
+            }
+            return unsafe {
+                mt_native_metal_queue_generation(
+                    objc2::rc::Retained::as_ptr(queue).cast_mut().cast(),
+                )
+            };
+        }
+        0
+    }
     pub(crate) fn renew(&self) -> crate::Result<()> {
         #[cfg(target_os = "macos")]
         if let Some(queue) = &self.queue {
@@ -336,6 +350,61 @@ impl Batch {
         }
         #[cfg(not(target_os = "macos"))]
         true
+    }
+    pub(crate) fn is_injected(&self) -> bool {
+        #[cfg(test)]
+        {
+            self.injected_error.is_some()
+        }
+        #[cfg(not(test))]
+        {
+            false
+        }
+    }
+    pub(crate) fn is_silent_miss_only(&self) -> bool {
+        if self.is_injected() {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
+            self.health.as_ref().is_some_and(|health| health.failed())
+                && !self
+                    .buffers
+                    .iter()
+                    .any(|buffer| buffer.status() == MTLCommandBufferStatus::Error)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.health.as_ref().is_some_and(|health| health.failed())
+        }
+    }
+    /// Renewing on real Metal GPU Hang/Timeout (code 2) as well as
+    /// SubmissionsIgnored (code 4) avoids hitting macOS's two-hang queue ban
+    /// and skips a doomed submission when a queue has already been banned.
+    pub(crate) fn needs_queue_renewal(&self) -> bool {
+        let kind = self.failure_kind();
+        if kind == FailureKind::Unrecoverable {
+            return false;
+        }
+        if kind == FailureKind::SubmissionsIgnored {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if self.is_injected() {
+                return false;
+            }
+            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
+            return self.buffers.iter().any(|buffer| {
+                buffer.status() == MTLCommandBufferStatus::Error
+                    && buffer.error().is_some_and(|error| {
+                        metal_error_renews_queue(&error.domain().to_string(), error.code())
+                    })
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
     }
     /// NSError domain/code, independent of localized descriptions and logging.
     /// An unrelated failure in the same batch always prevents replay.
@@ -539,6 +608,11 @@ fn classify_metal_error(domain: &str, code: isize) -> FailureKind {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn metal_error_renews_queue(domain: &str, code: isize) -> bool {
+    matches!((domain, code), ("MTLCommandBufferErrorDomain", 2 | 4))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,6 +670,11 @@ mod tests {
             classify_metal_error("OtherDomain", 4),
             FailureKind::Unrecoverable
         );
+        assert!(metal_error_renews_queue("MTLCommandBufferErrorDomain", 2));
+        assert!(metal_error_renews_queue("MTLCommandBufferErrorDomain", 4));
+        assert!(!metal_error_renews_queue("MTLCommandBufferErrorDomain", 1));
+        assert!(!metal_error_renews_queue("MTLCommandBufferErrorDomain", 3));
+        assert!(!metal_error_renews_queue("OtherDomain", 2));
     }
 
     #[test]
@@ -623,7 +702,11 @@ mod tests {
         first.queue.on_submitted_work_done(move || {
             tx.send(()).unwrap();
         });
+        let first_gen = first.queue.observed.generation();
+        let second_gen = second.queue.observed.generation();
         first.queue.renew().unwrap();
+        assert_eq!(first.queue.observed.generation(), first_gen + 1);
+        assert_eq!(second.queue.observed.generation(), second_gen);
         let new = submit(&first);
         let other_after = submit(&second);
         crate::GpuDevice::wait(&first.device).unwrap();

@@ -113,6 +113,21 @@ impl State {
     pub(super) fn limit(&self) -> u32 {
         self.limit
     }
+    pub(super) fn replay_limit(&self, execution_error: bool, flight_samples: u32) -> u32 {
+        if !execution_error {
+            return self.limit;
+        }
+        // After an explicit GPU execution error (such as a Metal Hang), keep
+        // replay command buffers short so slow scenes do not trip the watchdog
+        // again by packing multiple heavy samples into one buffer.
+        let conservative = match self.sample_ms {
+            Some(ms) if ms.is_finite() && ms > 0. => {
+                ((200. / ms).floor() as u32).clamp(1, DEFAULT_DISPATCHES)
+            }
+            _ => flight_samples.clamp(1, DEFAULT_DISPATCHES),
+        };
+        conservative.min(self.limit).max(1)
+    }
     #[cfg(test)]
     pub(super) fn set_limit(&mut self, limit: u32) {
         assert!([4, 8, 32].contains(&limit));
@@ -349,13 +364,21 @@ pub(super) struct Prepared {
     start: u32,
     count: u32,
     limit: u32,
+    queue_generation: u64,
     timer: Option<profiling::GpuTimer>,
     receipt: Option<crate::query_guard::Receipt>,
 }
 impl Prepared {
-    pub(super) fn matches(&self, target: &Target, start: u32, count: u32) -> bool {
+    pub(super) fn matches(
+        &self,
+        scene: &GpuScene,
+        target: &Target,
+        start: u32,
+        count: u32,
+    ) -> bool {
         self.start == start
             && self.count == count
+            && self.queue_generation == scene.gpu.queue.observed.generation()
             && self.checkpoint.captured.elapsed() < crate::query_guard::INTERVAL
             && target.sampling_batch.as_ref().is_some_and(|state| {
                 let s = state.lock().unwrap();
@@ -597,6 +620,7 @@ impl GpuScene {
                 crate::query_guard::Receipt::copy(&self.gpu, &checkpoint.flag, &mut encoder)
             })
         });
+        let queue_generation = self.gpu.queue.observed.generation();
         let command = encoder.finish();
         Some(Prepared {
             mirrored: mirror,
@@ -605,6 +629,7 @@ impl GpuScene {
             start,
             count,
             limit: state.limit,
+            queue_generation,
             timer,
             receipt,
         })
@@ -848,6 +873,27 @@ mod tests {
         assert_eq!(state.limit(), 8);
         state.observe(8, Some(160.), None, false);
         assert_eq!(state.limit(), 4);
+    }
+    #[test]
+    fn replay_limit_bounds_execution_error_batches_by_sample_cost() {
+        let mut state = automatic();
+        assert_eq!(state.replay_limit(true, 1), 1);
+        assert_eq!(state.replay_limit(true, 4), 4);
+        assert_eq!(state.replay_limit(true, 16), 4);
+
+        for _ in 0..2 {
+            state.observe(4, Some(0.4), None, false);
+        }
+        assert_eq!(state.limit(), 32);
+        assert_eq!(state.replay_limit(false, 32), 32);
+        assert_eq!(state.replay_limit(true, 32), 4);
+
+        state.observe(1, Some(80.), None, false);
+        assert_eq!(state.replay_limit(true, 4), 2);
+
+        state.observe(1, Some(300.), None, false);
+        assert_eq!(state.limit(), 4);
+        assert_eq!(state.replay_limit(true, 4), 1);
     }
     #[test]
     fn missing_timestamps_use_completed_wall_time_and_failed_work_never_enlarges_batches() {

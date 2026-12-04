@@ -2409,7 +2409,7 @@ fn advance_job(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> 
             {
                 return false;
             }
-            p.matches(t, start, count)
+            p.matches(scene, t, start, count)
         })
         .or_else(|| {
             scene.prepare_next(

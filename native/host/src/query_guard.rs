@@ -776,18 +776,51 @@ pub fn repair(
         injection.silent_sample = None;
         injection.repairs += 1;
     }
-    let begun = std::time::Instant::now();
-    let deadline = begun + crate::recovery::TIME_LIMIT;
     let checkpoint = failed
         .checkpoint
         .as_ref()
         .ok_or("Missing sampling checkpoint")?;
+    scene.gpu.loss.check()?;
+    // Ensure the lazily compiled replay pipeline is ready before starting the
+    // GPU recovery deadline so one-time shader compilation never exhausts it.
+    let compile_started = std::time::Instant::now();
+    if let Some(guard) = &target.query_guard {
+        let _ = guard.pipelines.replay();
+    }
+    let compile_ms = compile_started.elapsed().as_secs_f64() * 1000.;
+    let begun = std::time::Instant::now();
+    let deadline = begun + crate::recovery::TIME_LIMIT;
+    let execution_error = !failed.is_silent_miss_only();
+    let mut replay_limit = target
+        .sampling_batch
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .replay_limit(execution_error, end.saturating_sub(start));
     let mut retries = 0;
     let mut silent_replays = 0u32;
     let mut renewed = false;
+    let handle_retry =
+        |batch: &native_completion::Batch, retries: &mut u32, renewed: &mut bool| -> Result<()> {
+            let needs_renewal = batch.needs_queue_renewal();
+            let already_renewed = *renewed;
+            if needs_renewal {
+                scene.gpu.queue.renew()?;
+                *renewed = true;
+            }
+            *retries += 1;
+            if !batch.is_injected()
+                && *retries < crate::recovery::MAX_RETRIES
+                && (!needs_renewal || already_renewed)
+            {
+                crate::recovery::sleep_backoff(*retries, deadline);
+            }
+            Ok(())
+        };
     let result = (|| -> Result<()> {
         wait(scene, deadline)?;
-        if failed.failure_kind() == FailureKind::SubmissionsIgnored {
+        if failed.needs_queue_renewal() {
             scene.gpu.queue.renew()?;
             renewed = true;
         }
@@ -800,24 +833,13 @@ pub fn repair(
                 if restored.failure_kind() == FailureKind::Unrecoverable {
                     return Err(error);
                 }
-                if restored.failure_kind() == FailureKind::SubmissionsIgnored {
-                    scene.gpu.queue.renew()?;
-                    renewed = true;
-                }
-                retries += 1;
+                handle_retry(&restored, &mut retries, &mut renewed)?;
                 continue;
             }
             let mut cursor = checkpoint.start;
             let mut retry = false;
             while cursor < end {
-                let count = target
-                    .sampling_batch
-                    .as_ref()
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .limit()
-                    .min(end - cursor);
+                let count = replay_limit.min(end - cursor);
                 #[allow(unused_mut)]
                 let mut batch = scene.dispatch_target_checkpointed(
                     target,
@@ -841,11 +863,8 @@ pub fn repair(
                     if batch.failure_kind() == FailureKind::Unrecoverable {
                         return Err(error);
                     }
-                    if batch.failure_kind() == FailureKind::SubmissionsIgnored {
-                        scene.gpu.queue.renew()?;
-                        renewed = true;
-                    }
-                    retries += 1;
+                    replay_limit = (replay_limit / 2).max(1);
+                    handle_retry(&batch, &mut retries, &mut renewed)?;
                     retry = true;
                     break;
                 }
@@ -872,11 +891,7 @@ pub fn repair(
                     if batch.failure_kind() == FailureKind::Unrecoverable {
                         return Err(error);
                     }
-                    if batch.failure_kind() == FailureKind::SubmissionsIgnored {
-                        scene.gpu.queue.renew()?;
-                        renewed = true;
-                    }
-                    retries += 1;
+                    handle_retry(&batch, &mut retries, &mut renewed)?;
                 }
             }
         }
@@ -888,7 +903,7 @@ pub fn repair(
     }
     native_log!(
         "{}",
-        serde_json::json!({"nativeFlightRecovery":{"flight":[start,end],"checkpoint":checkpoint.start,"retries":retries,"silentReplays":silent_replays,"renewedQueue":renewed,"milliseconds":begun.elapsed().as_secs_f64()*1000.,"reason":original.to_string(),"recovered":result.is_ok(),"transactional":true,"error":result.as_ref().err().map(ToString::to_string)}})
+        serde_json::json!({"nativeFlightRecovery":{"flight":[start,end],"checkpoint":checkpoint.start,"retries":retries,"silentReplays":silent_replays,"renewedQueue":renewed,"replayLimit":replay_limit,"compileMilliseconds":compile_ms,"milliseconds":begun.elapsed().as_secs_f64()*1000.,"reason":original.to_string(),"recovered":result.is_ok(),"transactional":true,"error":result.as_ref().err().map(ToString::to_string)}})
     );
     result.map_err(|e| {
         status::fail(

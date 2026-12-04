@@ -39,11 +39,14 @@ HWRT targets. Paths below are relative to `native/host/src/`.
   it with the original sample indices, using the replay pipeline that checks
   at both ends, then reads the flag again. Pure silent misses may replay
   repeatedly within one 10-second deadline. Explicit, recoverable execution
-  errors allow at most 12 retries inside that deadline; `SubmissionsIgnored`
-  renews the observed queue. Device loss and failures that cannot be verified
-  are returned. Injected and detected misses replay byte-identically on the
-  test scene. A missed query between checks can change the image until a
-  later replay recomputes that sample.
+  errors compile the lazy replay pipeline before starting that deadline, allow
+  at most 12 retries with exponential backoff inside it, cap and halve replay
+  chunk sizes toward 1 sample per command buffer, and renew the observed queue
+  on `SubmissionsIgnored` or Metal Hang/Timeout (code 2), invalidating any
+  pre-encoded `Prepared` buffers from the replaced queue. Device loss and
+  failures that cannot be verified are returned. Injected and detected misses
+  replay byte-identically on the test scene. A missed query between checks can
+  change the image until a later replay recomputes that sample.
 - **Submission.** Each device has at most one sampling command buffer in
   flight. Short batches prepare the next buffer while the GPU runs and commit
   it once the previous one retires; long batches keep the four-dispatch

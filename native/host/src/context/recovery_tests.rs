@@ -738,3 +738,99 @@ fn cancellation_discards_prepared_work_and_a_smaller_poll_budget_wins() {
         0
     );
 }
+
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn execution_error_replay_halves_chunk_size_and_queue_renewal_invalidates_prepared() {
+    let _lock = crate::abi_test_lock();
+    let gpu = GpuDevice::with_backend(1).unwrap();
+    if gpu.info.backend != wgpu::Backend::Metal {
+        return;
+    }
+    let handle = create_with_gpu(gpu.clone(), 1).unwrap();
+    let reference = create_with_gpu(gpu.clone(), 1).unwrap();
+    let input = scene::tests::input();
+    let mut error = [0i8; 1024];
+    for context in [handle, reference] {
+        assert_eq!(
+            unsafe {
+                mt_context_commit(
+                    context,
+                    input.as_ptr(),
+                    input.len(),
+                    error.as_mut_ptr(),
+                    error.len(),
+                )
+            },
+            0
+        );
+    }
+    {
+        let mut hook = gpu.recovery_test.lock().unwrap();
+        hook.partial_sample = Some(0);
+        hook.repair_failures = 2;
+        hook.replayed_ranges.clear();
+    }
+    let job = submit(handle, 8).unwrap();
+    poll_job(job, 4).unwrap();
+    GpuDevice::wait(&gpu.device).unwrap();
+    poll_job(job, 0).unwrap();
+    assert_eq!(job_info(job).unwrap().completed_samples, 4);
+    let ranges = gpu.recovery_test.lock().unwrap().replayed_ranges.clone();
+    assert_eq!(
+        ranges,
+        vec![0..4, 0..2, 0..1, 1..2, 2..3, 3..4],
+        "execution-error replay must halve chunk size after failed retries"
+    );
+    while job_info(job).unwrap().state != JobState::Complete as u32 {
+        GpuDevice::wait(&gpu.device).unwrap();
+        poll_job(job, 4).unwrap();
+    }
+    // Queue renewal invalidates pre-encoded Prepared buffers from the old queue.
+    let job2 = submit(handle, 8).unwrap();
+    poll_job(job2, 4).unwrap();
+    let prepared_after_submit = with_registry(|registry| {
+        Ok(registry.contexts[&handle]
+            .job
+            .as_ref()
+            .unwrap()
+            .prepared
+            .is_some())
+    })
+    .unwrap();
+    assert!(prepared_after_submit);
+    GpuDevice::wait(&gpu.device).unwrap();
+    gpu.queue.renew().unwrap();
+    with_registry(|registry| {
+        let context = &registry.contexts[&handle];
+        let scene = context.scene.as_ref().unwrap();
+        let target = context.target.as_ref().unwrap();
+        let prepared = context.job.as_ref().unwrap().prepared.as_ref().unwrap();
+        assert!(
+            !prepared.matches(scene, target, 12, 4),
+            "renewed queue must invalidate pre-encoded buffers from the old queue"
+        );
+        Ok(())
+    })
+    .unwrap();
+    while job_info(job2).unwrap().state != JobState::Complete as u32 {
+        GpuDevice::wait(&gpu.device).unwrap();
+        poll_job(job2, 4).unwrap();
+    }
+    assert_eq!(
+        unsafe { mt_context_render(reference, 16, error.as_mut_ptr(), error.len()) },
+        0
+    );
+    for kind in 0..3 {
+        assert_eq!(
+            read_pixels(handle, kind).unwrap(),
+            read_pixels(reference, kind).unwrap()
+        );
+    }
+    for context in [handle, reference] {
+        assert_eq!(
+            unsafe { mt_context_destroy(context, error.as_mut_ptr(), error.len()) },
+            0
+        );
+    }
+}

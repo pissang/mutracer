@@ -66,13 +66,16 @@ impl CausticCheckpoint {
         let result = (|| -> Result<()> {
             wait()?;
             self.proof.require_success("caustic checkpoint")?;
-            let mut kind = failed.failure_kind();
-            if kind == FailureKind::Unrecoverable {
+            if failed.failure_kind() == FailureKind::Unrecoverable {
                 return Err("Retired caustic flight contains an unrecoverable command".into());
             }
+            let mut renew_next = failed.needs_queue_renewal();
+            let mut renewed = false;
             while attempts < MAX_RETRIES && Instant::now() < deadline {
-                if kind == FailureKind::SubmissionsIgnored {
+                if renew_next {
                     gpu.queue.renew()?;
+                    renewed = true;
+                    renew_next = false;
                 }
                 attempts += 1;
                 let recording = crate::native_completion::Recording::new();
@@ -92,23 +95,37 @@ impl CausticCheckpoint {
                 let restore = recording.finish();
                 wait()?;
                 let completed = match restore.require_success("caustic checkpoint restoration") {
-                    Err(error) => Err((restore.failure_kind(), error)),
+                    Err(error) => Err((
+                        restore.failure_kind(),
+                        restore.needs_queue_renewal(),
+                        restore.is_injected(),
+                        error,
+                    )),
                     Ok(()) => {
                         if let Some(cache) = target.cache_for_sample(start) {
                             cache.clear(&scene.gpu);
                         }
                         let batch = scene.dispatch_single_samples(target, start, end, None)?;
                         wait()?;
-                        batch
-                            .require_success("caustic flight replay")
-                            .map_err(|e| (batch.failure_kind(), e))
+                        batch.require_success("caustic flight replay").map_err(|e| {
+                            (
+                                batch.failure_kind(),
+                                batch.needs_queue_renewal(),
+                                batch.is_injected(),
+                                e,
+                            )
+                        })
                     }
                 };
-                if let Err((failure, error)) = completed {
+                if let Err((failure, needs_renewal, injected, error)) = completed {
                     if failure == FailureKind::Unrecoverable || attempts == MAX_RETRIES {
                         return Err(error);
                     }
-                    kind = failure;
+                    let already_renewed = renewed;
+                    renew_next = needs_renewal;
+                    if !injected && (!needs_renewal || already_renewed) {
+                        sleep_backoff(attempts, deadline);
+                    }
                     continue;
                 }
                 #[cfg(test)]
@@ -134,7 +151,6 @@ impl CausticCheckpoint {
                     return verified;
                 }
                 reference = Some(images);
-                kind = FailureKind::Retry;
             }
             Err("Caustic replay exceeded its bound".into())
         })();

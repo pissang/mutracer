@@ -14,6 +14,17 @@ const ADAPTIVE_TARGETS: usize = 26;
 pub(super) const TIME_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const MAX_RETRIES: u32 = 12;
 
+pub(super) fn backoff_delay(retries: u32) -> Duration {
+    Duration::from_millis((25u64 << retries.saturating_sub(1).min(6)).min(1000))
+}
+
+pub(super) fn sleep_backoff(retries: u32, deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if !remaining.is_zero() {
+        std::thread::sleep(backoff_delay(retries).min(remaining));
+    }
+}
+
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct Injection {
@@ -109,7 +120,7 @@ impl GpuScene {
         };
         let result = (|| -> Result<()> {
             wait()?;
-            if failed.failure_kind() == FailureKind::SubmissionsIgnored {
+            if failed.needs_queue_renewal() {
                 queue.renew()?;
                 renewed = true;
             }
@@ -198,16 +209,14 @@ impl GpuScene {
                                 return Err(error);
                             }
                             retries += 1;
-                            if batch.failure_kind() == FailureKind::SubmissionsIgnored {
+                            let needs_renewal = batch.needs_queue_renewal();
+                            let already_renewed = renewed;
+                            if needs_renewal {
                                 queue.renew()?;
                                 renewed = true;
-                            } else if !injected {
-                                let delay = Duration::from_millis(
-                                    (25u64 << (retries - 1).min(6)).min(1000),
-                                );
-                                std::thread::sleep(
-                                    delay.min(deadline.saturating_duration_since(Instant::now())),
-                                );
+                            }
+                            if !injected && (!needs_renewal || already_renewed) {
+                                sleep_backoff(retries, deadline);
                             }
                         }
                     }
@@ -238,5 +247,18 @@ impl GpuScene {
                 format!("{original}; flight repair failed: {error}"),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_delay_grows_exponentially_and_caps_at_one_second() {
+        let expected_ms = [25, 50, 100, 200, 400, 800, 1000, 1000];
+        for (index, ms) in expected_ms.into_iter().enumerate() {
+            assert_eq!(backoff_delay((index + 1) as u32), Duration::from_millis(ms));
+        }
     }
 }
