@@ -8,6 +8,21 @@ const knownAssertions = new Map([
  ['api::tests::hardware_loop_against_fresh_l0_contexts', /^[1-9]\d* HWRT image mismatches; see per-sample history above$/],
 ]);
 
+// Manual tools that replay captured inputs. The gate runs them only when every
+// input is set; a renamed tool must fail loudly instead of slipping back in.
+const manualTests = new Map([
+ ['api::offline::tests::frozen_offline_replay', ['MUTRACER_TEMPORAL_REPLAY', 'MUTRACER_TEMPORAL_OUTPUT']],
+ ['api::offline::tests::render_offline_sequence', ['MUTRACER_TEMPORAL_SCENE', 'MUTRACER_TEMPORAL_OUTPUT']],
+]);
+
+export function manualHostGpuTestSkips(listed, env) {
+ const missing = [...manualTests.keys()].filter(test => !listed.includes(test));
+ if (missing.length) throw Error(`Manual host GPU tests are no longer listed: ${missing.join(', ')}`);
+ return new Map([...manualTests]
+  .filter(([, inputs]) => inputs.some(name => !env[name]))
+  .map(([test, inputs]) => [test, `needs ${inputs.join(' and ')}`]));
+}
+
 export function hwrtLoopIterations(value = '200') {
  const iterations = Number(value);
  if (!/^\d+$/.test(value) || !Number.isSafeInteger(iterations) || iterations < 1)

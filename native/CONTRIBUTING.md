@@ -241,8 +241,12 @@ HDR negotiation and lifecycle smoke, and the packaged render/AOV and
 window-startup checks. Software or unknown adapters and missing ray-query
 support are errors. GitHub-hosted CI does not run it.
 
-- Each ignored host test runs in its own process. Other failures stop CI after
-  all ignored tests finish.
+- Each ignored host test runs in its own process. Failed tests are listed when
+  the ignored tests finish; the remaining GPU steps still run, and CI fails at
+  the end.
+- `frozen_offline_replay` and `render_offline_sequence` replay captured inputs.
+  CI skips them unless their `MUTRACER_TEMPORAL_*` input and output variables
+  are set, and lists them under `manual` in `host-gpu-tests/summary.json`.
 - On hardware Metal, the known image mismatches in
   `hardware_renders_match_fresh_l0_contexts`,
   `hardware_shared_scene_renders_match_fresh_l0_contexts` and

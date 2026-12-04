@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnCompiler} from './compiler.mjs';
-import {classifyHostGpuResult,hwrtLoopIterations} from './host-gpu-results.mjs';
+import {classifyHostGpuResult,hwrtLoopIterations,manualHostGpuTestSkips} from './host-gpu-results.mjs';
 import {gpuValidationCoverage} from './ci-gpu-summary.mjs';
 import {archiveName,executable,nativeToolchainEnv,windows} from './platform.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -150,22 +150,28 @@ if(gpuValidation){
  console.log('GPU rendering, HWRT execution and windows NOT VALIDATED (CPU-only CI).');
 }
 await joinLane(modulesLane);
+// Host GPU test failures are reported after the remaining steps have run.
+const hostGpuFailure=hostGpuTests?.failed?`Host GPU tests failed: ${hostGpuTests.results.filter(r=>r.status==='failed').map(r=>r.test).join(', ')}; see ${resolve(out,'host-gpu-tests')}`:undefined;
+if(hostGpuFailure)gpu={...gpu,validated:false,reason:hostGpuFailure};
 if(subset)gpu={...gpu,validated:false,reason:'Partial iteration run; full native CI is required'};
 const totalSeconds=seconds(ciStarted);
 console.log(`Native CI: ${totalSeconds} s`);
 const completed=new Set(checks.map(check=>check.name));
 const skippedSteps=[...steps].filter(name=>!completed.has(name));
-writeFileSync(resolve(out,'summary.json'),JSON.stringify({passed:true,validated:!subset&&gpu.validated,subset,skippedSteps,gpuTestsSkipped:hostGpuTests?.skipped??[],scriptc:'0.4.4',gpu,hostGpuTests,requiredModules:15,totalSeconds,checks},null,2)+'\n');
+writeFileSync(resolve(out,'summary.json'),JSON.stringify({passed:!hostGpuFailure,validated:!subset&&gpu.validated,subset,skippedSteps,gpuTestsSkipped:hostGpuTests?.skipped??[],scriptc:'0.4.4',gpu,hostGpuTests,requiredModules:15,totalSeconds,checks},null,2)+'\n');
+if(hostGpuFailure)throw Error(hostGpuFailure);
 
 // Each ignored test runs in its own process, so a panic cannot poison the shared
 // test lock for the rest. The HWRT loop runs fewer iterations than its default.
+// Manual replay tools without their inputs are skipped and listed in the summary.
 async function runHostGpuTests(){
  const cargo=['test','--locked','--manifest-path','native/host/Cargo.toml','--lib'];
  const started=performance.now(),logs=resolve(out,'host-gpu-tests');mkdirSync(logs,{recursive:true});
  const listing=await run('host-gpu-tests-list','cargo',[...cargo,'--','--ignored','--list','--format=terse'],{},{log:resolve(logs,'list.log')});
  const allTests=[...listing.output.matchAll(/^(\S+): test$/gm)].map(match=>match[1]);
- const tests=allTests.filter(test=>!gpuFilter||gpuFilter.test(test));
- if(!tests.length)throw Error('No ignored host GPU tests were listed.');
+ const manual=manualHostGpuTestSkips(allTests,env);
+ const tests=allTests.filter(test=>!manual.has(test)&&(!gpuFilter||gpuFilter.test(test)));
+ if(!tests.length)throw Error('No ignored host GPU tests were selected.');
  const results=[];
  if(batch){
   const log=resolve(logs,'batch.log');
@@ -183,11 +189,11 @@ async function runHostGpuTests(){
   results.push({test,...classifyHostGpuResult(test,result,gpu),seconds:result.check.seconds,log});
  }
  const failed=results.filter(r=>r.status==='failed'),open=results.filter(r=>r.status==='known-open-hwrt-failure');
- const summary={batch,filter,skipped:allTests.filter(test=>!tests.includes(test)),tests:results.length,passed:results.length-failed.length-open.length,failed:failed.length,knownOpenHwrtFailures:open.length,
+ const summary={batch,filter,skipped:allTests.filter(test=>!tests.includes(test)),manual:Object.fromEntries(manual),tests:results.length,passed:results.length-failed.length-open.length,failed:failed.length,knownOpenHwrtFailures:open.length,
   hwrtLoopIterations:loopIterations,seconds:seconds(started),results};
  writeFileSync(resolve(logs,'summary.json'),JSON.stringify(summary,null,2)+'\n');
  for(const r of open)console.log(`host-gpu-tests: known-open HWRT failure in ${r.test}: ${r.failure}`);
  console.log(`host-gpu-tests: ${summary.passed}/${summary.tests} passed, ${open.length} known-open HWRT failures (${summary.seconds} s)`);
- if(failed.length)throw Error(`Host GPU tests failed: ${failed.map(r=>r.test).join(', ')}; see ${logs}`);
+ for(const r of failed)console.log(`host-gpu-tests: FAILED ${r.test}: ${r.failure??'see '+r.log}`);
  return summary;
 }

@@ -1,5 +1,5 @@
 import {describe, expect, it} from 'vitest';
-import {classifyHostGpuResult, hwrtLoopIterations} from '../../native/scripts/host-gpu-results.mjs';
+import {classifyHostGpuResult, hwrtLoopIterations, manualHostGpuTestSkips} from '../../native/scripts/host-gpu-results.mjs';
 
 const metal = {hardware: true, backend: 'Metal'};
 const shared = 'api::tests::hardware_shared_scene_renders_match_fresh_l0_contexts';
@@ -98,5 +98,24 @@ describe('native CI HWRT loop count', () => {
  it.each(['0', '-1', '', ' ', '200oops', '1.5', 'NaN', 'Infinity', '1e3', '9007199254740992'])
  ('rejects invalid configuration %j before running tests', value => {
   expect(() => hwrtLoopIterations(value)).toThrow('MT_LOOP_ITERATIONS must be a positive safe integer');
+ });
+});
+
+describe('native CI manual replay tests', () => {
+ const replay = 'api::offline::tests::frozen_offline_replay';
+ const sequence = 'api::offline::tests::render_offline_sequence';
+ const listed = [shared, replay, sequence];
+
+ it('skips each replay tool until all of its inputs are set', () => {
+  expect([...manualHostGpuTestSkips(listed, {}).keys()]).toEqual([replay, sequence]);
+  const skips = manualHostGpuTestSkips(listed, {MUTRACER_TEMPORAL_REPLAY: '/in', MUTRACER_TEMPORAL_OUTPUT: '/out'});
+  expect([...skips.keys()]).toEqual([sequence]);
+  expect(skips.get(sequence)).toBe('needs MUTRACER_TEMPORAL_SCENE and MUTRACER_TEMPORAL_OUTPUT');
+  expect(manualHostGpuTestSkips(listed, {MUTRACER_TEMPORAL_REPLAY: '/in', MUTRACER_TEMPORAL_SCENE: '/s',
+   MUTRACER_TEMPORAL_OUTPUT: '/out'}).size).toBe(0);
+ });
+
+ it('fails when a replay tool is no longer listed', () => {
+  expect(() => manualHostGpuTestSkips([shared, replay], {})).toThrow(sequence);
  });
 });
