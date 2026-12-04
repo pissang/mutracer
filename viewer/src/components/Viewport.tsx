@@ -223,6 +223,7 @@ function Credit() {
     <div className="credit">
       {model.sourceUrl ? <a href={model.sourceUrl} target="_blank" rel="noreferrer">{model.credit}</a> : model.credit}
       {preset?.licenseUrl && <> · <a href={preset.licenseUrl} target="_blank" rel="noreferrer">{preset.license}</a></>}
+      {preset?.category === 'research' && <> · <a href={preset.sourceUrl} target="_blank" rel="noreferrer">glTF by ErfanMo77</a></>}
       {preset?.attributionUrl && <> · <a href={preset.attributionUrl} target="_blank" rel="noreferrer">Credits &amp; changes</a></>}
     </div>
   );

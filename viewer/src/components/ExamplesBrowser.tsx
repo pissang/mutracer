@@ -73,7 +73,7 @@ function ExamplesBrowser({ onChoose }: { onChoose?: () => void }) {
       {(['models', 'research'] as const).map((category) => (
         <TabPanel key={category} id={category}>
           {category === 'research' && <p className="hint example-note">
-            <a href={RESEARCH_SCENES_SOURCE} target="_blank" rel="noopener noreferrer">glTF Research Scenes ↗</a>
+            <a href={RESEARCH_SCENES_SOURCE} target="_blank" rel="noopener noreferrer">glTF conversions by ErfanMo77 ↗</a>
             {' · '}Original scene lighting; large scenes need more memory.
           </p>}
           <ExamplesGrid>
@@ -88,7 +88,8 @@ function ExamplesBrowser({ onChoose }: { onChoose?: () => void }) {
                   </div>
                 </button>
                 {category === 'research' && <div className="ex-links">
-                  <a href={preset.sourceUrl} target="_blank" rel="noopener noreferrer" aria-label={`${preset.name} source`}>Source ↗</a>
+                  <a href={preset.originalSceneUrl} target="_blank" rel="noopener noreferrer">{preset.credit}</a>
+                  <a href={preset.sourceUrl} target="_blank" rel="noopener noreferrer" aria-label={`${preset.name} glTF source`}>glTF ↗</a>
                   <a href={preset.licenseUrl} target="_blank" rel="noopener noreferrer" aria-label={`${preset.name} license`}>License ↗</a>
                 </div>}
               </div>

@@ -227,23 +227,27 @@ for (const preset of MODEL_PRESETS) {
     const credits = document.createElement('div');
     credits.className = 'card-credits';
     const author = document.createElement('a');
-    author.href = preset.sourceUrl;
+    author.href = preset.originalSceneUrl ?? preset.sourceUrl;
     author.textContent = preset.credit;
     const terms = document.createElement('a');
     terms.href = preset.licenseUrl;
     terms.textContent = preset.license;
-    for (const link of [author, terms]) {
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-    }
     credits.append(author, terms);
+    if (preset.category === 'research') {
+      const conversion = document.createElement('a');
+      conversion.href = preset.sourceUrl;
+      conversion.textContent = 'glTF by ErfanMo77';
+      credits.append(conversion);
+    }
     if (preset.attributionUrl) {
       const details = document.createElement('a');
       details.href = preset.attributionUrl;
       details.textContent = 'Credits & changes';
-      details.target = '_blank';
-      details.rel = 'noopener noreferrer';
       credits.append(details);
+    }
+    for (const link of credits.querySelectorAll('a')) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
     }
     li.append(credits);
   }

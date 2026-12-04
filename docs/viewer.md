@@ -3,8 +3,9 @@
 Open **Examples → MuTracer collection** for models curated for this viewer, or
 **Examples → glTF Research Scenes** for the independently maintained
 [glTF Research Scenes](https://github.com/ErfanMo77/gltf-research-scenes) collection.
-Scenes download on demand from GitHub; cards show approximate download sizes
-and link to each scene's source and license. Large scenes need more memory.
+Research scenes download on demand from GitHub. Their cards show approximate
+download sizes and link to the author credit, glTF conversion and license.
+Large scenes need more memory.
 glTF Research Scenes load with **Ground shadow** off; you can enable it in Lighting.
 
 On desktop, choose **Pin to right panel** in Examples to keep the collection

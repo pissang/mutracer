@@ -383,6 +383,25 @@ describe('imported camera choice', () => {
     expect(useViewer.getState().settings.groundShadow).toBe(false);
     expect(useViewer.getState().toast).toBeNull();
   });
+
+  it('refreshes the author credit for a cached research scene', async () => {
+    const viewer = engine();
+    const data = model(0);
+    const saved: CachedModel = {
+      id: 'preset:research-breakfast-room',
+      meta: {
+        name: data.name,
+        presetId: 'research-breakfast-room',
+        credit: 'Wig42 · glTF conversion: ErfanMo77',
+        sourceUrl: 'https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/breakfast-room'
+      }
+    };
+    await viewer.load(data.name, async () => data, saved.meta, saved, false);
+    expect(useViewer.getState().model).toMatchObject({
+      credit: 'Breakfast Room · Wig42',
+      sourceUrl: 'https://blendswap.com/blend/13363'
+    });
+  });
 });
 
 describe('initial link and preset precedence',()=>{

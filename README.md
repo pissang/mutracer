@@ -104,51 +104,52 @@ Click a preview to path trace the scene in the browser.
 
 ### glTF Research Scenes
 
-Reference previews and glTF conversions by [ErfanMo77](https://github.com/ErfanMo77/gltf-research-scenes).
+Most scenes come from [Benedikt Bitterli’s Rendering Resources](https://benedikt-bitterli.me/resources/).
+Reference previews and glTF conversions are by [ErfanMo77](https://github.com/ErfanMo77/gltf-research-scenes).
 
 <table>
   <tr>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-breakfast-room"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/breakfast-room/breakfast_room_thumbnail.png" alt="Breakfast Room" width="200" /></a><br />
       Breakfast Room<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/breakfast-room">Wig42</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/breakfast-room/source/LICENSE.txt">CC BY 3.0</a></sub>
+      <sub><a href="https://blendswap.com/blend/13363">Wig42</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/breakfast-room/source/LICENSE.txt">CC BY 3.0</a></sub>
     </td>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-bathroom2"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/bathroom2/bathroom2_thumbnail.png" alt="Bathroom 2" width="200" /></a><br />
       Bathroom 2<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/bathroom2">nacimus</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/bathroom2/source/LICENSE.txt">CC BY 3.0</a></sub>
+      <sub><a href="https://blendswap.com/blend/12584">nacimus</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/bathroom2/source/LICENSE.txt">CC BY 3.0</a></sub>
     </td>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-classroom2"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/classroom2/classroom2_thumbnail.png" alt="Classroom 2" width="200" /></a><br />
       Classroom 2<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/classroom2">Christophe Seux</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/classroom2/source/LICENSE.txt">CC0</a></sub>
+      <sub><a href="https://www.blender.org/download/demo-files/">Christophe Seux</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/classroom2/source/LICENSE.txt">CC0</a></sub>
     </td>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-living-room"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/living-room/living_room_thumbnail.png" alt="Living Room" width="200" /></a><br />
       Living Room<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/living-room">Wig42</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/living-room/source/LICENSE.txt">CC BY 3.0</a></sub>
+      <sub><a href="https://blendswap.com/blend/13552">Wig42</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/living-room/source/LICENSE.txt">CC BY 3.0</a></sub>
     </td>
   </tr>
   <tr>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-house"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/house/house_thumbnail.png" alt="House" width="200" /></a><br />
       House<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/house">Benedikt Bitterli</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/house/source/LICENSE.txt">CC0</a></sub>
+      <sub><a href="https://blendswap.com/blend/12687">MrChimp2313</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/house/source/LICENSE.txt">CC0</a></sub>
     </td>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-glass-of-water"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/glass-of-water/glass_of_water_thumbnail.png" alt="Glass of Water" width="200" /></a><br />
       Glass of Water<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/glass-of-water">aXel</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/glass-of-water/source/LICENSE.txt">CC0</a></sub>
+      <sub><a href="https://benedikt-bitterli.me/resources/">aXel</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/glass-of-water/source/LICENSE.txt">CC0</a></sub>
     </td>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-spaceship"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/spaceship/spaceship_thumbnail.png" alt="Spaceship" width="200" /></a><br />
       Spaceship<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/spaceship">thecali</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/spaceship/source/LICENSE.txt">CC0</a></sub>
+      <sub><a href="https://blendswap.com/blend/13489">thecali</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/spaceship/source/LICENSE.txt">CC0</a></sub>
     </td>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=research-veach-mis"><img src="https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/ad46a7ecb3c8b0874d58aae93df69be5d51e960a/scenes/veach-mis/veach_mis_thumbnail.png" alt="Veach MIS" width="200" /></a><br />
       Veach MIS<br />
-      <sub><a href="https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/veach-mis">Eric Veach / Benedikt Bitterli</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/veach-mis/source/LICENSE.txt">CC0</a></sub>
+      <sub><a href="https://graphics.stanford.edu/papers/veach_thesis/">Eric Veach (original) · Benedikt Bitterli (recreation)</a> · <a href="https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/veach-mis/source/LICENSE.txt">CC0</a></sub>
     </td>
   </tr>
 </table>

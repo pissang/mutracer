@@ -420,8 +420,7 @@ export class WebEngine implements ViewerEngine {
 
   async loadPreset(id: string, restoreCamera = false) {
     const preset = MODEL_PRESETS.find((p) => p.id === id) ?? MODEL_PRESETS[0];
-    // CC-BY models are credited in the viewport; CC0 ones only in the Examples menu.
-    const meta = { presetId: preset.id, credit: preset.license !== 'CC0' ? `${preset.name} · ${preset.credit}` : null, sourceUrl: preset.sourceUrl };
+    const meta = { presetId: preset.id, credit: null, sourceUrl: preset.sourceUrl };
     const restored = restoreCamera ? { id: `preset:${preset.id}`, meta: { name: preset.name, ...meta } } : undefined;
     return this.load(preset.name, async (progress, signal) => {
       const model = preset.url ? await loadModelFromURL(preset.url, progress, signal, this.modelBackend) : createProceduralModel(preset.id);
@@ -523,6 +522,12 @@ export class WebEngine implements ViewerEngine {
     this.materialXDefaults = edits ? null : model.materialX ?? null;
     const cameraRestored = restored ? this.restoreCamera(id) : false;
     const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
+    // Use current credits when reopening a cached example.
+    const modelMeta = preset ? {
+      ...meta,
+      credit: preset.license === 'CC0' ? null : `${preset.name} · ${preset.credit}`,
+      sourceUrl: preset.originalSceneUrl ?? preset.sourceUrl
+    } : meta;
     const researchScene = preset?.category === 'research';
     // A saved view marks a reopened scene, unless a bare link asks for the example itself.
     const reopened = cameraRestored && !this.bareLink;
@@ -561,7 +566,7 @@ export class WebEngine implements ViewerEngine {
     this.materials.modelId = id;
     if (!edits) void clearMaterialEdits();
     set({
-      model: { name, ...meta },
+      model: { name, ...modelMeta },
       loading: { name, stage: 'bvh', loaded: 0, total: 0 }
     });
     this.awaitingFirstSample = true;
@@ -570,7 +575,7 @@ export class WebEngine implements ViewerEngine {
     writeHash(this.settings, meta.presetId);
     this.saveCamera();
     if (persist) {
-      if (model.source || meta.presetId) await saveModelCache({ id, meta: { name, ...meta }, source: model.source });
+      if (model.source || meta.presetId) await saveModelCache({ id, meta: { name, ...modelMeta }, source: model.source });
       else await clearModelCache();
     }
     return true;

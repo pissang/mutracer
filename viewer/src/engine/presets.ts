@@ -20,8 +20,9 @@ export interface ModelPreset {
   license: 'CC0' | 'CC-BY 3.0' | 'CC-BY 4.0' | 'CC-BY-NC 4.0' | 'CC-BY-NC-SA 4.0' | 'Mixed (see source)';
   licenseUrl?: string;
   attributionUrl?: string;
+  originalSceneUrl?: string;
   nonCommercial?: boolean;
-  /** Author attribution shown in the viewport for assets requiring credit. */
+  /** Author attribution for the example. */
   credit: string;
   sourceUrl: string;
   sizeMB?: number;

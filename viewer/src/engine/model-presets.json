@@ -310,7 +310,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/breakfast-room/gltf/breakfast_room_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/breakfast-room/breakfast_room_thumbnail.png",
-    "credit": "Wig42 · glTF conversion: ErfanMo77",
+    "credit": "Wig42",
+    "originalSceneUrl": "https://blendswap.com/blend/13363",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/breakfast-room",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/breakfast-room/source/LICENSE.txt"
   },
@@ -323,7 +324,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/bathroom/gltf/bathroom_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/bathroom/bathroom_thumbnail.png",
-    "credit": "Mareck · glTF conversion: ErfanMo77",
+    "credit": "Mareck",
+    "originalSceneUrl": "https://blendswap.com/blend/13303",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/bathroom",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/bathroom/source/LICENSE.txt"
   },
@@ -336,7 +338,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/bathroom2/gltf/bathroom2_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/bathroom2/bathroom2_thumbnail.png",
-    "credit": "nacimus · glTF conversion: ErfanMo77",
+    "credit": "nacimus",
+    "originalSceneUrl": "https://blendswap.com/blend/12584",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/bathroom2",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/bathroom2/source/LICENSE.txt"
   },
@@ -349,7 +352,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/bmw-m6/gltf/bmw_m6_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/bmw-m6/bmw_m6_thumbnail.png",
-    "credit": "tyrant monkey · glTF conversion: ErfanMo77",
+    "credit": "tyrant monkey",
+    "originalSceneUrl": "https://blendswap.com/blend/2164",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/bmw-m6",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/bmw-m6/source/BLENDSWAP_LICENSE.txt"
   },
@@ -362,7 +366,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/classroom/gltf/classroom_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/classroom/classroom_thumbnail.png",
-    "credit": "NovaZeeke · glTF conversion: ErfanMo77",
+    "credit": "NovaZeeke (NovaAshbell)",
+    "originalSceneUrl": "https://blendswap.com/blend/13632",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/classroom",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/classroom/source/LICENSE.txt"
   },
@@ -375,7 +380,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/classroom2/gltf/classroom2.glb",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/classroom2/classroom2_thumbnail.png",
-    "credit": "Christophe Seux · glTF conversion: ErfanMo77",
+    "credit": "Christophe Seux",
+    "originalSceneUrl": "https://www.blender.org/download/demo-files/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/classroom2",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/classroom2/source/LICENSE.txt"
   },
@@ -388,7 +394,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/coffee-maker/gltf/coffee_maker_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/coffee-maker/coffee_maker_thumbnail.png",
-    "credit": "cekuhnen · glTF conversion: ErfanMo77",
+    "credit": "cekuhnen",
+    "originalSceneUrl": "https://blendswap.com/blend/16368",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/coffee-maker",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/coffee-maker/source/LICENSE.txt"
   },
@@ -401,7 +408,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/cornell-box/gltf/cornell_box_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/cornell-box/cornell_box_thumbnail.png",
-    "credit": "Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Cornell University Program of Computer Graphics (original) · Benedikt Bitterli (recreation)",
+    "originalSceneUrl": "https://bowers.cornell.edu/cornell-box",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/cornell-box",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/cornell-box/source/LICENSE.txt"
   },
@@ -414,7 +422,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/cornell-caustic/gltf/cornell_caustic_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/cornell-caustic/cornell_caustic_thumbnail.png",
-    "credit": "Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Benedikt Bitterli",
+    "originalSceneUrl": "https://benedikt-bitterli.me/resources/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/cornell-caustic",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/cornell-caustic/source/LICENSE.txt"
   },
@@ -427,7 +436,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/dragon/gltf/dragon_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/dragon/dragon_thumbnail.png",
-    "credit": "Delatronic · glTF conversion: ErfanMo77",
+    "credit": "Delatronic",
+    "originalSceneUrl": "https://blendswap.com/blend/15891",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/dragon",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/dragon/source/LICENSE.txt"
   },
@@ -440,7 +450,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/glass-of-water/gltf/glass_of_water_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/glass-of-water/glass_of_water_thumbnail.png",
-    "credit": "aXel · glTF conversion: ErfanMo77",
+    "credit": "aXel",
+    "originalSceneUrl": "https://benedikt-bitterli.me/resources/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/glass-of-water",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/glass-of-water/source/LICENSE.txt"
   },
@@ -453,7 +464,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/house/gltf/house_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/house/house_thumbnail.png",
-    "credit": "Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "MrChimp2313",
+    "originalSceneUrl": "https://blendswap.com/blend/12687",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/house",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/house/source/LICENSE.txt"
   },
@@ -466,7 +478,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/kitchen/gltf/kitchen_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/kitchen/kitchen_thumbnail.png",
-    "credit": "Jay-Artist · glTF conversion: ErfanMo77",
+    "credit": "Jay-Artist",
+    "originalSceneUrl": "https://blendswap.com/blend/5156",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/kitchen",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/kitchen/source/LICENSE.txt"
   },
@@ -479,7 +492,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/lamp/gltf/lamp_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/lamp/lamp_thumbnail.png",
-    "credit": "UP3D · glTF conversion: ErfanMo77",
+    "credit": "UP3D",
+    "originalSceneUrl": "https://blendswap.com/blend/6885",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/lamp",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/lamp/source/LICENSE.txt"
   },
@@ -492,7 +506,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/living-room/gltf/living_room_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/living-room/living_room_thumbnail.png",
-    "credit": "Wig42 · glTF conversion: ErfanMo77",
+    "credit": "Wig42",
+    "originalSceneUrl": "https://blendswap.com/blend/13552",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/living-room",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/living-room/source/LICENSE.txt"
   },
@@ -505,7 +520,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/living-room-2/gltf/living_room_2_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/living-room-2/living_room_2_thumbnail.png",
-    "credit": "Jay-Artist · glTF conversion: ErfanMo77",
+    "credit": "Jay-Artist",
+    "originalSceneUrl": "https://blendswap.com/blend/5014",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/living-room-2",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/living-room-2/source/LICENSE.txt"
   },
@@ -518,7 +534,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/material-testball/gltf/material_testball_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/material-testball/material_testball_thumbnail.png",
-    "credit": "Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Benedikt Bitterli (scene) · Bernhard Vogl (HDRI)",
+    "originalSceneUrl": "https://benedikt-bitterli.me/resources/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/material-testball",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/material-testball/source/LICENSE.txt"
   },
@@ -531,7 +548,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/modern-hall/gltf/modern_hall_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/modern-hall/modern_hall_thumbnail.png",
-    "credit": "NewSee2l035 · glTF conversion: ErfanMo77",
+    "credit": "NewSee2l035",
+    "originalSceneUrl": "https://blendswap.com/blend/6304",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/modern-hall",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/modern-hall/source/LICENSE.txt"
   },
@@ -544,7 +562,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/pontiac-gto/gltf/pontiac_gto_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/pontiac-gto/pontiac_gto_thumbnail.png",
-    "credit": "thecali · glTF conversion: ErfanMo77",
+    "credit": "thecali",
+    "originalSceneUrl": "https://blendswap.com/blend/13575",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/pontiac-gto",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/pontiac-gto/source/LICENSE.txt"
   },
@@ -557,7 +576,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/spaceship/gltf/spaceship_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/spaceship/spaceship_thumbnail.png",
-    "credit": "thecali · glTF conversion: ErfanMo77",
+    "credit": "thecali",
+    "originalSceneUrl": "https://blendswap.com/blend/13489",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/spaceship",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/spaceship/source/LICENSE.txt"
   },
@@ -570,7 +590,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/staircase/gltf/staircase_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/staircase/staircase_thumbnail.png",
-    "credit": "Wig42 · glTF conversion: ErfanMo77",
+    "credit": "Wig42",
+    "originalSceneUrl": "https://blendswap.com/blend/14449",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/staircase",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/staircase/source/LICENSE.txt"
   },
@@ -583,7 +604,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/teapot/gltf/teapot_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/teapot/teapot_thumbnail.png",
-    "credit": "Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Martin Newell (model) · Benedikt Bitterli (scene) · Bernhard Vogl (HDRI)",
+    "originalSceneUrl": "https://attheu.utah.edu/uncategorized/the-utah-teapots-50-year-journey/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/teapot",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/teapot/source/LICENSE.txt"
   },
@@ -596,7 +618,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/teapot-full/gltf/teapot_full_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/teapot-full/teapot_full_thumbnail.png",
-    "credit": "Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Martin Newell (model) · Benedikt Bitterli (scene) · Bernhard Vogl (HDRI)",
+    "originalSceneUrl": "https://attheu.utah.edu/uncategorized/the-utah-teapots-50-year-journey/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/teapot-full",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/teapot-full/source/LICENSE.txt"
   },
@@ -609,7 +632,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/veach-ajar/gltf/veach_ajar_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/veach-ajar/veach_ajar_thumbnail.png",
-    "credit": "Eric Veach / Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Eric Veach (original) · Benedikt Bitterli (recreation)",
+    "originalSceneUrl": "https://graphics.stanford.edu/papers/veach_thesis/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/veach-ajar",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/veach-ajar/source/LICENSE.txt"
   },
@@ -622,7 +646,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/veach-bidir/gltf/veach_bidir_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/veach-bidir/veach_bidir_thumbnail.png",
-    "credit": "Eric Veach / Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Eric Veach (original) · Benedikt Bitterli (recreation)",
+    "originalSceneUrl": "https://graphics.stanford.edu/papers/veach_thesis/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/veach-bidir",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/veach-bidir/source/LICENSE.txt"
   },
@@ -635,7 +660,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/veach-mis/gltf/veach_mis_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/veach-mis/veach_mis_thumbnail.png",
-    "credit": "Eric Veach / Benedikt Bitterli · glTF conversion: ErfanMo77",
+    "credit": "Eric Veach (original) · Benedikt Bitterli (recreation)",
+    "originalSceneUrl": "https://graphics.stanford.edu/papers/veach_thesis/",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/veach-mis",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/veach-mis/source/LICENSE.txt"
   },
@@ -648,7 +674,8 @@
     "category": "research",
     "url": "https://raw.githubusercontent.com/ErfanMo77/gltf-research-scenes/main/scenes/vintage-car/gltf/vintage_car_extended.gltf",
     "thumbnail": "https://media.githubusercontent.com/media/ErfanMo77/gltf-research-scenes/main/scenes/vintage-car/vintage_car_thumbnail.png",
-    "credit": "piopis · glTF conversion: ErfanMo77",
+    "credit": "piopis (model) · Bernhard Vogl (HDRI)",
+    "originalSceneUrl": "https://blendswap.com/blend/14205",
     "sourceUrl": "https://github.com/ErfanMo77/gltf-research-scenes/tree/main/scenes/vintage-car",
     "licenseUrl": "https://github.com/ErfanMo77/gltf-research-scenes/blob/main/scenes/vintage-car/source/LICENSE.txt"
   }
