@@ -2051,11 +2051,13 @@ export class WebEngine implements ViewerEngine {
     }
     const s = this.settings, resolution = this.temporalResolution;
     resolution.setMaxScale(s.previewMaxResolutionScale);
+    const atrous = s.denoise && s.denoiseWhileConverging && s.temporalDenoiser === 'atrous';
     const config: TemporalPreviewConfig = {
       resolutionScale: resolution.scale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
-      denoiser: s.denoise && s.denoiseWhileConverging ? {type: 'oidn', model: 'small',
-        maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS} : null,
+      denoiser: !s.denoise || !s.denoiseWhileConverging ? null : atrous ? {type: 'atrous'} : {type: 'oidn', model: 'small',
+        maxTileSize: s.oidnMaxTileSize || undefined, weightsBaseUrl: OIDN_WEIGHTS},
+      taa: atrous && s.temporalTaa,
     };
     const temporal = this.temporal ??= new TemporalPreview(this.engine, () => this.noteTemporalPresentation());
     if (!this.prepareTemporal(temporal, config)) return false;

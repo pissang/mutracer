@@ -84,6 +84,12 @@ describe('viewer URL settings', () => {
       .toEqual({ backgroundColor: '#aBcD12', groundedHeight: null, groundedRadius: 20, denoiseModel: 'jnlm', jnlmIterations: 3 });
   });
 
+  it('reads the temporal preview denoiser and TAA', () => {
+    expect(readURLSettings('?temporalPreview=1&temporalDenoiser=atrous&temporalTaa=true', ''))
+      .toEqual({ temporalPreview: true, temporalDenoiser: 'atrous', temporalTaa: true });
+    expect(readURLSettings('?temporalDenoiser=jnlm', '')).toEqual({});
+  });
+
   it('keeps HDR and render settings in share links and removes stale query overrides', async () => {
     vi.stubGlobal('location', new URL('https://viewer.example.com/viewer/?webgl&campaign=hdr&hdrOutputEnabled=true#model=spheres'));
     const { DEFAULT_SETTINGS, writeHash } = await import('../src/store');
