@@ -910,9 +910,20 @@ impl Drop for DenoisedImage {
         }
     }
 }
+/// Color space the built-in OIDN filter reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DenoiseDomain {
+    /// The SDK contract: unmodified scene-linear HDR.
+    #[default]
+    SceneLinear,
+    /// Scene-linear HDR with isolated peaks limited first, as in the browser.
+    GuardedSceneLinear,
+    /// The composed display-linear image, kept for viewer A/B comparisons.
+    Display,
+}
 #[derive(Default)]
 struct Denoise {
-    display: bool,
+    domain: DenoiseDomain,
     options: Option<DenoiserOptions>,
     custom: super::custom_denoise::Filter,
     custom_aovs: u32,
@@ -1197,7 +1208,7 @@ pub(super) fn invalidate_display_denoisers(state: &mut State) {
     for render in state
         .renders
         .values_mut()
-        .filter(|r| r.denoise.display && r.denoise.options.is_some())
+        .filter(|r| r.denoise.domain == DenoiseDomain::Display && r.denoise.options.is_some())
     {
         // Keep one inference in flight while color controls move. Its settings
         // stamp rejects obsolete output; dropping it here could queue one job per UI tick.
@@ -2311,7 +2322,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     .map_err(|e| format!("{e:#}"))?,
                 );
             }
-            if render.denoise.display {
+            if render.denoise.domain == DenoiseDomain::Display {
                 let settings = state.display.settings.composition();
                 let capture = render.capture.as_mut().ok_or("Missing display snapshot")?;
                 let inputs = capture
@@ -2338,11 +2349,12 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 .gpu_filter
                 .as_mut()
                 .unwrap()
-                .submit(
+                .submit_hdr(
                     &state.gpu,
                     [&sources[0], &sources[1], &sources[2]],
                     render.samples,
                     flat,
+                    render.denoise.domain == DenoiseDomain::GuardedSceneLinear,
                 )
                 .map_err(|e| format!("{e:#}"))?;
             Ok(DenoisedImage::Gpu { pixels, preview })
@@ -2646,11 +2658,13 @@ fn interactive_filter(
                 options.max_tile_size,
             )?);
         }
-        render.denoise.gpu_filter.as_mut().unwrap().submit(
+        // Viewer-only path: guard peaks like the browser and the final render.
+        render.denoise.gpu_filter.as_mut().unwrap().submit_hdr(
             gpu,
             [&color, &albedo, &normal],
             1,
             flat,
+            true,
         )?
     } else {
         let retained = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -3074,13 +3088,19 @@ impl Render {
     /// oidn-webgpu reuses its resources while weights, tiling and size stay the same.
     /// Entering or leaving OIDN restarts accumulation at the next update or render.
     pub fn set_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
-        self.set_denoiser_domain(options, false)
+        self.set_denoiser_domain(options, DenoiseDomain::SceneLinear)
     }
     // Viewer-only plumbing; the installed SDK keeps its HDR denoiser contract.
     #[cfg(any(test, feature = "viewer-support"))]
     #[doc(hidden)]
     pub fn set_viewer_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
-        self.set_denoiser_domain(options, true)
+        self.set_denoiser_domain(options, DenoiseDomain::GuardedSceneLinear)
+    }
+    // Filters the composed display image instead; kept for A/B comparisons.
+    #[cfg(any(test, feature = "viewer-support"))]
+    #[doc(hidden)]
+    pub fn set_viewer_display_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
+        self.set_denoiser_domain(options, DenoiseDomain::Display)
     }
 
     #[cfg(any(test, feature = "viewer-support"))]
@@ -3132,9 +3152,13 @@ impl Render {
         })
     }
 
-    fn set_denoiser_domain(&self, options: Option<DenoiserOptions>, display: bool) -> Result<()> {
+    fn set_denoiser_domain(
+        &self,
+        options: Option<DenoiserOptions>,
+        domain: DenoiseDomain,
+    ) -> Result<()> {
         if let Some(options) = &options {
-            if display && options.backend != DENOISE_OIDN_WEBGPU {
+            if domain != DenoiseDomain::SceneLinear && options.backend != DENOISE_OIDN_WEBGPU {
                 return Err(error(
                     Status::InvalidArgument,
                     "Viewer display denoising requires oidn-webgpu",
@@ -3158,7 +3182,7 @@ impl Render {
             if render.denoise.custom.0.is_none()
                 && render.denoise.interactive.is_none()
                 && render.denoise.options == options
-                && render.denoise.display == display
+                && render.denoise.domain == domain
             {
                 return Ok(());
             }
@@ -3181,7 +3205,7 @@ impl Render {
             };
             render.denoiser_revision += 1;
             render.denoise = Denoise {
-                display,
+                domain,
                 options,
                 filter,
                 gpu_filter,
@@ -4178,7 +4202,7 @@ impl Render {
                         return Ok(Image {
                             width,
                             height,
-                            data: if render.denoise.display {
+                            data: if render.denoise.domain == DenoiseDomain::Display {
                                 pixels
                             } else {
                                 flip_rows(&pixels, width, height)

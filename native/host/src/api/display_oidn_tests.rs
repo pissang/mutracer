@@ -153,7 +153,7 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
     let before = engine.display().read_rgba8(&render).unwrap().2;
     save("before-hdr-oidn", &before, size, &hdr_filtered);
     render
-        .set_denoiser_domain(Some(options.clone()), true)
+        .set_viewer_display_denoiser(Some(options.clone()))
         .unwrap();
     finish_filter(&render);
     let display_filtered = render.read_pixels(PixelKind::Denoised).unwrap().data;
@@ -219,6 +219,21 @@ fn viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr() {
     );
     assert_eq!(raw, render.read_pixels(PixelKind::Hdr).unwrap().data);
     assert_eq!(render.samples(), 1);
+    // The viewer filters guarded scene-linear HDR and contains the spread too.
+    engine
+        .display()
+        .set_settings(DisplaySettings::default())
+        .unwrap();
+    render.set_viewer_denoiser(Some(options.clone())).unwrap();
+    finish_filter(&render);
+    let guarded = engine.display().read_rgba8(&render).unwrap().2;
+    save("after-guarded-hdr-oidn", &guarded, size, &[]);
+    let guarded_count = bright_near(&guarded, size, center);
+    assert!(
+        guarded_count * 20 < counts[0],
+        "Guarded HDR OIDN spread remains: {guarded_count} of {}",
+        counts[0]
+    );
     // Switching back to the unchanged SDK API returns the same HDR result.
     render.set_denoiser(Some(options)).unwrap();
     finish_filter(&render);
@@ -330,7 +345,7 @@ fn viewer_display_oidn_models_keep_alpha_and_reject_stale_color_settings() {
     )
     .unwrap();
     render
-        .set_viewer_denoiser(Some(DenoiserOptions {
+        .set_viewer_display_denoiser(Some(DenoiserOptions {
             backend: DENOISE_OIDN_WEBGPU,
             max_tile_size: 512,
             ..Default::default()
@@ -349,15 +364,12 @@ fn viewer_display_oidn_models_keep_alpha_and_reject_stale_color_settings() {
     .enumerate()
     {
         render
-            .set_denoiser_domain(
-                Some(DenoiserOptions {
-                    backend: DENOISE_OIDN_WEBGPU,
-                    library: name.map(|n| weights.join(n)),
-                    max_tile_size: if index == 1 { 16 } else { 512 },
-                    ..Default::default()
-                }),
-                true,
-            )
+            .set_viewer_display_denoiser(Some(DenoiserOptions {
+                backend: DENOISE_OIDN_WEBGPU,
+                library: name.map(|n| weights.join(n)),
+                max_tile_size: if index == 1 { 16 } else { 512 },
+                ..Default::default()
+            }))
             .unwrap();
         assert!(!render.denoise_current().unwrap());
         assert!(

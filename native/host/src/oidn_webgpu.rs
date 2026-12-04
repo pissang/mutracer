@@ -236,6 +236,7 @@ impl Denoiser {
         self.identity
     }
 
+    #[cfg(test)]
     pub(crate) fn submit(
         &mut self,
         gpu: &GpuDevice,
