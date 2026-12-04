@@ -140,10 +140,16 @@ impl Pool {
             ies: vec![],
         }
         .encode(&api::Camera::default().to_bytes(), [1, 1], &environment);
-        let blob = mailbox
-            .lock()
-            .unwrap()
-            .put(words.iter().flat_map(|v| v.to_le_bytes()).collect());
+        #[cfg(not(target_endian = "little"))]
+        compile_error!("Native viewer requires little-endian descriptors");
+        let descriptor_bytes = unsafe {
+            std::slice::from_raw_parts(
+                words.as_ptr().cast::<u8>(),
+                std::mem::size_of_val(words.as_slice()),
+            )
+        }
+        .to_vec();
+        let blob = mailbox.lock().unwrap().put(descriptor_bytes);
         let mut meshes: Vec<Value> = Vec::new();
         for (index, mesh) in model.meshes.iter().enumerate() {
             let node = model.node_indices[index];
@@ -196,24 +202,28 @@ impl Pool {
             compact.len() % 4 == 0 && compact.len() >= h::WORDS * 4,
             "Invalid compact scene"
         );
-        let mut words = compact
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-            .collect::<Vec<_>>();
+        let word_count = compact.len() / 4;
+        let read_word = |bytes: &[u8], index: usize| -> u32 {
+            u32::from_le_bytes(bytes[index * 4..index * 4 + 4].try_into().unwrap())
+        };
+        let write_word = |bytes: &mut [u8], index: usize, value: u32| {
+            bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        };
         ensure!(
-            words[h::LENGTH] as usize == words.len(),
+            read_word(compact, h::LENGTH) as usize == word_count,
             "Invalid compact length"
         );
-        for (count, offset, stride) in [
-            (h::GEOMETRY_COUNT, h::GEOMETRY_OFFSET, g::WORDS),
-            (h::TEXTURE_COUNT, h::TEXTURE_OFFSET, t::WORDS),
+        let geometry_count = read_word(compact, h::GEOMETRY_COUNT) as usize;
+        let geometry_offset = read_word(compact, h::GEOMETRY_OFFSET) as usize;
+        let texture_count = read_word(compact, h::TEXTURE_COUNT) as usize;
+        let texture_offset = read_word(compact, h::TEXTURE_OFFSET) as usize;
+        for (count, start, stride) in [
+            (geometry_count, geometry_offset, g::WORDS),
+            (texture_count, texture_offset, t::WORDS),
         ] {
-            let start = words[offset] as usize;
-            let length = (words[count] as usize)
-                .checked_mul(stride)
-                .context("Record table size")?;
+            let length = count.checked_mul(stride).context("Record table size")?;
             ensure!(
-                start <= words.len() && length <= words.len() - start,
+                start <= word_count && length <= word_count - start,
                 "Invalid compact table"
             );
         }
@@ -283,13 +293,14 @@ impl Pool {
                 .context("Unknown retained geometry")?;
             active.insert(model_id);
             let slot = entry["index"].as_u64().context("Geometry slot")? as usize;
-            ensure!(
-                slot < words[h::GEOMETRY_COUNT] as usize,
-                "Geometry slot out of range"
+            ensure!(slot < geometry_count, "Geometry slot out of range");
+            let o = geometry_offset + slot * g::WORDS;
+            write_word(
+                &mut body,
+                o + g::VERTEX_COUNT,
+                (geometry.positions.len() / 3) as u32,
             );
-            let o = words[h::GEOMETRY_OFFSET] as usize + slot * g::WORDS;
-            words[o + g::VERTEX_COUNT] = (geometry.positions.len() / 3) as u32;
-            words[o + g::INDEX_COUNT] = geometry.indices.len() as u32;
+            write_word(&mut body, o + g::INDEX_COUNT, geometry.indices.len() as u32);
             for (field, values) in [
                 (g::POSITION, &geometry.positions),
                 (g::NORMAL, &geometry.normals),
@@ -299,7 +310,8 @@ impl Pool {
                 (g::TANGENT, &geometry.tangents),
             ] {
                 if !values.is_empty() {
-                    words[o + field] = append_floats(&mut body, values)?;
+                    let offset = append_floats(&mut body, values)?;
+                    write_word(&mut body, o + field, offset);
                 }
             }
             for (field, values) in [
@@ -307,7 +319,8 @@ impl Pool {
                 (g::MATERIAL_INDEX, &geometry.material_indices),
             ] {
                 if !values.is_empty() {
-                    words[o + field] = append_indices(&mut body, values)?;
+                    let offset = append_indices(&mut body, values)?;
+                    write_word(&mut body, o + field, offset);
                 }
             }
         }
@@ -325,14 +338,11 @@ impl Pool {
                 .context("Unknown retained texture")?;
             active.insert(model_id);
             let slot = entry["index"].as_u64().context("Texture slot")? as usize;
-            ensure!(
-                slot < words[h::TEXTURE_COUNT] as usize,
-                "Texture slot out of range"
-            );
-            let o = words[h::TEXTURE_OFFSET] as usize + slot * t::WORDS;
-            words[o + t::WIDTH] = texture.width;
-            words[o + t::HEIGHT] = texture.height;
-            words[o + t::STORAGE] = texture.storage;
+            ensure!(slot < texture_count, "Texture slot out of range");
+            let o = texture_offset + slot * t::WORDS;
+            write_word(&mut body, o + t::WIDTH, texture.width);
+            write_word(&mut body, o + t::HEIGHT, texture.height);
+            write_word(&mut body, o + t::STORAGE, texture.storage);
             let key = if let Some(p) = &texture.float_pixels {
                 (p.as_ptr() as usize, p.len(), 1)
             } else {
@@ -349,12 +359,10 @@ impl Pool {
                 pixel_offsets.insert(key, offset);
                 offset
             };
-            words[o + t::PIXELS] = offset;
+            write_word(&mut body, o + t::PIXELS, offset);
         }
-        words[h::LENGTH] = u32::try_from(body.len() / 4).context("Scene descriptor limit")?;
-        for (bytes, word) in body[..compact.len()].chunks_exact_mut(4).zip(words) {
-            bytes.copy_from_slice(&word.to_le_bytes());
-        }
+        let length = u32::try_from(body.len() / 4).context("Scene descriptor limit")?;
+        write_word(&mut body, h::LENGTH, length);
         Ok((body, active))
     }
 }

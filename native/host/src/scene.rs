@@ -252,10 +252,30 @@ impl Words<'_> {
         Ok(())
     }
     fn finite(&self, off: usize, count: usize) -> Result<()> {
+        let bytes = &self.0[off * 4..(off + count) * 4];
+        #[cfg(target_endian = "little")]
+        if let Ok(floats) = bytemuck::try_cast_slice::<u8, f32>(bytes) {
+            if !floats.iter().all(|v| v.is_finite()) {
+                return Err("Scene contains non-finite values".into());
+            }
+            return Ok(());
+        }
         if !(off..off + count).all(|i| self.f(i).is_finite()) {
             return Err("Scene contains non-finite values".into());
         }
         Ok(())
+    }
+    fn indices_in_range(&self, off: usize, count: usize, limit: usize) -> bool {
+        let bytes = &self.0[off * 4..(off + count) * 4];
+        #[cfg(target_endian = "little")]
+        if let Ok(indices) = bytemuck::try_cast_slice::<u8, u32>(bytes) {
+            return indices
+                .iter()
+                .copied()
+                .max()
+                .is_none_or(|m| (m as usize) < limit);
+        }
+        (0..count).all(|k| self.u(off + k) < limit)
     }
     fn affine(&self, off: usize) -> Result<()> {
         self.finite(off, 16)?;
@@ -2316,12 +2336,9 @@ fn prepare_impl_with_kernels_inner(
     }
     let work = (|| -> Result<(Scene, Assets)> {
         if hardware {
-            let result = with_native_step(
-                mt_core_native_hardware_scene,
-                bytes,
-                token,
-                unpack_scene_packet,
-            )?;
+            let result = with_native_step(mt_core_native_hardware_scene, bytes, token, |packet| {
+                unpack_scene_packet(packet, texture_limits[1] as usize)
+            })?;
             if profile {
                 native_log!(
                     "{}",
@@ -2341,12 +2358,9 @@ fn prepare_impl_with_kernels_inner(
         let packed = Instant::now();
         let tlas = tinybvh::jobs(&instances, true)?;
         let top = Instant::now();
-        let result = with_native_step(
-            mt_core_native_scene_finish,
-            &tlas,
-            token,
-            unpack_scene_packet,
-        )?;
+        let result = with_native_step(mt_core_native_scene_finish, &tlas, token, |packet| {
+            unpack_scene_packet(packet, texture_limits[1] as usize)
+        })?;
         if profile {
             native_log!(
                 "{}",
@@ -2380,7 +2394,22 @@ fn prepare_impl_with_kernels_inner(
     }
     work
 }
-fn unpack_scene_packet(packet: &[u8]) -> Result<(Scene, Assets)> {
+fn texture_array_bucket(count: usize, max_bindings: usize) -> usize {
+    let bucket = match count {
+        0 => 0,
+        1..=16 => 16,
+        17..=64 => 64,
+        65..=256 => 256,
+        257..=1024 => 1024,
+        _ => count.next_power_of_two(),
+    };
+    if max_bindings > 0 {
+        bucket.min(max_bindings).max(count)
+    } else {
+        count
+    }
+}
+fn unpack_scene_packet(packet: &[u8], max_independent_textures: usize) -> Result<(Scene, Assets)> {
     let w = Words(packet);
     if w.u(ph::VERSION) == 2 {
         return Err("Native scene preparation rejected the scene".into());
@@ -2513,6 +2542,7 @@ fn unpack_scene_packet(packet: &[u8]) -> Result<(Scene, Assets)> {
         .filter(|t| t.id >= res::MATERIAL_TEXTURE_BASE)
         .count();
     if independent > 0 {
+        let bucket = texture_array_bucket(independent, max_independent_textures);
         let group = &mut groups[crate::layout::group::TEXTURES];
         let map = group.layout.iter_mut().find(|e| e.binding == 1).unwrap();
         map.ty = wgpu::BindingType::Texture {
@@ -2520,10 +2550,10 @@ fn unpack_scene_packet(packet: &[u8]) -> Result<(Scene, Assets)> {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         };
-        map.count = std::num::NonZeroU32::new(independent as u32);
+        map.count = std::num::NonZeroU32::new(bucket as u32);
         *group.layout.iter_mut().find(|e| e.binding == 3).unwrap() = crate::storage_layout(3, true);
         let map = group.entries.iter_mut().find(|e| e.binding == 1).unwrap();
-        map.kind = BindingKind::TextureArray(independent);
+        map.kind = BindingKind::TextureArray(bucket);
         map.id = res::MATERIAL_TEXTURE_BASE;
         buffers
             .iter_mut()

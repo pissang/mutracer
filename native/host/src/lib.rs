@@ -294,6 +294,34 @@ enum BindingKind {
     TextureArray(usize),
     Sampler,
 }
+fn independent_texture_views<'a>(
+    scene: &Scene,
+    views: &'a HashMap<usize, wgpu::TextureView>,
+) -> Vec<&'a wgpu::TextureView> {
+    let actual = scene
+        .textures
+        .iter()
+        .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
+        .count();
+    let bucket = scene
+        .bind_groups
+        .iter()
+        .flat_map(|group| &group.entries)
+        .find_map(|entry| match entry.kind {
+            BindingKind::TextureArray(count) => Some(count),
+            _ => None,
+        })
+        .unwrap_or(actual)
+        .max(actual);
+    let mut result = Vec::with_capacity(bucket);
+    for i in 0..actual {
+        result.push(&views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)]);
+    }
+    if let Some(&fallback) = result.first() {
+        result.resize(bucket, fallback);
+    }
+    result
+}
 fn scene_texture_view(scene: &Scene, texture: &wgpu::Texture, id: usize) -> wgpu::TextureView {
     // A one-layer atlas still needs a D2Array view. Captured scenes use their
     // own resource IDs, so derive the dimension from the binding contract.
@@ -766,10 +794,14 @@ fn build_pipeline(
             Ok(CachedPipeline {
                 aov_pipelines: aov::pipeline_cache(&key.source),
                 pipeline: pipeline("MuTracer native path tracer", &[]),
-                guard_pipelines: protected.then(|| query_guard::Pipelines {
-                    replay: pipeline("Workgroup-checked replay", &[("MT_CHECK_REPLAY_START", 1.)]),
-                    #[cfg(test)]
-                    miss: pipeline("Injected RT miss", &[("MT_TEST_MISS", 1.)]),
+                guard_pipelines: protected.then(|| {
+                    query_guard::Pipelines::new(
+                        device.clone(),
+                        layout.clone(),
+                        shader.clone(),
+                        scene.entry_point.clone(),
+                        gpu.pipeline_cache.clone(),
+                    )
                 }),
                 _shader: shader,
                 layouts,
@@ -1137,120 +1169,11 @@ impl GpuScene {
             })
             .map(|entry| entry.id)
             .collect();
-        let mut buffers = HashMap::new();
-        let mut reused_bytes = 0u64;
-        let mut allocated_bytes = 0u64;
-        for buffer in &scene.buffers {
-            if !own_target && target_ids.contains(&buffer.id) {
-                continue;
-            }
-            let data = read(&buffer.resource)?;
-            if data.len() as u64 != buffer.size {
-                return Err("Capture buffer length mismatch".into());
-            }
-            let mut usage =
-                wgpu::BufferUsages::from_bits(buffer.usage).ok_or("Invalid buffer usage")?;
-            if use_hwrt && buffer.id == 3 && scene.native_layout.as_ref().is_some_and(|l| l.indexed)
-            {
-                usage |= wgpu::BufferUsages::BLAS_INPUT;
-            }
-            usage |= wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
-            let allocation = match (buffer.id, scene.native_layout.as_ref()) {
-                (1, Some(layout)) => layout.bvh_capacity_bytes.unwrap_or(data.len()) as u64,
-                (2, Some(layout)) => layout
-                    .instance_capacity
-                    .unwrap_or(0)
-                    .saturating_mul(160)
-                    .max(data.len()) as u64,
-                (3, Some(layout)) => layout.attribute_capacity_bytes.unwrap_or(data.len()) as u64,
-                _ => data.len() as u64,
-            };
-            let existing = reusable
-                .and_then(|buffers| buffers.get(&buffer.id))
-                .filter(|b| b.size() == allocation && b.usage() == usage);
-            let gpu_buffer = if let Some(existing) = existing {
-                write_scene_buffer(queue, existing, &data);
-                reused_bytes += buffer.size;
-                existing.clone()
-            } else {
-                allocated_bytes += allocation;
-                create_scene_buffer_reserved(
-                    device,
-                    queue,
-                    &format!("MuTracer {:?}", buffer.resource),
-                    &data,
-                    usage,
-                    allocation,
-                )
-            };
-            buffers.insert(buffer.id, gpu_buffer);
-        }
-        let mut textures = HashMap::new();
-        let mut views = HashMap::new();
-        for texture in &scene.textures {
-            let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("MuTracer texture"),
-                size: wgpu::Extent3d {
-                    width: texture.width,
-                    height: texture.height,
-                    depth_or_array_layers: texture.depth,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: texture.format,
-                usage: wgpu::TextureUsages::from_bits(texture.usage)
-                    .ok_or("Invalid texture usage")?,
-                view_formats: &[],
-            });
-            for write in &texture.writes {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &gpu_texture,
-                        mip_level: 0,
-                        origin: write.origin,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &read(&write.resource)?,
-                    write.layout,
-                    write.size,
-                );
-            }
-            views.insert(
-                texture.id,
-                scene_texture_view(&scene, &gpu_texture, texture.id),
-            );
-            textures.insert(texture.id, gpu_texture);
-        }
-        let mut samplers = HashMap::new();
-        for sampler in &scene.samplers {
-            samplers.insert(
-                *sampler,
-                device.create_sampler(&wgpu::SamplerDescriptor {
-                    label: Some("MuTracer maps"),
-                    mag_filter: wgpu::FilterMode::Linear,
-                    min_filter: wgpu::FilterMode::Linear,
-                    ..Default::default()
-                }),
-            );
-        }
-        let hardware = if use_hwrt
+        let has_hardware = use_hwrt
             && !scene
                 .hwrt
                 .as_ref()
-                .is_some_and(|capture| capture.authoritative && capture.geometries.is_empty())
-        {
-            Some(hardware::prepare_reusing(
-                &device,
-                &queue,
-                scene.hwrt.as_ref().unwrap(),
-                assets,
-                Some(&buffers),
-                reusable_hw,
-            )?)
-        } else {
-            None
-        };
+                .is_some_and(|capture| capture.authoritative && capture.geometries.is_empty());
         let source = String::from_utf8(
             read(if use_hwrt {
                 scene
@@ -1265,14 +1188,142 @@ impl GpuScene {
             })?
             .into_owned(),
         )?;
-        let shader_started = Instant::now();
-        let (compiled, cache_hit) = compile_pipeline(
-            &gpu,
-            &scene,
-            source,
-            hardware.is_some(),
-            scene.entry_point == "main",
-        )?;
+        let mut buffers = HashMap::new();
+        let mut reused_bytes = 0u64;
+        let mut allocated_bytes = 0u64;
+        let mut textures = HashMap::new();
+        let mut views = HashMap::new();
+        let mut samplers = HashMap::new();
+        let (compiled_result, hardware_result, compile_seconds) = std::thread::scope(|scope| {
+            let compile_handle = scope.spawn(|| {
+                let shader_started = Instant::now();
+                let result = compile_pipeline(
+                    &gpu,
+                    &scene,
+                    source,
+                    has_hardware,
+                    scene.entry_point == "main",
+                )
+                .map_err(|e| e.to_string());
+                (result, shader_started.elapsed().as_secs_f64())
+            });
+            let upload_result: Result<Option<hardware::Resources>> = (|| {
+                for buffer in &scene.buffers {
+                    if !own_target && target_ids.contains(&buffer.id) {
+                        continue;
+                    }
+                    let data = read(&buffer.resource)?;
+                    if data.len() as u64 != buffer.size {
+                        return Err("Capture buffer length mismatch".into());
+                    }
+                    let mut usage = wgpu::BufferUsages::from_bits(buffer.usage)
+                        .ok_or("Invalid buffer usage")?;
+                    if use_hwrt
+                        && buffer.id == 3
+                        && scene.native_layout.as_ref().is_some_and(|l| l.indexed)
+                    {
+                        usage |= wgpu::BufferUsages::BLAS_INPUT;
+                    }
+                    usage |= wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+                    let allocation = match (buffer.id, scene.native_layout.as_ref()) {
+                        (1, Some(layout)) => layout.bvh_capacity_bytes.unwrap_or(data.len()) as u64,
+                        (2, Some(layout)) => layout
+                            .instance_capacity
+                            .unwrap_or(0)
+                            .saturating_mul(160)
+                            .max(data.len()) as u64,
+                        (3, Some(layout)) => {
+                            layout.attribute_capacity_bytes.unwrap_or(data.len()) as u64
+                        }
+                        _ => data.len() as u64,
+                    };
+                    let existing = reusable
+                        .and_then(|buffers| buffers.get(&buffer.id))
+                        .filter(|b| b.size() == allocation && b.usage() == usage);
+                    let gpu_buffer = if let Some(existing) = existing {
+                        write_scene_buffer(queue, existing, &data);
+                        reused_bytes += buffer.size;
+                        existing.clone()
+                    } else {
+                        allocated_bytes += allocation;
+                        create_scene_buffer_reserved(
+                            device,
+                            queue,
+                            &format!("MuTracer {:?}", buffer.resource),
+                            &data,
+                            usage,
+                            allocation,
+                        )
+                    };
+                    buffers.insert(buffer.id, gpu_buffer);
+                }
+                for texture in &scene.textures {
+                    let gpu_texture = device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("MuTracer texture"),
+                        size: wgpu::Extent3d {
+                            width: texture.width,
+                            height: texture.height,
+                            depth_or_array_layers: texture.depth,
+                        },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: texture.format,
+                        usage: wgpu::TextureUsages::from_bits(texture.usage)
+                            .ok_or("Invalid texture usage")?,
+                        view_formats: &[],
+                    });
+                    for write in &texture.writes {
+                        queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &gpu_texture,
+                                mip_level: 0,
+                                origin: write.origin,
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            &read(&write.resource)?,
+                            write.layout,
+                            write.size,
+                        );
+                    }
+                    views.insert(
+                        texture.id,
+                        scene_texture_view(&scene, &gpu_texture, texture.id),
+                    );
+                    textures.insert(texture.id, gpu_texture);
+                }
+                for sampler in &scene.samplers {
+                    samplers.insert(
+                        *sampler,
+                        device.create_sampler(&wgpu::SamplerDescriptor {
+                            label: Some("MuTracer maps"),
+                            mag_filter: wgpu::FilterMode::Linear,
+                            min_filter: wgpu::FilterMode::Linear,
+                            ..Default::default()
+                        }),
+                    );
+                }
+                let hardware = if has_hardware {
+                    Some(hardware::prepare_reusing(
+                        &device,
+                        &queue,
+                        scene.hwrt.as_ref().unwrap(),
+                        assets,
+                        Some(&buffers),
+                        reusable_hw,
+                    )?)
+                } else {
+                    None
+                };
+                Ok(hardware)
+            })();
+            let (compiled_result, compile_seconds) = compile_handle
+                .join()
+                .unwrap_or_else(|_| (Err("Shader pipeline thread panicked".to_string()), 0.0));
+            (compiled_result, upload_result, compile_seconds)
+        });
+        let hardware = hardware_result?;
+        let (compiled, cache_hit) = compiled_result?;
         let CachedPipeline {
             guard_pipelines,
             aov_pipelines,
@@ -1280,7 +1331,6 @@ impl GpuScene {
             pipeline,
             _shader: depth_shader,
         } = compiled;
-        let compile_seconds = shader_started.elapsed().as_secs_f64();
         let query_guard = guard_pipelines.map(|p| p.bind(&gpu, None)).transpose()?;
         if std::env::var_os("MUTRACER_NATIVE_PROFILE").is_some_and(|v| v == "1") {
             native_log!(
@@ -1289,13 +1339,7 @@ impl GpuScene {
                 "reusedBufferBytes": reused_bytes,"allocatedBufferBytes": allocated_bytes}})
             );
         }
-        let independent_views: Vec<_> = (0..scene
-            .textures
-            .iter()
-            .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
-            .count())
-            .map(|i| &views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)])
-            .collect();
+        let independent_views = independent_texture_views(&scene, &views);
         let groups: Vec<_> = scene
             .bind_groups
             .iter()
@@ -2365,14 +2409,7 @@ impl GpuScene {
             .iter()
             .map(|(id, texture)| (*id, scene_texture_view(&self.scene, texture, *id)))
             .collect();
-        let independent_views: Vec<_> = (0..self
-            .scene
-            .textures
-            .iter()
-            .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
-            .count())
-            .map(|i| &views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)])
-            .collect();
+        let independent_views = independent_texture_views(&self.scene, &views);
         for (index, group) in self.scene.bind_groups.iter().enumerate() {
             if !group
                 .entries
@@ -2742,14 +2779,7 @@ impl GpuScene {
                 )
             })
             .collect();
-        let independent_views: Vec<_> = (0..self
-            .scene
-            .textures
-            .iter()
-            .filter(|t| t.id >= layout::resource::MATERIAL_TEXTURE_BASE)
-            .count())
-            .map(|i| &views[&(layout::resource::MATERIAL_TEXTURE_BASE + i)])
-            .collect();
+        let independent_views = independent_texture_views(&self.scene, &views);
         let entries: Vec<_> = group
             .entries
             .iter()

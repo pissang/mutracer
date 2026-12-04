@@ -348,7 +348,10 @@ fn incompatible_beauty_shaders_render_without_guard_and_targets_reselect_their_p
         target = renderer.target(next, size, Some(target)).unwrap();
         assert_eq!(target.query_guard.is_some(), guarded);
         if let Some(guard) = &target.query_guard {
-            let pipelines = (guard.pipelines.replay.clone(), guard.pipelines.miss.clone());
+            let pipelines = (
+                guard.pipelines.replay().clone(),
+                guard.pipelines.miss().clone(),
+            );
             if let Some(previous) = previous_pipelines.replace(pipelines.clone()) {
                 assert_eq!(pipelines, previous);
             }
@@ -375,8 +378,8 @@ fn incompatible_beauty_shaders_render_without_guard_and_targets_reselect_their_p
     target = renderer.target(next, size, Some(target)).unwrap();
     let variant = &target.query_guard.as_ref().unwrap().pipelines;
     let (base_replay, base_miss) = previous_pipelines.unwrap();
-    assert_ne!(variant.replay, base_replay);
-    assert_ne!(variant.miss, base_miss);
+    assert_ne!(variant.replay(), &base_replay);
+    assert_ne!(variant.miss(), &base_miss);
     let expected = render(&mut target);
     renderer.reset_target(&mut target).unwrap();
     gpu.recovery_test.lock().unwrap().silent_sample = Some(0);

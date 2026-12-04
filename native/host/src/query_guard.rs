@@ -25,9 +25,65 @@ pub(crate) fn injects(gpu: &GpuDevice, start: u32, end: u32) -> bool {
 }
 #[derive(Clone)]
 pub(super) struct Pipelines {
-    pub replay: wgpu::ComputePipeline,
+    inner: Arc<LazyPipelines>,
+}
+struct LazyPipelines {
+    device: wgpu::Device,
+    layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    entry: String,
+    cache: Option<wgpu::PipelineCache>,
+    replay: std::sync::OnceLock<wgpu::ComputePipeline>,
     #[cfg(test)]
-    pub miss: wgpu::ComputePipeline,
+    miss: std::sync::OnceLock<wgpu::ComputePipeline>,
+}
+impl Pipelines {
+    pub(super) fn new(
+        device: wgpu::Device,
+        layout: wgpu::PipelineLayout,
+        shader: wgpu::ShaderModule,
+        entry: String,
+        cache: Option<wgpu::PipelineCache>,
+    ) -> Self {
+        Self {
+            inner: Arc::new(LazyPipelines {
+                device,
+                layout,
+                shader,
+                entry,
+                cache,
+                replay: std::sync::OnceLock::new(),
+                #[cfg(test)]
+                miss: std::sync::OnceLock::new(),
+            }),
+        }
+    }
+    fn compile(&self, label: &str, constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+        self.inner
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.inner.layout),
+                module: &self.inner.shader,
+                entry_point: Some(&self.inner.entry),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
+                cache: self.inner.cache.as_ref(),
+            })
+    }
+    pub(super) fn replay(&self) -> &wgpu::ComputePipeline {
+        self.inner.replay.get_or_init(|| {
+            self.compile("Workgroup-checked replay", &[("MT_CHECK_REPLAY_START", 1.)])
+        })
+    }
+    #[cfg(test)]
+    pub(super) fn miss(&self) -> &wgpu::ComputePipeline {
+        self.inner
+            .miss
+            .get_or_init(|| self.compile("Injected RT miss", &[("MT_TEST_MISS", 1.)]))
+    }
 }
 
 #[derive(Clone)]

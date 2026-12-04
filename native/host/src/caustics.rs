@@ -643,7 +643,20 @@ impl State {
                     .create_view(&Default::default())
             })
             .collect();
-        let independent_refs: Vec<_> = independent.iter().collect();
+        let independent_bucket = scene.bind_groups[layout::group::TEXTURES]
+            .entries
+            .iter()
+            .find_map(|b| match b.kind {
+                BindingKind::TextureArray(n) => Some(n),
+                _ => None,
+            })
+            .unwrap_or(independent.len());
+        let mut independent_refs: Vec<_> = independent.iter().collect();
+        if let Some(&pad) = independent_refs.first() {
+            while independent_refs.len() < independent_bucket {
+                independent_refs.push(pad);
+            }
+        }
         let views: Vec<_> = scene.bind_groups[layout::group::TEXTURES]
             .entries
             .iter()

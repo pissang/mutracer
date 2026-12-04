@@ -226,7 +226,7 @@ export async function buildNativeGltf(manifest: NativeGltfManifest, source: Mode
     for (const id of json.scenes?.[json.scene ?? 0]?.nodes ?? [])
         root.add(nodes[id]);
     root.updateMatrixWorld(true);
-    const insertions = new Map<THREE.Object3D, number>();
+    const prepends = new Map<THREE.Object3D, THREE.Object3D[]>();
     const world = new THREE.Matrix4(), local = new THREE.Matrix4();
     const transform = (index: number) => world.fromArray(floats, words[H.MESH_OFFSET] + index * MESH.WORDS + MESH.TRANSFORM);
     for (const mesh of manifest.meshes) {
@@ -245,13 +245,17 @@ export async function buildNativeGltf(manifest: NativeGltfManifest, source: Mode
             local.multiplyMatrices(inverse, transform(mesh.first)).decompose(proxy.position, proxy.quaternion, proxy.scale);
         }
         proxy.name = mesh.name;
-        parent.add(proxy);
-        // Match GLTFLoader's primitive-before-child order for edits and snippets.
-        const at = insertions.get(parent) ?? 0;
-        parent.children.pop();
-        parent.children.splice(at, 0, proxy);
-        insertions.set(parent, at + 1);
+        proxy.parent = parent;
+        let list = prepends.get(parent);
+        if (!list) {
+            list = [];
+            prepends.set(parent, list);
+        }
+        list.push(proxy);
     }
+    // Match GLTFLoader's primitive-before-child order in O(N) per parent.
+    for (const [parent, list] of prepends)
+        parent.children.unshift(...list);
     root.updateMatrixWorld(true);
     const lighting = await loadModelLighting(root, json.extras ?? {}, resource);
     lighting.warnings.push(...manifest.warnings.filter(warning => warning !== 'Unsupported optional extension is ignored: KHR_lights_punctual'));

@@ -43,7 +43,7 @@ fn geometry(w: &Words<'_>, i: usize, scan: bool, total: Option<usize>) -> Result
         w.finite(w.u(o + g::POSITION), v * 3)?;
     }
     w.span(w.u(o + g::INDICES), n)?;
-    if scan && (0..n).any(|k| w.u(w.u(o + g::INDICES) + k) >= v) {
+    if scan && !w.indices_in_range(w.u(o + g::INDICES), n, v) {
         return Err("Geometry index is out of range".into());
     }
     for (field, stride) in [

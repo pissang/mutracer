@@ -691,7 +691,7 @@ impl GpuScene {
                 .inspect(|_| hook.partial_sample = None)
         };
         let pipeline = if replay {
-            &target.query_guard.as_ref().unwrap().pipelines.replay
+            target.query_guard.as_ref().unwrap().pipelines.replay()
         } else {
             target.pipeline.as_ref().unwrap_or(&self.pipeline)
         };
@@ -709,7 +709,7 @@ impl GpuScene {
             #[cfg(test)]
             let pipeline = match &target.query_guard {
                 Some(guard) if crate::query_guard::injects(&self.gpu, first, until) => {
-                    &guard.pipelines.miss
+                    guard.pipelines.miss()
                 }
                 _ => pipeline,
             };

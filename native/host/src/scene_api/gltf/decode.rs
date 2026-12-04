@@ -224,21 +224,25 @@ fn load_bytes_mode(
         let offset = a["byteOffset"].as_u64().unwrap_or(0) as usize;
         ensure!(count <= 4_000_000, "Too many quantized vertices");
         let normalized = a["normalized"].as_bool().unwrap_or(false);
-        let mut floats = Vec::with_capacity(count * components * 4);
+        let mut float_values = Vec::with_capacity(count * components);
         let mut min = vec![f32::INFINITY; components];
         let mut max = vec![f32::NEG_INFINITY; components];
         for i in 0..count {
+            let row = offset + i * stride;
             for k in 0..components {
-                let v = component(
-                    span(data, offset + i * stride + k * width, width)?,
-                    kind,
-                    normalized,
-                )?;
-                floats.extend(v.to_le_bytes());
+                let v = component(span(data, row + k * width, width)?, kind, normalized)?;
+                float_values.push(v);
                 min[k] = min[k].min(v);
                 max[k] = max[k].max(v);
             }
         }
+        #[cfg(target_endian = "little")]
+        let floats = bytemuck::cast_slice::<f32, u8>(&float_values).to_vec();
+        #[cfg(not(target_endian = "little"))]
+        let floats: Vec<u8> = float_values
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
         total = total
             .checked_add(floats.len())
             .context("Expanded buffer budget overflow")?;
@@ -291,14 +295,15 @@ fn load_bytes_mode(
                 )
         });
     }
-    let root = serde_json::from_value(j.clone()).context("Parsing decoded glTF")?;
+    let raw_materials = j["materials"].as_array().cloned().unwrap_or_default();
+    let root = serde_json::from_value(j).context("Parsing decoded glTF")?;
     let document = gltf::Document::from_json(root).context("Validating decoded glTF")?;
     let validated = started.map(|_| std::time::Instant::now());
     // Bound simultaneous full-resolution decoder scratch, independently of the
     // number of images. Completed images already share the reduced texel budget.
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(12));
     let sources: Vec<_> = document.images().map(|image| image.source()).collect();
-    let (images, resized) = decode_images(&sources, &j, &buffers, path, MAX_TEXTURE_EDGE, workers)?;
+    let (images, resized) = decode_images(&sources, &buffers, path, MAX_TEXTURE_EDGE, workers)?;
     if let (
         Some(start),
         Some(parsed),
@@ -329,25 +334,19 @@ fn load_bytes_mode(
             "meshoptViews":meshopt.views,"directViews":meshopt.direct_views,"meshoptBytes":meshopt.bytes,"meshoptWorkers":meshopt.workers}})
         );
     }
-    Ok((
-        document,
-        buffers,
-        images,
-        resized,
-        j["materials"].as_array().cloned().unwrap_or_default(),
-    ))
+    Ok((document, buffers, images, resized, raw_materials))
 }
 
 fn source_bytes<'a>(
     source: &gltf::image::Source<'_>,
-    json: &Value,
     buffers: &'a [gltf::buffer::Data],
     path: Option<&Path>,
 ) -> Result<std::borrow::Cow<'a, [u8]>> {
     Ok(match source {
         gltf::image::Source::Uri { uri: name, .. } => std::borrow::Cow::Owned(uri(path, name)?),
         gltf::image::Source::View { view: v, .. } => {
-            std::borrow::Cow::Borrowed(view(json, buffers, v.index())?)
+            let buffer = &buffers.get(v.buffer().index()).context("Missing buffer")?.0;
+            std::borrow::Cow::Borrowed(span(buffer, v.offset(), v.length())?)
         }
     })
 }
@@ -392,13 +391,12 @@ fn image_sizes(dimensions: &[(u32, u32)], budget: u64, edge: u32) -> Result<Vec<
 }
 fn decode_image(
     source: &gltf::image::Source<'_>,
-    json: &Value,
     buffers: &[gltf::buffer::Data],
     path: Option<&Path>,
     size: (u32, u32),
 ) -> Result<(DecodedImage, bool)> {
     use image::ImageDecoder;
-    let data = source_bytes(source, json, buffers, path)?;
+    let data = source_bytes(source, buffers, path)?;
     let mut decoder = image::ImageReader::new(std::io::Cursor::new(data.as_ref()))
         .with_guessed_format()?
         .into_decoder()?;
@@ -432,7 +430,6 @@ fn decode_image(
 
 fn decode_images(
     sources: &[gltf::image::Source<'_>],
-    json: &Value,
     buffers: &[gltf::buffer::Data],
     path: Option<&Path>,
     edge: u32,
@@ -464,7 +461,7 @@ fn decode_images(
     let dimensions = sources
         .iter()
         .map(|source| {
-            let bytes = source_bytes(source, json, buffers, path)?;
+            let bytes = source_bytes(source, buffers, path)?;
             let size = image::ImageReader::new(std::io::Cursor::new(bytes.as_ref()))
                 .with_guessed_format()?
                 .into_dimensions()?;
@@ -494,7 +491,7 @@ fn decode_images(
                         let Some(source) = sources.get(index) else {
                             break;
                         };
-                        let result = decode_image(source, json, buffers, path, sizes[index]);
+                        let result = decode_image(source, buffers, path, sizes[index]);
                         if result.is_err() {
                             first_error.fetch_min(index, Ordering::Relaxed);
                         }
@@ -553,7 +550,6 @@ pub(super) mod tests {
         for workers in [1, 4] {
             let (images, reduced) = decode_images(
                 &sources,
-                &json,
                 &[gltf::buffer::Data(bytes.clone())],
                 None,
                 8,
@@ -633,24 +629,17 @@ pub(super) mod tests {
         let sources: Vec<_> = document.images().map(|image| image.source()).collect();
         let buffers = [gltf::buffer::Data(bytes)];
         for workers in [1, 4, 16] {
-            let (images, resized) =
-                decode_images(&sources, &json, &buffers, None, 5, workers).unwrap();
+            let (images, resized) = decode_images(&sources, &buffers, None, 5, workers).unwrap();
             assert!(resized);
             assert_eq!(images.len(), expected.len());
             for (actual, expected) in images.iter().zip(&expected) {
                 assert_eq!((actual.width, actual.height), expected.dimensions());
                 assert_eq!(actual.pixels.as_ref(), expected.as_raw());
             }
-            let (_, resized) =
-                decode_images(&sources[..1], &json, &buffers, None, 5, workers).unwrap();
+            let (_, resized) = decode_images(&sources[..1], &buffers, None, 5, workers).unwrap();
             assert!(!resized);
         }
-        assert!(
-            decode_images(&[], &json, &[], None, 5, 4)
-                .unwrap()
-                .0
-                .is_empty()
-        );
+        assert!(decode_images(&[], &[], None, 5, 4).unwrap().0.is_empty());
     }
 
     #[test]
@@ -662,12 +651,12 @@ pub(super) mod tests {
         let document =
             gltf::Document::from_json(serde_json::from_value(json.clone()).unwrap()).unwrap();
         let sources: Vec<_> = document.images().map(|image| image.source()).collect();
-        let expected = decode_image(&sources[0], &json, &[], None, (3, 2))
+        let expected = decode_image(&sources[0], &[], None, (3, 2))
             .err()
             .unwrap()
             .to_string();
         for workers in [1, 4] {
-            let actual = decode_images(&sources, &json, &[], None, 5, workers)
+            let actual = decode_images(&sources, &[], None, 5, workers)
                 .err()
                 .unwrap()
                 .to_string();
