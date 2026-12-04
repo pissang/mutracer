@@ -63,10 +63,16 @@ Per frame the filter runs:
    Below four frames, a same-surface 7×7 estimate of the moments replaces it,
    and the value itself is replaced by a same-surface blur of the same
    footprint, with spacing up to two pixels. Sharp specular lobes are not
-   blurred. The fixed value reaches only the output.
+   blurred. Two edge rules follow for the same short-history pixels: when the
+   same-surface weight is below four center weights (thin or sub-pixel
+   geometry whose single sample flips between surfaces), the value is blended
+   toward the 3×3 radiance mean of all neighbors, which antialiases it; then
+   its radiance luminance is clamped to the range of its eight neighbors, so a
+   lone outlier sample cannot survive the passes. The fixed value reaches only
+   the output.
 5. **À-trous**: up to five 5×5 B3 passes with steps 1, 2, 4, 8, 16. Weights are
    a tangent-plane distance relative to the pixel footprint, a diffuse normal
-   power of 128, and exp(−|Δl| / (4 · strength · σ)) on a 3×3-blurred standard
+   power of 32, and exp(−|Δl| / (4 · strength · σ)) on a 3×3-blurred standard
    deviation. A pixel stops filtering once the step exceeds
    `maxStep · min(1, 2 / sqrt(history))`. The specular signal also scales that
    reach by roughness and by hitT / (hitT + view distance), and adds a
@@ -95,6 +101,14 @@ recursively.
   benefit.
 - The history fix lowers noise on disocclusion and costs a little bias; a
   spacing of up to two pixels balances both.
+- Most of the remaining gap to OIDN sat on edges: rims and thin geometry have
+  one or two frames of history and almost no same-surface neighbors, so their
+  single samples survived as dotted lines and dark or bright specks. The
+  sub-pixel blend and neighbor clamp remove most of them and lower edge
+  flicker; applying the clamp at every history length adds visible bias.
+- SVGF's normal power of 128 rejects neighbors across curved rims at preview
+  resolution, where one pixel spans a large normal change; 32 filters them
+  without visible leaks. A looser plane tolerance leaks across depth edges.
 
 Compared with OIDN `small` on the viewer's interactive preview, the filter
 costs roughly a fifth per frame and reaches lower error than per-frame JNLM,

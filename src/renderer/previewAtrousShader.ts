@@ -62,6 +62,9 @@ const ALBEDO_FLOOR = .02;
 const SPECULAR_FLOOR = .01;
 const LUMA = vec3f(.2126,.7152,.0722);
 const MIRROR_ROUGHNESS = .2;
+// Normal cosine exponent and tangent-plane tolerance (in pixel footprints) of the geometric edge stops.
+const NORMAL_POWER = 32.;
+const PLANE_TOLERANCE = 1.;
 fn pixel(at: vec2i) -> u32 { return u32(at.y)*p.size.x+u32(at.x); }
 fn inside(at: vec2i) -> bool { return all(at >= vec2i(0)) && all(at < vec2i(p.size)); }
 `;
@@ -201,11 +204,11 @@ const geometryWeightWGSL = /* wgsl */ `
 // world size of the tap offset.
 fn planeWeight(center: vec4f, centerNormal: vec3f, q: u32, offset: f32) -> f32 {
   let plane = abs(dot(centerNormal,geometry[q].xyz-center.xyz));
-  return exp(-plane/(center.w*(1.+offset)));
+  return exp(-plane/(PLANE_TOLERANCE*center.w*(1.+offset)));
 }
 // SVGF's normal power for diffuse signals.
 fn geometryWeight(center: vec4f, centerNormal: vec3f, q: u32, offset: f32) -> f32 {
-  return planeWeight(center,centerNormal,q,offset)*pow(max(dot(centerNormal,normals[q].xyz),0.),128.);
+  return planeWeight(center,centerNormal,q,offset)*pow(max(dot(centerNormal,normals[q].xyz),0.),NORMAL_POWER);
 }
 `;
 
@@ -288,8 +291,17 @@ export function createPreviewAtrousVarianceWGSL(split: boolean) {
 @group(0) @binding(2) var<storage,read_write> destination: array<vec4f>;
 ${geometryWeightWGSL}
 @group(0) @binding(6) var<storage,read> moments: array<vec4f>;
-const FIX_HISTORY = 4.;
+${split ? '@group(0) @binding(7) var<storage,read> lobe: array<vec4f>;\n' : ''}const FIX_HISTORY = 4.;
+// Below this history length a pixel's radiance is clamped to its 3×3 neighbors' range.
+const SPECKLE_HISTORY = 4.;
+// Same-surface weight, in center weights, below which a short-history pixel is treated as sub-pixel geometry.
+const SUPPORT_MIN = 4.;
 fn spread(m: vec2f) -> f32 { return max(m.y-m.x*m.x,0.); }
+// Remodulated luminance; pixels that keep their accumulated value store it with unit albedo.
+fn radianceColor(q: u32) -> vec3f {
+  return source[${stride}u*q].rgb*albedo[q].rgb${split ? '+source[2u*q+1u].rgb*lobe[q].rgb' : ''};
+}
+fn radiance(q: u32) -> f32 { return dot(radianceColor(q),LUMA); }
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy >= p.size)) { return; }
   let at = vec2i(g.xy);
@@ -323,6 +335,39 @@ fn spread(m: vec2f) -> f32 { return max(m.y-m.x*m.x,0.); }
     m = sum/total; value = color/total;${split ? `
     s = sumS/total;
     if (rough) { specular = colorS/total; }` : ''}
+    // Thin or sub-pixel geometry has almost no same-surface neighbors and its
+    // single sample flips between surfaces. Blend toward the 3×3 radiance mean
+    // of every neighbor, which antialiases the pixel instead of leaving a dot.
+    let blend = 1.-min((total-1.)/SUPPORT_MIN,1.);
+    if (blend > 0.) {
+      var mean = vec3f(0.); var count = 0.;
+      for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+        let q = at+vec2i(dx,dy);
+        if (!inside(q)) { continue; }
+        mean += radianceColor(pixel(q)); count += 1.;
+      }}
+      let specularPart = ${split ? 'specular*lobe[index].rgb' : 'vec3f(0.)'};
+      let own = value*center.rgb+specularPart;
+      value = max(mix(own,mean/count,blend)-specularPart,vec3f(0.))/center.rgb;
+    }
+  }
+  if (center.w < SPECKLE_HISTORY) {
+    // Edge and thin-geometry pixels often have no same-surface neighbors, so a
+    // lone outlier sample would survive every pass. Clamp it to the range of
+    // all eight neighbors, whatever surface they lie on.
+    var low = 3.0e38; var high = 0.;
+    for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+      let q = at+vec2i(dx,dy);
+      if ((dx == 0 && dy == 0) || !inside(q)) { continue; }
+      let l = radiance(pixel(q)); low = min(low,l); high = max(high,l);
+    }}
+    let own = dot(value*center.rgb${split ? '+specular*lobe[index].rgb' : ''},LUMA);
+    let bound = clamp(own,low,high);
+    if (own > 0. && high >= low && bound != own) {
+      value *= bound/own;${split ? ' specular *= bound/own;' : ''}
+    } else if (!(own > 0.) && low > 0. && high >= low) {
+      value = vec3f(low/max(dot(center.rgb,LUMA),1e-4));
+    }
   }
   // Like SVGF, compare against the per-frame spread; the radius carries the history length.
   destination[${stride}u*index] = vec4f(value,spread(m));${split ? `
@@ -413,7 +458,7 @@ ${split ? /* wgsl */ `  let material = normals[index].w;
     let plane = planeWeight(position,normal,qi,offset);
     let cosine = max(dot(normal,normals[qi].xyz),0.);
     if (filterDiffuse) {
-      accumulate(&d,otherD,kernel*plane*pow(cosine,128.)*luminanceWeight(otherD.rgb,value.rgb,devD));
+      accumulate(&d,otherD,kernel*plane*pow(cosine,NORMAL_POWER)*luminanceWeight(otherD.rgb,value.rgb,devD));
     }
     if (filterSpecular) {
       let otherMaterial = normals[qi].w;

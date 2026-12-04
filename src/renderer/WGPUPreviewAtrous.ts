@@ -119,7 +119,8 @@ export class PreviewAtrousGPU {
     this.dispatch(encoder, this.clamp, this.group(this.clamp, [this.params[1], illumination[0], moments, geometry, normals, albedo,
       w.recursiveHistory(current)!, ...(specular ? [this.bank(w.specular!, bank), lobe!] : [])]));
     write(2, 0, false);
-    this.dispatch(encoder, this.variance, this.group(this.variance, [this.params[2], illumination[0], illumination[1], geometry, normals, albedo, moments]));
+    this.dispatch(encoder, this.variance, this.group(this.variance, [this.params[2], illumination[0], illumination[1], geometry, normals, albedo, moments,
+      ...(specular ? [lobe!] : [])]));
     let source = 1;
     for (let i = 0; i < iterations; i++) {
       const last = i === iterations - 1;
