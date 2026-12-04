@@ -518,7 +518,12 @@ fn window_guides_match_web_packed_guides() {
                         4 => [brightness, brightness, brightness, 1.],
                         5 if inside => [-3., 0., 1., 3.],
                         5 => [0.; 4],
-                        6 => [f32::from_bits(if inside { 1 } else { 9 }), 0., f32::from_bits(1), 0.],
+                        6 => [
+                            f32::from_bits(if inside { 1 } else { 9 }),
+                            0.,
+                            f32::from_bits(1),
+                            0.,
+                        ],
                         7 if inside => [0.5, 0.5, 0.5 + grey / 2., 1.],
                         7 => [0.; 4],
                         _ => [0., 0., 0., 1.],
@@ -527,11 +532,14 @@ fn window_guides_match_web_packed_guides() {
                 .collect()
         });
         let resources = data.map(|values| {
-            Resource::Buffer(gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("Window guide parity input"),
-                contents: bytemuck::cast_slice(&values),
-                usage: wgpu::BufferUsages::STORAGE,
-            }))
+            Resource::Buffer(
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Window guide parity input"),
+                        contents: bytemuck::cast_slice(&values),
+                        usage: wgpu::BufferUsages::STORAGE,
+                    }),
+            )
         });
         passes.capture(frame, &resources, &camera, &[], false);
     }
@@ -549,7 +557,10 @@ fn window_guides_match_web_packed_guides() {
     assert_eq!(normal[..2], [0.; 2]);
     assert!((normal[2] - expected).abs() < 1e-6);
     assert_eq!(normal[3], 2.);
-    println!("Packed guide parity: {}", serde_json::json!({ "albedo": albedo, "normal": normal }));
+    println!(
+        "Packed guide parity: {}",
+        serde_json::json!({ "albedo": albedo, "normal": normal })
+    );
     passes.window(0, 0, 0, true, false);
     passes.window(0, 1, 1, true, true);
     passes.window(0, 0, 2, true, false);
@@ -593,11 +604,12 @@ fn supplement_samples_join_only_their_own_center() {
     }
     camera[16] = 4.;
     let buffer = |values: &[[f32; 4]]| {
-        gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Supplement test input"),
-            contents: bytemuck::cast_slice(values),
-            usage: wgpu::BufferUsages::STORAGE,
-        })
+        gpu.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Supplement test input"),
+                contents: bytemuck::cast_slice(values),
+                usage: wgpu::BufferUsages::STORAGE,
+            })
     };
     // A static surface whose base radiance is 1, 2 and 1 in three frames.
     for (frame, brightness) in [(0, 1.), (1, 2.), (2, 1.)] {
@@ -617,34 +629,52 @@ fn supplement_samples_join_only_their_own_center() {
                 pixels
             ]
         });
-        passes.capture(frame, &data.map(|values| Resource::Buffer(buffer(&values))), &camera, &[], false);
+        passes.capture(
+            frame,
+            &data.map(|values| Resource::Buffer(buffer(&values))),
+            &camera,
+            &[],
+            false,
+        );
     }
     // The past half of frame 2 sees one neighbor at weight 1/2. Mirrored, the
     // pixel reaches two frames, so a goal of three frames at 3 spp needs 3 more.
     passes.window(2, 2, 0, true, false);
     passes.window(2, 1, 1, true, false);
-    let (list, info) = passes.supplement_need(2, 3, 16, 3., 2., 0, None, false, true).unwrap();
+    let (list, info) = passes
+        .supplement_need(2, 3, 16, 3., 2., 0, None, false, true)
+        .unwrap();
     let info = info.unwrap();
     assert_eq!(list.len(), pixels);
     assert!(list.iter().all(|packed| packed >> 24 == 3));
     assert_eq!(info[..4], [1.5, 1.5, 0., 3.]);
     // Held counts follow the static motion: the next frame keeps floor(0.7 · 3)
     // samples on each surface although its own support meets a goal of one.
-    passes.supplement_need(2, 3, 16, 3., 2., 0, Some((0.7, false)), false, false).unwrap();
-    let (held, _) = passes.supplement_need(1, 3, 16, 1., 2., 0, Some((0.7, true)), false, false).unwrap();
+    passes
+        .supplement_need(2, 3, 16, 3., 2., 0, Some((0.7, false)), false, false)
+        .unwrap();
+    let (held, _) = passes
+        .supplement_need(1, 3, 16, 1., 2., 0, Some((0.7, true)), false, false)
+        .unwrap();
     assert_eq!(held.len(), pixels);
     assert!(held.iter().all(|packed| packed >> 24 == 2));
-    let (fresh, _) = passes.supplement_need(1, 3, 16, 1., 2., 0, Some((0.7, false)), false, false).unwrap();
+    let (fresh, _) = passes
+        .supplement_need(1, 3, 16, 1., 2., 0, Some((0.7, false)), false, false)
+        .unwrap();
     assert!(fresh.is_empty());
     // The sparse estimate visits even pixels only. Every pixel still finds a
     // visited neighbor and requests the same samples.
     passes.window_estimate(2, 2, 0, false, true);
     passes.window_estimate(2, 1, 1, false, true);
-    let (sparse, _) = passes.supplement_need(2, 3, 16, 3., 2., 0, None, true, false).unwrap();
+    let (sparse, _) = passes
+        .supplement_need(2, 3, 16, 3., 2., 0, None, true, false)
+        .unwrap();
     assert_eq!(sparse.len(), pixels);
     assert!(sparse.iter().all(|packed| packed >> 24 == 3));
     // Uniform support has no edge, so a feather changes nothing.
-    let (feathered, _) = passes.supplement_need(2, 3, 16, 3., 2., 2 << 16, None, false, false).unwrap();
+    let (feathered, _) = passes
+        .supplement_need(2, 3, 16, 3., 2., 2 << 16, None, false, false)
+        .unwrap();
     assert_eq!(feathered.len(), pixels);
     assert!(feathered.iter().all(|packed| packed >> 24 == 3));
     // Six supplemental samples with mean 4 at one pixel of frame 1 (base 3 spp).
@@ -675,7 +705,11 @@ fn supplement_samples_join_only_their_own_center() {
     assert!((center[0][0] - 1.5).abs() < 1e-5, "{:?}", center[0]);
     // Frame 0 still reuses frame 1's base radiance at its base weight.
     let neighbor = window(0, &[1], false);
-    assert!((neighbor[at][0] - 4. / 3.).abs() < 1e-5, "{:?}", neighbor[at]);
+    assert!(
+        (neighbor[at][0] - 4. / 3.).abs() < 1e-5,
+        "{:?}",
+        neighbor[at]
+    );
 }
 
 #[test]

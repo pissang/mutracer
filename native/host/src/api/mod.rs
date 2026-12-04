@@ -16,6 +16,7 @@
 //! camera or sequence offset never prepares the scene again.
 pub(crate) mod abi;
 mod custom_denoise;
+mod interactive_preview;
 mod offline;
 pub use offline::{
     HistoryInvalidation, HistoryRadius, OfflineFrame, OfflineSpatialFilter, SupplementNeed,

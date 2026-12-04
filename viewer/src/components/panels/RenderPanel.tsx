@@ -68,7 +68,7 @@ export function RenderPanel() {
         </Switch>
         {s.previewEnabled && <>
           <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => update({ previewMaxResolutionScale: v })} />
-          {webgpu && <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
+          {(webgpu || native) && <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
             <span className="field-label">Temporal preview</span>
           </Switch>}
         </>}

@@ -50,9 +50,9 @@ Clear the site's browser storage to remove the cache.
 
 Use **Render → Viewport** to tune preview responsiveness and viewport image quality.
 Turn on **Interactive preview** to set **Max preview scale**, the upper limit for
-preview resolution relative to the viewport, or enable **Temporal preview** on
-WebGPU. On WebGPU and Native, **Display upscale** enlarges previews and final
-renders drawn below full viewport resolution.
+preview resolution relative to the viewport. On WebGPU and Native, you can also
+enable **Temporal preview** and use **Display upscale** to enlarge previews and
+final renders drawn below full viewport resolution.
 
 ### Radiance cache
 
@@ -63,8 +63,7 @@ the benefit is concentrated in the first few frames. Cached samples can brighten
 small regions at low sample counts. This fades as more full-path samples
 accumulate. Independent image exports trace full paths from the start.
 
-The viewer remembers your choice. On WebGPU, changing it resets temporal preview
-history.
+The viewer remembers your choice. Changing it resets temporal preview history.
 See [reuse indirect lighting](progressive-rendering.md#reuse-indirect-lighting)
 for repeatability and the library's raw-render sample limit.
 
@@ -164,15 +163,18 @@ the setting's supported range. Colors use URL-encoded hex, for example
 `groundedRadius`. Choices use the setting's value, for example
 `toneMapping=agx`, `envResolution=2k` or `denoiseModel=jnlm`.
 
-`temporalPreview` (WebGPU) uses the interactive
-[temporal denoiser](temporal-denoising.md) for camera and animation motion.
-It starts at `previewMaxResolutionScale` and can lower the resolution when
-frames exceed the preview budget. It can raise the resolution at the start of
-a later interaction if recent frames were fast. The regular preview is available
-while temporal history prepares at a new resolution. At 736 × 752, temporal
-history and scratch space require about 350 MB of GPU memory.
+`temporalPreview` reuses samples across camera and animation frames on WebGPU
+and Native. It applies to Final output with **Interactive preview** enabled.
+With **Denoise** and **Live denoise** enabled, it also uses the small OIDN filter.
+On Native, active DLSS Ray Reconstruction takes precedence over Temporal preview.
 
-Final rendering starts once camera inertia and any in-flight preview frame
+On WebGPU, Temporal preview starts at `previewMaxResolutionScale` and can lower
+the resolution when frames exceed the preview budget. It can raise the resolution
+at the start of a later interaction if recent frames were fast. The regular
+preview is available while temporal history prepares at a new resolution.
+At 736 × 752, temporal history and scratch space require about 350 MB of GPU memory.
+
+On WebGPU, final rendering starts once camera inertia and any in-flight preview frame
 finish. Scene edits still need 150 ms without changes. The last temporal image
 stays visible while the final render accumulates. With intermediate denoising,
 the first denoised image takes over. Without intermediate denoising, the target

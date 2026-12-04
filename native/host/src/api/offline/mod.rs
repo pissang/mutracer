@@ -210,8 +210,16 @@ impl TemporalDenoiser {
         if self.passes.is_some() {
             return Err("Configure supplemental sampling before pushing frames".into());
         }
-        if !(goal.is_finite() && goal >= 1. && (1..=64).contains(&cap) && radius & 255 <= 8 && radius & !0xf_01ff == 0 && radius >> 16 <= 8) {
-            return Err("Supplement goal must be at least 1, the cap 1..64 and the radius 0..8".into());
+        if !(goal.is_finite()
+            && goal >= 1.
+            && (1..=64).contains(&cap)
+            && radius & 255 <= 8
+            && radius & !0xf_01ff == 0
+            && radius >> 16 <= 8)
+        {
+            return Err(
+                "Supplement goal must be at least 1, the cap 1..64 and the radius 0..8".into(),
+            );
         }
         self.supplement_radius = radius;
         self.supplement = true;
@@ -300,7 +308,8 @@ impl TemporalDenoiser {
                     .sum::<f32>()
             };
             let (pixels, info) = if past.is_empty() {
-                let (_, info) = p.supplement_need(i, samples, cap, 0., 1., radius, None, sparse, true)?;
+                let (_, info) =
+                    p.supplement_need(i, samples, cap, 0., 1., radius, None, sparse, true)?;
                 (Vec::new(), info)
             } else {
                 let mirror = 1. + mass(window) / mass(past_frames);
@@ -318,7 +327,11 @@ impl TemporalDenoiser {
     /// Attaches the separate accumulation of `render` at `pixels` to the newest
     /// frame's center. Neighboring frames continue to use its base samples.
     #[doc(hidden)]
-    pub fn experimental_supplement_attach(&mut self, pixels: &[u32], render: &Render) -> Result<()> {
+    pub fn experimental_supplement_attach(
+        &mut self,
+        pixels: &[u32],
+        render: &Render,
+    ) -> Result<()> {
         let Some(i) = self.count.checked_sub(1) else {
             return Err("Push a frame before attaching supplemental samples".into());
         };
@@ -331,7 +344,9 @@ impl TemporalDenoiser {
         let (raw, radiance, size) = render.offline_supplement(&self.engine)?;
         let p = self.passes.as_ref().ok_or("Missing temporal passes")?;
         if size != p.size || radiance.is_some() != p.reflection_motion() {
-            return Err("Supplement render must match the temporal size and reflection capture".into());
+            return Err(
+                "Supplement render must match the temporal size and reflection capture".into(),
+            );
         }
         let samples = self.frames[&i].base;
         let gpu = p.gpu.clone();
@@ -775,7 +790,11 @@ impl TemporalDenoiser {
                         f.samples,
                     )?;
                     let composed = p.alloc("Display-linear temporal OIDN", p.bytes);
-                    display.compose_oidn_output(&f.display.composition(), &preview, composed.buffer())?;
+                    display.compose_oidn_output(
+                        &f.display.composition(),
+                        &preview,
+                        composed.buffer(),
+                    )?;
                     composed
                 }
             };
@@ -1040,7 +1059,7 @@ pub(super) fn scene_emissions(scene: &[u8]) -> BTreeMap<u32, [f32; 3]> {
     entries
 }
 
-fn has_emission_step(
+pub(super) fn has_emission_step(
     previous: &BTreeMap<u32, [f32; 3]>,
     current: &BTreeMap<u32, [f32; 3]>,
 ) -> bool {

@@ -103,6 +103,7 @@ struct Host {
     evidence: Option<PathBuf>,
     started: Instant,
     last_surface: Option<(u64, [u32; 4], [u32; 2], bool)>,
+    window_state: (bool, bool),
 }
 impl Host {
     #[cfg(target_os = "linux")]
@@ -143,13 +144,27 @@ impl Host {
         evidence: Option<PathBuf>,
         workflow: bool,
     ) -> Result<Self> {
-        let window = Arc::new(
-            event_loop.create_window(
-                Window::default_attributes()
-                    .with_title("MuTracer")
-                    .with_inner_size(LogicalSize::new(1280., 800.)),
-            )?,
-        );
+        let mut attributes = Window::default_attributes()
+            .with_title("MuTracer")
+            .with_inner_size(LogicalSize::new(1280., 800.))
+            .with_min_inner_size(LogicalSize::new(760., 480.));
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attributes = attributes
+                .with_titlebar_transparent(true)
+                .with_fullsize_content_view(true)
+                .with_title_hidden(true);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+            attributes = attributes
+                .with_decorations(false)
+                .with_undecorated_shadow(true)
+                .with_corner_preference(CornerPreference::Round);
+        }
+        let window = Arc::new(event_loop.create_window(attributes)?);
         #[cfg(all(target_os = "windows", feature = "dlss-rr"))]
         let dlss = if std::env::var("MUTRACER_VIEWER_DLSS").as_deref() == Ok("1") {
             let dir = std::env::current_exe()?
@@ -435,7 +450,24 @@ impl Host {
             evidence,
             started: Instant::now(),
             last_surface: None,
+            window_state: (false, false),
         })
+    }
+    fn sync_window_state(&mut self) -> Result<()> {
+        let state = (
+            self.window.is_maximized(),
+            self.window.fullscreen().is_some(),
+        );
+        if state != self.window_state {
+            self.window_state = state;
+            if self.ready {
+                self.event(
+                    "windowState",
+                    json!({"maximized": state.0, "fullscreen": state.1}),
+                )?;
+            }
+        }
+        Ok(())
     }
     fn send(&self, value: Value) -> Result<()> {
         self.webview
@@ -528,24 +560,27 @@ impl Host {
             self.upscale = None;
         }
         let final_id = v["final"].as_u64();
+        let preview_id = v["preview"].as_u64();
+        let temporal = preview_id
+            .and_then(|id| self.target_configs.get(&id))
+            .is_some_and(|c| c["denoiser"]["type"] == "temporal");
+        let coalesce = temporal || v["coalesce"].as_bool().unwrap_or(false);
         if let Some(final_target) = final_id.and_then(|id| self.targets.get(&id)) {
             if self.render_loop.is_none() {
                 self.render_loop = Some(api::RenderLoop::new(
                     &self.engine,
                     api::RenderLoopOptions {
-                        preview: v["preview"]
-                            .as_u64()
+                        preview: preview_id
                             .and_then(|id| self.targets.get(&id))
                             .map(|t| api::LoopRender::Render(t.clone())),
                         final_render: api::LoopRender::Render(final_target.clone()),
                         syncs: vec![self.orbit.activity.clone()],
-                        coalesce_scene_updates: v["coalesce"].as_bool().unwrap_or(false),
+                        coalesce_scene_updates: coalesce,
                         ..Default::default()
                     },
                 )?);
             }
-            self.render_loop.as_mut().unwrap().coalesce_scene_updates =
-                v["coalesce"].as_bool().unwrap_or(false);
+            self.render_loop.as_mut().unwrap().coalesce_scene_updates = coalesce;
             let preview_enabled = final_target.settings().is_ok()
                 && configs
                     .iter()
@@ -568,9 +603,52 @@ impl Host {
         match request["command"].as_str().context("Missing command")? {
             "ready" => {
                 self.ready = true;
+                self.window_state = (
+                    self.window.is_maximized(),
+                    self.window.fullscreen().is_some(),
+                );
+                let platform = if cfg!(target_os = "macos") {
+                    "macos"
+                } else if cfg!(target_os = "windows") {
+                    "windows"
+                } else {
+                    "linux"
+                };
                 return Ok(Some(
-                    json!({"adapterName":self.engine.info().adapter_name,"maxImageDimension":self.gpu.device.limits().max_texture_dimension_2d.min(8192),"hwrt":self.engine.info().hardware_ray_query,"dlssRR":self.dlss_available(),"gpuSelection":!self.dlss_available(),"adapters":pollster::block_on(self.gpu.instance.enumerate_adapters(wgpu::Backends::all())).iter().filter(|a|a.is_surface_supported(&self.gpu.surface)).map(|a|a.get_info().name).collect::<Vec<_>>(),"backend":if self.engine.info().backend==api::Backend::Software{"software"}else{"hardware"},"hdrWindow":self.gpu.hdr_supported(),"layout":if cfg!(target_os="linux"){"split"}else{"overlay"}}),
+                    json!({"adapterName":self.engine.info().adapter_name,"maxImageDimension":self.gpu.device.limits().max_texture_dimension_2d.min(8192),"hwrt":self.engine.info().hardware_ray_query,"dlssRR":self.dlss_available(),"gpuSelection":!self.dlss_available(),"adapters":pollster::block_on(self.gpu.instance.enumerate_adapters(wgpu::Backends::all())).iter().filter(|a|a.is_surface_supported(&self.gpu.surface)).map(|a|a.get_info().name).collect::<Vec<_>>(),"backend":if self.engine.info().backend==api::Backend::Software{"software"}else{"hardware"},"hdrWindow":self.gpu.hdr_supported(),"layout":if cfg!(target_os="linux"){"split"}else{"overlay"},"platform":platform,"frameless":cfg!(any(target_os="macos",target_os="windows")),"maximized":self.window_state.0,"fullscreen":self.window_state.1}),
                 ));
+            }
+            "windowDrag" => {
+                let _ = self.window.drag_window();
+            }
+            "windowMinimize" => {
+                self.window.set_minimized(true);
+            }
+            "windowToggleMaximize" => {
+                if self.window.fullscreen().is_some() {
+                    self.window.set_fullscreen(None);
+                } else {
+                    self.window.set_maximized(!self.window.is_maximized());
+                }
+                self.sync_window_state()?;
+            }
+            "windowClose" => {
+                self.closing = true;
+            }
+            "windowResize" => {
+                use winit::window::ResizeDirection;
+                let direction = match args["direction"].as_str().unwrap_or("") {
+                    "north" => ResizeDirection::North,
+                    "south" => ResizeDirection::South,
+                    "east" => ResizeDirection::East,
+                    "west" => ResizeDirection::West,
+                    "northEast" => ResizeDirection::NorthEast,
+                    "northWest" => ResizeDirection::NorthWest,
+                    "southEast" => ResizeDirection::SouthEast,
+                    "southWest" => ResizeDirection::SouthWest,
+                    _ => bail!("Unknown window resize direction"),
+                };
+                let _ = self.window.drag_resize_window(direction);
             }
             "openFiles" => {
                 return Ok(Some(json!(
@@ -1414,6 +1492,7 @@ impl ApplicationHandler<Message> for App {
             WindowEvent::Resized(size) => {
                 host.gpu.resize(size.width, size.height);
                 host.dirty = true;
+                let _ = host.sync_window_state();
                 #[cfg(not(target_os = "linux"))]
                 {
                     host.webview
@@ -1434,6 +1513,7 @@ impl ApplicationHandler<Message> for App {
             | WindowEvent::ScaleFactorChanged { .. } => {
                 host.last_surface = None;
                 host.dirty = true;
+                let _ = host.sync_window_state();
                 host.window.request_redraw();
                 Ok(())
             }

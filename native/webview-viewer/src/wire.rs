@@ -281,6 +281,17 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
         return Ok(());
     }
     match v["type"].as_str() {
+        Some("temporal") => {
+            target.set_jnlm_display_filter(None)?;
+            target.set_viewer_temporal_preview(
+                v["oidn"]
+                    .as_bool()
+                    .unwrap_or(false)
+                    .then(|| weight_path("rt_hdr_alb_nrm_small.tza")),
+                v["maxTileSize"].as_u64().unwrap_or(0) as u32,
+                v["cut"].as_u64().unwrap_or(0),
+            )?;
+        }
         Some("oidn") => {
             target.set_jnlm_display_filter(None)?;
             let model = match v["model"].as_str().unwrap_or("standard") {

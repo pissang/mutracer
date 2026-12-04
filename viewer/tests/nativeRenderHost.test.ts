@@ -7,7 +7,7 @@ import {hostMaterials,hostThreeGeometries} from '../src/engine/nativeResources';
 import {HEADER as H} from '../../native/src/layout';
 import { cameraWords,NativeSceneEncoder } from '../src/engine/nativeScene';
 import { NativeRenderHost, NativeRender } from '../src/engine/NativeRenderHost';
-import { changeNativeDevice } from '../src/engine/nativeCapabilities';
+import { changeNativeDevice, nativeWindowAction } from '../src/engine/nativeCapabilities';
 vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { }, getState: () => ({ nativeRayReconstruction: false }) } }));
 const hosts: NativeRenderHost[] = [];
 afterEach(() => { hosts.splice(0).forEach(h => h.dispose()); vi.unstubAllGlobals(); });
@@ -182,5 +182,27 @@ describe('native Engine boundary', () => {
         expect(preview.samples).toBe(0);
         expect(listener).toHaveBeenCalledWith({ samples: 4, isFirstFrame: false, frameTimeMs: 3 });
         expect(final.width).toBe(96);
+    });
+    it('forwards frameless window controls and tracks maximized/fullscreen state', async () => {
+        const { host, commands } = setup();
+        await host.init();
+        await nativeWindowAction({ type: 'drag' });
+        await nativeWindowAction({ type: 'minimize' });
+        await nativeWindowAction({ type: 'toggleMaximize' });
+        await nativeWindowAction({ type: 'resize', direction: 'southEast' });
+        await nativeWindowAction({ type: 'close' });
+        expect(commands.slice(-5).map(c => ({ command: c.command, args: c.args }))).toEqual([
+            { command: 'windowDrag', args: {} },
+            { command: 'windowMinimize', args: {} },
+            { command: 'windowToggleMaximize', args: {} },
+            { command: 'windowResize', args: { direction: 'southEast' } },
+            { command: 'windowClose', args: {} }
+        ]);
+        window.mutracerNativeReceive?.({ event: 'windowState', value: { maximized: true, fullscreen: false } });
+        expect(document.documentElement.dataset.nativeMaximized).toBe('true');
+        expect(document.documentElement.dataset.nativeFullscreen).toBeUndefined();
+        window.mutracerNativeReceive?.({ event: 'windowState', value: { maximized: false, fullscreen: true } });
+        expect(document.documentElement.dataset.nativeMaximized).toBeUndefined();
+        expect(document.documentElement.dataset.nativeFullscreen).toBe('true');
     });
 });

@@ -21,7 +21,7 @@ declare global {
         mutracerNativeReceive?: (reply: NativeReply) => void;
     }
 }
-import { bindNativeDeviceChange, type NativeCapabilities } from './nativeCapabilities';
+import { bindNativeDeviceChange, bindNativeWindowAction, type NativeCapabilities } from './nativeCapabilities';
 export interface NativeModelFiles {
     hostPath: string;
     files: { path: string; blob: string; size: number; lastModified: number }[];
@@ -81,6 +81,7 @@ export class NativeRenderHost extends Engine {
     coalesce = false;
     changing = false;
     previewId?: number;
+    temporalCut = 0;
     finalId?: number;
     onOpenModel?: (path:string)=>void;
     onCamera?: (matrix: number[], target: number[], zoom: number) => void;
@@ -198,6 +199,18 @@ export class NativeRenderHost extends Engine {
             };
             this.targets.get(p.target)?.progress?.(p);
         }
+        else if (name === 'windowState') {
+            const state = value as { maximized: boolean; fullscreen: boolean };
+            if (this.capabilities) {
+                this.capabilities = { ...this.capabilities, maximized: state.maximized, fullscreen: state.fullscreen };
+                useViewer.setState({ nativeCapabilities: this.capabilities });
+            }
+            const ds = document.documentElement.dataset;
+            if (state.maximized) ds.nativeMaximized = 'true';
+            else delete ds.nativeMaximized;
+            if (state.fullscreen) ds.nativeFullscreen = 'true';
+            else delete ds.nativeFullscreen;
+        }
     }
     command(command: string, args?: unknown) { void this.transport.request(command, args).catch(error => { if (!this.stopped)
         this._notifyError(error); }); }
@@ -207,8 +220,20 @@ export class NativeRenderHost extends Engine {
         return this.ready ??= this.transport.request<NativeCapabilities>('ready').then(capabilities => {
             this.capabilities = capabilities;
             useViewer.setState({ nativeCapabilities: capabilities });
-            document.documentElement.dataset.nativeLayout = capabilities.layout;
+            const ds = document.documentElement.dataset;
+            ds.nativeLayout = capabilities.layout;
+            if (capabilities.platform) ds.nativePlatform = capabilities.platform;
+            if (capabilities.frameless) ds.nativeFrameless = 'true';
+            if (capabilities.maximized) ds.nativeMaximized = 'true';
+            if (capabilities.fullscreen) ds.nativeFullscreen = 'true';
             bindNativeDeviceChange(options => this.transport.request('device', options));
+            bindNativeWindowAction(action => {
+                if (action.type === 'drag') return this.transport.request('windowDrag');
+                if (action.type === 'minimize') return this.transport.request('windowMinimize');
+                if (action.type === 'toggleMaximize') return this.transport.request('windowToggleMaximize');
+                if (action.type === 'close') return this.transport.request('windowClose');
+                return this.transport.request('windowResize', { direction: action.direction });
+            });
             this.remoteInfo = { backend: 'webgpu', adapterName: capabilities.adapterName, limits: { maxTextureDimension2D: capabilities.maxImageDimension, maxTextureArrayLayers: 256 } };
             return this.remoteInfo;
         });
@@ -389,7 +414,25 @@ export class NativeRender extends Render {
         if (denoiser)
             this.remoteDenoiser = denoiser;
     }
-    configuration() { return { id: this.id, settings: Object.fromEntries(renderKeys.map(k => [k, this[k]])), fixedSize: this.fixedSize, fallback: this.fallback ? (this.fallback as NativeRender).id : null, denoiser: this.remoteDenoiser && !this.fixedSize && useViewer.getState().nativeRayReconstruction && useViewer.getState().settings.fStop <= 0 ? { type: 'dlss' } : this.remoteDenoiser }; }
+    configuration() {
+        const {settings, nativeRayReconstruction} = useViewer.getState();
+        const dlss = this.remoteDenoiser && !this.fixedSize && nativeRayReconstruction && settings.fStop <= 0;
+        const temporal = this.id === this.host.previewId && settings.previewEnabled &&
+            settings.temporalPreview && settings.output === 'final';
+        const denoiser = dlss ? {type: 'dlss'} : temporal ? {
+            type: 'temporal',
+            oidn: settings.denoise && settings.denoiseWhileConverging,
+            maxTileSize: settings.oidnMaxTileSize,
+            cut: this.host.temporalCut,
+        } : this.remoteDenoiser;
+        return {
+            id: this.id,
+            settings: Object.fromEntries(renderKeys.map(k => [k, this[k]])),
+            fixedSize: this.fixedSize,
+            fallback: this.fallback ? (this.fallback as NativeRender).id : null,
+            denoiser,
+        };
+    }
     accept(state: TargetState) {this.state=state;}
     publishSample(event:SampleEvent){this.sampleEvents.emit('sample',{samples:event.samples,isFirstFrame:event.isFirstFrame,frameTimeMs:event.frameTimeMs});}
     override on(event: 'sample', listener: (value: SampleEvent) => void) { return this.sampleEvents.on(event, listener); }

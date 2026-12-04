@@ -284,7 +284,7 @@ impl Scene {
         }
         Descriptor::update(cached, &data, camera, size, &env);
         let d = cached.as_mut().unwrap();
-        if self.materials.iter().any(|(_,m)|m.graph.is_some()) {
+        if self.materials.iter().any(|(_, m)| m.graph.is_some()) {
             self.write_graphs(&mut d.words, &self.dense())?;
         }
         d.words[h::ENVIRONMENT_TEXTURE] = r.environment_index;

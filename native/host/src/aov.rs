@@ -332,6 +332,12 @@ impl Output {
         glam::Mat4::from_cols_slice(bytemuck::cast_slice(&self.current_words[..16]))
     }
 
+    /// Full render-resolution records use the shared Web AOV layout.
+    pub(crate) fn temporal_records(&self) -> (&wgpu::Buffer, &wgpu::Buffer) {
+        debug_assert!(self.layout.primary && !self.layout.compact && !self.layout.display);
+        (&self.center, &self.accumulated)
+    }
+
     /// `words` is the camera/identity metadata; compact layouts ignore it.
     pub(crate) fn new(
         query: &Query,
@@ -521,9 +527,9 @@ impl Output {
         self.render(query, 1, self.mask)
     }
     pub(crate) fn snapshot(&self, mask: u32) -> Result<Vec<api::GpuAov>> {
-        self.ordered_snapshot(mask,false)
+        self.ordered_snapshot(mask, false)
     }
-    pub(crate) fn ordered_snapshot(&self, mask:u32,top_first:bool)->Result<Vec<api::GpuAov>> {
+    pub(crate) fn ordered_snapshot(&self, mask: u32, top_first: bool) -> Result<Vec<api::GpuAov>> {
         let device = &self.gpu.device;
         let pipeline = self.resolve.get_or_init(|| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -552,8 +558,13 @@ impl Output {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
-            let bytes: Vec<_> =
-                bytemuck::cast_slice(&[self.size[0], self.size[1], self.samples, index | (u32::from(top_first)<<8)]).to_vec();
+            let bytes: Vec<_> = bytemuck::cast_slice(&[
+                self.size[0],
+                self.size[1],
+                self.samples,
+                index | (u32::from(top_first) << 8),
+            ])
+            .to_vec();
             let parameters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: None,
                 contents: &bytes,

@@ -145,14 +145,8 @@ fn full_only_settings_change_skips_sync_and_keeps_old_scene_renderable() {
     let settings = changed_settings.clone();
     let probe = std::thread::spawn(move || {
         send.send(
-            commit_path(
-                owner,
-                &input,
-                &settings,
-                CommitPath::IncrementalOnly,
-                None,
-            )
-            .map_err(|error| error.to_string()),
+            commit_path(owner, &input, &settings, CommitPath::IncrementalOnly, None)
+                .map_err(|error| error.to_string()),
         )
         .unwrap();
     });

@@ -820,21 +820,23 @@ fn traceInteractiveMotion(x: vec2i) -> vec4f {
   // The first sample is exactly at the current texel center. The adjacent
   // bilinear taps have zero weight, and the caller already checked the hit.
   let key = textureLoad(ids,x,i32(p.current),0);
-  let normal = normalize(textureLoad(surfaces,x,i32(p.current*2u),0).xyz);
+  let rawNormal = textureLoad(surfaces,x,i32(p.current*2u),0).xyz;
+  let normalLen2 = dot(rawNormal,rawNormal);
   var motion = motionSample(x,p.current);
   var q = vec2f(x)+motion.xy;
-  if (motion.w != 3. || dot(normal,normal) < .95) { return vec4f(0.); }
+  if (motion.w != 3. || !(normalLen2 > 1e-8)) { return vec4f(0.); }
+  let normal = rawNormal * inverseSqrt(normalLen2);
   let previous = select(p.current-1u,arrayLength(&cameras)-1u,p.current == 0u);
   let first = select(p.source,previous,p.delta == -2);
   let landing = guideAt(q,first,1u,key.xyz,key.w);
-  if (landing.w <= 0. || dot(normal,landing.xyz) < .95) { return vec4f(0.); }
+  if (landing.w <= 0. || !(dot(normal,landing.xyz) >= .95)) { return vec4f(0.); }
   if (p.delta == -2) {
     // The first landing already sampled this step's source normal.
     motion = motionAt(q,first,key.xyz,key.w);
-    if (motion.w != 3. || dot(landing.xyz,landing.xyz) < .95) { return vec4f(0.); }
+    if (motion.w != 3. || !(dot(landing.xyz,landing.xyz) >= .95)) { return vec4f(0.); }
     q += motion.xy;
     let end = guideAt(q,p.source,1u,key.xyz,key.w);
-    if (end.w <= 0. || dot(landing.xyz,end.xyz) < .95) { return vec4f(0.); }
+    if (end.w <= 0. || !(dot(landing.xyz,end.xyz) >= .95)) { return vec4f(0.); }
   }
   return vec4f(q,motion.z,1.);
 }

@@ -4,7 +4,8 @@ import { Toast } from './components/Toast';
 import { setSettings, setUi, useViewer } from './store';
 import { getEngine } from './engine/ViewerEngine';
 import { redo, undo } from './history';
-import { Toolbar } from './components/Toolbar';
+import { Toolbar, WindowControls } from './components/Toolbar';
+import { nativeWindowAction, type NativeWindowResizeDirection } from './engine/nativeCapabilities';
 import { Inspector, TABS } from './components/Inspector';
 import { ExportDialog } from './components/ExportDialog';
 import { CodeDialog } from './components/CodeDialog';
@@ -57,20 +58,46 @@ function useShortcuts() {
   }, []);
 }
 
+const RESIZE_HANDLES: readonly NativeWindowResizeDirection[] = [
+  'north', 'south', 'east', 'west', 'northWest', 'northEast', 'southWest', 'southEast'
+];
+
+function WindowResizeHandles() {
+  return (
+    <>
+      {RESIZE_HANDLES.map((direction) => (
+        <div
+          key={direction}
+          className={`window-resize window-resize--${direction}`}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            void nativeWindowAction({ type: 'resize', direction });
+          }}
+        />
+      ))}
+    </>
+  );
+}
+
 export function App() {
   const ui = useViewer((s) => s.ui);
+  const native = useViewer((s) => s.nativeCapabilities);
   const mobile = useMobile();
   useShortcuts();
   const sheet = mobile && ui.right && !ui.hidden;
+  const winFrameless = Boolean(native?.frameless && native.platform === 'windows');
   return (
     <div className="app" data-hidden={ui.hidden || undefined}>
       {!ui.hidden && <Toolbar mobile={mobile} />}
+      {ui.hidden && winFrameless && <WindowControls maximized={Boolean(native?.maximized)} floating />}
       {!mobile && !ui.hidden
         ? <main className="workspace workspace--desktop"><DesktopWorkspace /></main>
         : <main className="workspace" data-mobile={mobile || undefined} data-sheet={sheet || undefined}>
           <ViewportSlot />
           {sheet && <Inspector />}
         </main>}
+      {winFrameless && !native?.maximized && !native?.fullscreen && <WindowResizeHandles />}
       <ViewportPortal />
       <ExportDialog />
       <CodeDialog />

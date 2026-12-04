@@ -585,11 +585,7 @@ impl Passes {
         let kernel = if self.sample_tile > 0 {
             bindings.push(&self["sampleTiles"]);
             let (surface, reflected) = tile_kernels(self.sample_tile);
-            if reflections {
-                reflected
-            } else {
-                surface
-            }
+            if reflections { reflected } else { surface }
         } else {
             match (self.accumulate_guides, reflections) {
                 (guides, true) => reflection_kernel(guides, self.off_axis),
@@ -806,13 +802,15 @@ impl Passes {
     }
 }
 impl Passes {
-    fn read_range<T: bytemuck::Pod>(&self, name: &str, bytes: std::ops::Range<u64>) -> Result<Vec<T>> {
-        Ok(bytemuck::pod_collect_to_vec(
-            &self
-                .gpu
-                .queue
-                .read_buffer(&self.gpu.device, self[name].buffer().slice(bytes))?,
-        ))
+    fn read_range<T: bytemuck::Pod>(
+        &self,
+        name: &str,
+        bytes: std::ops::Range<u64>,
+    ) -> Result<Vec<T>> {
+        Ok(bytemuck::pod_collect_to_vec(&self.gpu.queue.read_buffer(
+            &self.gpu.device,
+            self[name].buffer().slice(bytes),
+        )?))
     }
     fn linear_groups(count: u32) -> [u32; 2] {
         let groups = count.div_ceil(64).max(1);
@@ -915,7 +913,10 @@ impl Passes {
     pub fn write_supplement_dump(&self, frame: u32, kind: &str, info: &[f32]) -> Result<()> {
         if let Some(path) = &self.supplement_dump {
             std::fs::create_dir_all(path)?;
-            let need: Vec<u8> = info.chunks_exact(4).map(|v| v[3].clamp(0., 255.) as u8).collect();
+            let need: Vec<u8> = info
+                .chunks_exact(4)
+                .map(|v| v[3].clamp(0., 255.) as u8)
+                .collect();
             std::fs::write(path.join(format!("frame-{frame:04}.{kind}.u8")), need)?;
             if std::env::var_os("MUTRACER_SUPPLEMENT_DUMP_INFO").is_some() {
                 std::fs::write(
@@ -937,7 +938,8 @@ impl Passes {
         radius: u32,
     ) -> Result<()> {
         if self.supplement_dump.is_some() {
-            let (_, info) = self.supplement_need(i, base, cap, goal, 0., radius, None, false, true)?;
+            let (_, info) =
+                self.supplement_need(i, base, cap, goal, 0., radius, None, false, true)?;
             self.write_supplement_dump(frame, "full", &info.unwrap())?;
         }
         Ok(())
@@ -970,7 +972,12 @@ impl Passes {
         );
         self.dispatch(
             "supplementGather",
-            &[self.size[0], self.size[1], base, u32::from(radiance.is_some())],
+            &[
+                self.size[0],
+                self.size[1],
+                base,
+                u32::from(radiance.is_some()),
+            ],
             &[&upload, &color, &albedo, &normal, &reflected, &entries],
             Self::linear_groups(count),
         );

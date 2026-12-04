@@ -1057,7 +1057,7 @@ impl Scene {
         if !self.graphs_fit(words) || !data.patch_selected(words, &camera, [1, 1], &env, previous) {
             *words = data.encode(&camera, [1, 1], &env);
         }
-        if self.materials.iter().any(|(_,m)|m.graph.is_some()) {
+        if self.materials.iter().any(|(_, m)| m.graph.is_some()) {
             self.write_graphs(words, &self.dense())?;
         }
         words[h::ENVIRONMENT_TEXTURE] = r.environment_index;
@@ -1100,7 +1100,9 @@ impl Scene {
                 + crate::layout::material::GRAPH] as usize;
             let material = self.materials.get(k).ok()?;
             material.validate_references(self).ok()?;
-            if let Some(graph) = &material.graph { graph.word_count().ok()?; }
+            if let Some(graph) = &material.graph {
+                graph.word_count().ok()?;
+            }
             let graph = &material.graph;
             if !graph
                 .as_ref()
@@ -1393,9 +1395,7 @@ pub(crate) fn predict_with(previous: &[u8], next: &[u8], changes: Option<&Change
     }
     let a = aligned(previous);
     let b = aligned(next);
-    if a[h::MATERIAL_COUNT] != b[h::MATERIAL_COUNT]
-        || a[h::GEOMETRY_COUNT] > b[h::GEOMETRY_COUNT]
-    {
+    if a[h::MATERIAL_COUNT] != b[h::MATERIAL_COUNT] || a[h::GEOMETRY_COUNT] > b[h::GEOMETRY_COUNT] {
         return CommitKind::Full;
     }
     let geometry_append = b[h::GEOMETRY_COUNT] > a[h::GEOMETRY_COUNT];
@@ -1417,13 +1417,17 @@ pub(crate) fn predict_with(previous: &[u8], next: &[u8], changes: Option<&Change
         // Existing geometry and mesh records must remain semantically identical.
         for i in 0..old_geometry_count {
             if crate::commit_plan::geometry_unchanged_payload(
-                bytemuck::cast_slice(&a), bytemuck::cast_slice(&b), i,
-            ) != Some(true) {
+                bytemuck::cast_slice(&a),
+                bytemuck::cast_slice(&b),
+                i,
+            ) != Some(true)
+            {
                 return CommitKind::Full;
             }
         }
         let mut referenced_append = false;
-        let mut referenced_geometries = vec![false; b[h::GEOMETRY_COUNT] as usize - old_geometry_count];
+        let mut referenced_geometries =
+            vec![false; b[h::GEOMETRY_COUNT] as usize - old_geometry_count];
         for i in 0..new_mesh_count {
             let mo = b[h::MESH_OFFSET] as usize + i * m::WORDS;
             let geometry = b[mo + m::GEOMETRY] as usize;
@@ -1440,7 +1444,8 @@ pub(crate) fn predict_with(previous: &[u8], next: &[u8], changes: Option<&Change
                     let table = b[mo + m::MATERIAL_TABLE] as usize;
                     b[table] as usize
                 };
-                let material = b[h::MATERIAL_OFFSET] as usize + material_index * crate::layout::material::WORDS;
+                let material = b[h::MATERIAL_OFFSET] as usize
+                    + material_index * crate::layout::material::WORDS;
                 let ext = b[material + crate::layout::material::EXTENSION_OFFSET] as usize;
                 let ext_count = b[material + crate::layout::material::EXTENSION_COUNT] as usize;
                 for e in 0..ext_count {
@@ -1477,7 +1482,9 @@ pub(crate) fn predict_with(previous: &[u8], next: &[u8], changes: Option<&Change
             geometries: (old_geometry_count..b[h::GEOMETRY_COUNT] as usize).collect(),
             materials: vec![],
         };
-        return if crate::commit_plan::plan_with(previous, next, &sync, true, changes.is_some()).is_some() {
+        return if crate::commit_plan::plan_with(previous, next, &sync, true, changes.is_some())
+            .is_some()
+        {
             CommitKind::Incremental
         } else {
             CommitKind::Full
@@ -1568,14 +1575,18 @@ mod tests {
     #[test]
     fn append_meshes_remaps_resources_and_rejects_stale_sources() {
         let mut source = Scene::new();
-        let texture = source.add_texture(Texture::rgba8(1, 1, vec![12, 34, 56, 255])).unwrap();
+        let texture = source
+            .add_texture(Texture::rgba8(1, 1, vec![12, 34, 56, 255]))
+            .unwrap();
         let mut material = OpenPbrMaterial::default();
         material.textures[0] = Some(texture);
         let material = source.add_material(material).unwrap();
-        let geometry = source.add_geometry(Geometry::new(
-            vec![-1., -1., -3., 1., -1., -3., 0., 1., -3.],
-            vec![0, 1, 2],
-        )).unwrap();
+        let geometry = source
+            .add_geometry(Geometry::new(
+                vec![-1., -1., -3., 1., -1., -3., 0., 1., -3.],
+                vec![0, 1, 2],
+            ))
+            .unwrap();
         let mut mesh = Mesh::new(geometry, material);
         mesh.transform = Mat4::from_translation(Vec3::Y);
         let source_mesh = source.add_mesh(mesh).unwrap();
@@ -1699,20 +1710,29 @@ mod tests {
         let (mut s, mesh) = triangle();
         s.descriptor().unwrap();
         let material = s.mesh(mesh).unwrap().material;
-        let geometry = s.add_geometry(Geometry::new(
-            vec![-0.5, 0., 0., 0.5, 0., 0., 0., 0.5, 0.],
-            vec![0, 1, 2],
-        )).unwrap();
+        let geometry = s
+            .add_geometry(Geometry::new(
+                vec![-0.5, 0., 0., 0.5, 0., 0., 0., 0.5, 0.],
+                vec![0, 1, 2],
+            ))
+            .unwrap();
         s.add_mesh(Mesh::new(geometry, material)).unwrap();
         assert_eq!(s.pending_commit_kind().unwrap(), CommitKind::Incremental);
         let appended = s.descriptor().unwrap();
-        let full = s.next_words(None).unwrap().iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>();
+        let full = s
+            .next_words(None)
+            .unwrap()
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<_>>();
         assert_eq!(*appended, full);
 
-        let geometry = s.add_geometry(Geometry::new(
-            vec![-0.25, 0., 0., 0.25, 0., 0., 0., 0.25, 0.],
-            vec![0, 1, 2],
-        )).unwrap();
+        let geometry = s
+            .add_geometry(Geometry::new(
+                vec![-0.25, 0., 0., 0.25, 0., 0., 0., 0.25, 0.],
+                vec![0, 1, 2],
+            ))
+            .unwrap();
         let second = s.add_material(OpenPbrMaterial::default()).unwrap();
         s.add_mesh(Mesh::new(geometry, second)).unwrap();
         assert_eq!(s.pending_commit_kind().unwrap(), CommitKind::Full);
@@ -1915,7 +1935,9 @@ impl References for Texture {
 }
 impl References for OpenPbrMaterial {
     fn validate_references(&self, s: &Scene) -> Result<()> {
-        if let Some(graph) = &self.graph { graph.word_count()?; }
+        if let Some(graph) = &self.graph {
+            graph.word_count()?;
+        }
         for id in self
             .textures
             .iter()
