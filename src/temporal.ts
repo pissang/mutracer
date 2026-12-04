@@ -11,12 +11,14 @@ import {TemporalPostGPU} from './renderer/WGPUTemporalPost.js';
 import {DirectWindowGPU} from './renderer/WGPUTemporalWindow.js';
 import type {InteractiveWindowOptions} from './renderer/temporalWindowShader.js';
 import {createSparklePost} from './renderer/WGPUTemporalSparkle.js';
+import type {PreviewAtrousGPU} from './renderer/WGPUPreviewAtrous.js';
 import type {OIDNBufferFilter} from './renderer/oidnBufferFilter.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {hasEmissionStep} from './temporal/emission.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
 import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesInteractiveAlbedoHistory, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
-export type {TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
+export type {AtrousDenoiserOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
+export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
 import {createComposePackWGSL,motionCoverageWGSL} from './renderer/temporalComposeShader.js';
@@ -129,6 +131,10 @@ export class TemporalFrame {
 export class TemporalDenoiser {
   /** Number of pushes before an output can become drainable. A budget-reduced value becomes active after the first push. */
   get latency() { return temporalLatency(this.activeOptions); }
+  /** The interactive à-trous filter captures specular radiance through the reflection outputs. */
+  private get usesSpecularSplit() {
+    return this.options.denoiser?.type === 'atrous' && this.options.denoiser.specular !== false;
+  }
   private get useAovRecords() {
     return this.options.mode === 'interactive' && this.options.denoiser?.type !== 'custom';
   }
@@ -145,6 +151,7 @@ export class TemporalDenoiser {
   private post?: TemporalPostGPU;
   private sparkle?: Awaited<ReturnType<typeof createSparklePost>>;
   private oidn?: OIDNBufferFilter;
+  private atrous?: PreviewAtrousGPU;
   private frames = 0;
   private pushIndex = 0;
   private nextWindow = 0;
@@ -210,10 +217,13 @@ export class TemporalDenoiser {
     if (this.attached && this.attached !== render) throw new Error('A temporal denoiser can attach to only one render at a time.');
     if (this.attached === render) throw new Error('This render is already attached.');
     if (render.denoiser) console.warn('The attached render has its own denoiser; temporal capture ignores that result.');
-    const custom = this.activeOptions.denoiser?.type === 'custom' ? this.activeOptions.denoiser.aovs ?? [] : [];
+    const split = this.usesSpecularSplit;
+    const custom = this.activeOptions.denoiser?.type === 'custom' ? this.activeOptions.denoiser.aovs ?? []
+      : split ? ['specularAlbedo' as const] : [];
     const coverage = this.options.mode === 'offline' ? ['centerPosition' as const] : [];
-    const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, ...coverage, ...custom])], usesTemporalReflectionWindow(this.activeOptions),
-      this.activeOptions.denoiser?.type === 'oidn');
+    const guided = this.activeOptions.denoiser?.type === 'oidn' || this.activeOptions.denoiser?.type === 'atrous';
+    const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, ...coverage, ...custom])],
+      usesTemporalReflectionWindow(this.activeOptions) || split, guided);
     this.attached = render;
     this.detachRender = () => {
       if (this.attached !== render) return;
@@ -301,6 +311,7 @@ export class TemporalDenoiser {
           focusDistance: direct.focusDistance ?? targetCamera.focusDistance};
         if ('records' in input) {
           this.history!.captureAovRecords(frame, captureMeta, input, revisionEntries);
+          this.atrous?.captureSpecular(frame, input);
           return;
         }
         const aovs = input.aovs!;
@@ -441,6 +452,12 @@ export class TemporalDenoiser {
       this.watchedDevice = device;
       void device.lost.then(() => { this.deviceLost = true; });
     }
+    if (this.options.denoiser?.type === 'atrous') {
+      // The filter demodulates by the albedo history and needs the luminance moments.
+      this.interactiveWindowOptions = {...this.interactiveWindowOptions,
+        _guideHistory: this.interactiveWindowOptions?._guideHistory ?? {stationary: 16, moving: 4}, _moments: true,
+        _specular: this.usesSpecularSplit};
+    }
     const options = this.interactiveWindowOptions?._guideHistory
       ? {...this.options, _accumulateInteractiveAlbedo: true} : this.options;
     let candidate = planTemporalMemory(width, height, options, device.limits, materialCount, samples);
@@ -492,6 +509,11 @@ export class TemporalDenoiser {
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);
       if (this.activeOptions.stabilizeSparkle) this.sparkle = await createSparklePost(device, reflections);
     }
+    if (this.activeOptions.denoiser?.type === 'atrous') {
+      const {PreviewAtrousGPU} = await import('./renderer/WGPUPreviewAtrous.js');
+      const {iterations, strength, specular} = this.activeOptions.denoiser;
+      this.atrous = await PreviewAtrousGPU.create(this.history, this.window, {iterations: iterations!, strength: strength!, specular: specular!});
+    }
     if (this.activeOptions.denoiser?.type === 'oidn') {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;
       const {createBufferFilter} = await import('./renderer/oidnBufferFilter.js');
@@ -531,6 +553,9 @@ export class TemporalDenoiser {
       } else {
         await this.oidn.denoise({...size, ...input, output}, filterOptions);
       }
+    }
+    else if (this.atrous) {
+      this.atrous.filter(frame, accumulated, output);
     }
     else if (this.activeOptions.denoiser?.type === 'custom') {
       const guides = this.history!.getCustomGuides(frame);
@@ -696,6 +721,7 @@ export class TemporalDenoiser {
   private releaseResources() {
     this.sparkle?.dispose(); this.sparkle = undefined;
     this.oidn?.dispose(); this.oidn = undefined;
+    this.atrous?.dispose(); this.atrous = undefined;
     this.history?.dispose(); this.history = undefined;
     this.window?.dispose(); this.window = undefined;
     this.post?.dispose(); this.post = undefined;

@@ -1329,12 +1329,17 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       throw new Error('Temporal capture requires AOVs at the render resolution.');
     }
     if (useAovRecords) {
-      if (!aov.center || !aov.accumulation || !aov.primary || aov.compact || !aov.samples || temporalReflections) {
+      if (!aov.center || !aov.accumulation || !aov.primary || aov.compact || !aov.samples) {
         throw new Error('Direct temporal capture requires full-resolution primary and accumulated AOV records.');
+      }
+      const specular = temporalReflections ? rayTracePass.getOutputBuffer() : undefined;
+      if (specular && (!specular.reflectedRadiance || !aov.reflections)) {
+        throw new Error('Temporal capture requires converged reflected radiance and center-ray records.');
       }
       await capture({width: renderWidth, height: renderHeight,
         color: getFrameInput('color'), albedo: getFrameInput('albedo'), normal: getFrameInput('normal'),
-        records: {center: aov.center, accumulation: aov.accumulation, samples: aov.samples}});
+        records: {center: aov.center, accumulation: aov.accumulation, samples: aov.samples},
+        ...(specular ? {specular: {radiance: specular.reflectedRadiance!, albedo: specular.albedo, samples: sampleCount}} : {})});
       return;
     }
     const color = copyGuide('Temporal HDR input', getFrameInput('color'), true);

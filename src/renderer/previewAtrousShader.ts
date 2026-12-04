@@ -1,0 +1,380 @@
+import {temporalMaterialWGSL, temporalMetadataWGSL} from './temporalKernels.js';
+import {aovResolveRecordTypes} from './wgsl/aovResolve.wgsl.js';
+
+/** Largest number of à-trous iterations; the last one uses a step of 2^(n-1) pixels. */
+export const PREVIEW_ATROUS_MAX_ITERATIONS = 5;
+
+/**
+ * Bytes per pixel owned by the filter: two illumination banks (one signal, or
+ * diffuse and specular), geometry, normals, albedo, and with the split the
+ * captured specular input and its demodulation and hit distance.
+ */
+export function previewAtrousScratchBytes(split: boolean) {
+  return split ? 2 * 32 + 4 * 16 : 2 * 16 + 3 * 16;
+}
+/** One window bank of `stride` vec4 values per pixel, padded to a 256-byte binding offset. */
+export function previewAtrousBankBytes(pixels: number, stride: number) {
+  return Math.ceil(pixels * stride * 16 / 256) * 256;
+}
+/**
+ * Bytes the window keeps for the filter: two moment banks, and with the split
+ * two specular history banks and the current frame's specular input.
+ */
+export function previewAtrousWindowBytes(pixels: number, split: boolean) {
+  return 2 * previewAtrousBankBytes(pixels, split ? 2 : 1) + (split ? 3 * previewAtrousBankBytes(pixels, 1) : 0);
+}
+
+/** Uniform layout shared by every pass: 12 words. */
+export const PREVIEW_ATROUS_PARAMS_WORDS = 12;
+export interface PreviewAtrousPassParams {
+  width: number;
+  height: number;
+  /** History slot of the current frame. */
+  slot: number;
+  /** Albedo history bank written by the current frame. */
+  bank: number;
+  /** À-trous step in pixels; for the capture pass, the frame's sample count. */
+  step: number;
+  /** 1 on the iteration that also remodulates into the output. */
+  last: number;
+  /** Largest step of the configured iteration count. */
+  maxStep: number;
+  strength: number;
+}
+
+export function packPreviewAtrousParams(params: PreviewAtrousPassParams) {
+  const data = new ArrayBuffer(PREVIEW_ATROUS_PARAMS_WORDS * 4);
+  const u32 = new Uint32Array(data), f32 = new Float32Array(data);
+  u32.set([params.width, params.height, params.slot, params.bank, params.step, params.last, params.maxStep]);
+  f32[7] = params.strength;
+  return data;
+}
+
+const commonWGSL = /* wgsl */ `
+struct Params { size: vec2u, slot: u32, bank: u32, step: u32, last: u32, maxStep: u32, strength: f32, pad: vec4u }
+@group(0) @binding(0) var<uniform> p: Params;
+const ALBEDO_FLOOR = .02;
+const SPECULAR_FLOOR = .01;
+const LUMA = vec3f(.2126,.7152,.0722);
+const MIRROR_ROUGHNESS = .2;
+fn pixel(at: vec2i) -> u32 { return u32(at.y)*p.size.x+u32(at.x); }
+fn inside(at: vec2i) -> bool { return all(at >= vec2i(0)) && all(at < vec2i(p.size)); }
+`;
+
+/**
+ * Normalizes the frame's primary-hit specular radiance and stores its
+ * demodulated luminance, the pre-integrated specular reflectance and the
+ * center reflection's hit distance. Runs during capture, before the window.
+ */
+export const previewAtrousCaptureWGSL = /* wgsl */ `${commonWGSL}
+${aovResolveRecordTypes}
+@group(0) @binding(1) var<storage,read> center: array<AovResolvedCenter>;
+@group(0) @binding(2) var<storage,read> accumulation: array<AovResolvedAccumulation>;
+@group(0) @binding(3) var<storage,read> radiance: array<vec4f>;
+@group(0) @binding(4) var<storage,read> beautyAlbedo: array<vec4f>;
+@group(0) @binding(5) var color: texture_2d<f32>;
+@group(0) @binding(6) var<storage,read_write> specular: array<vec4f>;
+@group(0) @binding(7) var<storage,read_write> lobe: array<vec4f>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy >= p.size)) { return; }
+  let index = g.y*p.size.x+g.x;
+  // Renderer buffers are bottom row first.
+  let source = (p.size.y-1u-g.y)*p.size.x+g.x;
+  let hits = beautyAlbedo[source].w;
+  let samples = select(f32(p.step),hits,hits > 0.);
+  let beauty = max(textureLoad(color,vec2i(g.xy),0).rgb,vec3f(0.));
+  let reflected = clamp(radiance[source].rgb/max(samples,1.),vec3f(0.),beauty);
+  let finite = all(abs(reflected) <= vec3f(65504.));
+  let reflectance = accumulation[source].specular;
+  let base = select(vec3f(0.),reflectance.xyz/max(reflectance.w,1.),reflectance.w > 0.);
+  let record = center[2u*p.size.x*p.size.y+source].identity;
+  // Zero marks no record, a negative distance a miss.
+  let distance = select(bitcast<f32>(record.z),0.,record.z == 0u);
+  let hitDistance = select(distance,1e6,distance < 0.);
+  let value = select(vec3f(0.),reflected,finite);
+  specular[index] = vec4f(value,dot(value/max(base,vec3f(SPECULAR_FLOOR)),LUMA));
+  lobe[index] = vec4f(base,hitDistance);
+}
+`;
+
+const viewRayWGSL = /* wgsl */ `
+fn viewRay(q: vec2f) -> vec3f {
+  let vp = cameras[p.slot].vp;
+  let right = vec3f(vp[0].x,vp[1].x,vp[2].x);
+  let up = vec3f(vp[0].y,vp[1].y,vp[2].y);
+  let perspective = vec3f(vp[0].w,vp[1].w,vp[2].w);
+  let wSquared = dot(perspective,perspective);
+  if (wSquared < 1e-12) { return normalize(cross(up,right)); }
+  let forward = perspective/wSquared;
+  let offset = vec2f(dot(right,forward),dot(up,forward));
+  let xAxis = right-offset.x*perspective;
+  let yAxis = up-offset.y*perspective;
+  let ndc = (2.*(q+.5)/vec2f(p.size)-1.)*vec2f(1.,-1.)-offset;
+  return normalize(forward+ndc.x*xAxis/dot(xAxis,xAxis)+ndc.y*yAxis/dot(yAxis,yAxis));
+}
+`;
+
+/**
+ * Demodulates the accumulated radiance and stores the guides used by the later
+ * passes. Without the split, one signal is divided by the accumulated albedo.
+ * With it, the specular share is divided by the pre-integrated specular
+ * reflectance, or by the reflected guide on smooth metals, and the remainder
+ * by the albedo. Pixels without a center hit keep the accumulated value.
+ */
+export function createPreviewAtrousPrepareWGSL(split: boolean) {
+  return /* wgsl */ `${commonWGSL}
+struct Camera { vp: mat4x4f, lens: vec4f }
+@group(0) @binding(1) var<storage,read> accumulated: array<vec4f>;
+@group(0) @binding(2) var<storage,read> albedoHistory: array<vec2u>;
+@group(0) @binding(3) var surfaces: texture_2d_array<f32>;
+@group(0) @binding(4) var motions: texture_2d_array<f32>;
+@group(0) @binding(5) var materials: texture_2d_array<u32>;
+@group(0) @binding(6) var<storage,read> cameras: array<Camera>;
+@group(0) @binding(7) var<storage,read_write> illumination: array<vec4f>;
+@group(0) @binding(8) var<storage,read_write> geometry: array<vec4f>;
+@group(0) @binding(9) var<storage,read_write> normals: array<vec4f>;
+@group(0) @binding(10) var<storage,read_write> albedo: array<vec4f>;
+@group(0) @binding(11) var<storage,read> moments: array<vec4f>;
+${split ? /* wgsl */ `@group(0) @binding(12) var<storage,read> specularHistory: array<vec4f>;
+@group(0) @binding(13) var<storage,read_write> lobe: array<vec4f>;
+` : ''}${temporalMetadataWGSL}
+${temporalMaterialWGSL}
+${viewRayWGSL}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy >= p.size)) { return; }
+  let at = vec2i(g.xy);
+  let index = pixel(at);
+  let color = accumulated[index];
+  let surface = textureLoad(surfaces,at,i32(p.slot*2u),0);
+  let hit = (frameFlags(at,p.slot) & CENTER_HIT) != 0u && surface.w > 0. && dot(surface.xyz,surface.xyz) > 1e-8;
+  let packed = albedoHistory[(p.bank*p.size.y+g.y)*p.size.x+g.x];
+  let base = max(vec3f(unpack2x16float(packed.x),unpack2x16float(packed.y).x),vec3f(ALBEDO_FLOOR));
+  let history = max(moments[${split ? '2u*index' : 'index'}].z,1.);
+  if (!hit || color.a <= 0.) {
+    // A negative history length marks a pixel that keeps its accumulated value.
+    ${split ? 'illumination[2u*index] = vec4f(color.rgb,0.); illumination[2u*index+1u] = vec4f(0.);' : 'illumination[index] = vec4f(color.rgb,0.);'}
+    albedo[index] = vec4f(1.,1.,1.,-1.);
+    geometry[index] = vec4f(0.);
+    normals[index] = vec4f(0.);
+    return;
+  }
+  let ray = viewRay(vec2f(at));
+  let vp = cameras[p.slot].vp;
+  let perspective = vec3f(vp[0].w,vp[1].w,vp[2].w);
+  let forward = select(ray,perspective*inverseSqrt(dot(perspective,perspective)),dot(perspective,perspective) > 1e-12);
+  // Center depth is the camera-forward distance; positions are camera-relative.
+  let along = surface.w/max(dot(ray,forward),1e-4);
+  let neighbor = viewRay(vec2f(at)+vec2f(1.,0.));
+  let footprint = max(along*length(neighbor-ray),1e-6);
+  let material = unpackSurfaceMaterial(textureLoad(materials,at,i32(p.slot),0).x);
+  let metal = material.y > METALLIC_THRESHOLD;
+  albedo[index] = vec4f(base,history);
+  geometry[index] = vec4f(ray*along,footprint);
+${split ? /* wgsl */ `  // Metals have no diffuse lobe, and their direct taps do not update the specular history.
+  let specular = select(clamp(specularHistory[index].rgb,vec3f(0.),max(color.rgb,vec3f(0.))),color.rgb,metal);
+  // The reflected guide already carries the metal tint and the reflected texture.
+  let reflectedGuide = metal && material.x < MIRROR_ROUGHNESS;
+  let lobeData = lobe[index];
+  let specularBase = select(max(lobeData.rgb,vec3f(SPECULAR_FLOOR)),base,reflectedGuide);
+  illumination[2u*index] = vec4f(max(color.rgb-specular,vec3f(0.))/base,0.);
+  illumination[2u*index+1u] = vec4f(specular/specularBase,0.);
+  lobe[index] = vec4f(specularBase,lobeData.w);
+  // Roughness, with metals offset by two so the iteration can tell them apart.
+  normals[index] = vec4f(normalize(surface.xyz),material.x+select(0.,2.,metal));` : /* wgsl */ `
+  illumination[index] = vec4f(color.rgb/base,0.);
+  // Reflections on smooth metals do not lie on the surface; keep their radius small.
+  normals[index] = vec4f(normalize(surface.xyz),select(1.,smoothstep(.05,.35,material.x),metal));`}
+}
+`;
+}
+
+const geometryWeightWGSL = /* wgsl */ `
+@group(0) @binding(3) var<storage,read> geometry: array<vec4f>;
+@group(0) @binding(4) var<storage,read> normals: array<vec4f>;
+@group(0) @binding(5) var<storage,read> albedo: array<vec4f>;
+// Distance from the neighbor to the center's tangent plane, relative to the
+// world size of the tap offset.
+fn planeWeight(center: vec4f, centerNormal: vec3f, q: u32, offset: f32) -> f32 {
+  let plane = abs(dot(centerNormal,geometry[q].xyz-center.xyz));
+  return exp(-plane/(center.w*(1.+offset)));
+}
+// SVGF's normal power for diffuse signals.
+fn geometryWeight(center: vec4f, centerNormal: vec3f, q: u32, offset: f32) -> f32 {
+  return planeWeight(center,centerNormal,q,offset)*pow(max(dot(centerNormal,normals[q].xyz),0.),128.);
+}
+`;
+
+/**
+ * Per-pixel variance of the demodulated luminance. History of four or more
+ * frames uses the temporal moments; shorter history uses a 7×7 same-surface
+ * spatial estimate of the moments.
+ */
+export function createPreviewAtrousVarianceWGSL(split: boolean) {
+  const stride = split ? 2 : 1;
+  return /* wgsl */ `${commonWGSL}
+@group(0) @binding(1) var<storage,read> source: array<vec4f>;
+@group(0) @binding(2) var<storage,read_write> destination: array<vec4f>;
+${geometryWeightWGSL}
+@group(0) @binding(6) var<storage,read> moments: array<vec4f>;
+fn spread(m: vec2f) -> f32 { return max(m.y-m.x*m.x,0.); }
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy >= p.size)) { return; }
+  let at = vec2i(g.xy);
+  let index = pixel(at);
+  let center = albedo[index];
+  if (center.w < 0.) {
+    for (var k = 0u; k < ${stride}u; k++) { destination[${stride}u*index+k] = source[${stride}u*index+k]; }
+    return;
+  }
+  var m = moments[${stride}u*index].xy;${split ? `
+  var s = moments[2u*index+1u].xy;` : ''}
+  if (center.w < 4.) {
+    let position = geometry[index];
+    let normal = normals[index].xyz;
+    var sum = vec2f(0.);${split ? ' var sumS = vec2f(0.);' : ''} var total = 0.;
+    for (var dy = -3; dy <= 3; dy++) { for (var dx = -3; dx <= 3; dx++) {
+      let q = at+vec2i(dx,dy);
+      if (!inside(q)) { continue; }
+      let qi = pixel(q);
+      if (albedo[qi].w < 0.) { continue; }
+      let w = geometryWeight(position,normal,qi,length(vec2f(f32(dx),f32(dy))));
+      sum += moments[${stride}u*qi].xy*w;${split ? ' sumS += moments[2u*qi+1u].xy*w;' : ''} total += w;
+    }}
+    m = sum/max(total,1e-6);${split ? '\n    s = sumS/max(total,1e-6);' : ''}
+  }
+  // Like SVGF, compare against the per-frame spread; the radius carries the history length.
+  destination[${stride}u*index] = vec4f(source[${stride}u*index].rgb,spread(m));${split ? `
+  destination[2u*index+1u] = vec4f(source[2u*index+1u].rgb,spread(s));` : ''}
+}
+`;
+}
+
+/**
+ * One edge-stopping à-trous iteration with a 5×5 B3-spline kernel. A pixel
+ * filters only while the step stays within its history-dependent radius.
+ * With the split, the specular radius also scales with roughness and with the
+ * reflection's hit distance relative to the view distance, and its normal
+ * tolerance follows the lobe width.
+ */
+export function createPreviewAtrousIterationWGSL(split: boolean) {
+  const stride = split ? 2 : 1;
+  return /* wgsl */ `${commonWGSL}
+@group(0) @binding(1) var<storage,read> source: array<vec4f>;
+@group(0) @binding(2) var<storage,read_write> destination: array<vec4f>;
+${geometryWeightWGSL}
+@group(0) @binding(6) var<storage,read> accumulated: array<vec4f>;
+@group(0) @binding(7) var<storage,read_write> output: array<vec4f>;
+${split ? '@group(0) @binding(8) var<storage,read> lobe: array<vec4f>;\n' : ''}const KERNEL = array<f32,3>(.375,.25,.0625);
+// A 3×3 Gaussian of the variance stabilizes the luminance edge-stopping weight.
+fn deviation(at: vec2i, k: u32) -> f32 {
+  var blurred = 0.; var total = 0.;
+  for (var dy = -1; dy <= 1; dy++) { for (var dx = -1; dx <= 1; dx++) {
+    let q = at+vec2i(dx,dy);
+    if (!inside(q) || albedo[pixel(q)].w < 0.) { continue; }
+    let w = select(.5,1.,dx == 0)*select(.5,1.,dy == 0);
+    blurred += source[${stride}u*pixel(q)+k].a*w; total += w;
+  }}
+  return sqrt(max(blurred/max(total,1e-6),0.));
+}
+struct Signal { sum: vec3f, variance: f32, total: f32 }
+fn accumulate(signal: ptr<function, Signal>, value: vec4f, w: f32) {
+  (*signal).sum += value.rgb*w; (*signal).variance += value.a*w*w; (*signal).total += w;
+}
+fn resolve(signal: Signal) -> vec4f {
+  return vec4f(signal.sum/signal.total,signal.variance/(signal.total*signal.total));
+}
+fn luminanceWeight(a: vec3f, b: vec3f, deviation: f32) -> f32 {
+  return exp(-abs(dot(a-b,LUMA))/(4.*p.strength*deviation+1e-6));
+}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy >= p.size)) { return; }
+  let at = vec2i(g.xy);
+  let index = pixel(at);
+  let base = albedo[index];
+  let value = source[${stride}u*index];${split ? `
+  let specular = source[2u*index+1u];` : ''}
+  // Full reach until four frames of history, then proportional to 1/sqrt(history).
+  let reach = f32(p.maxStep)*min(1.,2.*inverseSqrt(max(base.w,1.)));
+  let step = f32(p.step);
+${split ? /* wgsl */ `  let material = normals[index].w;
+  let metal = material >= 2.;
+  let roughness = material-select(0.,2.,metal);
+  let lobeData = lobe[index];
+  let position = geometry[index];
+  // Rays that travel far before hitting spread over more pixels at the same roughness.
+  let hitScale = lobeData.w/(lobeData.w+length(position.xyz));
+  let mirror = metal && roughness < MIRROR_ROUGHNESS;
+  // Smooth metals filter their reflected guide's image with hit-distance and lobe checks.
+  let specularReach = max(smoothstep(0.,.35,roughness)*(.5+.5*hitScale),select(0.,.5,mirror));
+  let filterDiffuse = !metal && step <= reach;
+  let filterSpecular = step <= reach*specularReach;
+  if (base.w < 0. || !(filterDiffuse || filterSpecular)) {
+    finish(index,value,specular,base,lobeData.rgb); return;
+  }
+  let normal = normals[index].xyz;
+  let devD = deviation(at,0u);
+  let devS = deviation(at,1u);
+  let lobeAngle = max(roughness*roughness,.02);
+  var d = Signal(vec3f(0.),0.,0.);
+  var s = Signal(vec3f(0.),0.,0.);
+  let istep = i32(p.step);
+  for (var j = -2; j <= 2; j++) { for (var i = -2; i <= 2; i++) {
+    let q = at+vec2i(i,j)*istep;
+    if (!inside(q)) { continue; }
+    let qi = pixel(q);
+    if (albedo[qi].w < 0.) { continue; }
+    let kernel = KERNEL[abs(i)]*KERNEL[abs(j)];
+    let otherD = source[2u*qi];
+    let otherS = source[2u*qi+1u];
+    if (i == 0 && j == 0) { accumulate(&d,otherD,kernel); accumulate(&s,otherS,kernel); continue; }
+    let offset = length(vec2f(f32(i),f32(j)))*step;
+    let plane = planeWeight(position,normal,qi,offset);
+    let cosine = max(dot(normal,normals[qi].xyz),0.);
+    if (filterDiffuse) {
+      accumulate(&d,otherD,kernel*plane*pow(cosine,128.)*luminanceWeight(otherD.rgb,value.rgb,devD));
+    }
+    if (filterSpecular) {
+      let otherMaterial = normals[qi].w;
+      let otherMetal = otherMaterial >= 2.;
+      let otherRoughness = otherMaterial-select(0.,2.,otherMetal);
+      let otherHit = lobe[qi].w;
+      let lobeWeight = exp(-(1.-cosine)/lobeAngle)*exp(-8.*abs(otherRoughness-roughness))*select(0.,1.,otherMetal == metal);
+      let hitWeight = exp(-abs(otherHit-lobeData.w)/((.1+2.*roughness)*lobeData.w+position.w*(1.+offset)));
+      accumulate(&s,otherS,kernel*plane*lobeWeight*hitWeight*luminanceWeight(otherS.rgb,specular.rgb,devS));
+    }
+  }}
+  finish(index,select(value,resolve(d),filterDiffuse),select(specular,resolve(s),filterSpecular),base,lobeData.rgb);
+}
+fn finish(index: u32, diffuse: vec4f, specular: vec4f, base: vec4f, specularBase: vec3f) {
+  if (p.last == 0u) { destination[2u*index] = diffuse; destination[2u*index+1u] = specular; return; }
+  let original = accumulated[index];
+  output[index] = select(vec4f(diffuse.rgb*base.rgb+specular.rgb*specularBase,original.a),original,base.w < 0.);
+}
+` : /* wgsl */ `  let radius = reach*normals[index].w;
+  if (base.w < 0. || step > radius) { finish(index,value,base); return; }
+  let devL = deviation(at,0u);
+  let position = geometry[index];
+  let normal = normals[index].xyz;
+  let istep = i32(p.step);
+  var signal = Signal(vec3f(0.),0.,0.);
+  for (var j = -2; j <= 2; j++) { for (var i = -2; i <= 2; i++) {
+    let q = at+vec2i(i,j)*istep;
+    if (!inside(q)) { continue; }
+    let qi = pixel(q);
+    if (albedo[qi].w < 0.) { continue; }
+    let other = source[qi];
+    var w = KERNEL[abs(i)]*KERNEL[abs(j)];
+    if (i != 0 || j != 0) {
+      w *= geometryWeight(position,normal,qi,length(vec2f(f32(i),f32(j)))*step)*luminanceWeight(other.rgb,value.rgb,devL);
+    }
+    accumulate(&signal,other,w);
+  }}
+  finish(index,resolve(signal),base);
+}
+fn finish(index: u32, value: vec4f, base: vec4f) {
+  if (p.last == 0u) { destination[index] = value; return; }
+  let original = accumulated[index];
+  output[index] = select(vec4f(value.rgb*base.rgb,original.a),original,base.w < 0.);
+}
+`}`;
+}

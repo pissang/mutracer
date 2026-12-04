@@ -1,6 +1,7 @@
 import type {NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
 import {temporalMaterialBytes} from '../renderer/temporalKernels.js';
+import {PREVIEW_ATROUS_PARAMS_WORDS, previewAtrousScratchBytes, previewAtrousWindowBytes} from '../renderer/previewAtrousShader.js';
 
 export interface TemporalMemoryPlan {
   readonly historyRadius: Readonly<{min: number; max: number}>;
@@ -18,8 +19,8 @@ export interface TemporalMemoryLimits {
 type TemporalMemoryOptions = NormalizedTemporalOptions & {readonly _accumulateInteractiveAlbedo?: boolean};
 
 export function usesInteractiveAlbedoHistory(options: TemporalMemoryOptions) {
-  return options.mode === 'interactive' && options.historyRadius.max > 0 &&
-    options.denoiser?.type === 'oidn' && options._accumulateInteractiveAlbedo === true;
+  if (options.mode !== 'interactive' || options.historyRadius.max <= 0) return false;
+  return options.denoiser?.type === 'atrous' || options.denoiser?.type === 'oidn' && options._accumulateInteractiveAlbedo === true;
 }
 
 const overflowBuckets = 4096;
@@ -74,6 +75,10 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   // Two banks of RGB and weight, each packed into two u32 values per pixel.
   const albedoHistory = usesInteractiveAlbedoHistory(options) ? 16 * pixels : 0;
   const window = pixels * (usesTemporalGuideWindow(options) ? 64 : 32) + recursive + albedoHistory + 112;
+  // Moment banks in the window plus the filter's scratch and one uniform per pass.
+  const split = options.denoiser?.type === 'atrous' && options.denoiser.specular !== false;
+  const atrous = options.denoiser?.type === 'atrous' && options.historyRadius.max > 0
+    ? previewAtrousWindowBytes(pixels, split) + pixels * previewAtrousScratchBytes(split) + ((options.denoiser.iterations ?? 4) + 3) * PREVIEW_ATROUS_PARAMS_WORDS * 4 : 0;
 
   const pyramidBytes = scales.reduce((sum, scale) => sum + ceilDiv(width, scale) * ceilDiv(height, scale) * 8, 0);
   const grids = gridScratchBytes(width, height);
@@ -90,7 +95,7 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   // Two history textures, one window sum, the extended center AOV and the beauty sum.
   const reflection = usesTemporalReflectionWindow(options) ? pixels * (24 * historySlots + 64) : 0;
   const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
-  return history + window + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
+  return history + window + atrous + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
 
 const scales = [2, 4, 8] as const;

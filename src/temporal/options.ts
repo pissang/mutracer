@@ -2,8 +2,46 @@ import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
 
 export type TemporalMode = 'offline' | 'interactive';
 export type TemporalHistoryRadius = number | Readonly<{min: number; max: number}>;
+
+/**
+ * Built-in edge-stopping à-trous filter for interactive mode. It filters the
+ * accumulated radiance divided by the accumulated albedo, guided by depth,
+ * normals and the per-pixel variance of the history. Its radius shrinks as
+ * history accumulates. WebGPU only, like the temporal denoiser.
+ */
+export interface AtrousDenoiserOptions {
+  type: 'atrous';
+  /** Filter passes, integer 1–5; pass `n` reaches 2^(n+1) pixels. Default `4`. */
+  iterations?: number;
+  /** Scales the noise tolerance, from 0.1 through 10. Higher values remove more noise and more detail. Default `1`. */
+  strength?: number;
+  /**
+   * Filter the first surface's specular reflection separately, with a radius
+   * set by roughness and reflection distance. Costs one reflection ray and
+   * specular reflectance per pixel, and 96 extra bytes per pixel. Default `true`.
+   */
+  specular?: boolean;
+}
+
 export type TemporalSpatialDenoiser = Omit<OIDNDenoiserOptions, 'schedule'> |
-  Omit<CustomDenoiserOptions, 'schedule'> | null;
+  Omit<CustomDenoiserOptions, 'schedule'> | AtrousDenoiserOptions | null;
+
+/** Default settings of the interactive à-trous filter. */
+export const DEFAULT_ATROUS_OPTIONS: Readonly<Required<Omit<AtrousDenoiserOptions, 'type'>>> = Object.freeze({iterations: 4, strength: 1, specular: true});
+
+function normalizeAtrous(value: AtrousDenoiserOptions, mode: TemporalMode, historyRadius: number): Readonly<Required<AtrousDenoiserOptions>> {
+  for (const key of Object.keys(value)) {
+    if (key !== 'type' && !(key in DEFAULT_ATROUS_OPTIONS)) throw new Error(`Unknown atrous denoiser option ${key}.`);
+  }
+  if (mode !== 'interactive') throw new Error('The atrous denoiser requires interactive mode.');
+  if (historyRadius < 1) throw new Error('The atrous denoiser requires a positive historyRadius.');
+  const iterations = integer(value.iterations ?? DEFAULT_ATROUS_OPTIONS.iterations, 'iterations', 1, 5);
+  const strength = value.strength ?? DEFAULT_ATROUS_OPTIONS.strength;
+  if (typeof strength !== 'number' || !(strength >= .1 && strength <= 10)) throw new RangeError('strength must be from 0.1 through 10.');
+  const specular = value.specular ?? DEFAULT_ATROUS_OPTIONS.specular;
+  if (typeof specular !== 'boolean') throw new TypeError('specular must be a boolean.');
+  return Object.freeze({type: 'atrous', iterations, strength, specular});
+}
 
 export interface TemporalDenoiserOptions {
   /** Window direction. Default `'offline'`. */
@@ -81,6 +119,7 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   const denoiser = value.denoiser === undefined ? {type: 'oidn' as const, model: 'cleanAuxLarge' as const} : value.denoiser;
   if (denoiser && (denoiser as {type: string}).type === 'jnlm') throw new Error('JNLM cannot denoise a temporal window.');
   if (denoiser && 'schedule' in denoiser) throw new Error('Temporal spatial denoiser schedule is fixed.');
+  const spatial = denoiser?.type === 'atrous' ? normalizeAtrous(denoiser, mode, historyRadius.max) : denoiser && Object.freeze({...denoiser});
   const accumulateGuides = value.accumulateGuides === undefined ? false : value.accumulateGuides;
   if (typeof accumulateGuides !== 'boolean') throw new TypeError('accumulateGuides must be a boolean.');
   const reflectionMotion = value.reflectionMotion === undefined ? false : value.reflectionMotion;
@@ -89,5 +128,5 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
   if (value.memoryBudget !== undefined && (!Number.isSafeInteger(value.memoryBudget) || value.memoryBudget < 0)) throw new RangeError('memoryBudget must be a non-negative safe integer.');
   return Object.freeze({mode, historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
-    denoiser: denoiser && Object.freeze({...denoiser}), accumulateGuides, reflectionMotion, historyInvalidation, memoryBudget: value.memoryBudget});
+    denoiser: spatial, accumulateGuides, reflectionMotion, historyInvalidation, memoryBudget: value.memoryBudget});
 }

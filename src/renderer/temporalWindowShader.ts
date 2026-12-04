@@ -595,6 +595,10 @@ export interface InteractiveWindowOptions {
   _movingHistoryWeight?: number;
   _validateMovingHistoryNeighborhood?: boolean;
   _guideHistory?: {stationary: number; moving: number};
+  /** Accumulate demodulated luminance moments and history length beside the recursive history; requires `_guideHistory`. */
+  _moments?: boolean;
+  /** Accumulate the captured primary-hit specular radiance and its moments with the same weights; requires `_moments`. */
+  _specular?: boolean;
 }
 
 const interactiveEdgeFillWGSL = /* wgsl */ `
@@ -815,6 +819,59 @@ fn blendInteractiveAlbedo(q: vec3f, x: vec2i, tap: HistoryTap, current: vec4f) -
 }
 `;
 
+// First and second moments of the current sample's luminance, demodulated by
+// its own albedo guide, blended with the reprojected moments at the same
+// weight as the radiance history. The third component is the history length.
+// Banks start at 256-byte boundaries so the filter can bind one bank by offset.
+const interactiveBankWGSL = (stride: number) => /* wgsl */ `
+fn interactiveBank(bank: u32, stride: u32) -> u32 {
+  return bank*((stride*p.size.x*p.size.y+15u)/16u*16u);
+}
+fn previousMoment(index: u32) -> u32 { return interactiveBank(1u-p.guideBank,${stride}u)+${stride}u*index; }
+fn currentMoment(index: u32) -> u32 { return interactiveBank(p.guideBank,${stride}u)+${stride}u*index; }
+`;
+
+const interactiveMomentsWGSL = /* wgsl */ `
+@group(0) @binding(15) var<storage, read_write> moments: array<vec4f>;
+${interactiveBankWGSL(1)}
+fn accumulateMoments(x: vec2i, rgb: vec3f, tap: vec4f, cap: f32) -> vec4f {
+  let base = max(textureLoad(currentGuides,x,0,0).rgb,vec3f(.02));
+  let luminance = dot(rgb/base,vec3f(.2126,.7152,.0722));
+  let current = vec2f(luminance,luminance*luminance);
+  if (!(abs(luminance) < 3.0e18)) { return vec4f(0.,0.,1.,0.); }
+  let weight = select(0.,tap.z,tap.w > 0.);
+  return vec4f((current+tap.xy)/(1.+weight),min(1.+weight,cap+1.),0.);
+}
+`;
+
+// The same with the captured specular share split from the diffuse remainder.
+// A direct tap of the raw frame takes the current frame's specular fraction.
+const interactiveSpecularMomentsWGSL = /* wgsl */ `
+@group(0) @binding(15) var<storage, read_write> moments: array<vec4f>;
+// Two banks of accumulated specular radiance, then the current frame's input.
+@group(0) @binding(16) var<storage, read_write> specular: array<vec4f>;
+${interactiveBankWGSL(2)}
+fn accumulateSpecular(x: vec2i, index: u32, rgb: vec3f, sum: vec4f, tap: vec4f, tapSpecular: vec4f, tapSpecularMoments: vec4f, cap: f32) {
+  let input = specular[interactiveBank(2u,1u)+index];
+  let base = max(textureLoad(currentGuides,x,0,0).rgb,vec3f(.02));
+  let diffuse = dot(max(rgb-input.rgb,vec3f(0.))/base,vec3f(.2126,.7152,.0722));
+  let recursive = tap.w > 0.;
+  let weight = select(0.,tap.z,recursive);
+  let tapWeight = max(sum.a-1.,0.);
+  let fraction = clamp(input.rgb/max(rgb,vec3f(1e-6)),vec3f(0.),vec3f(1.));
+  let other = select((sum.rgb-rgb)*fraction,tapSpecular.rgb,recursive);
+  let value = (input.rgb+select(vec3f(0.),other,tapWeight > 0.))/max(sum.a,1.);
+  specular[interactiveBank(p.guideBank,1u)+index] = vec4f(select(vec3f(0.),value,all(abs(value) < vec3f(3.0e18))),0.);
+  if (!(abs(diffuse) < 3.0e18) || !(abs(input.a) < 3.0e18)) {
+    moments[currentMoment(index)] = vec4f(0.,0.,1.,0.);
+    moments[currentMoment(index)+1u] = vec4f(0.);
+    return;
+  }
+  moments[currentMoment(index)] = vec4f((vec2f(diffuse,diffuse*diffuse)+tap.xy)/(1.+weight),min(1.+weight,cap+1.),0.);
+  moments[currentMoment(index)+1u] = vec4f((vec2f(input.a,input.a*input.a)+select(vec2f(0.),tapSpecularMoments.xy,recursive))/(1.+weight),0.,0.);
+}
+`;
+
 const interactiveMotionTraceWGSL = /* wgsl */ `
 fn traceInteractiveMotion(x: vec2i) -> vec4f {
   // The first sample is exactly at the current texel center. The adjacent
@@ -850,6 +907,8 @@ export function createInteractiveWindowWGSL(recursive: boolean, options: Interac
   const fillEdges = recursive && options._fillEdges;
   const carryMixed = recursive && options._carryMixedHistory;
   const guideHistory = recursive ? options._guideHistory : undefined;
+  const moments = !!guideHistory && !!options._moments;
+  const specular = moments && !!options._specular;
   const maxWeight = Math.max(stationaryHistoryWeight, movingHistoryWeight);
   const historyCap = maxWeight > 0 ? `max(f32(p.radiusMax),f32(${maxWeight}))` : 'f32(p.radiusMax)';
   const adjustHistory = stationaryHistoryWeight > 0 || movingHistoryWeight > 0;
@@ -862,12 +921,13 @@ ${recursive ? /* wgsl */ `
 @group(0) @binding(12) var<storage, read_write> currentWindow: array<vec4f>;
 ` : ''}
 ${guideHistory ? interactiveGuideHistoryWGSL(guideHistory.stationary,guideHistory.moving) : ''}
+${moments ? (specular ? interactiveSpecularMomentsWGSL : interactiveMomentsWGSL) : ''}
 ${fillEdges ? interactiveEdgeFillWGSL + interactiveEdgeHistoryWGSL : ''}
 ${carryMixed || fillEdges ? interactiveSurfaceHistoryWGSL : ''}
 ${carryMixed ? interactiveMixedHistoryWGSL : ''}
 ${movingHistoryWeight > 0 ? interactiveMotionConfidenceWGSL(!!options._validateMovingHistoryNeighborhood) : ''}
 fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${needsMaterialClass ? ', roughNonMetal: bool' : ''}${carryMixed ?
-  ', carried: ptr<function, vec4f>, mixedDirect: ptr<function, bool>' : ''}${guideHistory ? ', albedo: ptr<function, vec4f>' : ''}) -> vec4f {
+  ', carried: ptr<function, vec4f>, mixedDirect: ptr<function, bool>' : ''}${guideHistory ? ', albedo: ptr<function, vec4f>' : ''}${moments ? ', tapMoments: ptr<function, vec4f>' : ''}${specular ? ', tapSpecular: ptr<function, vec4f>, tapSpecularMoments: ptr<function, vec4f>' : ''}) -> vec4f {
   let countCoverage = (p.mode & 64u) != 0u;
   if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
     atomicAdd(&rejects[1],1u);
@@ -898,7 +958,9 @@ ${recursive ? /* wgsl */ `  if (useRecursive && (p.mode & 256u) != 0u) {
     let previous = previousWindow[sourceIndex];
     if (previous.a > 0.) {
       rgb = previous.rgb;
-${adjustHistory ? /* wgsl */ `      let motion = length(q.xy-vec2f(x));
+${moments ? `      *tapMoments = vec4f(moments[previousMoment(sourceIndex)].xy,0.,1.);\n` : ''}${specular ? `      *tapSpecular = specular[interactiveBank(1u-p.guideBank,1u)+sourceIndex];
+      *tapSpecularMoments = moments[previousMoment(sourceIndex)+1u];
+` : ''}${adjustHistory ? /* wgsl */ `      let motion = length(q.xy-vec2f(x));
       var cap = mix(radius,max(radius,f32(${stationaryHistoryWeight})),1.-smoothstep(.15,.75,motion));
 ${movingHistoryWeight > 0 ? /* wgsl */ `      var softLimit = 0.;
       if (motion > .15 && roughNonMetal) {
@@ -917,6 +979,8 @@ ${movingHistoryWeight > 0 ? /* wgsl */ `      var softLimit = 0.;
       *mixedDirect = hitCoverage(tap.at,p.source) < .98;
     }` : ''}
   }
+` : ''}${moments ? `  if ((*tapMoments).w > 0.) { *tapMoments = vec4f((*tapMoments).xy*weight,weight,1.); }
+` : ''}${specular ? `  if ((*tapMoments).w > 0.) { *tapSpecular *= weight; *tapSpecularMoments *= weight; }
 ` : ''}  return vec4f(rgb*weight,weight);
 }
 
@@ -935,11 +999,14 @@ ${guideHistory ? `  var albedo = vec4f(textureLoad(currentGuides,x,0,0).rgb,1.);
   let useRecursive = !smoothMetal && pos.w > .0001 && !overflowMissing(x,p.current) && hitCoverage(x,p.current) >= .98;
 ${carryMixed ? `  var carried = vec4f(0.);
   var mixedDirect = false;
+` : ''}${moments ? `  var tapMoments = vec4f(0.);
+` : ''}${specular ? `  var tapSpecular = vec4f(0.);
+  var tapSpecularMoments = vec4f(0.);
 ` : ''}  var sum = vec4f(center.rgb,1.);
   if (p.stage == 1u) { sum = total[index]; }
   if (p.delta < 0) {
 ${needsMaterialClass ? '    let roughNonMetal = material.y <= METALLIC_THRESHOLD && material.x >= .24;\n' : ''}    sum += interactiveTap(
-      x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive${needsMaterialClass ? ',roughNonMetal' : ''}${carryMixed ? ',&carried,&mixedDirect' : ''}${guideHistory ? ',&albedo' : ''});
+      x,pos,surfaceRadius(f32(p.radiusMax),material),useRecursive${needsMaterialClass ? ',roughNonMetal' : ''}${carryMixed ? ',&carried,&mixedDirect' : ''}${guideHistory ? ',&albedo' : ''}${moments ? ',&tapMoments' : ''}${specular ? ',&tapSpecular,&tapSpecularMoments' : ''});
   }
   let color = sum.rgb/sum.a;
 ${fillEdges ? /* wgsl */ `  // Fill thin gaps in history for the denoiser input. Keep the recursive
@@ -952,6 +1019,8 @@ ${fillEdges ? /* wgsl */ `  // Fill thin gaps in history for the denoiser input.
   if (p.stage == 0u) {
     total[index] = sum;
 ${guideHistory ? `    albedoHistory[interactiveGuideIndex(x,p.guideBank)] = vec2u(pack2x16float(albedo.rg),pack2x16float(albedo.ba));
+` : ''}${moments && !specular ? `    moments[currentMoment(index)] = accumulateMoments(x,center.rgb,select(vec4f(0.),tapMoments,useRecursive),${historyCap});
+` : ''}${specular ? `    accumulateSpecular(x,index,center.rgb,sum,select(vec4f(0.),tapMoments,useRecursive),tapSpecular,tapSpecularMoments,${historyCap});
 ` : ''}${carryMixed ? /* wgsl */ `    // A direct mixed tap may affect this frame's output but must never feed back.
     let accumulated = vec4f(color,min(sum.a,${historyCap}));
     let coveredHistory = select(accumulated,vec4f(center.rgb,1.),mixedDirect);

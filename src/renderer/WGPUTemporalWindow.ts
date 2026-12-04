@@ -1,4 +1,5 @@
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
+import {previewAtrousBankBytes} from './previewAtrousShader.js';
 import {createInteractiveWindowWGSL, createMixedWindowWGSL, type InteractiveWindowOptions} from './temporalWindowShader.js';
 import type {OfflineSampleTiles} from './OfflineAdaptiveSampling.js';
 export {directGeometryWGSL, directWindowWGSL} from './temporalWindowShader.js';
@@ -8,6 +9,14 @@ export class DirectWindowGPU {
   readonly output: GPUBuffer;
   readonly guides?: {albedo: GPUBuffer; normal: GPUBuffer};
   readonly albedoHistory?: GPUBuffer;
+  /**
+   * Two banks of demodulated luminance moments and history length, indexed by
+   * frame parity and `bankBytes` apart. With the split each pixel holds the
+   * diffuse then the specular moments.
+   */
+  readonly moments?: {buffer: GPUBuffer; bankBytes: number};
+  /** Two banks of accumulated specular radiance, then the current frame's captured input, `bankBytes` apart. */
+  readonly specular?: {buffer: GPUBuffer; bankBytes: number};
   private readonly params: GPUBuffer;
   private pipeline!: GPUComputePipeline;
   private readonly recursive?: readonly [GPUBuffer, GPUBuffer];
@@ -20,7 +29,7 @@ export class DirectWindowGPU {
 
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
     accumulateGuides: boolean, private readonly sampleTileSize: number | undefined, private readonly offAxis: boolean,
-    private readonly interactive: boolean, recursive: boolean, guideHistory: boolean) {
+    private readonly interactive: boolean, recursive: boolean, guideHistory: boolean, moments = false, specular = false) {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
@@ -34,6 +43,17 @@ export class DirectWindowGPU {
     // Two packed albedo banks share one storage binding.
     if (guideHistory) this.albedoHistory = d.createBuffer({label: 'Recursive temporal albedo history', size: history.bytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
+    if (guideHistory && moments) {
+      // Banks share one binding so the window stays within ten storage buffers.
+      const pixels = history.width * history.height;
+      const bankBytes = previewAtrousBankBytes(pixels, specular ? 2 : 1);
+      this.moments = {bankBytes, buffer: d.createBuffer({label: 'Interactive luminance moments', size: 2 * bankBytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC})};
+      if (specular) {
+        const bankBytes = previewAtrousBankBytes(pixels, 1);
+        this.specular = {bankBytes, buffer: d.createBuffer({label: 'Interactive specular history and input', size: 3 * bankBytes, usage})};
+      }
+    }
     if (accumulateGuides) {
       this.guides = {
         albedo: d.createBuffer({label: 'Direct window albedo', size: history.bytes, usage}),
@@ -53,7 +73,8 @@ export class DirectWindowGPU {
     sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0, interactiveOptions?: InteractiveWindowOptions) {
     const recursive = interactive && historyRadius > 0;
     const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis,
-      interactive, recursive, recursive && !!interactiveOptions?._guideHistory);
+      interactive, recursive, recursive && !!interactiveOptions?._guideHistory, !!interactiveOptions?._moments,
+      !!interactiveOptions?._moments && !!interactiveOptions._specular);
     try {
       window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive, interactiveOptions) :
         createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
@@ -121,6 +142,8 @@ export class DirectWindowGPU {
       resources.push(this.recursive[1 - target], this.recursive[target]);
     }
     if (this.albedoHistory) resources.push(h.guides, this.albedoHistory);
+    if (this.moments) resources.push(this.moments.buffer);
+    if (this.specular) resources.push(this.specular.buffer);
     this.submit(this.pipeline, resources);
   }
 
@@ -192,12 +215,15 @@ export class DirectWindowGPU {
     const window = this.total.size + this.output.size + this.rejects.size + this.params.size;
     const guides = this.guides ? this.guides.albedo.size + this.guides.normal.size : 0;
     const recursive = this.recursive ? 2 * this.history.bytes : 0;
-    return {total: window + guides + recursive + (this.reflectionSum?.size ?? 0) +
+    const moments = (this.moments?.buffer.size ?? 0) + (this.specular?.buffer.size ?? 0);
+    return {total: window + guides + recursive + moments + (this.reflectionSum?.size ?? 0) +
       (this.albedoHistory?.size ?? 0) + this.experimentBytes};
   }
 
   dispose() {
     this.albedoHistory?.destroy();
+    this.moments?.buffer.destroy();
+    this.specular?.buffer.destroy();
     this.recursive?.forEach(buffer => buffer.destroy());
     this.experimentBuffer?.destroy();
     this.reflectionSum?.destroy();
