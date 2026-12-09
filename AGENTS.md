@@ -98,7 +98,9 @@ of stopping for confirmation.
 - Uniform and storage layouts are shared between TypeScript packing and shader
   structs; update both and run the contract tests.
 - Write tests for behavior and public contracts (packing, parsing, lifecycle,
-  generated shader validity). Do not add tests that only restate source text.
+  generated shader validity). Do not add tests that only restate source text;
+  the structural guard in [code structure rules](#code-structure-rules) is the
+  exception.
 - Prefer existing APIs from the standard library, the platform, wgpu or crates
   and packages already in the dependency tree over hand-written helpers. Do not
   add a new dependency only to replace a few lines.
@@ -109,6 +111,57 @@ of stopping for confirmation.
   comment, an entry in `THIRD_PARTY_NOTICES.md` and the license text in
   `LICENSES/`. Do not copy code from sources whose license does not allow
   redistribution under MIT.
+
+## Code structure rules
+
+These rules keep the runtime maintainable. `tests/unit/codeRules.test.ts` runs in
+`npm test` and enforces the mechanical parts. It is a structural guard, not a
+test that restates source text: it checks call sites, file sizes and counts,
+and its lists only shrink.
+
+1. **Generate shader code from structure; never patch generated text.** WGSL,
+   GLSL and other generated code come from generators whose variants are typed
+   options. Do not derive a variant by applying `replace`, `replaceAll`,
+   regular expressions, `split`/`join` or slicing to code that another
+   function already produced, in TypeScript or in the native Rust host. Add an
+   option to the generator and branch on it where the code is built. A
+   generator option covers both backends: the WGSL and GLSL generators take the
+   same option, and a WebGPU-only option fails soft in GLSL. The test rejects
+   `replace`, `replaceAll`, `exec`, `new RegExp` and `split(...).join(...)` in
+   `src/` and `native/src/`, and `str::replace`, `replacen` and `Regex::new` in
+   native Rust outside tests. Modules that parse or format external text
+   (MaterialX, IES, paths) are listed in the test by file; never list a
+   renderer, shader or host module there. The exception list holds only
+   existing lines; never add to it.
+2. **Fix the abstraction, not the symptom.** If a change only works through a
+   workaround (text patching, reaching into private fields, duplicating a code
+   path with small edits, special-casing one scene, material or backend by
+   name), stop and change the owning abstraction. If that is too large for the
+   task, report it instead of landing the workaround.
+3. **Normalize at the boundary.** Public options, deprecated aliases and
+   defaults resolve in one function at the API boundary into one internal type.
+   Internal code reads only the normalized form and never checks for deprecated
+   names.
+4. **One definition per policy.** Budgets, limits, alignments, thresholds,
+   feature bits and binding numbers are defined once and imported, or generated
+   from one table for both TypeScript and shaders. Do not copy a number or a
+   rule into a second place. This does not ask for a shared runtime frame plan
+   or decision layer (see [rendering changes](#rendering-changes)); display and
+   scheduling keep their independent implementations checked by fixtures.
+5. **Keep units small.** New TypeScript and Rust files stay at or under 800
+   lines; files above that may shrink but not grow (caps in the test). Tests
+   and generated files are exempt. Split a function that mixes concerns
+   (validation, planning, resource creation, encoding, scheduling) before
+   adding to it. Prefer one module per concern over one module per feature
+   path.
+6. **Test through public APIs or injected seams.** New tests do not assign
+   private (`_`-prefixed) fields. Add a small internal seam, such as an
+   injected factory or clock, when a test needs control. The test caps the
+   existing count.
+7. **Lower ratchets in the same change.** When a change removes an exception,
+   shrinks a capped file or removes private-field assignments, lower the
+   matching entry in `tests/unit/codeRules.test.ts`. The test fails on stale
+   exceptions, loose caps and caps for missing files.
 
 ## Rendering changes
 
