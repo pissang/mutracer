@@ -2,13 +2,15 @@
 
 MuTracer has two built-in denoisers that use albedo and normal guides.
 With OIDN, smooth metals borrow guides from their reflections and tint the
-albedo by the metal color. Clear, smooth glass borrows guides from surfaces
-visible through it and in its reflections. Glass uses its own guide at
-roughness 0.20 and above, or when it scatters light internally. JNLM, custom
-denoisers and renders without denoising use the glass surface and keep the
-metal's own guide above roughness 0.02. Switching between OIDN and another
-choice restarts accumulation. An attached temporal denoiser uses the guide
-rule of its spatial denoiser.
+albedo by the metal color. Clear glass borrows guides from surfaces visible
+through it and in its reflections. In RGB renders, if the camera first hits
+isotropic, unlayered glass at roughness 0.08 or below, OIDN traces one
+additional guide path from that hit. Glass uses its own guide at roughness
+0.20 and above, or when it scatters light internally. JNLM, custom denoisers and
+renders without denoising use the glass surface and keep the metal's own guide
+above roughness 0.02. Switching between OIDN and another choice restarts
+accumulation. An attached temporal denoiser uses the guide rule of its spatial
+denoiser.
 [Metal guide details](./technical/metal-denoising-guides.md)
 
 - **JNLM**: a built-in joint non-local means filter, on WebGPU and

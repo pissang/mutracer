@@ -1,6 +1,6 @@
 import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './spectralPrefix.glsl.js';
 import {volumeTrackingGlsl, volumeNoiseGuidesGlsl} from './volumeTracking.glsl.js';
-import {MAX_PATH_EVENTS_WEBGL} from '../../pathLimits.js';
+import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 export function createVolumeGlsl(hasVolumeNoise = false) { return /* glsl */ `
 vec2 volumeInterval(Ray ray, int index, float maximum) {
   vec3 origin = (volumeWorldToLocal[index] * vec4(ray.o, 1.0)).xyz;
@@ -163,7 +163,7 @@ ${sharePrefix ? '  pathChannel = spActive ? 0 : spChannel;\n' : ''}  Path path; 
   bool isOpaque = !si.isTransparency;
   bool originalOpaque = isOpaque;
   bool query = false, resample = false, skipVolume = false, first = true;
-  int limit = min(bounceLimit * 3, ${MAX_PATH_EVENTS_WEBGL});
+  int limit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${MAX_PATH_EVENTS_WEBGL});
 ${sharePrefix ? /* glsl */ `  int spSlot = spCall++;
   if (spActive && spChannel > 1 && spCompleted[spSlot].ready) return spReplay(spSlot, outAux);
   bool spResume = false; uint completionBounce = 0u; float maximum = 0.0;

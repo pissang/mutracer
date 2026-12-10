@@ -78,7 +78,8 @@ denoising guide albedo and normal against both
 
 [`gpu/transmissionGuides.html`](./gpu/transmissionGuides.html) checks OIDN's
 albedo and normal through thin and solid glass, the guide fallbacks for rough
-glass, scattering glass and misses, and fixed-sequence HDR equality. Add
+glass, scattering glass and misses, and fixed-sequence HDR equality. It also
+checks guide stability across beauty sampling patterns on a uniform surface. Add
 `?webgl` to check the fallback backend's original guides. Results appear in
 `window.transmissionGuideResult`.
 

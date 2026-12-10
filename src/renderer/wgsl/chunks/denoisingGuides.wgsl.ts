@@ -1,5 +1,5 @@
 import {
-  GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES,
+  GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MAX_DENOISING_GUIDE_DEPTH, MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES,
   MIN_METALNESS_FOR_GUIDES, SPECULAR_GUIDE_ROUGHNESS_RANGE
 } from '../../denoisingGuidePolicy.js';
 
@@ -37,7 +37,13 @@ fn metalGuideWeight(roughness: f32, metalness: f32) -> f32 {
   return specularGuideWeight(roughness);
 }
 
-fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32) {
+${transmissionGuides ? /* wgsl */ `fn isClearGuideDielectric(ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
+  let dielectricTransmission = (*ma).transmissionWeight * (1.0 - (*ma).baseMetalness);
+  let clearMedium = !HAS_MEDIUM || all((*ma).mediumScattering == vec3f(0.0));
+  return (*ma).materialType == STANDARD && clearMedium && dielectricTransmission >= ${MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES};
+}
+
+` : ''}fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32) {
   let matType = (*ma).materialType;
   if (matType != STANDARD && matType != UNLIT) { return; }
   let glass = (*ma).transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
@@ -47,10 +53,7 @@ ${transmissionGuides ? '  let specularGuides = rtUniform.reflectedMetalGuides !=
     var w = metalGuideWeight((*ma).specularRoughness, (*ma).baseMetalness);
 ${transmissionGuides ? /* wgsl */ `    if (glass) {
       // Follow the sampled reflection or refraction of nearly pure glass.
-      let dielectricTransmission = (*ma).transmissionWeight * (1.0 - (*ma).baseMetalness);
-      let clearMedium = !HAS_MEDIUM || all((*ma).mediumScattering == vec3f(0.0));
-      w = select(0.0, specularGuideWeight((*ma).specularRoughness),
-        matType == STANDARD && clearMedium && dielectricTransmission >= ${MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES});
+      w = select(0.0, specularGuideWeight((*ma).specularRoughness), isClearGuideDielectric(ma));
     }
 ` : ''}    if ((w <= 0.0) & ((*aux).guideRemain >= 1.0)) {
       (*aux).albedo = (*aux).guideTint * ownAlbedo;
@@ -77,7 +80,7 @@ ${transmissionGuides ? /* wgsl */ `    if (glass) {
       }
     }
   }
-  if (depth > 4) { (*si).albedoSampled = true; }
+  if (depth > ${MAX_DENOISING_GUIDE_DEPTH - 1}) { (*si).albedoSampled = true; }
 }
 `;
 }

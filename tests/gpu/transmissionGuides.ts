@@ -83,6 +83,18 @@ async function capture() {
         if (!oidn.hdr.every((value, i) => value === legacy.hdr[i])) {
           failures.push(`${test.name}: changing the guide rule changed the raw HDR samples`);
         }
+        if (test.thin && test.transmitted) {
+          // Across this uniform crop, camera jitter leaves the surface pair
+          // intact. Changing the beauty sampler exercises a different Fresnel
+          // sequence while the dedicated guide uses its own dimensions.
+          render.samplingPattern = 'random';
+          const random = await captureGuides();
+          render.samplingPattern = 'sobol';
+          if (random.albedo.some((value, i) => value !== oidn.albedo[i]) ||
+              random.normal.some((value, i) => value !== oidn.normal[i])) {
+            failures.push(`${test.name}: guide changed with the beauty sampling pattern`);
+          }
+        }
         results.push({name: test.name, albedo: oidn.albedo, normal: oidn.normal});
       } else {
         results.push({name: test.name, albedo: legacy.albedo, normal: legacy.normal});

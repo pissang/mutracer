@@ -6,9 +6,10 @@ import {photonQuerySource} from './photonMap.compute.js';
 import backgroundWgsl from './chunks/background.wgsl.js';
 import {researchTransport} from '../researchTransport.js';
 import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
-import { MAX_PATH_EVENTS_WEBGL } from '../pathLimits.js';
+import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
 import shadowCatcherAccumulationWGSL from './chunks/shadowCatcherAccumulation.wgsl.js';
 import {denoisingGuidesWgsl} from './chunks/denoisingGuides.wgsl.js';
+import {glassDenoisingPathWgsl} from './chunks/glassDenoisingPath.wgsl.js';
 import reflectanceWGSL from './aovReflectance.wgsl.js';
 import {createAovTraceWgsl} from './aovTrace.wgsl.js';
 import {createAovTraceDisplayWgsl} from './aovTraceDisplay.wgsl.js';
@@ -61,7 +62,7 @@ export interface RayTraceShaderOptions {
   independentTextures?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
-  /** Follow smooth glass for browser OIDN guides. Default false. */
+  /** Enable glass guides for browser OIDN. Default false. */
   transmissionDenoisingGuides?: boolean;
   centerMaterialAov?: boolean;
   /** Add path-radiance split writes to the beauty invocation. Default false. */
@@ -150,6 +151,8 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     compactVertices && sharedGraph && !!materialHooks.graph?.opacity && !enabled && !lightTracing && !photonMapping;
   const earlyScattering = queryPoints && (options.samplingPattern === 0 || options.samplingPattern === 1);
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
+  const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
+  const glassGuidePath = options.transmissionDenoisingGuides && spectral !== true && hasTransmission;
   // A vertex runs its camera query and then each visibility query in one of
   // eight stages (twice the runtime loop guard of four): one NEE ray, or the
   // primary catcher's light samples. A query left pending would drop shading.
@@ -215,7 +218,7 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
 
     if (${interaction}.hit && (${material}.materialType == STANDARD || ${material}.materialType == UNLIT)) {
       primaryDenoisingGuides(&${interaction}, &${material}, outAux);
-    }
+${glassGuidePath ? `      traceGlassDenoisingGuides(ray, &${interaction}, &${material}, outAux);\n` : ''}    }
 
     (*outAux).isShadowCatcher = false;
 
@@ -241,7 +244,7 @@ ${uvProjectionWgsl}
 
 ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.independentTextures, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals,
   caustics: enabled || lightTracing || photonMapping,
-  hasTransmission: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0,
+  hasTransmission,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
 ${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints })}
@@ -364,7 +367,7 @@ ${radianceInstrumentation ? `  // First-surface reflected radiance from the beau
   guideOwnNormal: vec3f,
 }
 
-${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides)}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides)}${glassGuidePath ? glassDenoisingPathWgsl(materialHooks) : ''}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -747,7 +750,7 @@ ${sharePrefix ? spectralPrefixWgsl(!enabled, radianceInstrumentation) + prefixCh
   path.abort = false;
 ${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}
 ${cache && sharePrefix ? '' : `${cache ? '  cacheBeginPath((*si).spectralChannel == 0);\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
 `}  var depth = 0;
   var sampleIgnored = false;
   var isNotTransparent = false;
@@ -761,7 +764,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
   } else if (spEnabled) { (*si).spectralChannel = select(spChannel, 0, spActive); (*si).wavelength = spWavelength; }
 ` : ''}${cache && sharePrefix ? /* wgsl */ `  cacheBeginPath((*si).spectralChannel == 0 || spResume);
   let bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   if (spResume) { cacheDiscardPath(); }
 ` : ''}  // Back branches and subsequent bounces share one query/material call site.
   // Keep wavelength/branch loops separate so GPU lanes reconverge between
@@ -853,7 +856,7 @@ ${primaryVariables}
   path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
   path.beta = vec3f(1.0); path.fromEye = true;
 ${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}${cacheBeginRgb}  let bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   var event = 0; var depth = 0; var sampleIgnored = false;
   var isNotTransparent = false;
   // Share one query/material graph across the primary, back and front paths.
@@ -920,7 +923,7 @@ ${queryPoints ? primaryVariablesFor(mainSi, 'var querySurfaces: array<SurfaceInt
   ${mainPath}.beta = vec3f(1.0);
   ${mainPath}.fromEye = true;
 ${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}${cacheBeginRgb}  let bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
-  let eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+  let eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   var isNotTransparent = false;
   var depth = 0;
   var sampleIgnored = false;
@@ -978,7 +981,7 @@ ${primaryVariables}
   var primaryReady = false;
   var path: Path; path.ray = ray;
   ${cache ? 'var' : 'let'} bounceLimit = max(rtUniform.bounces, 0);
-  ${cache ? 'var' : 'let'} eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+  ${cache ? 'var' : 'let'} eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
   var depth = 0; var event = 0; var sampleIgnored = false;
   var isNotTransparent = false;
   var wavelengthIndex = 0;
@@ -1036,7 +1039,7 @@ ${sharePrefix ? /* wgsl */ `        spBegin(channel + 1, si.wavelength, spDisper
       path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
 ${cache ? /* wgsl */ `      cacheBeginPath(si.spectralChannel == 0);
       bounceLimit = max(rtUniform.bounces, 0)${cacheTrainingBounces};
-      eventLimit = min(bounceLimit * 3, ${maxPathEvents});
+      eventLimit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
 ` : ''}      depth = 0; sampleIgnored = false;
       isNotTransparent = (ma.transmissionWeight < 0.001) & (ma.subsurfaceWeight < 0.001) & (ma.alpha > 0.99);
 ${sharePrefix ? /* wgsl */ `      if (spActive && wavelengthIndex > 0 && spForkCall == 0) {
@@ -1316,10 +1319,7 @@ ${radianceOutputs ? `  if (!outAux.isShadowCatcher) {
   }
 ` : ''}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
-  // The query entry point shares the exact BVH and material implementation.
-  // It has no effect on the beauty entry point or its bindings.
-  // Gate optional material layers on scene-level feature flags so drivers can
-  // skip the unused BSDF lobes.
+  // Append the query and AOV entry points, then specialize scene feature flags.
   let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,

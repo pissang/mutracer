@@ -45,10 +45,15 @@ guide = mix(own guide, guide of the next guide-setting hit, w)
   metal's own normal is used.
 - The metal rule applies to nearly pure metals. Browser OIDN also uses the
   same roughness blend for glass whose dielectric transmission fraction is at
-  least 0.98 and whose medium has no scattering. It follows the beauty sample's
-  reflection or refraction and blends with white glass albedo. This gives the
-  downstream surfaces a share that tracks the sampled events without tracing
-  extra rays. See the [denoising guide](../denoising.md).
+  least 0.98 and whose medium has no scattering. Glass blends toward the
+  surface normal and white albedo as roughness rises.
+- In RGB renders, an isotropic, unlayered first glass hit at roughness 0.08 or
+  below starts a direction-only guide path. It reuses the camera's first hit,
+  samples one Fresnel branch per interface from a separate random stream,
+  and stops at the first guide-setting surface or the guide depth limit.
+  Layered glass, fractional alpha and spectral renders use the beauty path
+  for their guides. A miss keeps the first hit as a fallback.
+  See the [denoising guide](../denoising.md).
 
 The blend state lives in `RayTraceAuxiliary` next to the guides, so alpha
 coverage branches, spectral prefixes and the volume guide replay restore it

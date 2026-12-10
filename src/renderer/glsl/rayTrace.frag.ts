@@ -1,9 +1,9 @@
 import {spectralPrefixGlsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.glsl.js';
 import {researchTransport} from '../researchTransport.js';
-import { MAX_PATH_EVENTS_WEBGL } from '../pathLimits.js';
+import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
 import cameraRayGlsl from './chunks/cameraRay.glsl.js';
 import {
-  GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES,
+  GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MAX_DENOISING_GUIDE_DEPTH, MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES,
   MIN_METALNESS_FOR_GUIDES, SPECULAR_GUIDE_ROUGHNESS_RANGE
 } from '../denoisingGuidePolicy.js';
 // Portions adapted from ray-tracing-renderer@0.10.15
@@ -52,7 +52,7 @@ for(int _idx_ = 0; _idx_ < BOUNCES; _idx_++) {{
 const bounceCodeOnOther = glsl`
 bool isOpaque = !si.isTransparency;
 int activeBounceLimit = min(BOUNCES, bounceLimit);
-for(int idx = 0; idx < min(BOUNCES * 3, ${MAX_PATH_EVENTS_WEBGL}); idx++) {
+for(int idx = 0; idx < min(BOUNCES * ${PATH_EVENTS_PER_BOUNCE}, ${MAX_PATH_EVENTS_WEBGL}); idx++) {
   if (isOpaque && idx > activeBounceLimit) {
     path.abort = true;
   }
@@ -331,7 +331,7 @@ ${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
         }
       }
     }
-    if (depth > 4) {
+    if (depth > ${MAX_DENOISING_GUIDE_DEPTH - 1}) {
       si.albedoSampled = true;
     }
   }
@@ -573,7 +573,7 @@ ${sharePrefix ? /* glsl */ `  int spSlot = spCall++;
     spEvent = idx; spResume = true; spFork(path);
   }
   int activeBounceLimit = min(BOUNCES, bounceLimit);
-  for (int idx = ${intelMac ? '0' : 'spEvent'}; idx < ${intelMac ? 'BOUNCES' : `min(BOUNCES * 3, ${MAX_PATH_EVENTS_WEBGL})`}; idx++) {
+  for (int idx = ${intelMac ? '0' : 'spEvent'}; idx < ${intelMac ? 'BOUNCES' : `min(BOUNCES * ${PATH_EVENTS_PER_BOUNCE}, ${MAX_PATH_EVENTS_WEBGL})`}; idx++) {
 ${intelMac ? '    if (idx < spEvent) continue;' : '    if (isOpaque && idx > activeBounceLimit) path.abort = true;'}
     if (path.abort) break;
     if (!spResume) {
