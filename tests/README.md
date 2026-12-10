@@ -76,6 +76,12 @@ denoising guide albedo and normal against both
 [metal guide rules](../docs/technical/metal-denoising-guides.md); it sets
 `window.metalGuideResult` with any failures.
 
+[`gpu/transmissionGuides.html`](./gpu/transmissionGuides.html) checks OIDN's
+albedo and normal through thin and solid glass, the guide fallbacks for rough
+glass, scattering glass and misses, and fixed-sequence HDR equality. Add
+`?webgl` to check the fallback backend's original guides. Results appear in
+`window.transmissionGuideResult`.
+
 [`gpu/shaderSource.html`](./gpu/shaderSource.html) exposes
 `shaderSourceTests.capture(layout, postProcess)` for before/after comparisons.
 It uses four OpenPBR layer materials, four background configurations, Sobol

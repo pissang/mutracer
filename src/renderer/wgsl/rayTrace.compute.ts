@@ -8,6 +8,7 @@ import {researchTransport} from '../researchTransport.js';
 import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
 import { MAX_PATH_EVENTS_WEBGL } from '../pathLimits.js';
 import shadowCatcherAccumulationWGSL from './chunks/shadowCatcherAccumulation.wgsl.js';
+import {denoisingGuidesWgsl} from './chunks/denoisingGuides.wgsl.js';
 import reflectanceWGSL from './aovReflectance.wgsl.js';
 import {createAovTraceWgsl} from './aovTrace.wgsl.js';
 import {createAovTraceDisplayWgsl} from './aovTraceDisplay.wgsl.js';
@@ -60,6 +61,8 @@ export interface RayTraceShaderOptions {
   independentTextures?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
+  /** Follow smooth glass for browser OIDN guides. Default false. */
+  transmissionDenoisingGuides?: boolean;
   centerMaterialAov?: boolean;
   /** Add path-radiance split writes to the beauty invocation. Default false. */
   radianceOutputs?: boolean;
@@ -210,20 +213,8 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
       }
     }
 
-    // Store a clean first-hit fallback. Glass retains this stable guide;
-    // other delta paths may replace it at their first non-delta hit.
     if (${interaction}.hit && (${material}.materialType == STANDARD || ${material}.materialType == UNLIT)) {
-      (*outAux).albedo = select(${material}.baseColor, vec3f(1.0), ${material}.transmissionWeight > 0.5);
-      (*outAux).normal = select(
-        ${interaction}.normal,
-        -${interaction}.normal,
-        dot(${interaction}.normal, ${interaction}.position - cameraUniform.viewInv[3].xyz) > 0.0
-      );
-
-      // Do not replace a glass guide with a randomly selected downstream
-      // refraction/reflection hit; OIDN auxiliary features must stay clean.
-      ${interaction}.albedoSampled = ${material}.transmissionWeight > 0.5;
-      resetMetalGuide(outAux);
+      primaryDenoisingGuides(&${interaction}, &${material}, outAux);
     }
 
     (*outAux).isShadowCatcher = false;
@@ -364,10 +355,8 @@ struct RayTraceAuxiliary {
   shadowCounts: vec2f,
 ${radianceInstrumentation ? `  // First-surface reflected radiance from the beauty invocation.
   specularRadiance: vec3f,
-` : ''}  // Guide search through near-specular metals (docs/technical/metal-denoising-guides.md):
-  // F0 tint of the metals passed so far, the share still owed to the next
-  // guide-setting hit, the guides already blended in, and the first blending
-  // metal's own normal as a fallback.
+` : ''}  // F0 tint from metals, the remaining blend share, accumulated guides,
+  // and a fallback normal if the blend cancels.
   guideTint: vec3f,
   guideRemain: f32,
   guideBlendAlbedo: vec3f,
@@ -375,22 +364,7 @@ ${radianceInstrumentation ? `  // First-surface reflected radiance from the beau
   guideOwnNormal: vec3f,
 }
 
-fn resetMetalGuide(aux: ptr<function, RayTraceAuxiliary>) {
-  (*aux).guideTint = vec3f(1.0);
-  (*aux).guideRemain = 1.0;
-  (*aux).guideBlendAlbedo = vec3f(0.0);
-  (*aux).guideBlendNormal = vec3f(0.0);
-  (*aux).guideOwnNormal = vec3f(0.0);
-}
-
-// Share of a metal's guide taken from the surface it reflects. The OIDN rule
-// is 1 for near-mirrors and fades to the metal's own guide between roughness
-// 0.08 and 0.20; the original rule passes through only mirrors up to 0.02.
-fn metalGuideWeight(roughness: f32, metalness: f32) -> f32 {
-  if (!(metalness > 0.98)) { return 0.0; }
-  if (rtUniform.reflectedMetalGuides == 0u) { return select(0.0, 1.0, roughness <= 0.02); }
-  return 1.0 - smoothstep(0.08, 0.20, roughness);
-}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides)}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -526,48 +500,7 @@ ${queryPoints ? /* wgsl */ `  }
     if (${pendingQuery}.pending) { return; }
   }
 ` : ''}  if (!(*si).albedoSampled && !(*sampleIgnoredOut)) {
-    // Select denoising guides.
-    if ((matType == STANDARD || matType == UNLIT)) {
-      if (!((*ma).transmissionWeight > 0.5)) {
-        let ownNormal = select(
-          (*si).normal,
-          -(*si).normal,
-          dot(
-            (*si).normal,
-            (*si).position - cameraUniform.viewInv[3].xyz
-          ) > 0.0
-        );
-        let w = metalGuideWeight((*ma).specularRoughness, (*ma).baseMetalness);
-        if ((w <= 0.0) & ((*outAux).guideRemain >= 1.0)) {
-          (*outAux).albedo = (*outAux).guideTint * (*ma).baseColor;
-          (*outAux).normal = ownNormal;
-          (*si).albedoSampled = true;
-        } else {
-          if (w < 1.0) {
-            if ((*outAux).guideRemain >= 1.0) { (*outAux).guideOwnNormal = ownNormal; }
-            let share = (*outAux).guideRemain * (1.0 - w);
-            (*outAux).guideBlendAlbedo += share * (*outAux).guideTint * (*ma).baseColor;
-            (*outAux).guideBlendNormal += share * ownNormal;
-            (*outAux).guideRemain *= w;
-          }
-          if (w > 0.0) {
-            // The OIDN rule sees the reflected guide through this metal's F0.
-            if (rtUniform.reflectedMetalGuides != 0u) {
-              (*outAux).guideTint *= (*ma).specularWeight * (*ma).baseWeight * (*ma).baseColor;
-            }
-          } else {
-            let n = (*outAux).guideBlendNormal;
-            (*outAux).albedo = (*outAux).guideBlendAlbedo;
-            (*outAux).normal = select((*outAux).guideOwnNormal, normalize(n), dot(n, n) > 1e-8);
-            (*si).albedoSampled = true;
-          }
-        }
-      }
-      // TODO pick albedo and normal on the surface if ray is too deep and can't hit any rough or opaque surfaces.
-      if (*depth > 4) {
-        (*si).albedoSampled = true;
-      }
-    }
+    updateDenoisingGuides(si, ma, outAux, *depth);
   }
 
   // Russian roulette with throughput compensation.
@@ -841,11 +774,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
     }`}
     if (event == 0) {
       if (initialQuery & (*si).hit & ((*ma).materialType == STANDARD)) {
-        (*outAux).albedo = select((*ma).baseColor, vec3f(1.0), (*ma).transmissionWeight > 0.5);
-        (*outAux).normal = select((*si).normal, -(*si).normal,
-          dot((*si).normal, (*si).position - cameraUniform.viewInv[3].xyz) > 0.0);
-        (*si).albedoSampled = (*ma).transmissionWeight > 0.5;
-        resetMetalGuide(outAux);
+        primaryDenoisingGuides(si, ma, outAux);
       }
       isNotTransparent = ((*ma).transmissionWeight < 0.001) & ((*ma).subsurfaceWeight < 0.001) & ((*ma).alpha > 0.99);
     } else {${sharePrefix ? /* wgsl */ `
@@ -948,11 +877,7 @@ ${primaryGuides}
       }
     } else if ((event == 0) & !front & split) {
       if (si.hit & (ma.materialType == STANDARD)) {
-        (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
-        (*outAux).normal = select(si.normal, -si.normal,
-          dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
-        si.albedoSampled = ma.transmissionWeight > 0.5;
-        resetMetalGuide(outAux);
+        primaryDenoisingGuides(&si, &ma, outAux);
       }
     }
     if (event == 0) {

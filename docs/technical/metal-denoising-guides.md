@@ -1,8 +1,7 @@
 # Metal denoising guides
 
-OIDN and JNLM read an albedo and a normal guide for each pixel. The path tracer
-takes them from the first rough surface on the camera path; glass keeps its first
-hit. This note covers smooth metals, which show a sharp image of other surfaces.
+OIDN and JNLM read an albedo and a normal guide for each pixel. This note covers
+smooth metals, which show a sharp image of other surfaces.
 
 ## Why reflected guides
 
@@ -44,7 +43,12 @@ guide = mix(own guide, guide of the next guide-setting hit, w)
   metals before it.
 - The blended normal is normalized; if it nearly cancels, the first blending
   metal's own normal is used.
-- Dielectrics, partly metallic surfaces and glass are unchanged.
+- The metal rule applies to nearly pure metals. Browser OIDN also uses the
+  same roughness blend for glass whose dielectric transmission fraction is at
+  least 0.98 and whose medium has no scattering. It follows the beauty sample's
+  reflection or refraction and blends with white glass albedo. This gives the
+  downstream surfaces a share that tracks the sampled events without tracing
+  extra rays. See the [denoising guide](../denoising.md).
 
 The blend state lives in `RayTraceAuxiliary` next to the guides, so alpha
 coverage branches, spectral prefixes and the volume guide replay restore it

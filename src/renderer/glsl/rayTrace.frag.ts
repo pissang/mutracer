@@ -2,6 +2,10 @@ import {spectralPrefixGlsl, prefixCheckpoint, prefixSave, prefixRestore, prefixR
 import {researchTransport} from '../researchTransport.js';
 import { MAX_PATH_EVENTS_WEBGL } from '../pathLimits.js';
 import cameraRayGlsl from './chunks/cameraRay.glsl.js';
+import {
+  GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES,
+  MIN_METALNESS_FOR_GUIDES, SPECULAR_GUIDE_ROUGHNESS_RANGE
+} from '../denoisingGuidePolicy.js';
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
@@ -139,10 +143,8 @@ struct RayTraceAuxiliary {
   bool isBlank;
   // The primary ray hit a shadow catcher, whose sample the catcher pass owns.
   bool isShadowCatcher;
-  // Guide search through near-specular metals (docs/technical/metal-denoising-guides.md):
-  // F0 tint of the metals passed so far, the share still owed to the next
-  // guide-setting hit, the guides already blended in, and the first blending
-  // metal's own normal as a fallback.
+  // F0 tint from metals, the remaining blend share, accumulated guides,
+  // and a fallback normal if the blend cancels.
   vec3 guideTint;
   float guideRemain;
   vec3 guideBlendAlbedo;
@@ -158,13 +160,25 @@ void resetMetalGuide(inout RayTraceAuxiliary aux) {
   aux.guideOwnNormal = vec3(0.0);
 }
 
-// Share of a metal's guide taken from the surface it reflects. The OIDN rule
-// is 1 for near-mirrors and fades to the metal's own guide between roughness
-// 0.08 and 0.20; the original rule passes through only mirrors up to 0.02.
+vec3 denoisingGuideNormal(SurfaceInteraction si) {
+  return dot(si.normal, si.position - vec3(viewInv[3])) > 0.0 ? -si.normal : si.normal;
+}
+
+void primaryDenoisingGuides(inout SurfaceInteraction si, OpenPbrResolvedMaterial mat, inout RayTraceAuxiliary aux) {
+  bool glass = mat.transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
+  aux.albedo = glass ? vec3(1.0) : mat.baseColor;
+  aux.normal = denoisingGuideNormal(si);
+  si.albedoSampled = glass && !reflectedMetalGuides;
+}
+
+float specularGuideWeight(float roughness) {
+  return 1.0 - smoothstep(${SPECULAR_GUIDE_ROUGHNESS_RANGE[0]}, ${SPECULAR_GUIDE_ROUGHNESS_RANGE[1]}, roughness);
+}
+
 float metalGuideWeight(float roughness, float metalness) {
-  if (!(metalness > 0.98)) return 0.0;
-  if (!reflectedMetalGuides) return roughness <= 0.02 ? 1.0 : 0.0;
-  return 1.0 - smoothstep(0.08, 0.20, roughness);
+  if (!(metalness > ${MIN_METALNESS_FOR_GUIDES})) return 0.0;
+  if (!reflectedMetalGuides) return roughness <= ${LEGACY_MIRROR_GUIDE_ROUGHNESS} ? 1.0 : 0.0;
+  return specularGuideWeight(roughness);
 }
 
 ${sharePrefix ? spectralPrefixGlsl + prefixCheckpoint('spSurface', surfacePrefix) : ''}void ${sharePrefix ? 'shadeSurfaceVertex' : 'bounce'}(inout Path path, inout int depth, inout SurfaceInteraction si, inout OpenPbrResolvedMaterial mat, inout RayTraceAuxiliary outAux${sharePrefix ? ', out bool sampleIgnored' : ''}) {${sharePrefix ? '\n  sampleIgnored = false;' : ''}
@@ -280,31 +294,35 @@ ${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
   }
 
   if (!si.albedoSampled && !sampleIgnored) {
-    // Select denoising guides.
-    if ((mat.materialType == STANDARD || mat.materialType == UNLIT) &&
-      !(mat.transmissionWeight > 0.5)) {
-      // Alpha-blended decals can be skipped stochastically. In that case keep
-      // looking for the first useful rough-surface guide behind the decal,
-      // even though it is reached after depth zero.
-      vec3 ownNormal = dot(si.normal, si.position - vec3(viewInv[3])) > 0.0
-        ? -si.normal
-        : si.normal;
+    bool glass = mat.transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
+    if ((mat.materialType == STANDARD || mat.materialType == UNLIT) && (!glass || reflectedMetalGuides)) {
+      vec3 ownNormal = denoisingGuideNormal(si);
+      vec3 ownAlbedo = glass ? vec3(1.0) : mat.baseColor;
       float w = metalGuideWeight(mat.specularRoughness, mat.baseMetalness);
+      if (glass) {
+        float dielectricTransmission = mat.transmissionWeight * (1.0 - mat.baseMetalness);
+        bool clearMedium = true;
+#ifdef HAS_MEDIUM
+        clearMedium = all(equal(mat.mediumScattering, vec3(0.0)));
+#endif
+        w = mat.materialType == STANDARD && clearMedium && dielectricTransmission >= ${MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES}
+          ? specularGuideWeight(mat.specularRoughness) : 0.0;
+      }
       if (w <= 0.0 && outAux.guideRemain >= 1.0) {
-        outAux.albedo = outAux.guideTint * mat.baseColor;
+        outAux.albedo = outAux.guideTint * ownAlbedo;
         outAux.normal = ownNormal;
         si.albedoSampled = true;
       } else {
         if (w < 1.0) {
           if (outAux.guideRemain >= 1.0) outAux.guideOwnNormal = ownNormal;
           float share = outAux.guideRemain * (1.0 - w);
-          outAux.guideBlendAlbedo += share * outAux.guideTint * mat.baseColor;
+          outAux.guideBlendAlbedo += share * outAux.guideTint * ownAlbedo;
           outAux.guideBlendNormal += share * ownNormal;
           outAux.guideRemain *= w;
         }
         if (w > 0.0) {
           // The OIDN rule sees the reflected guide through this metal's F0.
-          if (reflectedMetalGuides) outAux.guideTint *= mat.specularWeight * mat.baseWeight * mat.baseColor;
+          if (!glass && reflectedMetalGuides) outAux.guideTint *= mat.specularWeight * mat.baseWeight * mat.baseColor;
         } else {
           vec3 n = outAux.guideBlendNormal;
           outAux.albedo = outAux.guideBlendAlbedo;
@@ -598,16 +616,7 @@ vec4 integrateOnePath(SurfaceInteraction si, Ray ray, OpenPbrResolvedMaterial ma
   getMaterial(backMat, backSi.materialIndex, backSi.uv, backSi.uv1, backSi.instanceIndex, backSi.vertexColor);
   RayTraceAuxiliary backAux = outAux;
   if (backSi.hit && (backMat.materialType == STANDARD || backMat.materialType == UNLIT)) {
-    backAux.albedo = backMat.transmissionWeight > 0.5
-      ? vec3(1.0)
-      : backMat.baseColor;
-    backAux.normal = dot(
-      backSi.normal,
-      backSi.position - vec3(viewInv[3])
-    ) > 0.0
-      ? -backSi.normal
-      : backSi.normal;
-    backSi.albedoSampled = backMat.transmissionWeight > 0.5;
+    primaryDenoisingGuides(backSi, backMat, backAux);
     resetMetalGuide(backAux);
   }
   vec4 back = integrateOnePathSample(backSi, backRay, backMat, backAux);
@@ -657,17 +666,9 @@ ${sharePrefix ? '  if (spChannel == 1) {\n' : ''}  intersectScene(ray, si, false
   }
 #endif
 
-  // Keep a clean first-hit fallback for denoising. Glass retains this stable
-  // guide; other delta paths may replace it at their first non-delta hit.
   resetMetalGuide(outAux);
   if (si.hit && (mat.materialType == STANDARD || mat.materialType == UNLIT)) {
-    outAux.albedo = mat.transmissionWeight > 0.5 ? vec3(1.0) : mat.baseColor;
-    outAux.normal = dot(si.normal, si.position - vec3(viewInv[3])) > 0.0
-      ? -si.normal
-      : si.normal;
-    // A refracted/reflected continuation is stochastic and therefore not a
-    // clean OIDN feature. Keep the stable primary glass guide instead.
-    si.albedoSampled = mat.transmissionWeight > 0.5;
+    primaryDenoisingGuides(si, mat, outAux);
   }
 
 ${sharePrefix ? /* glsl */ `    spPrimary = SpectralPrimary(si, mat, outAux, s0, hashedCounter, samplingBounce);
