@@ -8,6 +8,19 @@ function filter() { return {denoise: vi.fn(), dispose: vi.fn(), prepareForImage:
 afterEach(() => { loadOIDNNetwork.mockReset(); vi.restoreAllMocks(); });
 
 describe('per-render denoising', () => {
+  it.each([
+    ['progressive', undefined, undefined],
+    ['every-sample', undefined, 'none'],
+    ['progressive', {tileSize: 512}, {tileSize: 512}],
+  ] as const)('prepares %s OIDN with the requested tile policy %j', async (schedule, tiling, expected) => {
+    const {engine} = renderFixture();
+    const network = filter();
+    loadOIDNNetwork.mockResolvedValue(network);
+    try {
+      const render = new Render(engine, {denoiser: {type: 'oidn', schedule, tiling}});
+      await vi.waitFor(() => expect(network.prepareForImage).toHaveBeenCalledWith(render.width, render.height, {tiling: expected}));
+    } finally { engine.dispose(); }
+  });
   it('shares identical networks, preserving the other render when one replaces its filter', async () => {
     const {engine} = renderFixture(); const standard = filter(), small = filter();
     loadOIDNNetwork.mockResolvedValueOnce(standard).mockResolvedValueOnce(small);

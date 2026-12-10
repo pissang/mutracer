@@ -1457,7 +1457,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     const runOptions = {
       ...oidnImageOptions(denoiseSchedule, attachedDenoiser.tiling),
       signal: runSignal,
-      scheduling: denoiseSchedule === 'every-sample' ? 'event-loop' as const : 'animation-frame' as const
+      scheduling: 'event-loop' as const
     };
     type AuxiliaryGuides = {
       albedo: OIDNWebGPUData;

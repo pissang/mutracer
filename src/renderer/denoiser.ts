@@ -26,7 +26,6 @@ export interface OIDNWeb {
     signal: AbortSignal;
     denoiseAlpha?: boolean;
     tiling?: OIDNTiling;
-    tileOverlap?: number;
     scheduling?: 'animation-frame' | 'event-loop';
     progress?: (
       outputData: OIDNWebGPUOutputData,
@@ -39,10 +38,8 @@ export interface OIDNWeb {
 }
 
 export function oidnImageOptions(schedule: DenoiseSchedule, tiling?: OIDNTiling) {
-  return {
-    tiling: tiling ?? (schedule === 'every-sample' ? 'none' : undefined),
-    tileOverlap: schedule === 'converged' ? undefined : 80
-  } as const;
+  // OIDN can select row strips only when it controls the tile overlap.
+  return {tiling: tiling ?? (schedule === 'every-sample' ? 'none' : undefined)} as const;
 }
 
 /** Explicit private dispatch; built-ins do not implement the public custom interface. */
