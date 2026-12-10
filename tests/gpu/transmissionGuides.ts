@@ -12,7 +12,10 @@ const slab = createCubeGeometry();
 const cases = [
   {name: 'thin glass', thin: true, roughness: .04, behind: true, transmitted: true},
   {name: 'solid glass', thin: false, roughness: .04, behind: true, transmitted: true},
-  {name: 'rough glass', thin: true, roughness: .35, behind: true, transmitted: false},
+  {name: 'rough glass with a close receiver', thin: true, roughness: .2, behind: true, transmitted: true, distance: .2},
+  {name: 'rough glass with a distant receiver', thin: true, roughness: .2, behind: true, transmitted: true, distance: 4,
+    receiverScale: 3},
+  {name: 'rough solid glass', thin: false, roughness: .35, behind: true, transmitted: true, distance: .3},
   {name: 'scattering glass', thin: false, roughness: .04, behind: true, transmitted: false, scattering: true},
   {name: 'background miss', thin: true, roughness: .04, behind: false, transmitted: false}
 ];
@@ -39,14 +42,15 @@ async function capture() {
   const receiver = new Mesh(plane, new OpenPBRMaterial({
     baseColor: [...color], specularRoughness: .55, emissionColor: [...color], emissionLuminance: .6
   }));
-  mat4.fromYRotation(receiver.transform, Math.PI / 6);
-  receiver.position = [0, 0, -1];
-
   const failures: string[] = [];
   const results = [];
   try {
     const info = await engine.init();
     for (const test of cases) {
+      const receiverScale = test.receiverScale ?? 1;
+      mat4.fromYRotation(receiver.transform, Math.PI / 6);
+      mat4.scale(receiver.transform, receiver.transform, [receiverScale, receiverScale, 1]);
+      receiver.position = [0, 0, -(test.distance ?? 1)];
       const glass = new Mesh(test.thin ? plane : slab, new OpenPBRMaterial({
         transmissionWeight: 1, thinWalled: test.thin, specularIor: 1.45, specularRoughness: test.roughness,
         ...test.scattering && {transmissionColor: [.8, .8, .8], transmissionDepth: .1, transmissionScatter: [.5, .5, .5]}
@@ -83,7 +87,7 @@ async function capture() {
         if (!oidn.hdr.every((value, i) => value === legacy.hdr[i])) {
           failures.push(`${test.name}: changing the guide rule changed the raw HDR samples`);
         }
-        if (test.thin && test.transmitted) {
+        if (test.thin && test.roughness === .04 && test.transmitted) {
           // Across this uniform crop, camera jitter leaves the surface pair
           // intact. Changing the beauty sampler exercises a different Fresnel
           // sequence while the dedicated guide uses its own dimensions.

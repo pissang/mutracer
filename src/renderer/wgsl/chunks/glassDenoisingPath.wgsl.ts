@@ -1,4 +1,4 @@
-import {MAX_DENOISING_GUIDE_DEPTH, SPECULAR_GUIDE_ROUGHNESS_RANGE} from '../../denoisingGuidePolicy.js';
+import {MAX_DENOISING_GUIDE_DEPTH} from '../../denoisingGuidePolicy.js';
 import {PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
 
@@ -73,6 +73,9 @@ fn followGlassDenoisingPath(rayIn: Ray, primarySi: ptr<function, SurfaceInteract
     if (!si.hit) { return true; }
     ${materialCall('&ma', 'si', hooks)}
     if ((ma.materialType != STANDARD && ma.materialType != UNLIT) || ma.alpha < 1.0) { return false; }
+    // The sampled rough direction already spreads the downstream guide.
+    // Pass through subsequent clear interfaces without blending in their guides.
+    if (isClearGuideDielectric(&ma)) { continue; }
     updateDenoisingGuides(&si, &ma, guide, depth + 1);
     if (si.albedoSampled) { return true; }
   }
@@ -81,7 +84,6 @@ fn followGlassDenoisingPath(rayIn: Ray, primarySi: ptr<function, SurfaceInteract
 
 fn traceGlassDenoisingGuides(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>) {
   if (SPECTRAL || rtUniform.reflectedMetalGuides == 0u || rtUniform.bounces <= 0 ||
-      (*ma).specularRoughness > ${SPECULAR_GUIDE_ROUGHNESS_RANGE[0]} ||
       !isClearGuideDielectric(ma) || !canSampleGuideInterface(ma)) { return; }
   var guide = *aux;
   // Traversal can draw stochastic intersection samples. Keep the beauty
