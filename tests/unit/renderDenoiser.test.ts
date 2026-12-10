@@ -4,7 +4,7 @@ vi.mock('../../src/renderer/oidnNetwork', () => ({loadOIDNNetwork}));
 import Render from '../../src/Render';
 import { renderFixture } from '../helpers/renderPipeline';
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-function filter() { return {tileExecute: vi.fn(), dispose: vi.fn(), prepareForImage: vi.fn(async () => {})}; }
+function filter() { return {denoise: vi.fn(), dispose: vi.fn(), prepareForImage: vi.fn(async () => {})}; }
 afterEach(() => { loadOIDNNetwork.mockReset(); vi.restoreAllMocks(); });
 
 describe('per-render denoising', () => {
@@ -323,7 +323,8 @@ it.each([
   {type: 'oidn', weightsUrl: '/custom.tza', model: 'standard'},
   {type: 'oidn', weightsUrl: '/custom.tza', weightsBaseUrl: '/weights/'},
   {type: 'oidn', aux: false}, {type: 'oidn', hdrTransfer: 'log'},
-  {type: 'oidn', engine: 'bad'}, {type: 'oidn', dynamicTile: {bad: 1}}
+  {type: 'oidn', tiling: {tileSize: 0}}, {type: 'oidn', tiling: 'strips'}, {type: 'oidn', targetSubmitMs: -1},
+  {type: 'oidn', experimental: {engine: 'bad'}}, {type: 'oidn', engine: 'bad'}, {type: 'oidn', dynamicTile: {bad: 1}}
 ])('rejects incompatible OIDN options %j synchronously', options => {
   const {engine} = renderFixture(); const render = new Render(engine, {denoiser: {type: 'jnlm'}}); const before = render.denoiser;
   expect(() => {render.setDenoiser(options as unknown as import('../../src/main').DenoiserOptions);}).toThrow();
@@ -331,13 +332,15 @@ it.each([
 });
 
 it.each([
+  {tiling: {tileSize: 128}}, {targetSubmitMs: 8}, {experimental: {engine: 'webnn'}},
   {engine: 'wgsl'}, {precision: 'fp32'}, {dynamicTile: false}, {maxTileSize: 1024},
   {aux: false}, {hdr: false}, {hdrTransfer: 'log'}, {auxiliaryModelUrls: {albedo: '/a.tza', normal: '/n.tza'}}
 ] as const)('keys the network by implementation option %j', async change => {
   const {engine} = renderFixture(); loadOIDNNetwork.mockImplementation(async () => filter());
-  new Render(engine, {denoiser: {type: 'oidn', weightsUrl: '/custom.tza'}});
-  new Render(engine, {denoiser: {type: 'oidn', weightsUrl: '/custom.tza', ...change}});
-  await settle(); expect(loadOIDNNetwork).toHaveBeenCalledTimes(2); engine.dispose();
+  const a = new Render(engine), b = new Render(engine);
+  await Promise.all([a.setDenoiser({type: 'oidn', weightsUrl: '/custom.tza'}),
+    b.setDenoiser({type: 'oidn', weightsUrl: '/custom.tza', ...change})]);
+  expect(loadOIDNNetwork).toHaveBeenCalledTimes(2); engine.dispose();
 });
 
 it('snapshots mutable URL and nested options and normalizes property order/defaults', async () => {

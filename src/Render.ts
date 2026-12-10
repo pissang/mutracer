@@ -12,8 +12,8 @@ import type { AlphaBlendStrategy } from './renderer/RenderingPipeline.js';
 import { MAX_CACHED_SAMPLES, collectTraceSettings, imageSettingsKey } from './settings/render.js';
 import type { SamplingPattern } from './renderer/sampling.js';
 import type { RenderTarget, TraceSettings } from './renderer/renderPipeline.js';
-import type {DenoiserHandle} from './renderer/denoiser.js';
-import type {OwnedDenoiser} from './renderer/ownedDenoiser.js';
+import {oidnImageOptions, type DenoiserHandle} from './renderer/denoiser.js';
+import {acquireOIDN, type OwnedDenoiser} from './renderer/ownedDenoiser.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from './oidnOptions.js';
 import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './renderer/jnlm.js';
 import {expandOfflineSampleTiles, type OfflineAdaptiveSamplingOptions, type OfflineSampleTiles, type OfflineVarianceHistory} from './renderer/OfflineAdaptiveSampling.js';
@@ -172,9 +172,6 @@ export interface ConvergeResult {
   samples: number; averageSamplesPerPixel: number; pilotSamples: number;
   varianceHistory?: OfflineVarianceHistory; adaptiveSampling: boolean;
 }
-
-let oidnModule: Promise<typeof import('./renderer/oidnNetwork.js')> | undefined;
-const loadOIDN = () => oidnModule ??= import('./renderer/oidnNetwork.js');
 
 function validateDenoiserOptions(options: DenoiserOptions) {
   if (!options || typeof options !== 'object' || (options.type !== 'jnlm' && options.type !== 'oidn' && options.type !== 'custom')) throw new Error('Denoiser type must be jnlm, oidn or custom.');
@@ -857,8 +854,7 @@ export default class Render {
       if (this._engine.backend !== 'webgpu') { if (revision === this._filterRevision && !this._warnedWebGPUFilter) { this._warnedWebGPUFilter = true; console.warn('This denoiser requires WebGPU; denoising is disabled for this render.'); } return; }
       if (revision !== this._filterRevision || this._disposed) return;
       if (options.type === 'custom') { this._filter = {kind: 'custom', denoiser: options.denoiser, aovs: options.aovs}; return; }
-      const {loadOIDNNetwork} = await loadOIDN();
-      const filter = await this._engine._acquireDenoiser(key as string, async () => ({kind: 'oidn', denoiser: await loadOIDNNetwork(this._engine, options), sceneLinear: options.hdr !== false}));
+      const filter = await acquireOIDN(this._engine, key as string, options);
       if (revision !== this._filterRevision || this._disposed) { this._engine._releaseDenoiser(filter); return; }
       this._filter = filter; this._warmDenoiser();
     })();
@@ -875,7 +871,8 @@ export default class Render {
     const width = this.width, height = this.height;
     const task = this._engine._enqueueDenoise(async () => {
       if (revision !== this._filterRevision || filter !== this._filter || this._disposed) return;
-      await Promise.all(filters.map(network => network?.prepareForImage?.(width, height, {tileOverlap: this._schedule() === 'converged' ? undefined : 80})));
+      const image = oidnImageOptions(this._schedule(), filter.tiling);
+      await Promise.all(filters.map(network => network?.prepareForImage(width, height, image)));
     });
     void task.catch(error => {
       if (revision === this._filterRevision && filter === this._filter && !this._disposed) this._engine._notifyError(error);
@@ -909,7 +906,7 @@ export default class Render {
       denoiser: {
         denoise: (input, context) => engine._withCustomDenoiseLease(context.signal,
           () => filter.denoiser.denoise(input, context))
-      }
+      } satisfies Denoiser
     } : filter;
     const task = engine._enqueueDenoise(async () => {
       if (revision !== this._denoiseRevision || this._disposed) return;

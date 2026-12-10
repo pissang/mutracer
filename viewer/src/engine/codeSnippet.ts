@@ -79,7 +79,6 @@ function denoiser(settings: Settings, webgpu: boolean, preview: boolean) {
   delete out.weightsBaseUrl;
   if (out.schedule === 'converged') delete out.schedule;
   if (out.model === 'standard') delete out.model;
-  if (out.maxTileSize === undefined) delete out.maxTileSize;
   for (const [key, value] of Object.entries(DEFAULT_JNLM_OPTIONS)) if (out[key] === value) delete out[key];
   return out;
 }

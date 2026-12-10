@@ -8,7 +8,7 @@ import { renderFixture } from '../helpers/renderPipeline';
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 const custom: Denoiser = {denoise: async () => {}};
 afterEach(() => { vi.restoreAllMocks(); });
-beforeEach(() => loadOIDNNetwork.mockImplementation(async () => ({tileExecute: vi.fn(), dispose: vi.fn(), prepareForImage: vi.fn(async () => {})})));
+beforeEach(() => loadOIDNNetwork.mockImplementation(async () => ({denoise: vi.fn(), dispose: vi.fn(), prepareForImage: vi.fn(async () => {})})));
 
 describe('metal guide rule', () => {
   it('uses reflected metal guides only for OIDN on WebGPU', () => {

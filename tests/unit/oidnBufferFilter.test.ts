@@ -2,7 +2,7 @@ import {afterEach, expect, it, vi} from 'vitest';
 import Render from '../../src/Render';
 import {createOIDNFilter, type OIDNFilterInput, type OIDNFilterOptions} from '../../src/oidn';
 import schedule from '../fixtures/display-schedule.json';
-import {createBufferFilter} from '../../src/renderer/oidnBufferFilter';
+import {interactiveOIDNTiling} from '../../src/oidnOptions';
 import {loadOIDNNetwork, type OIDNDenoiser} from '../../src/renderer/oidnNetwork';
 import {renderFixture} from '../helpers/renderPipeline';
 
@@ -23,11 +23,12 @@ function fixture() {
   Object.assign(engine.device!.queue, {submit});
   let finish: () => void;
   const network = {
+    prepareForImage: vi.fn(),
     dispose: vi.fn(),
-    tileExecute: vi.fn(({done}) => {
-      finish = () => done({data: image(), width: 2, height: 2});
-      return cancel;
-    })
+    denoise: vi.fn((_inputs, options) => new Promise((resolve, reject) => {
+      finish = () => resolve({output: {data: image(), width: 2, height: 2}});
+      options.signal.addEventListener('abort', () => { cancel(); reject(options.signal.reason); }, {once: true});
+    }))
   };
   const cancel = vi.fn();
   vi.mocked(loadOIDNNetwork).mockReset().mockResolvedValue(network as unknown as OIDNDenoiser);
@@ -41,18 +42,35 @@ it.each(schedule.interactiveTemporalOidn)('uses the expected tile policy for $na
   const size = row.width * row.height * 16;
   Object.assign(engine.device!.limits, {maxStorageBufferBindingSize: size});
   const buffer = {...image(), size};
-  const filter = await createBufferFilter(engine, {model: row.model as 'small' | 'standard', maxTileSize: row.maxTileSize});
+  const settings = {model: row.model as 'small' | 'standard', maxTileSize: row.maxTileSize};
+  const filter = await createOIDNFilter(engine, settings);
   try {
     const task = filter.denoise({width: row.width, height: row.height, color: buffer, albedo: buffer,
-      normal: buffer, output: buffer}, row.preferWholeImage ? {_wholeImage: true} : undefined);
+      normal: buffer, output: buffer}, row.preferWholeImage ? {tiling: interactiveOIDNTiling(settings)} : undefined);
     await tick();
-    expect(Boolean(network.tileExecute.mock.calls[0][0].wholeImage)).toBe(row.wholeImage);
+    expect(network.denoise.mock.calls[0][1].tiling === 'none').toBe(row.wholeImage);
     finish();
     await task;
   } finally {
     filter.dispose();
     engine.dispose();
   }
+});
+
+it('uses a per-call tile size for one run and restores the network default on the next', async () => {
+  const {engine, network, finish} = fixture();
+  const filter = await createOIDNFilter(engine, {tiling: 'tiles'});
+  const tile = {tileSize: 128};
+  const first = filter.denoise(input(), {tiling: tile});
+  tile.tileSize = 256;
+  await tick();
+  expect(network.denoise.mock.lastCall![1].tiling).toEqual({tileSize: 128});
+  finish(); await first;
+  const second = filter.denoise(input());
+  await tick();
+  expect(network.denoise.mock.lastCall![1].tiling).toBeUndefined();
+  finish(); await second;
+  filter.dispose(); engine.dispose();
 });
 
 it('validates options before opening the engine or downloading a network', async () => {
@@ -71,7 +89,7 @@ it('validates dimensions, usage and required guides before running inference', a
   await expect(filter.denoise({...input(), width: 0})).rejects.toThrow(/dimensions/);
   await expect(filter.denoise({...input(), normal: undefined})).rejects.toThrow(/normal/);
   await expect(filter.denoise({...input(), output: {...image(), usage: usage.STORAGE}})).rejects.toThrow(/output/);
-  expect(network.tileExecute).not.toHaveBeenCalled();
+  expect(network.denoise).not.toHaveBeenCalled();
   filter.dispose();
   engine.dispose();
 });
@@ -97,7 +115,7 @@ it('cancels an active call, discards its output and permits another call', async
   const task = filter.denoise(data, {signal: controller.signal});
   const result = expect(task).rejects.toThrow();
   await tick();
-  expect(network.tileExecute).toHaveBeenCalledOnce();
+  expect(network.denoise).toHaveBeenCalledOnce();
   controller.abort();
   await result;
   finish();
@@ -151,18 +169,12 @@ it('loads a fresh network after device recovery even when the first reload fails
   vi.mocked(loadOIDNNetwork).mockRejectedValueOnce(new Error('weights unavailable'));
   await expect(filter.denoise(data)).rejects.toThrow(/weights unavailable/);
 
-  let finish = () => {};
-  const recovered = {dispose: vi.fn(), tileExecute: vi.fn(({done}) => {
-    finish = () => done({data: image(), width: 2, height: 2});
-    return vi.fn();
-  })};
+  const recovered = {dispose: vi.fn(), denoise: vi.fn(async () => ({output: {data: image(), width: 2, height: 2}}))};
   vi.mocked(loadOIDNNetwork).mockResolvedValueOnce(recovered as unknown as OIDNDenoiser);
   const task = filter.denoise(data);
-  await tick(); await tick();
-  finish();
   await task;
-  expect(network.tileExecute).not.toHaveBeenCalled();
-  expect(recovered.tileExecute).toHaveBeenCalledOnce();
+  expect(network.denoise).not.toHaveBeenCalled();
+  expect(recovered.denoise).toHaveBeenCalledOnce();
   filter.dispose();
   expect(recovered.dispose).toHaveBeenCalledOnce();
   engine.dispose();

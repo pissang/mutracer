@@ -4,6 +4,10 @@ import { VERSION } from './version.js';
 import { standardWeightsUrl, smallWeightsUrl } from './oidnBundledWeights.js';
 
 export type OIDNEngine = 'auto' | 'wgsl' | 'webnn';
+export type OIDNTiling = 'auto' | 'none' | 'tiles' | {
+  /** Fixed tile edge in pixels. Required for fixed tiling, rounded down to a multiple of 16 with a minimum of 16. */
+  tileSize: number;
+};
 export type OIDNPrecision = 'auto' | 'fp32' | 'fp16';
 export type OIDNHDRTransfer = 'pu' | 'log';
 export interface OIDNDynamicTileOptions {
@@ -104,6 +108,8 @@ export interface OIDNFilter {
 }
 
 export interface OIDNFilterCallOptions {
+  /** Overrides the filter's tiling for this call. Defaults to the filter setting. */
+  tiling?: OIDNTiling;
   /** Cancels inference. Default undefined. Discard the output if this signal aborts. */
   signal?: AbortSignal;
 }

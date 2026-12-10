@@ -2,7 +2,7 @@ import {getRecommendedDeviceDescriptor} from '/src/main.ts';
 import {makeWGPURenderTargets} from '/src/renderer/WGPURenderingPipeline.ts';
 import {initOpenPbrEnergyLut} from '/src/renderer/openPbrEnergyLut.browser.ts';
 import displayOrder from '/tests/fixtures/display-order.json';
-import{initUNetFromBuffer}from'/node_modules/oidn-webgpu/dist/oidn.js';
+import{loadDenoiser}from'/node_modules/oidn-webgpu/dist/oidn.js';
 import{composeDefine,createComposeMain,compositeDenoiseOutputMain,createCompositeDenoiseDisplayMain}from'/src/renderer/wgsl/compose.frag.wgsl.ts';
 const root=new URLSearchParams(location.search).get('input');
 const save=(name,body)=>fetch('/evidence/frozen-'+name,{method:'POST',body});
@@ -31,12 +31,12 @@ ${createComposeMain()}${compositeDenoiseOutputMain}
 let i=id.y*827u+id.x;outputColor[i]=output.denoiseColor;outputEncoded[i]=output.color;outputAlbedo[i]=round(output.denoiseAlbedo*255.)/255.;}`;
  const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module:device.createShaderModule({code}),entryPoint:'main'}});
  const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[raw,linear,albedo,encoded,guide].map((buffer,binding)=>({binding,resource:{buffer}}))});
- const network=await initUNetFromBuffer(await(await fetch('/oidn/weights/rt_hdr_alb_nrm.tza')).arrayBuffer(),{device},{aux:true,hdr:true,hdrTransfer:'pu',precision:'auto',maxTileSize:512,dynamicTile:false});
- let filtered;const actual=[];
+ const network=await loadDenoiser('/oidn/weights/rt_hdr_alb_nrm.tza',{device,hdr:true,tiling:{tileSize:512}});
+ const actual=[];
  const compose=step=>{const e=device.createCommandEncoder(),p=e.beginComputePass();p.setPipeline(pipeline);p.setBindGroup(0,group);p.dispatchWorkgroups(Math.ceil(step.width/8),Math.ceil(step.height/8));p.end();device.queue.submit([e.finish()]);actual.push(step.kind);};
  compose({width:size[0],height:size[1],kind:'Compose:DisplayLinear'});
  await save('input.f32',await read(linear));await save('albedo.f32',await read(guide));await save('normal.f32',await read(normal));
- filtered=await new Promise((resolve,reject)=>network.tileExecute({tileOverlap:80,color:{data:linear,width:size[0],height:size[1]},albedo:{data:guide,width:size[0],height:size[1]},normal:{data:normal,width:size[0],height:size[1]},done:resolve,error:reject}));actual.push('Denoise:DisplayLinear');
+ const {output:filtered}=await network.denoise({color:{data:linear,width:size[0],height:size[1]},albedo:{data:guide,width:size[0],height:size[1]},normal:{data:normal,width:size[0],height:size[1]}},{tileOverlap:80});actual.push('Denoise:DisplayLinear');
  const values=await read(filtered.data);await save('filtered.f32',values);
  const output=upload(new Float32Array(images[0].length));const encodeCode=`@group(0)@binding(0)var<storage,read>color:array<vec4f>;@group(0)@binding(1)var<storage,read>composed:array<vec4f>;@group(0)@binding(2)var<storage,read_write>result:array<vec4f>;var<private> toneMappingParams:vec4f;var<private> colorGradingParams:vec4f;${composeDefine}
 fn load_colorTex(p:vec2i,l:i32)->vec4f{return color[u32(p.y)*827u+u32(p.x)];}fn load_composedTex(p:vec2i,l:i32)->vec4f{return composed[u32(p.y)*827u+u32(p.x)];}struct Output{color:vec4f}

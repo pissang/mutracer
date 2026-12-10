@@ -557,7 +557,7 @@ impl GpuDevice {
         };
         let denoise_features = oidn_webgpu::required_features()
             | oidn_webgpu::recommended_features(adapter)
-            | (adapter.features() & wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX);
+            | oidn_webgpu::experimental_features(adapter);
         let descriptor = wgpu::DeviceDescriptor {
             label: Some("MuTracer native feasibility"),
             required_limits: {

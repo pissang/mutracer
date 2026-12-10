@@ -43,7 +43,7 @@ async function setup(repo, options) {
     bounces: Math.min(options.bounces ?? viewer._temporalPreviewBounces, settings.bounces),
     samplingPattern: settings.samplingPattern, clamping: settings.clamping,
     caustics: viewer.final.caustics, denoiser: {type: 'oidn', model: 'small', weightsBaseUrl: '/oidn/weights/',
-      ...(options.timing ? {dynamicTile: false, maxTileSize: 432} : {})}};
+      ...(options.timing ? {tiling: {tileSize: 432}} : {})}};
   if (options.asset) viewer.selectClip(2);
 
   const preview = new TemporalPreview(engine);

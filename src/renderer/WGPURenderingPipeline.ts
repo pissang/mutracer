@@ -47,7 +47,7 @@ import WGPUBloomPass from './WGPUBloomPass.js';
 import { WGPUComputePass } from './WGPUComputePass.js';
 import WGPUHDRPeakMeter from './WGPUHDRPeakMeter.js';
 import { type JNLMDenoiser } from './jnlm.js';
-import type { DenoiserHandle, OIDNWeb, OIDNWebGPUData, OIDNWebGPUOutputData } from './denoiser.js';
+import { oidnImageOptions, type DenoiserHandle, type OIDNWeb, type OIDNWebGPUData, type OIDNWebGPUOutputData } from './denoiser.js';
 import type { WGPUJNLMDenoisePass } from './WGPUJNLMDenoiser.js';
 
 export interface WGPURenderingPipelineOptions {
@@ -192,73 +192,13 @@ function makeWGPUAccumulationTarget(
   let denoiseGeneration = 0;
   let preserveDenoisedOutput = false;
 
-  let activeOidnPhase:
-    | {
-      abort: () => void;
-      finish: () => void;
-    }
-    | undefined;
+  let activeOidnController: AbortController | undefined;
 
   function cancelDenoise() {
     activeCustomController?.abort(); activeCustomController = undefined;
     denoiseGeneration++;
-    const activePhase = activeOidnPhase;
-    activeOidnPhase = undefined;
-    if (activePhase) {
-      try {
-        activePhase.abort();
-      } finally {
-        activePhase.finish();
-      }
-    }
-  }
-
-  function runOIDNPhase(
-    generation: number,
-    execute: (
-      finish: () => void,
-      fail: (reason: unknown) => void
-    ) => () => void
-  ): Promise<void> {
-    if (generation !== denoiseGeneration) return Promise.resolve();
-
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let phase:
-        | {
-          abort: () => void;
-          finish: () => void;
-        }
-        | undefined;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
-        if (activeOidnPhase === phase) activeOidnPhase = undefined;
-        resolve();
-      };
-      const fail = (reason: unknown) => {
-        if (settled) return;
-        settled = true;
-        if (activeOidnPhase === phase) activeOidnPhase = undefined;
-        reject(reason);
-      };
-
-      try {
-        const abort = execute(finish, fail);
-        phase = { abort, finish };
-        if (settled) return;
-        if (generation !== denoiseGeneration) {
-          abort();
-          finish();
-          return;
-        }
-        activeOidnPhase = phase;
-      } catch (error) {
-        if (activeOidnPhase === phase) activeOidnPhase = undefined;
-        settled = true;
-        reject(error);
-      }
-    });
+    activeOidnController?.abort();
+    activeOidnController = undefined;
   }
 
   const ctx = surface.context;
@@ -1486,7 +1426,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     else drawPostProcess(encoder, false);
   }
 
-  function performDenoise(
+  async function performDenoise(
     attachedDenoiser: DenoiserHandle,
     alphaDenoiser: OIDNWeb | undefined,
     denoiseSchedule: 'converged' | 'progressive' | 'every-sample' = 'converged',
@@ -1502,11 +1442,9 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       denoisedOIDNScene = false;
       return performJNLMDenoise(attachedDenoiser.denoiser);
     }
-    const sceneLinear = attachedDenoiser.sceneLinear;
+    const {sceneLinear, aux} = attachedDenoiser;
     const denoiser: OIDNWeb = attachedDenoiser.denoiser;
     compositeDenoiseDisplayPass.setUniform('denoisedAlpha', 0);
-    const generation = denoiseGeneration;
-
     const size = { width: renderWidth, height: renderHeight };
     const snapshotEncoder = device.createCommandEncoder();
     const colorInput = sceneLinear ? guardedOIDNInput() : snapshotInput(snapshotEncoder, 'OIDN color input', composePass.getOutput('denoiseColor'));
@@ -1514,18 +1452,11 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     for (const pass of [oidnAlbedoEncodePass, oidnAlbedoDecodePass, oidnNormalSanitizePass]) {
       pass.setSize(renderWidth, renderHeight); pass.setUniform('imageSize', [renderWidth, renderHeight]);
     }
-    const convergingTileOptions = {
-      ...(denoiseSchedule !== 'converged' ? {
-        tileOverlap: 80,
-        // Low-resolution interaction must finish as one low-latency frame;
-        // otherwise continuous camera updates outrun a multi-tile denoise.
-        // The settled full-resolution image uses bounded dynamic tiles so
-        // 4K inference cannot allocate a whole-image U-Net activation set.
-        wholeImage: denoiseSchedule === 'every-sample'
-      } : {}),
-      // A preview frame is one whole-image pass. Settled images can take many
-      // tiles; oidn-webgpu runs those back to back by default, which starves
-      // the page at 4K, so pace them to display frames instead.
+    const controller = new AbortController();
+    const runSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    const runOptions = {
+      ...oidnImageOptions(denoiseSchedule, attachedDenoiser.tiling),
+      signal: runSignal,
       scheduling: denoiseSchedule === 'every-sample' ? 'event-loop' as const : 'animation-frame' as const
     };
     type AuxiliaryGuides = {
@@ -1552,7 +1483,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
           }
         };
       }
-      if (generation !== denoiseGeneration) return undefined;
+      if (runSignal.aborted) return undefined;
 
       const encodeEncoder = device.createCommandEncoder();
       oidnAlbedoEncodePass.createPass(encodeEncoder, {
@@ -1563,22 +1494,10 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       });
       device.queue.submit([encodeEncoder.finish()]);
 
-      let albedoOutput: OIDNWebGPUOutputData | undefined;
-      await runOIDNPhase(generation, (finish, fail) =>
-        auxiliaryDenoisers.albedo.tileExecute({
-          ...convergingTileOptions,
-          color: {
-            data: oidnAlbedoEncodePass.getOutput('albedo'),
-            ...size
-          },
-          done(output) {
-            albedoOutput = output;
-            finish();
-          },
-          error: fail
-        })
-      );
-      if (generation !== denoiseGeneration || !albedoOutput) return undefined;
+      const {output: albedoOutput} = await auxiliaryDenoisers.albedo.denoise({
+        color: {data: oidnAlbedoEncodePass.getOutput('albedo'), ...size}
+      }, runOptions);
+      if (runSignal.aborted) return undefined;
 
       const decodeEncoder = device.createCommandEncoder();
       oidnAlbedoDecodePass.setUniform('preserveSurfaceTexture', +false);
@@ -1589,22 +1508,10 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       });
       device.queue.submit([decodeEncoder.finish()]);
 
-      let normalOutput: OIDNWebGPUOutputData | undefined;
-      await runOIDNPhase(generation, (finish, fail) =>
-        auxiliaryDenoisers.normal.tileExecute({
-          ...convergingTileOptions,
-          color: {
-            data: copyGuide('OIDN raw normal', getFrameInput('normal')),
-            ...size
-          },
-          done(output) {
-            normalOutput = output;
-            finish();
-          },
-          error: fail
-        })
-      );
-      if (generation !== denoiseGeneration || !normalOutput) return undefined;
+      const {output: normalOutput} = await auxiliaryDenoisers.normal.denoise({
+        color: {data: copyGuide('OIDN raw normal', getFrameInput('normal')), ...size}
+      }, runOptions);
+      if (runSignal.aborted) return undefined;
 
       const normalEncoder = device.createCommandEncoder();
       oidnNormalSanitizePass.createPass(normalEncoder, {
@@ -1624,8 +1531,15 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       };
     }
 
-    function denoiseComposite(guides: AuxiliaryGuides): Promise<void> {
-      if (generation !== denoiseGeneration) return Promise.resolve();
+    // Publish partial tiles only after convergence so interactive frames
+    // keep the last complete image until all tiles are ready.
+    function progress(present: (output: OIDNWebGPUOutputData) => void): NonNullable<Parameters<OIDNWeb['denoise']>[1]['progress']> {
+      return (output, _tileData, _tile, currentIdx, totalIdx) => {
+        if (!runSignal.aborted && (denoiseSchedule === 'converged' || currentIdx + 1 === totalIdx)) present(output);
+      };
+    }
+
+    async function denoiseComposite(guides?: AuxiliaryGuides) {
       displayTrace?.push(sceneLinear ? 'Denoise:SceneLinear' : 'Denoise:DisplayLinear');
       const present = (output: OIDNWebGPUOutputData) => {
         const encoder = device.createCommandEncoder();
@@ -1639,96 +1553,45 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
         denoisedOIDNScene = sceneLinear;
         drawPostProcess(encoder, false);
       };
-      return runOIDNPhase(generation, (finish, fail) =>
-        denoiser.tileExecute({
-          ...convergingTileOptions,
-          color: { data: colorInput, ...size },
-          albedo: guides.albedo,
-          normal: guides.normal,
-          progress(output, _tileData, _tile, currentIdx, totalIdx) {
-            if (generation !== denoiseGeneration) return;
-            if (denoiseSchedule !== 'converged' && currentIdx + 1 < totalIdx) return;
-            present(output);
-          },
-          done(output) {
-            if (generation === denoiseGeneration) present(output);
-            finish();
-          },
-          error: fail
-        })
-      );
+      const {output} = await denoiser.denoise({color: {data: colorInput, ...size}, ...guides},
+        {...runOptions, progress: progress(present)});
+      if (!runSignal.aborted) present(output);
     }
 
-    // Denoise alpha channel
-    function denoiseComposed(): Promise<void> {
-      if (!alphaDenoiser || generation !== denoiseGeneration) {
-        return Promise.resolve();
-      }
+    async function denoiseComposed(alpha: OIDNWeb) {
       const encoder = device.createCommandEncoder();
       readbackPass.setSize(renderWidth, renderHeight);
       readbackPass.createPass(encoder, { inputTex: denoisedDisplayLinear ? compositeDenoiseDisplayPass.getOutput('color') : composePass.getOutput('color') });
       const alphaInput = snapshotInput(encoder, 'OIDN alpha input', readbackPass.getOutput('color'));
       device.queue.submit([encoder.finish()]);
-      return runOIDNPhase(generation, (finish, fail) =>
-        alphaDenoiser.tileExecute({
-          ...convergingTileOptions,
-          color: { data: alphaInput, ...size },
-          denoiseAlpha: true,
-          progress(output, _tileData, _tile, currentIdx, totalIdx) {
-            if (generation !== denoiseGeneration) return;
-            // While-converging denoising keeps the previous complete frame (or the
-            // fallback) visible while tiled inference is
-            // running. Publishing the shared output buffer before its final
-            // tile would expose uninitialized regions as black rectangles.
-            if (denoiseSchedule !== 'converged' && currentIdx + 1 < totalIdx) return;
-            const encoder = device.createCommandEncoder();
-            denoisedBuffer = copyDenoisedOutput(
-              encoder,
-              output,
-              denoisedBuffer
-            );
-            denoisedHDR = false;
-            denoisedOIDNScene = false;
-            denoisedDisplayLinear = false;
-            denoiseValid = true;
-            drawPostProcess(encoder, false);
-          },
-          done(output) {
-            if (generation === denoiseGeneration) {
-              const encoder = device.createCommandEncoder();
-              denoisedBuffer = copyDenoisedOutput(encoder, output, denoisedBuffer);
-              denoisedHDR = false;
-              denoisedOIDNScene = false;
-              denoisedDisplayLinear = false;
-              denoiseValid = true;
-              drawPostProcess(encoder, false);
-            }
-            finish();
-          },
-          error: fail
-        })
-      );
+      const present = (output: OIDNWebGPUOutputData) => {
+        const encoder = device.createCommandEncoder();
+        denoisedBuffer = copyDenoisedOutput(encoder, output, denoisedBuffer);
+        denoisedHDR = false;
+        denoisedOIDNScene = false;
+        denoisedDisplayLinear = false;
+        denoiseValid = true;
+        drawPostProcess(encoder, false);
+      };
+      const {output} = await alpha.denoise({color: {data: alphaInput, ...size}},
+        {...runOptions, denoiseAlpha: true, progress: progress(present)});
+      if (!runSignal.aborted) present(output);
     }
 
-    return denoiseAuxiliaryGuides()
-      .then(async (guides) => {
-        if (guides && generation === denoiseGeneration) {
-          await denoiseComposite(guides);
-        }
-      })
-      .then(() => {
-        if (
-          generation === denoiseGeneration &&
-          rayTracePass.needsDenoiseAlpha()
-        ) {
-          return denoiseComposed();
-        }
-      })
-      .then(() => {
-        const completed = generation === denoiseGeneration;
-
-        return completed;
-      });
+    activeOidnController = controller;
+    try {
+      if (runSignal.aborted) return false;
+      const guides = aux === false ? undefined : await denoiseAuxiliaryGuides();
+      if (runSignal.aborted) return false;
+      await denoiseComposite(guides);
+      if (!runSignal.aborted && alphaDenoiser && rayTracePass.needsDenoiseAlpha()) await denoiseComposed(alphaDenoiser);
+      return !runSignal.aborted;
+    } catch (error) {
+      if (runSignal.aborted) return false;
+      throw error;
+    } finally {
+      if (activeOidnController === controller) activeOidnController = undefined;
+    }
   }
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', _onPageVisiblilityChange);
@@ -2063,16 +1926,12 @@ width: renderWidth, height: renderHeight,
           encoder.clearBuffer(buffers.shadowCatcher);
           finishParityInput(encoder, buffers, input.samples, false);
         },
+        oidnSceneOutput: () => denoiseValid && denoisedOIDNScene ? denoisedBuffer : undefined,
         oidnInputs() {
           flushPostProcess();
-          const encoder = device.createCommandEncoder();
-          const color = snapshotInput(encoder, 'Parity OIDN color', composePass.getOutput('denoiseColor'), true);
-          device.queue.submit([encoder.finish()]);
-          return {color,
+          return {color: guardedOIDNInput(),
             albedo: copyGuide('Parity OIDN albedo', composePass.getOutput('denoiseAlbedo'), true),
             normal: copyGuide('Parity OIDN normal', getFrameInput('normal'), true)};
-
-
         }
       };
     },

@@ -150,7 +150,7 @@ export function RenderPanel() {
             />
             <Select
               label="OIDN tile size"
-              prefix="Max tile"
+              prefix="Tile size"
               value={String(s.oidnMaxTileSize)}
               options={[{ value: '0', label: 'Auto' }, ...[256, 512, 1024, 2048].map((v) => ({ value: String(v), label: `${v} px` }))]}
               onChange={(v) => update({ oidnMaxTileSize: Number(v) })}

@@ -72,7 +72,7 @@ it('unblocks the inference lease on device loss even when the old queue never co
 });
 it('reloads device-bound OIDN networks', async () => {
   const {engine,first,second} = setup(true);engine.update();await engine.init();
-  const old = {dispose:vi.fn(),prepareForImage:vi.fn(async()=>{}),tileExecute:vi.fn()};const next = {...old,dispose:vi.fn(),prepareForImage:vi.fn(async()=>{})};
+  const old = {dispose:vi.fn(),prepareForImage:vi.fn(async()=>{}),denoise:vi.fn()};const next = {...old,dispose:vi.fn(),prepareForImage:vi.fn(async()=>{})};
   loadOIDNNetwork.mockResolvedValueOnce(old).mockResolvedValueOnce(next);
   const render = new Render(engine,{denoiser:{type:'oidn'}});await vi.waitFor(()=>expect(old.prepareForImage).toHaveBeenCalled());
   first.lose();await Promise.resolve();expect(old.dispose).toHaveBeenCalledOnce();await engine.setDevice(second.device);engine.update();await engine.init();render.refine();
@@ -81,7 +81,7 @@ it('reloads device-bound OIDN networks', async () => {
 
 it('disposes a network which finishes loading after device loss', async () => {
   vi.spyOn(console,'error').mockImplementation(() => {});const {engine,first} = setup(true);engine.update();await engine.init();
-  const old = {dispose:vi.fn(),prepareForImage:vi.fn(async()=>{}),tileExecute:vi.fn()};let finish!: (value: typeof old) => void;
+  const old = {dispose:vi.fn(),prepareForImage:vi.fn(async()=>{}),denoise:vi.fn()};let finish!: (value: typeof old) => void;
   loadOIDNNetwork.mockImplementation(() => new Promise(resolve => {finish = resolve;}));
   new Render(engine,{denoiser:{type:'oidn'}});await vi.waitFor(()=>expect(loadOIDNNetwork).toHaveBeenCalledOnce());
   first.lose();await Promise.resolve();finish(old);await vi.waitFor(()=>expect(old.dispose).toHaveBeenCalledOnce());expect(old.prepareForImage).not.toHaveBeenCalled();

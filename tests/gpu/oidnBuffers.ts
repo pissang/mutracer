@@ -58,7 +58,7 @@ async function run() {
     }
     const cases: OIDNFilterOptions[] = [
       {model: 'standard', weightsBaseUrl: '/oidn/weights/'},
-      {model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/', dynamicTile: false, maxTileSize: 128}
+      {model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/', tiling: {tileSize: 128}}
     ];
     const output = device.createBuffer({size: bytes, usage: bufferUsage});
     for (const options of cases) {
@@ -69,7 +69,7 @@ async function run() {
       await render.converge({samples: 1});
       engine.display._configure(render);
       target.activate();
-      if (options.dynamicTile === false) {
+      if (typeof options.tiling === 'object') {
         const upload = (values: Float32Array) => {
           const buffer = device.createBuffer({size: bytes, usage: bufferUsage});
           device.queue.writeBuffer(buffer, 0, values as Float32Array<ArrayBuffer>);
@@ -86,9 +86,10 @@ async function run() {
       const {oidnDenoiserKey} = await import('../../src/oidnOptions');
       const filterHandle = await engine._acquireDenoiser(oidnDenoiserKey(options), async () => {throw new Error('Render network was not cached');});
       try {
-        await engine._enqueueDenoise(() => target.performDenoise!(filterHandle, undefined, 'converged'));
-        const builtIn = (await render.readPixels('denoised')).data;
         const buffers = diagnostics.oidnInputs!();
+        await engine._enqueueDenoise(() => target.performDenoise!(filterHandle, undefined, 'converged'));
+        // Public readPixels('denoised') also applies display composition.
+        const builtIn = await read(device, diagnostics.oidnSceneOutput!()!);
         const filter = await createOIDNFilter(engine, options);
         try {
           await filter.denoise({width, height, ...buffers, output});

@@ -77,12 +77,14 @@ network prewarm results are discarded.
 | `model` | OIDN network: `'standard'` (default), `'small'` or `'cleanAuxLarge'` |
 | `weightsBaseUrl` | Directory containing the OIDN `.tza` files |
 | `schedule` | `'converged'` (default), `'progressive'`, or `'every-sample'` |
-| `maxTileSize` | Maximum output tile edge in pixels; default `512` |
+| `tiling` | `'auto'` chooses the layout. `'none'` requests the whole image and falls back to automatic tiling at device limits. `'tiles'` uses adaptive rectangular tiles. `{tileSize: N}` fixes the tile edge in pixels. Defaults to `'none'` for every-sample renders and `'auto'` otherwise |
+| `targetSubmitMs` | Target GPU time per submission for tiles and row strips, in milliseconds. Default `16` |
 | `signal` | `AbortSignal` for the OIDN weight download; default undefined |
 | `weightsUrl` | Explicit custom network; mutually exclusive with model/base directory |
 | `aux`, `hdr`, `hdrTransfer` | Custom network metadata only; defaults true, true, `'pu'` |
 | `auxiliaryModelUrls` | Both prefilter URLs; defaults to packaged cleanAuxLarge filters, otherwise none |
-| `engine`, `precision`, `dynamicTile` | Defaults `'auto'`, `'auto'`, true; see custom networks below |
+| `precision` | `'auto'` uses FP16 when the device supports it. Choose `'fp16'` or `'fp32'` to override |
+| `experimental.engine` | `'auto'` (default) and `'wgsl'` use WGSL. Choose `'webnn'` to opt into WebNN |
 
 For WebGPU animation sequences, use [temporal denoising](./temporal-denoising.md).
 Its interactive mode also offers a cheaper built-in
@@ -174,8 +176,7 @@ Load an explicit network file through the same built-in OIDN path:
 ```ts
 final.setDenoiser({
   type: 'oidn', weightsUrl: '/assets/custom.tza',
-  aux: true, hdr: true, hdrTransfer: 'pu',
-  engine: 'wgsl', precision: 'auto', dynamicTile: true
+  tiling: {tileSize: 512}
 });
 ```
 
@@ -186,19 +187,14 @@ never fall back to a CDN. `auxiliaryModelUrls: {albedo, normal}` optionally
 loads prefilters for either source; cleanAuxLarge supplies its packaged filters
 by default. Override both auxiliary URLs together.
 
-Execution settings are available for every OIDN configuration. `engine`
-defaults to `'auto'`; `'wgsl'` selects native GPU inference and `'webnn'` the
-experimental WebNN path. `precision` defaults to `'auto'` (FP16 when
-shader-f16 is available), with `'fp32'` and `'fp16'` overrides. `dynamicTile`
-defaults to `true`; use `false` for fixed tiles or an object with
-`minTileSize` (256), `initialTileSize` (432), `targetTileTimeMs` (16) and
-`adjustmentStep` (16).
+For a fixed tile size, replace `maxTileSize: N, dynamicTile: false` with
+`tiling: {tileSize: N}`. The edge rounds down to a multiple of 16 pixels with
+a minimum of 16. Use `targetSubmitMs` in place of `dynamicTile.targetTileTimeMs`
+and `experimental.engine` in place of `engine`. Existing settings remain supported.
 
-All implementation settings participate in the network cache key; `schedule`
-and download `signal` do not. Renders with different signals share a pending
-load; its initial request's signal controls that download. Loading failures
-reject the returned promise and can be retried by calling `setDenoiser(null)`
-and then the configuration again. Nested tile/URL settings are copied and frozen too.
+Renders with matching model and execution settings share the weight download.
+The first request’s signal controls that download. If loading fails, retry by
+calling `setDenoiser(null)` and then applying the configuration again.
 
 ## OIDN on GPU buffers
 
@@ -216,9 +212,10 @@ try {
 ```
 
 Choose the same [model, weights and execution options](#custom-oidn-networks)
-as for built-in OIDN. The default model is `standard`. Use `dynamicTile: false`
-for fixed tiles. For a color-only custom network, set `aux: false` and omit both
-guides. All other models require both guides.
+as for built-in OIDN. The default model is `standard`. To override tiling for
+one image, pass `{tiling: ...}` in the second argument to
+`filter.denoise`. For a color-only custom network, set `aux: false` and omit
+both guides. All other models require both guides.
 
 Buffers use the [custom denoiser layout](#custom-denoisers). Use linear RGB
 with HDR networks, linear albedo and encoded world-space normals. This filter

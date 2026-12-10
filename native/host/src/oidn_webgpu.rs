@@ -18,6 +18,10 @@ pub(crate) fn recommended_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     Network::recommended_features(adapter)
 }
 
+pub(crate) fn experimental_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    Network::experimental_features(adapter)
+}
+
 #[cfg(test)]
 static NEXT_PREPARATION: AtomicU64 = AtomicU64::new(1);
 

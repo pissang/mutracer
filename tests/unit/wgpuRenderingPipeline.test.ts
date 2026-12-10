@@ -459,15 +459,14 @@ it('restarts accumulation after changing the sampling pattern', () => {
 
 function completedDenoiser(): OIDNWeb {
   return {
-    tileExecute(opts: Parameters<OIDNWeb['tileExecute']>[0]) {
+    async denoise(inputs, opts) {
       const image = {
-        data: { size: opts.color.width * opts.color.height * 16 } as GPUBuffer,
-        width: opts.color.width, height: opts.color.height
+        data: { size: inputs.color.width * inputs.color.height * 16 } as GPUBuffer,
+        width: inputs.color.width, height: inputs.color.height
       };
       opts.progress?.(image, undefined,
         { x: 0, y: 0, width: image.width, height: image.height }, 0, 1);
-      opts.done(image);
-      return () => {};
+      return {output: image};
     }
   };
 }
@@ -491,7 +490,7 @@ describe('WebGPU denoised presentation transitions', () => {
     const diagnostics = (pipeline as typeof pipeline & {_displayParity(): {record(nodes: string[]): void}})._displayParity();
     diagnostics.record(trace);
     const denoiser = completedDenoiser();
-    const execute = vi.spyOn(denoiser, 'tileExecute');
+    const execute = vi.spyOn(denoiser, 'denoise');
     await pipeline.performDenoise!({kind: 'oidn', sceneLinear: true, denoiser});
     const guard = mocks.Pass.instances.get('OIDN HDR color')!;
     const input = guard.createPass.mock.lastCall![2].color;
@@ -511,7 +510,7 @@ describe('WebGPU denoised presentation transitions', () => {
     const compose = mocks.Pass.instances.get('compose')!;
     const rawInputs = compose.createPass.mock.lastCall![1];
     const denoiser = completedDenoiser();
-    const execute = vi.spyOn(denoiser, 'tileExecute');
+    const execute = vi.spyOn(denoiser, 'denoise');
     await pipeline.performDenoise!({kind: 'oidn', sceneLinear: false, denoiser}, undefined, 'progressive');
     expect(execute).toHaveBeenCalledTimes(1);
     expect(compose.createPass.mock.lastCall![1]).toEqual(rawInputs);
@@ -527,18 +526,29 @@ describe('WebGPU denoised presentation transitions', () => {
     pipeline.dispose();
   });
 
+  it('runs a color-only network with the configured tile policy during preview', async () => {
+    const pipeline = createPipeline(false);
+    pipeline.activate(); pipeline.trace(new Camera({projection: 'perspective'}), 1); pipeline.present();
+    const denoiser = completedDenoiser(), execute = vi.spyOn(denoiser, 'denoise');
+    await pipeline.performDenoise!({kind: 'oidn', sceneLinear: true, aux: false, tiling: {tileSize: 128}, denoiser}, undefined, 'every-sample');
+    const [inputs, options] = execute.mock.lastCall!;
+    expect(Object.keys(inputs)).toEqual(['color']);
+    expect(options.tiling).toEqual({tileSize: 128});
+    pipeline.dispose();
+  });
+
   it('retains the explicitly configured alpha denoiser after composite RGB denoising', async () => {
     const pipeline = createPipeline(false);
     vi.spyOn(mocks.TracePass.latest, 'needsDenoiseAlpha').mockReturnValue(true);
     pipeline.activate(); pipeline.trace(new Camera({projection: 'perspective'}), 1); pipeline.present();
     const alpha = completedDenoiser();
-    const execute = vi.spyOn(alpha, 'tileExecute');
+    const execute = vi.spyOn(alpha, 'denoise');
     await pipeline.performDenoise!({kind: 'oidn', sceneLinear: false, denoiser: completedDenoiser()}, alpha);
     expect(execute).toHaveBeenCalledOnce();
     expect(execute.mock.lastCall![0]).toMatchObject({
-      color: {data: expect.objectContaining({size: 80 * 64 * 16})},
-      denoiseAlpha: true
+      color: {data: expect.objectContaining({size: 80 * 64 * 16})}
     });
+    expect(execute.mock.lastCall![1].denoiseAlpha).toBe(true);
     pipeline.dispose();
   });
 
@@ -559,12 +569,16 @@ describe('WebGPU denoised presentation transitions', () => {
     const pipeline = createPipeline(false);
     pipeline.activate(); pipeline.trace(new Camera({projection: 'perspective'}), 1); pipeline.present();
     const abort = vi.fn();
-    let options!: Parameters<OIDNWeb['tileExecute']>[0];
+    let options!: Parameters<OIDNWeb['denoise']>[1];
     let started!: () => void;
     const ready = new Promise<void>(resolve => { started = resolve; });
-    const held: OIDNWeb = {tileExecute(opts) {options = opts; started(); return abort;}};
+    const held: OIDNWeb = {denoise(_inputs, opts) {
+      options = opts;
+      started();
+      return new Promise((_resolve, reject) => opts.signal.addEventListener('abort', () => { abort(); reject(opts.signal.reason); }));
+    }};
     const beauty = stage === 'beauty' || stage === 'standard' ? held : completedDenoiser();
-    const execute = vi.spyOn(beauty, 'tileExecute');
+    const execute = vi.spyOn(beauty, 'denoise');
     const auxiliaryDenoisers = stage === 'standard' ? undefined : {
       albedo: stage === 'albedo' ? held : completedDenoiser(),
       normal: stage === 'normal' ? held : completedDenoiser()
@@ -584,7 +598,6 @@ describe('WebGPU denoised presentation transitions', () => {
     // An executor may still deliver callbacks after its abort function returns.
     const image = {data: {size: 80 * 64 * 16} as GPUBuffer, width: 80, height: 64};
     options.progress?.(image, undefined, {x: 0, y: 0, width: 80, height: 64}, 0, 1);
-    options.done(image);
     await Promise.resolve();
     pipeline.present();
     expect(displayedTexture()).toBe(displayed);
@@ -597,9 +610,8 @@ describe('WebGPU denoised presentation transitions', () => {
   it('publishes a completed composite when OIDN omits progress callbacks', async () => {
     const pipeline = createPipeline(false);
     pipeline.activate(); pipeline.trace(new Camera({projection: 'perspective'}), 1); pipeline.present();
-    await pipeline.performDenoise!({kind: 'oidn', sceneLinear: false, denoiser: { tileExecute(opts: Parameters<OIDNWeb['tileExecute']>[0]) {
-      opts.done({ data: { size: 80 * 64 * 16 } as GPUBuffer, width: 80, height: 64 });
-      return () => {};
+    await pipeline.performDenoise!({kind: 'oidn', sceneLinear: false, denoiser: { async denoise() {
+      return {output: { data: { size: 80 * 64 * 16 } as GPUBuffer, width: 80, height: 64 }};
     } }}, undefined);
     pipeline.present();
     expect(displayedTexture()).toBe(mocks.Pass.instances.get('OIDN composed display')!.getOutput('color'));
@@ -632,14 +644,14 @@ describe('WebGPU denoised presentation transitions', () => {
   it('cancels an in-flight denoise on resize without losing the completed image', async () => {
     const pipeline = await denoisedPipeline();
     const abort = vi.fn();
-    let options: Parameters<OIDNWeb['tileExecute']>[0];
+    let options: Parameters<OIDNWeb['denoise']>[1];
     let started!: () => void;
     const ready = new Promise<void>((resolve) => { started = resolve; });
     const pending = pipeline.performDenoise!({kind: 'oidn', sceneLinear: false, denoiser: {
-      tileExecute(opts: Parameters<OIDNWeb['tileExecute']>[0]) {
+      denoise(_inputs, opts) {
         options = opts;
         started();
-        return abort;
+        return new Promise((_resolve, reject) => opts.signal.addEventListener('abort', () => { abort(); reject(opts.signal.reason); }));
       }
     }}, undefined, 'progressive');
     await ready;
@@ -824,7 +836,7 @@ it.each(['normal', 'albedo', 'shadowCatcher', 'depth'] as const)('keeps %s diagn
   if (output === 'depth') pipeline.configure({bounces: 3, clamping: 0, bevel: true, bevelSamples: 8, directLightCandidates: 4, dispersionWavelengths: 3, alphaBlendStrategy: 'stochastic', samplingPattern: 'sobol', maxSamples: 2048, transmissiveOutputAlphaMin: 1, timeBudgetMs: 21, maxTiles: Infinity, batchSamples: false, aovs: ['depth']});
   pipeline.trace(new Camera({projection: 'perspective'}), 1);
   pipeline.setOutput(output);
-  const denoiser = completedDenoiser(), execute = vi.spyOn(denoiser, 'tileExecute');
+  const denoiser = completedDenoiser(), execute = vi.spyOn(denoiser, 'denoise');
   await pipeline.performDenoise!({kind:'oidn',sceneLinear:false,denoiser},undefined).catch(()=>false);
   expect(execute).not.toHaveBeenCalled();
   pipeline.dispose();

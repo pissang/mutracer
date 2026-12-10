@@ -664,13 +664,13 @@ for environments and backgrounds, not material texture slots.
 `OIDN_WEIGHTS_PACKAGE_VERSION`, `DEFAULT_OIDN_WEIGHTS_BASE_URL`,
 `DEFAULT_OIDN_WEIGHTS_PACKAGE_BASE_URL`) and `resolveOIDNModelUrl` /
 `resolveOIDNAuxiliaryModelUrls`. Configure packaged/custom OIDN networks,
-execution engines, precision and dynamic tiles through `render.setDenoiser()`;
-see [denoising](./denoising.md#custom-oidn-networks). The subpath also exports
+execution engines, precision and tiling through `render.setDenoiser()`.
+See [denoising](./denoising.md#custom-oidn-networks). The subpath also exports
 `createOIDNFilter(engine, options?) → Promise<OIDNFilter>`. Use
-`filter.denoise(input, {signal}?) → Promise<void>` and `filter.dispose()` with
+`filter.denoise(input, {signal, tiling}?) → Promise<void>` and `filter.dispose()` with
 [caller-owned GPU buffers](./denoising.md#oidn-on-gpu-buffers).
 The main entry exports
-`OIDNEngine`, `OIDNPrecision`, `OIDNHDRTransfer`, `OIDNDynamicTileOptions`,
+`OIDNTiling`, `OIDNEngine`, `OIDNPrecision`, `OIDNHDRTransfer`, `OIDNDynamicTileOptions`,
 `OIDNDynamicTileSetting` and `OIDNAuxiliaryModelUrls` as types.
 
 ## GPU output and display passes

@@ -18,6 +18,7 @@ export interface DisplayParityTarget {
     record(trace?: string[]): void;
     load(input: DisplayParityAccumulation): void;
     loadGPU?(input: DisplayParityGPUAccumulation): void;
+    oidnSceneOutput?(): GPUBuffer | undefined;
     oidnInputs?(): {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer};
   };
 }

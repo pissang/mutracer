@@ -1,38 +1,13 @@
 import type Engine from '../Engine.js';
-import type {OIDNFilter, OIDNFilterCallOptions, OIDNFilterInput} from '../oidn.js';
-import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from '../oidnOptions.js';
-import type {OIDNWeb, OIDNWebGPUData, OIDNWebGPUOutputData} from './denoiser.js';
-import type {OwnedDenoiser} from './ownedDenoiser.js';
-import {loadOIDNNetwork} from './oidnNetwork.js';
+import type {OIDNFilter, OIDNFilterInput} from '../oidn.js';
+import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, validateOIDNTiling, type OIDNFilterOptions} from '../oidnOptions.js';
+import type {OIDNWeb} from './denoiser.js';
+import {acquireOIDN, type OwnedDenoiser} from './ownedDenoiser.js';
 
 type Network = Extract<OwnedDenoiser, {kind: 'oidn'}>;
 
-interface BufferFilterCallOptions extends OIDNFilterCallOptions {
-  /** @internal Prefers whole-image inference for the small model without an explicit tile limit. */
-  _wholeImage?: boolean;
-}
-
-export interface OIDNBufferFilter extends OIDNFilter {
-  denoise(input: OIDNFilterInput, options?: BufferFilterCallOptions): Promise<void>;
-}
 /** Longer than any expected OIDN wait behind a normal queued job at interactive sizes. */
 export const NESTED_CALL_WARNING_MS = 5000;
-
-function infer(network: OIDNWeb, input: {color: OIDNWebGPUData; albedo?: OIDNWebGPUData; normal?: OIDNWebGPUData}, signal: AbortSignal, wholeImage?: boolean) {
-  return new Promise<OIDNWebGPUOutputData>((resolve, reject) => {
-    signal.throwIfAborted();
-    const cancel = network.tileExecute({...input, scheduling: 'event-loop', wholeImage,
-      done(output) { signal.removeEventListener('abort', abort); resolve(output); },
-      error(error) { signal.removeEventListener('abort', abort); reject(error); }
-    });
-    function abort() {
-      cancel();
-      reject(signal.reason);
-    }
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, {once: true});
-  });
-}
 
 function validateInput(input: OIDNFilterInput, needsGuides: boolean, device: GPUDevice) {
   const {width, height} = input;
@@ -53,7 +28,7 @@ function validateInput(input: OIDNFilterInput, needsGuides: boolean, device: GPU
 
 async function prefilter(
   engine: Engine, device: GPUDevice, auxiliary: NonNullable<OIDNWeb['auxiliaryDenoisers']>,
-  size: {width: number; height: number}, albedo: GPUBuffer, normal: GPUBuffer, signal: AbortSignal
+  size: {width: number; height: number}, albedo: GPUBuffer, normal: GPUBuffer, runOptions: Parameters<OIDNWeb['denoise']>[1]
 ) {
   const {albedoEncode, albedoDecode, normalSanitize} = engine._oidnBufferGuides();
   for (const pass of [albedoEncode, albedoDecode, normalSanitize]) {
@@ -66,21 +41,21 @@ async function prefilter(
   albedoEncode.createPass(encode, {albedo: rawAlbedo});
   device.queue.submit([encode.finish()]);
 
-  const filteredAlbedo = await infer(auxiliary.albedo, {color: {data: albedoEncode.getOutput('albedo'), ...size}}, signal);
-  signal.throwIfAborted();
+  const {output: filteredAlbedo} = await auxiliary.albedo.denoise({color: {data: albedoEncode.getOutput('albedo'), ...size}}, runOptions);
+  runOptions.signal.throwIfAborted();
   const decode = device.createCommandEncoder();
   albedoDecode.createPass(decode, {albedo: {buffer: filteredAlbedo.data, channels: 4}, rawAlbedo, rawNormal});
   device.queue.submit([decode.finish()]);
 
-  const filteredNormal = await infer(auxiliary.normal, {color: {data: normal, ...size}}, signal);
-  signal.throwIfAborted();
+  const {output: filteredNormal} = await auxiliary.normal.denoise({color: {data: normal, ...size}}, runOptions);
+  runOptions.signal.throwIfAborted();
   const sanitize = device.createCommandEncoder();
   normalSanitize.createPass(sanitize, {normal: {buffer: filteredNormal.data, channels: 4}});
   device.queue.submit([sanitize.finish()]);
   return {albedo: albedoDecode.getOutput('albedo'), normal: normalSanitize.getOutput('normal')};
 }
 
-export async function createBufferFilter(engine: Engine, options: OIDNFilterOptions): Promise<OIDNBufferFilter> {
+export async function createBufferFilter(engine: Engine, options: OIDNFilterOptions): Promise<OIDNFilter> {
   if (!options || typeof options !== 'object') throw new Error('OIDN options must be an object.');
   for (const key of Object.keys(options)) if (!OIDN_OPTION_KEYS.includes(key)) throw new Error(`Unknown OIDN filter option ${key}.`);
   validateOIDNOptions(options);
@@ -99,9 +74,7 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
       // before loading, so a failed load cannot leave a disposed network marked current.
       filter = undefined;
       const current = engine._deviceGeneration;
-      filter = await engine._acquireDenoiser(key, async () => ({
-        kind: 'oidn', denoiser: await loadOIDNNetwork(engine, {...settings, signal: weightSignal}), sceneLinear: settings.hdr !== false
-      }));
+      filter = await acquireOIDN(engine, key, {...settings, signal: weightSignal});
       generation = current;
     }
     signal.throwIfAborted();
@@ -124,7 +97,9 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
   }
 
   return {
-    async denoise(input, {signal, _wholeImage} = {}) {
+    async denoise(input, {signal, tiling} = {}) {
+      validateOIDNTiling(tiling);
+      const callTiling = typeof tiling === 'object' ? {...tiling} : tiling;
       const cancellation = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
       cancellation.throwIfAborted();
       // Initialize before reserving the lease so recovery captures the new device.
@@ -147,24 +122,26 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
           clearTimeout(blocked);
           jobSignal.throwIfAborted();
           const network = await acquire(jobSignal);
-          const needsGuides = settings.aux !== false || network.auxiliaryDenoisers !== undefined;
+          const needsGuides = settings.aux !== false;
           validateInput(data, needsGuides, device);
           const {width, height, color, output} = data;
           const size = {width, height};
-          const guides = network.auxiliaryDenoisers
-            ? await prefilter(engine, device, network.auxiliaryDenoisers, size, data.albedo!, data.normal!, jobSignal)
+          const runOptions = {signal: jobSignal, tiling: callTiling, scheduling: 'event-loop' as const};
+          const guides = needsGuides && network.auxiliaryDenoisers
+            ? await prefilter(engine, device, network.auxiliaryDenoisers, size, data.albedo!, data.normal!, runOptions)
             : data;
-          // Interactive frames run as one pass; explicit tile limits still apply.
-          const wholeImage = _wholeImage && settings.model === 'small' && settings.maxTileSize === undefined;
-          const filtered = await infer(network, {color: {data: color, ...size},
-            albedo: guides.albedo && {data: guides.albedo, ...size},
-            normal: guides.normal && {data: guides.normal, ...size}}, jobSignal, wholeImage);
+          const {output: filtered} = await network.denoise({color: {data: color, ...size},
+            albedo: needsGuides && guides.albedo ? {data: guides.albedo, ...size} : undefined,
+            normal: needsGuides && guides.normal ? {data: guides.normal, ...size} : undefined}, runOptions);
           jobSignal.throwIfAborted();
           const encoder = device.createCommandEncoder({label: 'OIDN buffer result'});
           encoder.copyBufferToBuffer(filtered.data, 0, output, 0, width * height * 16);
           device.queue.submit([encoder.finish()]);
         }, jobSignal, signal);
         jobSignal.throwIfAborted();
+      } catch (error) {
+        jobSignal.throwIfAborted();
+        throw error;
       } finally {
         clearTimeout(blocked);
         pending--;
