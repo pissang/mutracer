@@ -464,8 +464,7 @@ function completedDenoiser(): OIDNWeb {
         data: { size: inputs.color.width * inputs.color.height * 16 } as GPUBuffer,
         width: inputs.color.width, height: inputs.color.height
       };
-      opts.progress?.(image, undefined,
-        { x: 0, y: 0, width: image.width, height: image.height }, 0, 1);
+      opts.progress?.({output: image, index: 0, count: 1});
       return {output: image};
     }
   };
@@ -526,14 +525,14 @@ describe('WebGPU denoised presentation transitions', () => {
     pipeline.dispose();
   });
 
-  it('runs a color-only network with the configured tile policy during preview', async () => {
+  it('runs a color-only network with the configured priority during preview', async () => {
     const pipeline = createPipeline(false);
     pipeline.activate(); pipeline.trace(new Camera({projection: 'perspective'}), 1); pipeline.present();
     const denoiser = completedDenoiser(), execute = vi.spyOn(denoiser, 'denoise');
-    await pipeline.performDenoise!({kind: 'oidn', sceneLinear: true, aux: false, tiling: {tileSize: 128}, denoiser}, undefined, 'every-sample');
+    await pipeline.performDenoise!({kind: 'oidn', sceneLinear: true, aux: false, priority: 'responsive', denoiser}, undefined, 'every-sample');
     const [inputs, options] = execute.mock.lastCall!;
     expect(Object.keys(inputs)).toEqual(['color']);
-    expect(options.tiling).toEqual({tileSize: 128});
+    expect(options.priority).toBe('responsive');
     pipeline.dispose();
   });
 
@@ -597,7 +596,7 @@ describe('WebGPU denoised presentation transitions', () => {
     expect(await pending).toBe(false);
     // An executor may still deliver callbacks after its abort function returns.
     const image = {data: {size: 80 * 64 * 16} as GPUBuffer, width: 80, height: 64};
-    options.progress?.(image, undefined, {x: 0, y: 0, width: 80, height: 64}, 0, 1);
+    options.progress?.({output: image, index: 0, count: 1});
     await Promise.resolve();
     pipeline.present();
     expect(displayedTexture()).toBe(displayed);
@@ -660,8 +659,7 @@ describe('WebGPU denoised presentation transitions', () => {
     expect(snapshot).toMatchObject({ width: 80, height: 64 });
     expect(abort).toHaveBeenCalledOnce();
     expect(await pending).toBe(false);
-    options!.progress?.({ data: {} as GPUBuffer, width: 80, height: 64 },
-      undefined, { x: 0, y: 0, width: 80, height: 64 }, 0, 1);
+    options!.progress?.({output: {data: {} as GPUBuffer, width: 80, height: 64}, index: 0, count: 1});
     expect(displayedTexture()).toBe(snapshot);
     pipeline.dispose();
   });

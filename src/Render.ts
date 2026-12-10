@@ -871,7 +871,7 @@ export default class Render {
     const width = this.width, height = this.height;
     const task = this._engine._enqueueDenoise(async () => {
       if (revision !== this._filterRevision || filter !== this._filter || this._disposed) return;
-      const image = oidnImageOptions(this._schedule(), filter.tiling);
+      const image = oidnImageOptions(this._schedule(), filter.priority);
       await Promise.all(filters.map(network => network?.prepareForImage(width, height, image)));
     });
     void task.catch(error => {

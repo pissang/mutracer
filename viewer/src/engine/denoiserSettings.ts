@@ -6,7 +6,7 @@ export const DENOISER_FIELDS = [
   'oidnModel', 'oidnMaxTileSize'
 ] as const satisfies readonly (keyof Settings)[];
 /** Per-output schedules and networks; WebGL always uses JNLM. */
-export function getDenoiserOptions(s: Settings, webgpu: boolean, weightsBaseUrl: string, preview = false): DenoiserOptions | null {
+export function getDenoiserOptions(s: Settings, webgpu: boolean, weightsBaseUrl: string, preview = false, native = false): DenoiserOptions | null {
   if (!s.denoise || (preview && !s.denoiseWhileConverging)) return null;
   const schedule = preview ? 'every-sample' : s.denoiseWhileConverging ? 'progressive' : 'converged';
   return !webgpu || s.denoiseModel === 'jnlm' ? {
@@ -15,5 +15,5 @@ export function getDenoiserOptions(s: Settings, webgpu: boolean, weightsBaseUrl:
     normalBandwidth: s.jnlmNormalBandwidth, iterations: s.jnlmIterations
   } : {schedule, type: 'oidn', model: preview ? 'small' : s.denoiseModel,
     // Preview frames are small and latency-bound: denoise them as one whole image.
-    ...(!preview && s.oidnMaxTileSize ? {tiling: {tileSize: s.oidnMaxTileSize}} : {}), weightsBaseUrl};
+    ...(native && !preview && s.oidnMaxTileSize ? {tiling: {tileSize: s.oidnMaxTileSize}} : {}), weightsBaseUrl};
 }

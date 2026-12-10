@@ -101,8 +101,7 @@ Core kernels need 0 bytes of workgroup shared memory. Actual scene, image and
 texture sizes impose larger buffer and texture limits. OIDN shares this same
 device and can require more buffer capacity and workgroup shared memory for
 its convolution tiles; the recommended descriptor requests adapter maxima.
-Use smaller OIDN tiles or automatic precision when appropriate; network
-initialization reports incompatible configurations.
+Network initialization reports incompatible configurations.
 
 ### Device loss
 
@@ -664,13 +663,13 @@ for environments and backgrounds, not material texture slots.
 `OIDN_WEIGHTS_PACKAGE_VERSION`, `DEFAULT_OIDN_WEIGHTS_BASE_URL`,
 `DEFAULT_OIDN_WEIGHTS_PACKAGE_BASE_URL`) and `resolveOIDNModelUrl` /
 `resolveOIDNAuxiliaryModelUrls`. Configure packaged/custom OIDN networks,
-execution engines, precision and tiling through `render.setDenoiser()`.
+execution engines, precision and GPU-sharing priority through `render.setDenoiser()`.
 See [denoising](./denoising.md#custom-oidn-networks). The subpath also exports
 `createOIDNFilter(engine, options?) → Promise<OIDNFilter>`. Use
-`filter.denoise(input, {signal, tiling}?) → Promise<void>` and `filter.dispose()` with
+`filter.denoise(input, {signal, priority}?) → Promise<void>` and `filter.dispose()` with
 [caller-owned GPU buffers](./denoising.md#oidn-on-gpu-buffers).
 The main entry exports
-`OIDNTiling`, `OIDNEngine`, `OIDNPrecision`, `OIDNHDRTransfer`, `OIDNDynamicTileOptions`,
+`OIDNPriority`, `OIDNEngine`, `OIDNPrecision`, `OIDNHDRTransfer`, `OIDNDynamicTileOptions`,
 `OIDNDynamicTileSetting` and `OIDNAuxiliaryModelUrls` as types.
 
 ## GPU output and display passes

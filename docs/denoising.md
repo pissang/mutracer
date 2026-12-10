@@ -77,8 +77,8 @@ network prewarm results are discarded.
 | `model` | OIDN network: `'standard'` (default), `'small'` or `'cleanAuxLarge'` |
 | `weightsBaseUrl` | Directory containing the OIDN `.tza` files |
 | `schedule` | `'converged'` (default), `'progressive'`, or `'every-sample'` |
-| `tiling` | `'auto'` chooses the layout. `'none'` requests the whole image and falls back to automatic tiling at device limits. `'tiles'` uses adaptive rectangular tiles. `{tileSize: N}` fixes the tile edge in pixels. Defaults to `'none'` for every-sample renders and `'auto'` otherwise |
-| `targetSubmitMs` | Target GPU time per submission for tiles and row strips, in milliseconds. Default `16` |
+| `priority` | `'responsive'` splits work into GPU submissions. `'throughput'` submits the whole image if it fits and otherwise uses responsive mode. Defaults to `'throughput'` for every-sample renders and `'responsive'` otherwise |
+| `targetSubmitMs` | Target GPU time per responsive submission, in milliseconds. Default `16` |
 | `signal` | `AbortSignal` for the OIDN weight download; default undefined |
 | `weightsUrl` | Explicit custom network; mutually exclusive with model/base directory |
 | `aux`, `hdr`, `hdrTransfer` | Custom network metadata only; defaults true, true, `'pu'` |
@@ -176,7 +176,7 @@ Load an explicit network file through the same built-in OIDN path:
 ```ts
 final.setDenoiser({
   type: 'oidn', weightsUrl: '/assets/custom.tza',
-  tiling: {tileSize: 512}
+  targetSubmitMs: 8
 });
 ```
 
@@ -187,10 +187,11 @@ never fall back to a CDN. `auxiliaryModelUrls: {albedo, normal}` optionally
 loads prefilters for either source; cleanAuxLarge supplies its packaged filters
 by default. Override both auxiliary URLs together.
 
-For a fixed tile size, replace `maxTileSize: N, dynamicTile: false` with
-`tiling: {tileSize: N}`. The edge rounds down to a multiple of 16 pixels with
-a minimum of 16. Use `targetSubmitMs` in place of `dynamicTile.targetTileTimeMs`
-and `experimental.engine` in place of `engine`. Existing settings remain supported.
+Use `priority: 'throughput'` in place of `tiling: 'none'`. Other legacy
+`tiling` values select responsive mode. Legacy fixed tile sizes and
+`maxTileSize` now use automatic sizing. Replace
+`dynamicTile.targetTileTimeMs` with `targetSubmitMs` to tune submission
+duration. Use `experimental.engine` in place of `engine`.
 
 Renders with matching model and execution settings share the weight download.
 The first request’s signal controls that download. If loading fails, retry by
@@ -212,10 +213,10 @@ try {
 ```
 
 Choose the same [model, weights and execution options](#custom-oidn-networks)
-as for built-in OIDN. The default model is `standard`. To override tiling for
-one image, pass `{tiling: ...}` in the second argument to
-`filter.denoise`. For a color-only custom network, set `aux: false` and omit
-both guides. All other models require both guides.
+as for built-in OIDN. The default model is `standard` and the default priority
+is `'responsive'`. Pass `{priority: 'throughput'}` to `filter.denoise` to
+request whole-image inference for a single image. For a color-only custom
+network, set `aux: false` and omit both guides. All other models require both guides.
 
 Buffers use the [custom denoiser layout](#custom-denoisers). Use linear RGB
 with HDR networks, linear albedo and encoded world-space normals. This filter

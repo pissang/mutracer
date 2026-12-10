@@ -9,16 +9,18 @@ afterEach(() => { loadOIDNNetwork.mockReset(); vi.restoreAllMocks(); });
 
 describe('per-render denoising', () => {
   it.each([
-    ['progressive', undefined, undefined],
-    ['every-sample', undefined, 'none'],
-    ['progressive', {tileSize: 512}, {tileSize: 512}],
-  ] as const)('prepares %s OIDN with the requested tile policy %j', async (schedule, tiling, expected) => {
+    ['progressive', {}, 'responsive'],
+    ['every-sample', {}, 'throughput'],
+    ['every-sample', {priority: 'responsive'}, 'responsive'],
+    ['progressive', {tiling: 'none'}, 'throughput'],
+    ['progressive', {tiling: {tileSize: 512}}, 'responsive'],
+  ] as const)('prepares %s OIDN with the requested priority %j', async (schedule, options, expected) => {
     const {engine} = renderFixture();
     const network = filter();
     loadOIDNNetwork.mockResolvedValue(network);
     try {
-      const render = new Render(engine, {denoiser: {type: 'oidn', schedule, tiling}});
-      await vi.waitFor(() => expect(network.prepareForImage).toHaveBeenCalledWith(render.width, render.height, {tiling: expected}));
+      const render = new Render(engine, {denoiser: {type: 'oidn', schedule, ...options}});
+      await vi.waitFor(() => expect(network.prepareForImage).toHaveBeenCalledWith(render.width, render.height, {priority: expected}));
     } finally { engine.dispose(); }
   });
   it('shares identical networks, preserving the other render when one replaces its filter', async () => {
@@ -336,7 +338,7 @@ it.each([
   {type: 'oidn', weightsUrl: '/custom.tza', model: 'standard'},
   {type: 'oidn', weightsUrl: '/custom.tza', weightsBaseUrl: '/weights/'},
   {type: 'oidn', aux: false}, {type: 'oidn', hdrTransfer: 'log'},
-  {type: 'oidn', tiling: {tileSize: 0}}, {type: 'oidn', tiling: 'strips'}, {type: 'oidn', targetSubmitMs: -1},
+  {type: 'oidn', tiling: {tileSize: 0}}, {type: 'oidn', priority: 'fast'}, {type: 'oidn', tiling: 'strips'}, {type: 'oidn', targetSubmitMs: -1},
   {type: 'oidn', experimental: {engine: 'bad'}}, {type: 'oidn', engine: 'bad'}, {type: 'oidn', dynamicTile: {bad: 1}}
 ])('rejects incompatible OIDN options %j synchronously', options => {
   const {engine} = renderFixture(); const render = new Render(engine, {denoiser: {type: 'jnlm'}}); const before = render.denoiser;
@@ -345,8 +347,8 @@ it.each([
 });
 
 it.each([
-  {tiling: {tileSize: 128}}, {targetSubmitMs: 8}, {experimental: {engine: 'webnn'}},
-  {engine: 'wgsl'}, {precision: 'fp32'}, {dynamicTile: false}, {maxTileSize: 1024},
+  {priority: 'throughput'}, {targetSubmitMs: 8}, {experimental: {engine: 'webnn'}},
+  {engine: 'wgsl'}, {precision: 'fp32'}, {dynamicTile: {targetTileTimeMs: 11}},
   {aux: false}, {hdr: false}, {hdrTransfer: 'log'}, {auxiliaryModelUrls: {albedo: '/a.tza', normal: '/n.tza'}}
 ] as const)('keys the network by implementation option %j', async change => {
   const {engine} = renderFixture(); loadOIDNNetwork.mockImplementation(async () => filter());

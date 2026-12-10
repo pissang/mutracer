@@ -49,7 +49,7 @@ async function run() {
     const color = new Float32Array(width * height * 4);
     const albedo = color.slice(), normal = color.slice();
     // Asymmetric, high-contrast nonconstant color and guide fixtures reveal
-    // row flips, color transfer errors and fixed-tile seams.
+    // row flips and color transfer errors.
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
       const i = 4 * (y * width + x);
       color.set([0.02 + x / width * 3, 0.07 + y / height * 1.5, (x ^ y) / 255, 1], i);
@@ -58,7 +58,7 @@ async function run() {
     }
     const cases: OIDNFilterOptions[] = [
       {model: 'standard', weightsBaseUrl: '/oidn/weights/'},
-      {model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/', tiling: {tileSize: 128}}
+      {model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/', priority: 'throughput'}
     ];
     const output = device.createBuffer({size: bytes, usage: bufferUsage});
     for (const options of cases) {
@@ -69,7 +69,7 @@ async function run() {
       await render.converge({samples: 1});
       engine.display._configure(render);
       target.activate();
-      if (typeof options.tiling === 'object') {
+      if (options.priority === 'throughput') {
         const upload = (values: Float32Array) => {
           const buffer = device.createBuffer({size: bytes, usage: bufferUsage});
           device.queue.writeBuffer(buffer, 0, values as Float32Array<ArrayBuffer>);

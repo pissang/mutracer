@@ -3,7 +3,7 @@
 import Engine from './Engine.js';
 import type {DisplaySettings} from './Display.js';
 import Render, {type Denoiser} from './Render.js';
-import {interactiveOIDNTiling, type OIDNFilterOptions} from './oidnOptions.js';
+import {interactiveOIDNPriority, type OIDNFilterOptions} from './oidnOptions.js';
 import {mat4} from './math.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {TemporalHistoryGPU} from './renderer/WGPUTemporalHistory.js';
@@ -566,7 +566,7 @@ export class TemporalDenoiser {
       const input = this.composeForOIDN(frame, sceneLinear);
       const size = {width: this.history!.width, height: this.history!.height};
       const filterOptions = this.activeOptions.mode === 'interactive' && settings?.type === 'oidn'
-        ? {tiling: interactiveOIDNTiling(settings)} : undefined;
+        ? {priority: interactiveOIDNPriority(settings)} : undefined;
       if (sceneLinear) {
         const filtered = device.createBuffer({label: 'Temporal OIDN HDR output', size: bytes,
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});

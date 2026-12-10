@@ -1,4 +1,4 @@
-import type {OIDNTiling} from '../oidn.js';
+import type {OIDNPriority} from '../oidn.js';
 import type {DenoiseSchedule, Denoiser} from '../Render.js';
 import type {JNLMDenoiser} from './jnlm.js';
 
@@ -25,25 +25,18 @@ export interface OIDNWeb {
   }, options: {
     signal: AbortSignal;
     denoiseAlpha?: boolean;
-    tiling?: OIDNTiling;
+    priority?: OIDNPriority;
     scheduling?: 'animation-frame' | 'event-loop';
-    progress?: (
-      outputData: OIDNWebGPUOutputData,
-      tileData: OIDNWebGPUOutputData | undefined,
-      tile: { x: number; y: number; width: number; height: number },
-      currentIdx: number,
-      totalIdx: number
-    ) => void;
+    progress?: (part: {output: OIDNWebGPUOutputData; index: number; count: number}) => void;
   }): Promise<{output: OIDNWebGPUOutputData}>;
 }
 
-export function oidnImageOptions(schedule: DenoiseSchedule, tiling?: OIDNTiling) {
-  // OIDN can select row strips only when it controls the tile overlap.
-  return {tiling: tiling ?? (schedule === 'every-sample' ? 'none' : undefined)} as const;
+export function oidnImageOptions(schedule: DenoiseSchedule, priority?: OIDNPriority) {
+  return {priority: priority ?? (schedule === 'every-sample' ? 'throughput' : 'responsive')} as const;
 }
 
 /** Explicit private dispatch; built-ins do not implement the public custom interface. */
 export type DenoiserHandle =
   | {kind: 'jnlm'; denoiser: JNLMDenoiser}
-  | {kind: 'oidn'; denoiser: OIDNWeb; sceneLinear: boolean; tiling?: OIDNTiling; aux?: boolean}
+  | {kind: 'oidn'; denoiser: OIDNWeb; sceneLinear: boolean; priority?: OIDNPriority; aux?: boolean}
   | {kind: 'custom'; denoiser: Denoiser; aovs?: readonly import('./aov.js').AovKind[]};

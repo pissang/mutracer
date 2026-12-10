@@ -35,16 +35,19 @@ describe('OIDN option loading', () => {
     const weights = new Uint8Array([0xD7, 0x41, 0, 0]).buffer;
     const denoiser = {
       auxiliaryDenoisers: undefined as import('../../src/renderer/oidnNetwork').OIDNDenoiser['auxiliaryDenoisers'],
+      getRuntimeInfo: () => ({aux: true}),
       dispose: vi.fn(),
       prepareForImage: vi.fn().mockResolvedValue(undefined),
       denoise: vi.fn()
     };
     const albedoDenoiser = {
+      getRuntimeInfo: () => ({aux: false}),
       dispose: vi.fn(),
       prepareForImage: vi.fn().mockResolvedValue(undefined),
       denoise: vi.fn()
     };
     const normalDenoiser = {
+      getRuntimeInfo: () => ({aux: false}),
       dispose: vi.fn(),
       prepareForImage: vi.fn().mockResolvedValue(undefined),
       denoise: vi.fn()
@@ -92,23 +95,23 @@ describe('OIDN option loading', () => {
     }
     expect(loadDenoiser).toHaveBeenCalledWith(
       weights,
-      expect.objectContaining({ device: {}, aux: true, hdr: true, hdrTransfer: 'pu', tiling: {tileSize: 1024}, targetSubmitMs: 8 })
+      expect.objectContaining({ device: {}, hdr: true, hdrTransfer: 'pu', targetSubmitMs: 8 })
     );
     expect(loadDenoiser).toHaveBeenNthCalledWith(
       2,
       weights,
-      expect.objectContaining({ device: {}, aux: false, hdr: false, tiling: {tileSize: 1024}, targetSubmitMs: 8 })
+      expect.objectContaining({ device: {}, hdr: false, targetSubmitMs: 8 })
     );
     expect(loadDenoiser).toHaveBeenNthCalledWith(
       3,
       weights,
-      expect.objectContaining({ device: {}, aux: false, hdr: false, tiling: {tileSize: 1024}, targetSubmitMs: 8 })
+      expect.objectContaining({ device: {}, hdr: false, targetSubmitMs: 8 })
     );
   });
 
   it('can load a custom model URL without attaching it', async () => {
     const engine = createEngine();
-    const denoiser = { dispose: vi.fn(), denoise: vi.fn() };
+    const denoiser = {getRuntimeInfo: () => ({aux: false}), dispose: vi.fn(), denoise: vi.fn() };
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue({
@@ -129,7 +132,7 @@ describe('OIDN option loading', () => {
     expect(engine.oidn).toBeUndefined();
     expect(loadDenoiser).toHaveBeenCalledWith(
       expect.any(ArrayBuffer),
-      expect.objectContaining({ device: {}, aux: false, hdr: true, hdrTransfer: 'log', maxTileSize: undefined })
+      expect.objectContaining({ device: {}, hdr: true, hdrTransfer: 'log' })
     );
   });
 
@@ -212,7 +215,7 @@ describe('OIDN option loading', () => {
         : new Uint8Array([0xD7, 0x41]).buffer
     }));
     vi.stubGlobal('fetch', fetchMock);
-    loadDenoiser.mockResolvedValue({ dispose() {} });
+    loadDenoiser.mockResolvedValue({ getRuntimeInfo: () => ({aux: true}), dispose() {} });
     try {
       for (const model of ['standard', 'small'] as const) {
         await loadOIDNNetwork(createEngine(), {type: 'oidn', model});
@@ -249,13 +252,13 @@ describe('OIDN option loading', () => {
 });
 
 it('passes all custom network execution settings and cleans partially loaded prefilters', async () => {
-  const engine = createEngine(), network = {dispose: vi.fn()}, albedo = {dispose: vi.fn()};
+  const engine = createEngine(), network = {getRuntimeInfo: () => ({aux: true}), dispose: vi.fn()}, albedo = {getRuntimeInfo: () => ({aux: false}), dispose: vi.fn()};
   const weights = new Uint8Array([0xD7, 0x41]).buffer;
   vi.stubGlobal('fetch', vi.fn(async () => ({ok: true, arrayBuffer: async () => weights})));
   loadDenoiser.mockReset().mockResolvedValueOnce(network).mockResolvedValueOnce(albedo).mockRejectedValueOnce(new Error('normal failed'));
   try {
     await expect(loadOIDNNetwork(engine, {type: 'oidn', weightsUrl: '/custom.tza', auxiliaryModelUrls: {albedo: '/a.tza', normal: '/n.tza'}, engine: 'webnn', precision: 'fp16', dynamicTile: false, maxTileSize: 1024})).rejects.toThrow('normal failed');
-    expect(loadDenoiser).toHaveBeenNthCalledWith(1, weights, expect.objectContaining({device: {}, aux: true, hdr: true, hdrTransfer: 'pu', experimental: {engine: 'webnn'}, precision: 'fp16', tiling: {tileSize: 1024}}));
+    expect(loadDenoiser).toHaveBeenNthCalledWith(1, weights, expect.objectContaining({device: {}, hdr: true, hdrTransfer: 'pu', experimental: {engine: 'webnn'}, precision: 'fp16'}));
     expect(network.dispose).toHaveBeenCalledOnce(); expect(albedo.dispose).toHaveBeenCalledOnce();
   } finally {vi.unstubAllGlobals();}
 });

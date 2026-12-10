@@ -4,23 +4,25 @@ import { VERSION } from './version.js';
 import { standardWeightsUrl, smallWeightsUrl } from './oidnBundledWeights.js';
 
 export type OIDNEngine = 'auto' | 'wgsl' | 'webnn';
+export type OIDNPriority = 'responsive' | 'throughput';
+/** @deprecated Use OIDNPriority. Legacy values other than 'none' select automatic partitioning. */
 export type OIDNTiling = 'auto' | 'none' | 'tiles' | {
-  /** Fixed tile edge in pixels. Required for fixed tiling, rounded down to a multiple of 16 with a minimum of 16. */
+  /** Deprecated fixed tile edge in pixels. OIDN now chooses the partition size. */
   tileSize: number;
 };
 export type OIDNPrecision = 'auto' | 'fp32' | 'fp16';
 export type OIDNHDRTransfer = 'pu' | 'log';
 export interface OIDNDynamicTileOptions {
-  /** Smallest output tile edge in pixels. Default `256`, clamped to maxTileSize. */
+  /** Legacy minimum tile edge, ignored. */
   minTileSize?: number;
-  /** Initial output tile edge in pixels. Default `432`, clamped to tile limits. */
+  /** Legacy initial tile edge, ignored. */
   initialTileSize?: number;
-  /** Target upper bound for one tile GPU latency in milliseconds. Default `16`. */
+  /** Legacy submission target in milliseconds. Default 16. */
   targetTileTimeMs?: number;
-  /** Tile edge adjustment in pixels per completed execution. Default `16`. */
+  /** Legacy tile edge adjustment, ignored. */
   adjustmentStep?: number;
 }
-/** Adaptive tiles. Default true; false selects fixed tiles. */
+/** @deprecated Use targetSubmitMs to tune automatic partitioning. */
 export type OIDNDynamicTileSetting = boolean | OIDNDynamicTileOptions;
 
 export const OIDN_MODEL_FILENAMES = {
@@ -108,7 +110,9 @@ export interface OIDNFilter {
 }
 
 export interface OIDNFilterCallOptions {
-  /** Overrides the filter's tiling for this call. Defaults to the filter setting. */
+  /** Overrides the filter's GPU-sharing priority for one call. Defaults to the filter setting. */
+  priority?: OIDNPriority;
+  /** @deprecated Use priority. Defaults to the filter setting. */
   tiling?: OIDNTiling;
   /** Cancels inference. Default undefined. Discard the output if this signal aborts. */
   signal?: AbortSignal;

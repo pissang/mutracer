@@ -1,11 +1,13 @@
-import type {OIDNModel, OIDNTiling, OIDNEngine, OIDNPrecision, OIDNHDRTransfer, OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls} from './oidn.js';
+import type {OIDNModel, OIDNPriority, OIDNTiling, OIDNEngine, OIDNPrecision, OIDNHDRTransfer, OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls} from './oidn.js';
 
 /** Loading and execution options shared by both OIDN network sources. */
 interface OIDNSettings {
   /** Override albedo and normal prefilter networks. Default packaged filters for cleanAuxLarge, otherwise undefined. */ auxiliaryModelUrls?: OIDNAuxiliaryModelUrls;
-  /** Spatial partitioning. Defaults to auto, or none for every-sample previews. */
+  /** How inference shares the GPU. Defaults to throughput for every-sample renders and responsive otherwise. */
+  priority?: OIDNPriority;
+  /** @deprecated Use priority. 'none' requests throughput; other values select responsive. Default undefined. */
   tiling?: OIDNTiling;
-  /** Target GPU time per submission for tiles and row strips. Default 16 ms. */
+  /** Target GPU time per responsive submission. Default 16 ms. */
   targetSubmitMs?: number;
   /** Experimental execution backend. Default auto (WGSL). */
   experimental?: {
@@ -14,8 +16,8 @@ interface OIDNSettings {
   };
   /** @deprecated Use experimental.engine. Execution backend. Default auto (native WGSL unless WebNN is selected). */ engine?: OIDNEngine;
   /** WGSL precision. Default auto (fp16 when shader-f16 is available). */ precision?: OIDNPrecision;
-  /** @deprecated Use tiling and targetSubmitMs. Adaptive tile controller. Default enabled with minTileSize 256, initialTileSize 432, targetTileTimeMs 16, adjustmentStep 16. */ dynamicTile?: OIDNDynamicTileSetting;
-  /** @deprecated Use tiling for fixed or adaptive tiles. Limits the adaptive tile edge when set. Default undefined. */ maxTileSize?: number;
+  /** @deprecated Use targetSubmitMs. Only targetTileTimeMs still applies. Default undefined. */ dynamicTile?: OIDNDynamicTileSetting;
+  /** @deprecated OIDN chooses tile sizes automatically. This option is ignored. Default undefined. */ maxTileSize?: number;
   /** Aborts the initial weight download for a shared network. Default undefined. */ signal?: AbortSignal;
 }
 /** OIDN options for caller-owned GPU buffers. Choose a packaged model or an explicit network URL. */
@@ -33,10 +35,16 @@ export type OIDNFilterOptions = OIDNSettings & (
     model?: never; weightsBaseUrl?: never;
   }
 );
-export const OIDN_OPTION_KEYS = ['model', 'weightsBaseUrl', 'weightsUrl', 'aux', 'hdr', 'hdrTransfer', 'auxiliaryModelUrls', 'engine', 'experimental', 'precision', 'tiling', 'targetSubmitMs', 'dynamicTile', 'maxTileSize', 'signal'];
+export const OIDN_OPTION_KEYS = ['model', 'weightsBaseUrl', 'weightsUrl', 'aux', 'hdr', 'hdrTransfer', 'auxiliaryModelUrls', 'engine', 'experimental', 'precision', 'priority', 'tiling', 'targetSubmitMs', 'dynamicTile', 'maxTileSize', 'signal'];
 
 function isURL(value: unknown): value is string | URL {
   return (typeof value === 'string' && value.length > 0) || value instanceof URL;
+}
+
+export function validateOIDNPriority(priority: OIDNPriority | undefined) {
+  if (priority !== undefined && priority !== 'responsive' && priority !== 'throughput') {
+    throw new Error('Invalid OIDN priority.');
+  }
 }
 
 export function validateOIDNTiling(tiling: OIDNTiling | undefined) {
@@ -46,6 +54,7 @@ export function validateOIDNTiling(tiling: OIDNTiling | undefined) {
 }
 
 export function validateOIDNOptions(options: OIDNFilterOptions) {
+  validateOIDNPriority(options.priority);
   validateOIDNTiling(options.tiling);
   if (options.targetSubmitMs !== undefined && (!Number.isFinite(options.targetSubmitMs) || options.targetSubmitMs <= 0)) throw new Error('targetSubmitMs must be positive and finite.');
   if (options.experimental !== undefined) {
@@ -86,40 +95,28 @@ export function snapshotOIDNOptions<T extends OIDNFilterOptions>(options: T): Re
   return Object.freeze(next);
 }
 
-const defaultAdaptiveTiles = {minTileSize: 256, initialTileSize: 432, adjustmentStep: 16};
-
-// Keep the upstream adaptive controller only for 0.6 options which have no
-// exact replacement, such as a caller-specified upper bound on adaptive tiles.
 export function oidnExecutionOptions(options: OIDNSettings) {
   const legacy = typeof options.dynamicTile === 'object' ? options.dynamicTile : undefined;
-  const fixed = options.dynamicTile === false && options.tiling === undefined;
   return {
     experimental: {engine: options.experimental?.engine ?? options.engine ?? 'auto'},
     precision: options.precision ?? 'auto',
-    targetSubmitMs: options.targetSubmitMs ?? legacy?.targetTileTimeMs ?? 16,
-    tiling: options.tiling ?? (fixed ? {tileSize: options.maxTileSize ?? 512} : undefined),
-    maxTileSize: options.tiling === undefined && !fixed ? options.maxTileSize : undefined,
-    dynamicTile: legacy && {
-      minTileSize: legacy.minTileSize ?? defaultAdaptiveTiles.minTileSize,
-      initialTileSize: legacy.initialTileSize ?? defaultAdaptiveTiles.initialTileSize,
-      adjustmentStep: legacy.adjustmentStep ?? defaultAdaptiveTiles.adjustmentStep
-    }
+    targetSubmitMs: options.targetSubmitMs ?? legacy?.targetTileTimeMs ?? 16
   };
 }
 
-export function interactiveOIDNTiling(options: Pick<OIDNFilterOptions, 'model' | 'tiling' | 'maxTileSize'>): 'none' | undefined {
-  if (options.model === 'small' && options.tiling === undefined && options.maxTileSize === undefined) return 'none';
-  return undefined;
+export function oidnPriority({priority, tiling}: Pick<OIDNSettings, 'priority' | 'tiling'>): OIDNPriority | undefined {
+  return priority ?? (tiling === undefined ? undefined : tiling === 'none' ? 'throughput' : 'responsive');
+}
+
+export function interactiveOIDNPriority(options: Pick<OIDNFilterOptions, 'model' | 'priority' | 'tiling' | 'maxTileSize'>): OIDNPriority | undefined {
+  return oidnPriority(options) ?? (options.model === 'small' && options.maxTileSize === undefined ? 'throughput' : undefined);
 }
 
 export function oidnDenoiserKey(options: Readonly<OIDNFilterOptions>) {
-  const execution = oidnExecutionOptions(options);
   return JSON.stringify({type: 'oidn',
     ...(options.weightsUrl === undefined ? {model: options.model ?? 'standard', weightsBaseUrl: options.weightsBaseUrl?.toString()} : {weightsUrl: String(options.weightsUrl), aux: options.aux ?? true, hdr: options.hdr ?? true, hdrTransfer: options.hdrTransfer ?? 'pu'}),
     auxiliaryModelUrls: options.auxiliaryModelUrls && {albedo: String(options.auxiliaryModelUrls.albedo), normal: String(options.auxiliaryModelUrls.normal)},
-    ...execution,
-    // Every-sample renders override a legacy fixed size with a whole-image run.
-    previewTiling: options.tiling ?? 'none',
-    dynamicTile: execution.dynamicTile ?? defaultAdaptiveTiles
+    ...oidnExecutionOptions(options),
+    priority: oidnPriority(options)
   });
 }

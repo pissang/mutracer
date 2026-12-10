@@ -1455,7 +1455,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     const controller = new AbortController();
     const runSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     const runOptions = {
-      ...oidnImageOptions(denoiseSchedule, attachedDenoiser.tiling),
+      ...oidnImageOptions(denoiseSchedule, attachedDenoiser.priority),
       signal: runSignal,
       scheduling: 'event-loop' as const
     };
@@ -1534,8 +1534,8 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     // Publish partial tiles only after convergence so interactive frames
     // keep the last complete image until all tiles are ready.
     function progress(present: (output: OIDNWebGPUOutputData) => void): NonNullable<Parameters<OIDNWeb['denoise']>[1]['progress']> {
-      return (output, _tileData, _tile, currentIdx, totalIdx) => {
-        if (!runSignal.aborted && (denoiseSchedule === 'converged' || currentIdx + 1 === totalIdx)) present(output);
+      return ({output, index, count}) => {
+        if (!runSignal.aborted && (denoiseSchedule === 'converged' || index + 1 === count)) present(output);
       };
     }
 

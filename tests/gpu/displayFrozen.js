@@ -31,12 +31,12 @@ ${createComposeMain()}${compositeDenoiseOutputMain}
 let i=id.y*827u+id.x;outputColor[i]=output.denoiseColor;outputEncoded[i]=output.color;outputAlbedo[i]=round(output.denoiseAlbedo*255.)/255.;}`;
  const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module:device.createShaderModule({code}),entryPoint:'main'}});
  const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[raw,linear,albedo,encoded,guide].map((buffer,binding)=>({binding,resource:{buffer}}))});
- const network=await loadDenoiser('/oidn/weights/rt_hdr_alb_nrm.tza',{device,hdr:true,tiling:{tileSize:512}});
+ const network=await loadDenoiser('/oidn/weights/rt_hdr_alb_nrm.tza',{device,hdr:true});
  const actual=[];
  const compose=step=>{const e=device.createCommandEncoder(),p=e.beginComputePass();p.setPipeline(pipeline);p.setBindGroup(0,group);p.dispatchWorkgroups(Math.ceil(step.width/8),Math.ceil(step.height/8));p.end();device.queue.submit([e.finish()]);actual.push(step.kind);};
  compose({width:size[0],height:size[1],kind:'Compose:DisplayLinear'});
  await save('input.f32',await read(linear));await save('albedo.f32',await read(guide));await save('normal.f32',await read(normal));
- const {output:filtered}=await network.denoise({color:{data:linear,width:size[0],height:size[1]},albedo:{data:guide,width:size[0],height:size[1]},normal:{data:normal,width:size[0],height:size[1]}},{tileOverlap:80});actual.push('Denoise:DisplayLinear');
+ const {output:filtered,stats}=await network.denoise({color:{data:linear,width:size[0],height:size[1]},albedo:{data:guide,width:size[0],height:size[1]},normal:{data:normal,width:size[0],height:size[1]}});actual.push('Denoise:DisplayLinear');
  const values=await read(filtered.data);await save('filtered.f32',values);
  const output=upload(new Float32Array(images[0].length));const encodeCode=`@group(0)@binding(0)var<storage,read>color:array<vec4f>;@group(0)@binding(1)var<storage,read>composed:array<vec4f>;@group(0)@binding(2)var<storage,read_write>result:array<vec4f>;var<private> toneMappingParams:vec4f;var<private> colorGradingParams:vec4f;${composeDefine}
 fn load_colorTex(p:vec2i,l:i32)->vec4f{return color[u32(p.y)*827u+u32(p.x)];}fn load_composedTex(p:vec2i,l:i32)->vec4f{return composed[u32(p.y)*827u+u32(p.x)];}struct Output{color:vec4f}
@@ -81,7 +81,7 @@ fn load_colorTex(p:vec2i,l:i32)->vec4f{return color[u32(p.y)*827u+u32(p.x)];}fn 
  const expectedHDR=displayOrder.hdrOidn.webgpuTrace;
  const guardedOrder=trace.indexOf(expectedHDR[0])>=0&&trace.indexOf(expectedHDR[0])<trace.lastIndexOf(expectedHDR[1]);
  const result={passed:values.every(Number.isFinite)&&bright===0&&guarded.data.every(Number.isFinite)&&guardedBright===0&&guardedOrder,
-  size,adapter:adapter.info,precision:'auto',tile:512,model:'standard',brightNeighbourhoodPixels:bright,
+  size,adapter:adapter.info,precision:'auto',route:stats.route,parts:stats.parts,model:'standard',brightNeighbourhoodPixels:bright,
   guardedBrightNeighbourhoodPixels:guardedBright,guardedTrace:trace,records:actual,
   expected:['Compose:DisplayLinear','Denoise:DisplayLinear','Encode:DisplayEncoded']};
  targets.dispose();

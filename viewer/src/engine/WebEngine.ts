@@ -973,7 +973,7 @@ export class WebEngine implements ViewerEngine {
   private async updateDenoiser() {
     if (this.disposed || !this.engine.backend) return;
     const token = ++this.denoiserUpdateToken;
-    const final = getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS);
+    const final = getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, false, this.engine instanceof NativeRenderHost);
     const preview = this.settings.previewEnabled ? getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, true) : null;
     set({ oidnLoading: final?.type === 'oidn' || preview?.type === 'oidn' });
     const results = await Promise.allSettled([

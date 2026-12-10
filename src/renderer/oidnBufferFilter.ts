@@ -1,6 +1,6 @@
 import type Engine from '../Engine.js';
 import type {OIDNFilter, OIDNFilterInput} from '../oidn.js';
-import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, validateOIDNTiling, type OIDNFilterOptions} from '../oidnOptions.js';
+import {OIDN_OPTION_KEYS, oidnDenoiserKey, oidnPriority, snapshotOIDNOptions, validateOIDNOptions, validateOIDNPriority, validateOIDNTiling, type OIDNFilterOptions} from '../oidnOptions.js';
 import type {OIDNWeb} from './denoiser.js';
 import {acquireOIDN, type OwnedDenoiser} from './ownedDenoiser.js';
 
@@ -97,9 +97,10 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
   }
 
   return {
-    async denoise(input, {signal, tiling} = {}) {
+    async denoise(input, {signal, priority, tiling} = {}) {
+      validateOIDNPriority(priority);
       validateOIDNTiling(tiling);
-      const callTiling = typeof tiling === 'object' ? {...tiling} : tiling;
+      const callPriority = oidnPriority({priority, tiling}) ?? oidnPriority(settings);
       const cancellation = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
       cancellation.throwIfAborted();
       // Initialize before reserving the lease so recovery captures the new device.
@@ -126,7 +127,7 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
           validateInput(data, needsGuides, device);
           const {width, height, color, output} = data;
           const size = {width, height};
-          const runOptions = {signal: jobSignal, tiling: callTiling, scheduling: 'event-loop' as const};
+          const runOptions = {signal: jobSignal, priority: callPriority, scheduling: 'event-loop' as const};
           const guides = needsGuides && network.auxiliaryDenoisers
             ? await prefilter(engine, device, network.auxiliaryDenoisers, size, data.albedo!, data.normal!, runOptions)
             : data;

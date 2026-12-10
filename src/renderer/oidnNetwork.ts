@@ -24,7 +24,7 @@ export type OIDNDenoiser = Denoiser & {
 };
 
 type OIDNLoadOptions = Pick<OIDNFilterOptions,
-  'signal' | 'engine' | 'experimental' | 'precision' | 'dynamicTile' | 'maxTileSize' | 'tiling' | 'targetSubmitMs'>;
+  'signal' | 'engine' | 'experimental' | 'precision' | 'dynamicTile' | 'targetSubmitMs'>;
 
 interface InitializeOIDNOptions extends OIDNLoadOptions {
   /** Packaged model to load. Defaults to the standard model. */
@@ -92,30 +92,23 @@ async function loadOIDN(
     device,
     ...oidnExecutionOptions(options)
   };
+  const load = async (weights: ArrayBuffer, hdr: boolean, aux: boolean) => {
+    const network = await loadDenoiser(weights, {hdr, ...runtimeOptions});
+    if (network.getRuntimeInfo().aux !== aux) {
+      network.dispose();
+      throw new Error(`OIDN weights do not match aux=${aux}.`);
+    }
+    return network;
+  };
   let denoiser: OIDNDenoiser | undefined;
   let albedoDenoiser: OIDNDenoiser | undefined;
   try {
-    denoiser = await loadDenoiser(weightBuffers[0], {
-      aux: options.aux ?? true,
-      hdr: options.hdr ?? true,
-      ...runtimeOptions
-    });
+    denoiser = await load(weightBuffers[0], options.hdr ?? true, options.aux ?? true);
     if (auxiliaryUrls) {
       // Auxiliary RT networks are color-only three-channel UNets. The render
       // pipeline supplies their feature-specific transfer functions.
-      albedoDenoiser = await loadDenoiser(weightBuffers[1], {
-        aux: false,
-        hdr: false,
-        ...runtimeOptions
-      });
-      const normalDenoiser = await loadDenoiser(
-        weightBuffers[2],
-        {
-          aux: false,
-          hdr: false,
-          ...runtimeOptions
-        }
-      );
+      albedoDenoiser = await load(weightBuffers[1], false, false);
+      const normalDenoiser = await load(weightBuffers[2], false, false);
       denoiser.auxiliaryDenoisers = {
         albedo: albedoDenoiser,
         normal: normalDenoiser

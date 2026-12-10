@@ -2,7 +2,7 @@ import {afterEach, expect, it, vi} from 'vitest';
 import Render from '../../src/Render';
 import {createOIDNFilter, type OIDNFilterInput, type OIDNFilterOptions} from '../../src/oidn';
 import schedule from '../fixtures/display-schedule.json';
-import {interactiveOIDNTiling} from '../../src/oidnOptions';
+import {interactiveOIDNPriority} from '../../src/oidnOptions';
 import {loadOIDNNetwork, type OIDNDenoiser} from '../../src/renderer/oidnNetwork';
 import {renderFixture} from '../helpers/renderPipeline';
 
@@ -46,9 +46,9 @@ it.each(schedule.interactiveTemporalOidn)('uses the expected tile policy for $na
   const filter = await createOIDNFilter(engine, settings);
   try {
     const task = filter.denoise({width: row.width, height: row.height, color: buffer, albedo: buffer,
-      normal: buffer, output: buffer}, row.preferWholeImage ? {tiling: interactiveOIDNTiling(settings)} : undefined);
+      normal: buffer, output: buffer}, row.preferWholeImage ? {priority: interactiveOIDNPriority(settings)} : undefined);
     await tick();
-    expect(network.denoise.mock.calls[0][1].tiling === 'none').toBe(row.wholeImage);
+    expect(network.denoise.mock.calls[0][1].priority === 'throughput').toBe(row.wholeImage);
     finish();
     await task;
   } finally {
@@ -57,18 +57,16 @@ it.each(schedule.interactiveTemporalOidn)('uses the expected tile policy for $na
   }
 });
 
-it('uses a per-call tile size for one run and restores the network default on the next', async () => {
+it('uses the per-call priority for one image and restores the filter default on the next', async () => {
   const {engine, network, finish} = fixture();
-  const filter = await createOIDNFilter(engine, {tiling: 'tiles'});
-  const tile = {tileSize: 128};
-  const first = filter.denoise(input(), {tiling: tile});
-  tile.tileSize = 256;
+  const filter = await createOIDNFilter(engine, {priority: 'responsive'});
+  const first = filter.denoise(input(), {priority: 'throughput'});
   await tick();
-  expect(network.denoise.mock.lastCall![1].tiling).toEqual({tileSize: 128});
+  expect(network.denoise.mock.lastCall![1].priority).toBe('throughput');
   finish(); await first;
   const second = filter.denoise(input());
   await tick();
-  expect(network.denoise.mock.lastCall![1].tiling).toBeUndefined();
+  expect(network.denoise.mock.lastCall![1].priority).toBe('responsive');
   finish(); await second;
   filter.dispose(); engine.dispose();
 });
