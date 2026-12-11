@@ -5,6 +5,7 @@ use super::engine::{
     Subscription,
 };
 use super::interactive_preview;
+use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};
 use crate::context::{self, CommitOutcome, CommitPath};
 use crate::display::Display as Capture;
@@ -2154,21 +2155,6 @@ pub(super) fn flip_rows(data: &[f32], width: u32, height: u32) -> Vec<f32> {
 fn denoised_samples(render: &RenderState) -> u32 {
     render.denoise.denoised.as_ref().map_or(0, |d| d.0)
 }
-// Match the web viewer's temporal handoff. Keep a pending single raw sample
-// off the display even after the deadline.
-pub(super) fn temporal_handoff_ready(
-    samples: u32,
-    max_samples: u32,
-    wait_for_denoise: bool,
-    filtered: bool,
-    finished: bool,
-    expired: bool,
-) -> bool {
-    filtered
-        || (!wait_for_denoise && samples >= max_samples.min(4))
-        || (expired && (samples >= 2 || finished))
-}
-
 fn next_target(render: &RenderState) -> u32 {
     sample_target(
         render.denoise.options.as_ref().map(|o| o.schedule),
@@ -2855,23 +2841,27 @@ impl Render {
         })
         .flatten()
     }
-    pub(super) fn ready_for_temporal_handoff(&self, expired: bool) -> bool {
+    #[cfg(test)]
+    pub(super) fn temporal_history_weights(&self) -> Vec<f32> {
         self.get(|state, render| {
-            readiness(state, self.id).presentable
-                && temporal_handoff_ready(
-                    render.captured,
-                    render.settings.max_samples,
-                    render.denoise.options.as_ref().is_some_and(|options| {
-                        options.schedule != DenoiseSchedule::Converged
-                            || render.settings.max_samples == 1
-                    }),
-                    denoised_samples(render) > 0
-                        || (render.jnlm.is_some() && !state.display.settings.hdr_output_enabled),
-                    render.status == RenderStatus::Finished,
-                    expired,
-                )
+            let history = render.denoise.interactive.as_ref().unwrap();
+            history.weights(&state.gpu).unwrap()
         })
-        .unwrap_or(false)
+        .unwrap()
+    }
+    pub(super) fn temporal_handoff_input(&self) -> HandoffInput {
+        self.get(|state, render| HandoffInput {
+            complete: readiness(state, self.id).presentable,
+            samples: render.captured,
+            max_samples: render.settings.max_samples,
+            wait_for_denoise: render.denoise.options.as_ref().is_some_and(|options| {
+                options.schedule != DenoiseSchedule::Converged || render.settings.max_samples == 1
+            }),
+            filtered: denoised_samples(render) > 0
+                || (render.jnlm.is_some() && !state.display.settings.hdr_output_enabled),
+            finished: render.status == RenderStatus::Finished,
+        })
+        .unwrap_or_default()
     }
     pub(super) fn display_finished(&self) -> bool {
         self.get(|state, r| {
@@ -4676,193 +4666,6 @@ fn refine_one(state: &mut State, id: u64) -> Result<()> {
         state.renders.get_mut(&id).unwrap().adapt_resolution();
     }
     Ok(())
-}
-
-#[cfg(test)]
-#[test]
-#[ignore = "uses the GPU history and interactive RenderLoop"]
-fn temporal_preview_reprojects_motion_and_hands_off_to_final() {
-    use super::tests::software_engine;
-    use super::{Backend, LoopRender, RenderLoop, RenderLoopOptions, RenderLoopStatus, Selection};
-    use crate::scene_api::{Geometry, Mesh, OpenPbrMaterial, Scene};
-    use std::sync::atomic::AtomicBool;
-
-    let _test = crate::abi_test_lock();
-    let engine = software_engine(Backend::Software).expect("GPU for temporal preview");
-    engine.display().set_size(64, 48).unwrap();
-    let mut scene = Scene::new();
-    let geometry = scene
-        .add_geometry(Geometry::new(
-            vec![-2., -2., 0., 2., -2., 0., 2., 2., 0., -2., 2., 0.],
-            vec![0, 1, 2, 0, 2, 3],
-        ))
-        .unwrap();
-    let material = scene.add_material(OpenPbrMaterial::default()).unwrap();
-    scene.add_mesh(Mesh::new(geometry, material)).unwrap();
-    engine.set_scene_object(&scene).unwrap();
-    let mut camera = Camera::default();
-    camera.world_matrix[14] = 4.;
-    engine.set_camera(Some(camera)).unwrap();
-    let moving = Arc::new(AtomicBool::new(true));
-    let activity = moving.clone();
-    let mut loop_ = RenderLoop::new(
-        &engine,
-        RenderLoopOptions {
-            preview: Some(LoopRender::Settings(RenderSettings {
-                max_samples: 1,
-                size: RenderSize::Scale(1.),
-                adaptive_resolution: None,
-                ..RenderLoop::preview_settings()
-            })),
-            final_render: LoopRender::Settings(RenderSettings {
-                max_samples: 3,
-                ..Default::default()
-            }),
-            select: Some(Box::new(move |_| {
-                if activity.load(Ordering::Relaxed) {
-                    Selection::Preview
-                } else {
-                    Selection::Final
-                }
-            })),
-            coalesce_scene_updates: true,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let preview = loop_.preview().unwrap().clone();
-    preview.set_viewer_temporal_preview(None, 0, 0).unwrap();
-    let tick_until = |loop_: &mut RenderLoop, done: &dyn Fn(&RenderLoop) -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !done(loop_) && Instant::now() < deadline {
-            assert_ne!(
-                loop_.tick().unwrap(),
-                RenderLoopStatus::Error,
-                "{:?}",
-                engine.last_error()
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(
-            done(loop_),
-            "{:?}: {:?}",
-            loop_.status(),
-            engine.last_error()
-        );
-    };
-    let finish_preview = |loop_: &mut RenderLoop| {
-        let presented = loop_.presentations();
-        tick_until(loop_, &|l| {
-            l.presentations() > presented && preview.get(|_, r| denoised_samples(r) == 1).unwrap()
-        });
-        preview
-            .get(|s, r| {
-                r.denoise
-                    .interactive
-                    .as_ref()
-                    .unwrap()
-                    .weights(&s.gpu)
-                    .unwrap()
-            })
-            .unwrap()
-    };
-    let first = finish_preview(&mut loop_);
-    assert_eq!(first.iter().copied().fold(0., f32::max), 1.);
-
-    camera.world_matrix[12] += 0.025;
-    engine.set_camera(Some(camera)).unwrap();
-    let second = finish_preview(&mut loop_);
-    let reprojected = second.iter().filter(|&&weight| weight > 1.1).count();
-    assert!(
-        reprojected > 500,
-        "{reprojected} pixels reused the moving history"
-    );
-    let same_pose = finish_preview(&mut loop_);
-    assert!(
-        same_pose.iter().copied().fold(0., f32::max) > second.iter().copied().fold(0., f32::max)
-    );
-
-    preview.set_viewer_temporal_preview(None, 0, 1).unwrap();
-    let after_cut = finish_preview(&mut loop_);
-    assert_eq!(after_cut.iter().copied().fold(0., f32::max), 1.);
-
-    let weights = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../oidn/weights/rt_hdr_alb_nrm_small.tza");
-    preview
-        .set_viewer_temporal_preview(Some(weights), 0, 1)
-        .unwrap();
-    crate::display::effects_tests::take_order();
-    finish_preview(&mut loop_);
-    let table: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../tests/fixtures/display-order.json"
-    ))
-    .unwrap();
-    assert_eq!(
-        serde_json::json!(crate::display::effects_tests::take_order()),
-        table["temporalPresentation"]["nativeInteractiveTrace"]
-    );
-    let filtered = preview.read_pixels(PixelKind::Denoised).unwrap();
-    assert!(filtered.data.iter().all(|value| value.is_finite()));
-    assert!(filtered.data.chunks_exact(4).any(|pixel| pixel[3] > 0.));
-
-    // Commit a last camera edit as the user settles. Even if the fallback
-    // captures a raw sample for this pose, keep the last temporal image.
-    let held_image = engine.display().texture().unwrap();
-    let held_pixels = crate::display::read_image(&engine.inner.gpu, &held_image).unwrap();
-    let before_handoff = loop_.presentations();
-    camera.world_matrix[12] += 0.015;
-    engine.set_camera(Some(camera)).unwrap();
-    moving.store(false, Ordering::Relaxed);
-    tick_until(&mut loop_, &|l| l.final_render().display_complete());
-    assert_eq!(loop_.final_render().samples(), 1);
-    assert_eq!(loop_.presentations(), before_handoff);
-    assert_eq!(
-        crate::display::read_image(&engine.inner.gpu, &engine.display().texture().unwrap())
-            .unwrap(),
-        held_pixels
-    );
-    tick_until(&mut loop_, &|l| {
-        if l.presented_render()
-            .is_some_and(|r| r.id() == l.final_render().id())
-        {
-            assert!(l.last_presented().unwrap().samples >= 2);
-        }
-        l.status() == RenderLoopStatus::Finished && !l.needs_tick()
-    });
-    assert_eq!(loop_.samples(), 3);
-    assert_eq!(
-        loop_.presented_render().unwrap().id(),
-        loop_.final_render().id()
-    );
-
-    let final_render = loop_.final_render().clone();
-    final_render
-        .set_viewer_denoiser(Some(DenoiserOptions {
-            backend: DENOISE_OIDN_WEBGPU,
-            library: Some(
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../oidn/weights/rt_hdr_alb_nrm.tza"),
-            ),
-            schedule: DenoiseSchedule::Progressive,
-            max_tile_size: 0,
-        }))
-        .unwrap();
-    camera.world_matrix[12] += 0.015;
-    engine.set_camera(Some(camera)).unwrap();
-    moving.store(true, Ordering::Relaxed);
-    finish_preview(&mut loop_);
-
-    let before_handoff = loop_.presentations();
-    camera.world_matrix[12] += 0.015;
-    engine.set_camera(Some(camera)).unwrap();
-    moving.store(false, Ordering::Relaxed);
-    tick_until(&mut loop_, &|l| l.presentations() > before_handoff);
-    assert_eq!(loop_.presented_render().unwrap().id(), final_render.id());
-    assert!(final_render.diagnostics().unwrap().denoised_samples > 0);
-    println!(
-        "{reprojected} of {} pixels reused history after camera motion",
-        second.len()
-    );
 }
 
 #[cfg(test)]

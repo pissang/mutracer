@@ -59,8 +59,10 @@ mod render;
 #[cfg(any(target_os = "windows", target_os = "linux", feature = "vulkan-interop"))]
 pub mod vulkan_export;
 pub(crate) use render::RenderWindow;
+mod loop_sync;
 mod render_loop;
 mod surface;
+mod temporal_handoff;
 
 pub use crate::device_loss::DeviceLossNotifier;
 pub use crate::display::jnlm::Options as JnlmOptions;
@@ -74,6 +76,7 @@ pub use engine::{
     Backend, Camera, Diagnostics, Engine, EngineEvent, EngineInfo, EngineOptions,
     MaterialGraphDiagnostic, ProgressStage, RenderDiagnostics, Subscription,
 };
+pub use loop_sync::{LoopSync, SharedSync, SyncActivity};
 pub use post_process::{
     OutputKind, PostProcessContext, PostProcessOptions, PostProcessSubscription,
 };
@@ -85,8 +88,8 @@ pub use render::{
     Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent, SamplingPattern,
 };
 pub use render_loop::{
-    LoopRender, LoopSubscription, LoopSync, RenderLoop, RenderLoopOptions, RenderLoopStatus,
-    SelectInfo, Selection, SharedSync, SyncActivity, select_default,
+    LoopRender, LoopSubscription, RenderLoop, RenderLoopOptions, RenderLoopStatus, SelectInfo,
+    Selection, select_default,
 };
 pub use surface::{SurfaceInfo, SurfaceOptions, SurfaceStatus};
 

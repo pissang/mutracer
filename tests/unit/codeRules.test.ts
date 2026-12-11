@@ -165,7 +165,7 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 5351,
+    'native/host/src/api/render.rs': 5239,
     'native/host/src/context.rs': 3872,
     'src/renderer/WGPURayTracePass.ts': 3492,
     'native/host/src/scene.rs': 3456,
@@ -183,7 +183,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/cli/src/materialx.rs': 1506,
     'native/host/src/scene_api/gltf/model.rs': 1449,
     'src/util/fromTHREE.ts': 1442,
-    'src/renderer/wgsl/rayTrace.compute.ts': 1343,
+    'src/renderer/wgsl/rayTrace.compute.ts': 1342,
     'native/cli/src/stdio.rs': 1410,
     'src/renderer/WebGLRayTracePass.ts': 1305,
     'native/cli/src/run.rs': 1217,
@@ -200,7 +200,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/api/abi_vulkan.rs': 971,
     'native/host/src/query_guard.rs': 948,
     'native/host/src/aov.rs': 945,
-    'native/host/src/api/render_loop.rs': 945,
+    'native/host/src/api/render_loop.rs': 905,
     'src/renderer/openPbrEnergyLut.ts': 937,
     'native/host/src/scene_api/encoder.rs': 929,
     'native/host/src/commit_plan.rs': 909,
