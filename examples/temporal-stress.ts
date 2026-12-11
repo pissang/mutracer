@@ -123,6 +123,7 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
       const plan = planning?.plans[i - start];
       const sampleSequenceOffset = i * (options.sampleStride ?? (planning ? 32 : options.spp));
       let average = options.spp;
+      let interactive: TemporalFrame | undefined;
       if (plan) {
         render.maxSamples = plan.targets.reduce((cap, target) => Math.max(cap, target), options.spp);
         const result = await render._convergeWithSampleTiles({samples: offlineSampleCap, sampleSequenceOffset}, plan);
@@ -130,7 +131,8 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
         await temporal!.push(render);
       } else {
         await render.converge({samples: options.spp, sampleSequenceOffset});
-        await temporal?.push(render);
+        if (temporal && options.mode === 'interactive') interactive = await temporal.denoise(render);
+        else await temporal?.push(render);
       }
       if (captureTiming === timing) {
         timing.renderMs.push(performance.now() - startFrame);
@@ -138,9 +140,10 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
         timing.belowMinimum.push(plan?.belowMinimum ?? 0);
       }
       if (!temporal) { yield { image: render as Render | TemporalFrame, index: i }; continue; }
+      if (interactive) { yield { image: interactive, index: start + interactive.index }; continue; }
       for await (const frame of temporal.drain()) yield { image: frame, index: start + frame.index };
     }
-    if (temporal) for await (const frame of temporal.flush()) yield { image: frame, index: start + frame.index };
+    if (temporal && options.mode !== 'interactive') for await (const frame of temporal.flush()) yield { image: frame, index: start + frame.index };
   } finally {
     detach?.();
     temporal?.dispose();

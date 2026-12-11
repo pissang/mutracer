@@ -133,10 +133,9 @@ export class TemporalPreview {
       if (this.live(shot) && !this.cutPending) {
         stage?.('temporal');
         if (stage) temporal._onSpatialStage = stage;
-        await temporal.push(render);
-        for await (const frame of temporal.drain()) {
-          if (this.disposed) break;
-          if (this.cutPending || !this.live(shot) || canPresent?.() === false) continue;
+        // The next denoise() or dispose releases a frame that is not presented.
+        const frame = await temporal.denoise(render);
+        if (!this.cutPending && this.live(shot) && canPresent?.() !== false) {
           stage?.('present');
           if (this.engine.display.present(frame)) {
             shown = true;

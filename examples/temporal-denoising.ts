@@ -53,17 +53,22 @@ async function renderShot() {
       denoiser: { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' }
     });
     denoiser.attach(render);
+    const interactive = mode.value === 'interactive';
 
     for (let i = 0; i < frameCount; i++) {
       const angle = 2 * Math.PI * i / frameCount;
       sphere.position = [1.2 * Math.sin(angle), .72, .22 * Math.cos(angle)];
       engine.update();
       await render.converge({ samples, sampleSequenceOffset: i * samples });
-      await denoiser.push(render);
       status.textContent = `Rendering frame ${i + 1} / ${frameCount}`;
+      if (interactive) {
+        engine.display.present(await denoiser.denoise(render));
+        continue;
+      }
+      await denoiser.push(render);
       for await (const frame of denoiser.drain()) engine.display.present(frame);
     }
-    for await (const frame of denoiser.flush()) engine.display.present(frame);
+    if (!interactive) for await (const frame of denoiser.flush()) engine.display.present(frame);
     status.textContent = `Finished ${frameCount} frames.`;
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : String(error);

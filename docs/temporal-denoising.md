@@ -6,54 +6,86 @@ quality. Interactive mode uses earlier frames with zero frame latency.
 
 ## Render an animation
 
-Attach the denoiser before rendering the first frame. After each scene update,
-converge the render, push the frame and consume the finished frames. Flush to
-finish the last frames with the history available at the end of the shot.
+Offline mode filters each frame with earlier and later frames, so output trails
+input by `temporal.latency` pushes. Render each shot on its own: push every
+frame, drain after each push and flush when the shot ends.
+
+- `drain()` yields the frames that are already finished. It never waits for
+  future frames and keeps history for the next push.
+- `flush()` finishes the frames still waiting for future frames, using the
+  frames that exist, yields them, then resets history.
 
 ```ts
 import { Render } from '@meimu/mutracer';
 import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
 
-const render = new Render(engine, { width: 1280, height: 720, maxSamples: 32 });
+interface Shot {
+  width: number;
+  height: number;
+  frameCount: number;
+  /** Poses the scene and camera for one frame of the shot. */
+  pose(frame: number): void;
+}
+
+const SAMPLES = 32;
 const temporal = new TemporalDenoiser(engine);
-const detach = temporal.attach(render);
 
 async function save(frame: TemporalFrame) {
-  const png = await engine.display.toBlob(frame);
-  await writeFrame(frame.index, png);
+  await writeFrame(frame.index, await engine.display.toBlob(frame));
+}
+
+async function renderShot(shot: Shot) {
+  const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
+  const detach = temporal.attach(render);
+  try {
+    for (let i = 0; i < shot.frameCount; i++) {
+      shot.pose(i);
+      engine.update();
+      await render.converge({ samples: SAMPLES, sampleSequenceOffset: i * SAMPLES });
+      await temporal.push(render);
+      for await (const frame of temporal.drain()) await save(frame);
+    }
+    for await (const frame of temporal.flush()) await save(frame);
+  } finally {
+    detach();
+    render.dispose();
+  }
 }
 
 try {
-  for (let i = 0; i < frameCount; i++) {
-    animate(i);
-    engine.update();
-    await render.converge({ samples: 32, sampleSequenceOffset: i * 32 });
-    await temporal.push(render);
-    for await (const frame of temporal.drain()) await save(frame);
-  }
-  for await (const frame of temporal.flush()) await save(frame);
+  for (const shot of shots) await renderShot(shot);
 } finally {
-  detach();
   temporal.dispose();
-  render.dispose();
 }
 ```
 
-Use `engine.display.present(frame)` to preview the result. A frame is valid
-until its iterator advances. Await export or copy its pixels inside the
-loop.
-
-Use a different `sampleSequenceOffset` on each frame so that history can average
-independent noise. The example advances by its samples-per-frame count.
+- Frames come out in push order. `frame.index` counts pushes since the denoiser
+  was created and keeps counting after `flush()`, so it numbers output files
+  across shots.
+- A frame is valid until its iterator advances. Await the export, or copy its
+  pixels with `frame.readPixels()`, inside the loop. Use
+  `engine.display.present(frame)` there to preview it.
+- Use a different `sampleSequenceOffset` on each frame of a shot so that
+  history averages independent noise.
+- Every `converge()` of the attached render advances its frame sequence.
+  Converging it without pushing, for example for a preview, leaves a gap that
+  cuts history. Preview with a separate `Render`.
+- The first push of a shot allocates history for its size; read
+  `temporal.plan` to see the allocation. Set `memoryBudget` to cap it. A
+  smaller budget can reduce the radii and `latency`.
+- `dispose()` discards frames that are still waiting. Call `flush()` first to
+  keep them, for example when the user stops a render early.
 
 ## Interactive preview
 
-Interactive mode outputs each frame as soon as it is pushed. Call `prepare()`
-once after attaching to allocate history and compile shaders, so that the first
-pushed frame does not wait for them. It needs a full-frame render on an
-initialized WebGPU engine. Then converge, push and drain on every frame.
-When motion stops, replacing the temporal image with a final render is up to
-the caller.
+Interactive mode outputs each frame without latency. Call `prepare()` once
+after attaching to allocate history and compile shaders, so that the first
+frame does not wait for them. It needs a full-frame render on an initialized
+WebGPU engine. Then converge and call `denoise()` on every frame. It runs the
+whole temporal pipeline, not only the spatial `denoiser`, and returns the new
+frame. The frame stays valid until the next `denoise()`, `push()`, `flush()` or
+`dispose()` call. When motion stops, replacing the temporal image with a final
+render is up to the caller.
 
 ```ts
 const render = new Render(engine, { resolutionScale: 0.5, maxSamples: 1 });
@@ -63,8 +95,7 @@ await temporal.prepare(render);
 
 async function frame(index: number) {
   await render.converge({ samples: 1, sampleSequenceOffset: index });
-  await temporal.push(render);
-  for await (const frame of temporal.drain()) engine.display.present(frame);
+  engine.display.present(await temporal.denoise(render));
 }
 ```
 
@@ -139,12 +170,13 @@ rest of the shot. Other renderer and OIDN allocations are additional.
 
 ## Limits and workflows
 
-- Use `cut()` at known shot boundaries. Output waiting in the queue remains
-  drainable. Skipped AOV frames also create a boundary. Use `flush()` before
-  starting a shot at a new resolution.
-- `push()` requires a converged attached render with surface outputs at
-  render resolution. Keep draining its finished frames. After device loss,
-  create a new temporal denoiser.
+- Consecutive shots at the same resolution can keep one render and call
+  `cut()` between them instead of flushing, which keeps the allocated history.
+  Frames of the earlier shot that are still waiting finish during the next
+  pushes and use only frames from their own shot.
+- `push()` and `denoise()` require a converged attached render with surface
+  outputs at render resolution. After device loss, create a new temporal
+  denoiser.
 - `reflectionMotion` requires 10 storage buffers per shader stage, or 11 with
   bindless textures. Glass reflections can fall back to surface motion.
   Transmission uses surface motion.

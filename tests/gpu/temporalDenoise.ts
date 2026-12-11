@@ -81,6 +81,7 @@ async function run() {
     transactional.dispose();
     const sequence = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, denoiser: null});
     const detachSequence = sequence.attach(render); let outputs = 0;
+    await rejects(sequence.denoise(render), /only in interactive mode/);
     // Interactive callers move the camera between frames; presentation must not depend on the latest commit.
     const sequenceCamera = engine.camera!, sequenceStart = [...sequenceCamera.position] as [number, number, number];
     for (let i = 0; i < 8; i++) {
@@ -108,19 +109,28 @@ async function run() {
       stabilizeSparkle: false, denoiser: null});
     interactiveCut.attach(render);
     try {
+      let previous: TemporalFrame | undefined;
       for (let i = 0; i < 4; i++) {
         sequenceCamera.lookAt(i < 2 ? [0, 0, 0] : [0, 0, 10]);
         engine.update();
         await render.converge({samples: 1, sampleSequenceOffset: 100 + i});
-        await interactiveCut.push(render);
-        for await (const frame of interactiveCut.drain()) {
-          // The pixel read also lets the queued asynchronous coverage read complete.
-          await frame.readPixels();
-        }
+        const frame = await interactiveCut.denoise(render);
+        check(frame.index === i && frame.width === render.width && frame.height === render.height, 'denoise() returned the wrong frame');
+        if (previous) await rejects(previous.readPixels(), /no longer borrowed/);
+        // The pixel read also lets the queued asynchronous coverage read complete.
+        await frame.readPixels();
+        previous = frame;
       }
       const epochs: number[] = (interactiveCut as any).epochs;
       check(epochs[0] === epochs[1] && epochs[1] === epochs[2] && epochs[3] > epochs[2],
         'Interactive camera cut should take effect on the frame after the jump: ' + epochs);
+      // cut() keeps the borrowed frame; push() releases it, and denoise() releases a frame left undrained.
+      interactiveCut.cut(); await previous!.readPixels();
+      await render.converge({samples: 1, sampleSequenceOffset: 104}); await interactiveCut.push(render);
+      await rejects(previous!.readPixels(), /no longer borrowed/);
+      await render.converge({samples: 1, sampleSequenceOffset: 105});
+      const latest = await interactiveCut.denoise(render);
+      check(latest.index === 5 && !(await Array.fromAsync(interactiveCut.drain())).length, 'denoise() did not return the only new frame');
     } finally {
       interactiveCut.dispose();
       sequenceCamera.lookAt([0, 0, 0]); engine.update();

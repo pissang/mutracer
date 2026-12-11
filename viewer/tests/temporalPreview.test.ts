@@ -41,6 +41,9 @@ it('replaces a resized history after preparation and disposes a pending history 
   }
 });
 
+/** A frame whose presentation finds no composed target, as with a history that never filled. */
+const hiddenFrame = {_temporalFrame: true, _withPresentation: () => false} as unknown as TemporalFrame;
+
 it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $name', async row => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const onPresented = vi.fn();
@@ -53,11 +56,9 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
   let begin!: () => void;
   const started = new Promise<void>(resolve => { begin = resolve; });
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
-  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined)
-    .mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; begin(); }));
-  const drain = vi.spyOn(TemporalDenoiser.prototype, 'drain').mockImplementation(async function* () {
-    yield {index: 0} as TemporalFrame;
-  });
+  const frame = {index: 0} as TemporalFrame;
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(frame)
+    .mockImplementationOnce(() => new Promise<TemporalFrame>(resolve => { finish = () => resolve(frame); begin(); }));
   const cut = vi.spyOn(TemporalDenoiser.prototype, 'cut');
   const present = vi.spyOn(engine.display, 'present').mockReturnValue({index: 0} as TemporalFrame);
   try {
@@ -82,7 +83,7 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
     expect(onPresented).toHaveBeenCalledTimes(1);
     expect(prepare).toHaveBeenCalledTimes(row.retainHistory ? 1 : 2);
   } finally {
-    for (const spy of [prepare, push, drain, cut, present]) spy.mockRestore();
+    for (const spy of [prepare, denoise, cut, present]) spy.mockRestore();
     preview.dispose();
     engine.dispose();
   }
@@ -95,9 +96,9 @@ it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame un
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
   const started = Promise.withResolvers<void>();
-  const failure = Promise.withResolvers<void>();
+  const failure = Promise.withResolvers<TemporalFrame>();
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
-  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockImplementation(() => {
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockImplementation(() => {
     started.resolve();
     return failure.promise;
   });
@@ -114,7 +115,7 @@ it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame un
     else await expect(pending).resolves.toBe(false);
     expect(preview.state).toBe(invalidation === 'reset' || invalidation === 'dispose' ? 'idle' : 'failed');
   } finally {
-    for (const spy of [prepare, push]) spy.mockRestore();
+    for (const spy of [prepare, denoise]) spy.mockRestore();
     preview.dispose();
     engine.dispose();
   }
@@ -126,7 +127,7 @@ it('cuts history when the preview bounce count changes without preparing a new f
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 3, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
-  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(hiddenFrame);
   const cut = vi.spyOn(TemporalDenoiser.prototype, 'cut');
   try {
     await preview.prepare(config);
@@ -137,11 +138,11 @@ it('cuts history when the preview bounce count changes without preparing a new f
     expect(preview.prepare(next)).toBeUndefined();
     await preview.step(next);
     expect(cut).toHaveBeenCalledOnce();
-    expect(push.mock.calls[1][0].bounces).toBe(4);
-    expect(cut.mock.invocationCallOrder[0]).toBeLessThan(push.mock.invocationCallOrder[1]);
+    expect(denoise.mock.calls[1][0].bounces).toBe(4);
+    expect(cut.mock.invocationCallOrder[0]).toBeLessThan(denoise.mock.invocationCallOrder[1]);
     expect(prepare).toHaveBeenCalledOnce();
   } finally {
-    for (const spy of [prepare, push, cut]) spy.mockRestore();
+    for (const spy of [prepare, denoise, cut]) spy.mockRestore();
     preview.dispose();
     engine.dispose();
   }
@@ -154,7 +155,7 @@ it('keeps a second preview off the GPU while the previous presentation is queued
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
-  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(hiddenFrame);
   const fenceReached = Promise.withResolvers<void>();
   const gpuDone = Promise.withResolvers<undefined>();
   const fence = vi.spyOn(engine.device!.queue, 'onSubmittedWorkDone').mockImplementation(() => {
@@ -167,13 +168,13 @@ it('keeps a second preview off the GPU while the previous presentation is queued
     await fenceReached.promise;
     expect(preview.state).toBe('running');
     await expect(preview.step(config)).resolves.toBe(false);
-    expect(push).toHaveBeenCalledOnce();
+    expect(denoise).toHaveBeenCalledOnce();
     gpuDone.resolve(undefined);
     await frame;
     expect(preview.state).toBe('ready');
   } finally {
     gpuDone.resolve(undefined);
-    for (const spy of [prepare, push, fence]) spy.mockRestore();
+    for (const spy of [prepare, denoise, fence]) spy.mockRestore();
     preview.dispose();
     engine.dispose();
   }
@@ -233,9 +234,9 @@ it.each(['prepare', 'step'] as const)('keeps a shot that failed in %s off until 
     clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
   const lost = new Error('The WebGPU device was lost; create a new temporal denoiser.');
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
-  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(hiddenFrame);
   if (stage === 'prepare') prepare.mockRejectedValueOnce(lost);
-  else push.mockRejectedValueOnce(lost);
+  else denoise.mockRejectedValueOnce(lost);
   try {
     if (stage === 'prepare') await expect(preview.prepare(config)).rejects.toBe(lost);
     else {
@@ -256,7 +257,7 @@ it.each(['prepare', 'step'] as const)('keeps a shot that failed in %s off until 
     preview.reset();
     expect(preview.prepare({...config, resolutionScale: .25})).toBeDefined();
   } finally {
-    for (const spy of [prepare, push]) spy.mockRestore();
+    for (const spy of [prepare, denoise]) spy.mockRestore();
     preview.dispose();
     engine.dispose();
   }

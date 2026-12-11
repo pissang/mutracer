@@ -229,8 +229,8 @@ Other renders remain usable.
 On WebGPU, sampling starts once the committed material graphs are ready.
 A cold first frame can therefore take longer. Graph runtime loading or shader
 compilation failures reject convergence, as do changes to committed engine
-inputs. For a temporal sequence, pass the completed accumulation to `push()`
-before restarting it or adding preview samples.
+inputs. For a temporal sequence, pass the completed accumulation to `push()` or
+`denoise()` before restarting it or adding preview samples.
 
 ### Caustics
 
@@ -259,8 +259,11 @@ pass `accumulateGuides: true` or `reflectionMotion: true` to opt into guide
 accumulation or virtual-image reflection motion. In interactive mode,
 `denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
 built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it.
-`prepare(render)` allocates interactive history and compiles shaders before the
-first push. See the [interactive preview](./temporal-denoising.md#interactive-preview) and the
+Offline renders use `push()`, `drain()` and `flush()`. In interactive mode,
+`prepare(render)` allocates history and compiles shaders before the first frame,
+and `denoise(render)` returns each frame. See the
+[animation workflow](./temporal-denoising.md#render-an-animation), the
+[interactive preview](./temporal-denoising.md#interactive-preview) and the
 [temporal options](./temporal-denoising.md#options) for defaults, applicability
 and memory cost.
 

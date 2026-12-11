@@ -49,7 +49,10 @@ function isOutOfMemory(error: unknown): boolean {
       'message' in error && /out of memory/i.test(String((error as {message?: unknown}).message)));
 }
 
-/** A borrowed finished animation frame. It remains valid until its drain/flush iterator advances. */
+/**
+ * A borrowed finished frame. A frame from `drain()` or `flush()` remains valid until its iterator advances; a frame
+ * from `denoise()` remains valid until the next `denoise()`, `push()`, `flush()` or `dispose()` call.
+ */
 export class TemporalFrame {
   /** Push index within this denoiser, starting at zero. */
   readonly index!: number;
@@ -163,6 +166,8 @@ export class TemporalDenoiser {
   private nextWindow = 0;
   private nextOutput = 0;
   private finished: TemporalFrame[] = [];
+  /** The frame `denoise()` returned, released by the next denoise, push, flush or dispose. */
+  private lent?: TemporalFrame;
   private disposed = false;
   private flushing = false;
   private pushing = false;
@@ -262,13 +267,33 @@ export class TemporalDenoiser {
   }
 
   /**
+   * Runs the whole temporal pipeline for one interactive frame and returns it: captures the converged render into
+   * history, applies the spatial `denoiser` and preview TAA. This is more than the `denoiser` option, which is only
+   * the spatial filter. The frame is borrowed until the next `denoise()`, `push()`, `flush()` or `dispose()` call,
+   * which releases it; `cut()` and `drain()` leave it valid. Frames pushed earlier and not drained are released
+   * first. Throws in offline mode, where output trails input (use `push()` and `drain()`), and while a push or
+   * flush is active.
+   */
+  async denoise(render: Render): Promise<TemporalFrame> {
+    this.assertAlive();
+    if (this.options.mode !== 'interactive') throw new Error('denoise() is available only in interactive mode; use push() and drain() in offline mode.');
+    if (this.pushing || this.flushing) throw new Error('Cannot denoise while a push or flush is active.');
+    for await (const stale of this.drain()) void stale;
+    await this.push(render);
+    const frame = this.finished.shift();
+    if (!frame) throw new Error('The interactive temporal push produced no frame.');
+    return this.lent = frame;
+  }
+
+  /**
    * Captures the current accumulation from a completed Render.converge() call.
-   * Resolves after its GPU capture has been submitted.
+   * Resolves after its GPU capture has been submitted. In interactive mode, prefer `denoise()`.
    */
   async push(render: Render) {
     this.assertAlive();
     if (this.flushing) throw new Error('Cannot push while flush is active.');
     if (this.pushing) throw new Error('A temporal push is already active.');
+    this.releaseLent();
     this.pushing = true;
     try {
       await this.engine.init();
@@ -367,7 +392,7 @@ export class TemporalDenoiser {
     } finally { this.pushing = false; }
   }
 
-  /** Yields every currently finished frame in order. */
+  /** Yields every currently finished frame in order. In interactive mode, prefer `denoise()`. */
   async *drain(): AsyncGenerator<TemporalFrame> {
     this.assertAlive();
     while (this.finished.length) {
@@ -376,10 +401,11 @@ export class TemporalDenoiser {
     }
   }
 
-  /** Finishes the shot with truncated future windows, yields it, then resets history. */
+  /** Finishes the shot with truncated future windows, yields it, then resets history. In interactive mode, prefer `denoise()`. */
   async *flush(): AsyncGenerator<TemporalFrame> {
     this.assertAlive();
     if (this.pushing) throw new Error('Cannot flush while a push is active.');
+    this.releaseLent();
     this.flushing = true;
     try {
       while (this.finished.length || this.nextOutput < this.frames) {
@@ -397,7 +423,7 @@ export class TemporalDenoiser {
   /** Releases GPU history and the spatial denoiser. Safe to repeat. */
   dispose() {
     if (this.disposed) return;
-    this.disposed = true; this.detachRender?.();
+    this.disposed = true; this.detachRender?.(); this.releaseLent();
     for (const frame of this.finished) frame._release(); this.finished.length = 0;
     for (const buffer of this.accumulated.values()) buffer.destroy(); this.accumulated.clear();
     for (const buffer of this.spatialOutputs.values()) buffer.destroy(); this.spatialOutputs.clear();
@@ -407,6 +433,7 @@ export class TemporalDenoiser {
     this.releaseResources(); this.replay.dispose();
   }
 
+  private releaseLent() { this.lent?._release(); this.lent = undefined; }
   private assertAlive() { if (this.disposed) throw new Error('Temporal denoiser is disposed.'); }
   private revisionMaterialCapacity = 0;
   private async ensureResources(width: number, height: number, materialCount: number, samples: number) {
