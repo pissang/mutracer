@@ -56,6 +56,10 @@ export class TemporalPreview {
     this.render.maxSamples = config.samples;
     this.render.bounces = config.bounces;
     this.render.radianceCache = config.radianceCache;
+    // Match the first step so preparation compiles the shaders it uses.
+    this.render.samplingPattern = config.samplingPattern;
+    this.render.clamping = config.clamping;
+    this.render.caustics = config.caustics;
     this.preparation = this.temporal!._prepareInteractive(this.render, {
       _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
       _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},
