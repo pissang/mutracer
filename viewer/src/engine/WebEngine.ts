@@ -2051,6 +2051,9 @@ export class WebEngine implements ViewerEngine {
     }
     const s = this.settings, resolution = this.temporalResolution;
     resolution.setMaxScale(s.previewMaxResolutionScale);
+    // Until a temporal frame is measured, size the history from the final render's sample time.
+    const final = this.final, sampleMs = final._gpuSampleTimeMs, canvas = this.engine.display.canvas;
+    resolution.estimate(sampleMs && sampleMs * canvas.width * canvas.height / (final.width * final.height));
     const atrous = s.denoise && s.denoiseWhileConverging && s.temporalDenoiser === 'atrous';
     const config: TemporalPreviewConfig = {
       resolutionScale: resolution.scale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
@@ -2072,6 +2075,7 @@ export class WebEngine implements ViewerEngine {
     this.temporalChange = motion.change;
     resolution.setMoving(motion.moving);
     if (!motion.moving) {
+      temporal.compile(config, now);
       if (this.temporalFrameOnCanvas && this.temporalHandoffDeadline === undefined) {
         this.temporalHandoffDeadline = now + TEMPORAL_HANDOFF_MAX_MS;
         this.captureTemporalHandoff();

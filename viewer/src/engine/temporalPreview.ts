@@ -16,6 +16,8 @@ export interface TemporalPreviewConfig {
   taa?: boolean;
 }
 
+const COMPILE_RECHECK_MS = 500;
+
 /**
  * Interactive-mode temporal denoising for camera and scene motion. Each step
  * converges a fixed-resolution render, pushes it into a past-only history and
@@ -30,6 +32,9 @@ export class TemporalPreview {
   private running = false;
   private cutPending = false;
   private preparation?: Promise<void>;
+  /** Scene revision and settings whose shaders were last found compiled, and when. */
+  private compiled = '';
+  private compiledAt = 0;
   private disposed = false;
 
   constructor(private readonly engine: Engine, private readonly onPresented?: () => void) {
@@ -54,12 +59,10 @@ export class TemporalPreview {
     this.restart(config, shot);
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
-    this.render.bounces = config.bounces;
     this.render.radianceCache = config.radianceCache;
     // Match the first step so preparation compiles the shaders it uses.
-    this.render.samplingPattern = config.samplingPattern;
-    this.render.clamping = config.clamping;
-    this.render.caustics = config.caustics;
+    this.apply(config);
+    this.cutPending = false;
     this.preparation = this.temporal!._prepareInteractive(this.render, {
       _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
       _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},
@@ -83,17 +86,14 @@ export class TemporalPreview {
     canPresent?: () => boolean, onComplete?: () => Promise<void>): Promise<boolean> {
     if (this.running || this.preparation || this.disposed || !this.temporal) return false;
     const temporal = this.temporal;
-    if (this.cutPending || this.render.bounces !== config.bounces) {
+    this.apply(config);
+    if (this.cutPending) {
       temporal.cut();
       this.cutPending = false;
     }
     this.running = true;
     try {
       const render = this.render;
-      render.bounces = config.bounces;
-      render.samplingPattern = config.samplingPattern;
-      render.clamping = config.clamping;
-      render.caustics = config.caustics;
       // Independent sequences let the history average noise across frames.
       await render._submitTemporalSamples(config.samples, this.frame++ * config.samples);
       let shown = false;
@@ -126,6 +126,20 @@ export class TemporalPreview {
     }
   }
 
+  /**
+   * Compiles the shaders for a newly committed scene or changed settings while
+   * idle, so the next motion does not wait for them.
+   */
+  compile(config: TemporalPreviewConfig, now = performance.now()) {
+    if (this.running || this.preparation || this.disposed || !this.temporal) return;
+    const key = this.compileKey(config);
+    // Material-graph upgrades replace shader variants without a scene change.
+    if (key === this.compiled && now - this.compiledAt < COMPILE_RECHECK_MS) return;
+    this.apply(config);
+    this.compiledAt = now;
+    this.compiled = this.render._compileSampling() ? '' : key;
+  }
+
   /** Starts a new history at a known camera or scene jump, keeping prepared resources. */
   cut() { this.cutPending = true; }
 
@@ -144,6 +158,20 @@ export class TemporalPreview {
     this.render.dispose();
   }
 
+  private apply(config: TemporalPreviewConfig) {
+    const render = this.render;
+    // A bounce change starts a new history.
+    if (render.bounces !== config.bounces) this.cutPending = true;
+    render.bounces = config.bounces;
+    render.samplingPattern = config.samplingPattern;
+    render.clamping = config.clamping;
+    render.caustics = config.caustics;
+  }
+
+  private compileKey(config: TemporalPreviewConfig) {
+    return JSON.stringify([this.engine._inputs.scene, config.bounces, config.samplingPattern, config.caustics]);
+  }
+
   private restart({denoiser, taa}: TemporalPreviewConfig, shot: string) {
     this.reset();
     this.temporal = new TemporalDenoiser(this.engine, {
@@ -151,5 +179,6 @@ export class TemporalPreview {
     });
     this.temporal.attach(this.render);
     this.shot = shot;
+    this.compiled = '';
   }
 }

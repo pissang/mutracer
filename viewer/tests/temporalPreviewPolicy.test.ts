@@ -34,6 +34,43 @@ it('requires consecutive over-budget frames and caps downshifts per interaction'
   expect(resolution.scale).toBe(.125);
 });
 
+it('moves frames far over budget straight to the tier predicted to fit', () => {
+  const resolution = new TemporalPreviewResolution();
+  resolution.setMaxScale(1);
+  resolution.setMoving(true);
+  frames(resolution, 190);
+  expect(resolution.scale).toBe(1);
+  frames(resolution, 156);
+  expect(resolution.scale).toBe(.5);
+
+  const slow = new TemporalPreviewResolution();
+  slow.setMaxScale(1);
+  slow.setMoving(true);
+  frames(slow, 400, 400);
+  expect(slow.scale).toBe(.35);
+  frames(slow, 130);
+  expect(slow.scale).toBe(.35);
+});
+
+it('starts at the tier estimated from a final-render sample until a frame is measured', () => {
+  const resolution = new TemporalPreviewResolution();
+  resolution.setMaxScale(1);
+  resolution.estimate(128);
+  expect(resolution.scale).toBe(.5);
+  resolution.estimate(56);
+  expect(resolution.scale).toBe(1);
+  resolution.estimate(undefined);
+  expect(resolution.scale).toBe(1);
+  resolution.estimate(1000);
+  resolution.setMoving(true);
+  frames(resolution, 20);
+  resolution.estimate(56);
+  expect(resolution.scale).toBe(.25);
+  resolution.setMaxScale(.8);
+  resolution.estimate(56);
+  expect(resolution.scale).toBe(.8);
+});
+
 it('uses recent sustained headroom to move up one tier when motion starts again', () => {
   const resolution = new TemporalPreviewResolution();
   resolution.setMoving(true);
