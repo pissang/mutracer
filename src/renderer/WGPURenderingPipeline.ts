@@ -636,11 +636,11 @@ if (oidnRadiancePeak(rgba.rgb) > 8.0) {
 out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
 `
     }));
-    pass.setOutputParams({color: {channels: 4}});
-    pass.setSize(renderWidth, renderHeight);
+    pass.setOutputParams({color: {channels: 4}}); pass.setSize(renderWidth, renderHeight);
     pass.setUniform('imageSize', [renderWidth, renderHeight]);
     pass.setUniform('useCaustic', +!!caustic);
-    const output = scratch.get('OIDN HDR color buffer', () => new WGPUScratchBuffer(device)).get(renderWidth * renderHeight * 16, true);
+    // A temporal frame can compose while a render's denoise still reads its own input.
+    const output = scratch.get(temporal ? 'Temporal OIDN HDR color buffer' : 'OIDN HDR color buffer', () => new WGPUScratchBuffer(device)).get(renderWidth * renderHeight * 16, true);
     const encoder = device.createCommandEncoder({label: 'Guard OIDN HDR highlights'});
     pass.createPass(encoder, {
       resolved: {texture: getFrameInput('color'), channels: 4},

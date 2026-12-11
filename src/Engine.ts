@@ -708,7 +708,7 @@ export default class Engine {
   /** @internal */ _isPresented(target: RenderTarget | undefined) { return !!target && this._presented === target; }
   /** @internal */ _present(target: RenderTarget) { target.activate(); target.present(); this._presented = target; }
   /** @internal */ _notifyError(value: unknown): Error {
-    const error = value instanceof Error ? value : new Error(String(value));
+    const error = value instanceof Error ? value : new Error(typeof (value as {message?: unknown})?.message === 'string' ? (value as {message: string}).message : String(value));
     if (!this._loggedErrorMessages.has(error.message)) { this._loggedErrorMessages.add(error.message); console.error(`Path tracing failed: ${error.message}`, error); }
     if (!this._reportedErrors.has(error)) { this._reportedErrors.add(error); this._events.emit('error', error); }
     return error;
