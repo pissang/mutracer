@@ -86,6 +86,37 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
 });
 
 
+it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame unless it was cancelled: %s', async invalidation => {
+  const {engine} = renderFixture({backend: 'webgpu'});
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
+  const started = Promise.withResolvers<void>();
+  const failure = Promise.withResolvers<void>();
+  const prepare = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
+  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockImplementation(() => {
+    started.resolve();
+    return failure.promise;
+  });
+  try {
+    await preview.prepare(config);
+    const pending = preview.step(config);
+    await started.promise;
+    if (invalidation === 'cut') preview.cut();
+    else if (invalidation === 'reset') preview.reset();
+    else if (invalidation === 'dispose') preview.dispose();
+    const error = new Error('GPU validation failed');
+    failure.reject(error);
+    if (invalidation === 'none' || invalidation === 'cut') await expect(pending).rejects.toBe(error);
+    else await expect(pending).resolves.toBe(false);
+    expect(preview.busy).toBe(false);
+  } finally {
+    for (const spy of [prepare, push]) spy.mockRestore();
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
 it('cuts history when the preview bounce count changes without preparing a new filter', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);

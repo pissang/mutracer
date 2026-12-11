@@ -92,18 +92,19 @@ export class TemporalPreview {
       this.cutPending = false;
     }
     this.running = true;
+    const shot = this.shot;
     try {
       const render = this.render;
       // Independent sequences let the history average noise across frames.
       await render._submitTemporalSamples(config.samples, this.frame++ * config.samples);
       let shown = false;
-      if (!this.disposed && !this.cutPending && this.shot) {
+      if (this.current(shot) && !this.cutPending) {
         stage?.('temporal');
         if (stage) temporal._onSpatialStage = stage;
         await temporal.push(render);
         for await (const frame of temporal.drain()) {
           if (this.disposed) break;
-          if (this.cutPending || !this.shot || canPresent?.() === false) continue;
+          if (this.cutPending || !this.current(shot) || canPresent?.() === false) continue;
           stage?.('present');
           if (this.engine.display.present(frame)) {
             shown = true;
@@ -117,14 +118,19 @@ export class TemporalPreview {
       if (shown && onComplete) await onComplete();
       return shown;
     } catch (error) {
-      if (this.disposed || this.cutPending || !this.shot) return false;
+      // Disposal or a new history cancels the frame; a cut only restarts the
+      // history at the next frame, so errors during it still surface.
+      if (!this.current(shot)) return false;
       throw error;
     } finally {
       if (stage) temporal._onSpatialStage = undefined;
       this.running = false;
-      if (!this.shot) this.reset();
+      if (!this.current(shot)) this.reset();
     }
   }
+
+  /** Whether a frame started for `shot` still belongs to the live history. */
+  private current(shot: string) { return !this.disposed && !!shot && this.shot === shot; }
 
   /**
    * Compiles the shaders for a newly committed scene or changed settings while
