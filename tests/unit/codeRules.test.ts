@@ -172,7 +172,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/api/abi.rs': 3403,
     'native/host/src/lib.rs': 2938,
     'src/renderer/WGPURenderingPipeline.ts': 2032,
-    'native/src/scene-core.ts': 2130,
+    'native/src/scene-core.ts': 2058,
     'native/host/src/scene_api/mod.rs': 1982,
     'src/renderer/glsl/chunks/openPbrBsdf.glsl.ts': 1774,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1774,

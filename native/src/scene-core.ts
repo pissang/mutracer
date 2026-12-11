@@ -9,10 +9,9 @@ import {preparationMark} from './preparation-profile.js';
 import {compactVertexLayout, packCompactVertices, packTriangleMaterials} from '../../src/renderer/compactVertices.js';
 import {hasStochasticCausticCaster,isCausticSpecular} from '../../src/renderer/caustics.js';
 import {nativeCausticTarget} from './caustics.js';
-import {packAovScene} from '../../src/renderer/aovScene.js';
 import {selectVisibleInstances} from '../../src/renderer/scenePreparation.js';
-import {AovPrimitiveCache} from '../../src/renderer/AovPrimitiveCache.js';
-import {AovHistory} from '../../src/renderer/aov.js';
+import {aovPacket, releaseAovPackets} from './scene-aov.js';
+import type {HardwareGeometry, HardwareScene, PreparedScene} from './hardware-scene.js';
 import {decodeCamera} from './camera-core.js';
 /// <reference lib="esnext" />
 /// <reference path="./browser-types.d.ts" />
@@ -335,7 +334,7 @@ export function discardSceneUpdates(token: number): void {
   pendingGeometry.delete(token); transformStages.delete(token); geometryStages.delete(token);
 }
 export function releaseSceneParameters(token: number): Uint8Array {
-  releaseGraphFallbacks(token);releaseCompactKernel(token); aovCaches.delete(token); releaseNativeScene(token); releaseGeometryKernelHints(token); sceneConfigurations.delete(token); retainedScenes.delete(token); pendingLighting.delete(token); pendingTransforms.delete(token); pendingGeometryAppends.delete(token); pendingGeometry.delete(token); pendingBuilds.delete(token); transformStages.delete(token); geometryStages.delete(token);
+  releaseGraphFallbacks(token);releaseCompactKernel(token); releaseAovPackets(token); releaseNativeScene(token); releaseGeometryKernelHints(token); sceneConfigurations.delete(token); retainedScenes.delete(token); pendingLighting.delete(token); pendingTransforms.delete(token); pendingGeometryAppends.delete(token); pendingGeometry.delete(token); pendingBuilds.delete(token); transformStages.delete(token); geometryStages.delete(token);
   return new Uint8Array(16);
 }
 // Version 1: source material index and seven scalar parameters. Maps, emission,
@@ -460,7 +459,6 @@ export function sceneParameters(bytes: Uint8Array): Uint8Array {
   catch (error) { return sceneErrorPacket(ERROR_CODE.MATERIAL, error);}
 }
 type DecodedScene = ReturnType<typeof decodeScene>;
-type PreparedScene = ReturnType<typeof prepareSceneMeshes<MeshState>>;
 function buildSceneParameters(bytes: Uint8Array, token = 0): Uint8Array {
   const input = decodeScene(bytes, token), build = prepareSceneSources(input);
   for (const job of build.jobs) setGeometryBvh(job.geometry, buildBLAS(job.bvhGeometry, job.displacementScale, job.ranges));
@@ -848,8 +846,6 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   return packet;
 }
 
-interface HardwareGeometry {opaque: boolean; indexOffset: number; indexCount: number; vertexOffset: number; vertexCount: number; procedural: boolean; dynamic: boolean; boundsOffset: number}
-interface HardwareScene {geometries: HardwareGeometry[]; records: Uint32Array; bounds: Float32Array}
 function linearTlas(instances: MeshInstances, hardware: HardwareScene): FlattendBVH {
   return {buffer: new ArrayBuffer(0), maxDepth: 0,
     instancesBuffer: packLinearInstances(instances, hardware.geometries.map(g => g.indexOffset / 3),
@@ -2035,11 +2031,6 @@ export function geometryKernelReference(bytes: Uint8Array, withBounds: number): 
   return encodeGeometryKernelHints(hints,counts);
 }
 
-// Per-retained-scene identity data; camera and rigid transforms do not change
-// primitive correspondence or geometry content signatures.
-const aovCaches = new Map<number, {primitives: AovPrimitiveCache;
-  signatures: Map<Geometry, {version: number; topology: number; value: Uint32Array}>;
-  hardware?: HardwareScene; hardwareIds?: Uint32Array}>();
 /** Snapshot current stable identities and transforms for an independent AOV target. */
 export function sceneAovParameters(bytes: Uint8Array, token: number): Uint8Array {
   try {
@@ -2048,71 +2039,8 @@ export function sceneAovParameters(bytes: Uint8Array, token: number): Uint8Array
     const u=new Uint32Array(bytes.buffer,bytes.byteOffset,2);
     const camera=decodeCamera(bytes.subarray(8,136));
     const raster=readRasterWindow(bytes,136,u[0],u[1]);
-    const capturePositions=bytes.byteLength===140 || bytes.byteLength===156;
-    let cache=aovCaches.get(token);
-    if(!cache){cache={primitives:new AovPrimitiveCache(),signatures:new Map()};aovCaches.set(token,cache);}
-    let primitiveIds: Uint32Array;
-    if(state.hardware){
-      if(cache.hardware!==state.hardware || !cache.hardwareIds){
-        cache.hardware=state.hardware;
-        cache.hardwareIds=new Uint32Array(state.prepared.geometries.reduce((n,g)=>n+g.indexArray.length,0)/3);
-        for(const geometry of state.hardware.geometries){
-          for(let t=0;t<geometry.indexCount/3;t++)cache.hardwareIds[geometry.indexOffset/3+t]=t;
-        }
-      }
-      primitiveIds=cache.hardwareIds;
-    } else {
-      primitiveIds=cache.primitives.get({blases:state.blases,geometries:state.prepared.geometries},state.tlas);
-    }
-    const packed=packAovScene({...state.prepared, instances:state.instances, blases:state.blases},state.tlas,camera,u[0],u[1],new AovHistory(),primitiveIds,true,
-      raster && windowProjection(camera,raster));
-    const words=packed.words, floats=new Float32Array(words.buffer);
-    floats.set(packed.frame.viewProjection);
-    // Content revisions survive full publications. Hash shared geometry once,
-    // even when one mesh contributes many linear or packed instances.
-    const geometrySignatures=cache.signatures;
-    const currentGeometries=new Set(state.meshes.map(mesh=>mesh.geometry));
-    for(const geometry of geometrySignatures.keys())if(!currentGeometries.has(geometry))geometrySignatures.delete(geometry);
-    const objectSignatures=new Map<number,Uint32Array>();
-    for(const mesh of state.meshes){
-      let cached=geometrySignatures.get(mesh.geometry);
-      if(!cached || cached.version!==mesh.geometry.version || cached.topology!==mesh.geometry.topologyVersion){
-        let topology=2166136261,vertices=2166136261;
-        for(const value of mesh.geometry.indexArray)topology=Math.imul(topology^value,16777619)>>>0;
-        const position=new Float32Array(mesh.geometry.position.array);
-        for(const value of new Uint32Array(position.buffer))vertices=Math.imul(vertices^value,16777619)>>>0;
-        cached={version:mesh.geometry.version,topology:mesh.geometry.topologyVersion,value:new Uint32Array([topology,vertices,position.length])};
-        geometrySignatures.set(mesh.geometry,cached);
-      }
-      objectSignatures.set(mesh.aovId,cached.value);
-    }
-    // Retain one local-space vertex snapshot per geometry for motion-enabled renders.
-    const positions=new Map<number,Float32Array>();
-    const geometryOffsets=new Map<Geometry,number>();
-    const objectOffsets=new Map<number,number>();
-    let packetWords=words.length;
-    if(capturePositions)for(const mesh of state.meshes){
-      let offset=geometryOffsets.get(mesh.geometry);
-      if(offset===undefined){
-        offset=packetWords;
-        const vertices=mesh.geometry.position.array;
-        positions.set(offset,new Float32Array(vertices));
-        packetWords+=vertices.length;
-        geometryOffsets.set(mesh.geometry,offset);
-      }
-      objectOffsets.set(mesh.aovId,offset);
-    }
-    words[19]=words.length;
-    for(let i=0;i<packed.frame.instances.length;i++) {
-      const instance=packed.frame.instances[i],offset=52+i*24;
-      floats.set(instance.transform,offset+4);
-      words.set(objectSignatures.get(instance.object)!,offset+20);
-      words[offset+23]=objectOffsets.get(instance.object)??0;
-    }
-    const result=new Uint32Array(4+packetWords);result.set([1,packetWords,0,0]);result.set(words,4);
-    const data=new Float32Array(result.buffer);
-    for(const [offset,vertices] of positions)data.set(vertices,4+offset);
-    return new Uint8Array(result.buffer);
+    const projection=raster ? windowProjection(camera,raster) : camera.getProjectionMatrix(u[0]/u[1]);
+    return aovPacket(state,token,camera,u[0],u[1],projection,bytes.byteLength===140 || bytes.byteLength===156);
   }catch(error){return sceneErrorPacket(ERROR_CODE.CONFIGURE,error);}
 }
 
