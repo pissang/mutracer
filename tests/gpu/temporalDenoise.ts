@@ -59,6 +59,7 @@ async function run() {
     await warm._prepareInteractive(warmRender);
     const warmPlan = warm.plan;
     check(warmPlan && warmRender.samples === 0, 'Preparation must allocate history without sampling');
+    check(!warmRender._compileSampling(), 'Preparation must compile the sampling shaders');
     await warmRender.converge({samples: 1});
     await warm.push(warmRender);
     check(warm.plan === warmPlan, 'First push rebuilt the prepared history');

@@ -217,6 +217,8 @@ export interface RenderPasses {
   /** Discard accumulated samples and any asynchronous denoise output. */
   restartSamples(): void;
   trace(camera: Camera, maxSamples: number): boolean;
+  /** Start or poll compilation of the sampling shaders without sampling; true while compiling. Absent on WebGL. */
+  prepareTrace?(camera: Camera): boolean;
   drawPostProcess(): void;
   /** Apply display-only passes to the last composed image; absent on WebGL. */
   applyPostProcesses?(passes: readonly PostProcess[], render: Render, options?: readonly import('../Display.js').PostProcessOptions[], crop?: OutputCrop): void;

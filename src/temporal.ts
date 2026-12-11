@@ -3,6 +3,7 @@
 import Engine from './Engine.js';
 import type {DisplaySettings} from './Display.js';
 import Render, {type Denoiser} from './Render.js';
+import type Camera from './scene/Camera.js';
 import {interactiveOIDNPriority, type OIDNFilterOptions} from './oidnOptions.js';
 import {mat4} from './math.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
@@ -253,7 +254,11 @@ export class TemporalDenoiser {
     this.pushing = true;
     try {
       const {width, height} = render._temporalCaptureSize();
-      await this.ensureResources(width, height, this.engine._temporalMaterialRevisionEntries.length, render.maxSamples);
+      // Compile the render's sampling shaders as well, so the first push does not wait on them.
+      const compile = async () => { while (!this.disposed && render._compileSampling()) await new Promise(resolve => setTimeout(resolve, 16)); };
+      await Promise.all([this.ensureResources(width, height, this.engine._temporalMaterialRevisionEntries.length, render.maxSamples), compile()]);
+      // A camera move during preparation leaves the replay to the first push.
+      if (!this.replay) await this.createReplay(render).catch(() => {});
     } finally {
       this.pushing = false;
     }
@@ -276,6 +281,7 @@ export class TemporalDenoiser {
       if (this.options.taa && render.region) throw new Error('Preview TAA requires a full-frame render.');
       if (!render.converged) throw new Error('Temporal push requires a converged render.');
       if (this.finished.length >= TEMPORAL_MAX_FINISHED) throw new Error('Too many finished temporal frames are waiting; drain output before pushing.');
+      if (this.replay && !this.frames && (render.width !== this.replay.width || render.height !== this.replay.height)) { this.replay.dispose(); this.replay = undefined; }
       if (this.replay && (render.width !== this.replay.width || render.height !== this.replay.height)) {
         throw new Error('Temporal frame dimensions changed within a shot.');
       }
@@ -295,13 +301,7 @@ export class TemporalDenoiser {
       if (captureWidth !== this.history!.width || captureHeight !== this.history!.height) {
         throw new Error('Temporal frame dimensions changed within a shot.');
       }
-      if (!this.replay) {
-        const replay = render._createTemporalReplay();
-        try {
-          await replay.converge({samples: 1, camera: metadata.camera});
-          this.replay = replay;
-        } catch (error) { replay.dispose(); throw error; }
-      }
+      if (!this.replay) await this.createReplay(render, metadata.camera);
       const direct = metadata as typeof metadata & {projection?: number[]; viewProjection?: number[]; apertureRadius?: number; focusDistance?: number};
       const targetCamera = metadata.targetCamera ?? metadata.camera;
       if (this.taa && usesPreviewTaa(metadata.samples) && !metadata.jitter) throw new Error('Converge the attached render before capturing a TAA frame.');
@@ -428,6 +428,11 @@ export class TemporalDenoiser {
     this.releaseResources(); this.replay?.dispose(); this.replay = undefined;
   }
 
+  /** Creates the presentation target; one converged sample readies its composition. */
+  private async createReplay(render: Render, camera?: Camera) {
+    const replay = render._createTemporalReplay();
+    try { await replay.converge({samples: 1, camera}); this.replay = replay; } catch (error) { replay.dispose(); throw error; }
+  }
   private assertAlive() { if (this.disposed) throw new Error('Temporal denoiser is disposed.'); }
   private revisionMaterialCapacity = 0;
   private async ensureResources(width: number, height: number, materialCount: number, samples: number) {

@@ -831,25 +831,15 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 
   const aovResolution = () => execution?.aovResolution === 'display' ? {width: canvas.width, height: canvas.height} : undefined;
   const compactAov = () => !!aovResolution() && !!execution?.aovs?.every(kind => COMPACT_AOV_KINDS.includes(kind));
-  function trace(camera: Camera, maxSamples: number) {
-    applyTraceQuality();
-    // A call to draw means accumulation has been invalidated. Cancel OIDN
-    // before checking shader compilation: pipeline-affecting parameter changes
-    // otherwise leave the previous asynchronous denoise alive while resources
-    // and bind groups are being replaced.
-    cancelDenoise();
-
-    // Update the camera before compiling and sampling.
-    rayTracePass.setCamera(camera);
-    aovCamera = camera;
+  // Starts or polls installation of the sampling shaders for this camera; true while any is pending.
+  function compiling(camera: Camera, offline: boolean) {
+    rayTracePass.setCamera(camera); aovCamera = camera;
     rayTracePass.updatePipeline();
     if(graphGeneration !== (rayTracePass.graphs?.generation ?? 0)) { graphGeneration = rayTracePass.graphs?.generation ?? 0; isFirstFrame = true; }
-    const pipelineError = rayTracePass.getPipelineError();
-    if (pipelineError) throw pipelineError;
-
+    const pipelineError = rayTracePass.getPipelineError(); if (pipelineError) throw pipelineError;
     // Keep polling installation, but submit no offline samples with the
     // preview's temporary constants or previous graph.
-    if (offlineSamplesPerBatch > 0) {
+    if (offline) {
       const graphs = rayTracePass.graphs;
       if (graphs.status === 'compiling') return true;
       if (graphs.status === 'failed') {
@@ -857,11 +847,20 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
         if (failure) throw new Error(`Material graph preparation failed: ${failure.message}`);
       }
     }
+    if (rayTracePass.isCompilingShader() || !rayTracePass.isPipelineReady()) return true;
+    return !skipAovs && !!execution?.aovs?.length && !rayTracePass.prepareAovs(execution.aovs, compactAov());
+  }
 
+  function trace(camera: Camera, maxSamples: number) {
+    applyTraceQuality();
+    // A call to draw means accumulation has been invalidated. Cancel OIDN
+    // before checking shader compilation: pipeline-affecting parameter changes
+    // otherwise leave the previous asynchronous denoise alive while resources
+    // and bind groups are being replaced.
+    cancelDenoise();
     // Waiting for a shader is not an input change: this render's samples and
     // complete image stay valid, and only Render's restart discards them.
-    if (rayTracePass.isCompilingShader() || !rayTracePass.isPipelineReady()) return true;
-    if (!skipAovs && execution?.aovs?.length && !rayTracePass.prepareAovs(execution.aovs, compactAov())) return true;
+    if (compiling(camera, offlineSamplesPerBatch > 0)) return true;
 
     const resetAccumulation = isFirstFrame;
     if (resetAccumulation) aov.reset();
@@ -1751,6 +1750,7 @@ width: renderWidth, height: renderHeight,
       if (presentationTexture) displayPostProcess.run(presentationTexture, passes, render, canvas, options, crop);
     },
     trace,
+    prepareTrace(camera) { applyTraceQuality(); return compiling(camera, true); },
     drawPostProcess() {
       const resolve = postProcessPending;
       postProcessPending = false;
