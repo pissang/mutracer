@@ -108,13 +108,29 @@ impl TemporalHandoff {
 mod tests {
     use super::*;
 
-    #[test]
-    fn temporal_handoff_matches_display_schedule() {
-        let schedule: serde_json::Value = serde_json::from_str(include_str!(
+    fn display_schedule() -> serde_json::Value {
+        serde_json::from_str(include_str!(
             "../../../../tests/fixtures/display-schedule.json"
         ))
-        .unwrap();
-        for row in schedule["temporalHandoff"].as_array().unwrap() {
+        .unwrap()
+    }
+
+    #[test]
+    fn temporal_handoff_constants_match_display_schedule_contract() {
+        let contract = &display_schedule()["temporalContract"];
+        assert_eq!(
+            HANDOFF_DEADLINE,
+            Duration::from_millis(contract["handoffDeadlineMs"].as_u64().unwrap())
+        );
+        assert_eq!(
+            u64::from(HANDOFF_RAW_SAMPLES),
+            contract["handoffRawSamples"].as_u64().unwrap()
+        );
+    }
+
+    #[test]
+    fn temporal_handoff_matches_display_schedule() {
+        for row in display_schedule()["temporalHandoff"].as_array().unwrap() {
             let max_samples = row["maxSamples"].as_u64().unwrap() as u32;
             let mut input = HandoffInput {
                 complete: true,

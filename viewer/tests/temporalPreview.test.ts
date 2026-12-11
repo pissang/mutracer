@@ -2,7 +2,11 @@ import { expect, it, vi } from 'vitest';
 import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
 import schedule from '../../tests/fixtures/display-schedule.json';
 import { renderFixture } from '../../tests/helpers/renderPipeline';
-import { TemporalPreview, type TemporalPreviewConfig } from '../src/engine/temporalPreview';
+import { TEMPORAL_HISTORY_RADIUS, TemporalPreview, type TemporalPreviewConfig } from '../src/engine/temporalPreview';
+
+it('matches the native interactive history radius of the display schedule contract', () => {
+  expect(TEMPORAL_HISTORY_RADIUS).toBe(schedule.temporalContract.interactiveHistoryRadius);
+});
 
 it('replaces a resized history after preparation and disposes a pending history safely', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});

@@ -1,8 +1,10 @@
 import {expect, it, vi} from 'vitest';
 import schedule from '../../tests/fixtures/display-schedule.json';
 import {
-  HANDOFF_DEADLINE_MS, HANDOFF_FADE_MS, TemporalHandoff, type HandoffFrame,
+  HANDOFF_DEADLINE_MS, HANDOFF_FADE_MS, HANDOFF_RAW_SAMPLES, TemporalHandoff, type HandoffFrame,
 } from '../src/engine/temporalHandoff';
+
+const contract = schedule.temporalContract;
 
 interface FakeRender { frame: HandoffFrame }
 interface Snapshot { id: string }
@@ -44,6 +46,11 @@ function hold(f: ReturnType<typeof fixture>) {
   expect(f.handoff.waiting).toBe(true);
 }
 
+it('matches the native handoff constants of the display schedule contract', () => {
+  expect(HANDOFF_DEADLINE_MS).toBe(contract.handoffDeadlineMs);
+  expect(HANDOFF_RAW_SAMPLES).toBe(contract.handoffRawSamples);
+});
+
 it.each(schedule.temporalHandoff)('$name', row => {
   const f = fixture({filter: row.filter, denoise: row.denoise ?? true, maxSamples: row.maxSamples});
   hold(f);
@@ -53,7 +60,7 @@ it.each(schedule.temporalHandoff)('$name', row => {
     if (event === 'two') frame.samples = 2;
     if (event === 'three') frame.samples = 3;
     if (event === 'four') frame.samples = 4;
-    if (event.endsWith('Timeout') || event === 'timeout') f.setTime(HANDOFF_DEADLINE_MS);
+    if (event.endsWith('Timeout') || event === 'timeout') f.setTime(contract.handoffDeadlineMs);
     if (event === 'staleTimeout') frame.complete = false;
     if (event === 'complete') frame.complete = true;
     if (event === 'finished') frame.finished = true;

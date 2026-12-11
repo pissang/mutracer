@@ -17,6 +17,8 @@ export interface TemporalPreviewConfig {
 }
 
 const COMPILE_RECHECK_MS = 500;
+/** Interactive history radius, matched by the native preview through the display schedule contract. */
+export const TEMPORAL_HISTORY_RADIUS = 5;
 
 /**
  * idle: no history. preparing: allocating and compiling a history. ready: a
@@ -235,7 +237,7 @@ export class TemporalPreview {
   private restart({denoiser, taa}: TemporalPreviewConfig, shot: HistoryShot) {
     this.reset();
     this.temporal = new TemporalDenoiser(this.engine, {
-      mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser, taa,
+      mode: 'interactive', historyRadius: TEMPORAL_HISTORY_RADIUS, postRadius: 0, stabilizeSparkle: false, denoiser, taa,
     });
     this.temporal.attach(this.render);
     this.shot = shot;

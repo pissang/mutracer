@@ -437,3 +437,20 @@ fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
         mapped_at_creation: false,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn interactive_history_radius_matches_display_schedule_contract() {
+        let schedule: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/display-schedule.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            u64::from(super::RADIUS),
+            schedule["temporalContract"]["interactiveHistoryRadius"]
+                .as_u64()
+                .unwrap()
+        );
+    }
+}
