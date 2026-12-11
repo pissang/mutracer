@@ -256,6 +256,12 @@ pub(super) fn loop_status(status: RenderStatus, previewing: bool) -> RenderLoopS
     }
 }
 
+#[derive(Clone, Copy)]
+enum TemporalHandoff {
+    Preview,
+    Waiting(Instant),
+}
+
 type StatusListener = Arc<Mutex<dyn FnMut(RenderLoopStatus, RenderLoopStatus) + Send>>;
 type SampleListener = Arc<Mutex<dyn FnMut(&SampleEvent) + Send>>;
 #[derive(Default)]
@@ -341,6 +347,7 @@ pub struct RenderLoop {
     /// Render whose next presentation waits for a complete preview frame.
     preview_frame_owner: Option<u64>,
     presented: Option<u64>,
+    temporal_handoff: Option<TemporalHandoff>,
     finished_image: Option<ImageState>,
     last_presented: Option<super::Presented>,
     presentations: u64,
@@ -449,6 +456,7 @@ impl RenderLoop {
             shared,
             preview_frame_owner: None,
             presented: None,
+            temporal_handoff: None,
             finished_image: None,
             last_presented: None,
             presentations: 0,
@@ -575,6 +583,15 @@ impl RenderLoop {
         });
         if shown.is_some() {
             self.presented = shown;
+            self.temporal_handoff = self
+                .preview
+                .as_ref()
+                .filter(|preview| {
+                    shown == Some(preview.id())
+                        && self.display.settings().channel == super::Channel::Final
+                        && preview.temporal_preview_image() == Some(true)
+                })
+                .map(|_| TemporalHandoff::Preview);
         }
         Ok(shown)
     }
@@ -634,6 +651,7 @@ impl RenderLoop {
         self.engine.poll_device();
         let result = self.tick_inner();
         if result.is_err() {
+            self.temporal_handoff = None;
             self.set_status(RenderLoopStatus::Error);
         }
         self.engine.flush();
@@ -651,6 +669,7 @@ impl RenderLoop {
             }
             self.preview_frame_owner = None;
             self.presented = None;
+            self.temporal_handoff = None;
             self.finished_image = None;
             return Ok(self.set_status(RenderLoopStatus::Idle));
         }
@@ -729,6 +748,25 @@ impl RenderLoop {
             _ => self.final_render.clone(),
         };
         let current_is_final = current.id() == self.final_render.id();
+        if let Some(handoff) = self.temporal_handoff {
+            self.temporal_handoff = if self.display.settings().channel != super::Channel::Final
+                || self
+                    .preview
+                    .as_ref()
+                    .is_none_or(|p| p.temporal_preview_image().is_none())
+            {
+                None
+            } else if !current_is_final {
+                Some(TemporalHandoff::Preview)
+            } else {
+                Some(match handoff {
+                    TemporalHandoff::Preview => {
+                        TemporalHandoff::Waiting(Instant::now() + Duration::from_millis(350))
+                    }
+                    waiting => waiting,
+                })
+            };
+        }
         let idle = !changed && !self.policy.changing;
         if self.display.settings().channel != super::Channel::Motion {
             self.motion = None;
@@ -822,10 +860,15 @@ impl RenderLoop {
             current.display_complete(),
             current.fallback_id().is_some() && current.fallback_id() == preview_id,
         );
-        if waiting {
+        let holding_temporal = matches!(self.temporal_handoff, Some(TemporalHandoff::Waiting(deadline))
+            if !current.ready_for_temporal_handoff(Instant::now() >= deadline));
+        if waiting && !holding_temporal {
             self.preview_frame_owner = Some(current.id());
-        } else {
+        } else if !waiting && !holding_temporal {
             self.present(&current)?;
+        }
+        if refined == RenderStatus::Error {
+            self.temporal_handoff = None;
         }
         // Execution may already trace final samples while the display still shows
         // the preview; only a successful presentation transfers the image.
@@ -842,7 +885,7 @@ impl RenderLoop {
             && !changed
             && !self.policy.changing
             && current_is_final
-            && !previewing
+            && (!previewing || holding_temporal && !waiting)
             && self.can_refill()
         {
             self.refill_until = Some(Instant::now() + Duration::from_millis(16));
@@ -906,6 +949,7 @@ impl RenderLoop {
     pub fn converge(&mut self, mut options: ConvergeOptions) -> Result<ConvergeResult> {
         self.cancel_refill();
         self.preview_frame_owner = None;
+        self.temporal_handoff = None;
         let result = (|| {
             for sync in &self.syncs {
                 sync.lock().unwrap_or_else(|e| e.into_inner()).update();

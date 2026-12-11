@@ -30,6 +30,7 @@ afterEach(() => vi.restoreAllMocks());
 
 it.each(schedule.temporalHandoff)('$name', row => {
   const {viewer, final, present, setPresenter} = fixture(row.filter, row.maxSamples);
+  viewer.settings.denoise = row.denoise ?? true;
   const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
   for (const [index, event] of row.events.entries()) {
     if (event === 'filtered') final._denoisedSampleCount = 1;

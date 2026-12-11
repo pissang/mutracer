@@ -78,6 +78,7 @@
     {"name": "wait for the first filtered frame", "filter": true, "maxSamples": 16, "events": ["preview", "raw", "filtered"], "presented": [false, false, true]},
     {"name": "wait for four raw samples", "filter": false, "maxSamples": 16, "events": ["raw", "three", "four"], "presented": [false, false, true]},
     {"name": "honor a lower sample limit", "filter": false, "maxSamples": 2, "events": ["raw", "two"], "presented": [false, true]},
+    {"name": "allow a single raw sample when denoising is disabled", "denoise": false, "filter": false, "maxSamples": 1, "events": ["raw"], "presented": [true]},
     {"name": "release a complete render with multiple samples at the deadline", "filter": true, "maxSamples": 16, "events": ["raw", "timeout", "two"], "presented": [false, false, true]},
     {"name": "wait for denoising when one sample is configured", "filter": false, "maxSamples": 1, "events": ["raw", "timeout", "filtered"], "presented": [false, false, true]},
     {"name": "allow the terminal image if single-sample denoising fails", "filter": true, "maxSamples": 1, "events": ["timeout", "finished"], "presented": [false, true]},

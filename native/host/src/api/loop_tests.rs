@@ -8,6 +8,58 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[test]
+fn temporal_handoff_matches_display_schedule() {
+    let schedule: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/display-schedule.json"
+    ))
+    .unwrap();
+    for row in schedule["temporalHandoff"].as_array().unwrap() {
+        let max = row["maxSamples"].as_u64().unwrap() as u32;
+        let wait_for_denoise =
+            row["denoise"].as_bool().unwrap_or(true) && (row["filter"] == true || max == 1);
+        let mut samples = 1;
+        let (mut filtered, mut expired, mut finished) = (false, false, false);
+        let mut complete = true;
+        let mut presented = Vec::new();
+        for event in row["events"].as_array().unwrap() {
+            match event.as_str().unwrap() {
+                "raw" | "preview" => {}
+                "filtered" => filtered = true,
+                "two" => samples = 2,
+                "three" => samples = 3,
+                "four" => samples = 4,
+                "timeout" => expired = true,
+                "finished" => finished = true,
+                "staleTimeout" => {
+                    expired = true;
+                    complete = false;
+                }
+                "complete" => complete = true,
+                _ => panic!("Unknown temporal handoff event: {event}"),
+            }
+            presented.push(
+                event != "preview"
+                    && complete
+                    && super::render::temporal_handoff_ready(
+                        samples,
+                        max,
+                        wait_for_denoise,
+                        filtered,
+                        finished,
+                        expired,
+                    ),
+            );
+        }
+        assert_eq!(
+            serde_json::json!(presented),
+            row["presented"],
+            "{}",
+            row["name"]
+        );
+    }
+}
+
+#[test]
 fn shared_postprocess_loop_policy_matches_js() {
     let Ok(path) = std::env::var("MUTRACER_POSTPROCESS_SOURCES") else {
         return;

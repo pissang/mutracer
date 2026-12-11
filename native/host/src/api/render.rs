@@ -2154,6 +2154,21 @@ pub(super) fn flip_rows(data: &[f32], width: u32, height: u32) -> Vec<f32> {
 fn denoised_samples(render: &RenderState) -> u32 {
     render.denoise.denoised.as_ref().map_or(0, |d| d.0)
 }
+// Match the web viewer's temporal handoff. Keep a pending single raw sample
+// off the display even after the deadline.
+pub(super) fn temporal_handoff_ready(
+    samples: u32,
+    max_samples: u32,
+    wait_for_denoise: bool,
+    filtered: bool,
+    finished: bool,
+    expired: bool,
+) -> bool {
+    filtered
+        || (!wait_for_denoise && samples >= max_samples.min(4))
+        || (expired && (samples >= 2 || finished))
+}
+
 fn next_target(render: &RenderState) -> u32 {
     sample_target(
         render.denoise.options.as_ref().map(|o| o.schedule),
@@ -2832,6 +2847,31 @@ impl Render {
             }
         })
         .unwrap_or(0)
+    }
+    pub(super) fn temporal_preview_image(&self) -> Option<bool> {
+        self.get(|_, render| {
+            render.denoise.interactive.as_ref()?;
+            Some(denoised_samples(render) > 0)
+        })
+        .flatten()
+    }
+    pub(super) fn ready_for_temporal_handoff(&self, expired: bool) -> bool {
+        self.get(|state, render| {
+            readiness(state, self.id).presentable
+                && temporal_handoff_ready(
+                    render.captured,
+                    render.settings.max_samples,
+                    render.denoise.options.as_ref().is_some_and(|options| {
+                        options.schedule != DenoiseSchedule::Converged
+                            || render.settings.max_samples == 1
+                    }),
+                    denoised_samples(render) > 0
+                        || (render.jnlm.is_some() && !state.display.settings.hdr_output_enabled),
+                    render.status == RenderStatus::Finished,
+                    expired,
+                )
+        })
+        .unwrap_or(false)
     }
     pub(super) fn display_finished(&self) -> bool {
         self.get(|state, r| {
@@ -4765,8 +4805,28 @@ fn temporal_preview_reprojects_motion_and_hands_off_to_final() {
     assert!(filtered.data.iter().all(|value| value.is_finite()));
     assert!(filtered.data.chunks_exact(4).any(|pixel| pixel[3] > 0.));
 
+    // Commit a last camera edit as the user settles. Even if the fallback
+    // captures a raw sample for this pose, keep the last temporal image.
+    let held_image = engine.display().texture().unwrap();
+    let held_pixels = crate::display::read_image(&engine.inner.gpu, &held_image).unwrap();
+    let before_handoff = loop_.presentations();
+    camera.world_matrix[12] += 0.015;
+    engine.set_camera(Some(camera)).unwrap();
     moving.store(false, Ordering::Relaxed);
+    tick_until(&mut loop_, &|l| l.final_render().display_complete());
+    assert_eq!(loop_.final_render().samples(), 1);
+    assert_eq!(loop_.presentations(), before_handoff);
+    assert_eq!(
+        crate::display::read_image(&engine.inner.gpu, &engine.display().texture().unwrap())
+            .unwrap(),
+        held_pixels
+    );
     tick_until(&mut loop_, &|l| {
+        if l.presented_render()
+            .is_some_and(|r| r.id() == l.final_render().id())
+        {
+            assert!(l.last_presented().unwrap().samples >= 2);
+        }
         l.status() == RenderLoopStatus::Finished && !l.needs_tick()
     });
     assert_eq!(loop_.samples(), 3);
@@ -4774,6 +4834,31 @@ fn temporal_preview_reprojects_motion_and_hands_off_to_final() {
         loop_.presented_render().unwrap().id(),
         loop_.final_render().id()
     );
+
+    let final_render = loop_.final_render().clone();
+    final_render
+        .set_viewer_denoiser(Some(DenoiserOptions {
+            backend: DENOISE_OIDN_WEBGPU,
+            library: Some(
+                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../oidn/weights/rt_hdr_alb_nrm.tza"),
+            ),
+            schedule: DenoiseSchedule::Progressive,
+            max_tile_size: 0,
+        }))
+        .unwrap();
+    camera.world_matrix[12] += 0.015;
+    engine.set_camera(Some(camera)).unwrap();
+    moving.store(true, Ordering::Relaxed);
+    finish_preview(&mut loop_);
+
+    let before_handoff = loop_.presentations();
+    camera.world_matrix[12] += 0.015;
+    engine.set_camera(Some(camera)).unwrap();
+    moving.store(false, Ordering::Relaxed);
+    tick_until(&mut loop_, &|l| l.presentations() > before_handoff);
+    assert_eq!(loop_.presented_render().unwrap().id(), final_render.id());
+    assert!(final_render.diagnostics().unwrap().denoised_samples > 0);
     println!(
         "{reprojected} of {} pixels reused history after camera motion",
         second.len()
