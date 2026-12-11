@@ -17,8 +17,8 @@ import {jitteredProjection, usesPreviewTaa} from './renderer/previewJitter.js';
 import type {PreviewTaaGPU} from './renderer/WGPUPreviewTaa.js';
 import type {PreviewAtrousGPU} from './renderer/WGPUPreviewAtrous.js';
 import {createOIDNFilter, type OIDNFilter} from './oidn.js';
-import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
-import {hasEmissionStep} from './temporal/emission.js';
+import {historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
+import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporalFrame, type TemporalFrameMetadata} from './temporal/invalidation.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
 import {resolveInteractiveWindow, type ResolvedInteractiveWindow} from './temporal/interactiveWindow.js';
 import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
@@ -170,12 +170,7 @@ export class TemporalDenoiser {
   private deviceLost = false;
   private deviceGeneration?: number;
   private watchedDevice?: GPUDevice;
-  private previousOffset?: number;
-  private previousJittered?: boolean;
-  private previousFrameSequence?: number;
-  private previousScene?: Engine['scene'];
-  private previousCameraSource?: Engine['camera'];
-  private previousSceneRevision?: number;
+  private previousFrame?: PreviousTemporalFrame;
   private warnedOffset = false;
   private warnedBudget = false;
   private accumulated = new Map<number, GPUBuffer>();
@@ -183,8 +178,6 @@ export class TemporalDenoiser {
   private epoch = 0;
   private epochs: number[] = [];
   private lightingRevisions: number[] = [];
-  private previousEmissions?: Engine['_temporalEmissions'];
-  private emissionRevision = 0;
   private materialRevisionFrames = new Map<number,Map<number,number>>();
   private globalIndices: number[] = [];
   private sampleCounts: number[] = [];
@@ -298,7 +291,10 @@ export class TemporalDenoiser {
       const offline = this.activeOptions.mode === 'offline';
       const revisionEntries = auto ? this.engine._temporalMaterialRevisionEntries : [];
       const trackEmission = auto && this.interactiveWindow.trackEmission;
-      const emissions = trackEmission ? this.engine._temporalEmissions : undefined;
+      const current: TemporalFrameMetadata = {frameSequence: metadata.frameSequence, scene: metadata.scene,
+        cameraSource: metadata.cameraSource, sceneRevision: metadata.sceneRevision, lightingRevision: metadata.lightingRevision,
+        sampleSequenceOffset: metadata.sampleSequenceOffset, jittered: !!metadata.jitter,
+        emissions: trackEmission ? this.engine._temporalEmissions : undefined};
       await this.ensureResources(captureWidth, captureHeight, revisionEntries.length, metadata.samples);
       if (captureWidth !== this.history!.width || captureHeight !== this.history!.height) {
         throw new Error('Temporal frame dimensions changed within a shot.');
@@ -336,10 +332,8 @@ export class TemporalDenoiser {
           {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
           centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!},
           revisionEntries, input.reflection, input.centerRecords);
-        if (auto && this.activeOptions.mode === 'offline' && aovs.centerPosition && frame > 0 && this.activeOptions.historyRadius.max > 0 &&
-            this.previousFrameSequence === metadata.frameSequence - 1 && this.previousSceneRevision === metadata.sceneRevision &&
-            this.previousScene === metadata.scene && this.previousCameraSource === metadata.cameraSource &&
-            this.epochs[frame - 1] === this.epoch &&
+        if (auto && offline && aovs.centerPosition && this.activeOptions.historyRadius.max > 0 &&
+            continuesTemporalFrame(this.previousFrame, current) && this.epochs[frame - 1] === this.epoch &&
             await this.cameraCutCoverage(frame, aovs.centerPosition)) this.epoch++;
         if (this.activeOptions.denoiser?.type === 'custom' && this.activeOptions.denoiser.aovs?.length) {
           const copies: Partial<Record<import('./renderer/aov.js').AovKind, GPUBuffer>> = {};
@@ -354,33 +348,17 @@ export class TemporalDenoiser {
           this.engine.device!.queue.submit([encoder.finish()]); this.customAovs.set(frame, copies);
         }
       }, metadata.frameSequence, this.useAovRecords);
-      const jittered = !!metadata.jitter;
-      if (this.taa && this.previousJittered !== undefined && this.previousJittered !== jittered) this.epoch++;
-      this.previousJittered = jittered;
-      if (hasTemporalFrameGap(this.previousFrameSequence, metadata.frameSequence)) this.epoch++;
-      if (auto && this.previousScene !== undefined && metadata.scene !== this.previousScene) this.epoch++;
-      if (auto && this.previousSceneRevision !== undefined && metadata.sceneRevision !== this.previousSceneRevision) this.epoch++;
-      const emissionStep = emissions && this.previousEmissions && hasEmissionStep(this.previousEmissions, emissions);
-      if (auto && !offline && frame > 0 &&
-          (this.lightingRevisions[frame - 1] !== metadata.lightingRevision || emissionStep)) this.epoch++;
-      if (emissions) {
-        if (offline && emissionStep) this.emissionRevision++;
-        this.previousEmissions = emissions;
-      }
-      this.lightingRevisions[frame] = auto ? metadata.lightingRevision + this.emissionRevision : 0;
-      if (auto && this.previousCameraSource !== undefined && metadata.cameraSource !== this.previousCameraSource) this.epoch++;
-      if (this.previousOffset === metadata.sampleSequenceOffset && !this.warnedOffset) {
+      const invalidation = invalidateTemporalHistory(this.previousFrame, current, this.activeOptions);
+      if (invalidation.cut) this.epoch++;
+      this.previousFrame = invalidation.next;
+      this.lightingRevisions[frame] = invalidation.next.lightingRevision;
+      if (invalidation.repeatedOffset && !this.warnedOffset) {
         this.warnedOffset = true; console.warn('Consecutive temporal frames use the same sampleSequenceOffset; correlated noise will not average out.');
       }
-      this.previousOffset = metadata.sampleSequenceOffset;
       if(this.activeOptions.postRadius>0)this.materialRevisionFrames.set(frame,new Map(revisionEntries));
       this.frames++;
       this.globalIndices[frame] = this.pushIndex;
       this.pushIndex++;
-      this.previousFrameSequence = metadata.frameSequence;
-      this.previousScene = metadata.scene;
-      this.previousCameraSource = metadata.cameraSource;
-      this.previousSceneRevision = metadata.sceneRevision;
       this.epochs[frame] = this.epoch;
       this.sampleCounts[frame] = sampleCount;
       this.displaySettings[frame] = settings;
@@ -757,10 +735,8 @@ export class TemporalDenoiser {
   }
 
   private resetShot() {
-    this.previousJittered = undefined;
-    this.previousEmissions = undefined;
-    this.emissionRevision = 0;
-    this.frames = this.nextWindow = this.nextOutput = this.epoch = 0; this.epochs.length = 0; this.lightingRevisions.length = 0; this.materialRevisionFrames.clear(); this.globalIndices.length = 0; this.sampleCounts.length = 0; this.displaySettings.length = 0; this.previousOffset = undefined; this.previousFrameSequence = undefined; this.previousScene = undefined; this.previousCameraSource = undefined; this.previousSceneRevision = undefined;
+    this.previousFrame = undefined;
+    this.frames = this.nextWindow = this.nextOutput = this.epoch = 0; this.epochs.length = 0; this.lightingRevisions.length = 0; this.materialRevisionFrames.clear(); this.globalIndices.length = 0; this.sampleCounts.length = 0; this.displaySettings.length = 0;
     for (const buffer of this.accumulated.values()) buffer.destroy(); this.accumulated.clear();
     for (const buffer of this.spatialOutputs.values()) buffer.destroy(); this.spatialOutputs.clear();
     for (const input of this.presentationInputs.values()) for (const buffer of Object.values(input)) buffer.destroy();
