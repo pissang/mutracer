@@ -2034,13 +2034,13 @@ export function geometryKernelReference(bytes: Uint8Array, withBounds: number): 
 /** Snapshot current stable identities and transforms for an independent AOV target. */
 export function sceneAovParameters(bytes: Uint8Array, token: number): Uint8Array {
   try {
-    const state=retainedScenes.get(token);
-    if(!state || ![136,140,152,156].includes(bytes.byteLength)) throw new Error('Invalid AOV request');
-    const u=new Uint32Array(bytes.buffer,bytes.byteOffset,2);
-    const camera=decodeCamera(bytes.subarray(8,136));
-    const raster=readRasterWindow(bytes,136,u[0],u[1]);
+    const state=retainedScenes.get(token), len=bytes.byteLength;
+    if(!state || ![136,140,144,152,156,160].includes(len)) throw new Error('Invalid AOV request');
+    const u=new Uint32Array(bytes.buffer,bytes.byteOffset,2), camera=decodeCamera(bytes.subarray(8,136));
+    const raster=readRasterWindow(bytes,136,u[0],u[1]), tailOffset=raster ? 152 : 136;
+    const tail=new Uint32Array(bytes.buffer,bytes.byteOffset+tailOffset,(len-tailOffset)>>2);
     const projection=raster ? windowProjection(camera,raster) : camera.getProjectionMatrix(u[0]/u[1]);
-    return aovPacket(state,token,camera,u[0],u[1],projection,bytes.byteLength===140 || bytes.byteLength===156);
+    return aovPacket(state,token,camera,u[0],u[1],projection,tail.length>0 && tail[0]!==0,tail.length>1 ? tail[1] : 0);
   }catch(error){return sceneErrorPacket(ERROR_CODE.CONFIGURE,error);}
 }
 

@@ -1977,28 +1977,17 @@ fn render_query_aovs(
         }
         // Only the center pass reads identities and history; compact display
         // AOVs skip it and the metadata, whose primitive IDs walk every BVH leaf.
-        let words = if layout.compact {
-            vec![0; 64]
-        } else {
-            query
-                .metadata(
-                    &render.aov_camera,
-                    layout.size,
-                    mask & 64 != 0,
-                    render.published_window(),
-                )
-                .map_err(|e| error(Status::Error, e.to_string()))?
-        };
-        render.aov = Some(
-            crate::aov::Output::new(
-                query,
-                render.input_generation,
-                &words,
-                render.aov.as_ref(),
-                layout,
-            )
-            .map_err(|e| error(Status::Error, e.to_string()))?,
-        );
+        let window = render.published_window();
+        crate::aov::Output::sync(
+            &mut render.aov,
+            query,
+            render.input_generation,
+            layout,
+            &render.aov_camera,
+            mask & 64 != 0,
+            window,
+        )
+        .map_err(|e| error(Status::Error, e.to_string()))?;
     }
     render
         .aov

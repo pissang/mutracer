@@ -1503,29 +1503,24 @@ impl PreparedState {
             _ => Err("Invalid surface identity result".into()),
         }
     }
-    /// Camera and trace uniforms of a render target on this scene, plus the
-    /// production shader when the target's sampling pattern or bevel samples differ.
-    pub(crate) fn aov_metadata(
+    pub(crate) fn aov_metadata_for(
         &self,
         camera: &[u8],
         size: [u32; 2],
         capture_positions: bool,
         window: Option<crate::api::RenderWindow>,
-    ) -> Result<Vec<u32>> {
-        let mut input: Vec<u8> = bytemuck::cast_slice(&size).to_vec();
-        input.extend_from_slice(camera);
-        if let Some(window) = window {
-            input.extend_from_slice(bytemuck::cast_slice(&window.raster));
-        }
-        if capture_positions {
-            input.extend_from_slice(&1u32.to_le_bytes());
-        }
-        let state = self.clone();
-        let packet = runtime::call(move || native_step(mt_core_scene_aov, &input, state.token))?;
-        if packet.len() < 80 || packet.len() % 4 != 0 {
-            return Err("Invalid AOV metadata".into());
-        }
-        Ok(bytemuck::pod_collect_to_vec::<u8, u32>(&packet[16..]))
+        known_body_revision: u32,
+    ) -> Result<crate::aov::metadata::Packet> {
+        let input = crate::aov::metadata::build_request(
+            camera,
+            size,
+            capture_positions,
+            window,
+            known_body_revision,
+        );
+        let token = self.token;
+        let packet = runtime::call(move || native_step(mt_core_scene_aov, &input, token))?;
+        crate::aov::metadata::parse_packet(&packet)
     }
     pub(super) fn target(
         &self,

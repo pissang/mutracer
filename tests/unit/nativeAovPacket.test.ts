@@ -31,18 +31,28 @@ function triangleScene(meshX = 0) {
   return bytes;
 }
 
-function request(x: number, capturePositions = false) {
-  const bytes = new Uint8Array(136 + (capturePositions ? 4 : 0));
+function request(x: number, capturePositions = false, knownBodyRevision?: number) {
+  const extra = knownBodyRevision !== undefined ? 8 : capturePositions ? 4 : 0;
+  const bytes = new Uint8Array(136 + extra);
   new Uint32Array(bytes.buffer, 0, 2).set([48, 32]);
   bytes.set(new Uint8Array(cameraWords(x).buffer), 8);
-  if (capturePositions) new Uint32Array(bytes.buffer, 136, 1)[0] = 1;
+  if (knownBodyRevision !== undefined) {
+    new Uint32Array(bytes.buffer, 136, 2).set([capturePositions ? 1 : 0, knownBodyRevision]);
+  } else if (capturePositions) {
+    new Uint32Array(bytes.buffer, 136, 1)[0] = 1;
+  }
   return bytes;
 }
 
-function aov(token: number, x: number, capturePositions = false) {
-  const packet = sceneAovParameters(request(x, capturePositions), token).slice();
+function aov(token: number, x: number, capturePositions = false, knownBodyRevision?: number) {
+  const packet = sceneAovParameters(request(x, capturePositions, knownBodyRevision), token).slice();
   expect(new Uint32Array(packet.buffer)[0]).toBe(1);
   return packet;
+}
+
+function envelope(packet: Uint8Array) {
+  const u = new Uint32Array(packet.buffer, packet.byteOffset, 4);
+  return {version: u[0], words: u[1], revision: u[2], flags: u[3]};
 }
 
 describe('native AOV packet', () => {
@@ -54,9 +64,18 @@ describe('native AOV packet', () => {
         retainedSceneParameters(triangleScene(), fresh);
         const first = aov(moving, 0, capturePositions);
         const moved = aov(moving, .5, capturePositions);
-        expect(moved).not.toEqual(first);
-        expect(moved).toEqual(aov(fresh, .5, capturePositions));
-        expect(aov(moving, 0, capturePositions)).toEqual(first);
+        const reference = aov(fresh, .5, capturePositions);
+        expect(envelope(first).revision).toBeGreaterThan(0);
+        expect(envelope(moved).revision).toBe(envelope(first).revision);
+        expect(envelope(moved).flags).toBe(0);
+        expect(moved.subarray(16)).not.toEqual(first.subarray(16));
+        expect(moved.subarray(16)).toEqual(reference.subarray(16));
+        expect(aov(moving, 0, capturePositions).subarray(16)).toEqual(first.subarray(16));
+
+        const compact = aov(moving, .5, capturePositions, envelope(first).revision);
+        expect(compact.byteLength).toBe(56 * 4);
+        expect(envelope(compact)).toEqual({version: 1, words: 52, revision: envelope(first).revision, flags: 1});
+        expect(compact.subarray(16)).toEqual(reference.subarray(16, 16 + 52 * 4));
       } finally { releaseSceneParameters(moving); releaseSceneParameters(fresh); }
     }
   });
@@ -66,11 +85,15 @@ describe('native AOV packet', () => {
     try {
       retainedSceneParameters(triangleScene(), token);
       const before = aov(token, 0);
+      const oldRevision = envelope(before).revision;
       retainedSceneParameters(triangleScene(2), token);
       retainedSceneParameters(triangleScene(2), fresh);
-      const after = aov(token, 0);
-      expect(after).not.toEqual(before);
-      expect(after).toEqual(aov(fresh, 0));
+      const after = aov(token, 0, false, oldRevision);
+      const reference = aov(fresh, 0);
+      expect(envelope(after).flags).toBe(0);
+      expect(envelope(after).revision).not.toBe(oldRevision);
+      expect(after.subarray(16)).not.toEqual(before.subarray(16));
+      expect(after.subarray(16)).toEqual(reference.subarray(16));
     } finally { releaseSceneParameters(token); releaseSceneParameters(fresh); }
   });
 });

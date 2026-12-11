@@ -35,9 +35,10 @@ interface AovCache {
   primitives: AovPrimitiveCache;
   signatures: Map<Geometry, {version: number; topology: number; value: Uint32Array}>;
   hardware?: AovRetainedScene['hardware']; hardwareIds?: Uint32Array;
-  packet?: {key: PacketKey; bytes: Uint8Array};
+  packet?: {key: PacketKey; revision: number; bytes: Uint8Array};
 }
 const aovCaches = new Map<number, AovCache>();
+let nextBodyRevision = 1;
 
 export function releaseAovPackets(token: number) { aovCaches.delete(token); }
 
@@ -76,10 +77,12 @@ function primitiveIdsOf(state: AovRetainedScene, cache: AovCache): Uint32Array {
  * Snapshots stable identities and transforms for an independent AOV target.
  * Only the header depends on the camera: while the retained scene is unchanged,
  * the previous packet is returned with its camera words rewritten, so callers
- * copy the result before the next call for the same token.
+ * copy the result before the next call for the same token. When the caller
+ * supplies a matching `knownBodyRevision`, only the 52-word camera header is
+ * returned (flag bit 1) to avoid copying the full scene body across FFI.
  */
 export function aovPacket(state: AovRetainedScene, token: number, camera: Camera, width: number, height: number,
-  projection: Mat4, capturePositions: boolean): Uint8Array {
+  projection: Mat4, capturePositions: boolean, knownBodyRevision = 0): Uint8Array {
   let cache = aovCaches.get(token);
   if (!cache) { cache = {primitives: new AovPrimitiveCache(), signatures: new Map()}; aovCaches.set(token, cache); }
   const primitiveIds = primitiveIdsOf(state, cache);
@@ -90,6 +93,12 @@ export function aovPacket(state: AovRetainedScene, token: number, camera: Camera
     const frame = aovCameraFrame(camera, projection);
     writeAovCamera(header, frame, projection);
     new Float32Array(header.buffer, header.byteOffset, 16).set(frame.viewProjection);
+    if (knownBodyRevision !== 0 && knownBodyRevision === cached.revision) {
+      const compact = new Uint32Array(56);
+      compact.set([1, 52, cached.revision, 1]);
+      compact.set(header, 4);
+      return new Uint8Array(compact.buffer);
+    }
     return cached.bytes;
   }
   const packed = packAovScene({...state.prepared, instances: state.instances, blases: state.blases}, state.tlas, camera,
@@ -137,9 +146,11 @@ export function aovPacket(state: AovRetainedScene, token: number, camera: Camera
     words.set(objectSignatures.get(instance.object)!, offset + 20);
     words[offset + 23] = objectOffsets.get(instance.object) ?? 0;
   }
-  const result = new Uint32Array(4 + packetWords); result.set([1, packetWords, 0, 0]); result.set(words, 4);
+  const revision = nextBodyRevision;
+  nextBodyRevision = ((nextBodyRevision + 1) >>> 0) || 1;
+  const result = new Uint32Array(4 + packetWords); result.set([1, packetWords, revision, 0]); result.set(words, 4);
   const data = new Float32Array(result.buffer);
   for (const [offset, vertices] of positions) data.set(vertices, 4 + offset);
-  cache.packet = {key, bytes: new Uint8Array(result.buffer)};
+  cache.packet = {key, revision, bytes: new Uint8Array(result.buffer)};
   return cache.packet.bytes;
 }
