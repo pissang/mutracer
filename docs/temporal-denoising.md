@@ -178,6 +178,10 @@ rest of the shot. Other renderer and OIDN allocations are additional.
 - `push()` and `denoise()` require a converged attached render with surface
   outputs at render resolution. After device loss, create a new temporal
   denoiser.
+- One `prepare()`, `push()`, `denoise()` or `flush()` call runs at a time.
+  Await each one; a call made before the previous one settles rejects, and the
+  earlier call continues. `flush()` releases the prepared history; call
+  `prepare()` again so the next shot's first frame does not wait for it.
 - `dispose()` can be called while `prepare()`, `push()` or `flush()` is
   running. That call may reject, and the render is free for another denoiser
   once it settles.

@@ -149,6 +149,7 @@ async function run() {
       sequenceCamera.lookAt([0, 0, 0]); engine.update();
     }
     await exerciseDisposeDuringWork(engine, render);
+    await exerciseOperationLock(engine, render);
     const budgetBase = normalizeTemporalOptions({denoiser: null, stabilizeSparkle: false});
     const materialCount = engine._temporalMaterialRevisionEntries.length;
     const reducedTier = temporalMemoryTiers(budgetBase)[2];
@@ -343,6 +344,39 @@ async function run() {
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
     return {identity: true, historyCap, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
+}
+
+/** The first call of a turn takes the operation lock; flush() drops the preparation with the history it describes. */
+async function exerciseOperationLock(engine: Engine, render: Render) {
+  const options = {mode: 'interactive', postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
+  const temporal = new TemporalDenoiser(engine, options);
+  try {
+    temporal.attach(render);
+    let offset = 400;
+    for (const [first, later] of [['denoise', 'push'], ['push', 'denoise'], ['denoise', 'prepare'], ['denoise', 'flush']] as const) {
+      await render.converge({samples: 1, sampleSequenceOffset: offset++});
+      const start = (name: typeof first | typeof later) =>
+        name === 'flush' ? temporal.flush().next() : name === 'prepare' ? temporal.prepare(render) : temporal[name](render);
+      const winner = start(first);
+      await rejects(start(later), /A temporal push is already active/);
+      await winner;
+    }
+    for await (const frame of temporal.flush()) void frame;
+    const preparation = temporal.prepare(render);
+    await preparation;
+    const plan = temporal.plan;
+    await render.converge({samples: 1, sampleSequenceOffset: offset++});
+    await temporal.denoise(render);
+    for await (const frame of temporal.flush()) void frame;
+    const next = temporal.prepare(render);
+    check(next !== preparation, 'prepare() after flush() returned the stale preparation');
+    await next;
+    const prepared = temporal.plan;
+    check(plan && prepared && prepared !== plan, 'prepare() after flush() did not allocate history');
+    await render.converge({samples: 1, sampleSequenceOffset: offset++});
+    await temporal.denoise(render);
+    check(temporal.plan === prepared, 'The first frame after a fresh preparation rebuilt the history');
+  } finally { temporal.dispose(); }
 }
 
 /** dispose() during prepare or push never throws, releases the render once the step settles and rejects new work. */

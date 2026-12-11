@@ -27,3 +27,23 @@ it('rejects new work after dispose and shares a pending preparation', async () =
   expect(() => temporal.attach(render)).toThrow(/disposed/);
   render.dispose(); engine.dispose();
 });
+
+it('gives the operation lock to the first call of a turn', async () => {
+  const {engine} = renderFixture();
+  const render = new Render(engine);
+  const temporal = new TemporalDenoiser(engine, {mode: 'interactive', denoiser: null});
+  temporal.attach(render);
+  const first = (start: () => Promise<unknown>) => start().then(() => 'ok', (error: Error) => error.message);
+  for (const [start, later] of [
+    [() => temporal.denoise(render), () => temporal.push(render)],
+    [() => temporal.push(render), () => temporal.denoise(render)],
+    [() => temporal.denoise(render), () => temporal.prepare(render)],
+    [() => temporal.denoise(render), () => temporal.flush().next()],
+  ] as const) {
+    const a = first(start);
+    const b = first(later);
+    expect(await b).toMatch(/A temporal push is already active/);
+    expect(await a).not.toMatch(/already active/);
+  }
+  temporal.dispose(); render.dispose(); engine.dispose();
+});
