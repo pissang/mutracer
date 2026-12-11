@@ -153,7 +153,6 @@ export class WebEngine implements ViewerEngine {
   _temporalPreviewBounces: 2 | 3 | 4 = 2;
   /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
   private temporalActive = false;
-  private temporalFailed = false;
   private temporalChange?: TemporalChange;
   private readonly temporalResolution = new TemporalPreviewResolution();
   private temporalContinuation?: ReturnType<typeof setTimeout>;
@@ -2021,7 +2020,7 @@ export class WebEngine implements ViewerEngine {
 
   private get temporalEnabled() {
     const s = this.settings;
-    return s.temporalPreview && s.previewEnabled && s.output === 'final' && !this.temporalFailed &&
+    return s.temporalPreview && s.previewEnabled && s.output === 'final' &&
       this.engine.backend === 'webgpu' && !(this.engine instanceof NativeRenderHost);
   }
 
@@ -2036,7 +2035,7 @@ export class WebEngine implements ViewerEngine {
    */
   private tickTemporal(now: number): boolean {
     const enabled = this.temporalEnabled;
-    if (!enabled) this.temporal?.reset();
+    if (!enabled) this.temporal?.stop();
     if (this.temporal?.state === 'running') return true;
     if (!enabled || this.awaitingFirstSample) {
       this.handoff.cancel();
@@ -2102,11 +2101,11 @@ export class WebEngine implements ViewerEngine {
 
   private prepareTemporal(temporal: TemporalPreview, config: TemporalPreviewConfig) {
     void temporal.prepare(config)?.catch(this.handleTemporalError);
-    // The regular preview covers the frames until the history is prepared.
-    const preparing = temporal.state === 'preparing';
-    this.setTemporalActive(!preparing);
-    if (preparing) this.handoff.cancel();
-    return !preparing;
+    // The regular preview covers the frames until the history is prepared, and after a failure.
+    const ready = temporal.state !== 'preparing' && temporal.state !== 'failed';
+    this.setTemporalActive(ready);
+    if (!ready) this.handoff.cancel();
+    return ready;
   }
 
   private canPresentTemporal = () => !this.disposed && !this.exporting && !get().paused &&
@@ -2161,8 +2160,8 @@ export class WebEngine implements ViewerEngine {
 
   private handleTemporalError = (error: unknown) => {
     if (this.disposed) return;
-    this.temporalFailed = true;
-    showToast(`Temporal preview stopped: ${error instanceof Error ? error.message : String(error)}`, 'error');
+    const message = error instanceof Error ? error.message : String(error);
+    showToast(`Temporal preview paused until the size or preview settings change: ${message}`, 'error');
   };
 
   private displaySamples(render: Render): number {

@@ -111,7 +111,7 @@ it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame un
     failure.reject(error);
     if (invalidation === 'none' || invalidation === 'cut') await expect(pending).rejects.toBe(error);
     else await expect(pending).resolves.toBe(false);
-    expect(preview.state).toBe(invalidation === 'reset' || invalidation === 'dispose' ? 'idle' : 'ready');
+    expect(preview.state).toBe(invalidation === 'reset' || invalidation === 'dispose' ? 'idle' : 'failed');
   } finally {
     for (const spy of [prepare, push]) spy.mockRestore();
     preview.dispose();
@@ -220,6 +220,68 @@ it('keeps a prepared history for an equal filter and restarts it for another', a
     expect(preview.state).toBe('ready');
   } finally {
     prepare.mockRestore();
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
+it.each(['prepare', 'step'] as const)('keeps a shot that failed in %s off until the shot changes or preview restarts', async stage => {
+  const {engine} = renderFixture({backend: 'webgpu'});
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
+  const lost = new Error('The WebGPU device was lost; create a new temporal denoiser.');
+  const prepare = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
+  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
+  if (stage === 'prepare') prepare.mockRejectedValueOnce(lost);
+  else push.mockRejectedValueOnce(lost);
+  try {
+    if (stage === 'prepare') await expect(preview.prepare(config)).rejects.toBe(lost);
+    else {
+      await preview.prepare(config);
+      await expect(preview.step(config)).rejects.toBe(lost);
+    }
+    expect(preview.state).toBe('failed');
+    expect(preview.prepare(config)).toBeUndefined();
+    await expect(preview.step(config)).resolves.toBe(false);
+    expect(preview.state).toBe('failed');
+    expect(prepare).toHaveBeenCalledOnce();
+
+    await preview.prepare({...config, resolutionScale: .25});
+    expect(preview.state).toBe('ready');
+    await expect(preview.step({...config, resolutionScale: .25})).resolves.toBe(false);
+    expect(preview.state).toBe('ready');
+
+    preview.reset();
+    expect(preview.prepare({...config, resolutionScale: .25})).toBeDefined();
+  } finally {
+    for (const spy of [prepare, push]) spy.mockRestore();
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
+it('prepares a failed shot again after temporal preview is turned off and on', async () => {
+  const {engine} = renderFixture({backend: 'webgpu'});
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
+  const failure = new Error('GPU validation failed');
+  const prepare = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockRejectedValueOnce(failure)
+    .mockResolvedValue(undefined);
+  const dispose = vi.spyOn(TemporalDenoiser.prototype, 'dispose');
+  try {
+    await expect(preview.prepare(config)).rejects.toBe(failure);
+    preview.reset();
+    expect(preview.state).toBe('failed');
+    preview.stop();
+    expect(preview.state).toBe('idle');
+    await preview.prepare(config);
+    expect(preview.state).toBe('ready');
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(dispose).toHaveBeenCalledOnce();
+  } finally {
+    for (const spy of [prepare, dispose]) spy.mockRestore();
     preview.dispose();
     engine.dispose();
   }

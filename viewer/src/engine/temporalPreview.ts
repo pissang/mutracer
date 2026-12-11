@@ -21,9 +21,10 @@ const COMPILE_RECHECK_MS = 500;
 /**
  * idle: no history. preparing: allocating and compiling a history. ready: a
  * history can render the next frame. running: a frame is rendering; scene
- * commits must wait until it finishes.
+ * commits must wait until it finishes. failed: the last history failed; a
+ * different shot or stop() allows a new one.
  */
-export type TemporalPreviewState = 'idle' | 'preparing' | 'ready' | 'running';
+export type TemporalPreviewState = 'idle' | 'preparing' | 'ready' | 'running' | 'failed';
 
 /** What fixes a history: a new canvas size, scale, filter or cache use starts another. */
 interface HistoryShot {
@@ -59,6 +60,8 @@ export class TemporalPreview {
   private shot?: HistoryShot;
   private frame = 0;
   private current: TemporalPreviewState = 'idle';
+  /** The shot whose history failed; the same shot is not prepared again. */
+  private failedShot?: HistoryShot;
   private cutPending = false;
   /** Scene revision and settings whose shaders were last found compiled, and when. */
   private compiled = '';
@@ -75,13 +78,18 @@ export class TemporalPreview {
   /**
    * Starts compiling and loading the history for this size and filter, and
    * returns that preparation. A history for another shot that is still
-   * preparing or running is reset; call again once it settles.
+   * preparing or running is reset; call again once it settles. After a
+   * failure, only a different shot starts a new history.
    */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
     const {resolutionScale, denoiser, radianceCache, taa} = config;
     const shot: HistoryShot = {width, height, resolutionScale, denoiser, radianceCache, taa};
     if ((this.shot && sameShot(shot, this.shot)) || this.disposed) return;
+    if (this.failedShot) {
+      if (sameShot(shot, this.failedShot)) return;
+      this.failedShot = undefined;
+    }
     if (this.current === 'running' || this.current === 'preparing') {
       this.reset();
       return;
@@ -99,7 +107,7 @@ export class TemporalPreview {
       _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},
     }).catch((error: unknown) => {
       if (this.shot === shot) {
-        this.shot = undefined;
+        this.fail(shot);
         throw error;
       }
     }).finally(() => this.settle(shot));
@@ -148,6 +156,7 @@ export class TemporalPreview {
       // Disposal or a new history cancels the frame; a cut only restarts the
       // history at the next frame, so errors during it still surface.
       if (!this.live(shot)) return false;
+      this.fail(shot!);
       throw error;
     } finally {
       if (stage) temporal._onSpatialStage = undefined;
@@ -157,6 +166,12 @@ export class TemporalPreview {
 
   /** Whether work started for `shot` still belongs to the live history. */
   private live(shot: HistoryShot | undefined) { return !this.disposed && !!shot && this.shot === shot; }
+
+  /** Ends the history of `shot` after an error; settle() then releases it. */
+  private fail(shot: HistoryShot) {
+    this.failedShot = shot;
+    this.shot = undefined;
+  }
 
   /** Ends a preparation or frame started for `shot`. */
   private settle(shot: HistoryShot | undefined) {
@@ -186,8 +201,14 @@ export class TemporalPreview {
     this.shot = undefined;
     if (this.current === 'running' || this.current === 'preparing') return;
     this.temporal?.dispose(); this.temporal = undefined;
-    this.current = 'idle';
+    this.current = this.failedShot ? 'failed' : 'idle';
     this.cutPending = false;
+  }
+
+  /** Discards the history and any failure: temporal preview was turned off. */
+  stop() {
+    this.failedShot = undefined;
+    this.reset();
   }
 
   dispose() {
