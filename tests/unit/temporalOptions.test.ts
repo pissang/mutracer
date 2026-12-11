@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {normalizeTemporalOptions} from '../../src/temporal/options.js';
+import {INTERACTIVE_HISTORY_WEIGHT, interactiveBaseRadius} from '../../src/temporal/interactiveHistory.js';
 import schedule from '../fixtures/display-schedule.json';
 import {historyNeighbors, readyThrough, temporalLatency} from '../../src/temporal/schedule.js';
 
@@ -20,7 +21,7 @@ describe('temporal denoiser options', () => {
   });
 
   it('defaults interactive mode to the preview tuning', () => {
-    expect(normalizeTemporalOptions({mode: 'interactive'})).toMatchObject({historyRadius: {min: 5, max: 5}, postRadius: 0,
+    expect(normalizeTemporalOptions({mode: 'interactive'})).toMatchObject({historyRadius: {min: 16, max: 16}, postRadius: 0,
       stabilizeSparkle: false});
     expect(() => normalizeTemporalOptions({mode: 'interactive', stabilizeSparkle: true})).toThrow(/postRadius/);
     expect(normalizeTemporalOptions({mode: 'interactive'}).denoiser).toEqual({type: 'oidn', model: 'small'});
@@ -34,9 +35,12 @@ describe('temporal denoiser options', () => {
     }
   });
 
-  it('matches the native interactive history radius of the display schedule contract', () => {
-    const radius = schedule.temporalContract.interactiveHistoryRadius;
-    expect(normalizeTemporalOptions({mode: 'interactive'}).historyRadius).toEqual({min: radius, max: radius});
+  it('matches the interactive history weight and motion radius of the display schedule contract', () => {
+    const {interactiveHistoryWeight: weight, interactiveMotionRadius} = schedule.temporalContract;
+    expect(normalizeTemporalOptions({mode: 'interactive'}).historyRadius).toEqual({min: weight, max: weight});
+    expect(INTERACTIVE_HISTORY_WEIGHT).toBe(weight);
+    // The native preview compiles its window shader with this weight and dispatches this base radius.
+    expect(interactiveBaseRadius(weight)).toBe(interactiveMotionRadius);
   });
 
   it('uses the causal radius and rejects incompatible settings', () => {

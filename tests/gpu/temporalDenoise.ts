@@ -3,6 +3,7 @@ import {TemporalDenoiser, type TemporalFrame} from '../../src/temporal';
 import Camera from '../../src/scene/Camera';
 import {estimateTemporalMemory, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
 import {normalizeTemporalOptions} from '../../src/temporal/options';
+import {resolveInteractiveWindow} from '../../src/temporal/interactiveWindow';
 import {DirectWindowGPU} from '../../src/renderer/WGPUTemporalWindow';
 import {createComposePackWGSL} from '../../src/renderer/temporalComposeShader';
 import {TemporalHistoryGPU} from '../../src/renderer/WGPUTemporalHistory';
@@ -310,6 +311,7 @@ async function run() {
     await exerciseRecursiveHistory(device);
     await exerciseRecursiveHistory(device, 8);
     await exerciseRecursiveHistory(device, 8, 6);
+    const historyCap = await exerciseInteractiveHistoryCap(device);
     await exerciseInteractiveNeighborhoodHistory(device);
     await exerciseInteractiveAlbedoHistory(device);
     await exerciseInteractiveEdgeFill(device);
@@ -326,7 +328,7 @@ async function run() {
     const reflectionMotion = await exerciseReflectionMotion(engine, device);
     await device.queue.onSubmittedWorkDone();
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
-    return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, uncapturedErrors: uncaptured.length, plan: temporal.plan};
+    return {identity: true, historyCap, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
 }
 
@@ -834,6 +836,41 @@ async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeig
     window.dispose();
     fixture.dispose();
   }
+}
+
+/** A still, fully covered surface accumulates history up to, and not past, `historyRadius`. */
+async function exerciseInteractiveHistoryCap(device: GPUDevice) {
+  const size = 8, pixels = size * size;
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fill = (value: number[]) => {
+    const data = new Float32Array(pixels * 4);
+    for (let i = 0; i < data.length; i += 4) data.set(value, i);
+    return data;
+  };
+  const result: Record<number, number> = {};
+  for (const historyRadius of [1, 5, 16]) {
+    const fixture = await createTestWindow(device, size, size, 3);
+    const resolved = resolveInteractiveWindow(normalizeTemporalOptions({mode: 'interactive', historyRadius,
+      postRadius: 0, stabilizeSparkle: false, denoiser: null}));
+    const radius = resolved.baseRadius!;
+    const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, historyRadius, resolved.shader);
+    try {
+      for (let frame = 0; frame < 32; frame++) {
+        await fixture.upload(frame, meta, {hdr: fill([.5, .5, .5, 1]), id: new Uint32Array(pixels * 4).fill(1),
+          centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, 1]),
+          motion: fill([0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
+        const neighbors = frame >= 2 && radius >= 2 ? [frame - 1, frame - 2] : frame > 0 ? [frame - 1] : [];
+        await window.filter(frame, neighbors, false, radius, radius);
+      }
+      result[historyRadius] = new Float32Array(await window.read(window.total))[3] - 1;
+    } finally { window.dispose(); fixture.dispose(); }
+    check(result[historyRadius] <= historyRadius, `History weight ${result[historyRadius]} exceeds historyRadius ${historyRadius}`);
+  }
+  // Radii up to the base radius keep the plain tent-weighted recursion; the default reaches the viewer's tuning.
+  check(Math.abs(result[1] - .5) < 1e-4 && Math.abs(result[5] - 25 / 6) < 1e-3 && Math.abs(result[16] - 13.557) < 1e-2,
+    'Interactive history weights changed: ' + JSON.stringify(result));
+  return result;
 }
 
 async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {

@@ -116,7 +116,7 @@ but stays behind OIDN in error and flicker, most visibly on sharp reflections.
 
 ## Limits
 
-- Interactive history is capped (16 frames in the viewer), so the radius never
+- Interactive history is capped at `historyRadius` (16 by default), so the radius never
   reaches zero with a still camera; convergence comes from the window's
   per-frame variance falling as samples per frame rise.
 - Only the first surface is split. Reflections seen through glass and

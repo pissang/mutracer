@@ -10,7 +10,7 @@ describe('interactive temporal window resolution', () => {
   it('gives the atrous filter its albedo guide, moments and specular history', () => {
     const window = resolve({mode: 'interactive', denoiser: {type: 'atrous'}});
     expect(window).toEqual({albedoHistory: true, guideHistory: {stationary: 16, moving: 4}, moments: true,
-      specular: true, jittered: false, trackEmission: true,
+      specular: true, jittered: false, trackEmission: true, baseRadius: 5,
       shader: {...tuning, _moments: true, _specular: true, _jittered: undefined}});
     expect(Object.isFrozen(window)).toBe(true);
     expect(Object.isFrozen(window.shader)).toBe(true);
@@ -30,7 +30,21 @@ describe('interactive temporal window resolution', () => {
     const instant = resolve({mode: 'interactive', historyRadius: 0, denoiser: {type: 'oidn', model: 'standard'}});
     expect(instant.albedoHistory).toBe(false);
     expect(instant.guideHistory).toBeUndefined();
-    expect(instant.shader).toEqual({...tuning, _guideHistory: undefined});
+    expect(instant).toMatchObject({baseRadius: 0, trackEmission: false});
+    expect(instant.shader).toEqual({...tuning, _stationaryHistoryWeight: 0, _movingHistoryWeight: 0, _guideHistory: undefined});
+  });
+
+  it.each([
+    [1, {base: 1, weight: 1, guide: {stationary: 1, moving: 1}}],
+    [5, {base: 5, weight: 5, guide: {stationary: 5, moving: 4}}],
+    [16, {base: 5, weight: 16, guide: {stationary: 16, moving: 4}}],
+    [32, {base: 5, weight: 32, guide: {stationary: 16, moving: 4}}],
+  ])('derives the window from historyRadius %i as the maximum history weight', (historyRadius, expected) => {
+    const window = resolve({mode: 'interactive', historyRadius, denoiser: {type: 'oidn', model: 'small'}});
+    expect(window.baseRadius).toBe(expected.base);
+    expect(window.guideHistory).toEqual(expected.guide);
+    expect(window.shader).toEqual({...tuning, _stationaryHistoryWeight: expected.weight,
+      _movingHistoryWeight: expected.weight, _guideHistory: expected.guide});
   });
 
   it('leaves the offline window without interactive tuning', () => {

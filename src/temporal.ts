@@ -20,6 +20,7 @@ import {TemporalReplay} from './temporal/replay.js';
 import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporalFrame, type TemporalFrameMetadata} from './temporal/invalidation.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
 import {resolveInteractiveWindow, type ResolvedInteractiveWindow} from './temporal/interactiveWindow.js';
+import {interactiveBaseRadius} from './temporal/interactiveHistory.js';
 import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {AtrousDenoiserOptions, InteractiveTemporalDenoiserOptions, OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
@@ -510,7 +511,9 @@ export class TemporalDenoiser {
     const device = this.engine.device!;
     const {historyRadius, denoiser, mode} = this.activeOptions;
     const accumulateGuides = usesTemporalGuideWindow(this.activeOptions);
-    const {albedoHistory, shader} = this.interactiveWindow;
+    const {albedoHistory} = this.interactiveWindow;
+    // The window weights follow the radius of the selected memory plan.
+    const {shader} = resolveInteractiveWindow(this.activeOptions);
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
     if (denoiser?.type === 'atrous') {
@@ -665,7 +668,8 @@ export class TemporalDenoiser {
       // Flush finishes one frame per step, so the tail is paced like the stream.
       if (flush && this.finished.length) return;
       const i = this.nextWindow++;
-      const radius = this.activeOptions.historyRadius.max;
+      const radius = this.activeOptions.mode === 'interactive'
+        ? interactiveBaseRadius(this.activeOptions.historyRadius.max) : this.activeOptions.historyRadius.max;
       const neighbors = historyNeighbors(i, this.frames, this.activeOptions, temporalDirectHistoryRadius(this.activeOptions)).filter(j => this.epochs[j] === this.epochs[i]);
       const {mode, historyInvalidation, historyRadius} = this.activeOptions;
       const window = this.window!, epoch = this.epochs[i];

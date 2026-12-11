@@ -109,7 +109,7 @@ them is enabled.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` reuses validated history from earlier frames. |
-| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `5`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
+| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `16`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, sets the maximum weight of reprojected history relative to one current frame. Still and reliably tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Interactive smooth metals use up to two past frames, bounded by this value. |
 | `taa` | `false` | Interactive only. Adds [temporal antialiasing](#interactive-à-trous-filter) to the à-trous preview. |
 | `postRadius` | Offline `3`. Interactive `0`. | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
 | `stabilizeSparkle` | Offline `true`. Interactive `false`. | Suppresses one-frame bright impulses while preserving persistent highlights. |

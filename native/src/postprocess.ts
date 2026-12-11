@@ -218,6 +218,7 @@ import aovTraceDisplayWGSL from '../../src/renderer/wgsl/aovTraceDisplay.wgsl.js
 
 import {captureNativeAovGuidesWGSL, captureNativeAovRecordsWGSL, captureWGSL} from '../../src/renderer/temporalCaptureShader.js';
 import {createInteractiveWindowWGSL, createMixedWindowWGSL, mixedWindowWGSL} from '../../src/renderer/temporalWindowShader.js';
+import {INTERACTIVE_HISTORY_WEIGHT, interactiveWindowTuning} from '../../src/temporal/interactiveHistory.js';
 import {createCaptureReflectionsWGSL} from '../../src/renderer/temporalReflectionShader.js';
 import {createVetoShader, vetoShader} from '../../src/renderer/temporalSparkleShader.js';
 import {composePackWGSL, createComposePackWGSL, motionCoverageWGSL} from '../../src/renderer/temporalComposeShader.js';
@@ -237,10 +238,7 @@ export function postprocessParameters(): Uint8Array {
       interactiveCapture: captureNativeAovRecordsWGSL,
       interactiveGuides: captureNativeAovGuidesWGSL,
       // Match the Web viewer preview's causal window and OIDN guide history.
-      interactiveWindow: createInteractiveWindowWGSL(true, {
-        _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
-        _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},
-      }),
+      interactiveWindow: createInteractiveWindowWGSL(true, interactiveWindowTuning(INTERACTIVE_HISTORY_WEIGHT)),
       interactivePack: createComposePackWGSL(false, true),
       captureReflections: createCaptureReflectionsWGSL(true),
       captureReflectionsRegion: createCaptureReflectionsWGSL(true, true),

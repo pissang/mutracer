@@ -74,7 +74,7 @@
     {"name": "shot reset", "invalidation": "reset", "retainHistory": false},
     {"name": "canvas resize", "invalidation": "resize", "retainHistory": false}
   ],
-  "temporalContract": {"handoffDeadlineMs": 350, "handoffRawSamples": 4, "interactiveHistoryRadius": 5},
+  "temporalContract": {"handoffDeadlineMs": 350, "handoffRawSamples": 4, "interactiveHistoryWeight": 16, "interactiveMotionRadius": 5},
   "temporalHandoff": [
     {"name": "wait for the first filtered frame", "filter": true, "maxSamples": 16, "events": ["preview", "raw", "filtered"], "presented": [false, false, true]},
     {"name": "wait for four raw samples", "filter": false, "maxSamples": 16, "events": ["raw", "three", "four"], "presented": [false, false, true]},

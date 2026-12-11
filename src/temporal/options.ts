@@ -1,4 +1,5 @@
 import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
+import {INTERACTIVE_HISTORY_WEIGHT} from './interactiveHistory.js';
 
 export type TemporalMode = 'offline' | 'interactive';
 export type TemporalHistoryRadius = number | Readonly<{min: number; max: number}>;
@@ -86,8 +87,9 @@ export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
 export interface InteractiveTemporalDenoiserOptions extends TemporalDenoiserBaseOptions {
   mode: 'interactive';
   /**
-   * Caps the weight of reprojected history relative to one current frame, from 0 through 32.
-   * Smooth metals use up to two direct past frames, bounded by this value. Default `5`.
+   * Maximum weight of reprojected history relative to one current frame, from 0 through 32. Still and reliably
+   * tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Smooth metals
+   * use up to two direct past frames, bounded by this value. Default `16`.
    */
   historyRadius?: number;
   /** Spatial denoiser applied once to the accumulated image. Default OIDN `small`. */
@@ -119,7 +121,7 @@ function integer(value: number, name: string, min: number, max: number) {
 const OFFLINE_DEFAULTS = Object.freeze({historyRadius: Object.freeze({min: 8, max: 16}), postRadius: 3, stabilizeSparkle: true,
   denoiser: Object.freeze({type: 'oidn' as const, model: 'cleanAuxLarge' as const})});
 /** Tuned for the zero-latency preview: a short history, the small OIDN network and no post stabilization. */
-const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: 5, postRadius: 0, stabilizeSparkle: false,
+const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: INTERACTIVE_HISTORY_WEIGHT, postRadius: 0, stabilizeSparkle: false,
   denoiser: Object.freeze({type: 'oidn' as const, model: 'small' as const})});
 
 export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): NormalizedTemporalOptions {

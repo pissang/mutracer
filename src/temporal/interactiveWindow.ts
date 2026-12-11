@@ -1,15 +1,7 @@
 import type {InteractiveWindowOptions} from '../renderer/temporalWindowShader.js';
 import {usesInteractiveAlbedoHistory} from './memoryPlan.js';
 import type {NormalizedTemporalOptions} from './options.js';
-
-/**
- * Interactive window tuning: history weights for still and moving pixels, a validated moving neighborhood,
- * filled screen edges, carried mixed history and the albedo guide weights.
- */
-const INTERACTIVE_WINDOW: Readonly<InteractiveWindowOptions> = Object.freeze({
-  _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
-  _fillEdges: true, _carryMixedHistory: true, _guideHistory: Object.freeze({stationary: 16, moving: 4}),
-});
+import {interactiveBaseRadius, interactiveWindowTuning} from './interactiveHistory.js';
 
 /** Window switches resolved once from the normalized options. */
 export interface ResolvedInteractiveWindow {
@@ -25,13 +17,16 @@ export interface ResolvedInteractiveWindow {
   readonly jittered: boolean;
   /** Emission edits invalidate history: always offline, and with moving interactive history. */
   readonly trackEmission: boolean;
-  /** Window shader options; budget downgrades change only the radii, never these. */
+  /** Interactive window base radius passed to the shader as `radiusMax`; derived from `historyRadius`. */
+  readonly baseRadius?: number;
+  /** Window shader options. Resolve again after a budget downgrade: the weights follow `historyRadius`. */
   readonly shader?: Readonly<InteractiveWindowOptions>;
 }
 
 export function resolveInteractiveWindow(normalized: NormalizedTemporalOptions): ResolvedInteractiveWindow {
   const denoiser = normalized.denoiser;
-  const windowOptions = normalized.mode === 'interactive' ? INTERACTIVE_WINDOW : undefined;
+  const interactive = normalized.mode === 'interactive';
+  const windowOptions = interactive ? interactiveWindowTuning(normalized.historyRadius.max) : undefined;
   // The atrous filter demodulates by the albedo history and needs the luminance moments.
   const requested = denoiser?.type === 'atrous' ? {...windowOptions, _moments: true,
     _specular: denoiser.specular !== false, _jittered: normalized.taa} : windowOptions;
@@ -46,6 +41,7 @@ export function resolveInteractiveWindow(normalized: NormalizedTemporalOptions):
     moments,
     specular: moments && !!shader?._specular,
     jittered: !!shader?._jittered,
+    ...(interactive ? {baseRadius: interactiveBaseRadius(normalized.historyRadius.max)} : {}),
     trackEmission: normalized.mode === 'offline' || !!windowOptions?._movingHistoryWeight,
     ...(shader ? {shader: Object.freeze(shader)} : {}),
   });

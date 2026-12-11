@@ -8,7 +8,9 @@ use std::{
 
 pub(super) const AOVS: u32 = 4 | 64 | 512;
 const SLOTS: u32 = 3;
-const RADIUS: u32 = 5;
+/// Window base radius: the history span for fast motion without reliable correspondence. The
+/// 16-weight still and tracked-motion caps are compiled into the interactive window shader.
+const MOTION_RADIUS: u32 = 5;
 const OVERFLOW_BYTES: u64 = 4096 * 32;
 const LABEL: &str = "Interactive temporal preview";
 
@@ -373,8 +375,8 @@ impl History {
                 0,
                 stage,
                 mode,
-                RADIUS,
-                RADIUS,
+                MOTION_RADIUS,
+                MOTION_RADIUS,
                 bank as u32,
                 0,
             ];
@@ -441,14 +443,14 @@ fn uniform_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn interactive_history_radius_matches_display_schedule_contract() {
+    fn interactive_motion_radius_matches_display_schedule_contract() {
         let schedule: serde_json::Value = serde_json::from_str(include_str!(
             "../../../../tests/fixtures/display-schedule.json"
         ))
         .unwrap();
         assert_eq!(
-            u64::from(super::RADIUS),
-            schedule["temporalContract"]["interactiveHistoryRadius"]
+            u64::from(super::MOTION_RADIUS),
+            schedule["temporalContract"]["interactiveMotionRadius"]
                 .as_u64()
                 .unwrap()
         );
