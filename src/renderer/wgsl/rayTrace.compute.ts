@@ -9,7 +9,6 @@ import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
 import shadowCatcherAccumulationWGSL from './chunks/shadowCatcherAccumulation.wgsl.js';
 import {denoisingGuidesWgsl} from './chunks/denoisingGuides.wgsl.js';
-import {glassDenoisingPathWgsl} from './chunks/glassDenoisingPath.wgsl.js';
 import reflectanceWGSL from './aovReflectance.wgsl.js';
 import {createAovTraceWgsl} from './aovTrace.wgsl.js';
 import {createAovTraceDisplayWgsl} from './aovTraceDisplay.wgsl.js';
@@ -151,8 +150,6 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     compactVertices && sharedGraph && !!materialHooks.graph?.opacity && !enabled && !lightTracing && !photonMapping;
   const earlyScattering = queryPoints && (options.samplingPattern === 0 || options.samplingPattern === 1);
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
-  const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
-  const glassGuidePath = options.transmissionDenoisingGuides && spectral !== true && hasTransmission;
   // A vertex runs its camera query and then each visibility query in one of
   // eight stages (twice the runtime loop guard of four): one NEE ray, or the
   // primary catcher's light samples. A query left pending would drop shading.
@@ -218,7 +215,7 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
 
     if (${interaction}.hit && (${material}.materialType == STANDARD || ${material}.materialType == UNLIT)) {
       primaryDenoisingGuides(&${interaction}, &${material}, outAux);
-${glassGuidePath ? `      traceGlassDenoisingGuides(ray, &${interaction}, &${material}, outAux);\n` : ''}    }
+    }
 
     (*outAux).isShadowCatcher = false;
 
@@ -244,7 +241,7 @@ ${uvProjectionWgsl}
 
 ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.independentTextures, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals,
   caustics: enabled || lightTracing || photonMapping,
-  hasTransmission,
+  hasTransmission: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
 ${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints })}
@@ -367,7 +364,7 @@ ${radianceInstrumentation ? `  // First-surface reflected radiance from the beau
   guideOwnNormal: vec3f,
 }
 
-${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides)}${glassGuidePath ? glassDenoisingPathWgsl(materialHooks) : ''}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides)}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -429,6 +426,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
     }
   }
   if (!(*si).hit) {
+    if (!(*si).albedoSampled) { finishDenoisingGuides(si, outAux); }
     // The spectral integrator traces red, green, and blue paths separately.
     // Split background radiance by wavelength as well so the three paths
     // reconstruct the skybox instead of adding three full RGB copies.
@@ -516,6 +514,7 @@ ${queryPoints ? /* wgsl */ `  }
       if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
         // TODO we force use alpha 1.0 here.
         // To avoid the glass pixels is transparent even if it's on an opaque object.
+        if (!(*si).albedoSampled) { finishDenoisingGuides(si, outAux); }
         (*path).alpha = 1.0;
         (*path).abort = true;
       }

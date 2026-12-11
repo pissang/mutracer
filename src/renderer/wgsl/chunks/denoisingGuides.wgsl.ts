@@ -27,6 +27,17 @@ fn primaryDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<functio
   resetMetalGuide(aux);
 }
 
+// A path that ends inside a partial blend keeps the guides blended so far and
+// sees the untraced share as white through the accumulated metal tint.
+fn finishDenoisingGuides(si: ptr<function, SurfaceInteraction>, aux: ptr<function, RayTraceAuxiliary>) {
+  if ((*aux).guideRemain < 1.0) {
+    (*aux).albedo = (*aux).guideBlendAlbedo + (*aux).guideRemain * (*aux).guideTint;
+    let n = (*aux).guideBlendNormal + (*aux).guideRemain * denoisingGuideNormal(si);
+    (*aux).normal = select((*aux).guideOwnNormal, normalize(n), dot(n, n) > 1e-8);
+  }
+  (*si).albedoSampled = true;
+}
+
 fn specularGuideWeight(roughness: f32) -> f32 {
   return 1.0 - smoothstep(${fullRoughness}, ${zeroRoughness}, roughness);
 }
@@ -52,8 +63,9 @@ ${transmissionGuides ? '  let specularGuides = rtUniform.reflectedMetalGuides !=
     let ownAlbedo = ${transmissionGuides ? 'select((*ma).baseColor, vec3f(1.0), glass)' : '(*ma).baseColor'};
     var w = metalGuideWeight((*ma).specularRoughness, (*ma).baseMetalness);
 ${transmissionGuides ? /* wgsl */ `    if (glass) {
-      // Follow the sampled reflection or refraction of nearly pure glass.
-      w = select(0.0, specularGuideWeight((*ma).specularRoughness), isClearGuideDielectric(ma));
+      // Follow the sampled reflection or refraction of nearly pure glass at
+      // any roughness; the sampled direction already spreads the guide.
+      w = select(0.0, 1.0, isClearGuideDielectric(ma));
     }
 ` : ''}    if ((w <= 0.0) & ((*aux).guideRemain >= 1.0)) {
       (*aux).albedo = (*aux).guideTint * ownAlbedo;

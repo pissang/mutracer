@@ -3,7 +3,7 @@ import {researchTransport} from '../researchTransport.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
 import cameraRayGlsl from './chunks/cameraRay.glsl.js';
 import {
-  GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MAX_DENOISING_GUIDE_DEPTH, MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES,
+  GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MAX_DENOISING_GUIDE_DEPTH,
   MIN_METALNESS_FOR_GUIDES, SPECULAR_GUIDE_ROUGHNESS_RANGE
 } from '../denoisingGuidePolicy.js';
 // Portions adapted from ray-tracing-renderer@0.10.15
@@ -168,7 +168,19 @@ void primaryDenoisingGuides(inout SurfaceInteraction si, OpenPbrResolvedMaterial
   bool glass = mat.transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
   aux.albedo = glass ? vec3(1.0) : mat.baseColor;
   aux.normal = denoisingGuideNormal(si);
-  si.albedoSampled = glass && !reflectedMetalGuides;
+  // WebGL has no OIDN, so glass keeps its surface guides.
+  si.albedoSampled = glass;
+}
+
+// A path that ends inside a partial blend keeps the guides blended so far and
+// sees the untraced share as white through the accumulated metal tint.
+void finishDenoisingGuides(inout SurfaceInteraction si, inout RayTraceAuxiliary aux) {
+  if (aux.guideRemain < 1.0) {
+    aux.albedo = aux.guideBlendAlbedo + aux.guideRemain * aux.guideTint;
+    vec3 n = aux.guideBlendNormal + aux.guideRemain * denoisingGuideNormal(si);
+    aux.normal = dot(n, n) > 1e-8 ? normalize(n) : aux.guideOwnNormal;
+  }
+  si.albedoSampled = true;
 }
 
 float specularGuideWeight(float roughness) {
@@ -236,6 +248,7 @@ ${intelMac ? doubleTransmissionCheckCode : ''}
   }
 
   if (!si.hit) {
+    if (!si.albedoSampled) finishDenoisingGuides(si, outAux);
     // Sample from background if first ray not hit anything.
     vec4 bg = sampleBackgroundFromRay(path.ray.o, path.ray.d);
     // Dispersion renders one additive pass per RGB wavelength. Background
@@ -294,35 +307,26 @@ ${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
   }
 
   if (!si.albedoSampled && !sampleIgnored) {
-    bool glass = mat.transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
-    if ((mat.materialType == STANDARD || mat.materialType == UNLIT) && (!glass || reflectedMetalGuides)) {
+    if ((mat.materialType == STANDARD || mat.materialType == UNLIT) && !(mat.transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD})) {
+      // A stochastically skipped alpha decal leaves the guide to the next
+      // rough surface, even after depth zero.
       vec3 ownNormal = denoisingGuideNormal(si);
-      vec3 ownAlbedo = glass ? vec3(1.0) : mat.baseColor;
       float w = metalGuideWeight(mat.specularRoughness, mat.baseMetalness);
-      if (glass) {
-        float dielectricTransmission = mat.transmissionWeight * (1.0 - mat.baseMetalness);
-        bool clearMedium = true;
-#ifdef HAS_MEDIUM
-        clearMedium = all(equal(mat.mediumScattering, vec3(0.0)));
-#endif
-        w = mat.materialType == STANDARD && clearMedium && dielectricTransmission >= ${MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES}
-          ? specularGuideWeight(mat.specularRoughness) : 0.0;
-      }
       if (w <= 0.0 && outAux.guideRemain >= 1.0) {
-        outAux.albedo = outAux.guideTint * ownAlbedo;
+        outAux.albedo = outAux.guideTint * mat.baseColor;
         outAux.normal = ownNormal;
         si.albedoSampled = true;
       } else {
         if (w < 1.0) {
           if (outAux.guideRemain >= 1.0) outAux.guideOwnNormal = ownNormal;
           float share = outAux.guideRemain * (1.0 - w);
-          outAux.guideBlendAlbedo += share * outAux.guideTint * ownAlbedo;
+          outAux.guideBlendAlbedo += share * outAux.guideTint * mat.baseColor;
           outAux.guideBlendNormal += share * ownNormal;
           outAux.guideRemain *= w;
         }
         if (w > 0.0) {
           // The OIDN rule sees the reflected guide through this metal's F0.
-          if (!glass && reflectedMetalGuides) outAux.guideTint *= mat.specularWeight * mat.baseWeight * mat.baseColor;
+          if (reflectedMetalGuides) outAux.guideTint *= mat.specularWeight * mat.baseWeight * mat.baseColor;
         } else {
           vec3 n = outAux.guideBlendNormal;
           outAux.albedo = outAux.guideBlendAlbedo;
@@ -347,6 +351,7 @@ ${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
     if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
       // TODO we force use alpha 1.0 here.
       // To avoid the glass pixels is transparent even if it's on an opaque object.
+      if (!si.albedoSampled) finishDenoisingGuides(si, outAux);
       path.alpha = 1.0;
       path.abort = true;
     }

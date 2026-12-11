@@ -6,6 +6,9 @@ import {
 const size = 16;
 const samples = 64;
 const color = [.2, .5, .8] as const;
+// A near-mirror dark metal ends most beauty paths by Russian roulette before
+// the reflected guide resolves; the guide must keep the metal's tint.
+const darkMetal = [.06, .03, .02] as const;
 const plane = createPlaneGeometry(1, 1, 'vertical');
 const slab = createCubeGeometry();
 
@@ -16,6 +19,7 @@ const cases = [
   {name: 'rough glass with a distant receiver', thin: true, roughness: .2, behind: true, transmitted: true, distance: 4,
     receiverScale: 3},
   {name: 'rough solid glass', thin: false, roughness: .35, behind: true, transmitted: true, distance: .3},
+  {name: 'dark mirror metal behind glass', thin: true, roughness: .04, behind: true, transmitted: true, darkMirror: true},
   {name: 'scattering glass', thin: false, roughness: .04, behind: true, transmitted: false, scattering: true},
   {name: 'background miss', thin: true, roughness: .04, behind: false, transmitted: false}
 ];
@@ -42,21 +46,23 @@ async function capture() {
   const receiver = new Mesh(plane, new OpenPBRMaterial({
     baseColor: [...color], specularRoughness: .55, emissionColor: [...color], emissionLuminance: .6
   }));
+  const mirror = new Mesh(plane, new OpenPBRMaterial({baseColor: [...darkMetal], baseMetalness: 1, specularRoughness: .1}));
   const failures: string[] = [];
   const results = [];
   try {
     const info = await engine.init();
     for (const test of cases) {
       const receiverScale = test.receiverScale ?? 1;
-      mat4.fromYRotation(receiver.transform, Math.PI / 6);
-      mat4.scale(receiver.transform, receiver.transform, [receiverScale, receiverScale, 1]);
-      receiver.position = [0, 0, -(test.distance ?? 1)];
+      const target = test.darkMirror ? mirror : receiver;
+      mat4.fromYRotation(target.transform, Math.PI / 6);
+      mat4.scale(target.transform, target.transform, [receiverScale, receiverScale, 1]);
+      target.position = [0, 0, -(test.distance ?? 1)];
       const glass = new Mesh(test.thin ? plane : slab, new OpenPBRMaterial({
         transmissionWeight: 1, thinWalled: test.thin, specularIor: 1.45, specularRoughness: test.roughness,
         ...test.scattering && {transmissionColor: [.8, .8, .8], transmissionDepth: .1, transmissionScatter: [.5, .5, .5]}
       }));
       if (!test.thin) glass.transform[10] = .15;
-      engine.scene = {meshes: test.behind ? [glass, receiver] : [glass], lights: [], background: [.1, .1, .1, 1]};
+      engine.scene = {meshes: test.behind ? [glass, target] : [glass], lights: [], background: [.1, .1, .1, 1]};
       engine.update();
       const captureGuides = async () => {
         await render.converge({samples, sampleSequenceOffset: 0});
@@ -73,7 +79,7 @@ async function capture() {
       if (backend === 'webgpu') {
         await render.setDenoiser({type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'});
         const oidn = await captureGuides();
-        const expectedAlbedo = test.transmitted ? color : [1, 1, 1];
+        const expectedAlbedo = test.transmitted ? test.darkMirror ? darkMetal : color : [1, 1, 1];
         // Fresnel reflections that leave the scene contribute the glass
         // fallback, so the average stays slightly closer to white.
         const tolerance = test.transmitted ? .12 : .005;
@@ -86,18 +92,6 @@ async function capture() {
         }
         if (!oidn.hdr.every((value, i) => value === legacy.hdr[i])) {
           failures.push(`${test.name}: changing the guide rule changed the raw HDR samples`);
-        }
-        if (test.thin && test.roughness === .04 && test.transmitted) {
-          // Across this uniform crop, camera jitter leaves the surface pair
-          // intact. Changing the beauty sampler exercises a different Fresnel
-          // sequence while the dedicated guide uses its own dimensions.
-          render.samplingPattern = 'random';
-          const random = await captureGuides();
-          render.samplingPattern = 'sobol';
-          if (random.albedo.some((value, i) => value !== oidn.albedo[i]) ||
-              random.normal.some((value, i) => value !== oidn.normal[i])) {
-            failures.push(`${test.name}: guide changed with the beauty sampling pattern`);
-          }
         }
         results.push({name: test.name, albedo: oidn.albedo, normal: oidn.normal});
       } else {
