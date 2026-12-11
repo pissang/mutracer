@@ -38,6 +38,7 @@ function engine() {
     controls: { target: new THREE.Vector3(), update: vi.fn() },
     materials: { flush: vi.fn(), setModel: vi.fn() },
     loop: { removeSync: vi.fn(), addSync: vi.fn() }, sync: { dispose: vi.fn() },
+    handoff: { cancel: vi.fn(), settingsChanged: vi.fn() },
     createSync: () => ({ dispose: vi.fn() }),
     applyStudioRig: vi.fn(), applyBackground: vi.fn(), requestAutofocus: vi.fn(),
     saveCamera: vi.fn(), restoreCamera: vi.fn(() => false)

@@ -1,68 +1,177 @@
-import {afterEach, expect, it, vi} from 'vitest';
+import {expect, it, vi} from 'vitest';
 import schedule from '../../tests/fixtures/display-schedule.json';
+import {
+  HANDOFF_DEADLINE_MS, HANDOFF_FADE_MS, TemporalHandoff, type HandoffFrame,
+} from '../src/engine/temporalHandoff';
 
-vi.hoisted(() => {
-  vi.stubGlobal('location', {href: 'https://viewer.example.com/', search: '', hash: ''});
-  vi.stubGlobal('document', {baseURI: 'https://viewer.example.com/'});
-  vi.stubGlobal('window', {});
-});
+interface FakeRender { frame: HandoffFrame }
+interface Snapshot { id: string }
 
-import {WebEngine} from '../src/engine/WebEngine';
-import {TemporalPreviewResolution} from '../src/engine/temporalPreviewPolicy';
-import {DEFAULT_SETTINGS} from '../src/store';
-
-function fixture(filter: boolean, maxSamples = 16) {
-  const final = {samples: 1, maxSamples, status: 'converging', _complete: true, _denoisedSampleCount: 0};
-  const present = vi.fn((render: unknown) => render);
-  const setPresenter = vi.fn();
-  const reset = vi.fn();
-  const viewer = Object.assign(Object.create(WebEngine.prototype), {
-    settings: {...DEFAULT_SETTINGS, temporalPreview: true, denoiseWhileConverging: filter},
-    temporalActive: true, temporalFrameOnCanvas: true, temporalHandoffDeadline: 350, temporalHandoffSnapshot: null,
-    temporalResolution: new TemporalPreviewResolution(),
-    temporal: {busy: false, reset}, final, loop: {_setTickPresenter: setPresenter, addSync: vi.fn()},
-    engine: {backend: 'webgpu', display: {present}}
-  });
-  return {viewer, final, present, setPresenter, reset};
+function fixture({filter = true, denoise = true, maxSamples = 16, canFade = false} = {}) {
+  const final: FakeRender = {frame: {complete: true, samples: 1, maxSamples, denoisedSamples: 0, finished: false}};
+  let time = 0;
+  let presenter: ((render: FakeRender) => FakeRender | undefined) | undefined;
+  const capture = Promise.withResolvers<Snapshot | null>();
+  const fadeDone = Promise.withResolvers<void>();
+  const fade = {finished: fadeDone.promise, cancel: vi.fn()};
+  const options = {
+    final,
+    now: () => time,
+    inspect: (render: FakeRender) => render.frame,
+    denoise: () => ({enabled: denoise, whileConverging: filter}),
+    present: vi.fn((render: FakeRender) => render),
+    setPresenter: vi.fn((next?: typeof presenter) => { presenter = next; }),
+    canFade: () => canFade,
+    capture: vi.fn(() => capture.promise),
+    fade: vi.fn(() => fade),
+  };
+  const handoff = new TemporalHandoff<FakeRender, Snapshot>(options);
+  return {
+    handoff, final, options, capture, fade, fadeDone,
+    setTime(value: number) { time = value; },
+    tick(render: FakeRender = final) { return presenter?.(render); },
+    get presenter() { return presenter; },
+  };
 }
 
-afterEach(() => vi.restoreAllMocks());
+/** Lets resolved captures and fades reach the handoff. */
+const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** Puts a temporal frame on the canvas and stops motion. */
+function hold(f: ReturnType<typeof fixture>) {
+  f.handoff.temporalPresented();
+  f.handoff.motionStopped();
+  expect(f.handoff.waiting).toBe(true);
+}
 
 it.each(schedule.temporalHandoff)('$name', row => {
-  const {viewer, final, present, setPresenter} = fixture(row.filter, row.maxSamples);
-  viewer.settings.denoise = row.denoise ?? true;
-  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const f = fixture({filter: row.filter, denoise: row.denoise ?? true, maxSamples: row.maxSamples});
+  hold(f);
+  const frame = f.final.frame;
   for (const [index, event] of row.events.entries()) {
-    if (event === 'filtered') final._denoisedSampleCount = 1;
-    if (event === 'two') final.samples = 2;
-    if (event === 'three') final.samples = 3;
-    if (event === 'four') final.samples = 4;
-    if (event.endsWith('Timeout') || event === 'timeout') clock.mockReturnValue(350);
-    if (event === 'staleTimeout') final._complete = false;
-    if (event === 'complete') final._complete = true;
-    if (event === 'finished') final.status = 'finished';
-    expect(Boolean(viewer.presentTemporalHandoff(event === 'preview' ? {} : final))).toBe(row.presented[index]);
+    if (event === 'filtered') frame.denoisedSamples = 1;
+    if (event === 'two') frame.samples = 2;
+    if (event === 'three') frame.samples = 3;
+    if (event === 'four') frame.samples = 4;
+    if (event.endsWith('Timeout') || event === 'timeout') f.setTime(HANDOFF_DEADLINE_MS);
+    if (event === 'staleTimeout') frame.complete = false;
+    if (event === 'complete') frame.complete = true;
+    if (event === 'finished') frame.finished = true;
+    const render = event === 'preview' ? {frame: {...frame}} : f.final;
+    expect(Boolean(f.tick(render))).toBe(row.presented[index]);
   }
-  expect(present).toHaveBeenCalledTimes(row.presented.filter(Boolean).length);
-  expect(setPresenter).toHaveBeenCalledOnce();
-  expect(viewer.temporalFrameOnCanvas).toBe(false);
+  expect(f.options.present).toHaveBeenCalledTimes(row.presented.filter(Boolean).length);
+  expect(f.handoff.waiting).toBe(false);
+  expect(f.presenter).toBeUndefined();
+});
+
+it('holds only a temporal image that is on the canvas', () => {
+  const f = fixture();
+  f.handoff.motionStopped();
+  expect(f.handoff.waiting).toBe(false);
+  expect(f.options.setPresenter).not.toHaveBeenCalled();
 });
 
 it('gives a newly presented temporal image ownership of the canvas during a handoff', () => {
-  const {viewer, setPresenter, present} = fixture(true);
-  viewer.noteTemporalPresentation();
-  expect(viewer.temporalHandoffDeadline).toBeUndefined();
-  expect(viewer.temporalFrameOnCanvas).toBe(true);
-  expect(setPresenter).toHaveBeenCalledWith();
-  expect(present).not.toHaveBeenCalled();
+  const f = fixture();
+  hold(f);
+  f.handoff.temporalPresented();
+  expect(f.handoff.waiting).toBe(false);
+  expect(f.presenter).toBeUndefined();
+  expect(f.options.present).not.toHaveBeenCalled();
+  f.handoff.motionStopped();
+  expect(f.handoff.waiting).toBe(true);
 });
 
-it('restores ordinary presentation when temporal preview is turned off', () => {
-  const {viewer, setPresenter, reset} = fixture(true);
-  viewer.settings.temporalPreview = false;
-  expect(viewer.tickTemporal(100)).toBe(false);
-  expect(viewer.temporalFrameOnCanvas).toBe(false);
-  expect(viewer.temporalHandoffDeadline).toBeUndefined();
-  expect(setPresenter).toHaveBeenCalledWith();
-  expect(reset).toHaveBeenCalledOnce();
+it('restores ordinary presentation when cancelled or when the final render fails', () => {
+  const cancelled = fixture();
+  hold(cancelled);
+  cancelled.handoff.cancel();
+  expect(cancelled.handoff.waiting).toBe(false);
+  expect(cancelled.presenter).toBeUndefined();
+  cancelled.handoff.motionStopped();
+  expect(cancelled.handoff.waiting).toBe(false);
+
+  const failed = fixture();
+  failed.handoff.temporalPresented();
+  failed.handoff.finalFailed();
+  failed.handoff.motionStopped();
+  expect(failed.handoff.waiting).toBe(true);
+  failed.handoff.finalFailed();
+  expect(failed.handoff.waiting).toBe(false);
+  expect(failed.presenter).toBeUndefined();
+});
+
+it('keeps an unheld temporal image across display setting changes but drops a held one', () => {
+  const f = fixture();
+  f.handoff.temporalPresented();
+  f.handoff.settingsChanged();
+  f.handoff.motionStopped();
+  expect(f.handoff.waiting).toBe(true);
+  f.handoff.settingsChanged();
+  expect(f.handoff.waiting).toBe(false);
+  expect(f.presenter).toBeUndefined();
+});
+
+it('does not capture a snapshot when the display cannot fade', () => {
+  const f = fixture({canFade: false});
+  hold(f);
+  f.final.frame.denoisedSamples = 1;
+  expect(f.tick()).toBe(f.final);
+  expect(f.options.capture).not.toHaveBeenCalled();
+  expect(f.options.fade).not.toHaveBeenCalled();
+});
+
+it('waits for the snapshot, then fades it out over the final image', async () => {
+  const f = fixture({canFade: true});
+  hold(f);
+  expect(f.options.capture).toHaveBeenCalledOnce();
+  f.final.frame.denoisedSamples = 1;
+  expect(f.tick()).toBeUndefined();
+
+  const snapshot = {id: 'temporal'};
+  f.capture.resolve(snapshot);
+  await settle();
+  expect(f.tick()).toBe(f.final);
+  expect(f.options.fade).toHaveBeenCalledWith(snapshot, HANDOFF_FADE_MS);
+  expect(f.presenter).toBeUndefined();
+
+  f.fadeDone.resolve();
+  await settle();
+  expect(f.fade.cancel).toHaveBeenCalledOnce();
+});
+
+it('presents without a fade when the snapshot is late or a temporal frame interrupts the fade', async () => {
+  const late = fixture({canFade: true});
+  hold(late);
+  late.final.frame.denoisedSamples = 1;
+  late.setTime(HANDOFF_DEADLINE_MS);
+  expect(late.tick()).toBe(late.final);
+  late.capture.resolve({id: 'late'});
+  await settle();
+  expect(late.options.fade).not.toHaveBeenCalled();
+
+  const interrupted = fixture({canFade: true});
+  hold(interrupted);
+  interrupted.capture.resolve({id: 'temporal'});
+  await settle();
+  interrupted.final.frame.denoisedSamples = 1;
+  interrupted.tick();
+  expect(interrupted.options.fade).toHaveBeenCalledOnce();
+  interrupted.handoff.temporalPresented();
+  expect(interrupted.fade.cancel).toHaveBeenCalledOnce();
+  interrupted.fadeDone.resolve();
+  await settle();
+  expect(interrupted.fade.cancel).toHaveBeenCalledOnce();
+});
+
+it('keeps holding when the display does not show the final render', () => {
+  const f = fixture();
+  hold(f);
+  f.final.frame.denoisedSamples = 1;
+  f.options.present.mockReturnValueOnce(undefined as unknown as FakeRender);
+  expect(f.tick()).toBeUndefined();
+  expect(f.handoff.waiting).toBe(true);
+  expect(f.tick()).toBe(f.final);
+  expect(f.handoff.waiting).toBe(false);
 });
