@@ -452,10 +452,10 @@ export default class Render {
     replay._regionReplay = true;
     return replay;
   }
-  /** @internal Starts or polls compilation of this render's WebGPU sampling shaders without sampling; true while compiling. */
-  _compileSampling() {
-    const camera = this._engine._inputs.value, ready = camera && this._engine._ready && !this._busy && !this._disposed;
-    return !!(ready && this._synchronize(this.maxSamples, true)?.prepareTrace?.(this._targetCamera(camera)));
+  /** @internal Starts or polls compilation of the WebGPU sampling shaders without sampling; 'unavailable' until the render can compile. */
+  _compileSampling(): 'unavailable' | 'compiling' | 'ready' {
+    const camera = this._engine._inputs.value, target = camera && this._engine._ready && !this._busy && !this._disposed && this._synchronize(this.maxSamples, true);
+    return !camera || !target ? 'unavailable' : target.prepareTrace?.(this._targetCamera(camera)) ? 'compiling' : 'ready';
   }
   /** @internal */ get _temporalMetadata() {
     const memory = this._target?.getMemory();

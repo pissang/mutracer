@@ -191,8 +191,11 @@ export class TemporalPreview {
     // Material-graph upgrades replace shader variants without a scene change.
     if (key === this.compiled && now - this.compiledAt < COMPILE_RECHECK_MS) return;
     this.apply(config);
+    const state = this.render._compileSampling();
+    // A render that cannot compile yet is retried on the next tick, not recorded as compiled.
+    if (state === 'unavailable') return;
     this.compiledAt = now;
-    this.compiled = this.render._compileSampling() ? '' : key;
+    this.compiled = state === 'ready' ? key : '';
   }
 
   /** Starts a new history at a known camera or scene jump, keeping prepared resources. */

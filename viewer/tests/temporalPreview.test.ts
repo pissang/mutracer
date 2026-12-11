@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { Render } from '@meimu/mutracer';
 import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
 import schedule from '../../tests/fixtures/display-schedule.json';
 import { renderFixture } from '../../tests/helpers/renderPipeline';
@@ -286,6 +287,30 @@ it('prepares a failed shot again after temporal preview is turned off and on', a
     expect(dispose).toHaveBeenCalledOnce();
   } finally {
     for (const spy of [prepare, dispose]) spy.mockRestore();
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
+it('retries compilation on the next tick while the render cannot compile yet', async () => {
+  const {engine} = renderFixture({backend: 'webgpu'});
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, radianceCache: false, denoiser: null};
+  const prepare = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
+  try {
+    await preview.prepare(config);
+    expect(preview.state).toBe('ready');
+    const compile = vi.spyOn(Render.prototype, '_compileSampling')
+      .mockReturnValueOnce('unavailable').mockReturnValueOnce('compiling').mockReturnValue('ready');
+    preview.compile(config, 0);
+    preview.compile(config, 1);
+    preview.compile(config, 2);
+    preview.compile(config, 3);
+    expect(compile).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.restoreAllMocks();
+    prepare.mockRestore();
     preview.dispose();
     engine.dispose();
   }

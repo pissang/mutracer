@@ -250,7 +250,7 @@ export class TemporalDenoiser {
     try {
       const {width, height} = render._temporalCaptureSize();
       // Compile the render's sampling shaders as well, so the first push does not wait on them.
-      const compile = async () => { while (!this.disposed && render._compileSampling()) await new Promise(resolve => setTimeout(resolve, 16)); };
+      const compile = async () => { while (!this.disposed && render._compileSampling() === 'compiling') await new Promise(resolve => setTimeout(resolve, 16)); };
       await Promise.all([this.ensureResources(width, height, this.engine._temporalMaterialRevisionEntries.length, render.maxSamples), compile()]);
       // A camera move during preparation leaves the replay to the first push.
       await this.replay.ensure(render).catch(() => {});
