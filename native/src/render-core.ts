@@ -31,7 +31,7 @@ export function cameraParameters(bytes: Uint8Array, x: number, y: number, z: num
     world[i + 3] = source[19 + i];
   }
   world[12] += x; world[13] += y; world[14] += z;
-  return new Uint8Array(packCameraUniform(inverse, world, source[32], source[33]).buffer);
+  return new Uint8Array(packCameraUniform(inverse, world, source[32], source[33], source[34]).buffer);
 }
 
 /** Patch values only; the prepared scene supplies authoritative material offsets. */

@@ -15,9 +15,9 @@ describe('shared native/browser camera block', () => {
   mat4.invert(inverse, projection);
   mat4.mul(inverse, world, inverse);
 
-  it('preserves the original matrix/lens byte layout including zero padding', () => {
-    const expected = new Float32Array([...inverse, ...world, .025, 7.5, 0, 0]);
-    const actual = packCameraUniform(inverse, world, .025, 7.5);
+  it('packs the matrices, lens and scene scale followed by zero padding', () => {
+    const expected = new Float32Array([...inverse, ...world, .025, 7.5, .01, 0]);
+    const actual = packCameraUniform(inverse, world, .025, 7.5, .01);
     expect(new Uint8Array(actual.buffer)).toEqual(new Uint8Array(expected.buffer));
   });
 
@@ -25,27 +25,28 @@ describe('shared native/browser camera block', () => {
     vi.stubGlobal('GPUShaderStage', {VERTEX: 1, FRAGMENT: 2, COMPUTE: 4});
     const projectionInverse = new Float32Array(16);
     mat4.invert(projectionInverse, projection);
-    const legacy = packCameraUniform(inverse, world, .025, 7.5);
+    const legacy = packCameraUniform(inverse, world, .025, 7.5, .01);
     const raster = {x: 48, y: 32, fullWidth: 640, fullHeight: 480, width: 192, height: 128,
       crop: {x: 3, y: 5, width: 180, height: 116}};
-    const browser = packCameraUniform(inverse, world, .025, 7.5, projectionInverse, raster);
+    const browser = packCameraUniform(inverse, world, .025, 7.5, .01, projectionInverse, raster);
     const layouts = [false, true].map(cameraProjectionInverse =>
       makeShaderDataDefinitions(rayTraceCore({cameraProjectionInverse})).structs.CameraUniform);
     expect(legacy.byteLength).toBe(layouts[0].size);
     expect(browser.byteLength).toBe(layouts[1].size);
     expect(layouts[1].fields.projectionInv.offset).toBe(legacy.byteLength);
+    expect(layouts[0].fields.metersPerUnit.offset).toBe(34 * Float32Array.BYTES_PER_ELEMENT);
     expect(browser.slice(0, 36)).toEqual(legacy);
     expect(browser.slice(36, 52)).toEqual(projectionInverse);
     expect(layouts[1].fields.rasterWindow.offset).toBe(52 * Float32Array.BYTES_PER_ELEMENT);
     expect([...browser.slice(52)]).toEqual([48, 32, 640, 480]);
-    expect([...packCameraUniform(inverse, world, .025, 7.5, projectionInverse).slice(52)]).toEqual([0, 0, 0, 0]);
+    expect([...packCameraUniform(inverse, world, .025, 7.5, .01, projectionInverse).slice(52)]).toEqual([0, 0, 0, 0]);
   });
 
   it('packs the native window after the unchanged full-frame camera block', () => {
     vi.stubGlobal('GPUShaderStage', {VERTEX: 1, FRAGMENT: 2, COMPUTE: 4});
-    const base = packCameraUniform(inverse, world, .025, 7.5);
+    const base = packCameraUniform(inverse, world, .025, 7.5, .01);
     const window = {x: 48, y: 32, fullWidth: 640, fullHeight: 480, width: 192, height: 128};
-    const regional = packCameraUniform(inverse, world, .025, 7.5, undefined, window);
+    const regional = packCameraUniform(inverse, world, .025, 7.5, .01, undefined, window);
     const layout = makeShaderDataDefinitions(rayTraceCore({rasterWindow: true})).structs.CameraUniform;
     expect(regional.byteLength).toBe(layout.size);
     expect(layout.fields.rasterWindow.offset).toBe(base.byteLength);
@@ -54,14 +55,14 @@ describe('shared native/browser camera block', () => {
   });
 
   it('translates in world space and preserves the lens parameters', () => {
-    const base = packCameraUniform(inverse, world, .025, 7.5);
+    const base = packCameraUniform(inverse, world, .025, 7.5, .01);
     const actual = new Float32Array(cameraParameters(new Uint8Array(base.buffer), .7, .2, -.4).buffer);
     const translated = mat4.clone(world);
     translated[12] += .7; translated[13] += .2; translated[14] -= .4;
     const expectedInverse = new Float32Array(16);
     mat4.invert(expectedInverse, projection);
     mat4.mul(expectedInverse, translated, expectedInverse);
-    const expected = packCameraUniform(expectedInverse, new Float32Array(translated), .025, 7.5);
+    const expected = packCameraUniform(expectedInverse, new Float32Array(translated), .025, 7.5, .01);
     actual.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 5));
     expect(base[28]).toBe(world[12]);
   });

@@ -19,6 +19,8 @@ export interface RadianceCacheTable {
   readonly shared: boolean;
   users: number;
   needsClear: boolean;
+  /** Scene scale the cells were learned at. */
+  metersPerUnit: number;
 }
 
 /** Cache resources shared by the accumulation targets of one WebGPU engine. */
@@ -45,7 +47,7 @@ export class WGPURadianceCache {
         label: 'Radiance cache cells', size: tableBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
       });
       const updateGroup = device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [{binding: 0, resource: {buffer}}]});
-      table = {buffer, updateGroup, key, shared, users: 0, needsClear: false};
+      table = {buffer, updateGroup, key, shared, users: 0, needsClear: false, metersPerUnit: 1};
       if (shared) this.shared.set(key, table);
     }
     if (table === this.idle) this.idle = undefined;
@@ -78,7 +80,12 @@ export class WGPURadianceCache {
     for (const table of this.targets.values()) table.needsClear = true;
   }
 
-  prepare(encoder: GPUCommandEncoder, table: RadianceCacheTable) {
+  prepare(encoder: GPUCommandEncoder, table: RadianceCacheTable, metersPerUnit: number) {
+    // Cells are sized in metres, so a new scene scale reinterprets every key.
+    if (table.metersPerUnit !== metersPerUnit) {
+      table.metersPerUnit = metersPerUnit;
+      table.needsClear = true;
+    }
     if (table.needsClear) {
       encoder.clearBuffer(table.buffer);
       table.needsClear = false;

@@ -35,8 +35,9 @@ export default class Camera extends SceneNode {
    */
   sensorHeight = 24;
   /**
-   * Length of one scene unit in metres, used to convert the lens size in
-   * millimetres to scene units. glTF scenes are in metres. Default `1`.
+   * Length of one scene unit in metres. Converts the lens size in millimetres
+   * to scene units and sets the cell size of the radiance cache. glTF scenes
+   * are in metres. Default `1`.
    */
   metersPerUnit = 1;
 

@@ -92,13 +92,17 @@ describe('radiance cache resources', () => {
     const otherKey = owner.select(preview, 'other', true);
     expect(new Set([shared.buffer, privateTable.buffer, otherKey.buffer]).size).toBe(3);
     const clear = vi.fn(), encoder = {clearBuffer: clear} as unknown as GPUCommandEncoder;
-    owner.prepare(encoder, shared);
+    owner.prepare(encoder, shared, 1);
     expect(clear).not.toHaveBeenCalled();
     owner.invalidate();
     for (const table of [shared, privateTable, otherKey]) {
-      owner.prepare(encoder, table); owner.prepare(encoder, table);
+      owner.prepare(encoder, table, 1); owner.prepare(encoder, table, 1);
     }
     expect(clear.mock.calls).toEqual([[shared.buffer], [privateTable.buffer], [otherKey.buffer]]);
+    // Cells are sized in metres: a new scene scale reinterprets every key.
+    clear.mockClear();
+    owner.prepare(encoder, shared, .01); owner.prepare(encoder, shared, .01);
+    expect(clear.mock.calls).toEqual([[shared.buffer]]);
     owner.release(isolated);
     expect(privateTable.buffer.destroy).toHaveBeenCalledOnce();
     owner.dispose();

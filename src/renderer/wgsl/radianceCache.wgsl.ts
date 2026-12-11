@@ -45,6 +45,10 @@ var<private> cacheObservations: array<CacheObservation, CACHE_TRAIN_VERTICES>;
 var<private> cacheObservationCount: u32;
 var<private> cacheActive: bool;
 var<private> cacheTraining: bool;
+// Footprint of the path at the current vertex, in world units.
+var<private> cacheSpread: f32;
+// Set once the path has made its mid-path lookup.
+var<private> cacheLookedUp: bool;
 
 fn cacheHash(value: u32) -> u32 {
   var x = value;
@@ -55,6 +59,8 @@ fn cacheHash(value: u32) -> u32 {
 
 fn cacheBeginPath(rgb: bool) {
   cacheObservationCount = 0u;
+  cacheSpread = 0.0;
+  cacheLookedUp = false;
   // Undo the random sequence offset in u32 so large bases preserve the cutoff.
   cacheActive = rgb && pixelSampleIndex - rtUniform.sampleSequenceOffset < radianceCacheSampleLimit;
   cacheTraining = false;
@@ -93,11 +99,46 @@ fn cacheNormalBucket(normal: vec3f) -> u32 {
   return digits.x + 3u * digits.y + 9u * digits.z;
 }
 
+// Cells are 0.25 m wide within 4 m of the camera and double with each
+// doubling of the distance, up to 16 m at 256 m.
+fn cacheLevel(position: vec3f) -> u32 {
+  let meters = distance(position, cameraUniform.viewInv[3].xyz) * cameraUniform.metersPerUnit;
+  return u32(clamp(floor(log2(max(meters / 4.0, 1.0))), 0.0, 6.0));
+}
+
+fn cacheCellSize(level: u32) -> f32 {
+  return 0.25 * f32(1u << level) / cameraUniform.metersPerUnit;
+}
+
+// Widen the footprint by the solid angle of the scattering that reached this
+// vertex (Mueller et al. 2021, path spread). Near-specular events add almost
+// nothing, so a vertex seen through glass or a mirror keeps a narrow footprint.
+fn cacheAdvanceSpread(position: vec3f, face: vec3f, path: ptr<function, Path>) {
+  let pdf = (*path).scatteringPdf;
+  if ((*path).scatteringIsDelta || !(pdf > 0.0)) { return; }
+  let d = distance(position, (*path).ray.o);
+  let cosine = max(abs(dot(face, (*path).ray.d)), 1e-4);
+  cacheSpread += sqrt(d * d / (pdf * cosine));
+}
+
+// A cell averages its contents, so only paths at least as wide as the cell
+// can read it without exposing the cell boundaries.
+fn cacheResolves(position: vec3f) -> bool {
+  return cacheSpread >= cacheCellSize(cacheLevel(position));
+}
+
+// Look up once at the first vertex whose footprint covers its cell, and at
+// the tail. A miss keeps tracing to the tail.
+fn cacheLookup(position: vec3f, face: vec3f, path: ptr<function, Path>, atBounceLimit: bool) -> bool {
+  if (!cacheResolves(position) || (cacheLookedUp && !atBounceLimit)) { return false; }
+  cacheLookedUp = true;
+  return cacheIndirect(position, face, path);
+}
+
 fn cacheKey(position: vec3f, face: vec3f, direction: vec3f) -> u32 {
   let axis = cacheNormalBucket(select(face, -face, dot(face, direction) > 0.0));
-  let cameraDistance = distance(position, cameraUniform.viewInv[3].xyz);
-  let level = u32(clamp(floor(log2(max(cameraDistance / 4.0, 1.0))), 0.0, 6.0));
-  let xyz = bitcast<vec3u>(vec3i(floor(position / (0.25 * f32(1u << level)))));
+  let level = cacheLevel(position);
+  let xyz = bitcast<vec3u>(vec3i(floor(position / cacheCellSize(level))));
   let hash = cacheHash(xyz.x ^ cacheHash(xyz.y ^ cacheHash(xyz.z ^ cacheHash(level))));
   // Keep the normal bucket in the checksum even when two positions collide.
   return (hash & 0xffffffe0u) | (axis + 1u);
