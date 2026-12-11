@@ -52,6 +52,8 @@ Interactive mode outputs each frame as soon as it is pushed. Call `prepare()`
 once after attaching to allocate history and compile shaders, so that the first
 pushed frame does not wait for them. It needs a full-frame render on an
 initialized WebGPU engine. Then converge, push and drain on every frame.
+When motion stops, replacing the temporal image with a final render is up to
+the caller.
 
 ```ts
 const render = new Render(engine, { resolutionScale: 0.5, maxSamples: 1 });

@@ -1,3 +1,7 @@
+/**
+ * Viewer-side handoff from the temporal preview to the final render. The library leaves this to
+ * its users; move it into `RenderLoop` once a second user needs the same handoff.
+ */
 /** Longest wait before a complete multi-sample final image may replace the temporal preview. */
 export const HANDOFF_DEADLINE_MS = 350;
 /** Raw samples that replace the temporal preview when nothing waits for denoising. */
