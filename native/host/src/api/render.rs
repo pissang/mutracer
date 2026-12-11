@@ -2854,11 +2854,10 @@ impl Render {
             complete: readiness(state, self.id).presentable,
             samples: render.captured,
             max_samples: render.settings.max_samples,
-            wait_for_denoise: render.denoise.options.as_ref().is_some_and(|options| {
-                options.schedule != DenoiseSchedule::Converged || render.settings.max_samples == 1
-            }),
-            filtered: denoised_samples(render) > 0
-                || (render.jnlm.is_some() && !state.display.settings.hdr_output_enabled),
+            denoise_schedule: render.denoise.options.as_ref().map(|o| o.schedule),
+            denoised_samples: denoised_samples(render),
+            jnlm_display_filter: render.jnlm.is_some(),
+            hdr_output: state.display.settings.hdr_output_enabled,
             finished: render.status == RenderStatus::Finished,
         })
         .unwrap_or_default()

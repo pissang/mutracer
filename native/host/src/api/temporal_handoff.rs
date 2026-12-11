@@ -2,7 +2,7 @@
 //! viewer and the `temporalHandoff` rows of `tests/fixtures/display-schedule.json`.
 //! The last filtered temporal image stays on the display while the final render
 //! starts, until the final image is ready to replace it.
-use super::{Channel, Render, RenderStatus};
+use super::{Channel, DenoiseSchedule, Render, RenderStatus};
 use std::time::{Duration, Instant};
 
 /// Final rendering time after which a complete multi-sample image may replace
@@ -18,21 +18,35 @@ pub(super) struct HandoffInput {
     pub(super) complete: bool,
     pub(super) samples: u32,
     pub(super) max_samples: u32,
-    /// A filter replaces the raw samples: a progressive denoiser, or one that
-    /// runs after the single configured sample.
-    pub(super) wait_for_denoise: bool,
-    /// A filtered image is available.
-    pub(super) filtered: bool,
+    /// Schedule of the render's denoiser; `None` without one.
+    pub(super) denoise_schedule: Option<DenoiseSchedule>,
+    pub(super) denoised_samples: u32,
+    /// The JNLM display filter is set.
+    pub(super) jnlm_display_filter: bool,
+    pub(super) hdr_output: bool,
     /// The render reached its terminal state.
     pub(super) finished: bool,
 }
 impl HandoffInput {
+    /// A filter replaces the raw samples: a progressive denoiser, or one that
+    /// runs after the single configured sample.
+    fn wait_for_denoise(&self) -> bool {
+        self.denoise_schedule
+            .is_some_and(|schedule| schedule != DenoiseSchedule::Converged || self.max_samples == 1)
+    }
+    /// Whether the final render shows a filtered image: a denoised sample, or
+    /// the JNLM display filter, which filters only SDR output. The web viewer
+    /// has no display filter; its JNLM is a denoiser counted by denoised samples,
+    /// so this case has no `temporalHandoff` row.
+    fn filtered(&self) -> bool {
+        self.denoised_samples > 0 || (self.jnlm_display_filter && !self.hdr_output)
+    }
     /// Whether the final image may replace the temporal preview. A single raw
     /// sample stays off the display even after the deadline while a filter is due.
     pub(super) fn ready(&self, expired: bool) -> bool {
         self.complete
-            && (self.filtered
-                || (!self.wait_for_denoise
+            && (self.filtered()
+                || (!self.wait_for_denoise()
                     && self.samples >= self.max_samples.min(HANDOFF_RAW_SAMPLES))
                 || (expired && (self.samples >= 2 || self.finished)))
     }
@@ -129,6 +143,21 @@ mod tests {
     }
 
     #[test]
+    fn jnlm_display_filter_hands_off_the_first_sdr_sample() {
+        let first_sample = |hdr_output| HandoffInput {
+            complete: true,
+            samples: 1,
+            max_samples: 16,
+            jnlm_display_filter: true,
+            hdr_output,
+            ..Default::default()
+        };
+        assert!(first_sample(false).ready(false));
+        assert!(!first_sample(true).filtered());
+        assert!(!first_sample(true).ready(false));
+    }
+
+    #[test]
     fn temporal_handoff_matches_display_schedule() {
         for row in display_schedule()["temporalHandoff"].as_array().unwrap() {
             let max_samples = row["maxSamples"].as_u64().unwrap() as u32;
@@ -136,17 +165,21 @@ mod tests {
                 complete: true,
                 samples: 1,
                 max_samples,
-                wait_for_denoise: row["denoise"].as_bool().unwrap_or(true)
-                    && (row["filter"] == true || max_samples == 1),
-                filtered: false,
-                finished: false,
+                denoise_schedule: row["denoise"].as_bool().unwrap_or(true).then_some(
+                    if row["filter"] == true {
+                        DenoiseSchedule::Progressive
+                    } else {
+                        DenoiseSchedule::Converged
+                    },
+                ),
+                ..Default::default()
             };
             let mut expired = false;
             let mut presented = Vec::new();
             for event in row["events"].as_array().unwrap() {
                 match event.as_str().unwrap() {
                     "raw" | "preview" => {}
-                    "filtered" => input.filtered = true,
+                    "filtered" => input.denoised_samples = 1,
                     "two" => input.samples = 2,
                     "three" => input.samples = 3,
                     "four" => input.samples = 4,
