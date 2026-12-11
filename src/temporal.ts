@@ -20,7 +20,8 @@ import {createOIDNFilter, type OIDNFilter} from './oidn.js';
 import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {hasEmissionStep} from './temporal/emission.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
-import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesInteractiveAlbedoHistory, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
+import {resolveInteractiveWindow, type ResolvedInteractiveWindow} from './temporal/interactiveWindow.js';
+import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {AtrousDenoiserOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
 
@@ -197,7 +198,7 @@ export class TemporalDenoiser {
   private composeParams?: GPUBuffer;
   private presentationInputs = new Map<number, {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}>();
   private sampleTileSize?: number;
-  private interactiveWindowOptions?: InteractiveWindowOptions;
+  private interactiveWindow: ResolvedInteractiveWindow;
   /** @internal Marks spatial denoising and preview TAA in a timing batch. */
   _onSpatialStage?: (stage: 'denoise' | 'temporal') => void;
 
@@ -205,6 +206,7 @@ export class TemporalDenoiser {
     this.engine = engine;
     this.options = normalizeTemporalOptions(options);
     this.activeOptions = this.options;
+    this.interactiveWindow = resolveInteractiveWindow(this.options);
   }
 
   /** @internal Enables sample-count weighting for WebGPU offline capture. */
@@ -250,7 +252,7 @@ export class TemporalDenoiser {
         this.pushing || this.flushing || this.history || this.engine.backend !== 'webgpu' || !this.engine.device) {
       throw new Error('Interactive preparation requires a new, attached full-frame WebGPU render.');
     }
-    this.interactiveWindowOptions = options;
+    this.interactiveWindow = resolveInteractiveWindow(this.options, options);
     this.pushing = true;
     try {
       const {width, height} = render._temporalCaptureSize();
@@ -295,7 +297,7 @@ export class TemporalDenoiser {
       const auto = this.activeOptions.historyInvalidation === 'auto';
       const offline = this.activeOptions.mode === 'offline';
       const revisionEntries = auto ? this.engine._temporalMaterialRevisionEntries : [];
-      const trackEmission = auto && (offline || !!this.interactiveWindowOptions?._movingHistoryWeight);
+      const trackEmission = auto && this.interactiveWindow.trackEmission;
       const emissions = trackEmission ? this.engine._temporalEmissions : undefined;
       await this.ensureResources(captureWidth, captureHeight, revisionEntries.length, metadata.samples);
       if (captureWidth !== this.history!.width || captureHeight !== this.history!.height) {
@@ -474,14 +476,7 @@ export class TemporalDenoiser {
       this.watchedDevice = device;
       void device.lost.then(() => { this.deviceLost = true; });
     }
-    if (this.options.denoiser?.type === 'atrous') {
-      // The filter demodulates by the albedo history and needs the luminance moments.
-      this.interactiveWindowOptions = {...this.interactiveWindowOptions,
-        _guideHistory: this.interactiveWindowOptions?._guideHistory ?? {stationary: 16, moving: 4}, _moments: true,
-        _specular: this.usesSpecularSplit, _jittered: this.options.taa};
-    }
-    const options = this.interactiveWindowOptions?._guideHistory
-      ? {...this.options, _accumulateInteractiveAlbedo: true} : this.options;
+    const options = this.interactiveWindow.albedoHistory ? {...this.options, _accumulateInteractiveAlbedo: true} : this.options;
     let candidate = planTemporalMemory(width, height, options, device.limits, materialCount, samples);
     let retried = false;
     for (;;) {
@@ -516,9 +511,7 @@ export class TemporalDenoiser {
     const device = this.engine.device!;
     const {historyRadius, denoiser, mode} = this.activeOptions;
     const accumulateGuides = usesTemporalGuideWindow(this.activeOptions);
-    const interactiveAlbedo = usesInteractiveAlbedoHistory(this.activeOptions);
-    const windowOptions = this.interactiveWindowOptions;
-    const interactiveOptions = interactiveAlbedo ? windowOptions : windowOptions && {...windowOptions, _guideHistory: undefined};
+    const {albedoHistory, shader} = this.interactiveWindow;
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
     if (denoiser?.type === 'atrous') {
@@ -531,7 +524,7 @@ export class TemporalDenoiser {
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility, this.useAovRecords);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
-      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, interactiveOptions);
+      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, shader);
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);
@@ -550,7 +543,7 @@ export class TemporalDenoiser {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;
       this.oidn = await createOIDNFilter(this.engine, oidnOptions as OIDNFilterOptions);
     }
-    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides, interactiveAlbedo)});
+    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides, albedoHistory)});
     this.composePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
     if (mode === 'offline') {
       const motionModule = device.createShaderModule({label: 'Temporal motion coverage', code: motionCoverageWGSL});
