@@ -27,8 +27,11 @@ static NEXT_PREPARATION: AtomicU64 = AtomicU64::new(1);
 
 // The prepared network owns its workspace and keeps these image handles alive.
 // The output is reused, so submit() copies both returned images for retention.
+// The networks keep compiled pipelines and weights, so resize() only plans and
+// allocates the new size.
 pub(crate) struct Denoiser {
     size: [u32; 2],
+    network: Network,
     prepared: PreparedDenoise,
     auxiliary: Option<Auxiliary>,
     color: wgpu::Buffer,
@@ -42,12 +45,103 @@ pub(crate) struct Denoiser {
     identity: u64,
 }
 struct Auxiliary {
+    networks: [Network; 2],
     prepared: [PreparedDenoise; 2],
     encoded: [wgpu::Buffer; 2],
     filtered: [wgpu::Buffer; 2],
     clean: [wgpu::Buffer; 2],
     encode: wgpu::ComputePipeline,
     decode: wgpu::ComputePipeline,
+}
+/// Size-bound buffers and workspaces of one preparation.
+struct Images {
+    prepared: PreparedDenoise,
+    color: wgpu::Buffer,
+    albedo: wgpu::Buffer,
+    normal: wgpu::Buffer,
+    output: wgpu::Buffer,
+    auxiliary: Option<AuxiliaryImages>,
+}
+struct AuxiliaryImages {
+    prepared: [PreparedDenoise; 2],
+    encoded: [wgpu::Buffer; 2],
+    filtered: [wgpu::Buffer; 2],
+    clean: [wgpu::Buffer; 2],
+}
+fn prepare_images(
+    gpu: &GpuDevice,
+    size: [u32; 2],
+    network: &mut Network,
+    auxiliary: Option<&mut [Network; 2]>,
+) -> Result<Images> {
+    if !size.into_iter().all(|edge| (1..=16384).contains(&edge)) {
+        return Err("Invalid OIDN image dimensions".into());
+    }
+    let size_bytes = u64::from(size[0]) * u64::from(size[1]) * 16;
+    let image = |label| {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size_bytes,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let color = image("OIDN linear HDR input");
+    let albedo = image("OIDN linear albedo input");
+    let normal = image("OIDN signed normal input");
+    let output = image("OIDN filtered HDR output");
+    let auxiliary = match auxiliary {
+        Some(networks) => {
+            let encoded = [image("OIDN sRGB albedo"), image("OIDN encoded normal")];
+            let filtered = [
+                image("OIDN prefiltered albedo"),
+                image("OIDN prefiltered normal"),
+            ];
+            let clean = [
+                image("OIDN clean linear albedo"),
+                image("OIDN clean signed normal"),
+            ];
+            let [albedo_network, normal_network] = networks;
+            let prepare = |network: &mut Network, i: usize| {
+                network.prepare(
+                    size,
+                    DenoiseBuffers {
+                        color: (&encoded[i]).into(),
+                        albedo: None,
+                        normal: None,
+                        output: (&filtered[i]).into(),
+                    },
+                )
+            };
+            let prepared = [prepare(albedo_network, 0)?, prepare(normal_network, 1)?];
+            Some(AuxiliaryImages {
+                prepared,
+                encoded,
+                filtered,
+                clean,
+            })
+        }
+        None => None,
+    };
+    let prepared = network.prepare(
+        size,
+        DenoiseBuffers {
+            color: (&color).into(),
+            albedo: Some(auxiliary.as_ref().map_or(&albedo, |a| &a.clean[0]).into()),
+            normal: Some(auxiliary.as_ref().map_or(&normal, |a| &a.clean[1]).into()),
+            output: (&output).into(),
+        },
+    )?;
+    Ok(Images {
+        prepared,
+        color,
+        albedo,
+        normal,
+        output,
+        auxiliary,
+    })
 }
 impl Denoiser {
     pub(crate) fn new_offline(
@@ -94,9 +188,6 @@ impl Denoiser {
         weights: Option<&Path>,
         max_tile_size: u32,
     ) -> Result<Self> {
-        if !size.into_iter().all(|edge| (1..=16384).contains(&edge)) {
-            return Err("Invalid OIDN image dimensions".into());
-        }
         let clean_aux = weights.filter(|p| {
             p.file_name()
                 .is_some_and(|n| n == "rt_hdr_calb_cnrm_large.tza")
@@ -109,66 +200,37 @@ impl Denoiser {
         if model.input_count() != 3 {
             return Err("OIDN requires color/albedo/normal weights".into());
         }
-        let mut options = DenoiserOptions::default();
-        options.max_tile_size = max_tile_size;
-        // Keep upstream's checked shaders. No planner FFI, shader extraction,
-        // unchecked execution or private network options are needed here.
-        let mut network = Network::new(&gpu.device, &gpu.adapter, &model, options)?;
-        let size_bytes = u64::from(size[0]) * u64::from(size[1]) * 16;
-        let image = |label| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size_bytes,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
+        let network = |model: &Model, hdr: bool| -> Result<Network> {
+            let mut options = DenoiserOptions::default();
+            options.hdr = hdr;
+            options.max_tile_size = max_tile_size;
+            // Keep upstream's checked shaders. No planner FFI, shader extraction,
+            // unchecked execution or private network options are needed here.
+            Ok(Network::new(&gpu.device, &gpu.adapter, model, options)?)
         };
-        let color = image("OIDN linear HDR input");
-        let albedo = image("OIDN linear albedo input");
-        let normal = image("OIDN signed normal input");
-        let output = image("OIDN filtered HDR output");
-        let auxiliary = if let Some(path) = clean_aux {
-            let encoded = [image("OIDN sRGB albedo"), image("OIDN encoded normal")];
-            let filtered = [
-                image("OIDN prefiltered albedo"),
-                image("OIDN prefiltered normal"),
-            ];
-            let clean = [
-                image("OIDN clean linear albedo"),
-                image("OIDN clean signed normal"),
-            ];
-            let prepare = |i: usize, name: &str| -> Result<PreparedDenoise> {
-                let weights = std::fs::read(path.with_file_name(name))?;
-                let model = Model::from_tza(&weights)?;
-                let mut options = DenoiserOptions::default();
-                options.hdr = false;
-                options.max_tile_size = max_tile_size;
-                let mut filter = Network::new(&gpu.device, &gpu.adapter, &model, options)?;
-                Ok(filter.prepare(
-                    size,
-                    DenoiseBuffers {
-                        color: (&encoded[i]).into(),
-                        albedo: None,
-                        normal: None,
-                        output: (&filtered[i]).into(),
-                    },
-                )?)
-            };
-            let prepared = [
-                prepare(0, "rt_alb_large.tza")?,
-                prepare(1, "rt_nrm_large.tza")?,
-            ];
+        let mut main = network(&model, true)?;
+        let mut auxiliary = match clean_aux {
+            Some(path) => {
+                let load = |name: &str| -> Result<Network> {
+                    network(
+                        &Model::from_tza(&std::fs::read(path.with_file_name(name))?)?,
+                        false,
+                    )
+                };
+                Some([load("rt_alb_large.tza")?, load("rt_nrm_large.tza")?])
+            }
+            None => None,
+        };
+        let images = prepare_images(gpu, size, &mut main, auxiliary.as_mut())?;
+        let sources = crate::postprocess::sources()?;
+        let pipelines = |source: &str, label: &str, entries: [&str; 2]| {
             let module = gpu
                 .device
                 .create_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("OIDN clean auxiliary transfer"),
-                    source: wgpu::ShaderSource::Wgsl(
-                        crate::postprocess::sources()?.auxiliary.as_str().into(),
-                    ),
+                    label: Some(label),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
                 });
-            let pipeline = |entry| {
+            entries.map(|entry| {
                 gpu.device
                     .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                         label: Some(entry),
@@ -178,60 +240,88 @@ impl Denoiser {
                         compilation_options: Default::default(),
                         cache: None,
                     })
-            };
-            Some(Auxiliary {
-                prepared,
-                encoded,
-                filtered,
-                clean,
-                encode: pipeline("encode"),
-                decode: pipeline("decode"),
             })
-        } else {
-            None
         };
-        let prepared = network.prepare(
-            size,
-            DenoiseBuffers {
-                color: (&color).into(),
-                albedo: Some(auxiliary.as_ref().map_or(&albedo, |a| &a.clean[0]).into()),
-                normal: Some(auxiliary.as_ref().map_or(&normal, |a| &a.clean[1]).into()),
-                output: (&output).into(),
-            },
-        )?;
-        let source = crate::postprocess::sources()?.normalize.as_str();
-        let shader = gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MuTracer OIDN image normalization"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-        let pipeline = |entry| {
-            gpu.device
-                .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: None,
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-        };
+        let auxiliary = auxiliary.zip(images.auxiliary).map(|(networks, images)| {
+            let [encode, decode] = pipelines(
+                sources.auxiliary.as_str(),
+                "OIDN clean auxiliary transfer",
+                ["encode", "decode"],
+            );
+            Auxiliary {
+                networks,
+                prepared: images.prepared,
+                encoded: images.encoded,
+                filtered: images.filtered,
+                clean: images.clean,
+                encode,
+                decode,
+            }
+        });
+        let [normalize, restore] = pipelines(
+            sources.normalize.as_str(),
+            "MuTracer OIDN image normalization",
+            ["normalize", "restore"],
+        );
         Ok(Self {
             size,
-            prepared,
+            network: main,
+            prepared: images.prepared,
             auxiliary,
-            color,
-            albedo,
-            normal,
-            output,
-            normalize: pipeline("normalize"),
-            restore: pipeline("restore"),
+            color: images.color,
+            albedo: images.albedo,
+            normal: images.normal,
+            output: images.output,
+            normalize,
+            restore,
             display_prepare: None,
             #[cfg(test)]
             identity: NEXT_PREPARATION.fetch_add(1, Ordering::Relaxed),
         })
     }
+    /// The filter in `slot` prepared for `size`: an existing one is resized in
+    /// place, keeping its compiled networks; a failed resize empties the slot.
+    pub(crate) fn fit<'a>(
+        slot: &'a mut Option<Self>,
+        gpu: &GpuDevice,
+        size: [u32; 2],
+        weights: Option<&Path>,
+        max_tile_size: u32,
+    ) -> Result<&'a mut Self> {
+        match slot.take() {
+            Some(mut filter) => {
+                filter.resize(gpu, size)?;
+                Ok(slot.insert(filter))
+            }
+            None => Ok(slot.insert(Self::new(gpu, size, weights, max_tile_size)?)),
+        }
+    }
+    /// Prepares a new image size, reusing the compiled networks and weights.
+    fn resize(&mut self, gpu: &GpuDevice, size: [u32; 2]) -> Result<()> {
+        if size == self.size {
+            return Ok(());
+        }
+        let networks = self.auxiliary.as_mut().map(|a| &mut a.networks);
+        let images = prepare_images(gpu, size, &mut self.network, networks)?;
+        if let (Some(aux), Some(images)) = (&mut self.auxiliary, images.auxiliary) {
+            aux.prepared = images.prepared;
+            aux.encoded = images.encoded;
+            aux.filtered = images.filtered;
+            aux.clean = images.clean;
+        }
+        self.size = size;
+        self.prepared = images.prepared;
+        self.color = images.color;
+        self.albedo = images.albedo;
+        self.normal = images.normal;
+        self.output = images.output;
+        #[cfg(test)]
+        {
+            self.identity = NEXT_PREPARATION.fetch_add(1, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+    #[cfg(test)]
     pub(crate) fn size(&self) -> [u32; 2] {
         self.size
     }
@@ -506,294 +596,5 @@ fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "requires a real Metal GPU"]
-    fn temporal_admission_times_out_before_encoding_and_can_resume() {
-        use objc2_metal::{MTLDevice, MTLSharedEvent};
-        use std::time::Duration;
-        use wgpu::hal::api::Metal;
-
-        let gpu = GpuDevice::with_backend(0).unwrap();
-        let event = unsafe { gpu.device.as_hal::<Metal>() }
-            .unwrap()
-            .raw_device()
-            .newSharedEvent()
-            .unwrap();
-        unsafe { gpu.queue.as_hal::<Metal>() }
-            .unwrap()
-            .enable_strict_event_sync()
-            .unwrap();
-        let target = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: 4,
-            usage: wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.clear_buffer(&target, 0, None);
-        let command = encoder.finish();
-        let signal = event.clone();
-        // Release even if a future implementation accidentally ignores its deadline.
-        let (done, release) = std::sync::mpsc::channel::<()>();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                let _ = release.recv_timeout(Duration::from_secs(2));
-                signal.setSignaledValue(1);
-            });
-            gpu.queue.exclusive_submit(|queue| {
-                unsafe { queue.as_hal::<Metal>() }
-                    .unwrap()
-                    .add_wait_event(event, 1);
-                queue.submit([command]);
-            });
-            let result = wait_for_temporal_inputs(&gpu, Duration::from_millis(20));
-            drop(done);
-            let error = result.unwrap_err();
-            assert_eq!(
-                crate::status::classify(error.as_ref(), crate::Status::Error),
-                crate::Status::ContextFailed
-            );
-        });
-        wait_for_temporal_inputs(&gpu, Duration::from_secs(5)).unwrap();
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "requires a real Metal GPU"]
-    fn tiled_clean_aux_matches_the_same_input_after_queue_renewal() {
-        // Keep the test runner responsive if finish() ever blocks in Metal again.
-        let (send, result) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let gpu = GpuDevice::with_backend(0).unwrap();
-            let size = [1280, 720];
-            let weights = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../oidn/weights/rt_hdr_calb_cnrm_large.tza");
-            let mut filter = Denoiser::new(&gpu, size, Some(&weights), 432).unwrap();
-            let values: Vec<[f32; 4]> = (0..size[0] * size[1])
-                .map(|i| [0.25 + (i % 11) as f32 / 32., 0.5, 1., 1.])
-                .collect();
-            let input = gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Tiled OIDN fixture"),
-                    contents: bytemuck::cast_slice(&values),
-                    usage: wgpu::BufferUsages::STORAGE,
-                });
-            let mut denoise = || {
-                let (out, _) = filter.submit(&gpu, [&input; 3], 1, false).unwrap();
-                gpu.queue.read_buffer(&gpu.device, out.slice(..)).unwrap()
-            };
-            let reference = denoise();
-            gpu.queue.renew().unwrap();
-            assert!(reference == denoise(), "Tiled output changed after renewal");
-            send.send(()).unwrap();
-        });
-        result
-            .recv_timeout(std::time::Duration::from_secs(90))
-            .unwrap();
-    }
-
-    #[test]
-    fn normalization_shader_is_valid_wgsl() {
-        let module =
-            naga::front::wgsl::parse_str(&crate::postprocess::sources().unwrap().normalize)
-                .unwrap();
-        naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap();
-    }
-
-    #[test]
-    #[ignore = "requires native OIDN on a real GPU"]
-    fn offline_oidn_preserves_checked_tiles_for_explicit_budgets() {
-        let _test = crate::abi_test_lock();
-        let gpu = GpuDevice::with_backend(1).unwrap();
-        let size = [448, 32];
-        let budgeted = Denoiser::new_offline(&gpu, size, None, Some(128 << 20)).unwrap();
-        assert_eq!(budgeted.prepared.info().tile_count, 2);
-        assert!(budgeted.prepared.info().runtime_checks);
-
-        let default = Denoiser::new_offline(&gpu, size, None, None).unwrap();
-        let matrix = wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX;
-        let tiles = if gpu.adapter.features().contains(matrix) {
-            assert!(gpu.device.features().contains(matrix));
-            1
-        } else {
-            2
-        };
-        assert_eq!(default.prepared.info().tile_count, tiles);
-        assert!(default.prepared.info().runtime_checks);
-    }
-
-    #[test]
-    #[ignore = "requires native OIDN on a real GPU"]
-    fn accumulated_inputs_match_the_documented_rust_api_and_retained_outputs() {
-        let _test = crate::abi_test_lock();
-        let gpu = GpuDevice::with_backend(0).unwrap();
-        let size = [17, 13];
-        let samples = 4;
-        let pixels = size[0] as usize * size[1] as usize;
-        let mut color = Vec::new();
-        let mut albedo = Vec::new();
-        let mut normal = Vec::new();
-        for i in 0..pixels {
-            let coverage = if i % 5 == 0 {
-                0.
-            } else if i % 3 == 0 {
-                0.5
-            } else {
-                1.
-            };
-            color.extend(
-                [
-                    0.2 + (i % 11) as f32 * 0.01,
-                    0.3,
-                    0.4,
-                    0.25 + (i % 3) as f32 * 0.25,
-                ]
-                .map(|v| v * samples as f32),
-            );
-            albedo.extend([0.3, 0.4, 0.5, coverage].map(|v| v * samples as f32));
-            normal.extend([-0.4, 0.5, -0.1, 1.].map(|v| v * samples as f32));
-        }
-        let upload = |values: &[f32]| {
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Accumulated OIDN test input"),
-                    contents: &values
-                        .iter()
-                        .flat_map(|v| v.to_le_bytes())
-                        .collect::<Vec<_>>(),
-                    usage: wgpu::BufferUsages::STORAGE
-                        | wgpu::BufferUsages::COPY_SRC
-                        | wgpu::BufferUsages::COPY_DST,
-                })
-        };
-        let source_color = upload(&color);
-        let source_albedo = upload(&albedo);
-        let source_normal = upload(&normal);
-        let small = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../oidn/weights/rt_hdr_alb_nrm_small.tza");
-        for weights_path in [None, Some(small.as_path())] {
-            let mut integrated = Denoiser::new(&gpu, size, weights_path, 16).unwrap();
-            for flat in [false, true] {
-                let (result, _) = integrated
-                    .submit(
-                        &gpu,
-                        [&source_color, &source_albedo, &source_normal],
-                        samples,
-                        flat,
-                    )
-                    .unwrap();
-                let resolved = crate::hdr::read(
-                    &gpu,
-                    [&source_color, &source_normal, &source_albedo],
-                    size,
-                    samples,
-                    flat,
-                )
-                .unwrap();
-                let direct_color = upload(&resolved);
-                let direct_albedo = upload(
-                    &albedo
-                        .iter()
-                        .map(|v| v / samples as f32)
-                        .collect::<Vec<_>>(),
-                );
-                let direct_normal = upload(
-                    &normal
-                        .iter()
-                        .map(|v| v / samples as f32)
-                        .collect::<Vec<_>>(),
-                );
-                let output = upload(&vec![0.; pixels * 4]);
-                let weights = weights_path
-                    .map(std::fs::read)
-                    .transpose()
-                    .unwrap()
-                    .unwrap_or_else(|| {
-                        include_bytes!("../../../oidn/weights/rt_hdr_alb_nrm.tza").to_vec()
-                    });
-                let model = Model::from_tza(&weights).unwrap();
-                let mut options = DenoiserOptions::default();
-                options.max_tile_size = 16;
-                let mut direct = Network::new(&gpu.device, &gpu.adapter, &model, options).unwrap();
-                let mut prepared = direct
-                    .prepare(
-                        size,
-                        DenoiseBuffers {
-                            color: (&direct_color).into(),
-                            albedo: Some((&direct_albedo).into()),
-                            normal: Some((&direct_normal).into()),
-                            output: (&output).into(),
-                        },
-                    )
-                    .unwrap();
-                let mut encoder = gpu.device.create_command_encoder(&Default::default());
-                prepared
-                    .encode(&mut encoder, DenoiseParams::default().with_input_scale(1.))
-                    .unwrap();
-                gpu.queue.submit([encoder.finish()]);
-                let read = |buffer: &wgpu::Buffer| {
-                    crate::read_average(&gpu.device, &gpu.queue, buffer, size[0], size[1], 1)
-                        .unwrap()
-                };
-                let actual = read(&result);
-                let expected = read(&output);
-                let actual_f32: Vec<_> = actual
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|v| f32::from_le_bytes(*v))
-                    .collect();
-                let expected_f32: Vec<_> = expected
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|v| f32::from_le_bytes(*v))
-                    .collect();
-                let max_error = actual_f32
-                    .iter()
-                    .zip(&expected_f32)
-                    .map(|(a, b)| (a - b).abs())
-                    .fold(0., f32::max);
-                assert!(max_error < 1e-5, "normalization mismatch: {max_error}");
-                for (actual, original) in actual_f32
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .zip(resolved.as_chunks::<4>().0)
-                {
-                    assert!(actual[..3].iter().all(|v| v.is_finite() && *v >= 0.));
-                    assert_eq!(actual[3], original[3]);
-                }
-                // A later frame must not overwrite the result retained for display.
-                let zeros = vec![0u8; color.len() * 4];
-                gpu.queue.write_buffer(&source_color, 0, &zeros);
-                integrated
-                    .submit(
-                        &gpu,
-                        [&source_color, &source_albedo, &source_normal],
-                        samples,
-                        flat,
-                    )
-                    .unwrap();
-                assert_eq!(read(&result), actual);
-                gpu.queue.write_buffer(
-                    &source_color,
-                    0,
-                    &color
-                        .iter()
-                        .flat_map(|v| v.to_le_bytes())
-                        .collect::<Vec<_>>(),
-                );
-            }
-        }
-    }
-}
+#[path = "oidn_webgpu_tests.rs"]
+mod tests;

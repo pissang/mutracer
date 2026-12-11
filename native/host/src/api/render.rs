@@ -2306,22 +2306,14 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
         let outcome = (|| -> std::result::Result<_, String> {
             let (sources, size, flat) =
                 context::denoise_buffers(render.context).map_err(|e| e.to_string())?;
-            if render
-                .denoise
-                .gpu_filter
-                .as_ref()
-                .is_none_or(|f| f.size() != size)
-            {
-                render.denoise.gpu_filter = Some(
-                    crate::oidn_webgpu::Denoiser::new(
-                        &state.gpu,
-                        size,
-                        options.library.as_deref(),
-                        options.max_tile_size,
-                    )
-                    .map_err(|e| format!("{e:#}"))?,
-                );
-            }
+            crate::oidn_webgpu::Denoiser::fit(
+                &mut render.denoise.gpu_filter,
+                &state.gpu,
+                size,
+                options.library.as_deref(),
+                options.max_tile_size,
+            )
+            .map_err(|e| format!("{e:#}"))?;
             if render.denoise.domain == DenoiseDomain::Display {
                 let settings = state.display.settings.composition();
                 let capture = render.capture.as_mut().ok_or("Missing display snapshot")?;
@@ -2645,27 +2637,15 @@ fn interactive_filter(
     let (pixels, preview) = if let Some(weights) = options.library.as_deref() {
         #[cfg(test)]
         crate::display::effects_tests::record_order("Denoise:SceneLinear");
-        if render
-            .denoise
-            .gpu_filter
-            .as_ref()
-            .is_none_or(|f| f.size() != size)
-        {
-            render.denoise.gpu_filter = Some(crate::oidn_webgpu::Denoiser::new(
-                gpu,
-                size,
-                Some(weights),
-                options.max_tile_size,
-            )?);
-        }
         // Viewer-only path: guard peaks like the browser and the final render.
-        render.denoise.gpu_filter.as_mut().unwrap().submit_hdr(
+        crate::oidn_webgpu::Denoiser::fit(
+            &mut render.denoise.gpu_filter,
             gpu,
-            [&color, &albedo, &normal],
-            1,
-            flat,
-            true,
+            size,
+            Some(weights),
+            options.max_tile_size,
         )?
+        .submit_hdr(gpu, [&color, &albedo, &normal], 1, flat, true)?
     } else {
         let retained = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Retained temporal preview HDR"),
