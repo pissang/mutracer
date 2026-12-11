@@ -105,7 +105,10 @@ up to eight samples by default. For raw output without OIDN, set
 budget. The 64-sample option improved raw output by about 2.5 dB at equal GPU
 time in the five-scene evaluation.
 
-Camera movement keeps the cache warm. Committing changes to geometry,
+The cache sizes its cells in metres from `camera.metersPerUnit`. For a scene
+modelled in other units, set it to match, for example `0.01` for centimetres.
+
+Camera movement keeps the cache warm. Changing `metersPerUnit` clears it. Committing changes to geometry,
 materials, lights, the environment or the background clears it. Each table
 uses 1.5 MiB of GPU memory. Early samples can blur or locally brighten
 indirect lighting, and can vary between runs with the same sample sequence.

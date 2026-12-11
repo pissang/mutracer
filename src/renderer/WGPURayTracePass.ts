@@ -69,7 +69,7 @@ import {updateTLASInstanceColors,tlasInstanceSlots} from './bvhAccel.js';
 import {sameInstanceMembership} from './meshInstances.js';
 import InstancedMesh from '../scene/InstancedMesh.js';
 import {dirtyMeshInstanceIndices} from './prepareMeshBVH.js';
-import {cameraApertureRadius} from './cameraLens.js';
+import {cameraApertureRadius, normalizedMetersPerUnit} from './cameraLens.js';
 import {getGeometryBvh, setGeometryBvh} from './geometryBvh.js';
 import {packCameraUniform} from './cameraUniform.js';
 import {SHADOW_CATCHER_ACCUMULATION_BYTES} from './wgsl/chunks/shadowCatcherAccumulation.wgsl.js';
@@ -537,6 +537,7 @@ class WGPURayTracePass {
   private _projectionInv = mat4.create();
   private _cameraWorld = mat4.create();
   private _apertureRadius = 0;
+  private _metersPerUnit = 1;
   private _focusDistance = 10;
 
   private _needsUpdateBindGroups = true;
@@ -1637,7 +1638,7 @@ class WGPURayTracePass {
       state.frame = packed.frame; state.setScene(packed.words, primitiveIds);
     }
     this._device.queue.writeBuffer(this._uniforms.rtUniform, 0, this._rtUniform.buffer);
-    this._device.queue.writeBuffer(this._uniforms.cameraUniform, 0, packCameraUniform(this._viewProjInv, this._cameraWorld, this._apertureRadius, this._focusDistance, this._projectionInv, this._raster));
+    this._device.queue.writeBuffer(this._uniforms.cameraUniform, 0, this._cameraUniformData());
     const device = this._device;
     const run = (pipeline: GPUComputePipeline, sample: number) => {
       // A fresh uniform for each queued dispatch keeps batch samples independent.
@@ -1932,7 +1933,7 @@ class WGPURayTracePass {
         data[0] = limit;
         this._device.queue.writeBuffer(this._radianceCacheLimit!, 0, data);
       }
-      if (accumulatedSamples < limit) this._radianceCaches!.prepare(encoder, cache);
+      if (accumulatedSamples < limit) this._radianceCaches!.prepare(encoder, cache, this._metersPerUnit);
       else cache = undefined;
     }
     const updateCache = lastTile ? cache : undefined;
@@ -3329,10 +3330,13 @@ class WGPURayTracePass {
     const viewProjectionInvMat = this._viewProjInv;
     this._apertureRadius = cameraApertureRadius(camera);
     this._focusDistance = camera.focusDistance;
+    this._metersPerUnit = normalizedMetersPerUnit(camera);
     mat4.invert(this._projectionInv, projection);
     mat4.mul(viewProjectionInvMat, camera.transform, this._projectionInv);
     mat4.copy(this._cameraWorld, camera.transform);
   }
+
+  private _cameraUniformData() { return packCameraUniform(this._viewProjInv, this._cameraWorld, this._apertureRadius, this._focusDistance, this._metersPerUnit, this._projectionInv, this._raster); }
 
   cameraChanged(camera: Camera) {
     const tmp = mat4.create();
@@ -3340,7 +3344,7 @@ class WGPURayTracePass {
     return (
       !numberArraysEqual(this._viewProjInv, tmp) ||
       cameraApertureRadius(camera) !== this._apertureRadius ||
-      camera.focusDistance !== this._focusDistance
+      camera.focusDistance !== this._focusDistance || normalizedMetersPerUnit(camera) !== this._metersPerUnit
     );
   }
 
@@ -3405,12 +3409,7 @@ class WGPURayTracePass {
     arr[0] = x;
     arr[1] = y;
 
-    this._device.queue.writeBuffer(
-      this._uniforms.cameraUniform,
-      0,
-      packCameraUniform(this._viewProjInv, this._cameraWorld,
-        this._apertureRadius, this._focusDistance, this._projectionInv, this._raster)
-    );
+    this._device.queue.writeBuffer(this._uniforms.cameraUniform, 0, this._cameraUniformData());
   }
 
   setSampleTiles(columns: number, rows: number, tileX: number, tileY: number) {

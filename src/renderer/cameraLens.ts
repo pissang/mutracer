@@ -13,3 +13,8 @@ export function cameraApertureRadius(camera: Camera): number {
   const radius = cameraFocalLength(camera) / (2 * camera.fStop) / 1000 / camera.metersPerUnit;
   return Number.isFinite(radius) && radius > 0 ? radius : 0;
 }
+
+/** Internal scene scale in metres per unit; invalid values fall back to the default of 1. */
+export function normalizedMetersPerUnit(camera: Camera): number {
+  return Number.isFinite(camera.metersPerUnit) && camera.metersPerUnit > 0 ? camera.metersPerUnit : 1;
+}

@@ -344,7 +344,9 @@ ${queryPoints ? `  var crossedBoundary = false;
   if (!resume) {\n` : ''}${hasCoatNormals ? /* wgsl */ `
   ${state.init('originalFace', '(*si).faceNormal', true, false)}
   let originalNormal = (*si).normal;
-` : ''}
+` : ''}${radianceCache ? /* wgsl */ `
+  // Read the incoming segment before medium sampling moves the ray origin.
+  if (cacheActive && samplingBounce >= 1u) { cacheAdvanceSpread((*si).position, (*si).faceNormal, path); }` : ''}
   ${state.init('ndv1', '-dot((*si).faceNormal, (*path).ray.d)', false, true)}
   var ndv2: f32 = -dot((*si).normal, (*path).ray.d);
   if ((((*ma).transmissionWeight > 0.0) | ((*ma).subsurfaceWeight > 0.0)) & (*ma).thinWalled) {
@@ -459,7 +461,7 @@ ${hasAnisotropyDirections ? /* wgsl */ `
     ${prepared} = openpbr_prepare((*si).tangent, *ma, -(*path).ray.d, ${ffnormal});
   }
 ${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && samplingBounce >= 1u &&
-    (atBounceLimit || samplingBounce == 1u || cacheTraining) && !${mediumSampled} &&
+    (atBounceLimit || !cacheLookedUp || cacheTraining) && !${mediumSampled} &&
     (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
     (*ma).subsurfaceWeight == 0.0 && ${prepared}.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.5`, true, false)}
 ` : ''}${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
@@ -475,7 +477,7 @@ ${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && sa
 ${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${radianceCache ? /* wgsl */ `  if (${state.refs.cacheEligible}) {
     if (cacheTraining && !atBounceLimit) {
       cacheRecordVertex((*si).position, (*si).faceNormal, path);
-    } else if ((atBounceLimit || samplingBounce == 1u) && cacheIndirect((*si).position, (*si).faceNormal, path)) {
+    } else if (cacheLookup((*si).position, (*si).faceNormal, path, atBounceLimit)) {
       (*path).abort = true;
       return;
     }

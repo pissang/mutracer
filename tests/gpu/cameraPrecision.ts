@@ -39,7 +39,7 @@ export async function measureCameraPrecision(backend: 'webgpu' | 'webgl') {
     ]});
     read = async (projection, world) => {
       const combined = mat4.mul(mat4.create(), world, projection);
-      device.queue.writeBuffer(uniform, 0, packCameraUniform(combined, world, 0, 17, projection));
+      device.queue.writeBuffer(uniform, 0, packCameraUniform(combined, world, 0, 17, 1, projection));
       const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
       pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(3); pass.end();
       encoder.copyBufferToBuffer(output, 0, staging, 0, 48); device.queue.submit([encoder.finish()]);

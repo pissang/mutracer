@@ -3,7 +3,7 @@ import type {RasterProjection} from './rasterWindow.js';
 /** Packs the shared WGSL camera block. Matrices are column-major. */
 export function packCameraUniform(
   viewProjectionInverse: Float32Array, cameraWorld: Float32Array,
-  apertureRadius: number, focusDistance: number, projectionInverse?: Float32Array, raster?: RasterProjection
+  apertureRadius: number, focusDistance: number, metersPerUnit: number, projectionInverse?: Float32Array, raster?: RasterProjection
 ): Float32Array {
   const values = new Float32Array(projectionInverse ? 56 : raster ? 40 : 36);
   for (let i = 0; i < 16; i++) {
@@ -12,6 +12,7 @@ export function packCameraUniform(
   }
   values[32] = apertureRadius;
   values[33] = focusDistance;
+  values[34] = metersPerUnit;
   if (projectionInverse) values.set(projectionInverse, 36);
   if (raster) values.set([raster.x, raster.y, raster.fullWidth, raster.fullHeight], projectionInverse ? 52 : 36);
   return values;
