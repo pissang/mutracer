@@ -14,7 +14,7 @@ it('reports the successful temporal presentation and resets cadence after return
   const events: ViewerFrame[] = [];
   timing.listeners.add(frame => events.push(frame));
   const clock = vi.spyOn(performance, 'now');
-  const preparation = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
+  const preparation = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
   const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
   const frame = (ready: boolean) => ({_temporalFrame: true,
     _withPresentation: (present: (render: Render) => boolean) => ready && present(preview),

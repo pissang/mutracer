@@ -9,7 +9,6 @@ import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {TemporalHistoryGPU} from './renderer/WGPUTemporalHistory.js';
 import {TemporalPostGPU} from './renderer/WGPUTemporalPost.js';
 import {DirectWindowGPU} from './renderer/WGPUTemporalWindow.js';
-import type {InteractiveWindowOptions} from './renderer/temporalWindowShader.js';
 import {createSparklePost} from './renderer/WGPUTemporalSparkle.js';
 import {previewAtrousStorageBuffers} from './renderer/previewAtrousShader.js';
 import {jitteredProjection, usesPreviewTaa} from './renderer/previewJitter.js';
@@ -191,7 +190,7 @@ export class TemporalDenoiser {
   private composeParams?: GPUBuffer;
   private presentationInputs = new Map<number, {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}>();
   private sampleTileSize?: number;
-  private interactiveWindow: ResolvedInteractiveWindow;
+  private readonly interactiveWindow: ResolvedInteractiveWindow;
   /** @internal Marks spatial denoising and preview TAA in a timing batch. */
   _onSpatialStage?: (stage: 'denoise' | 'temporal') => void;
 
@@ -238,14 +237,17 @@ export class TemporalDenoiser {
     return this.detachRender;
   }
 
-  /** @internal Prepares the viewer's full-frame history and spatial denoiser without capturing a frame. */
-  async _prepareInteractive(render: Render, options?: InteractiveWindowOptions) {
+  /**
+   * Allocates interactive history and the spatial denoiser and compiles the attached render's sampling
+   * shaders without capturing a frame, so the first push does not wait for them. Interactive mode only;
+   * requires an attached full-frame render on an initialized WebGPU engine, before the first push.
+   */
+  async prepare(render: Render) {
     this.assertAlive();
     if (this.options.mode !== 'interactive' || render !== this.attached || render.region ||
         this.pushing || this.flushing || this.history || this.engine.backend !== 'webgpu' || !this.engine.device) {
       throw new Error('Interactive preparation requires a new, attached full-frame WebGPU render.');
     }
-    this.interactiveWindow = resolveInteractiveWindow(this.options, options);
     this.pushing = true;
     try {
       const {width, height} = render._temporalCaptureSize();

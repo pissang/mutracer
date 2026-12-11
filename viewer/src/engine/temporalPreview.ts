@@ -17,8 +17,6 @@ export interface TemporalPreviewConfig {
 }
 
 const COMPILE_RECHECK_MS = 500;
-/** Interactive history radius, matched by the native preview through the display schedule contract. */
-export const TEMPORAL_HISTORY_RADIUS = 5;
 
 /**
  * idle: no history. preparing: allocating and compiling a history. ready: a
@@ -104,10 +102,7 @@ export class TemporalPreview {
     this.apply(config);
     this.cutPending = false;
     this.current = 'preparing';
-    return this.temporal!._prepareInteractive(this.render, {
-      _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
-      _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},
-    }).catch((error: unknown) => {
+    return this.temporal!.prepare(this.render).catch((error: unknown) => {
       if (this.shot === shot) {
         this.fail(shot);
         throw error;
@@ -239,9 +234,7 @@ export class TemporalPreview {
 
   private restart({denoiser, taa}: TemporalPreviewConfig, shot: HistoryShot) {
     this.reset();
-    this.temporal = new TemporalDenoiser(this.engine, {
-      mode: 'interactive', historyRadius: TEMPORAL_HISTORY_RADIUS, postRadius: 0, stabilizeSparkle: false, denoiser, taa,
-    });
+    this.temporal = new TemporalDenoiser(this.engine, {mode: 'interactive', denoiser, taa});
     this.temporal.attach(this.render);
     this.shot = shot;
     this.compiled = '';

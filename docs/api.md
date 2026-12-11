@@ -258,7 +258,9 @@ Its options are `OfflineTemporalDenoiserOptions`, the default, or
 pass `accumulateGuides: true` or `reflectionMotion: true` to opt into guide
 accumulation or virtual-image reflection motion. In interactive mode,
 `denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
-built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it. See the
+built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it.
+`prepare(render)` allocates interactive history and compiles shaders before the
+first push. See the [interactive preview](./temporal-denoising.md#interactive-preview) and the
 [temporal options](./temporal-denoising.md#options) for defaults, applicability
 and memory cost.
 

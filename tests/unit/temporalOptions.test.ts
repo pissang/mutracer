@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {normalizeTemporalOptions} from '../../src/temporal/options.js';
+import schedule from '../fixtures/display-schedule.json';
 import {historyNeighbors, readyThrough, temporalLatency} from '../../src/temporal/schedule.js';
 
 describe('temporal denoiser options', () => {
@@ -18,8 +19,18 @@ describe('temporal denoiser options', () => {
     expect(() => normalizeTemporalOptions({reflectionMotion: null as unknown as boolean})).toThrow(/boolean/);
   });
 
+  it('defaults interactive mode to the preview tuning', () => {
+    expect(normalizeTemporalOptions({mode: 'interactive'})).toMatchObject({historyRadius: {min: 5, max: 5}, postRadius: 0,
+      stabilizeSparkle: false});
+    expect(() => normalizeTemporalOptions({mode: 'interactive', stabilizeSparkle: true})).toThrow(/postRadius/);
+  });
+
+  it('matches the native interactive history radius of the display schedule contract', () => {
+    const radius = schedule.temporalContract.interactiveHistoryRadius;
+    expect(normalizeTemporalOptions({mode: 'interactive'}).historyRadius).toEqual({min: radius, max: radius});
+  });
+
   it('uses the causal radius and rejects incompatible settings', () => {
-    expect(normalizeTemporalOptions({mode: 'interactive'}).historyRadius).toEqual({min: 17, max: 17});
     // @ts-expect-error JavaScript callers can still pass an adaptive interactive radius.
     expect(() => normalizeTemporalOptions({mode: 'interactive', historyRadius: {min: 1, max: 2}})).toThrow(/offline/);
     expect(() => normalizeTemporalOptions({postRadius: 0})).toThrow(/stabilizeSparkle/);

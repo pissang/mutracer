@@ -47,9 +47,9 @@ function normalizeAtrous(value: AtrousDenoiserOptions, mode: TemporalMode, histo
 
 /** Options shared by both temporal modes. */
 export interface TemporalDenoiserBaseOptions {
-  /** Stabilisation radius, from 0 through 3. Default `3`. */
+  /** Stabilisation radius, from 0 through 3. Default `3` offline or `0` interactive. */
   postRadius?: number;
-  /** Apply the glint-preserving impulse filter. Default `true`; requires postRadius greater than zero. */
+  /** Apply the glint-preserving impulse filter; requires postRadius greater than zero. Default `true` offline or `false` interactive. */
   stabilizeSparkle?: boolean;
   /**
    * Default `'auto'`. Light edits and abrupt mesh emission changes can reduce
@@ -89,7 +89,7 @@ export interface InteractiveTemporalDenoiserOptions extends TemporalDenoiserBase
   mode: 'interactive';
   /**
    * Caps the weight of reprojected history relative to one current frame, from 0 through 32.
-   * Smooth metals use up to two direct past frames, bounded by this value. Default `17`.
+   * Smooth metals use up to two direct past frames, bounded by this value. Default `5`.
    */
   historyRadius?: number;
   /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
@@ -122,13 +122,18 @@ function integer(value: number, name: string, min: number, max: number) {
   return value;
 }
 
+const OFFLINE_DEFAULTS = Object.freeze({historyRadius: Object.freeze({min: 8, max: 16}), postRadius: 3, stabilizeSparkle: true});
+/** Tuned for the zero-latency preview: a short history and no post stabilization. */
+const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: 5, postRadius: 0, stabilizeSparkle: false});
+
 export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): NormalizedTemporalOptions {
   if (!value || typeof value !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
   const known = new Set(['mode', 'historyRadius', 'taa', 'postRadius', 'stabilizeSparkle', 'denoiser', 'accumulateGuides', 'reflectionMotion', 'historyInvalidation', 'memoryBudget']);
   for (const key of Object.keys(value)) if (!known.has(key)) throw new Error(`Unknown temporal denoiser option ${key}.`);
   const mode = value.mode ?? 'offline';
   if (mode !== 'offline' && mode !== 'interactive') throw new Error("mode must be 'offline' or 'interactive'.");
-  const requested = value.historyRadius ?? (mode === 'offline' ? {min: 8, max: 16} : 17);
+  const defaults = mode === 'offline' ? OFFLINE_DEFAULTS : INTERACTIVE_DEFAULTS;
+  const requested = value.historyRadius ?? defaults.historyRadius;
   let historyRadius: {min: number; max: number};
   if (typeof requested === 'number') {
     const radius = integer(requested, 'historyRadius', 0, 32);
@@ -140,8 +145,8 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
     if (min > max) throw new RangeError('historyRadius.min must not exceed historyRadius.max.');
     historyRadius = {min, max};
   }
-  const postRadius = integer(value.postRadius ?? 3, 'postRadius', 0, 3);
-  const stabilizeSparkle = value.stabilizeSparkle ?? true;
+  const postRadius = integer(value.postRadius ?? defaults.postRadius, 'postRadius', 0, 3);
+  const stabilizeSparkle = value.stabilizeSparkle ?? defaults.stabilizeSparkle;
   if (typeof stabilizeSparkle !== 'boolean') throw new TypeError('stabilizeSparkle must be a boolean.');
   if (stabilizeSparkle && postRadius === 0) throw new Error('stabilizeSparkle requires postRadius greater than zero.');
   const denoiser = value.denoiser === undefined ? {type: 'oidn' as const, model: 'cleanAuxLarge' as const} : value.denoiser;

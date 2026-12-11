@@ -46,6 +46,26 @@ loop.
 Use a different `sampleSequenceOffset` on each frame so that history can average
 independent noise. The example advances by its samples-per-frame count.
 
+## Interactive preview
+
+Interactive mode outputs each frame as soon as it is pushed. Call `prepare()`
+once after attaching to allocate history and compile shaders, so that the first
+pushed frame does not wait for them. It needs a full-frame render on an
+initialized WebGPU engine. Then converge, push and drain on every frame.
+
+```ts
+const render = new Render(engine, { resolutionScale: 0.5, maxSamples: 1 });
+const temporal = new TemporalDenoiser(engine, { mode: 'interactive', denoiser: { type: 'atrous' }, taa: true });
+temporal.attach(render);
+await temporal.prepare(render);
+
+async function frame(index: number) {
+  await render.converge({ samples: 1, sampleSequenceOffset: index });
+  await temporal.push(render);
+  for await (const frame of temporal.drain()) engine.display.present(frame);
+}
+```
+
 ## Options
 
 `TemporalDenoiserOptions` is a union of `OfflineTemporalDenoiserOptions` and
@@ -56,10 +76,10 @@ at construction.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` reuses validated history from earlier frames. |
-| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `17`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
+| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `5`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
 | `taa` | `false` | Interactive only. Adds [temporal antialiasing](#interactive-à-trous-filter) to the à-trous preview. |
-| `postRadius` | `3` | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
-| `stabilizeSparkle` | `true` | Suppresses one-frame bright impulses while preserving persistent highlights. |
+| `postRadius` | Offline `3`. Interactive `0`. | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
+| `stabilizeSparkle` | Offline `true`. Interactive `false`. | Suppresses one-frame bright impulses while preserving persistent highlights. |
 | `denoiser` | OIDN `cleanAuxLarge` | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
 | `reflectionMotion` | `false` | Offline only. Follows apparent reflection motion, with curvature correction in perspective views. |
 | `accumulateGuides` | `false` | Offline only. Averages OIDN albedo and normal guides across the window when the history radius is positive to reduce flicker. |
@@ -79,14 +99,8 @@ can retain more noise where motion is uncertain.
 ### Interactive à-trous filter
 
 `{ type: 'atrous' }` is a fast built-in spatial filter for interactive
-previews. It needs interactive mode with a positive `historyRadius`.
-
-```ts
-const temporal = new TemporalDenoiser(engine, {
-  mode: 'interactive', taa: true, postRadius: 0, stabilizeSparkle: false,
-  denoiser: { type: 'atrous' },
-});
-```
+previews. It needs interactive mode with a positive `historyRadius`, as in
+the [interactive preview](#interactive-preview) example.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -98,9 +112,9 @@ Enable `taa: true` on a full-frame render to smooth geometric edges and reduce
 speckle across frames. It adds 48 GPU bytes per render pixel plus uniforms,
 about 42 MiB at 720p. It uses less history as samples per frame increase and
 switches to à-trous alone starting at 16 samples per frame. Moving details can
-soften, especially in reflections. Set `postRadius: 0` and
-`stabilizeSparkle: false` to use TAA alone or retain antialiased transparency.
-With a positive `postRadius`, the display-space post filter runs after TAA.
+soften, especially in reflections. With the interactive defaults, TAA runs
+alone and retains antialiased transparency. With a positive `postRadius`, the
+display-space post filter runs after TAA.
 [TAA design](technical/preview-taa.md)
 
 The à-trous filter costs about a fifth of OIDN `small` per frame. It keeps 256 bytes per

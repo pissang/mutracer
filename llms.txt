@@ -27,7 +27,7 @@
 - Preview: explicit `new Render(engine, {resolutionScale:.5, adaptiveResolution:{targetFrameMs:20,minScale:.25},bounces:2,bevel:false,dispersionWavelengths:1,directLightCandidates:2})`. Give the final render `fallback: preview`; [fallback rules](docs/progressive-rendering.md#caveats).
 - Radiance cache: set `radianceCache:true` on WebGPU preview and final to reuse indirect lighting. [Usage and limits](docs/progressive-rendering.md#reuse-indirect-lighting).
 - Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` (both backends) or `{type:'oidn',model:'standard'}` (WebGPU, ignored with a warning on WebGL). Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).
-- Use the WebGPU-only `TemporalDenoiser` from `@meimu/mutracer/temporal` with offline lookahead or interactive past history. [Usage and memory](docs/temporal-denoising.md).
+- Use the WebGPU-only `TemporalDenoiser` from `@meimu/mutracer/temporal` with offline lookahead or interactive past history; interactive previews call `prepare(render)` once, then converge, push and drain each frame. [Usage and memory](docs/temporal-denoising.md).
 - Interactive previews can use `denoiser: {type:'atrous'}` with optional `taa: true` for smoother edges. [Options](docs/temporal-denoising.md#interactive-à-trous-filter).
 - Sampling: `render.samplingPattern` is sobol (default), zsobol or random; [sampling](docs/sampling.md).
 - GPU output/overlays: `render.getOutputTexture('hdr'|'display')` and `display.addPostProcess(pass)` are WebGPU-only; present/export run display passes, raw readbacks do not. [Formats and lifetime](docs/post-processing.md).

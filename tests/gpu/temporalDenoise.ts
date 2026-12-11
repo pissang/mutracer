@@ -56,7 +56,7 @@ async function run() {
     const warmRender = new Render(engine, {resolutionScale: .6, maxSamples: 1});
     const warm = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 2, postRadius: 1, denoiser: null});
     warm.attach(warmRender);
-    await warm._prepareInteractive(warmRender);
+    await warm.prepare(warmRender);
     const warmPlan = warm.plan;
     check(warmPlan && warmRender.samples === 0, 'Preparation must allocate history without sampling');
     check(warmRender._compileSampling() === 'ready', 'Preparation must compile the sampling shaders');
@@ -393,7 +393,7 @@ async function exerciseInteractiveEmissionCut(engine: Engine) {
     engine.scene = {meshes: [base, light], lights: [new AmbientLight({intensity: .2})]};
     engine.update();
     temporal.attach(render);
-    await temporal._prepareInteractive(render, {_movingHistoryWeight: 16});
+    await temporal.prepare(render);
     for (const [index, luminance] of [2, 1.9, .4].entries()) {
       emitter.emissionLuminance = luminance;
       engine.update();
