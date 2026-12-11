@@ -37,7 +37,7 @@ describe('temporal presentation replay', () => {
 
   it('releases a target whose first sample fails', async () => {
     const replay = new TemporalReplay();
-    const failing = attached(64, 64, vi.fn(async () => { throw new Error('lost'); }));
+    const failing = attached(64, 64, vi.fn(async (): Promise<void> => { throw new Error('lost'); }));
     await expect(replay.ensure(failing.render)).rejects.toThrow('lost');
     expect(failing.replays[0].dispose).toHaveBeenCalled();
     expect(() => replay.target).toThrow();

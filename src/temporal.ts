@@ -22,7 +22,7 @@ import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporal
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
 import {resolveInteractiveWindow, type ResolvedInteractiveWindow} from './temporal/interactiveWindow.js';
 import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
-export type {AtrousDenoiserOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
+export type {AtrousDenoiserOptions, InteractiveTemporalDenoiserOptions, OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;

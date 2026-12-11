@@ -45,32 +45,12 @@ function normalizeAtrous(value: AtrousDenoiserOptions, mode: TemporalMode, histo
   return Object.freeze({type: 'atrous', iterations, strength, specular});
 }
 
-export interface TemporalDenoiserOptions {
-  /** Window direction. Default `'offline'`. */
-  mode?: TemporalMode;
-  /**
-   * From 0 through 32. In offline mode, this sets the number of neighboring frames per direction.
-   * In interactive mode, this caps the weight of reprojected history relative to one current frame.
-   * Interactive smooth metals use up to two direct past frames, bounded by this value.
-   * Default `{min: 8, max: 16}` offline or `17` interactive.
-   */
-  historyRadius?: TemporalHistoryRadius;
-  /** Jitter and antialias the interactive à-trous result. WebGPU only. Default `false`. */
-  taa?: boolean;
+/** Options shared by both temporal modes. */
+export interface TemporalDenoiserBaseOptions {
   /** Stabilisation radius, from 0 through 3. Default `3`. */
   postRadius?: number;
   /** Apply the glint-preserving impulse filter. Default `true`; requires postRadius greater than zero. */
   stabilizeSparkle?: boolean;
-  /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
-  denoiser?: TemporalSpatialDenoiser;
-  /** Accumulate albedo and normal for offline OIDN when the history radius is positive. Default `false`. */
-  accumulateGuides?: boolean;
-  /**
-   * In the offline WebGPU window, follow apparent reflection motion. Curvature
-   * correction is available in perspective views. Changing reflections and
-   * uncertain motion can leave more noise. Default `false`.
-   */
-  reflectionMotion?: boolean;
   /**
    * Default `'auto'`. Light edits and abrupt mesh emission changes can reduce
    * offline history locally. Interactive mode splits history on light edits.
@@ -80,6 +60,49 @@ export interface TemporalDenoiserOptions {
   /** GPU-byte budget for temporal history and scratch. Default `undefined` (full plan). */
   memoryBudget?: number;
 }
+
+/** Symmetric window over earlier and later frames. */
+export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOptions {
+  /** Window direction. Default `'offline'`. */
+  mode?: 'offline';
+  /**
+   * Neighboring frames per direction, from 0 through 32, or an adaptive `{min, max}`.
+   * Default `{min: 8, max: 16}`.
+   */
+  historyRadius?: TemporalHistoryRadius;
+  /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
+  denoiser?: Exclude<TemporalSpatialDenoiser, AtrousDenoiserOptions>;
+  /** Preview TAA needs interactive mode. Default `false`. */
+  taa?: false;
+  /** Accumulate albedo and normal for OIDN when the history radius is positive. Default `false`. */
+  accumulateGuides?: boolean;
+  /**
+   * Follow apparent reflection motion in the WebGPU window. Curvature
+   * correction is available in perspective views. Changing reflections and
+   * uncertain motion can leave more noise. Default `false`.
+   */
+  reflectionMotion?: boolean;
+}
+
+/** Zero-latency history from earlier frames for previews. */
+export interface InteractiveTemporalDenoiserOptions extends TemporalDenoiserBaseOptions {
+  mode: 'interactive';
+  /**
+   * Caps the weight of reprojected history relative to one current frame, from 0 through 32.
+   * Smooth metals use up to two direct past frames, bounded by this value. Default `17`.
+   */
+  historyRadius?: number;
+  /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
+  denoiser?: TemporalSpatialDenoiser;
+  /** Jitter and antialias the à-trous result. Requires the à-trous denoiser. WebGPU only. Default `false`. */
+  taa?: boolean;
+  /** Offline only; ignored in interactive mode. Default `false`. */
+  accumulateGuides?: boolean;
+  /** Offline only; ignored in interactive mode. Default `false`. */
+  reflectionMotion?: boolean;
+}
+
+export type TemporalDenoiserOptions = OfflineTemporalDenoiserOptions | InteractiveTemporalDenoiserOptions;
 
 export interface NormalizedTemporalOptions {
   readonly mode: TemporalMode;

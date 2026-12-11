@@ -253,7 +253,9 @@ rendering cost and image-quality limitations.
 
 ## TemporalDenoiser
 
-Pass `accumulateGuides: true` or `reflectionMotion: true` to opt into guide
+Its options are `OfflineTemporalDenoiserOptions`, the default, or
+`InteractiveTemporalDenoiserOptions` with `mode: 'interactive'`. In offline mode,
+pass `accumulateGuides: true` or `reflectionMotion: true` to opt into guide
 accumulation or virtual-image reflection motion. In interactive mode,
 `denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
 built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it. See the

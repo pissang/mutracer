@@ -48,16 +48,21 @@ independent noise. The example advances by its samples-per-frame count.
 
 ## Options
 
+`TemporalDenoiserOptions` is a union of `OfflineTemporalDenoiserOptions` and
+`InteractiveTemporalDenoiserOptions`, chosen by `mode`. TypeScript rejects
+options that throw in the other mode; JavaScript callers get the same checks
+at construction.
+
 | Option | Default | Effect |
 | --- | --- | --- |
 | `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` reuses validated history from earlier frames. |
 | `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `17`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
-| `taa` | `false` | Adds [temporal antialiasing](#interactive-à-trous-filter) to the interactive à-trous preview. |
+| `taa` | `false` | Interactive only. Adds [temporal antialiasing](#interactive-à-trous-filter) to the à-trous preview. |
 | `postRadius` | `3` | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
 | `stabilizeSparkle` | `true` | Suppresses one-frame bright impulses while preserving persistent highlights. |
 | `denoiser` | OIDN `cleanAuxLarge` | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
-| `reflectionMotion` | `false` | Follows apparent reflection motion in the offline window, with curvature correction in perspective views. |
-| `accumulateGuides` | `false` | Averages OIDN albedo and normal guides across the offline window when the history radius is positive to reduce flicker. |
+| `reflectionMotion` | `false` | Offline only. Follows apparent reflection motion, with curvature correction in perspective views. |
+| `accumulateGuides` | `false` | Offline only. Averages OIDN albedo and normal guides across the window when the history radius is positive to reduce flicker. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce offline history locally. Interactive history splits on light edits. An interactive camera jump can use some old history on its first frame. Call `cut()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
 | `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget can reduce the effective radii in `plan`. |
 

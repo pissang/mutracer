@@ -20,6 +20,7 @@ describe('temporal denoiser options', () => {
 
   it('uses the causal radius and rejects incompatible settings', () => {
     expect(normalizeTemporalOptions({mode: 'interactive'}).historyRadius).toEqual({min: 17, max: 17});
+    // @ts-expect-error JavaScript callers can still pass an adaptive interactive radius.
     expect(() => normalizeTemporalOptions({mode: 'interactive', historyRadius: {min: 1, max: 2}})).toThrow(/offline/);
     expect(() => normalizeTemporalOptions({postRadius: 0})).toThrow(/stabilizeSparkle/);
     expect(() => normalizeTemporalOptions({historyRadius: 33})).toThrow(RangeError);
