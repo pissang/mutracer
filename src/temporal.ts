@@ -3,35 +3,34 @@
 import Engine from './Engine.js';
 import type {DisplaySettings} from './Display.js';
 import Render, {type Denoiser} from './Render.js';
-import type Camera from './scene/Camera.js';
 import {interactiveOIDNPriority, type OIDNFilterOptions} from './oidnOptions.js';
 import {mat4} from './math.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {TemporalHistoryGPU} from './renderer/WGPUTemporalHistory.js';
 import {TemporalPostGPU} from './renderer/WGPUTemporalPost.js';
 import {DirectWindowGPU} from './renderer/WGPUTemporalWindow.js';
-import type {InteractiveWindowOptions} from './renderer/temporalWindowShader.js';
 import {createSparklePost} from './renderer/WGPUTemporalSparkle.js';
 import {previewAtrousStorageBuffers} from './renderer/previewAtrousShader.js';
 import {jitteredProjection, usesPreviewTaa} from './renderer/previewJitter.js';
 import type {PreviewTaaGPU} from './renderer/WGPUPreviewTaa.js';
 import type {PreviewAtrousGPU} from './renderer/WGPUPreviewAtrous.js';
 import {createOIDNFilter, type OIDNFilter} from './oidn.js';
-import {hasTemporalFrameGap, historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
-import {hasEmissionStep} from './temporal/emission.js';
+import {historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
+import {TemporalReplay} from './temporal/replay.js';
+import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporalFrame, type TemporalFrameMetadata} from './temporal/invalidation.js';
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
-import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesInteractiveAlbedoHistory, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
-export type {AtrousDenoiserOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
+import {resolveInteractiveWindow, type ResolvedInteractiveWindow} from './temporal/interactiveWindow.js';
+import {interactiveBaseRadius} from './temporal/interactiveHistory.js';
+import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
+export type {AtrousDenoiserOptions, InteractiveTemporalDenoiserOptions, OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
+import {TemporalFrame, interactiveReplayInputs} from './temporal/frame.js';
+export {TemporalFrame, type TemporalPixelKind} from './temporal/frame.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
 import {createComposePackWGSL,motionCoverageWGSL} from './renderer/temporalComposeShader.js';
 
-export type TemporalPixelKind = 'denoised' | 'accumulated';
 export interface TemporalPlan extends TemporalMemoryPlan {}
-
-// A replay target owns its resolved accumulation even when another render draws.
-const interactiveReplayInputs = new WeakMap<Render, GPUBuffer>();
 
 function copyBuffer(device: GPUDevice, source: GPUBuffer, bytes: number, label: string) {
   const target = device.createBuffer({label, size: bytes,
@@ -47,89 +46,6 @@ function isOutOfMemory(error: unknown): boolean {
   return typeof error === 'object' && error !== null &&
     ('name' in error && (error as {name?: string}).name === 'GPUOutOfMemoryError' ||
       'message' in error && /out of memory/i.test(String((error as {message?: unknown}).message)));
-}
-
-/** A borrowed finished animation frame. It remains valid until its drain/flush iterator advances. */
-export class TemporalFrame {
-  /** Push index within this denoiser, starting at zero. */
-  readonly index!: number;
-  /** Frame width in pixels. */
-  readonly width!: number;
-  /** Frame height in pixels. */
-  readonly height!: number;
-  /** @internal */ readonly _temporalFrame = true;
-  private buffers!: Record<TemporalPixelKind, GPUBuffer>;
-  private source!: {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer; baseline?: GPUBuffer; samples: number; settings: Required<DisplaySettings>};
-  private displayLinear!: boolean;
-  private encodedCodes!: boolean;
-  private temporalCoverage!: boolean;
-  private device!: GPUDevice;
-  private presentation!: Render;
-  private storageWidth!: number;
-  private storageHeight!: number;
-  private valid = true;
-
-  /** @internal */
-  constructor(device: GPUDevice, presentation: Render, index: number, storageWidth: number, storageHeight: number,
-    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrame['source'], displayLinear: boolean, encodedCodes: boolean, temporalCoverage = false) {
-    Object.assign(this, {device, presentation, index, width: presentation.width, height: presentation.height,
-      storageWidth, storageHeight, buffers, source, displayLinear, encodedCodes, temporalCoverage});
-  }
-
-  /** Reads RGBA float32 pixels. Default `'denoised'`. */
-  async readPixels(kind: TemporalPixelKind = 'denoised') {
-    if (!this.valid) throw new Error('This temporal frame is no longer borrowed.');
-    if (kind !== 'denoised' && kind !== 'accumulated') throw new Error(`Unknown temporal pixel kind ${kind}.`);
-    const bytes = this.storageWidth * this.storageHeight * 16;
-    const staging = this.device.createBuffer({size: bytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
-    try {
-      const encoder = this.device.createCommandEncoder({label: 'Temporal frame readback'});
-      encoder.copyBufferToBuffer(this.buffers[kind], 0, staging, 0, bytes);
-      this.device.queue.submit([encoder.finish()]);
-      await staging.mapAsync(GPUMapMode.READ);
-      const data = new Float32Array(staging.getMappedRange().slice(0));
-      if (kind === 'denoised' && this.encodedCodes) {
-        for (let i = 0; i < data.length; i += 4) {
-          for (let channel = 0; channel < 3; channel++) {
-            const encoded = Math.max(0, Math.min(1, data[i + channel] / 255));
-            data[i + channel] = encoded <= 0.04045 ? encoded / 12.92 : ((encoded + 0.055) / 1.055) ** 2.4;
-          }
-          data[i + 3] = 1;
-        }
-      }
-      return this.presentation._cropOutput({width: this.storageWidth, height: this.storageHeight, data});
-    } finally { staging.destroy(); }
-  }
-
-  /** @internal */ _buffer(kind: TemporalPixelKind) {
-    if (!this.valid) throw new Error('This temporal frame is no longer borrowed.');
-    return this.buffers[kind];
-  }
-  /** @internal */ _withPresentation<T>(callback: (render: Render) => T): T {
-    if (!this.valid) throw new Error('This temporal frame is no longer borrowed.');
-    // Captured buffers include padding even when the exported image is cropped.
-    const display = this.presentation.engine.display;
-    const changed = JSON.stringify(display._snapshotSettings()) !== JSON.stringify(this.source.settings);
-    const reuse = !changed && interactiveReplayInputs.get(this.presentation) === this.source.color;
-    let baseline: GPUBuffer | undefined;
-    if (!reuse) {
-      interactiveReplayInputs.delete(this.presentation);
-      const composed = display._withSettings(this.source.settings, () =>
-        this.presentation._composeExternalDenoiseInput({width: this.storageWidth, height: this.storageHeight,
-          samples: this.source.samples, color: this.source.color, albedo: this.source.albedo, normal: this.source.normal}));
-      if (changed && this.displayLinear) baseline = this.source.baseline ?? composed.color;
-    }
-    display._configure(this.presentation);
-    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline, reuse, this.temporalCoverage);
-    return callback(this.presentation);
-  }
-  /** @internal */ _release() {
-    if (!this.valid) return;
-    this.valid = false;
-    this.buffers.denoised.destroy(); this.buffers.accumulated.destroy();
-    this.source.color.destroy(); this.source.albedo.destroy(); this.source.normal.destroy();
-    this.source.baseline?.destroy();
-  }
 }
 
 /** GPU temporal history, spatial denoising and stabilisation for animation renders. */
@@ -163,18 +79,23 @@ export class TemporalDenoiser {
   private nextWindow = 0;
   private nextOutput = 0;
   private finished: TemporalFrame[] = [];
+  /** The frame `denoise()` returned, released by the next denoise, push, flush or dispose. */
+  private lent?: TemporalFrame;
+  /** Set by dispose(): new work is rejected at once. */
   private disposed = false;
-  private flushing = false;
-  private pushing = false;
+  /** Set once the deferred dispose cleanup has run. */
+  private released = false;
+  /**
+   * The public call holding the operation lock. `running` is false while a flush waits at a yielded frame; dispose
+   * defers its cleanup only while it is true.
+   */
+  private operation?: {kind: 'prepare' | 'push' | 'flush'; running: boolean};
+  /** The prepare() result for the current resources; releaseResources() drops it. */
+  private preparation?: {render: Render; promise: Promise<void>};
   private deviceLost = false;
   private deviceGeneration?: number;
   private watchedDevice?: GPUDevice;
-  private previousOffset?: number;
-  private previousJittered?: boolean;
-  private previousFrameSequence?: number;
-  private previousScene?: Engine['scene'];
-  private previousCameraSource?: Engine['camera'];
-  private previousSceneRevision?: number;
+  private previousFrame?: PreviousTemporalFrame;
   private warnedOffset = false;
   private warnedBudget = false;
   private accumulated = new Map<number, GPUBuffer>();
@@ -182,22 +103,20 @@ export class TemporalDenoiser {
   private epoch = 0;
   private epochs: number[] = [];
   private lightingRevisions: number[] = [];
-  private previousEmissions?: Engine['_temporalEmissions'];
-  private emissionRevision = 0;
   private materialRevisionFrames = new Map<number,Map<number,number>>();
   private globalIndices: number[] = [];
   private sampleCounts: number[] = [];
   private flatBackground = false;
   private displaySettings: Required<DisplaySettings>[] = [];
   private customAovs = new Map<number, Partial<Record<import('./renderer/aov.js').AovKind, GPUBuffer>>>();
-  private replay?: Render;
+  private readonly replay = new TemporalReplay();
   private composePipeline?: GPUComputePipeline;
   private motionCoveragePipeline?: GPUComputePipeline;
   private motionCoverageCounts?: GPUBuffer;
   private composeParams?: GPUBuffer;
   private presentationInputs = new Map<number, {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}>();
   private sampleTileSize?: number;
-  private interactiveWindowOptions?: InteractiveWindowOptions;
+  private readonly interactiveWindow: ResolvedInteractiveWindow;
   /** @internal Marks spatial denoising and preview TAA in a timing batch. */
   _onSpatialStage?: (stage: 'denoise' | 'temporal') => void;
 
@@ -205,6 +124,7 @@ export class TemporalDenoiser {
     this.engine = engine;
     this.options = normalizeTemporalOptions(options);
     this.activeOptions = this.options;
+    this.interactiveWindow = resolveInteractiveWindow(this.options);
   }
 
   /** @internal Enables sample-count weighting for WebGPU offline capture. */
@@ -237,158 +157,182 @@ export class TemporalDenoiser {
     this.attached = render;
     this.detachRender = () => {
       if (this.attached !== render) return;
-      if (this.pushing) throw new Error('Cannot detach while a temporal push is active.');
+      if (this.operation && this.operation.kind !== 'flush') throw new Error('Cannot detach while a temporal push is active.');
       detach(); this.attached = undefined; this.detachRender = undefined;
     };
     return this.detachRender;
   }
 
-  /** @internal Prepares the viewer's full-frame history and spatial denoiser without capturing a frame. */
-  async _prepareInteractive(render: Render, options?: InteractiveWindowOptions) {
-    this.assertAlive();
-    if (this.options.mode !== 'interactive' || render !== this.attached || render.region ||
-        this.pushing || this.flushing || this.history || this.engine.backend !== 'webgpu' || !this.engine.device) {
-      throw new Error('Interactive preparation requires a new, attached full-frame WebGPU render.');
-    }
-    this.interactiveWindowOptions = options;
-    this.pushing = true;
+  /**
+   * Allocates interactive history and the spatial denoiser and compiles the attached render's sampling
+   * shaders without capturing a frame, so the first push does not wait for them. Interactive mode only;
+   * requires an attached full-frame render on an initialized WebGPU engine, before the first push.
+   * Repeated calls for the same attached render return the same promise, resolved once prepared, until `flush()`
+   * or `dispose()` releases the prepared resources. Rejects while a `denoise()`, push or flush is active.
+   */
+  prepare(render: Render): Promise<void> {
+    if (!this.disposed && this.preparation?.render === render && this.attached === render &&
+        (!this.operation || this.operation.kind === 'prepare')) return this.preparation.promise;
+    let end: () => void;
+    try { end = this.beginOperation('prepare'); } catch (error) { return Promise.reject(error); }
+    const promise = this.prepareOnce(render, end);
+    this.preparation = {render, promise};
+    promise.catch(() => { if (this.preparation?.promise === promise) this.preparation = undefined; });
+    return promise;
+  }
+
+  private async prepareOnce(render: Render, end: () => void) {
     try {
+      if (this.options.mode !== 'interactive' || render !== this.attached || render.region ||
+          this.history || this.engine.backend !== 'webgpu' || !this.engine.device) {
+        throw new Error('Interactive preparation requires a new, attached full-frame WebGPU render.');
+      }
       const {width, height} = render._temporalCaptureSize();
       // Compile the render's sampling shaders as well, so the first push does not wait on them.
-      const compile = async () => { while (!this.disposed && render._compileSampling()) await new Promise(resolve => setTimeout(resolve, 16)); };
+      const compile = async () => { while (!this.disposed && render._compileSampling() === 'compiling') await new Promise(resolve => setTimeout(resolve, 16)); };
       await Promise.all([this.ensureResources(width, height, this.engine._temporalMaterialRevisionEntries.length, render.maxSamples), compile()]);
+      this.assertAlive();
       // A camera move during preparation leaves the replay to the first push.
-      if (!this.replay) await this.createReplay(render).catch(() => {});
-    } finally {
-      this.pushing = false;
-    }
+      await this.replay.ensure(render).catch(() => {});
+    } finally { end(); }
+  }
+
+  /**
+   * Runs the whole temporal pipeline for one interactive frame and returns it: captures the converged render into
+   * history, applies the spatial `denoiser` and preview TAA. This is more than the `denoiser` option, which is only
+   * the spatial filter. The frame is borrowed until the next `denoise()`, `push()`, `flush()` or `dispose()` call,
+   * which releases it, so at most one such frame is borrowed. Copy it with `frame.readPixels()` or
+   * `engine.display.toBlob(frame)` to keep it longer; reading, exporting or presenting a released frame throws.
+   * `cut()` and `drain()` leave it valid, and `drain()` never yields it. Frames pushed earlier and not drained are
+   * released first. Throws in offline mode, where output trails input (use `push()` and `drain()`), while an
+   * earlier `denoise()`, `prepare()`, push or flush is active, and after `dispose()`.
+   */
+  async denoise(render: Render): Promise<TemporalFrame> {
+    this.assertAlive();
+    if (this.options.mode !== 'interactive') throw new Error('denoise() is available only in interactive mode; use push() and drain() in offline mode.');
+    const end = this.beginOperation('push');
+    try {
+      this.releaseLent();
+      for (const stale of this.finished) stale._release(); this.finished.length = 0;
+      await this.pushLocked(render);
+      this.assertAlive();
+      const frame = this.finished.shift();
+      if (!frame) throw new Error('The interactive temporal push produced no frame.');
+      return this.lent = frame;
+    } finally { end(); }
   }
 
   /**
    * Captures the current accumulation from a completed Render.converge() call.
-   * Resolves after its GPU capture has been submitted.
+   * Resolves after its GPU capture has been submitted. In interactive mode, prefer `denoise()`.
    */
   async push(render: Render) {
-    this.assertAlive();
-    if (this.flushing) throw new Error('Cannot push while flush is active.');
-    if (this.pushing) throw new Error('A temporal push is already active.');
-    this.pushing = true;
-    try {
-      await this.engine.init();
-      if (this.engine.backend !== 'webgpu' || !this.engine.device) throw new Error('Temporal denoising requires WebGPU.');
-      if (this.deviceLost || (this.deviceGeneration !== undefined && this.engine._deviceGeneration !== this.deviceGeneration)) throw new Error('The WebGPU device was lost; create a new temporal denoiser.');
-      if (render !== this.attached) throw new Error('Temporal push requires the attached render.');
-      if (this.options.taa && render.region) throw new Error('Preview TAA requires a full-frame render.');
-      if (!render.converged) throw new Error('Temporal push requires a converged render.');
-      if (this.finished.length >= TEMPORAL_MAX_FINISHED) throw new Error('Too many finished temporal frames are waiting; drain output before pushing.');
-      if (this.replay && !this.frames && (render.width !== this.replay.width || render.height !== this.replay.height)) { this.replay.dispose(); this.replay = undefined; }
-      if (this.replay && (render.width !== this.replay.width || render.height !== this.replay.height)) {
-        throw new Error('Temporal frame dimensions changed within a shot.');
-      }
-      const metadata = render._temporalMetadata;
-      if (!metadata.camera) throw new Error('Temporal push requires a completed converge call.');
-      const needsTiles = this.sampleTileSize !== undefined;
-      if (needsTiles !== !!metadata.sampleTiles) throw new Error('The render and temporal window must use the same offline sampling mode.');
-      // Capture includes the spatial context discarded by presentation.
-      const captureWidth = metadata.captureWidth ?? render.width;
-      const captureHeight = metadata.captureHeight ?? render.height;
-      const auto = this.activeOptions.historyInvalidation === 'auto';
-      const offline = this.activeOptions.mode === 'offline';
-      const revisionEntries = auto ? this.engine._temporalMaterialRevisionEntries : [];
-      const trackEmission = auto && (offline || !!this.interactiveWindowOptions?._movingHistoryWeight);
-      const emissions = trackEmission ? this.engine._temporalEmissions : undefined;
-      await this.ensureResources(captureWidth, captureHeight, revisionEntries.length, metadata.samples);
-      if (captureWidth !== this.history!.width || captureHeight !== this.history!.height) {
-        throw new Error('Temporal frame dimensions changed within a shot.');
-      }
-      if (!this.replay) await this.createReplay(render, metadata.camera);
-      const direct = metadata as typeof metadata & {projection?: number[]; viewProjection?: number[]; apertureRadius?: number; focusDistance?: number};
-      const targetCamera = metadata.targetCamera ?? metadata.camera;
-      if (this.taa && usesPreviewTaa(metadata.samples) && !metadata.jitter) throw new Error('Converge the attached render before capturing a TAA frame.');
-      const frame = this.frames;
-      if (metadata.sampleTiles) this.window!.setSampleTiles(frame, metadata.sampleTiles);
-      const sampleCount = metadata.samples;
-      const settings = this.engine.display._snapshotSettings();
-      await render._captureTemporal(async input => {
-        if (input.width !== captureWidth || input.height !== captureHeight) {
-          throw new Error('Temporal render dimensions changed during capture.');
-        }
-        const baseProjection = direct.projection ?? targetCamera.getProjectionMatrix(metadata.jitter ? metadata.aspect : input.width / input.height);
-        const projection = metadata.jitter ? jitteredProjection(baseProjection, metadata.jitter, input.width, input.height) : baseProjection;
-        const view = mat4.create();
-        mat4.invert(view, targetCamera.transform);
-        const viewProjection = direct.viewProjection ?? mat4.mul(mat4.create(), projection, view);
-        const captureMeta = {viewProjection, projection, jitter: metadata.jitter,
-          apertureRadius: direct.apertureRadius ?? cameraApertureRadius(targetCamera),
-          focusDistance: direct.focusDistance ?? targetCamera.focusDistance};
-        if ('records' in input) {
-          this.history!.captureAovRecords(frame, captureMeta, input, revisionEntries);
-          this.atrous?.captureSpecular(frame, input);
-          return;
-        }
-        const aovs = input.aovs!;
-        if (this.activeOptions.denoiser?.type === 'custom') for (const kind of this.activeOptions.denoiser.aovs ?? []) {
-          if (!aovs[kind]) throw new Error(`Temporal capture is missing custom denoiser AOV ${kind}.`);
-        }
-        await this.history!.capture(frame, captureMeta,
-          {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
-          centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!},
-          revisionEntries, input.reflection, input.centerRecords);
-        if (auto && this.activeOptions.mode === 'offline' && aovs.centerPosition && frame > 0 && this.activeOptions.historyRadius.max > 0 &&
-            this.previousFrameSequence === metadata.frameSequence - 1 && this.previousSceneRevision === metadata.sceneRevision &&
-            this.previousScene === metadata.scene && this.previousCameraSource === metadata.cameraSource &&
-            this.epochs[frame - 1] === this.epoch &&
-            await this.cameraCutCoverage(frame, aovs.centerPosition)) this.epoch++;
-        if (this.activeOptions.denoiser?.type === 'custom' && this.activeOptions.denoiser.aovs?.length) {
-          const copies: Partial<Record<import('./renderer/aov.js').AovKind, GPUBuffer>> = {};
-          const encoder = this.engine.device!.createCommandEncoder({label: 'Temporal custom denoiser AOV capture'});
-          for (const kind of this.activeOptions.denoiser.aovs) {
-            const source = aovs[kind];
-            if (!source) throw new Error(`Temporal capture is missing custom denoiser AOV ${kind}.`);
-            const copy = this.engine.device!.createBuffer({label: `Temporal custom ${kind} AOV`, size: source.size,
-              usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-            encoder.copyBufferToBuffer(source, 0, copy, 0, source.size); copies[kind] = copy;
-          }
-          this.engine.device!.queue.submit([encoder.finish()]); this.customAovs.set(frame, copies);
-        }
-      }, metadata.frameSequence, this.useAovRecords);
-      const jittered = !!metadata.jitter;
-      if (this.taa && this.previousJittered !== undefined && this.previousJittered !== jittered) this.epoch++;
-      this.previousJittered = jittered;
-      if (hasTemporalFrameGap(this.previousFrameSequence, metadata.frameSequence)) this.epoch++;
-      if (auto && this.previousScene !== undefined && metadata.scene !== this.previousScene) this.epoch++;
-      if (auto && this.previousSceneRevision !== undefined && metadata.sceneRevision !== this.previousSceneRevision) this.epoch++;
-      const emissionStep = emissions && this.previousEmissions && hasEmissionStep(this.previousEmissions, emissions);
-      if (auto && !offline && frame > 0 &&
-          (this.lightingRevisions[frame - 1] !== metadata.lightingRevision || emissionStep)) this.epoch++;
-      if (emissions) {
-        if (offline && emissionStep) this.emissionRevision++;
-        this.previousEmissions = emissions;
-      }
-      this.lightingRevisions[frame] = auto ? metadata.lightingRevision + this.emissionRevision : 0;
-      if (auto && this.previousCameraSource !== undefined && metadata.cameraSource !== this.previousCameraSource) this.epoch++;
-      if (this.previousOffset === metadata.sampleSequenceOffset && !this.warnedOffset) {
-        this.warnedOffset = true; console.warn('Consecutive temporal frames use the same sampleSequenceOffset; correlated noise will not average out.');
-      }
-      this.previousOffset = metadata.sampleSequenceOffset;
-      if(this.activeOptions.postRadius>0)this.materialRevisionFrames.set(frame,new Map(revisionEntries));
-      this.frames++;
-      this.globalIndices[frame] = this.pushIndex;
-      this.pushIndex++;
-      this.previousFrameSequence = metadata.frameSequence;
-      this.previousScene = metadata.scene;
-      this.previousCameraSource = metadata.cameraSource;
-      this.previousSceneRevision = metadata.sceneRevision;
-      this.epochs[frame] = this.epoch;
-      this.sampleCounts[frame] = sampleCount;
-      this.displaySettings[frame] = settings;
-      const background = metadata.scene?.background;
-      this.flatBackground = Array.isArray(background) && background[3] >= .99999;
-      await this.process(false);
-    } finally { this.pushing = false; }
+    const end = this.beginOperation('push');
+    try { await this.pushLocked(render); } finally { end(); }
   }
 
-  /** Yields every currently finished frame in order. */
+  private async pushLocked(render: Render) {
+    this.releaseLent();
+    await this.engine.init();
+    this.assertAlive();
+    if (this.engine.backend !== 'webgpu' || !this.engine.device) throw new Error('Temporal denoising requires WebGPU.');
+    if (this.deviceLost || (this.deviceGeneration !== undefined && this.engine._deviceGeneration !== this.deviceGeneration)) throw new Error('The WebGPU device was lost; create a new temporal denoiser.');
+    if (render !== this.attached) throw new Error('Temporal push requires the attached render.');
+    if (this.options.taa && render.region) throw new Error('Preview TAA requires a full-frame render.');
+    if (!render.converged) throw new Error('Temporal push requires a converged render.');
+    if (this.finished.length >= TEMPORAL_MAX_FINISHED) throw new Error('Too many finished temporal frames are waiting; drain output before pushing.');
+    this.replay.checkSize(render.width, render.height, this.frames > 0);
+    const metadata = render._temporalMetadata;
+    if (!metadata.camera) throw new Error('Temporal push requires a completed converge call.');
+    const needsTiles = this.sampleTileSize !== undefined;
+    if (needsTiles !== !!metadata.sampleTiles) throw new Error('The render and temporal window must use the same offline sampling mode.');
+    // Capture includes the spatial context discarded by presentation.
+    const captureWidth = metadata.captureWidth ?? render.width;
+    const captureHeight = metadata.captureHeight ?? render.height;
+    const auto = this.activeOptions.historyInvalidation === 'auto';
+    const offline = this.activeOptions.mode === 'offline';
+    const revisionEntries = auto ? this.engine._temporalMaterialRevisionEntries : [];
+    const trackEmission = auto && this.interactiveWindow.trackEmission;
+    const current: TemporalFrameMetadata = {frameSequence: metadata.frameSequence, scene: metadata.scene,
+      cameraSource: metadata.cameraSource, sceneRevision: metadata.sceneRevision, lightingRevision: metadata.lightingRevision,
+      sampleSequenceOffset: metadata.sampleSequenceOffset, jittered: !!metadata.jitter,
+      emissions: trackEmission ? this.engine._temporalEmissions : undefined};
+    await this.ensureResources(captureWidth, captureHeight, revisionEntries.length, metadata.samples);
+    this.assertAlive();
+    if (captureWidth !== this.history!.width || captureHeight !== this.history!.height) {
+      throw new Error('Temporal frame dimensions changed within a shot.');
+    }
+    await this.replay.ensure(render, metadata.camera);
+    this.assertAlive();
+    const direct = metadata as typeof metadata & {projection?: number[]; viewProjection?: number[]; apertureRadius?: number; focusDistance?: number};
+    const targetCamera = metadata.targetCamera ?? metadata.camera;
+    if (this.taa && usesPreviewTaa(metadata.samples) && !metadata.jitter) throw new Error('Converge the attached render before capturing a TAA frame.');
+    const frame = this.frames;
+    if (metadata.sampleTiles) this.window!.setSampleTiles(frame, metadata.sampleTiles);
+    const sampleCount = metadata.samples;
+    const settings = this.engine.display._snapshotSettings();
+    await render._captureTemporal(async input => {
+      if (input.width !== captureWidth || input.height !== captureHeight) {
+        throw new Error('Temporal render dimensions changed during capture.');
+      }
+      const baseProjection = direct.projection ?? targetCamera.getProjectionMatrix(metadata.jitter ? metadata.aspect : input.width / input.height);
+      const projection = metadata.jitter ? jitteredProjection(baseProjection, metadata.jitter, input.width, input.height) : baseProjection;
+      const view = mat4.create();
+      mat4.invert(view, targetCamera.transform);
+      const viewProjection = direct.viewProjection ?? mat4.mul(mat4.create(), projection, view);
+      const captureMeta = {viewProjection, projection, jitter: metadata.jitter,
+        apertureRadius: direct.apertureRadius ?? cameraApertureRadius(targetCamera),
+        focusDistance: direct.focusDistance ?? targetCamera.focusDistance};
+      if ('records' in input) {
+        this.history!.captureAovRecords(frame, captureMeta, input, revisionEntries);
+        this.atrous?.captureSpecular(frame, input);
+        return;
+      }
+      const aovs = input.aovs!;
+      if (this.activeOptions.denoiser?.type === 'custom') for (const kind of this.activeOptions.denoiser.aovs ?? []) {
+        if (!aovs[kind]) throw new Error(`Temporal capture is missing custom denoiser AOV ${kind}.`);
+      }
+      await this.history!.capture(frame, captureMeta,
+        {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
+        centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!},
+        revisionEntries, input.reflection, input.centerRecords);
+      if (auto && offline && aovs.centerPosition && this.activeOptions.historyRadius.max > 0 &&
+          continuesTemporalFrame(this.previousFrame, current) && this.epochs[frame - 1] === this.epoch &&
+          await this.cameraCutCoverage(frame, aovs.centerPosition)) this.epoch++;
+      if (this.activeOptions.denoiser?.type === 'custom' && this.activeOptions.denoiser.aovs?.length) {
+        const copies: Partial<Record<import('./renderer/aov.js').AovKind, GPUBuffer>> = {};
+        const encoder = this.engine.device!.createCommandEncoder({label: 'Temporal custom denoiser AOV capture'});
+        for (const kind of this.activeOptions.denoiser.aovs) {
+          const source = aovs[kind];
+          if (!source) throw new Error(`Temporal capture is missing custom denoiser AOV ${kind}.`);
+          const copy = this.engine.device!.createBuffer({label: `Temporal custom ${kind} AOV`, size: source.size,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+          encoder.copyBufferToBuffer(source, 0, copy, 0, source.size); copies[kind] = copy;
+        }
+        this.engine.device!.queue.submit([encoder.finish()]); this.customAovs.set(frame, copies);
+      }
+    }, metadata.frameSequence, this.useAovRecords);
+    const invalidation = invalidateTemporalHistory(this.previousFrame, current, this.activeOptions);
+    if (invalidation.cut) this.epoch++;
+    this.previousFrame = invalidation.next;
+    this.lightingRevisions[frame] = invalidation.next.lightingRevision;
+    if (invalidation.repeatedOffset && !this.warnedOffset) {
+      this.warnedOffset = true; console.warn('Consecutive temporal frames use the same sampleSequenceOffset; correlated noise will not average out.');
+    }
+    if(this.activeOptions.postRadius>0)this.materialRevisionFrames.set(frame,new Map(revisionEntries));
+    this.frames++;
+    this.globalIndices[frame] = this.pushIndex;
+    this.pushIndex++;
+    this.epochs[frame] = this.epoch;
+    this.sampleCounts[frame] = sampleCount;
+    this.displaySettings[frame] = settings;
+    const background = metadata.scene?.background;
+    this.flatBackground = Array.isArray(background) && background[3] >= .99999;
+    this.assertAlive();
+    await this.process(false);
+  }
+
+  /** Yields every currently finished frame in order. In interactive mode, prefer `denoise()`. */
   async *drain(): AsyncGenerator<TemporalFrame> {
     this.assertAlive();
     while (this.finished.length) {
@@ -397,42 +341,68 @@ export class TemporalDenoiser {
     }
   }
 
-  /** Finishes the shot with truncated future windows, yields it, then resets history. */
+  /** Finishes the shot with truncated future windows, yields it, then resets history. In interactive mode, prefer `denoise()`. */
   async *flush(): AsyncGenerator<TemporalFrame> {
-    this.assertAlive();
-    if (this.pushing) throw new Error('Cannot flush while a push is active.');
-    this.flushing = true;
+    const end = this.beginOperation('flush');
+    const operation = this.operation!;
+    operation.running = false;
     try {
+      this.releaseLent();
       while (this.finished.length || this.nextOutput < this.frames) {
-        if (!this.finished.length) await this.process(true);
+        if (!this.finished.length) {
+          operation.running = true;
+          try { await this.process(true); } finally { operation.running = false; this.settle(); }
+          this.assertAlive();
+        }
         if (!this.finished.length) throw new Error('Temporal flush made no progress.');
         yield* this.drain();
+        this.assertAlive();
       }
       this.resetShot();
-    } finally { this.flushing = false; }
+    } finally { end(); }
   }
 
   /** Marks a history boundary before the next push. Pending output remains drainable. */
   cut() { this.assertAlive(); this.epoch++; }
 
-  /** Releases GPU history and the spatial denoiser. Safe to repeat. */
+  /**
+   * Rejects new work at once and releases the GPU history, the spatial denoiser and every frame the denoiser still
+   * owns, including the frame from `denoise()`. An active prepare, push or flush step stops at its next checkpoint
+   * and the release completes when it settles. Safe at any time and to repeat.
+   */
   dispose() {
-    if (this.disposed) return;
-    this.disposed = true; this.detachRender?.();
+    this.disposed = true;
+    this.settle();
+  }
+
+  /**
+   * Takes the operation lock synchronously, before the caller's first await, so a later call in the same turn is the
+   * one that throws. The returned function releases it and completes a deferred dispose.
+   */
+  private beginOperation(kind: 'prepare' | 'push' | 'flush') {
+    this.assertAlive();
+    if (this.operation) {
+      throw new Error(this.operation.kind === 'flush' ? 'A temporal flush is already active.' : 'A temporal push is already active.');
+    }
+    const operation = {kind, running: true};
+    this.operation = operation;
+    return () => { if (this.operation === operation) this.operation = undefined; this.settle(); };
+  }
+
+  /** Completes a requested dispose once no prepare, push or flush step is running. */
+  private settle() {
+    if (!this.disposed || this.released || this.operation?.running) return;
+    this.released = true; this.detachRender?.(); this.releaseLent();
     for (const frame of this.finished) frame._release(); this.finished.length = 0;
     for (const buffer of this.accumulated.values()) buffer.destroy(); this.accumulated.clear();
     for (const buffer of this.spatialOutputs.values()) buffer.destroy(); this.spatialOutputs.clear();
     for (const input of this.presentationInputs.values()) for (const buffer of Object.values(input)) buffer.destroy();
     this.presentationInputs.clear();
     for (const aovs of this.customAovs.values()) for (const buffer of Object.values(aovs)) buffer?.destroy(); this.customAovs.clear();
-    this.releaseResources(); this.replay?.dispose(); this.replay = undefined;
+    this.releaseResources(); this.replay.dispose();
   }
 
-  /** Creates the presentation target; one converged sample readies its composition. */
-  private async createReplay(render: Render, camera?: Camera) {
-    const replay = render._createTemporalReplay();
-    try { await replay.converge({samples: 1, camera}); this.replay = replay; } catch (error) { replay.dispose(); throw error; }
-  }
+  private releaseLent() { this.lent?._release(); this.lent = undefined; }
   private assertAlive() { if (this.disposed) throw new Error('Temporal denoiser is disposed.'); }
   private revisionMaterialCapacity = 0;
   private async ensureResources(width: number, height: number, materialCount: number, samples: number) {
@@ -474,14 +444,7 @@ export class TemporalDenoiser {
       this.watchedDevice = device;
       void device.lost.then(() => { this.deviceLost = true; });
     }
-    if (this.options.denoiser?.type === 'atrous') {
-      // The filter demodulates by the albedo history and needs the luminance moments.
-      this.interactiveWindowOptions = {...this.interactiveWindowOptions,
-        _guideHistory: this.interactiveWindowOptions?._guideHistory ?? {stationary: 16, moving: 4}, _moments: true,
-        _specular: this.usesSpecularSplit, _jittered: this.options.taa};
-    }
-    const options = this.interactiveWindowOptions?._guideHistory
-      ? {...this.options, _accumulateInteractiveAlbedo: true} : this.options;
+    const options = this.interactiveWindow.albedoHistory ? {...this.options, _accumulateInteractiveAlbedo: true} : this.options;
     let candidate = planTemporalMemory(width, height, options, device.limits, materialCount, samples);
     let retried = false;
     for (;;) {
@@ -516,9 +479,9 @@ export class TemporalDenoiser {
     const device = this.engine.device!;
     const {historyRadius, denoiser, mode} = this.activeOptions;
     const accumulateGuides = usesTemporalGuideWindow(this.activeOptions);
-    const interactiveAlbedo = usesInteractiveAlbedoHistory(this.activeOptions);
-    const windowOptions = this.interactiveWindowOptions;
-    const interactiveOptions = interactiveAlbedo ? windowOptions : windowOptions && {...windowOptions, _guideHistory: undefined};
+    const {albedoHistory} = this.interactiveWindow;
+    // The window weights follow the radius of the selected memory plan.
+    const {shader} = resolveInteractiveWindow(this.activeOptions);
     const reflections = usesTemporalReflectionWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
     if (denoiser?.type === 'atrous') {
@@ -531,7 +494,7 @@ export class TemporalDenoiser {
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflections, offAxis, endpointEligibility, this.useAovRecords);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
-      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, interactiveOptions);
+      accumulateGuides, this.sampleTileSize, offAxis, mode === 'interactive', historyRadius.max, shader);
     if (this.activeOptions.postRadius > 0) {
       const postSlots = this.activeOptions.mode === 'offline' ? this.activeOptions.postRadius * 2 + 1 : this.activeOptions.postRadius + 1;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount);
@@ -550,7 +513,7 @@ export class TemporalDenoiser {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;
       this.oidn = await createOIDNFilter(this.engine, oidnOptions as OIDNFilterOptions);
     }
-    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides, interactiveAlbedo)});
+    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides, albedoHistory)});
     this.composePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
     if (mode === 'offline') {
       const motionModule = device.createShaderModule({label: 'Temporal motion coverage', code: motionCoverageWGSL});
@@ -578,7 +541,7 @@ export class TemporalDenoiser {
         try {
           await this.oidn.denoise({...size, ...input, output: filtered}, filterOptions);
           this.engine.display._withSettings(this.displaySettings[frame], () =>
-            this.replay!._composeExternalHDRDenoisedOutput(filtered, input.color, output));
+            this.replay.target._composeExternalHDRDenoisedOutput(filtered, input.color, output));
         } finally {
           filtered.destroy();
         }
@@ -661,19 +624,20 @@ export class TemporalDenoiser {
     const buffers = this.presentationInputs.get(frame)!;
     const samples = this.sampleCounts[frame];
     const input = this.engine.display._withSettings(this.displaySettings[frame], () =>
-      this.replay!._composeExternalDenoiseInput({width: this.history!.width, height: this.history!.height, samples, ...buffers}, sceneLinear));
-    if (this.activeOptions.mode === 'interactive') interactiveReplayInputs.set(this.replay!, buffers.color);
+      this.replay.target._composeExternalDenoiseInput({width: this.history!.width, height: this.history!.height, samples, ...buffers}, sceneLinear));
+    if (this.activeOptions.mode === 'interactive') interactiveReplayInputs.set(this.replay.target, buffers.color);
     return input;
   }
 
   private async process(flush: boolean) {
     if (!this.history) return;
     const historyReady = readyThrough(this.frames, {...this.activeOptions, postRadius: 0}, flush);
-    while (this.nextWindow <= historyReady) {
+    while (this.nextWindow <= historyReady && !this.disposed) {
       // Flush finishes one frame per step, so the tail is paced like the stream.
       if (flush && this.finished.length) return;
       const i = this.nextWindow++;
-      const radius = this.activeOptions.historyRadius.max;
+      const radius = this.activeOptions.mode === 'interactive'
+        ? interactiveBaseRadius(this.activeOptions.historyRadius.max) : this.activeOptions.historyRadius.max;
       const neighbors = historyNeighbors(i, this.frames, this.activeOptions, temporalDirectHistoryRadius(this.activeOptions)).filter(j => this.epochs[j] === this.epochs[i]);
       const {mode, historyInvalidation, historyRadius} = this.activeOptions;
       const window = this.window!, epoch = this.epochs[i];
@@ -708,9 +672,9 @@ export class TemporalDenoiser {
               usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
             try {
               this.engine.display._withSettings(this.displaySettings[i], () => {
-                const input = this.replay!._composeExternalDenoiseInput({width: this.history!.width, height: this.history!.height,
+                const input = this.replay.target._composeExternalDenoiseInput({width: this.history!.width, height: this.history!.height,
                   samples: this.sampleCounts[i], ...packed}, true);
-                this.replay!._composeExternalHDRDenoisedOutput(denoised, input.color, composed, !!antialias);
+                this.replay.target._composeExternalHDRDenoisedOutput(denoised, input.color, composed, !!antialias);
               });
               await this.post.setDisplayBuffer(i, composed);
             } finally { composed.destroy(); }
@@ -724,7 +688,7 @@ export class TemporalDenoiser {
 
   private async publishReady(outputReady: number) {
     while (this.nextOutput <= outputReady) {
-      if (this.flushing && this.finished.length) return;
+      if (this.operation?.kind === 'flush' && this.finished.length) return;
       if (this.finished.length >= TEMPORAL_MAX_FINISHED) {
         throw new Error('Too many finished temporal frames are waiting; drain output before pushing.');
       }
@@ -749,11 +713,11 @@ export class TemporalDenoiser {
       const packed = this.presentationInputs.get(i)!;
       const source = {...packed, samples: this.sampleCounts[i], settings: this.displaySettings[i], baseline: undefined as GPUBuffer | undefined};
       if (this.activeOptions.mode === 'offline' && this.activeOptions.denoiser?.type === 'oidn') {
-        const composed=this.engine.display._withSettings(source.settings,()=>this.replay!._composeExternalDenoiseInput({
+        const composed=this.engine.display._withSettings(source.settings,()=>this.replay.target._composeExternalDenoiseInput({
           width:this.history!.width,height:this.history!.height,samples:source.samples,color:source.color,albedo:source.albedo,normal:source.normal}));
         source.baseline=copyBuffer(device,composed.color,bytes,'Temporal captured presentation baseline');
       }
-      this.finished.push(new TemporalFrame(device, this.replay!, this.globalIndices[i], this.history!.width, this.history!.height, {
+      this.finished.push(new TemporalFrame(device, this.replay.target, this.globalIndices[i], this.history!.width, this.history!.height, {
         denoised,
         accumulated: this.accumulated.get(i)!
       },source,this.activeOptions.denoiser?.type === 'oidn' || !!(this.taa && this.post), this.activeOptions.postRadius > 0, !!(this.taa && !this.post && usesPreviewTaa(source.samples))));
@@ -764,21 +728,21 @@ export class TemporalDenoiser {
   }
 
   private resetShot() {
-    this.previousJittered = undefined;
-    this.previousEmissions = undefined;
-    this.emissionRevision = 0;
-    this.frames = this.nextWindow = this.nextOutput = this.epoch = 0; this.epochs.length = 0; this.lightingRevisions.length = 0; this.materialRevisionFrames.clear(); this.globalIndices.length = 0; this.sampleCounts.length = 0; this.displaySettings.length = 0; this.previousOffset = undefined; this.previousFrameSequence = undefined; this.previousScene = undefined; this.previousCameraSource = undefined; this.previousSceneRevision = undefined;
+    this.previousFrame = undefined;
+    this.frames = this.nextWindow = this.nextOutput = this.epoch = 0; this.epochs.length = 0; this.lightingRevisions.length = 0; this.materialRevisionFrames.clear(); this.globalIndices.length = 0; this.sampleCounts.length = 0; this.displaySettings.length = 0;
     for (const buffer of this.accumulated.values()) buffer.destroy(); this.accumulated.clear();
     for (const buffer of this.spatialOutputs.values()) buffer.destroy(); this.spatialOutputs.clear();
     for (const input of this.presentationInputs.values()) for (const buffer of Object.values(input)) buffer.destroy();
     this.presentationInputs.clear();
     for (const aovs of this.customAovs.values()) for (const buffer of Object.values(aovs)) buffer?.destroy(); this.customAovs.clear();
     this.releaseResources();
-    this.replay?.dispose(); this.replay = undefined;
+    this.replay.dispose();
     this.activeOptions = this.options;
   }
 
   private releaseResources() {
+    // A prepare() promise describes these resources; an in-flight preparation keeps its own across a budget retry.
+    if (this.operation?.kind !== 'prepare') this.preparation = undefined;
     this.sparkle?.dispose(); this.sparkle = undefined;
     this.oidn?.dispose(); this.oidn = undefined;
     this.taa?.dispose(); this.taa = undefined;

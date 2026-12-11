@@ -46,29 +46,54 @@ it('moves frames far over budget straight to the tier predicted to fit', () => {
   const slow = new TemporalPreviewResolution();
   slow.setMaxScale(1);
   slow.setMoving(true);
-  frames(slow, 400, 400);
+  frames(slow, 440, 440);
   expect(slow.scale).toBe(.35);
   frames(slow, 130);
   expect(slow.scale).toBe(.35);
 });
 
-it('starts at the tier estimated from a final-render sample until a frame is measured', () => {
+it('starts at the tier estimated from the first final-render sample for each cap', () => {
   const resolution = new TemporalPreviewResolution();
   resolution.setMaxScale(1);
+  resolution.estimate(undefined);
+  expect(resolution.scale).toBe(1);
   resolution.estimate(128);
   expect(resolution.scale).toBe(.5);
   resolution.estimate(56);
-  expect(resolution.scale).toBe(1);
-  resolution.estimate(undefined);
-  expect(resolution.scale).toBe(1);
-  resolution.estimate(1000);
-  resolution.setMoving(true);
-  frames(resolution, 20);
-  resolution.estimate(56);
-  expect(resolution.scale).toBe(.25);
+  expect(resolution.scale).toBe(.5);
   resolution.setMaxScale(.8);
   resolution.estimate(56);
   expect(resolution.scale).toBe(.8);
+
+  const measured = new TemporalPreviewResolution();
+  measured.setMaxScale(1);
+  measured.setMoving(true);
+  frames(measured, 20);
+  measured.estimate(1000);
+  expect(measured.scale).toBe(1);
+});
+
+it('keeps the estimated tier while the sample time jitters across a tier boundary', () => {
+  const resolution = new TemporalPreviewResolution();
+  resolution.setMaxScale(1);
+  // At scale .5, 330 ms predicts a 99 ms frame and 340 ms a 102 ms frame.
+  for (let i = 0; i < 20; i++) {
+    resolution.estimate(i % 2 ? 340 : 330);
+    expect(resolution.scale).toBe(.5);
+  }
+});
+
+it('predicts the same tier from a sample estimate and from a measured frame of equal cost', () => {
+  for (const fullScaleFrameMs of [390, 410, 1000, 2400]) {
+    const estimated = new TemporalPreviewResolution();
+    estimated.setMaxScale(1);
+    estimated.estimate(fullScaleFrameMs / 1.2);
+    const measured = new TemporalPreviewResolution();
+    measured.setMaxScale(1);
+    measured.setMoving(true);
+    frames(measured, fullScaleFrameMs, fullScaleFrameMs);
+    expect(measured.scale, `${fullScaleFrameMs} ms`).toBe(estimated.scale);
+  }
 });
 
 it('uses recent sustained headroom to move up one tier when motion starts again', () => {

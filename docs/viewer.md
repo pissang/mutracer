@@ -173,22 +173,25 @@ noise in sharp reflections. À-trous runs with TAA, which smooths geometric edge
 and can soften fine moving detail.
 On Native, active DLSS Ray Reconstruction takes precedence over Temporal preview.
 
-On WebGPU, Temporal preview starts at `previewMaxResolutionScale` and can lower
-the resolution when frames exceed the preview budget. It can raise the resolution
-at the start of a later interaction if recent frames were fast. The regular
-preview is available while temporal history prepares at a new resolution.
-At 736 × 752, temporal history and scratch space require about 350 MB of GPU memory.
+On WebGPU, Temporal preview prepares its history while the view is idle, so the
+first interaction does not wait for it. It starts at the highest resolution, up
+to `previewMaxResolutionScale`, that the final render's speed predicts will fit
+the preview budget. It lowers the resolution when frames exceed the budget and
+can raise it at the start of a later interaction if recent frames were fast. The
+regular preview is available while temporal history prepares at a new resolution.
+At 736 × 752, temporal history and scratch space require about 350 MB of GPU
+memory, allocated once Temporal preview is on.
 
-On WebGPU, final rendering starts once camera inertia and any in-flight preview frame
-finish. Scene edits still need 150 ms without changes. The last temporal image
-stays visible while the final render accumulates. With intermediate denoising,
-the first denoised image takes over. Without intermediate denoising, the target
-is four samples or the configured sample limit, whichever comes first. A
-single-sample render with denoising enabled waits while the filter is running.
-After 350 ms of final rendering, a complete image with at least two samples can
-also take over.
-SDR views with an opaque background briefly fade into the final image when
-reduced motion is off. Ground shadows return with the final render.
+On WebGPU and Native, the last temporal preview stays visible as final rendering
+starts. With live denoising, the first denoised image takes over. Otherwise, the
+target is four samples or the configured sample limit, whichever is lower.
+A single-sample render with denoising enabled waits for its filter. After 350 ms,
+a complete image with at least two samples can also take over.
+
+On WebGPU, final rendering starts after camera inertia and any in-flight preview
+frame finish. Scene edits need 150 ms without changes. SDR views with an opaque
+background briefly fade into the final image when reduced motion is off. Ground
+shadows return with the final render.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.

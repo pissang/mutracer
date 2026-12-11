@@ -95,12 +95,6 @@ describe('temporal memory planner', () => {
     }
   });
 
-  it('keeps the interactive plan independent of guide accumulation', () => {
-    const enabled = normalizeTemporalOptions({mode: 'interactive', accumulateGuides: true});
-    const disabled = normalizeTemporalOptions({mode: 'interactive'});
-    expect(planTemporalMemory(1280, 720, enabled, limits)).toEqual(planTemporalMemory(1280, 720, disabled, limits));
-  });
-
   it('counts both packed interactive albedo banks for OIDN', () => {
     const width = 736, height = 752;
     const base = normalizeTemporalOptions({mode: 'interactive', postRadius: 0, stabilizeSparkle: false});
@@ -153,13 +147,10 @@ describe('temporal memory planner', () => {
     expect(planTemporalMemory(1280, 720, budget, limits, 0, 17).historyRadius.max).toBe(8);
   });
 
-  it('accounts for reflection motion history, capture and scratch only offline', () => {
+  it('accounts for reflection motion history, capture and scratch', () => {
     const plain = normalizeTemporalOptions();
     const enabled = normalizeTemporalOptions({reflectionMotion: true});
     expect(estimateTemporalMemory(1280, 720, enabled) - estimateTemporalMemory(1280, 720, plain))
       .toBe(788_889_600);
-    const interactive = normalizeTemporalOptions({mode: 'interactive', reflectionMotion: true});
-    expect(estimateTemporalMemory(1280, 720, interactive)).toBe(
-      estimateTemporalMemory(1280, 720, {...interactive, reflectionMotion: false}));
   });
 });

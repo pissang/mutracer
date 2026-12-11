@@ -20,6 +20,7 @@ describe('atrous denoiser options', () => {
   });
 
   it('rejects offline mode, zero history and invalid values', () => {
+    // @ts-expect-error JavaScript callers can still pass the offline à-trous combination.
     expect(() => normalizeTemporalOptions({denoiser: {type: 'atrous'}})).toThrow(/interactive/);
     expect(() => normalizeTemporalOptions({mode: 'interactive', historyRadius: 0, denoiser: {type: 'atrous'}})).toThrow(/historyRadius/);
     for (const denoiser of [{iterations: 0}, {iterations: 6}, {iterations: 2.5}, {strength: 0}, {strength: 11}]) {

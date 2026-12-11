@@ -43,6 +43,7 @@ describe('image export camera', () => {
     const encode = vi.spyOn(engine.display, 'toBlob').mockResolvedValue(blob);
     const viewer = Object.create(WebEngine.prototype) as WebEngine;
     Object.assign(viewer, {
+      handoff: {cancel: vi.fn(), settingsChanged: vi.fn()},
       upscalePass: Object.assign(vi.fn(),{dispose:vi.fn()}),
       engine, final, modelCameras: [source], settings: useViewer.getState().settings,
       sync: {update: vi.fn()}, viewSync: {update: vi.fn()}, applyBackground: vi.fn()
@@ -100,6 +101,7 @@ describe('EXR export', () => {
     useViewer.setState({settings});
     const applyBackground = vi.fn(() => Reflect.get(viewer, 'settings').background);
     Object.assign(viewer, {
+      handoff: {cancel: vi.fn(), settingsChanged: vi.fn()},
       engine, final, settings, modelCameras: [new THREE.PerspectiveCamera()],
       upscalePass: Object.assign(vi.fn(), {dispose: vi.fn()}),
       sync: {update: vi.fn()}, viewSync: {update: vi.fn()}, applyBackground

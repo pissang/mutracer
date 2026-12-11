@@ -11,7 +11,10 @@
    `(R + 1 − |s − t|) / (R + 1)`. This bounds the lifetime of transient errors.
    The offline default increases radius from 8 to 16 as the circle of confusion
    grows above 2 pixels. Interactive diffuse and rough-metal surfaces reproject
-   the immediately preceding accumulation with a capped history weight. Smooth
+   the immediately preceding accumulation with a history weight capped by
+   `historyRadius`. Still and reliably tracked pixels reach the cap; fast motion
+   without reliable correspondence is capped at a base radius of
+   `min(5, historyRadius)`, which also normalizes the tent weights. Smooth
    metals use up to two validated direct taps.
 2. Run one spatial filter on the accumulation with the current frame's albedo
    and normal guides. The built-in OIDN models filter scene-linear HDR before

@@ -4,7 +4,9 @@
 //! and after editing engine inputs, render settings or the display.
 use super::display::DisplaySettings;
 use super::engine::Engine;
+use super::loop_sync::{SharedSync, same_sync};
 use super::render::{ConvergeOptions, ConvergeResult, ConvergeStage, RefineOptions, SampleEvent};
+use super::temporal_handoff::TemporalHandoff;
 use super::{Display, Render, RenderSettings, RenderSize, RenderStatus, Result, Status, error};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -35,59 +37,6 @@ impl From<RenderStatus> for RenderLoopStatus {
         }
     }
 }
-
-/// Activity state embedded in a [`LoopSync`] implementation.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SyncActivity {
-    active: bool,
-    until: Option<Instant>,
-}
-impl SyncActivity {
-    /// Whether the sync is active: set active, or inside an
-    /// [`SyncActivity::activate_for`] window.
-    pub fn active(&self) -> bool {
-        self.active || self.until.is_some_and(|until| Instant::now() < until)
-    }
-    /// Marks the sync active until set inactive, for example during a drag.
-    pub fn set_active(&mut self, active: bool) {
-        self.active = active;
-    }
-    /// Keeps the sync active for `duration` from now, extending a longer window.
-    pub fn activate_for(&mut self, duration: Duration) {
-        let until = Instant::now() + duration;
-        self.until = Some(self.until.map_or(until, |current| current.max(until)));
-    }
-    /// Clears the active flag and any timed window.
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-}
-/// External scene, camera or interaction source. `update` writes the latest
-/// state to the engine before each tick's commit; activity marks motion.
-pub trait LoopSync: Send {
-    /// Writes the latest external state to the engine before its commit.
-    fn update(&mut self);
-    fn activity(&self) -> &SyncActivity;
-    fn activity_mut(&mut self) -> &mut SyncActivity;
-    /// Whether this source expects further changes. Default false.
-    fn active(&self) -> bool {
-        self.activity().active()
-    }
-    /// Marks an ongoing interaction. Default false.
-    fn set_active(&mut self, active: bool) {
-        self.activity_mut().set_active(active);
-    }
-    /// Extends activity for the given duration.
-    fn activate_for(&mut self, duration: Duration) {
-        self.activity_mut().activate_for(duration);
-    }
-    /// Releases external subscriptions. The default clears activity.
-    fn dispose(&mut self) {
-        self.activity_mut().clear();
-    }
-}
-/// A sync shared between the loop and the code that marks its activity.
-pub type SharedSync = Arc<Mutex<dyn LoopSync>>;
 
 /// Which render the loop refines this tick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -341,6 +290,7 @@ pub struct RenderLoop {
     /// Render whose next presentation waits for a complete preview frame.
     preview_frame_owner: Option<u64>,
     presented: Option<u64>,
+    temporal_handoff: TemporalHandoff,
     finished_image: Option<ImageState>,
     last_presented: Option<super::Presented>,
     presentations: u64,
@@ -449,6 +399,7 @@ impl RenderLoop {
             shared,
             preview_frame_owner: None,
             presented: None,
+            temporal_handoff: TemporalHandoff::Idle,
             finished_image: None,
             last_presented: None,
             presentations: 0,
@@ -573,8 +524,11 @@ impl RenderLoop {
                 render.id()
             }
         });
-        if shown.is_some() {
+        if let Some(id) = shown {
             self.presented = shown;
+            let channel = self.display.settings().channel;
+            self.temporal_handoff =
+                TemporalHandoff::presented(self.preview.as_deref(), id, channel);
         }
         Ok(shown)
     }
@@ -634,6 +588,7 @@ impl RenderLoop {
         self.engine.poll_device();
         let result = self.tick_inner();
         if result.is_err() {
+            self.temporal_handoff = TemporalHandoff::Idle;
             self.set_status(RenderLoopStatus::Error);
         }
         self.engine.flush();
@@ -651,6 +606,7 @@ impl RenderLoop {
             }
             self.preview_frame_owner = None;
             self.presented = None;
+            self.temporal_handoff = TemporalHandoff::Idle;
             self.finished_image = None;
             return Ok(self.set_status(RenderLoopStatus::Idle));
         }
@@ -729,6 +685,9 @@ impl RenderLoop {
             _ => self.final_render.clone(),
         };
         let current_is_final = current.id() == self.final_render.id();
+        let (preview, channel) = (self.preview.as_deref(), self.display.settings().channel);
+        self.temporal_handoff
+            .select(preview, channel, current_is_final, Instant::now());
         let idle = !changed && !self.policy.changing;
         if self.display.settings().channel != super::Channel::Motion {
             self.motion = None;
@@ -822,9 +781,12 @@ impl RenderLoop {
             current.display_complete(),
             current.fallback_id().is_some() && current.fallback_id() == preview_id,
         );
-        if waiting {
+        let holding_temporal = self
+            .temporal_handoff
+            .hold(&current, refined, Instant::now());
+        if waiting && !holding_temporal {
             self.preview_frame_owner = Some(current.id());
-        } else {
+        } else if !waiting && !holding_temporal {
             self.present(&current)?;
         }
         // Execution may already trace final samples while the display still shows
@@ -842,7 +804,7 @@ impl RenderLoop {
             && !changed
             && !self.policy.changing
             && current_is_final
-            && !previewing
+            && (!previewing || holding_temporal && !waiting)
             && self.can_refill()
         {
             self.refill_until = Some(Instant::now() + Duration::from_millis(16));
@@ -906,6 +868,7 @@ impl RenderLoop {
     pub fn converge(&mut self, mut options: ConvergeOptions) -> Result<ConvergeResult> {
         self.cancel_refill();
         self.preview_frame_owner = None;
+        self.temporal_handoff = TemporalHandoff::Idle;
         let result = (|| {
             for sync in &self.syncs {
                 sync.lock().unwrap_or_else(|e| e.into_inner()).update();
@@ -939,7 +902,4 @@ impl RenderLoop {
         }
         result
     }
-}
-fn same_sync(a: &SharedSync, b: &SharedSync) -> bool {
-    std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
 }

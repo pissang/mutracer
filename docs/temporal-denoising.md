@@ -6,58 +6,117 @@ quality. Interactive mode uses earlier frames with zero frame latency.
 
 ## Render an animation
 
-Attach the denoiser before rendering the first frame. After each scene update,
-converge the render, push the frame and consume the finished frames. Flush to
-finish the last frames with the history available at the end of the shot.
+Offline mode filters each frame with earlier and later frames, so output trails
+input by `temporal.latency` pushes. Render each shot on its own: push every
+frame, drain after each push and flush when the shot ends.
+
+- `drain()` yields the frames that are already finished. It never waits for
+  future frames and keeps history for the next push.
+- `flush()` finishes the frames still waiting for future frames, using the
+  frames that exist, yields them, then resets history.
 
 ```ts
 import { Render } from '@meimu/mutracer';
 import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
 
-const render = new Render(engine, { width: 1280, height: 720, maxSamples: 32 });
+interface Shot {
+  width: number;
+  height: number;
+  frameCount: number;
+  /** Poses the scene and camera for one frame of the shot. */
+  pose(frame: number): void;
+}
+
+const SAMPLES = 32;
 const temporal = new TemporalDenoiser(engine);
-const detach = temporal.attach(render);
 
 async function save(frame: TemporalFrame) {
-  const png = await engine.display.toBlob(frame);
-  await writeFrame(frame.index, png);
+  await writeFrame(frame.index, await engine.display.toBlob(frame));
+}
+
+async function renderShot(shot: Shot) {
+  const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
+  const detach = temporal.attach(render);
+  try {
+    for (let i = 0; i < shot.frameCount; i++) {
+      shot.pose(i);
+      engine.update();
+      await render.converge({ samples: SAMPLES, sampleSequenceOffset: i * SAMPLES });
+      await temporal.push(render);
+      for await (const frame of temporal.drain()) await save(frame);
+    }
+    for await (const frame of temporal.flush()) await save(frame);
+  } finally {
+    detach();
+    render.dispose();
+  }
 }
 
 try {
-  for (let i = 0; i < frameCount; i++) {
-    animate(i);
-    engine.update();
-    await render.converge({ samples: 32, sampleSequenceOffset: i * 32 });
-    await temporal.push(render);
-    for await (const frame of temporal.drain()) await save(frame);
-  }
-  for await (const frame of temporal.flush()) await save(frame);
+  for (const shot of shots) await renderShot(shot);
 } finally {
-  detach();
   temporal.dispose();
-  render.dispose();
 }
 ```
 
-Use `engine.display.present(frame)` to preview the result. A frame is valid
-until its iterator advances. Await export or copy its pixels inside the
-loop.
+- Frames come out in push order. `frame.index` counts pushes since the denoiser
+  was created and keeps counting after `flush()`, so it numbers output files
+  across shots.
+- A frame is valid until its iterator advances. Await the export, or copy its
+  pixels with `frame.readPixels()`, inside the loop. Use
+  `engine.display.present(frame)` there to preview it.
+- Use a different `sampleSequenceOffset` on each frame of a shot so that
+  history averages independent noise.
+- Every `converge()` of the attached render advances its frame sequence.
+  Converging it without pushing, for example for a preview, leaves a gap that
+  cuts history. Preview with a separate `Render`.
+- The first push of a shot allocates history for its size; read
+  `temporal.plan` to see the allocation. Set `memoryBudget` to cap it. A
+  smaller budget can reduce the radii and `latency`.
+- `dispose()` discards frames that are still waiting. Call `flush()` first to
+  keep them, for example when the user stops a render early.
 
-Use a different `sampleSequenceOffset` on each frame so that history can average
-independent noise. The example advances by its samples-per-frame count.
+## Interactive preview
+
+Interactive mode outputs each frame without latency. Call `prepare()` once
+after attaching to allocate history and compile shaders, so that the first
+frame does not wait for them. It needs a full-frame render on an initialized
+WebGPU engine. Then converge and call `denoise()` on every frame. It runs the
+whole temporal pipeline, not only the spatial `denoiser`, and returns the new
+frame. The frame stays valid until the next `denoise()`, `push()`, `flush()` or
+`dispose()` call; copy it with `frame.readPixels()` or
+`engine.display.toBlob(frame)` to keep it longer. When motion stops, replacing
+the temporal image with a final render is up to the caller.
+
+```ts
+const render = new Render(engine, { resolutionScale: 0.5, maxSamples: 1 });
+const temporal = new TemporalDenoiser(engine, { mode: 'interactive', denoiser: { type: 'atrous' }, taa: true });
+temporal.attach(render);
+await temporal.prepare(render);
+
+async function frame(index: number) {
+  await render.converge({ samples: 1, sampleSequenceOffset: index });
+  engine.display.present(await temporal.denoise(render));
+}
+```
 
 ## Options
+
+`TemporalDenoiserOptions` is a union of `OfflineTemporalDenoiserOptions` and
+`InteractiveTemporalDenoiserOptions`, chosen by `mode`. TypeScript rejects
+options that belong to the other mode, and the constructor throws when one of
+them is enabled.
 
 | Option | Default | Effect |
 | --- | --- | --- |
 | `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` reuses validated history from earlier frames. |
-| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `17`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, caps the weight of reprojected history relative to one current frame. Interactive smooth metals use up to two past frames, bounded by this value. |
-| `taa` | `false` | Adds [temporal antialiasing](#interactive-à-trous-filter) to the interactive à-trous preview. |
-| `postRadius` | `3` | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
-| `stabilizeSparkle` | `true` | Suppresses one-frame bright impulses while preserving persistent highlights. |
-| `denoiser` | OIDN `cleanAuxLarge` | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
-| `reflectionMotion` | `false` | Follows apparent reflection motion in the offline window, with curvature correction in perspective views. |
-| `accumulateGuides` | `false` | Averages OIDN albedo and normal guides across the offline window when the history radius is positive to reduce flicker. |
+| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `16`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, sets the maximum weight of reprojected history relative to one current frame. Still and reliably tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Interactive smooth metals use up to two past frames, bounded by this value. |
+| `taa` | `false` | Interactive only. Adds [temporal antialiasing](#interactive-à-trous-filter) to the à-trous preview. |
+| `postRadius` | Offline `3`. Interactive `0`. | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
+| `stabilizeSparkle` | Offline `true`. Interactive `false`. | Suppresses one-frame bright impulses while preserving persistent highlights. |
+| `denoiser` | Offline OIDN `cleanAuxLarge`. Interactive OIDN `small`. | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
+| `reflectionMotion` | `false` | Offline only. Follows apparent reflection motion, with curvature correction in perspective views. |
+| `accumulateGuides` | `false` | Offline only. Averages OIDN albedo and normal guides across the window when the history radius is positive to reduce flicker. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce offline history locally. Interactive history splits on light edits. An interactive camera jump can use some old history on its first frame. Call `cut()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
 | `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget can reduce the effective radii in `plan`. |
 
@@ -74,14 +133,8 @@ can retain more noise where motion is uncertain.
 ### Interactive à-trous filter
 
 `{ type: 'atrous' }` is a fast built-in spatial filter for interactive
-previews. It needs interactive mode with a positive `historyRadius`.
-
-```ts
-const temporal = new TemporalDenoiser(engine, {
-  mode: 'interactive', taa: true, postRadius: 0, stabilizeSparkle: false,
-  denoiser: { type: 'atrous' },
-});
-```
+previews. It needs interactive mode with a positive `historyRadius`, as in
+the [interactive preview](#interactive-preview) example.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -93,9 +146,9 @@ Enable `taa: true` on a full-frame render to smooth geometric edges and reduce
 speckle across frames. It adds 48 GPU bytes per render pixel plus uniforms,
 about 42 MiB at 720p. It uses less history as samples per frame increase and
 switches to à-trous alone starting at 16 samples per frame. Moving details can
-soften, especially in reflections. Set `postRadius: 0` and
-`stabilizeSparkle: false` to use TAA alone or retain antialiased transparency.
-With a positive `postRadius`, the display-space post filter runs after TAA.
+soften, especially in reflections. With the interactive defaults, TAA runs
+alone and retains antialiased transparency. With a positive `postRadius`, the
+display-space post filter runs after TAA.
 [TAA design](technical/preview-taa.md)
 
 The à-trous filter costs about a fifth of OIDN `small` per frame. It keeps 256 bytes per
@@ -118,12 +171,20 @@ rest of the shot. Other renderer and OIDN allocations are additional.
 
 ## Limits and workflows
 
-- Use `cut()` at known shot boundaries. Output waiting in the queue remains
-  drainable. Skipped AOV frames also create a boundary. Use `flush()` before
-  starting a shot at a new resolution.
-- `push()` requires a converged attached render with surface outputs at
-  render resolution. Keep draining its finished frames. After device loss,
-  create a new temporal denoiser.
+- Consecutive shots at the same resolution can keep one render and call
+  `cut()` between them instead of flushing, which keeps the allocated history.
+  Frames of the earlier shot that are still waiting finish during the next
+  pushes and use only frames from their own shot.
+- `push()` and `denoise()` require a converged attached render with surface
+  outputs at render resolution. After device loss, create a new temporal
+  denoiser.
+- One `prepare()`, `push()`, `denoise()` or `flush()` call runs at a time.
+  Await each one; a call made before the previous one settles rejects, and the
+  earlier call continues. `flush()` releases the prepared history; call
+  `prepare()` again so the next shot's first frame does not wait for it.
+- `dispose()` can be called while `prepare()`, `push()` or `flush()` is
+  running. That call may reject, and the render is free for another denoiser
+  once it settles.
 - `reflectionMotion` requires 10 storage buffers per shader stage, or 11 with
   bindless textures. Glass reflections can fall back to surface motion.
   Transmission uses surface motion.

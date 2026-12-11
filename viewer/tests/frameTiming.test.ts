@@ -14,14 +14,12 @@ it('reports the successful temporal presentation and resets cadence after return
   const events: ViewerFrame[] = [];
   timing.listeners.add(frame => events.push(frame));
   const clock = vi.spyOn(performance, 'now');
-  const preparation = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
-  const push = vi.spyOn(TemporalDenoiser.prototype, 'push').mockResolvedValue(undefined);
+  const preparation = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
   const frame = (ready: boolean) => ({_temporalFrame: true,
     _withPresentation: (present: (render: Render) => boolean) => ready && present(preview),
   } as TemporalFrame);
-  const drain = vi.spyOn(TemporalDenoiser.prototype, 'drain')
-    .mockImplementationOnce(async function* () { yield frame(false); })
-    .mockImplementation(async function* () { yield frame(true); });
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise')
+    .mockResolvedValueOnce(frame(false)).mockResolvedValue(frame(true));
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, denoiser: null, radianceCache: false};
   try {
@@ -62,7 +60,7 @@ it('reports the successful temporal presentation and resets cadence after return
       {source: 'temporal', intervalMs: undefined},
     ]);
   } finally {
-    for (const spy of [clock, preparation, push, drain]) spy.mockRestore();
+    for (const spy of [clock, preparation, denoise]) spy.mockRestore();
     timing.dispose();
     temporal.dispose();
     engine.dispose();
