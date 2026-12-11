@@ -165,12 +165,12 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 5207,
-    'native/host/src/context.rs': 3872,
+    'native/host/src/api/render.rs': 5070,
+    'native/host/src/context.rs': 3842,
     'src/renderer/WGPURayTracePass.ts': 3491,
     'native/host/src/scene.rs': 3451,
     'native/host/src/api/abi.rs': 3403,
-    'native/host/src/lib.rs': 2938,
+    'native/host/src/lib.rs': 2786,
     'src/renderer/WGPURenderingPipeline.ts': 2032,
     'native/src/scene-core.ts': 2058,
     'native/host/src/scene_api/mod.rs': 1982,
@@ -189,7 +189,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/cli/src/run.rs': 1217,
     'src/renderer/glsl/chunks/intersect.glsl.ts': 1214,
     'native/host/src/display.rs': 1202,
-    'native/host/src/sampling_batch.rs': 1136,
+    'native/host/src/sampling_batch.rs': 823,
     'native/cli/src/shot.rs': 1120,
     'src/Render.ts': 1103,
     'native/host/src/api/offline/gpu.rs': 1103,
@@ -199,7 +199,6 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/caustics.rs': 972,
     'native/host/src/api/abi_vulkan.rs': 971,
     'native/host/src/query_guard.rs': 948,
-    'native/host/src/aov.rs': 814,
     'native/host/src/api/render_loop.rs': 905,
     'src/renderer/openPbrEnergyLut.ts': 937,
     'native/host/src/scene_api/encoder.rs': 929,

@@ -1,7 +1,12 @@
 //! Group short Metal HWRT dispatches without adding a normal CPU wait. Each
 //! dispatch reads its own uniform range; uploads are ordered before its buffer.
 //! Callers retire each buffer before submitting another sampling flight.
+#[cfg(test)]
+#[path = "sampling_batch_audit.rs"]
+mod audit;
 use crate::{GpuDevice, GpuScene, Mutex, Result, Target, layout, native_completion, profiling};
+#[cfg(test)]
+use audit::AuditBindings;
 
 const DEFAULT_DISPATCHES: u32 = 4;
 
@@ -449,14 +454,16 @@ impl GpuScene {
         timer: Option<&profiling::GpuTimer>,
         pair: u32,
         resolve: bool,
+        aov: Option<&crate::aov_scheduled::ScheduledAov>,
         #[cfg(test)] partial: Option<u32>,
-    ) -> wgpu::CommandEncoder {
+    ) -> (wgpu::CommandEncoder, bool) {
         let mut encoder = self
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("MuTracer sampling batch"),
             });
+        let mut aov_encoded = false;
         let mut sample = first;
         while sample < until {
             let cache = target.cache_for_sample(sample);
@@ -510,6 +517,15 @@ impl GpuScene {
                     pass.dispatch_workgroups(1, 1, 1);
                 }
             }
+            #[cfg(test)]
+            let inline_ok = bindings.audit.is_none() && partial.is_none();
+            #[cfg(not(test))]
+            let inline_ok = true;
+            aov_encoded |= crate::aov_scheduled::ScheduledAov::try_encode_in_pass(
+                aov,
+                &mut pass,
+                !aov_encoded && sample == 0 && cache.is_none() && timer.is_none() && inline_ok,
+            );
             drop(pass);
             if let Some(cache) = cache {
                 let timestamp_writes = timer.filter(|_| stop == until).map(|t| {
@@ -526,7 +542,7 @@ impl GpuScene {
                 timer.resolve(&mut encoder);
             }
         }
-        encoder
+        (encoder, aov_encoded)
     }
     pub(super) fn prepare_next(
         &self,
@@ -590,7 +606,7 @@ impl GpuScene {
             profiling::GpuTimer::realtime(&self.gpu.device, 1, false)
         };
         let pipeline = target.pipeline.as_ref().unwrap_or(&self.pipeline);
-        let mut encoder = self.encode_samples(
+        let (mut encoder, _) = self.encode_samples(
             target,
             pipeline,
             &checkpoint.group,
@@ -600,6 +616,7 @@ impl GpuScene {
             timer.as_ref(),
             0,
             true,
+            None,
             #[cfg(test)]
             None,
         );
@@ -636,14 +653,15 @@ impl GpuScene {
     }
 }
 impl GpuScene {
-    pub(super) fn dispatch_target_batched(
+    pub(super) fn dispatch_target_batched_with_aov(
         &self,
         target: &Target,
         start: u32,
         additional: u32,
         timer: Option<&profiling::GpuTimer>,
+        aov: Option<&crate::aov_scheduled::ScheduledAov>,
     ) -> Result<native_completion::Batch> {
-        self.dispatch_target_checkpointed(target, start, additional, timer, None)
+        self.dispatch_target_checkpointed_with_aov(target, start, additional, timer, None, aov)
     }
     pub(super) fn dispatch_target_checkpointed(
         &self,
@@ -652,6 +670,19 @@ impl GpuScene {
         additional: u32,
         timer: Option<&profiling::GpuTimer>,
         checkpoint: Option<std::sync::Arc<crate::query_guard::Checkpoint>>,
+    ) -> Result<native_completion::Batch> {
+        self.dispatch_target_checkpointed_with_aov(
+            target, start, additional, timer, checkpoint, None,
+        )
+    }
+    pub(super) fn dispatch_target_checkpointed_with_aov(
+        &self,
+        target: &Target,
+        start: u32,
+        additional: u32,
+        timer: Option<&profiling::GpuTimer>,
+        checkpoint: Option<std::sync::Arc<crate::query_guard::Checkpoint>>,
+        aov: Option<&crate::aov_scheduled::ScheduledAov>,
     ) -> Result<native_completion::Batch> {
         let started = std::time::Instant::now();
         let end = start + additional;
@@ -738,7 +769,8 @@ impl GpuScene {
                 }
                 _ => pipeline,
             };
-            let encoder = self.encode_samples(
+            let aov_for_batch = (first == 0).then_some(aov).flatten();
+            let (mut encoder, aov_encoded) = self.encode_samples(
                 target,
                 pipeline,
                 output,
@@ -748,8 +780,14 @@ impl GpuScene {
                 timer,
                 pair as u32,
                 until == end,
+                aov_for_batch,
                 #[cfg(test)]
                 partial,
+            );
+            crate::aov_scheduled::ScheduledAov::finish_unmerged(
+                aov_for_batch,
+                &mut encoder,
+                aov_encoded,
             );
             let command = encoder.finish();
             if let Some(cache) = target.cache_for_sample(first) {
@@ -781,356 +819,5 @@ impl GpuScene {
 }
 
 #[cfg(test)]
-struct AuditBindings {
-    indices: wgpu::Buffer,
-    bytes: Vec<u8>,
-    stride: usize,
-    groups: Vec<wgpu::BindGroup>,
-}
-#[cfg(test)]
-impl Bindings {
-    fn prepare_audit(&mut self, scene: &GpuScene, target: &Target) {
-        let Some(audit) = &target.dispatch_audit else {
-            return;
-        };
-        if self.audit.is_some() {
-            return;
-        }
-        let device = &scene.gpu.device;
-        let stride = device.limits().min_uniform_buffer_offset_alignment as usize;
-        let capacity = self.groups.len();
-        let bytes = vec![0; stride * capacity];
-        let indices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-only batch sample indices"),
-            size: bytes.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let group_layout = audit.pipeline.get_bind_group_layout(0);
-        let groups = (0..capacity)
-            .map(|index| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("test-only batch tail marker"),
-                    layout: &group_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry {
-                            binding: 0,
-                            resource: audit.counts.as_entire_binding(),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                buffer: &indices,
-                                offset: index as u64 * stride as u64,
-                                size: std::num::NonZeroU64::new(4),
-                            }),
-                        },
-                    ],
-                })
-            })
-            .collect();
-        self.audit = Some(AuditBindings {
-            indices,
-            bytes,
-            stride,
-            groups,
-        });
-    }
-    fn upload_audit(&mut self, scene: &GpuScene, first: u32, until: u32) {
-        let Some(audit) = &mut self.audit else {
-            return;
-        };
-        for (slot, sample) in (first..until).enumerate() {
-            audit.bytes[slot * audit.stride..slot * audit.stride + 4]
-                .copy_from_slice(&sample.to_le_bytes());
-        }
-        scene.gpu.queue.write_buffer(
-            &audit.indices,
-            0,
-            &audit.bytes[..(until - first) as usize * audit.stride],
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn automatic() -> State {
-        let mut state = State::new(&[]);
-        state.adaptive = true;
-        state.reset_adaptation();
-        state
-    }
-    #[test]
-    fn automatic_batches_calibrate_then_bound_growth_and_back_off_on_slow_work() {
-        let mut state = automatic();
-        state.observe(4, Some(0.4), None, false);
-        assert_eq!(state.limit(), 4);
-        state.observe(4, Some(0.4), None, false);
-        assert_eq!(state.limit(), 32);
-        state.observe(32, Some(32.), None, false);
-        assert_eq!(state.limit(), 8);
-        state.observe(8, Some(160.), None, false);
-        assert_eq!(state.limit(), 4);
-    }
-    #[test]
-    fn replay_limit_bounds_execution_error_batches_by_sample_cost() {
-        let mut state = automatic();
-        assert_eq!(state.replay_limit(true, 1), 1);
-        assert_eq!(state.replay_limit(true, 4), 4);
-        assert_eq!(state.replay_limit(true, 16), 4);
-
-        for _ in 0..2 {
-            state.observe(4, Some(0.4), None, false);
-        }
-        assert_eq!(state.limit(), 32);
-        assert_eq!(state.replay_limit(false, 32), 32);
-        assert_eq!(state.replay_limit(true, 32), 4);
-
-        state.observe(1, Some(80.), None, false);
-        assert_eq!(state.replay_limit(true, 4), 2);
-
-        state.observe(1, Some(300.), None, false);
-        assert_eq!(state.limit(), 4);
-        assert_eq!(state.replay_limit(true, 4), 1);
-    }
-    #[test]
-    fn missing_timestamps_use_completed_wall_time_and_failed_work_never_enlarges_batches() {
-        let mut state = automatic();
-        for _ in 0..2 {
-            state.observe(
-                4,
-                Some(f64::NAN),
-                Some(std::time::Duration::from_millis(1)),
-                false,
-            );
-        }
-        assert_eq!(state.limit(), 32);
-        state.observe(0, Some(1.), None, false);
-        assert_eq!(state.limit(), 32);
-        state.observe(32, Some(0.1), None, true);
-        assert_eq!(state.limit(), 4);
-        state.observe(4, Some(0.4), None, false);
-        assert_eq!(state.limit(), 4);
-        state.write_trace(0, &[]);
-        state.observe(4, Some(0.4), None, false);
-        assert_eq!(state.limit(), 4);
-    }
-    #[test]
-    fn hysteresis_and_explicit_caps_keep_submission_sizes_stable() {
-        let mut state = automatic();
-        for _ in 0..8 {
-            state.observe(4, Some(1.6), None, false);
-        }
-        assert_eq!(
-            state.limit(),
-            8,
-            "32 dispatches do not fit the growth margin"
-        );
-        for cap in [4, 8, 32] {
-            state.set_limit(cap);
-            for _ in 0..3 {
-                state.observe(4, Some(0.004), None, false);
-                state.observe(4, Some(400.), None, true);
-            }
-            assert_eq!(state.limit(), cap);
-        }
-    }
-    #[test]
-    #[ignore = "requires a real GPU; run npm run native:ci:gpu"]
-    fn adaptive_large_flight_repair_and_partial_tail_preserve_all_accumulations() {
-        let _test = crate::abi_test_lock();
-        let _entry = crate::entry_lock();
-        let gpu = GpuDevice::with_backend(1).unwrap();
-        if gpu.info.backend != wgpu::Backend::Metal {
-            return;
-        }
-        let (mut scene, mut assets, _) =
-            crate::scene::prepare_retained(&crate::scene::tests::translated_camera_input(), true)
-                .unwrap();
-        scene.hwrt = Some(
-            crate::hardware::capture_from_resources(
-                &mut assets,
-                scene.native_layout.as_ref().unwrap(),
-            )
-            .unwrap(),
-        );
-        let (renderer, mut target) = GpuScene::new(
-            scene,
-            &crate::RenderOptions {
-                flags: 4,
-                ..Default::default()
-            },
-            &assets,
-            gpu.clone(),
-        )
-        .unwrap();
-        let read = |target: &Target| {
-            (0..4)
-                .map(|i| {
-                    gpu.queue
-                        .read_buffer(&gpu.device, target.output(i).unwrap().slice(..))
-                        .unwrap()
-                })
-                .collect::<Vec<_>>()
-        };
-        renderer.add_samples(&mut target, 65).unwrap();
-        let expected = read(&target);
-        renderer.reset_target(&mut target).unwrap();
-        {
-            let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
-            state.adaptive = true;
-            state.reset_adaptation();
-            for _ in 0..2 {
-                state.observe(4, Some(0.4), None, false);
-            }
-            assert_eq!(state.limit(), 32);
-        }
-        gpu.recovery_test.lock().unwrap().replayed_ranges.clear();
-        gpu.recovery_test.lock().unwrap().silent_sample = Some(20);
-        renderer.add_samples(&mut target, 65).unwrap();
-        assert_eq!(
-            read(&target),
-            expected,
-            "adaptive slot growth or rollback changed samples"
-        );
-        assert!(
-            !gpu.recovery_test.lock().unwrap().replayed_ranges.is_empty(),
-            "tail failure must replay from the checkpoint"
-        );
-    }
-
-    #[test]
-    #[ignore = "requires a real GPU; run npm run native:ci:gpu"]
-    fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
-        let _test = crate::abi_test_lock();
-        let _entry = crate::entry_lock();
-        for backend in [0, 1] {
-            let gpu = GpuDevice::with_backend(backend).unwrap();
-            let (mut scene, mut assets, retained) = crate::scene::prepare_retained(
-                &crate::scene::tests::translated_camera_input(),
-                backend == 1,
-            )
-            .unwrap();
-            if backend == 1 {
-                scene.hwrt = Some(
-                    crate::hardware::capture_from_resources(
-                        &mut assets,
-                        scene.native_layout.as_ref().unwrap(),
-                    )
-                    .unwrap(),
-                );
-            }
-            let (mut renderer, mut target) = GpuScene::new(
-                scene,
-                &crate::RenderOptions {
-                    flags: if backend == 1 { 4 } else { 0 },
-                    ..Default::default()
-                },
-                &assets,
-                gpu.clone(),
-            )
-            .unwrap();
-            renderer.retained = Some(retained);
-            // Exercise the encoder on Software too, independently of its
-            // production eligibility (Metal hardware ray queries only).
-            target.sampling_batch = Some(Mutex::new(State::new(&renderer.display_trace)));
-            let read = |renderer: &GpuScene, target: &Target| {
-                (0..3)
-                    .map(|kind| renderer.read_target(target, kind).unwrap())
-                    .collect::<Vec<_>>()
-            };
-            renderer.add_samples(&mut target, 65).unwrap();
-            let before = read(&renderer, &target);
-            let environment: Vec<_> = [
-                1u32,
-                0,
-                0,
-                0,
-                0.15f32.to_bits(),
-                0.65f32.to_bits(),
-                0.3f32.to_bits(),
-                1f32.to_bits(),
-                0,
-                0,
-                0,
-                0,
-            ]
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-            let updates = renderer
-                .retained
-                .as_ref()
-                .unwrap()
-                .environment(&environment)
-                .unwrap();
-            renderer.validate_lighting(&updates, Some(&target)).unwrap();
-            renderer.update_lighting(&updates, Some(&target)).unwrap();
-            renderer
-                .retained
-                .as_ref()
-                .unwrap()
-                .accept_lighting()
-                .unwrap();
-            renderer.reset_target(&mut target).unwrap();
-            renderer.add_samples(&mut target, 65).unwrap();
-            let changed = read(&renderer, &target);
-            assert_ne!(changed[0], before[0], "background update was not visible");
-            let cache = target.sampling_batch.take();
-            renderer.reset_target(&mut target).unwrap();
-            for _ in 0..65 {
-                renderer.add_samples(&mut target, 1).unwrap();
-            }
-            assert_eq!(
-                read(&renderer, &target),
-                changed,
-                "backend={backend}: stale trace parameters"
-            );
-            target.sampling_batch = cache;
-            target.dispatch_audit = Some(crate::DispatchAudit::new(&gpu.device));
-            for limit in [4, 8, 32] {
-                target
-                    .sampling_batch
-                    .as_ref()
-                    .unwrap()
-                    .lock()
-                    .unwrap()
-                    .set_limit(limit);
-                renderer.reset_target(&mut target).unwrap();
-                gpu.recovery_test.lock().unwrap().replayed_ranges.clear();
-                for count in [limit - 1, limit + 1, 65 - 2 * limit] {
-                    renderer.add_samples(&mut target, count).unwrap();
-                }
-                assert_eq!(
-                    read(&renderer, &target),
-                    changed,
-                    "backend={backend} limit={limit}: cached slots or partial batches"
-                );
-                crate::query_guard::assert_audit_attempts(
-                    &gpu,
-                    0,
-                    &renderer.read_dispatch_audit(&target, 0, 65).unwrap(),
-                );
-            }
-            let uniform = gpu
-                .queue
-                .read_buffer(
-                    &gpu.device,
-                    target.buffers[&layout::resource::TRACE_UNIFORM].slice(..),
-                )
-                .unwrap();
-            for (source, destination) in [
-                (0, layout::ray_uniform::SAMPLE_COUNT),
-                (4, layout::ray_uniform::BOUNCES),
-                (8, layout::ray_uniform::SEQUENCE_SEED),
-            ] {
-                assert_eq!(
-                    &uniform[destination..destination + 4],
-                    &target.frames[64][source..source + 4]
-                );
-            }
-        }
-    }
-}
+#[path = "sampling_batch_tests.rs"]
+mod tests;

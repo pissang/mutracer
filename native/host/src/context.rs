@@ -1,5 +1,9 @@
 //! Context operations serialize publication; candidate preparation runs outside the registry lock.
+mod queries;
 use super::*;
+pub(crate) use queries::{
+    aov_query, attach_job_aov, job_aov_merged, reflected_radiance, temporal_query,
+};
 use std::{
     panic::AssertUnwindSafe,
     sync::{
@@ -77,6 +81,7 @@ enum JobState {
 struct Flight {
     start: u32,
     repaired: bool,
+    aov_merged: bool,
     native: crate::native_completion::Batch,
     end: u32,
     done: Arc<AtomicBool>,
@@ -88,6 +93,8 @@ struct Flight {
 struct RenderJob {
     following: u32,
     prepared: Option<crate::sampling_batch::Prepared>,
+    aov: Option<crate::aov_scheduled::ScheduledAov>,
+    aov_merged: bool,
     id: u64,
     base: u32,
     requested: u32,
@@ -2136,6 +2143,8 @@ pub(crate) fn submit_chunk(
         context.job = Some(RenderJob {
             following,
             prepared,
+            aov: None,
+            aov_merged: false,
             id,
             base,
             requested: additional,
@@ -2310,6 +2319,9 @@ fn advance_job(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> 
             job.gpu_samples = 0;
             job.gpu_ms = Some(0.);
         }
+        if flight.aov_merged && !flight.repaired && !flight.native.repaired_prefix {
+            job.aov_merged = true;
+        }
         if !flight.repaired {
             job.gpu_samples += flight.end - flight.start;
             job.gpu_ms = job.gpu_ms.zip(measured).map(|(sum, ms)| sum + ms);
@@ -2399,26 +2411,31 @@ fn advance_job(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> 
         .or(own.as_ref())
         .ok_or("Missing render target scene")?;
     let t = target.as_ref().ok_or("No render target")?;
-    let (native, timer) = if let Some(next) = job
-        .prepared
-        .take()
-        .filter(|p| {
-            #[cfg(test)]
-            if gpu.recovery_test.lock().unwrap().partial_sample.is_some()
-                || crate::query_guard::injects(gpu, start, start + count)
-            {
-                return false;
-            }
-            p.matches(scene, t, start, count)
-        })
-        .or_else(|| {
-            scene.prepare_next(
-                t,
-                start,
-                count,
-                job.following == 0 && job.submitted + count == job.requested,
-            )
-        }) {
+    let aov = (start == 0).then(|| job.aov.take()).flatten();
+    let had_aov = aov.is_some();
+    let (native, timer) = if let Some(next) = if aov.is_none() {
+        job.prepared
+            .take()
+            .filter(|p| {
+                #[cfg(test)]
+                if gpu.recovery_test.lock().unwrap().partial_sample.is_some()
+                    || crate::query_guard::injects(gpu, start, start + count)
+                {
+                    return false;
+                }
+                p.matches(scene, t, start, count)
+            })
+            .or_else(|| {
+                scene.prepare_next(
+                    t,
+                    start,
+                    count,
+                    job.following == 0 && job.submitted + count == job.requested,
+                )
+            })
+    } else {
+        None
+    } {
         next.commit(scene, t)
     } else {
         let timer = if t.sampling_batch.is_some() && scene.native_sampling_time(t) {
@@ -2427,7 +2444,7 @@ fn advance_job(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> 
             crate::profiling::GpuTimer::realtime(&gpu.device, t.timer_pairs(count), false)
         };
         (
-            scene.dispatch_target(t, start, count, timer.as_ref())?,
+            scene.dispatch_target_with_aov(t, start, count, timer.as_ref(), aov.as_ref())?,
             timer,
         )
     };
@@ -2454,6 +2471,7 @@ fn advance_job(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> 
     job.flight = Some(Flight {
         start,
         repaired: false,
+        aov_merged: had_aov,
         native,
         end: job.base + job.submitted,
         done,
@@ -3821,52 +3839,4 @@ pub unsafe extern "C" fn mt_context_backend(
         })
     };
     write_result(error, capacity, result)
-}
-
-pub(crate) fn reflected_radiance(handle: u64) -> Result<wgpu::Buffer> {
-    with_registry(|registry| {
-        let (state, linked) = with_scene(registry, handle)?;
-        idle(state)?;
-        let (_, target) = render_parts(state, linked)?;
-        target.reflected_radiance.clone().ok_or_else(|| {
-            fail(
-                Status::InvalidState,
-                "Enable RenderSettings::capture_reflections before rendering",
-            )
-        })
-    })
-}
-
-/// Snapshot only; AOT packaging and GPU work happen after releasing REGISTRY.
-pub(crate) fn aov_query(handle: u64) -> Result<crate::aov::Query> {
-    blocking(|| {
-        with_registry(|registry| {
-            let (state, linked) = with_scene(registry, handle)?;
-            idle(state)?;
-            let (scene, target) = render_parts(state, linked)?;
-            crate::aov::Query::snapshot(scene, target)
-        })
-    })
-}
-
-pub(crate) fn temporal_query(
-    handle: u64,
-) -> Result<(denoiser_inputs::ProducerScene, scene::PreparedState)> {
-    blocking(|| {
-        with_registry(|registry| {
-            let (state, linked) = with_scene(registry, handle)?;
-            idle(state)?;
-            let scene = match linked {
-                Some(scene) => scene,
-                None => ready(state)?,
-            };
-            Ok((
-                denoiser_inputs::ProducerScene::snapshot(scene),
-                scene
-                    .retained
-                    .clone()
-                    .ok_or("Temporal inputs require a retained scene")?,
-            ))
-        })
-    })
 }

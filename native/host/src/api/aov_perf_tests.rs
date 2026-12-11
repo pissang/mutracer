@@ -277,7 +277,7 @@ fn camera_orbit_temporal_preview_is_o1_per_frame() {
             "steady-state orbit frame {i} reallocated AOV GPU buffers: {delta:?}"
         );
         assert_eq!(
-            delta.aov_submits, 1,
+            delta.aov_submits, 0,
             "steady-state orbit frame {i} issued extra AOV submits: {delta:?}"
         );
         assert_eq!(
@@ -304,6 +304,6 @@ fn camera_orbit_temporal_preview_is_o1_per_frame() {
     assert_eq!(after_delta.aov_ffi_bytes, 56 * 4, "{after_delta:?}");
     assert!(after_delta.aov_upload_bytes <= 256, "{after_delta:?}");
     assert_eq!(after_delta.aov_buffer_creates, 0, "{after_delta:?}");
-    assert_eq!(after_delta.aov_submits, 1, "{after_delta:?}");
+    assert_eq!(after_delta.aov_submits, 0, "{after_delta:?}");
     assert_eq!(after_delta.scene_revision_hash_bytes, 0, "{after_delta:?}");
 }

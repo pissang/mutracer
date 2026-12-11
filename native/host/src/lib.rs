@@ -53,6 +53,7 @@ fn create_scene_buffer_reserved(
 #[macro_use]
 pub mod logging;
 mod aov;
+mod aov_scheduled;
 pub mod api;
 mod caustics;
 mod commit_plan;
@@ -63,6 +64,10 @@ mod denoise_ffi;
 mod denoiser_inputs;
 mod depth;
 mod device_loss;
+#[cfg(test)]
+mod dispatch_audit;
+#[cfg(test)]
+use dispatch_audit::DispatchAudit;
 pub mod display;
 mod hardware;
 mod hdr;
@@ -87,7 +92,9 @@ mod profiling;
 mod query_guard;
 mod radiance_cache;
 mod recovery;
+mod render_scene;
 mod runtime;
+pub(crate) use render_scene::render_scene;
 mod sampling_batch;
 mod scene;
 pub mod scene_api;
@@ -897,89 +904,6 @@ struct Target {
     /// Test-only marker proving a render command buffer reached its final GPU pass.
     #[cfg(test)]
     dispatch_audit: Option<DispatchAudit>,
-}
-#[cfg(test)]
-struct DispatchAudit {
-    counts: wgpu::Buffer,
-    sample: wgpu::Buffer,
-    pipeline: wgpu::ComputePipeline,
-    group: wgpu::BindGroup,
-}
-#[cfg(test)]
-impl DispatchAudit {
-    const SAMPLES: u64 = 16384;
-
-    fn new(device: &wgpu::Device) -> Self {
-        let counts = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-only completed render dispatch counts"),
-            size: Self::SAMPLES * 4,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let sample = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test-only dispatch sample index"),
-            size: 4,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("test-only dispatch audit layout"),
-            entries: &[
-                storage_layout(0, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("test-only render dispatch tail marker"),
-            source: wgpu::ShaderSource::Wgsl(
-                "struct Counts { values: array<atomic<u32>> };\n@group(0) @binding(0) var<storage, read_write> counts: Counts;\n@group(0) @binding(1) var<uniform> sampleIndex: u32;\n@compute @workgroup_size(1) fn main() { atomicAdd(&counts.values[sampleIndex], 1u); }".into(),
-            ),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("test-only dispatch audit pipeline layout"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("test-only dispatch audit pipeline"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("test-only dispatch audit bindings"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: counts.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: sample.as_entire_binding(),
-                },
-            ],
-        });
-        Self {
-            counts,
-            sample,
-            pipeline,
-            group,
-        }
-    }
 }
 impl Target {
     fn cache_for_sample(&self, sample: u32) -> Option<&radiance_cache::TargetCache> {
@@ -2039,6 +1963,17 @@ impl GpuScene {
         additional: u32,
         timer: Option<&profiling::GpuTimer>,
     ) -> Result<native_completion::Batch> {
+        self.dispatch_target_with_aov(target, start, additional, timer, None)
+    }
+
+    fn dispatch_target_with_aov(
+        &self,
+        target: &Target,
+        start: u32,
+        additional: u32,
+        timer: Option<&profiling::GpuTimer>,
+        aov: Option<&aov_scheduled::ScheduledAov>,
+    ) -> Result<native_completion::Batch> {
         let end = start
             .checked_add(additional)
             .ok_or("Sample count overflow")?;
@@ -2048,14 +1983,14 @@ impl GpuScene {
         if target.dispatches_per_buffer(additional) > 1
             || (target.sampling_batch.is_some() && target.query_guard.is_some())
         {
-            return self.dispatch_target_batched(target, start, additional, timer);
+            return self.dispatch_target_batched_with_aov(target, start, additional, timer, aov);
         }
         let checkpoint = target
             .caustics
             .as_ref()
             .filter(|_| self.hwrt_shader && self.gpu.queue.observed.available())
             .map(|caustics| recovery::CausticCheckpoint::capture(self, target, caustics, start));
-        let mut batch = self.dispatch_single_samples(target, start, end, timer)?;
+        let mut batch = self.dispatch_single_samples_with_aov(target, start, end, timer, aov)?;
         batch.caustic_checkpoint = checkpoint.map(Box::new);
         Ok(batch)
     }
@@ -2066,6 +2001,17 @@ impl GpuScene {
         start: u32,
         end: u32,
         timer: Option<&profiling::GpuTimer>,
+    ) -> Result<native_completion::Batch> {
+        self.dispatch_single_samples_with_aov(target, start, end, timer, None)
+    }
+
+    fn dispatch_single_samples_with_aov(
+        &self,
+        target: &Target,
+        start: u32,
+        end: u32,
+        timer: Option<&profiling::GpuTimer>,
+        aov: Option<&aov_scheduled::ScheduledAov>,
     ) -> Result<native_completion::Batch> {
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
@@ -2142,7 +2088,8 @@ impl GpuScene {
                 );
             }
             let cache = target.cache_for_sample(sample);
-            {
+            let aov_for_sample = (sample == 0).then_some(aov).flatten();
+            let aov_encoded = {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("MuTracer path trace"),
                     timestamp_writes: timer.map(|t| {
@@ -2172,7 +2119,16 @@ impl GpuScene {
                     },
                     1,
                 );
-            }
+                #[cfg(test)]
+                let inline_ok = partial.is_none();
+                #[cfg(not(test))]
+                let inline_ok = true;
+                aov_scheduled::ScheduledAov::try_encode_in_pass(
+                    aov_for_sample,
+                    &mut pass,
+                    timer.is_none() && cache.is_none() && target.caustics.is_none() && inline_ok,
+                )
+            };
             if let Some(cache) = cache {
                 cache.update(
                     &mut encoder,
@@ -2203,6 +2159,7 @@ impl GpuScene {
                 pass.set_bind_group(0, &audit.group, &[]);
                 pass.dispatch_workgroups(1, 1, 1);
             }
+            aov_scheduled::ScheduledAov::finish_unmerged(aov_for_sample, &mut encoder, aov_encoded);
             if sample + 1 == end {
                 health = check
                     .map(|check| query_guard::Receipt::copy(&self.gpu, &check.flag, &mut encoder));
@@ -2826,113 +2783,4 @@ impl GpuScene {
         }
         Ok(())
     }
-}
-
-fn render_scene(
-    scene: Scene,
-    output: &Path,
-    options: &RenderOptions,
-    assets: &Assets,
-) -> Result<()> {
-    let samples = options.samples;
-    if samples == 0 || samples > 16384 {
-        return Err("Samples must be 1..16384".into());
-    }
-    fs::create_dir_all(output)?;
-    let start = Instant::now();
-    let use_hwrt = options.flags & 4 != 0;
-    let gpu = GpuDevice::new(use_hwrt)?;
-    let (gpu_scene, mut target) = GpuScene::new(scene, options, assets, gpu)?;
-    let compile_seconds = gpu_scene.compile_seconds;
-    let hardware_ray_query = gpu_scene.gpu.hardware_ray_query;
-    native_log!("Native pipeline ready in {compile_seconds:.2}s; tracing {samples} samples...");
-    let render_started = Instant::now();
-    gpu_scene.add_samples(&mut target, samples)?;
-    let scene = &gpu_scene.scene;
-    let info = &gpu_scene.gpu.info;
-    let averaged = gpu_scene.read_target(&target, 0)?;
-    let mapped = &averaged;
-    let mut aov_outputs = Vec::new();
-    for (name, id) in [
-        ("normal", layout::resource::NORMAL),
-        ("albedo", layout::resource::ALBEDO),
-    ] {
-        let values = read_average(
-            &gpu_scene.gpu.device,
-            &gpu_scene.gpu.queue,
-            target.buffers.get(&id).ok_or("Missing AOV buffer")?,
-            scene.width,
-            scene.height,
-            samples,
-        )?;
-        fs::write(output.join(format!("{name}.rgba32f")), values)?;
-        aov_outputs.push(name);
-    }
-    let hdr = mapped.clone();
-    let mut rgb = Vec::with_capacity(scene.width as usize * scene.height as usize * 3);
-    let mut minimum = f32::INFINITY;
-    let mut maximum = f32::NEG_INFINITY;
-    let mut mean = 0.0f64;
-    for pixel in mapped.chunks_exact(16) {
-        for channel in 0..4 {
-            let v = f32::from_le_bytes(pixel[channel * 4..channel * 4 + 4].try_into()?);
-            if !v.is_finite() {
-                return Err("Non-finite native HDR pixel".into());
-            }
-            if channel < 3 {
-                minimum = minimum.min(v);
-                maximum = maximum.max(v);
-                mean += v as f64;
-                // Preview only: Reinhard plus sRGB. HDR is the comparison artifact.
-                let linear = v.max(0.0) / (1.0 + v.max(0.0));
-                let srgb = if linear <= 0.0031308 {
-                    12.92 * linear
-                } else {
-                    1.055 * linear.powf(1.0 / 2.4) - 0.055
-                };
-                rgb.push((srgb.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
-            }
-        }
-    }
-    let render_seconds = render_started.elapsed().as_secs_f64();
-    fs::write(output.join("render.rgba32f"), &hdr)?;
-    // MuTracer's tracing coordinates have a bottom-left origin; PNG is top-left.
-    let row_bytes = scene.width as usize * 3;
-    for y in 0..scene.height as usize / 2 {
-        let opposite = scene.height as usize - 1 - y;
-        let (top, bottom) = rgb.split_at_mut(opposite * row_bytes);
-        top[y * row_bytes..(y + 1) * row_bytes].swap_with_slice(&mut bottom[..row_bytes]);
-    }
-    let mut png = png::Encoder::new(
-        fs::File::create(output.join("render.png"))?,
-        scene.width,
-        scene.height,
-    );
-    png.set_color(png::ColorType::Rgb);
-    png.set_depth(png::BitDepth::Eight);
-    png.write_header()?.write_image_data(&rgb)?;
-    fs::write(
-        output.join("result.json"),
-        serde_json::to_vec_pretty(&json!({
-            "width": scene.width, "height": scene.height, "samples": samples,
-            "adapter": info.name, "backend": format!("{:?}", info.backend),
-            "hardwareRayQuerySupported": hardware_ray_query, "hardwareRayTracingUsed": use_hwrt,
-            "intersectionBackend": if use_hwrt { "authoritative HWRT" } else { "software BVH" },
-            "shaderCompileSeconds": compile_seconds, "renderReadbackSeconds": render_seconds,
-            "totalSeconds": start.elapsed().as_secs_f64(), "rgbMin": minimum, "rgbMax": maximum,
-            "rgbMean": mean / (scene.width as f64 * scene.height as f64 * 3.0),
-            "finitePixels": scene.width as u64 * scene.height as u64,
-            "nativeSceneConstruction": true,
-            "aot": "native input decoding, shared scene assembly/BLAS/TLAS/attributes/materials/atlas/lights/camera/full WGSL, sampling and frame packing",
-            "nativeOptions": options,
-            "buildTimeJavaScript": "none for scene construction or rendering",
-            "runtime": "native Rust + scriptc machine code + wgpu; no Node/JS engine",
-            "preview": "Reinhard + sRGB; compare render.rgba32f for numerical validation",
-            "aovOutputs": aov_outputs,
-            "hdrLayout": "little-endian f32 RGBA, bottom row first; linear sample average",
-            "wholeLibraryNative": false
-        }))?,
-    )?;
-    native_log!("Saved {}", output.join("render.png").display());
-    Ok(())
 }

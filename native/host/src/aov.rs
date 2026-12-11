@@ -3,10 +3,13 @@
 pub(crate) mod counters;
 #[path = "aov_metadata.rs"]
 pub(crate) mod metadata;
+#[path = "aov_pipelines.rs"]
+mod pipelines;
 #[path = "aov_resolve.rs"]
 mod resolve;
 use crate::*;
 pub(crate) use metadata::reproject_metadata;
+use pipelines::{create_pipelines, display_source};
 pub(crate) use resolve::read_denoise_aov;
 use wgpu::util::DeviceExt;
 
@@ -39,9 +42,9 @@ pub(crate) fn pipeline_cache(source: &str) -> PipelineCache {
 #[cfg(test)]
 pub(crate) static DISPLAY_COMPILE_GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
 pub(crate) struct Pipelines {
-    layout: wgpu::BindGroupLayout,
-    trace: wgpu::ComputePipeline,
-    center: wgpu::ComputePipeline,
+    pub(super) layout: wgpu::BindGroupLayout,
+    pub(super) trace: wgpu::ComputePipeline,
+    pub(super) center: wgpu::ComputePipeline,
 }
 /// AOV kinds that compact display storage holds: depth, diffuse and specular reflectance.
 pub(crate) const COMPACT_MASK: u32 = 1 | 8 | 16;
@@ -49,115 +52,6 @@ pub(crate) const COMPACT_MASK: u32 = 1 | 8 | 16;
 /// two half-packed reflectance vectors.
 const COMPACT_BYTES: u64 = 24;
 static BORROW_REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-fn create_pipelines(
-    gpu: &GpuDevice,
-    layouts: &[wgpu::BindGroupLayout],
-    module: &wgpu::ShaderModule,
-    constants: &[(&str, f64)],
-) -> Result<Pipelines> {
-    let device = &gpu.device;
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    // Driver pipeline failures are internal errors, outside validation's
-    // scope. Return them to the render without an uncaptured-error panic.
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("AOV output"),
-        entries: &[
-            (5, wgpu::BufferBindingType::Storage { read_only: false }),
-            (6, wgpu::BufferBindingType::Storage { read_only: false }),
-            (7, wgpu::BufferBindingType::Storage { read_only: true }),
-            (8, wgpu::BufferBindingType::Uniform),
-            (9, wgpu::BufferBindingType::Storage { read_only: true }),
-        ]
-        .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        }),
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("AOV layout"),
-        bind_group_layouts: &[
-            Some(&layouts[0]),
-            Some(&layouts[1]),
-            Some(&layouts[2]),
-            Some(&layout),
-        ],
-        ..Default::default()
-    });
-    let pipeline = |entry| {
-        device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry),
-            layout: Some(&pipeline_layout),
-            module,
-            entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
-                ..Default::default()
-            },
-            cache: gpu.pipeline_cache.as_ref(),
-        })
-    };
-    let trace = pipeline("aovTrace");
-    let center = pipeline("aovTraceCenter");
-    let internal_error = pollster::block_on(internal.pop());
-    let validation_error = pollster::block_on(validation.pop());
-    if let Some(error) = internal_error {
-        return Err(format!("AOV pipeline creation failed: {error}").into());
-    }
-    if let Some(error) = validation_error {
-        return Err(error.to_string().into());
-    }
-    Ok(Pipelines {
-        layout,
-        trace,
-        center,
-    })
-}
-/// The path tracer source with its AOV entry points replaced by the shared
-/// display-resolution storage variant.
-fn display_source(source: &str) -> Result<String> {
-    let sources = crate::postprocess::sources()?;
-    let [default, display] = if source.contains("fn mtIndices(") {
-        &sources.aov_trace_hwrt
-    } else {
-        &sources.aov_trace
-    };
-    // Material graphs specialize aovSurface's material call alongside the
-    // beauty shader. Keep that function verbatim when changing AOV storage;
-    // the surrounding shared template must still match exactly.
-    let surface = |template: &str| -> Result<(usize, usize)> {
-        let start = template
-            .find("fn aovSurface(")
-            .ok_or("The shared AOV template has no surface function")?;
-        let end = start
-            + template[start..]
-                .find("\n@compute")
-                .ok_or("The shared AOV template has no trace entry point")?;
-        Ok((start, end))
-    };
-    let (surface_start, surface_end) = surface(default)?;
-    let (display_start, display_end) = surface(display)?;
-    let start = source
-        .rfind(&default[..surface_start])
-        .ok_or("The path tracer source has no shared AOV entry points")?;
-    let specialized_surface = source[start + surface_start..]
-        .strip_suffix(&default[surface_end..])
-        .filter(|s| s.starts_with("fn aovSurface("))
-        .ok_or("The path tracer source has incompatible AOV entry points")?;
-    Ok(format!(
-        "{}{}{}{}",
-        &source[..start],
-        &display[..display_start],
-        specialized_surface,
-        &display[display_end..]
-    ))
-}
 /// Size, storage and shader variant of one AOV accumulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
@@ -644,6 +538,82 @@ impl Output {
             .read_buffer(&self.gpu.device, self.center.slice(..))
     }
 
+    fn prepare_single(&mut self, mask: u32) -> &wgpu::BindGroup {
+        let params = [self.size[0], self.size[1], self.samples, mask];
+        if self.params_value != params {
+            let bytes: &[u8] = bytemuck::cast_slice(&params);
+            self.gpu.queue.write_buffer(&self.params_buffer, 0, bytes);
+            counters::record_aov_upload_bytes(bytes.len() as u64);
+            self.params_value = params;
+        }
+        let device = &self.gpu.device;
+        let layout = &self.pipelines.layout;
+        let accumulated = &self.accumulated;
+        let center = &self.center;
+        let scene = &self.scene;
+        let params_buffer = &self.params_buffer;
+        let previous_center = &self.previous_center;
+        self.bind_groups[self.parity].get_or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout,
+                entries: &[
+                    (5, accumulated),
+                    (6, center),
+                    (7, scene),
+                    (8, params_buffer),
+                    (9, previous_center),
+                ]
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                }),
+            })
+        })
+    }
+
+    pub(crate) fn schedule_single(
+        &mut self,
+        query: &Query,
+        mask: u32,
+        samples: u32,
+    ) -> Option<crate::aov_scheduled::ScheduledAov> {
+        let center_only = mask & 31 == 0 || mask & (1 << 31) != 0;
+        if self.samples != 0 || self.layout.display || (!center_only && samples != 1) {
+            return None;
+        }
+        let need_center = !self.layout.compact;
+        let need_trace = !center_only;
+        if !need_center && !need_trace {
+            return None;
+        }
+        let outputs = self.prepare_single(mask).clone();
+        let workgroups = [self.size[0].div_ceil(8), self.size[1].div_ceil(8)];
+        let pass = |pipeline: &wgpu::ComputePipeline| crate::aov_scheduled::ScheduledPass {
+            pipeline: pipeline.clone(),
+            groups: [
+                query.groups[0].clone(),
+                query.groups[1].clone(),
+                query.groups[2].clone(),
+                outputs.clone(),
+            ],
+            workgroups,
+        };
+        Some(crate::aov_scheduled::ScheduledAov {
+            center: need_center.then(|| pass(&self.pipelines.center)),
+            trace: need_trace.then(|| pass(&self.pipelines.trace)),
+            samples: if center_only { samples.min(1) } else { 1 },
+        })
+    }
+
+    pub(crate) fn complete_scheduled(&mut self, mask: u32, samples: u32) {
+        for borrowed in self.borrowed.values_mut() {
+            borrowed.samples = u32::MAX;
+        }
+        self.samples = samples;
+        self.mask = mask;
+    }
+
     pub(crate) fn render(&mut self, query: &Query, samples: u32, mask: u32) -> Result<()> {
         self.gpu.loss.check()?;
         let device = &self.gpu.device;
@@ -652,6 +622,7 @@ impl Output {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("MuTracer AOV trace"),
         });
+        let size = self.size;
         let dispatch_with = |encoder: &mut wgpu::CommandEncoder,
                              pipeline: &wgpu::ComputePipeline,
                              outputs: &wgpu::BindGroup| {
@@ -664,42 +635,19 @@ impl Output {
                 pass.set_bind_group(i as u32, group, &[]);
             }
             pass.set_bind_group(3, outputs, &[]);
-            pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
+            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         };
         let mut changed = false;
         if single_sample {
-            let params = [self.size[0], self.size[1], self.samples, mask];
-            if self.params_value != params {
-                let bytes: &[u8] = bytemuck::cast_slice(&params);
-                self.gpu.queue.write_buffer(&self.params_buffer, 0, bytes);
-                counters::record_aov_upload_bytes(bytes.len() as u64);
-                self.params_value = params;
-            }
-            let outputs = self.bind_groups[self.parity].get_or_insert_with(|| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.pipelines.layout,
-                    entries: &[
-                        (5, &self.accumulated),
-                        (6, &self.center),
-                        (7, &self.scene),
-                        (8, &self.params_buffer),
-                        (9, &self.previous_center),
-                    ]
-                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                        binding,
-                        resource: buffer.as_entire_binding(),
-                    }),
-                })
-            });
+            let outputs = self.prepare_single(mask).clone();
             if self.samples == 0 && !self.layout.compact {
-                dispatch_with(&mut encoder, &self.pipelines.center, outputs);
+                dispatch_with(&mut encoder, &self.pipelines.center, &outputs);
                 changed = true;
             }
             if center_only {
                 self.samples = samples.min(1);
             } else if self.samples < samples {
-                dispatch_with(&mut encoder, &self.pipelines.trace, outputs);
+                dispatch_with(&mut encoder, &self.pipelines.trace, &outputs);
                 self.samples += 1;
                 changed = true;
             }
