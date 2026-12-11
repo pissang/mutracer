@@ -116,6 +116,7 @@
     "native:jobs": "node native/validation/job-render.mjs",
     "native:context": "node native/validation/context-render.mjs",
     "native:edit-cost": "node native/validation/edit-cost.mjs",
+    "native:orbit-perf": "node native/validation/orbit-perf.mjs",
     "native:scene": "node native/validation/scene-render.mjs",
     "native:scene:static": "node native/validation/scene-render.mjs --static",
     "native:scene:verify": "node native/validation/scene-verify.mjs",

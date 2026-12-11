@@ -172,6 +172,8 @@ pub use temporal::{
 
 #[cfg(test)]
 mod aov_display_tests;
+#[cfg(test)]
+mod aov_perf_tests;
 
 #[cfg(test)]
 mod caustics_tests;
