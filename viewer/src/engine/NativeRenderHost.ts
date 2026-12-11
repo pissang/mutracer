@@ -134,12 +134,15 @@ export class NativeRenderHost extends Engine {
             pointer(2, e);
         } };
         const wheel = (e: WheelEvent) => { e.preventDefault(); window.ipc!.postMessage(pointerPacket(3, e.deltaY * (e.deltaMode === 1 ? 16 : 1), 0)); };
+        const contextMenu = (e: MouseEvent) => e.preventDefault();
         canvas.addEventListener('pointerdown', down);
         canvas.addEventListener('pointermove', move);
         canvas.addEventListener('pointerup', up);
         canvas.addEventListener('pointercancel', up);
         canvas.addEventListener('lostpointercapture', up);
         canvas.addEventListener('wheel', wheel, { passive: false });
+        canvas.addEventListener('contextmenu', contextMenu);
+        this.off.push(() => canvas.removeEventListener('contextmenu', contextMenu));
         this.off.push(() => { canvas.removeEventListener('pointerdown', down); canvas.removeEventListener('pointermove', move); canvas.removeEventListener('pointerup', up); canvas.removeEventListener('pointercancel', up); canvas.removeEventListener('lostpointercapture', up); canvas.removeEventListener('wheel', wheel); });
         this.off.push(useViewer.subscribe((state, prev) => { if (state.paused !== prev.paused)
             this.command('pause', { paused: state.paused }); }));

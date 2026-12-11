@@ -48,6 +48,45 @@ struct Export {
     completed: bool,
     camera: api::Camera,
 }
+
+#[cfg(target_os = "macos")]
+fn align_window_buttons(webview: &WebView) {
+    use objc2_app_kit::{NSWindowButton, NSWindowStyleMask};
+    use wry::WebViewExtMacOS;
+
+    let window = webview.ns_window();
+    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return;
+    }
+
+    // The header in native.css is 44 points high with a one-point bottom border.
+    let center = window.frame().size.height - 21.5;
+    for kind in [
+        NSWindowButton::CloseButton,
+        NSWindowButton::MiniaturizeButton,
+        NSWindowButton::ZoomButton,
+    ] {
+        let Some(button) = window.standardWindowButton(kind) else {
+            continue;
+        };
+        // This runs on the AppKit event thread, with the window owning the button.
+        let Some(parent) = (unsafe { button.superview() }) else {
+            continue;
+        };
+        let frame = button.frame();
+        let bounds = parent.bounds();
+        let mut origin = frame.origin;
+        origin.y = center;
+        origin.y = parent.convertPoint_fromView(origin, None).y - frame.size.height / 2.;
+        if origin.y >= bounds.origin.y
+            && origin.y + frame.size.height <= bounds.origin.y + bounds.size.height
+            && origin.y != frame.origin.y
+        {
+            button.setFrameOrigin(origin);
+        }
+    }
+}
+
 struct Host {
     #[cfg(target_os = "linux")]
     gtk_window: gtk::Window,
@@ -374,6 +413,8 @@ impl Host {
         };
         #[cfg(not(target_os = "linux"))]
         let webview = builder.build_as_child(&*window)?;
+        #[cfg(target_os = "macos")]
+        align_window_buttons(&webview);
         #[cfg(target_os = "linux")]
         let (webview, gtk_window) = {
             use wry::WebViewBuilderExtUnix;
@@ -454,6 +495,8 @@ impl Host {
         })
     }
     fn sync_window_state(&mut self) -> Result<()> {
+        #[cfg(target_os = "macos")]
+        align_window_buttons(&self.webview);
         let state = (
             self.window.is_maximized(),
             self.window.fullscreen().is_some(),

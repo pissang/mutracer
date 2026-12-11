@@ -28,16 +28,27 @@ function setup(responses:Record<string,unknown>={}) {
     const window = { ipc: { postMessage: (message: string) => { if (message.startsWith('~'))
                 return; const request = JSON.parse(message); commands.push(request); queueMicrotask(() => window.mutracerNativeReceive?.(request.command === 'commit' && failCommit ? { id: request.id, error: 'rejected descriptor' } : { id: request.id, result: request.command === 'ready' ? { adapterName: 'Test native GPU', maxImageDimension: 8192, layout: 'overlay', hwrt: true, dlssRR: false, gpuSelection: false, hdrWindow: false, adapters: [], backend: 'hardware' } : responses[request.command]??null })); } }, mutracerNativeReceive: undefined as ((value: unknown) => void) | undefined };
     vi.stubGlobal('window', window);
-    const canvas = { width: 96, height: 64, getBoundingClientRect: () => ({ x: 0, y: 0, width: 96, height: 64 }), addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as HTMLCanvasElement;
+    const canvas = Object.assign(new EventTarget(), {
+        width: 96,
+        height: 64,
+        getBoundingClientRect: () => ({ x: 0, y: 0, width: 96, height: 64 }),
+    }) as HTMLCanvasElement;
     const uploads: Uint8Array[] = [];
     const host = new NativeRenderHost(canvas);
     hosts.push(host);
     host.upload = async (bytes) => { const parts = bytes instanceof Uint8Array ? [bytes] : bytes; const joined = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const part of parts) { joined.set(part, at); at += part.length; } uploads.push(joined); return String(uploads.length); };
     host.camera = new Camera({ projection: 'perspective' });
     host.scene = { meshes: [new Mesh(new Geometry({ position: new Attribute(new Float32Array([-1, 0, 0, 1, 0, 0, 0, 1, 0]), 3) }), new OpenPBRMaterial())], lights: [] };
-    return { host, commands, uploads, gpu, setFailure: (fail: boolean) => { failCommit = fail; } };
+    return { host, canvas, commands, uploads, gpu, setFailure: (fail: boolean) => { failCommit = fail; } };
 }
 describe('native Engine boundary', () => {
+    it('suppresses the WebView context menu on the live native canvas', () => {
+        const { host, canvas } = setup();
+        const menu = () => new Event('contextmenu', { cancelable: true });
+        expect(canvas.dispatchEvent(menu())).toBe(false);
+        host.dispose();
+        expect(canvas.dispatchEvent(menu())).toBe(true);
+    });
     it('sends radiance cache changes for each target without creating a browser GPU', async () => {
         const {host, commands, gpu} = setup();
         const viewport = new NativeRender(host, {radianceCache: true});
