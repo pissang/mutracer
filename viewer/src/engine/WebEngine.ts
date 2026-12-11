@@ -294,7 +294,7 @@ export class WebEngine implements ViewerEngine {
       timing.listeners.add(push);
       return () => {
         timing.listeners.delete(push);
-        if (!timing.listeners.size && this.frameTiming === timing && !this.temporalEnabled) {
+        if (!timing.listeners.size && this.frameTiming === timing && !this.temporalAvailable) {
           timing.dispose();
           this.frameTiming = undefined;
         }
@@ -1975,7 +1975,7 @@ export class WebEngine implements ViewerEngine {
     const timing = this.frameTiming;
     if (this.exporting) { timing?.suspend(); return; }
     const debug = get().ui.debug;
-    timing?.setDevice(debug || this.temporalEnabled ? this.engine.device : undefined);
+    timing?.setDevice(debug || this.temporalAvailable ? this.engine.device : undefined);
     if (this.needsResize) this.resize();
 
     const anim = get().animation;
@@ -2022,6 +2022,11 @@ export class WebEngine implements ViewerEngine {
     const s = this.settings;
     return s.temporalPreview && s.previewEnabled && s.output === 'final' &&
       this.engine.backend === 'webgpu' && !(this.engine instanceof NativeRenderHost);
+  }
+
+  /** Whether temporal preview can render: enabled, and its history has not failed for the current shot. */
+  private get temporalAvailable() {
+    return this.temporalEnabled && this.temporal?.state !== 'failed';
   }
 
   private cutTemporalPreview() {
