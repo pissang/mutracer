@@ -19,6 +19,35 @@ export interface TemporalPreviewConfig {
 const COMPILE_RECHECK_MS = 500;
 
 /**
+ * idle: no history. preparing: allocating and compiling a history. ready: a
+ * history can render the next frame. running: a frame is rendering; scene
+ * commits must wait until it finishes.
+ */
+export type TemporalPreviewState = 'idle' | 'preparing' | 'ready' | 'running';
+
+/** What fixes a history: a new canvas size, scale, filter or cache use starts another. */
+interface HistoryShot {
+  width: number;
+  height: number;
+  resolutionScale: number;
+  denoiser: TemporalSpatialDenoiser;
+  radianceCache: boolean;
+  taa: boolean | undefined;
+}
+
+function sameShot(a: HistoryShot, b: HistoryShot) {
+  return a.width === b.width && a.height === b.height && a.resolutionScale === b.resolutionScale &&
+    a.radianceCache === b.radianceCache && a.taa === b.taa && sameOptions(a.denoiser, b.denoiser);
+}
+
+/** Compares flat option objects by value. */
+function sameOptions(a: object | null, b: object | null) {
+  if (!a || !b) return a === b;
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
+  return [...new Set([...Object.keys(left), ...Object.keys(right)])].every(key => left[key] === right[key]);
+}
+
+/**
  * Interactive-mode temporal denoising for camera and scene motion. Each step
  * converges a fixed-resolution render, pushes it into a past-only history and
  * presents the zero-latency result.
@@ -26,12 +55,11 @@ const COMPILE_RECHECK_MS = 500;
 export class TemporalPreview {
   private readonly render: Render;
   private temporal?: TemporalDenoiser;
-  /** Identifies the canvas size, scale and spatial denoiser of the current history and whether it uses the cache. */
-  private shot = '';
+  /** The live history's shot; undefined once it is reset. */
+  private shot?: HistoryShot;
   private frame = 0;
-  private running = false;
+  private current: TemporalPreviewState = 'idle';
   private cutPending = false;
-  private preparation?: Promise<void>;
   /** Scene revision and settings whose shaders were last found compiled, and when. */
   private compiled = '';
   private compiledAt = 0;
@@ -42,17 +70,19 @@ export class TemporalPreview {
       dispersionWavelengths: 1, directLightCandidates: 2});
   }
 
-  /** Whether a frame is rendering. Scene commits must wait until it finishes. */
-  get busy() { return this.running; }
+  get state(): TemporalPreviewState { return this.current; }
 
-  get preparing() { return !!this.preparation; }
-
-  /** Starts compiling and loading the history for this size and filter. */
+  /**
+   * Starts compiling and loading the history for this size and filter, and
+   * returns that preparation. A history for another shot that is still
+   * preparing or running is reset; call again once it settles.
+   */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
-    const shot = JSON.stringify([width, height, config.resolutionScale, config.denoiser, config.radianceCache, config.taa]);
-    if (shot === this.shot || this.disposed) return;
-    if (this.running || this.preparation) {
+    const {resolutionScale, denoiser, radianceCache, taa} = config;
+    const shot: HistoryShot = {width, height, resolutionScale, denoiser, radianceCache, taa};
+    if ((this.shot && sameShot(shot, this.shot)) || this.disposed) return;
+    if (this.current === 'running' || this.current === 'preparing') {
       this.reset();
       return;
     }
@@ -63,19 +93,16 @@ export class TemporalPreview {
     // Match the first step so preparation compiles the shaders it uses.
     this.apply(config);
     this.cutPending = false;
-    this.preparation = this.temporal!._prepareInteractive(this.render, {
+    this.current = 'preparing';
+    return this.temporal!._prepareInteractive(this.render, {
       _stationaryHistoryWeight: 16, _movingHistoryWeight: 16, _validateMovingHistoryNeighborhood: true,
       _fillEdges: true, _carryMixedHistory: true, _guideHistory: {stationary: 16, moving: 4},
     }).catch((error: unknown) => {
       if (this.shot === shot) {
-        this.shot = '';
+        this.shot = undefined;
         throw error;
       }
-    }).finally(() => {
-      this.preparation = undefined;
-      if (!this.shot) this.reset();
-    });
-    return this.preparation;
+    }).finally(() => this.settle(shot));
   }
 
   /**
@@ -84,27 +111,27 @@ export class TemporalPreview {
    */
   async step(config: TemporalPreviewConfig, stage?: (stage: GpuFrameStage) => void,
     canPresent?: () => boolean, onComplete?: () => Promise<void>): Promise<boolean> {
-    if (this.running || this.preparation || this.disposed || !this.temporal) return false;
+    if (this.current !== 'ready' || this.disposed || !this.temporal) return false;
     const temporal = this.temporal;
     this.apply(config);
     if (this.cutPending) {
       temporal.cut();
       this.cutPending = false;
     }
-    this.running = true;
+    this.current = 'running';
     const shot = this.shot;
     try {
       const render = this.render;
       // Independent sequences let the history average noise across frames.
       await render._submitTemporalSamples(config.samples, this.frame++ * config.samples);
       let shown = false;
-      if (this.current(shot) && !this.cutPending) {
+      if (this.live(shot) && !this.cutPending) {
         stage?.('temporal');
         if (stage) temporal._onSpatialStage = stage;
         await temporal.push(render);
         for await (const frame of temporal.drain()) {
           if (this.disposed) break;
-          if (this.cutPending || !this.current(shot) || canPresent?.() === false) continue;
+          if (this.cutPending || !this.live(shot) || canPresent?.() === false) continue;
           stage?.('present');
           if (this.engine.display.present(frame)) {
             shown = true;
@@ -120,24 +147,29 @@ export class TemporalPreview {
     } catch (error) {
       // Disposal or a new history cancels the frame; a cut only restarts the
       // history at the next frame, so errors during it still surface.
-      if (!this.current(shot)) return false;
+      if (!this.live(shot)) return false;
       throw error;
     } finally {
       if (stage) temporal._onSpatialStage = undefined;
-      this.running = false;
-      if (!this.current(shot)) this.reset();
+      this.settle(shot);
     }
   }
 
-  /** Whether a frame started for `shot` still belongs to the live history. */
-  private current(shot: string) { return !this.disposed && !!shot && this.shot === shot; }
+  /** Whether work started for `shot` still belongs to the live history. */
+  private live(shot: HistoryShot | undefined) { return !this.disposed && !!shot && this.shot === shot; }
+
+  /** Ends a preparation or frame started for `shot`. */
+  private settle(shot: HistoryShot | undefined) {
+    this.current = 'ready';
+    if (!this.live(shot)) this.reset();
+  }
 
   /**
    * Compiles the shaders for a newly committed scene or changed settings while
    * idle, so the next motion does not wait for them.
    */
   compile(config: TemporalPreviewConfig, now = performance.now()) {
-    if (this.running || this.preparation || this.disposed || !this.temporal) return;
+    if (this.current !== 'ready' || this.disposed || !this.temporal) return;
     const key = this.compileKey(config);
     // Material-graph upgrades replace shader variants without a scene change.
     if (key === this.compiled && now - this.compiledAt < COMPILE_RECHECK_MS) return;
@@ -151,9 +183,10 @@ export class TemporalPreview {
 
   /** Discards the history; the next step starts a new one. */
   reset() {
-    this.shot = '';
-    if (this.running || this.preparation) return;
+    this.shot = undefined;
+    if (this.current === 'running' || this.current === 'preparing') return;
     this.temporal?.dispose(); this.temporal = undefined;
+    this.current = 'idle';
     this.cutPending = false;
   }
 
@@ -178,7 +211,7 @@ export class TemporalPreview {
     return JSON.stringify([this.engine._inputs.scene, config.bounces, config.samplingPattern, config.caustics]);
   }
 
-  private restart({denoiser, taa}: TemporalPreviewConfig, shot: string) {
+  private restart({denoiser, taa}: TemporalPreviewConfig, shot: HistoryShot) {
     this.reset();
     this.temporal = new TemporalDenoiser(this.engine, {
       mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser, taa,

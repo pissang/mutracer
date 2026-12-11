@@ -17,19 +17,21 @@ it('replaces a resized history after preparation and disposes a pending history 
   );
   try {
     const first = preview.prepare(config);
-    expect(preview.preparing).toBe(true);
+    expect(preview.state).toBe('preparing');
     engine.display.setSize(1024, 768);
     expect(preview.prepare(config)).toBeUndefined();
     expect(prepare).toHaveBeenCalledTimes(1);
+    expect(preview.state).toBe('preparing');
     finish();
     await first;
+    expect(preview.state).toBe('idle');
 
     const second = preview.prepare(config);
     expect(prepare).toHaveBeenCalledTimes(2);
     preview.dispose();
     finish();
     await expect(second).resolves.toBeUndefined();
-    expect(preview.preparing).toBe(false);
+    expect(preview.state).toBe('idle');
     expect(preview.prepare(config)).toBeUndefined();
   } finally {
     prepare.mockRestore();
@@ -109,7 +111,7 @@ it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame un
     failure.reject(error);
     if (invalidation === 'none' || invalidation === 'cut') await expect(pending).rejects.toBe(error);
     else await expect(pending).resolves.toBe(false);
-    expect(preview.busy).toBe(false);
+    expect(preview.state).toBe(invalidation === 'reset' || invalidation === 'dispose' ? 'idle' : 'ready');
   } finally {
     for (const spy of [prepare, push]) spy.mockRestore();
     preview.dispose();
@@ -162,12 +164,12 @@ it('keeps a second preview off the GPU while the previous presentation is queued
     await preview.prepare(config);
     const frame = preview.step(config);
     await fenceReached.promise;
-    expect(preview.busy).toBe(true);
+    expect(preview.state).toBe('running');
     await expect(preview.step(config)).resolves.toBe(false);
     expect(push).toHaveBeenCalledOnce();
     gpuDone.resolve(undefined);
     await frame;
-    expect(preview.busy).toBe(false);
+    expect(preview.state).toBe('ready');
   } finally {
     gpuDone.resolve(undefined);
     for (const spy of [prepare, push, fence]) spy.mockRestore();
@@ -193,6 +195,31 @@ it('restarts temporal history when the radiance cache is toggled', async () => {
   } finally {
     prepare.mockRestore();
     dispose.mockRestore();
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
+it('keeps a prepared history for an equal filter and restarts it for another', async () => {
+  const {engine} = renderFixture({backend: 'webgpu'});
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, radianceCache: false, denoiser: {type: 'atrous', iterations: 3}, taa: true};
+  const prepare = vi.spyOn(TemporalDenoiser.prototype, '_prepareInteractive').mockResolvedValue(undefined);
+  try {
+    expect(preview.state).toBe('idle');
+    await preview.prepare(config);
+    expect(preview.state).toBe('ready');
+    expect(preview.prepare({...config, denoiser: {iterations: 3, type: 'atrous'}})).toBeUndefined();
+    expect(prepare).toHaveBeenCalledOnce();
+    for (const next of [{...config, denoiser: {type: 'atrous', iterations: 4}}, {...config, taa: false},
+      {...config, taa: false, resolutionScale: .25}] satisfies TemporalPreviewConfig[]) {
+      await preview.prepare(next);
+    }
+    expect(prepare).toHaveBeenCalledTimes(4);
+    expect(preview.state).toBe('ready');
+  } finally {
+    prepare.mockRestore();
     preview.dispose();
     engine.dispose();
   }

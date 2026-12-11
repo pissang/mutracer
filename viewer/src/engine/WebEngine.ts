@@ -2037,7 +2037,7 @@ export class WebEngine implements ViewerEngine {
   private tickTemporal(now: number): boolean {
     const enabled = this.temporalEnabled;
     if (!enabled) this.temporal?.reset();
-    if (this.temporal?.busy) return true;
+    if (this.temporal?.state === 'running') return true;
     if (!enabled || this.awaitingFirstSample) {
       this.handoff.cancel();
       this.setTemporalActive(false);
@@ -2102,9 +2102,11 @@ export class WebEngine implements ViewerEngine {
 
   private prepareTemporal(temporal: TemporalPreview, config: TemporalPreviewConfig) {
     void temporal.prepare(config)?.catch(this.handleTemporalError);
-    this.setTemporalActive(!temporal.preparing);
-    if (temporal.preparing) this.handoff.cancel();
-    return !temporal.preparing;
+    // The regular preview covers the frames until the history is prepared.
+    const preparing = temporal.state === 'preparing';
+    this.setTemporalActive(!preparing);
+    if (preparing) this.handoff.cancel();
+    return !preparing;
   }
 
   private canPresentTemporal = () => !this.disposed && !this.exporting && !get().paused &&
