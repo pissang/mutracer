@@ -23,6 +23,8 @@ describe('temporal denoiser options', () => {
     expect(normalizeTemporalOptions({mode: 'interactive'})).toMatchObject({historyRadius: {min: 5, max: 5}, postRadius: 0,
       stabilizeSparkle: false});
     expect(() => normalizeTemporalOptions({mode: 'interactive', stabilizeSparkle: true})).toThrow(/postRadius/);
+    expect(normalizeTemporalOptions({mode: 'interactive'}).denoiser).toEqual({type: 'oidn', model: 'small'});
+    expect(normalizeTemporalOptions().denoiser).toEqual({type: 'oidn', model: 'cleanAuxLarge'});
   });
 
   it('rejects enabled offline-only options in interactive mode', () => {

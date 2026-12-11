@@ -90,7 +90,7 @@ export interface InteractiveTemporalDenoiserOptions extends TemporalDenoiserBase
    * Smooth metals use up to two direct past frames, bounded by this value. Default `5`.
    */
   historyRadius?: number;
-  /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
+  /** Spatial denoiser applied once to the accumulated image. Default OIDN `small`. */
   denoiser?: TemporalSpatialDenoiser;
   /** Jitter and antialias the à-trous result. Requires the à-trous denoiser. WebGPU only. Default `false`. */
   taa?: boolean;
@@ -116,9 +116,11 @@ function integer(value: number, name: string, min: number, max: number) {
   return value;
 }
 
-const OFFLINE_DEFAULTS = Object.freeze({historyRadius: Object.freeze({min: 8, max: 16}), postRadius: 3, stabilizeSparkle: true});
-/** Tuned for the zero-latency preview: a short history and no post stabilization. */
-const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: 5, postRadius: 0, stabilizeSparkle: false});
+const OFFLINE_DEFAULTS = Object.freeze({historyRadius: Object.freeze({min: 8, max: 16}), postRadius: 3, stabilizeSparkle: true,
+  denoiser: Object.freeze({type: 'oidn' as const, model: 'cleanAuxLarge' as const})});
+/** Tuned for the zero-latency preview: a short history, the small OIDN network and no post stabilization. */
+const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: 5, postRadius: 0, stabilizeSparkle: false,
+  denoiser: Object.freeze({type: 'oidn' as const, model: 'small' as const})});
 
 export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): NormalizedTemporalOptions {
   if (!value || typeof value !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
@@ -143,7 +145,7 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   const stabilizeSparkle = value.stabilizeSparkle ?? defaults.stabilizeSparkle;
   if (typeof stabilizeSparkle !== 'boolean') throw new TypeError('stabilizeSparkle must be a boolean.');
   if (stabilizeSparkle && postRadius === 0) throw new Error('stabilizeSparkle requires postRadius greater than zero.');
-  const denoiser = value.denoiser === undefined ? {type: 'oidn' as const, model: 'cleanAuxLarge' as const} : value.denoiser;
+  const denoiser = value.denoiser === undefined ? defaults.denoiser : value.denoiser;
   if (denoiser && (denoiser as {type: string}).type === 'jnlm') throw new Error('JNLM cannot denoise a temporal window.');
   if (denoiser && 'schedule' in denoiser) throw new Error('Temporal spatial denoiser schedule is fixed.');
   const spatial = denoiser?.type === 'atrous' ? normalizeAtrous(denoiser, mode, historyRadius.max) : denoiser && Object.freeze({...denoiser});
