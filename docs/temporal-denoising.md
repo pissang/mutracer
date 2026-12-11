@@ -84,8 +84,9 @@ frame does not wait for them. It needs a full-frame render on an initialized
 WebGPU engine. Then converge and call `denoise()` on every frame. It runs the
 whole temporal pipeline, not only the spatial `denoiser`, and returns the new
 frame. The frame stays valid until the next `denoise()`, `push()`, `flush()` or
-`dispose()` call. When motion stops, replacing the temporal image with a final
-render is up to the caller.
+`dispose()` call; copy it with `frame.readPixels()` or
+`engine.display.toBlob(frame)` to keep it longer. When motion stops, replacing
+the temporal image with a final render is up to the caller.
 
 ```ts
 const render = new Render(engine, { resolutionScale: 0.5, maxSamples: 1 });
@@ -177,6 +178,9 @@ rest of the shot. Other renderer and OIDN allocations are additional.
 - `push()` and `denoise()` require a converged attached render with surface
   outputs at render resolution. After device loss, create a new temporal
   denoiser.
+- `dispose()` can be called while `prepare()`, `push()` or `flush()` is
+  running. That call may reject, and the render is free for another denoiser
+  once it settles.
 - `reflectionMotion` requires 10 storage buffers per shader stage, or 11 with
   bindless textures. Glass reflections can fall back to surface motion.
   Transmission uses surface motion.

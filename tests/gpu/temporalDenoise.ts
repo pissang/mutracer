@@ -125,17 +125,30 @@ async function run() {
       const epochs: number[] = (interactiveCut as any).epochs;
       check(epochs[0] === epochs[1] && epochs[1] === epochs[2] && epochs[3] > epochs[2],
         'Interactive camera cut should take effect on the frame after the jump: ' + epochs);
+      // A second denoise() or push() during one fails; drain() neither yields nor releases the borrowed frame.
+      await render.converge({samples: 1, sampleSequenceOffset: 110});
+      const active = interactiveCut.denoise(render);
+      await rejects(interactiveCut.denoise(render), /already active/);
+      await rejects(interactiveCut.push(render), /already active/);
+      previous = await active;
+      check(!(await Array.fromAsync(interactiveCut.drain())).length, 'drain() yielded the borrowed frame');
+      await previous.readPixels();
       // cut() keeps the borrowed frame; push() releases it, and denoise() releases a frame left undrained.
       interactiveCut.cut(); await previous!.readPixels();
       await render.converge({samples: 1, sampleSequenceOffset: 104}); await interactiveCut.push(render);
       await rejects(previous!.readPixels(), /no longer borrowed/);
+      await rejects(engine.display.toBlob(previous!), /no longer borrowed/);
+      let presented = false;
+      try { engine.display.present(previous!); presented = true; } catch (error) { check(/no longer borrowed/.test(String(error)), String(error)); }
+      check(!presented, 'A released frame was presented');
       await render.converge({samples: 1, sampleSequenceOffset: 105});
       const latest = await interactiveCut.denoise(render);
-      check(latest.index === 5 && !(await Array.fromAsync(interactiveCut.drain())).length, 'denoise() did not return the only new frame');
+      check(latest.index === 6 && !(await Array.fromAsync(interactiveCut.drain())).length, 'denoise() did not return the only new frame');
     } finally {
       interactiveCut.dispose();
       sequenceCamera.lookAt([0, 0, 0]); engine.update();
     }
+    await exerciseDisposeDuringWork(engine, render);
     const budgetBase = normalizeTemporalOptions({denoiser: null, stabilizeSparkle: false});
     const materialCount = engine._temporalMaterialRevisionEntries.length;
     const reducedTier = temporalMemoryTiers(budgetBase)[2];
@@ -330,6 +343,37 @@ async function run() {
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
     return {identity: true, historyCap, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
+}
+
+/** dispose() during prepare or push never throws, releases the render once the step settles and rejects new work. */
+async function exerciseDisposeDuringWork(engine: Engine, render: Render) {
+  const options = {mode: 'interactive', postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
+  const preparing = new TemporalDenoiser(engine, options);
+  preparing.attach(render);
+  const pending = preparing.prepare(render);
+  check(preparing.prepare(render) === pending, 'Repeated prepare did not share its promise');
+  preparing.dispose(); preparing.dispose();
+  await pending.catch(() => {});
+  check(!(preparing as any).history, 'Dispose during prepare kept the temporal history');
+  const prepared = new TemporalDenoiser(engine, options);
+  try {
+    prepared.attach(render);
+    const preparation = prepared.prepare(render);
+    await preparation;
+    check(prepared.prepare(render) === preparation, 'A prepared denoiser did not return its resolved preparation');
+    await render.converge({samples: 1, sampleSequenceOffset: 300});
+    const pushing = prepared.push(render);
+    prepared.dispose();
+    await pushing.catch(() => {});
+    check(!(prepared as any).history, 'Dispose during push kept the temporal history');
+    await rejects(prepared.push(render), /disposed/);
+    await rejects(prepared.prepare(render), /disposed/);
+    await rejects(prepared.denoise(render), /disposed/);
+    await rejects(prepared.drain().next(), /disposed/);
+    await rejects(prepared.flush().next(), /disposed/);
+  } finally { prepared.dispose(); }
+  const next = new TemporalDenoiser(engine, options);
+  try { next.attach(render)(); } finally { next.dispose(); }
 }
 
 async function exerciseAovRecordCapture(engine: Engine, render: Render) {
