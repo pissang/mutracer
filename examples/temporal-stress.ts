@@ -103,15 +103,15 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
     renderMs: [] as number[], beautySamples: [] as number[], belowMinimum: [] as number[]};
   if (params.has('capture')) captureTiming = timing;
   // Temporal denoising requires WebGPU; WebGL shows the raw frames.
-  const temporal = options.mode === 'off' || engine.backend !== 'webgpu' ? undefined : new TemporalDenoiser(engine, {
-    mode: options.mode as 'offline' | 'interactive',
-    reflectionMotion: options.reflectionMotion,
-    accumulateGuides: options.accumulateGuides,
+  const shared = {
     historyRadius: options.historyRadius,
     postRadius: options.postRadius,
     stabilizeSparkle: options.stabilizeSparkle,
     denoiser: { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' }
-  });
+  } as const;
+  const temporal = options.mode === 'off' || engine.backend !== 'webgpu' ? undefined : new TemporalDenoiser(engine,
+    options.mode === 'interactive' ? { mode: 'interactive', ...shared }
+      : { mode: 'offline', reflectionMotion: options.reflectionMotion, accumulateGuides: options.accumulateGuides, ...shared });
   if (planning) temporal!._configureOfflineSampling({tileSize: offlineSampleTileSize});
   const detach = temporal?.attach(render);
   render.maxSamples = options.spp;

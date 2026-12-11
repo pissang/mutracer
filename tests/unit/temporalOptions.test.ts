@@ -25,6 +25,13 @@ describe('temporal denoiser options', () => {
     expect(() => normalizeTemporalOptions({mode: 'interactive', stabilizeSparkle: true})).toThrow(/postRadius/);
   });
 
+  it('rejects enabled offline-only options in interactive mode', () => {
+    for (const option of ['accumulateGuides', 'reflectionMotion']) {
+      expect(() => normalizeTemporalOptions({mode: 'interactive', [option]: true})).toThrow(/offline/);
+      expect(normalizeTemporalOptions({mode: 'interactive', [option]: false} as never)).toMatchObject({[option]: false});
+    }
+  });
+
   it('matches the native interactive history radius of the display schedule contract', () => {
     const radius = schedule.temporalContract.interactiveHistoryRadius;
     expect(normalizeTemporalOptions({mode: 'interactive'}).historyRadius).toEqual({min: radius, max: radius});

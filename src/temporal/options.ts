@@ -72,8 +72,6 @@ export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
   historyRadius?: TemporalHistoryRadius;
   /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
   denoiser?: Exclude<TemporalSpatialDenoiser, AtrousDenoiserOptions>;
-  /** Preview TAA needs interactive mode. Default `false`. */
-  taa?: false;
   /** Accumulate albedo and normal for OIDN when the history radius is positive. Default `false`. */
   accumulateGuides?: boolean;
   /**
@@ -96,10 +94,6 @@ export interface InteractiveTemporalDenoiserOptions extends TemporalDenoiserBase
   denoiser?: TemporalSpatialDenoiser;
   /** Jitter and antialias the à-trous result. Requires the à-trous denoiser. WebGPU only. Default `false`. */
   taa?: boolean;
-  /** Offline only; ignored in interactive mode. Default `false`. */
-  accumulateGuides?: boolean;
-  /** Offline only; ignored in interactive mode. Default `false`. */
-  reflectionMotion?: boolean;
 }
 
 export type TemporalDenoiserOptions = OfflineTemporalDenoiserOptions | InteractiveTemporalDenoiserOptions;
@@ -153,13 +147,18 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   if (denoiser && (denoiser as {type: string}).type === 'jnlm') throw new Error('JNLM cannot denoise a temporal window.');
   if (denoiser && 'schedule' in denoiser) throw new Error('Temporal spatial denoiser schedule is fixed.');
   const spatial = denoiser?.type === 'atrous' ? normalizeAtrous(denoiser, mode, historyRadius.max) : denoiser && Object.freeze({...denoiser});
-  const taa = value.taa ?? false;
+  // Mode-specific options, read for JavaScript callers that pass them in the other mode.
+  const loose: {taa?: unknown; accumulateGuides?: unknown; reflectionMotion?: unknown} = value;
+  const taa = loose.taa ?? false;
   if (typeof taa !== 'boolean') throw new TypeError('taa must be a boolean.');
   if (taa && spatial?.type !== 'atrous') throw new Error('taa requires the interactive atrous denoiser.');
-  const accumulateGuides = value.accumulateGuides === undefined ? false : value.accumulateGuides;
-  if (typeof accumulateGuides !== 'boolean') throw new TypeError('accumulateGuides must be a boolean.');
-  const reflectionMotion = value.reflectionMotion === undefined ? false : value.reflectionMotion;
-  if (typeof reflectionMotion !== 'boolean') throw new TypeError('reflectionMotion must be a boolean.');
+  const offlineOnly = (name: string, option: unknown = false) => {
+    if (typeof option !== 'boolean') throw new TypeError(`${name} must be a boolean.`);
+    if (option && mode !== 'offline') throw new Error(`${name} is available only in offline mode.`);
+    return option;
+  };
+  const accumulateGuides = offlineOnly('accumulateGuides', loose.accumulateGuides);
+  const reflectionMotion = offlineOnly('reflectionMotion', loose.reflectionMotion);
   const historyInvalidation = value.historyInvalidation ?? 'auto';
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
   if (value.memoryBudget !== undefined && (!Number.isSafeInteger(value.memoryBudget) || value.memoryBudget < 0)) throw new RangeError('memoryBudget must be a non-negative safe integer.');

@@ -72,8 +72,8 @@ async function frame(index: number) {
 
 `TemporalDenoiserOptions` is a union of `OfflineTemporalDenoiserOptions` and
 `InteractiveTemporalDenoiserOptions`, chosen by `mode`. TypeScript rejects
-options that throw in the other mode; JavaScript callers get the same checks
-at construction.
+options that belong to the other mode, and the constructor throws when one of
+them is enabled.
 
 | Option | Default | Effect |
 | --- | --- | --- |
