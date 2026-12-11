@@ -2052,7 +2052,7 @@ export class WebEngine implements ViewerEngine {
     const s = this.settings, resolution = this.temporalResolution;
     resolution.setMaxScale(s.previewMaxResolutionScale);
     // Until a temporal frame is measured, size the history from the final render's sample time.
-    const final = this.final, sampleMs = final._gpuSampleTimeMs, canvas = this.engine.display.canvas;
+    const final = this.final, sampleMs = final.gpuSampleTimeMs, canvas = this.engine.display.canvas;
     resolution.estimate(sampleMs && sampleMs * canvas.width * canvas.height / (final.width * final.height));
     const atrous = s.denoise && s.denoiseWhileConverging && s.temporalDenoiser === 'atrous';
     const config: TemporalPreviewConfig = {
