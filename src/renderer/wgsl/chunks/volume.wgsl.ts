@@ -149,7 +149,7 @@ fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
   bounceIndex = u32(*depth);
   let scattered = sampleScattering(si, material, prepared, path, vec3f(0.0), false);
   (*si).mediumAnisotropy = originalAnisotropy;
-  (*path).ray.d = scattered.direction;
+  initRay(&(*path).ray, (*path).ray.o, scattered.direction);
   (*path).scatteringPdf = scattered.pdf; (*path).scatteringIsDelta = false;
   (*path).fromEye = false; (*path).isNextRefraction = false;
   *depth += 1;
@@ -234,7 +234,7 @@ ${sharePrefix ? '    }\n' : ''}    var winner = -1;
         split = true; coverage = clamp(ma.alpha, 0.0, 1.0);
         primarySi = si; primaryMa = ma;
         si.albedoSampled = false;
-        path.ray.o = transmissionRayOrigin(si.position, ray.d, ray.o);
+        continueAlpha(&path.ray, si);
         first = false; resample = true;
         continue;
       }
@@ -253,7 +253,7 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && (event > 0 || maximum < sele
         if (!path.abort && ((isOpaque && event > rtUniform.bounces) || event >= limit)) { path.abort = true; }
         if (!path.abort) {
           var ignored = false;
-          shadeVertex(uv, &path, &depth, &si, &ma, outAux, &ignored);
+          shadeVertex(uv, &path, &depth, &si, &ma, outAux, &ignored, false);
           resample = ignored;
           if (!ignored) { depth++; }
           // completeVertex advances surface depth. Alpha-null traversal must

@@ -105,13 +105,13 @@ export interface RenderSettings {
   /** Maximum complete samples. Default 2048. */ maxSamples?: number;
   /**
    * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1).
-   * Complete caustic light-to-camera paths can be longer than this depth.
+   * [1, 20] on WebGL (NaN becomes 1). The first surface is depth 0; alpha
+   * skips do not add depth. Complete caustic light-to-camera paths can be
+   * longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
    * on WebGPU or 20 on WebGL, and at three times this depth.
-   * Intel Mac WebGL uses min(depth, 3), doubled
-   * for scenes with transmission or alpha, with its existing early termination.
-   * Default 3.
+   * Intel Mac WebGL uses min(depth, 3), doubled for scenes with transmission or
+   * alpha, with its existing early termination. Default 3.
    */ bounces?: number;
   /** Radiance clamp; 0 disables it. Default 0. */ clamping?: number;
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
@@ -212,13 +212,13 @@ export default class Render {
   /** Maximum complete samples. Default 2048. */ maxSamples = 2048;
   /**
    * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1).
-   * Complete caustic light-to-camera paths can be longer than this depth.
+   * [1, 20] on WebGL (NaN becomes 1). The first surface is depth 0; alpha
+   * skips do not add depth. Complete caustic light-to-camera paths can be
+   * longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
    * on WebGPU or 20 on WebGL, and at three times this depth.
-   * Intel Mac WebGL uses min(depth, 3), doubled
-   * for scenes with transmission or alpha, with its existing early termination.
-   * Default 3.
+   * Intel Mac WebGL uses min(depth, 3), doubled for scenes with transmission or
+   * alpha, with its existing early termination. Default 3.
    */ bounces = 3;
   /** Per-sample radiance clamp; 0 disables it. Default 0. */ clamping = 0;
   /** Sampling sequence. Default sobol. */ samplingPattern: SamplingPattern = 'sobol';

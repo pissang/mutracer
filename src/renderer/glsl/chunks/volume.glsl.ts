@@ -153,7 +153,7 @@ void shadeVolumeVertex(inout Path path, inout SurfaceInteraction si, int winner,
 #endif
 }
 ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}vec4 integrateVolumePath(SurfaceInteraction si, Ray ray, OpenPbrResolvedMaterial mat, bool traceVolume, inout RayTraceAuxiliary outAux) {
-${sharePrefix ? '  pathChannel = spActive ? 0 : spChannel;\n' : ''}  Path path; path.scatteringMediumEntered = false; path.ray = ray; path.beta = vec3(1.0); path.li = vec3(0.0); path.fromEye = true; path.abort = false;
+${sharePrefix ? '  pathChannel = spActive ? 0 : spChannel;\n' : ''}  Path path; path.scatteringMediumEntered = false; path.ray = ray; path.beta = vec3(1.0); path.li = vec3(0.0); path.fromEye = true; path.abort = false; path.hitLight = false;
   path.alpha = transmissiveOutputAlphaMin < 1.0 ? 0.0 : 1.0;
   path.scatteringPdf = 0.0; path.scatteringIsDelta = false; path.isNextRefraction = false; path.volumeScattered = false;
   Path originalPath = path; SurfaceInteraction primarySi = si; OpenPbrResolvedMaterial primaryMat = mat;
@@ -200,7 +200,7 @@ ${sharePrefix ? /* glsl */ `    query = true;
       if (first && path.fromEye && si.hit && (mat.materialType == STANDARD || mat.materialType == UNLIT) && mat.alpha < 1.0) {
         split = true; coverage = clamp(mat.alpha, 0.0, 1.0); primarySi = si; primaryMat = mat;
         si.albedoSampled = false;
-        path.ray.o = transmissionRayOrigin(si.position, ray.d, ray.o); first = false; resample = true; continue;
+        continueAlpha(path.ray, si); first = false; resample = true; continue;
       }
       first = false;
 ${sharePrefix ? /* glsl */ `      if (spActive && (event > 0 || maximum < (si.hit ? distance(si.position, path.ray.o) : INF)) && mat.transmissionWeight > 0.001 && spDisperses(mat)) {
@@ -211,7 +211,7 @@ ${sharePrefix ? /* glsl */ `      if (spActive && (event > 0 || maximum < (si.hi
       if (!path.abort && ((isOpaque && event > bounceLimit) || event >= limit)) path.abort = true;
       if (!path.abort) {
         si.volumeResample = false;
-        bounce(path, depth, si, mat, outAux);
+        bounce(path, depth, si, mat, outAux, false);
         resample = si.volumeResample;
         if (!resample) depth++;
       }

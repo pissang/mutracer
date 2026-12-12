@@ -10,8 +10,8 @@ import {rayTrace,gpu} from './shaderSourceFormattingFixture';
 // WGSL value layouts are compiler inputs, not Metal register counts. A change
 // requires the GPU benchmark described in the linked contributor note.
 const layouts={
-    plain:{OpenPbrResolvedMaterial:[41,272,2],OpenPbrPreparedBsdf:[22,528,0],SurfaceInteraction:[21,192,2],Path:[10,96,5]},
-    frames:{OpenPbrResolvedMaterial:[51,400,4],OpenPbrPreparedBsdf:[25,736,1],SurfaceInteraction:[26,272,2],Path:[10,96,5]}
+    plain:{OpenPbrResolvedMaterial:[41,272,2],OpenPbrPreparedBsdf:[22,528,0],Ray:[4,32,0],SurfaceInteraction:[23,192,2],Path:[11,96,6]},
+    frames:{OpenPbrResolvedMaterial:[51,400,4],OpenPbrPreparedBsdf:[25,736,1],Ray:[4,32,0],SurfaceInteraction:[28,272,2],Path:[11,96,6]}
 };
 const graph=flattenGraph(normalizeGraph(new MaterialGraph({nodes:[
     {id:'uv',category:'texcoord',type:'vector2'},

@@ -65,6 +65,7 @@ vec4 integrator(inout Ray ray, out vec4 background, out vec2 shadowCounts) {
   path.beta = vec3(1.0);
   path.fromEye = true;
   path.scatteringPdf = 0.0;
+  path.hitLight = false;
   path.abort = false;
 
   SurfaceInteraction si;

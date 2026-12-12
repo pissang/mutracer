@@ -47,7 +47,7 @@ bool aovSurface(Ray inputRay, out SurfaceInteraction si, out OpenPbrResolvedMate
     intersectScene(ray, si, false, layer == 0); if(!si.hit) return false;
     getMaterial(material,si.materialIndex,si.uv,si.uv1,si.instanceIndex,si.vertexColor);
     if(material.materialType!=SHADOW_CATCHER && material.alpha>=0.5) return true;
-    ray.o=transmissionRayOrigin(si.position,ray.d,ray.o);
+    continueAlpha(ray, si);
   }
   return false;
 }

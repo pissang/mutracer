@@ -32,14 +32,23 @@ const int bounceSamples = 8;
 #define NO_UNROLL(X) (X + min(0, sampleCount))
 #define NO_UNROLLU(X) (X + uint(min(0, sampleCount)))
 
+// Alpha is stochastic coverage. Camera rays never see a shadow catcher, so
+// its alpha covers only secondary rays.
+bool alphaCoverageMaterial(int materialType, bool fromEye) {
+  return materialType == STANDARD || materialType == UNLIT || (!fromEye && materialType == SHADOW_CATCHER);
+}
+
 struct Ray {
   vec3 o;
   vec3 d;
-  float tMax;
+  float tMin;
+  int minOrder;
 };
 
 struct SurfaceInteraction {
   bool hit;
+  float rayT;
+  int sourceOrder;
   vec3 position;
   vec3 normal; // material shading normal
 #ifdef USE_COAT_NORMAL_FRAMES
@@ -165,7 +174,8 @@ struct Light {
 void initRay(inout Ray ray, vec3 origin, vec3 direction) {
   ray.o = origin;
   ray.d = direction;
-  ray.tMax = RAY_MAX_DISTANCE;
+  ray.tMin = 0.0;
+  ray.minOrder = -1;
 }
 
 // given the index from a 1D array, retrieve corresponding position from packed 2D texture
@@ -187,6 +197,7 @@ ivec4 fetchData(highp isampler2D s, int i, int columnsLog2) {
 struct Path {
   // Retain deferred roulette after an SSS walk reaches its boundary.
   bool scatteringMediumEntered;
+  bool hitLight;
   Ray ray;
   vec3 li;
   float alpha;
@@ -197,6 +208,12 @@ struct Path {
   bool scatteringIsDelta;
   bool isNextRefraction;${fragments['core1'] ?? ''}
 };
+
+// Keep the scattering ray fixed and advance in hit order, including ties.
+void continueAlpha(inout Ray ray, SurfaceInteraction si) {
+  ray.tMin = si.rayT;
+  ray.minOrder = si.sourceOrder;
+}
 
 struct LightSampleRec {
   vec3 normal;

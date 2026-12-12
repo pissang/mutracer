@@ -20,11 +20,9 @@ function getBVHTraverseCode(
           ${skipTriangleCode}
           vec4 r3 = fetchBVH(triangleIndex);
           ivec3 index = floatBitsToInt(r3.xyz) + vertexOffset;
-          Triangle tri = Triangle(
-            fetchData(positionBuffer, index.x, vertexColumns).xyz,
+          Triangle tri = Triangle(fetchData(positionBuffer, index.x, vertexColumns).xyz,
             fetchData(positionBuffer, index.y, vertexColumns).xyz,
-            fetchData(positionBuffer, index.z, vertexColumns).xyz
-          );
+            fetchData(positionBuffer, index.z, vertexColumns).xyz);
           TriangleIntersect hit = intersectTriangle(o, d, tri, maxDim, shear, tMax);
 
           if (hit.t > 0.0 && hit.t <= tMax) {
@@ -43,14 +41,18 @@ function getBVHTraverseCode(
             }
 
             ${closest ? glsl`
-              if (hit.t > tMax) continue;
+              // At equal t visit each (source instance, triangle) once in source order.
+              if (hit.t < ray.tMin || (hit.t == ray.tMin &&
+                  !sourcePrecedes(ray.minOrder, sourceTriangle, node.z, triangleIndex))) continue;
               if (traversalPass == 0) {
-                if (isHit && hit.t >= nearest) {
+                bool earlier = sourcePrecedes(node.z, triangleIndex, bestInstance, bestTriangle);
+                if (isHit && hit.t >= nearest && (${resolveCoincident} || !earlier)) {
                   tied = ${resolveCoincident};
                   continue;
                 }
                 tied = ${resolveCoincident} && isHit && nearest <= hit.t + rayRoundoff(ray.o, hit.t);
                 nearest = hit.t;
+                bestInstance = node.z; bestTriangle = triangleIndex;
                 tMax = ${resolveCoincident} ? min(queryLimit, nearest + rayRoundoff(ray.o, nearest)) : nearest;
               } else {
                 if (hit.t < nearest) {
@@ -62,7 +64,8 @@ function getBVHTraverseCode(
                 int material = surfaceMaterialIndex(sideMaterialIndex, index, hit.barycentric);
                 hashedCounter = savedHash;
                 bool catcher = int(getMatType(material)) == SHADOW_CATCHER;
-                if (isHit && !closestHitPreferred(catcher, node.z, triangleIndex, bestCatcher, bestInstance, bestTriangle)) continue;
+                bool preferred = catcher != bestCatcher ? !catcher : sourcePrecedes(node.z, triangleIndex, bestInstance, bestTriangle);
+                if (isHit && !preferred) continue;
                 bestCatcher = catcher;
                 bestInstance = node.z;
                 bestTriangle = triangleIndex;
@@ -650,8 +653,7 @@ mat2x3 anisotropy_axes(vec3 normal, vec3 dp1, vec3 dp2, vec2 duv1, vec2 duv2, ve
   return mat2x3(t, b * (handedness < 0.0 ? -1.0 : 1.0));
 }
 
-bool closestHitPreferred(bool catcher, int instance, int triangle, bool bestCatcher, int bestInstance, int bestTriangle) {
-  if (catcher != bestCatcher) return !catcher;
+bool sourcePrecedes(int instance, int triangle, int bestInstance, int bestTriangle) {
   return instance < bestInstance || (instance == bestInstance && triangle < bestTriangle);
 }
 
@@ -985,9 +987,7 @@ vec3 getShear(vec3 d, int maxDim) {
 void intersectScene(in Ray ray, inout SurfaceInteraction si, bool doubleSided, bool resolveCoincident) {
   si.hit = false;
 
-  if (isEmptyScene) {
-    return;
-  }
+  if (isEmptyScene) return;
 
   int maxDim = maxDimension(abs(ray.d));
   vec3 shear = getShear(ray.d, maxDim);
@@ -995,6 +995,7 @@ void intersectScene(in Ray ray, inout SurfaceInteraction si, bool doubleSided, b
   int sourceInstance = si.instanceIndex;
 
 ${getBVHTraverseCode(glsl`
+  si.rayT = hit.t; si.sourceOrder = node.z;
   si.triangleIndex = triangleIndex;
   hitTri = tri;
   hitFaceNormal = faceNormal;
@@ -1051,16 +1052,16 @@ ${getBVHTraverseCode(glsl`
 void intersectSceneBevel(in Ray ray, inout SurfaceInteraction si, int instanceIndex, float maxDistance) {
   si.hit = false;
 
-  if (isEmptyScene) {
-    return;
-  }
+  if (isEmptyScene) return;
 
   bool doubleSided = true;
+  int sourceTriangle = -1;
   int maxDim = maxDimension(abs(ray.d));
   vec3 shear = getShear(ray.d, maxDim);
 
 ${getBVHTraverseCode(
   glsl`
+  si.rayT = hit.t; si.sourceOrder = node.z;
   si.triangleIndex = triangleIndex;
   hitTri = tri;
   hitFaceNormal = faceNormal;
@@ -1069,9 +1070,7 @@ ${getBVHTraverseCode(
   isHit = true;
 `,
   glsl`
-          if (insIdx != instanceIndex) {
-            continue;
-          }
+          if (insIdx != instanceIndex) continue;
 `,
   'maxDistance',
   true,

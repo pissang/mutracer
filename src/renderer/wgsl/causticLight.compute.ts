@@ -441,7 +441,7 @@ ${mode === 'photonMapping' ? 'depth<=max(rtUniform.bounces,0)' : 'depth<20'}
     var m:OpenPbrResolvedMaterial;
     ${materialCall('&m', 'si', materialHooks, true)}
     if(m.alpha<1.0&&causticEmission1D(causticDim(79u))>=m.alpha) {
-      initRay(&ray, transmissionRayOrigin(si.position, ray.d, ray.o), ray.d);
+      continueAlpha(&ray, si);
       continue;
     }
     if(m.materialType==SHADOW_CATCHER) {

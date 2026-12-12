@@ -52,6 +52,11 @@ const RAY_MAX_DISTANCE = 9999.0;
 const STANDARD = 0;
 const UNLIT = ${UnlitMaterial};
 const SHADOW_CATCHER = ${ShadowCatcherMaterial};
+// Alpha is stochastic coverage. Camera rays never see a shadow catcher, so
+// its alpha covers only secondary rays.
+fn alphaCoverageMaterial(materialType: i32, fromEye: bool) -> bool {
+  return materialType == STANDARD || materialType == UNLIT || (!fromEye && materialType == SHADOW_CATCHER);
+}
 
 const RECT_LIGHT = ${CONSTANT_RECT_LIGHT};
 const SPHERE_LIGHT = ${CONSTANT_SPHERE_LIGHT};
@@ -69,7 +74,9 @@ const HAS_SCENE_EMISSIVE_LIGHT = ${(lightCapabilities & LIGHT_SHADER_CAPABILITIE
 
 struct Ray {
   o: vec3f,
+  tMin: f32,
   d: vec3f,
+  minOrder: i32,
 };
 
 struct SurfaceInteraction {
@@ -80,10 +87,12 @@ struct SurfaceInteraction {
   albedoSampled: bool,
 
   normal: vec3f, // material shading normal
+  rayT: f32,
 ${hasCoatNormals ? /* wgsl */ `
   coatNormal: vec3f, // independent, built before base normal mapping
 ` : ''}
   vertexNormal: vec3f, // interpolated mesh normal before normal mapping
+  sourceOrder: i32,
   shadowOffset: vec3f, // smooth-surface offset for direct-light shadow rays
 
   faceNormal: vec3f, // normal of the triangle
@@ -196,6 +205,7 @@ ${hasCoatNormals ? /* wgsl */ `
 struct Path {
   // Sticky for this path: an SSS walk must retain its chance to reach the boundary.
   scatteringMediumEntered: bool,
+  hitLight: bool,
   ray: Ray,
   li: vec3f,
   alpha: f32,
@@ -212,6 +222,12 @@ struct Path {
   causticPhotonReceiver:bool,
   causticMneeReceiver: bool,` : ''}
 };
+// Keep the scattering ray fixed. Continue in increasing hit order, including
+// other surfaces at exactly the same distance, without a spatial offset.
+fn continueAlpha(ray: ptr<function, Ray>, si: SurfaceInteraction) {
+  (*ray).tMin = si.rayT;
+  (*ray).minOrder = si.sourceOrder;
+}
 ${radianceOutputs ? `
 var<private> primarySpecularDirect: vec3f;
 var<private> primaryContinuationStart: vec3f;
@@ -406,6 +422,8 @@ fn evaluateSpotEmissionMultiplier(light: Light, lightToSurface: vec3f) -> f32 {
 fn initRay(ray: ptr<function, Ray>, origin: vec3f, direction: vec3f) {
   (*ray).o = origin;
   (*ray).d = direction;
+  (*ray).tMin = 0.0;
+  (*ray).minOrder = -1;
 }
 `;
 }

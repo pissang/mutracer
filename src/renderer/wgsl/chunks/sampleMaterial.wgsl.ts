@@ -520,7 +520,7 @@ ${caustics ? /* wgsl */ `    causticAdvance(path, *ma, isNextRefraction, true);
     }
   }
   (*path).scatteringPdf = scatteringPdf;
-  (*path).ray.d = scatterDir;
+  initRay(&(*path).ray, (*path).ray.o, scatterDir);
   if (${mediumSampled}) {${caustics ? /* wgsl */ `
     causticAdvance(path, *ma, false, false);` : ''}
     (*path).isNextRefraction = false;

@@ -55,7 +55,7 @@ void main() {
       } else out_depth.r = max(dot(si.position - eye, forward), 0.0);
       return;
     }
-    ray.o = transmissionRayOrigin(si.position, ray.d, ray.o);
+    continueAlpha(ray, si);
   }
 }
 `

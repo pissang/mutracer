@@ -376,19 +376,23 @@ ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec
 
 // Split shading from hit completion so primary and secondary rays can share
 // one traversal/material-load call site in the common RGB integrator.
-fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>${queryPoints ? ', resume: bool' : ''}${cacheTailParameter}) {
+fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>, exhausted: bool${queryPoints ? ', resume: bool' : ''}${cacheTailParameter}) {
 ${queryPoints ? `  let matType = (*ma).materialType;
-  var shadeMaterial = false; if (!resume) {\n` : ''}  *sampleIgnoredOut = false;
-  samplingBounce = u32(max(*depth, 0));
+  var shadeMaterial = false; if (!resume) {\n` : ''}  samplingBounce = u32(max(*depth, 0));
 ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
+  // Alpha is stochastic coverage: accepted radiance keeps full weight. A null
+  // traversal is decided first because it does not consume the bounce budget.
+  let coverage = clamp((*ma).alpha, 0.0, 1.0);
+  *sampleIgnoredOut = (*si).hit && alphaCoverageMaterial(matType, (*path).fromEye) && coverage < 1.0 && (coverage <= 0.0 || hashedSample(3u) >= coverage);
+  if ((exhausted || (*path).hitLight) && !*sampleIgnoredOut) { (*path).abort = true; return; }
   let isShadowCatcher = ${hasShadowCatcher ? /* wgsl */ `matType == SHADOW_CATCHER` : /* wgsl */ `false`};
   if (isShadowCatcher) {
     if ((*path).fromEye) {
       (*si).hit = false;
     }
-    else {
-      // The catcher only contributes to the separate shadow mask. Secondary
-      // rays must see the environment behind it instead of its default white
+    else if (!*sampleIgnoredOut) {
+      // The catcher only contributes to the separate shadow mask. A covered
+      // secondary ray sees the environment instead of its default white
       // material, otherwise it appears in reflections.
       if (USE_ENVMAP) {
         if ((*path).isNextRefraction) {
@@ -468,31 +472,20 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
   }
 
 
-  if ((matType == STANDARD || matType == UNLIT)) {
-    let alpha = clamp((*ma).alpha, 0.0, 1.0);
-    
-    if (alpha < 1.0) {
-      // Alpha is stochastic coverage. Keep accepted surface radiance at full
-      // weight instead of multiplying it by alpha a second time.
-      if (alpha <= 0.0 || hashedSample(3u) >= alpha) {
-        (*sampleIgnoredOut) = true;
-      }
-    }
-    if (!(*sampleIgnoredOut) && rtUniform.transmissiveOutputAlphaMin < 1.0) {
+  if (*sampleIgnoredOut) {
+    // Alpha-null traversal does not consume the receiver event. The first
+    // accepted surface behind it is still the receiver for NEE/AOVs.
+    continueAlpha(&(*path).ray, *si);
+  }
+  else if ((matType == STANDARD || matType == UNLIT)) {
+    if (rtUniform.transmissiveOutputAlphaMin < 1.0) {
       // A selected stochastic coverage sample is fully covered. Ignored
       // samples leave output alpha untouched and continue to the back layer.
       let outputAlpha = max(1.0 - (*ma).transmissionWeight, 1.0 - pow(1.0 - rtUniform.transmissiveOutputAlphaMin, f32(*depth)));
       (*path).alpha = max(outputAlpha, (*path).alpha);
     }
-    if (!(*sampleIgnoredOut)) {
-      bounceIndex = u32(max(*depth, 0));
-${queryPoints ? '      shadeMaterial = true;' : `      SampleMaterial(si, ma, path${cacheTailArgument});`}
-    }
-    else {
-      // Alpha-null traversal does not consume the receiver event. The first
-      // accepted surface behind it is still the receiver for NEE/AOVs.
-      (*path).ray.o = transmissionRayOrigin((*si).position, (*path).ray.d, (*path).ray.o);
-    }
+    bounceIndex = u32(max(*depth, 0));
+${queryPoints ? '    shadeMaterial = true;' : `    SampleMaterial(si, ma, path${cacheTailArgument});`}
   }
 
 ${queryPoints ? /* wgsl */ `  }
@@ -526,8 +519,6 @@ ${queryPoints ? /* wgsl */ `  }
   if ((*path).abort) {
     return;
   }
-
-
 }
 
 fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, sampleIgnored: bool) {
@@ -543,32 +534,33 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
     }
   }
 
-  if (sampleIgnored) {
+  // A camera ray continued through alpha resolves its background in shadeVertex.
+  if (sampleIgnored && (*path).fromEye) {
     return;
   }
 
-  // Use light if hit the light
+  // Each segment owns (tMin, end]. A light terminates shading, but null
+  // coverage can still expose other lights or the environment.
+  let emitter = (*path).ray;
   var lightSample: LightSampleRec;
-  let isAlphaOccluded = hashedSample(3u) < (*ma).alpha;
   for (var i = 0; i < rtUniform.lightsCount; i++) {
-    // Fetch light Data
     let light: Light = analyticLights[i];
-    let d = intersectLight((*path).ray, light, &lightSample);
+    let d = intersectLight(emitter, light, &lightSample);
     lightSample.pdf *= light.selectionPmf;
-    let occluded = (*si).hit && d > distance((*si).position, (*path).ray.o);
-    if (d != INF && !(occluded && isAlphaOccluded)) {
+    let occluded = (*si).hit && d > (*si).rayT;
+    if (d != INF && d > emitter.tMin && !occluded) {
       let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
       if (SPECTRAL) {
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
       }
       ${enabled || lightTracing || photonMapping ? 'if (!causticHitOwned(*path, true, true)) { causticHotRecord(*path,misWeight*lightSample.emission,2u); ' : ''}(*path).li += misWeight * (*path).beta * lightSample.emission;${enabled || lightTracing || photonMapping ? ' }' : ''}
       (*path).alpha = 1.0;
-      (*path).abort = true;
+      (*path).hitLight = true;
     }
   }
 
   if (USE_ENVMAP) {
-    if (!((*si).hit && isAlphaOccluded)) {${lightTracing||photonMapping ? /* wgsl */ `
+    if (!(*si).hit) {${lightTracing||photonMapping ? /* wgsl */ `
       if(causticHitOwned(*path,false,true)){(*path).abort=true;return;}` : ''}
       if ((*path).isNextRefraction) {
         // Camera-visible transmission follows the displayed background,
@@ -604,7 +596,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
     }
   }
 
-  *depth = *depth + 1;
+  *depth += select(1, 0, sampleIgnored);
 }
 
 ${options.cameraProjectionInverse ? /* wgsl */ `
@@ -786,9 +778,8 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
 ${cache ? '        cacheDiscardPath();\n' : ''}      }` : ''}
       completeVertex(&path, &depth, si, ma, sampleIgnored);
     }
-${sharePrefix ? '    spResume = false;\n' : ''}    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
-    if (path.abort | (event >= eventLimit)) { break; }
-    shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''}${cacheTailLimit});
+${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort | (event >= eventLimit)) { break; }
+    shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''}${cacheTailLimit});
     if (path.abort) { break; }
   }
 
@@ -802,13 +793,13 @@ fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, 
   // the primary ray so reflected radiance is attenuated by alpha every sample
   // while the complementary branch continues straight to the scene behind it.
   // Secondary alpha hits remain stochastic to avoid exponential path growth.
-  let split = (*si).hit & (((*ma).materialType == STANDARD) | ((*ma).materialType == UNLIT)) & (coverage < 1.0);
+  let split = (*si).hit & alphaCoverageMaterial((*ma).materialType, true) & (coverage < 1.0);
   var branchRay = ray;
   var branchSi = *si;
   var branchMa = *ma;
   var branchAux = *outAux;
   if (split) {
-    branchRay.o = transmissionRayOrigin((*si).position, ray.d, ray.o);
+    continueAlpha(&branchRay, *si);
     branchSi.albedoSampled = false;
   }
   var back: vec4f;
@@ -871,9 +862,9 @@ ${primaryGuides}
       primarySi = si; primaryMa = ma; primaryAux = *outAux;
       primaryReady = true;
       coverage = clamp(ma.alpha, 0.0, 1.0);
-      split = si.hit & ((ma.materialType == STANDARD) | (ma.materialType == UNLIT)) & (coverage < 1.0);
+      split = si.hit & alphaCoverageMaterial(ma.materialType, true) & (coverage < 1.0);
       if (split) {
-        path.ray.o = transmissionRayOrigin(si.position, ray.d, ray.o);
+        continueAlpha(&path.ray, si);
         si.albedoSampled = false;
         continue;
       }
@@ -887,9 +878,8 @@ ${primaryGuides}
     } else {
       completeVertex(&path, &depth, &si, &ma, sampleIgnored);
     }
-    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (!path.abort & (event < eventLimit)) {
-      shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored${queryPoints ? ', false' : ''}${cacheTailLimit});
+      shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''}${cacheTailLimit});
     }
     if (path.abort | (event >= eventLimit)) {
 ${cache ? `      ${cacheFinish('path')}
@@ -959,10 +949,9 @@ ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
     } else {
       completeVertex(&${mainPath}, &depth, &${mainSi}, &${mainMaterial}, sampleIgnored);
     }
-    if (isNotTransparent && event > bounceLimit) { ${mainPath}.abort = true; }
     if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? '      }' : ''}
-    shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored${queryPoints ? ', queryStage != 0u' : ''}${cacheTailLimit});
+    shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored, isNotTransparent && depth > bounceLimit${queryPoints ? ', queryStage != 0u' : ''}${cacheTailLimit});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}
     if (${mainPath}.abort) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? `      break;
@@ -1055,9 +1044,8 @@ ${cache ? '        cacheDiscardPath();\n' : ''}      }
     }` : /* wgsl */ `    } else if (!path.abort) {
       completeVertex(&path, &depth, &si, &ma, sampleIgnored);
     }`}
-    if (isNotTransparent & (event > bounceLimit)) { path.abort = true; }
     if (!path.abort & (event < eventLimit)) {
-      shadeVertex(uv, &path, &depth, &si, &ma, &wavelengthAux, &sampleIgnored${queryPoints ? ', false' : ''}${cacheTailLimit});
+      shadeVertex(uv, &path, &depth, &si, &ma, &wavelengthAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''}${cacheTailLimit});
     }
     if (path.abort | (event >= eventLimit)) {
 ${cache ? `      ${cacheFinish('path')}
