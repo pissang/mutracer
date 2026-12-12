@@ -25,6 +25,8 @@ pub(super) struct Preview {
     frames: u32,
     pending: Option<u64>,
     accepted_generation: Option<u64>,
+    retained_pending: Option<usize>,
+    retained_published: usize,
     failed_size: Option<[u32; 2]>,
 }
 
@@ -70,6 +72,9 @@ impl Preview {
         if let Some(generation) = self.pending.take() {
             self.frames = self.frames.checked_add(1).unwrap_or(0);
             self.accepted_generation = Some(generation);
+            if let Some(slot) = self.retained_pending.take() {
+                self.retained_published = slot;
+            }
         }
     }
 
@@ -135,6 +140,10 @@ impl Preview {
         }
         let history = self.history.as_mut().unwrap();
         let generation = frame.aov.generation;
+        // The last accepted image stays readable while this frame runs, so
+        // copy into the other retained buffer.
+        let retained = copy_retained.then_some(1 - self.retained_published);
+        self.retained_pending = retained;
         history.submit(
             gpu,
             self.kernels.as_ref().unwrap(),
@@ -142,12 +151,12 @@ impl Preview {
             frame,
             revisions,
             self.revisions_generation,
-            copy_retained,
+            retained,
         );
         self.pending = Some(generation);
         Ok((
             history.packed.clone(),
-            copy_retained.then(|| history.retained.clone()),
+            retained.map(|slot| history.retained[slot].clone()),
         ))
     }
 }
@@ -216,7 +225,7 @@ struct History {
     recursive: [wgpu::Buffer; 2],
     albedo_history: wgpu::Buffer,
     packed: [wgpu::Buffer; 3],
-    retained: wgpu::Buffer,
+    retained: [wgpu::Buffer; 2],
     revisions: wgpu::Buffer,
     revisions_generation: u64,
     capture_params: wgpu::Buffer,
@@ -284,7 +293,7 @@ impl History {
             recursive: std::array::from_fn(|_| buffer(device, bytes)),
             albedo_history: buffer(device, bytes),
             packed: std::array::from_fn(|_| buffer(device, bytes)),
-            retained: buffer(device, bytes),
+            retained: std::array::from_fn(|_| buffer(device, bytes)),
             revisions: buffer(device, 8),
             revisions_generation: 0,
             capture_params: uniform_buffer(device, 24),
@@ -311,7 +320,7 @@ impl History {
         frame: Frame<'_>,
         revisions: &[[u32; 2]],
         revisions_generation: u64,
-        copy_retained: bool,
+        retained: Option<usize>,
     ) {
         let [w, h] = self.size;
         let slot = index % SLOTS;
@@ -475,14 +484,9 @@ impl History {
             )
         });
         encode(&mut encoder, &kernels.pack, pack_group);
-        if copy_retained {
-            encoder.copy_buffer_to_buffer(
-                &self.packed[0],
-                0,
-                &self.retained,
-                0,
-                self.retained.size(),
-            );
+        if let Some(slot) = retained {
+            let retained = &self.retained[slot];
+            encoder.copy_buffer_to_buffer(&self.packed[0], 0, retained, 0, retained.size());
         }
         gpu.queue.submit([encoder.finish()]);
     }
