@@ -8,6 +8,7 @@ import type { ViewerEngineEvents } from './ViewerEngine';
 import type { PathedFile } from './droppedFiles';
 
 export interface HostViewportCallbacks {
+  getCameraTarget(boundsChanged: boolean): [number, number, number];
   onOpenModel(path: string): void;
   onResize(): void;
   onViewportClick(x: number, y: number): void;
@@ -31,7 +32,6 @@ export interface ViewerHostAdapter {
   backendName(info: EngineInfo): 'WebGPU' | 'WebGL 2' | 'Native';
   createSelectionOutline(canvas: HTMLCanvasElement, group: THREE.Group): SelectionOutline | null;
   bindViewport(controls: ViewerOrbitControls, callbacks: HostViewportCallbacks): void;
-  setCameraTarget(target: [number, number, number]): void;
   nativeSize(): [number, number] | undefined;
   viewAspect(canvas: HTMLCanvasElement): number;
   subscribeFrame(
@@ -54,7 +54,6 @@ function createWebHostAdapter(): ViewerHostAdapter {
     backendName: (info) => (info.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2'),
     createSelectionOutline: (canvas, group) => new SelectionOutline(canvas, group),
     bindViewport: () => {},
-    setCameraTarget: () => {},
     nativeSize: () => undefined,
     viewAspect: (canvas) => canvas.clientWidth / Math.max(1, canvas.clientHeight),
     subscribeFrame: () => null,
@@ -90,9 +89,7 @@ function createNativeHostAdapter(host: NativeRenderHost): ViewerHostAdapter {
       host.onResize = callbacks.onResize;
       host.onViewportClick = callbacks.onViewportClick;
       host.onCamera = callbacks.onCamera;
-    },
-    setCameraTarget: (target) => {
-      host.cameraTarget = target;
+      host.getCameraTarget = callbacks.getCameraTarget;
     },
     nativeSize: () => host.nativeSize,
     viewAspect: (canvas) =>

@@ -20,6 +20,7 @@ vi.mock('../src/engine/environment', async (importOriginal) => ({
   loadHDR: vi.fn()
 }));
 import { WebEngine } from '../src/engine/WebEngine';
+import type { ViewerHostAdapter } from '../src/engine/viewerHostAdapter';
 import { Environment, loadHDR, type EquirectData } from '../src/engine/environment';
 import { DEFAULT_SETTINGS, VIEWER_AOVS, setSettings, useViewer, type Settings } from '../src/store';
 
@@ -152,6 +153,8 @@ describe('imported camera choice', () => {
     await viewer.loadModel(data);
     const orbit = viewer as unknown as {
       beginOrbit(): void;
+      bindHostViewport(): void;
+      host: ViewerHostAdapter;
       applySettings(settings: Settings, previous: Settings): void;
       activeCamera(): THREE.PerspectiveCamera | THREE.OrthographicCamera;
       perspectiveCamera: THREE.PerspectiveCamera;
@@ -172,6 +175,10 @@ describe('imported camera choice', () => {
     const position = source.getWorldPosition(new THREE.Vector3());
     const direction = source.getWorldDirection(new THREE.Vector3());
     const sourceMatrix = source.matrixWorld.clone();
+    const bind = vi.spyOn(orbit.host, 'bindViewport');
+    orbit.bindHostViewport();
+    const viewport = bind.mock.calls[0][1];
+    const initialTarget = viewport.getCameraTarget(true);
     const unsubscribe = useViewer.subscribe((state, previous) => {
       if (state.settings !== previous.settings) orbit.applySettings(state.settings, previous.settings);
     });
@@ -188,6 +195,8 @@ describe('imported camera choice', () => {
     expect(camera.near).toBe(source.near);
     expect(camera.far).toBe(source.far);
     expect(controls.object).toBe(camera);
+    expect(controls.target.toArray()).toEqual(initialTarget);
+    expect(viewport.getCameraTarget(false)).toEqual(controls.target.toArray());
     expect(controls.enabled).toBe(true);
     expect(controls.enableDamping).toBe(true);
     if (camera instanceof THREE.PerspectiveCamera) expect(camera.fov).toBe(53);

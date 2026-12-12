@@ -36,7 +36,7 @@ import { MaterialEditor, readPendingEdits, type PendingEdits } from './materialE
 import { disconnectGraphInput } from './materialGraphSummary';
 import { cameraSettings, readCameraState, writeCameraState } from './cameraState';
 import { readURLSettings, URL_SETTINGS_FIELDS } from '../urlSettings';
-import { readModelCamera } from './modelCamera';
+import { createCameraTargetReader, modelCameraPivot, readModelCamera } from './modelCamera';
 import { pushHistory, recordGroup } from '../history';
 import {hostMaterials,hostThreeGeometries} from './nativeResources';
 import { groundModel } from './modelGrounding';
@@ -237,7 +237,6 @@ export class WebEngine implements ViewerEngine {
     this.viewSync = new class extends Sync {
       update() {
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
-        if (owner.host.isNative) owner.host.setCameraTarget(owner.controls.target.toArray());
       }
       get active() { return !!get().animation?.playing || owner.pull !== null; }
     }(this.engine);
@@ -978,6 +977,9 @@ export class WebEngine implements ViewerEngine {
 
   private bindHostViewport() {
     this.host.bindViewport(this.controls, {
+      getCameraTarget: createCameraTargetReader(
+        () => this.modelCameras[this.settings.cameraIndex], this.controls.target, () => this.modelBounds()
+      ),
       onOpenModel: (path) => { void this.loadHostPath(path); },
       onResize: () => { this.needsResize = true; },
       onViewportClick: (x, y) => {
@@ -985,7 +987,7 @@ export class WebEngine implements ViewerEngine {
         else void this.pickAt(x, y, ++this.pickRequest);
       },
       onCamera: (matrix, target, zoom) => {
-        this.beginOrbit();
+        this.beginOrbit(target);
         this.camera.matrix.fromArray(matrix);
         this.camera.matrix.decompose(this.camera.position, this.camera.quaternion, this.camera.scale);
         this.camera.zoom = zoom;
@@ -1101,16 +1103,14 @@ export class WebEngine implements ViewerEngine {
   }
 
   /** Starts an orbit gesture at the authored camera's current world-space view. */
-  private beginOrbit() {
+  private beginOrbit(nativeTarget?: number[]) {
     const source = this.modelCameras[this.settings.cameraIndex];
     if (!source) return;
     source.updateWorldMatrix(true, false);
     const position = source.getWorldPosition(new THREE.Vector3());
     const quaternion = source.getWorldQuaternion(new THREE.Quaternion());
-    const direction = source.getWorldDirection(new THREE.Vector3());
-    const center = this.modelBounds().getCenter(new THREE.Vector3());
-    const depth = center.clone().sub(position).dot(direction);
-    const distance = depth > 1e-4 ? depth : Math.max(center.distanceTo(position), 1e-3);
+    const target = nativeTarget ? new THREE.Vector3().fromArray(nativeTarget)
+      : modelCameraPivot(source, this.modelBounds().getCenter(new THREE.Vector3()));
     const autoRotate = this.settings.autoRotate;
     const damping = this.controls.enableDamping;
     this.controls.autoRotate = false;
@@ -1133,7 +1133,7 @@ export class WebEngine implements ViewerEngine {
     camera.matrixWorldAutoUpdate = true;
     setAspect(camera, this.viewAspect());
     this.controls.object = camera;
-    this.controls.target.copy(position).addScaledVector(direction, distance);
+    this.controls.target.copy(target);
     this.controls.autoRotate = false;
     this.controls.enableDamping = false;
     this.controls.update();

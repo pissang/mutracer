@@ -5,7 +5,8 @@ import type Sync from '../../../src/Sync';
 import type { ModelSource, LoadedModel, LoadProgress } from './loadModel';
 import type { NativeGltfManifest } from './nativeGltf';
 import type { DepthSampleArea } from '../../../src/renderer/depthQuery';
-import { SceneChangeDetector } from '../../../src/renderer/sceneChangeDetector';
+import type Camera from '../../../src/scene/Camera';
+import { SceneChangeDetector, type SceneChanges } from '../../../src/renderer/sceneChangeDetector';
 import {hostGeometries} from './nativeResources';
 import { NativeSceneEncoder, cameraWords } from './nativeScene';
 import { nativeSceneBrowserPixels } from './nativeSceneBrowserPixels';
@@ -40,8 +41,7 @@ const displayKeys = ['toneMapping', 'toneMappingExposure', 'contrast', 'saturati
 // Three.js decomposes the native matrix to keep the camera inspector current.
 // Recomposition can perturb the unit rotation, including entries near zero.
 // Compare those entries at f32 precision; lens fields and translation stay exact.
-function matchesNativeCamera(words: number[], native: Uint32Array | undefined) {
-    if (!native) return false;
+function matchesNativeCamera(words: number[], native: Uint32Array) {
     const floats = new Float32Array(new Uint32Array(words).buffer), other = new Float32Array(native.buffer);
     return words.every((word, i) => i < 16 ? word === native[i] :
         word === native[i] || i < 28 && Math.abs(floats[i] - other[i]) <= 8 * 2 ** -23);
@@ -63,9 +63,9 @@ export class NativeRenderHost extends Engine {
     private ready?: Promise<EngineInfo>;
     private updating?: Promise<void>;
     private syncError?: Error;
-    cameraTarget?: number[];
+    getCameraTarget?: (boundsChanged: boolean) => [number, number, number];
     private lastCamera = '';
-    private nativeCamera?: Uint32Array;
+    private nativeCamera?: { words: Uint32Array; target: number[] };
     private nativeCameraRevision = 0;
     private lastSettings = '';
     private serial = 0;
@@ -203,7 +203,8 @@ export class NativeRenderHost extends Engine {
                 words?: number[];
                 revision?: number;
             };
-            if (camera.words?.length === 32) this.nativeCamera = Uint32Array.from(camera.words);
+            this.nativeCamera = camera.words?.length === 32
+                ? { words: Uint32Array.from(camera.words), target: camera.target } : undefined;
             if (camera.revision !== undefined) this.nativeCameraRevision = camera.revision;
             this.onCamera?.(camera.matrix, camera.target, camera.zoom);
         }
@@ -371,11 +372,26 @@ export class NativeRenderHost extends Engine {
         this.updating = this.synchronize().catch(error => { this.syncError = error; this.phase = 'error'; this.detector.reset(); this.encoder.reset(); this.lastCamera = ''; this.lastSettings = ''; this._notifyError(error); }).finally(() => { this.updating = undefined; });
         return true;
     }
+    private cameraUpdate(source: Camera, changes?: SceneChanges) {
+        const boundsChanged = !!changes && (changes.meshes === 'full' || changes.visibility.length > 0 ||
+            changes.transforms.length > 0 || changes.geometries.length > 0);
+        const target = this.getCameraTarget?.(boundsChanged);
+        const words = Array.from(cameraWords(source));
+        // The native orbit controller accepts a target only alongside a camera.
+        const key = JSON.stringify([words, target]);
+        const echo = this.nativeCamera;
+        const unchanged = echo
+            ? (!target || target.every((value, i) => value === echo.target[i])) && matchesNativeCamera(words, echo.words)
+            : key === this.lastCamera;
+        return {key, echo, words: unchanged ? undefined : words, target, revision: this.nativeCameraRevision};
+    }
     private async synchronize() {
         this.syncError = undefined;
         if (!this.camera)
             return;
         const changes = this.scene ? this.detector.detect(this.scene) : undefined;
+        // A native drag can arrive during upload. Keep the pose, pivot and revision together.
+        const camera = this.cameraUpdate(this.camera, changes);
         const sceneChanged = changes && (changes.meshes !== 'none' || changes.lights || changes.background);
         let blob: string | undefined;
         let encoded: Awaited<ReturnType<NativeSceneEncoder['prepare']>> | undefined;
@@ -383,17 +399,20 @@ export class NativeRenderHost extends Engine {
             encoded = await this.encoder.prepare(this.scene, this.camera, [this.display.canvas.width, this.display.canvas.height], changes);
             blob = await this.upload(encoded.parts);
         }
-        const camera = Array.from(cameraWords(this.camera)), cameraKey = JSON.stringify(camera);
         const settings = { targets: [...this.targets.values()].map(t => t.configuration()), display: Object.fromEntries(displayKeys.map(k => [k, this.display[k]])), size: [this.display.canvas.width, this.display.canvas.height], upscale: this.upscale, aspect: useViewer.getState().settings?.outputAspect, bvhBuilder: this.bvhBuilder, preview: this.previewId, final: this.finalId, selection: this.requestedSelection, coalesce: this.coalesce, changing: this.changing };
         const key = JSON.stringify(settings);
-        if (matchesNativeCamera(camera, this.nativeCamera)) this.lastCamera = cameraKey;
-        if (blob || sceneChanged || cameraKey !== this.lastCamera || key !== this.lastSettings) {
-            await this.transport.request('commit', { blob, refs:encoded?.refs, clear: sceneChanged && !this.scene?.meshes.length, camera: cameraKey !== this.lastCamera ? camera : undefined, cameraTarget: this.cameraTarget, cameraRevision: this.nativeCameraRevision, settings: key !== this.lastSettings ? settings : undefined });
+        if (blob || sceneChanged || camera.words || key !== this.lastSettings) {
+            await this.transport.request('commit', {
+                blob, refs: encoded?.refs, clear: sceneChanged && !this.scene?.meshes.length,
+                camera: camera.words, cameraTarget: camera.target, cameraRevision: camera.revision,
+                settings: key !== this.lastSettings ? settings : undefined
+            });
+            if (camera.words && this.nativeCamera === camera.echo) this.nativeCamera = undefined;
             encoded?.accept();
             if (sceneChanged && !this.scene?.meshes.length) this.encoder.reset();
             if (sceneChanged)
                 this.detector.commit();
-            this.lastCamera = cameraKey;
+            this.lastCamera = camera.key;
             this.lastSettings = key;
         }
     }

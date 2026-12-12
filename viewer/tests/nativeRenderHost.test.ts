@@ -1,4 +1,4 @@
-import { Matrix4, Vector3, Quaternion, Scene as ThreeScene } from 'three';
+import { Box3, Matrix4, PerspectiveCamera, Vector3, Quaternion, Scene as ThreeScene } from 'three';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { Camera, Mesh, Geometry, OpenPBRMaterial } from '../../src/main';
 import { fromTHREEScene } from '../../src/three';
@@ -7,6 +7,7 @@ import {hostMaterials,hostThreeGeometries} from '../src/engine/nativeResources';
 import {HEADER as H} from '../../native/src/layout';
 import { cameraWords,NativeSceneEncoder } from '../src/engine/nativeScene';
 import { NativeRenderHost, NativeRender } from '../src/engine/NativeRenderHost';
+import { createCameraTargetReader } from '../src/engine/modelCamera';
 import { changeNativeDevice, nativeWindowAction, notifyNativeViewportLayout } from '../src/engine/nativeCapabilities';
 vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { }, getState: () => ({ nativeRayReconstruction: false }) } }));
 const hosts: NativeRenderHost[] = [];
@@ -101,6 +102,74 @@ describe('native Engine boundary', () => {
         expect(uploads).toHaveLength(1);
         expect(commands.filter(c => c.command === 'commit')).toHaveLength(2);
         expect(gpu).not.toHaveBeenCalled();
+    });
+    it('sends the authored pivot before the first drag and updates it when only visible bounds change', async () => {
+        const {host, commands} = setup();
+        const source = new PerspectiveCamera();
+        source.position.set(3, 2, 8);
+        host.camera!.position = [3, 2, 8];
+        const mesh = host.scene!.meshes[0];
+        const bounds = vi.fn(() => new Box3().setFromCenterAndSize(
+            new Vector3(0, 1, mesh.visible ? -2 : -5), new Vector3(2, 2, 2)));
+        host.getCameraTarget = createCameraTargetReader(() => source, new Vector3(), bounds);
+        const commits = () => commands.filter(c => c.command === 'commit');
+        await host.flush();
+        expect(commits()[0].args.cameraTarget).toEqual([3, 2, -2]);
+        await host.flush();
+        host.camera!.fov += 1;
+        await host.flush();
+        mesh.materials[0].specularRoughness = .8;
+        await host.flush();
+        expect(bounds).toHaveBeenCalledTimes(1);
+
+        const camera = Array.from(cameraWords(host.camera!));
+        mesh.visible = false;
+        await host.flush();
+        expect(bounds).toHaveBeenCalledTimes(2);
+        expect(commits().at(-1)?.args).toMatchObject({camera, cameraTarget: [3, 2, -5]});
+        const count = commits().length;
+        await host.flush();
+        expect(commits()).toHaveLength(count);
+    });
+    it('does not echo a native target but sends target-only edits at the same camera pose', async () => {
+        const {host, commands} = setup();
+        const target = new Vector3();
+        host.getCameraTarget = () => target.toArray();
+        await host.flush();
+        const words = Array.from(cameraWords(host.camera!));
+        target.set(0, 0, -4);
+        window.mutracerNativeReceive?.({event:'camera', value:{
+            matrix: host.camera!.transform, target: target.toArray(), zoom: 1, words, revision: 3
+        }});
+        await host.flush();
+        const commits = () => commands.filter(c => c.command === 'commit');
+        expect(commits()).toHaveLength(1);
+        for (const z of [-6, -4]) {
+            target.z = z;
+            await host.flush();
+            expect(commits().at(-1)?.args).toMatchObject({camera: words, cameraTarget: [0, 0, z], cameraRevision: 3});
+        }
+        expect(commits()).toHaveLength(3);
+    });
+    it('keeps the original camera revision when a native drag arrives during a scene upload', async () => {
+        const {host, commands} = setup();
+        const target = new Vector3(0, 0, -2);
+        host.getCameraTarget = () => target.toArray();
+        const before = Array.from(cameraWords(host.camera!));
+        vi.spyOn(host, 'upload').mockImplementationOnce(async () => {
+            host.camera!.position = [1, 0, 0];
+            target.x = 1;
+            window.mutracerNativeReceive?.({event:'camera', value:{
+                matrix: host.camera!.transform, target: target.toArray(), zoom: 1,
+                words: Array.from(cameraWords(host.camera!)), revision: 1
+            }});
+            return '1';
+        });
+        await host.flush();
+        await host.flush();
+        const commits = commands.filter(c => c.command === 'commit');
+        expect(commits).toHaveLength(1);
+        expect(commits[0].args).toMatchObject({camera: before, cameraTarget: [0, 0, -2], cameraRevision: 0});
     });
     it('waits for the imported model geometry before replacing the previous scene',async()=>{
         const replies:Record<string,unknown>={};
