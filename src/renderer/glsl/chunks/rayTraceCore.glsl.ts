@@ -32,6 +32,12 @@ const int bounceSamples = 8;
 #define NO_UNROLL(X) (X + min(0, sampleCount))
 #define NO_UNROLLU(X) (X + uint(min(0, sampleCount)))
 
+// Alpha is stochastic coverage. Camera rays never see a shadow catcher, so
+// its alpha covers only secondary rays.
+bool alphaCoverageMaterial(int materialType, bool fromEye) {
+  return materialType == STANDARD || materialType == UNLIT || (!fromEye && materialType == SHADOW_CATCHER);
+}
+
 struct Ray {
   vec3 o;
   vec3 d;

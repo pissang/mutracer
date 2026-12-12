@@ -216,7 +216,7 @@ ${sharePrefix ? /* glsl */ `      if (spActive && (event > 0 || maximum < (si.hi
       if (!path.abort && ((isOpaque && event > bounceLimit) || event >= limit)) path.abort = true;
       if (!path.abort) {
         si.volumeResample = false;
-        bounce(path, depth, si, mat, outAux);
+        bounce(path, depth, si, mat, outAux, false);
         resample = si.volumeResample;
         if (!resample) depth++;
       }

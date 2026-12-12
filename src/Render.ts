@@ -105,7 +105,7 @@ export interface RenderSettings {
   /** Maximum complete samples. Default 2048. */ maxSamples?: number;
   /**
    * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1).
+   * [1, 20] on WebGL (NaN becomes 1). Alpha skips do not count toward it.
    * Complete caustic light-to-camera paths can be longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
    * on WebGPU or 20 on WebGL, and at three times this depth.
@@ -212,7 +212,7 @@ export default class Render {
   /** Maximum complete samples. Default 2048. */ maxSamples = 2048;
   /**
    * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1).
+   * [1, 20] on WebGL (NaN becomes 1). Alpha skips do not count toward it.
    * Complete caustic light-to-camera paths can be longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
    * on WebGPU or 20 on WebGL, and at three times this depth.

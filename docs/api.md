@@ -167,9 +167,9 @@ per sample. All other lighting combinations use four.
 `bounces` is rounded and clamped to [1, 50] on WebGPU or [1, 20] on WebGL;
 NaN becomes 1. Paths allow at most `min(bounces * 3, 50)` events on WebGPU
 or `min(bounces * 3, 20)` on WebGL, including transmission,
-alpha skips and escape checks. Opaque paths also terminate at their scattering
-limit. The event budget can truncate deep transparent paths before the requested
-scattering depth. On Intel Mac WebGL, the event limit is `min(bounces, 3)`, doubled
+alpha skips and escape checks. Opaque paths also stop after `bounces` scattering
+events; alpha skips do not count toward that limit. The event budget can
+truncate deep transparent paths before the requested scattering depth. On Intel Mac WebGL, the event limit is `min(bounces, 3)`, doubled
 for scenes with transmission or alpha, with earlier scattering termination.
 See [caustic path-length limits](./caustics.md#limits) when comparing renderers.
 

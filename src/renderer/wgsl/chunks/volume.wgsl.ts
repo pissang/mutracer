@@ -302,7 +302,7 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && (event > 0 || maximum < sele
         if (!path.abort && ((isOpaque && event > rtUniform.bounces) || event >= limit)) { path.abort = true; }
         if (!path.abort) {
           var ignored = false;
-          shadeVertex(uv, &path, &depth, &si, &ma, outAux, &ignored);
+          shadeVertex(uv, &path, &depth, &si, &ma, outAux, &ignored, false);
           resample = ignored;
           if (!ignored) { depth++; }
           // completeVertex advances surface depth. Alpha-null traversal must
