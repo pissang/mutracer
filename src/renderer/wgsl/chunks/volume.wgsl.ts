@@ -149,12 +149,16 @@ export function createVolumeWgsl(hasVolumeNoise = false) { return createVolumeMe
 fn volumeSegmentMaximum(path: Path, si: SurfaceInteraction) -> f32 {
   var maximum = INF;
   if (si.hit) { maximum = distance(si.position, path.ray.o); }
-  // Analytic emitters are invisible along camera/alpha-null continuations.
+  // Analytic emitters are invisible to camera rays.
   if (path.fromEye) { return maximum; }
+  // Emitters use the same interval as completeVertex, then free flight
+  // measures them from this segment's origin.
+  let emitter = emitterRay(path);
+  let offset = distance(path.ray.o, emitter.o);
   for (var i = 0; i < rtUniform.lightsCount; i++) {
     var sample: LightSampleRec;
-    let d = intersectLight(path.ray, analyticLights[i], &sample);
-    if (d > 0.0) { maximum = min(maximum, d); }
+    let d = intersectLight(emitter, analyticLights[i], &sample);
+    if (d != INF && d > emitterStart(path)) { maximum = min(maximum, max(d - offset, 0.0)); }
   }
   return maximum;
 }
