@@ -2342,3 +2342,23 @@ fn offline_reflection_motion_follows_the_mirror_image_and_moving_endpoint() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires real GPU"]
+fn offline_geometry_reads_materials_from_the_center_trace() {
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(aov_test_backend());
+    engine.display().set_size(16, 12).unwrap();
+    engine.set_scene(&tests::lit_scene()).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(&engine, RenderSettings::default()).unwrap();
+    let geometry = render.experimental_offline_geometry().unwrap();
+    // Geometry targets skip the jittered trace, so the center trace must
+    // write the material record itself.
+    let written = geometry
+        .material
+        .chunks(4)
+        .filter(|pixel| pixel.iter().any(|v| *v != 0.0))
+        .count();
+    assert!(written > 0, "Center trace left the material record empty");
+}
