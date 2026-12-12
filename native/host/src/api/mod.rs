@@ -15,6 +15,7 @@
 //! uniforms and accumulation, so changing its size or settings, a converge
 //! camera or sequence offset never prepares the scene again.
 pub(crate) mod abi;
+mod aov_render;
 mod custom_denoise;
 mod interactive_preview;
 mod offline;
@@ -172,6 +173,8 @@ pub use temporal::{
 
 #[cfg(test)]
 mod aov_display_tests;
+#[cfg(test)]
+mod aov_perf_tests;
 
 #[cfg(test)]
 mod caustics_tests;

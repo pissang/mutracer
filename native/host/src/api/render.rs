@@ -766,7 +766,7 @@ pub(super) struct OfflineSampleTiles {
 /// What a render's L0 context must hold to be current.
 #[derive(Clone, PartialEq)]
 pub(super) struct TargetKey {
-    scene: u64,
+    pub(super) scene: u64,
     camera: u64,
     size: [u32; 2],
     window: Option<RenderWindow>,
@@ -774,7 +774,7 @@ pub(super) struct TargetKey {
     settings: L0Settings,
     alpha_blend_strategy: AlphaBlendStrategy,
     camera_override: Option<[u8; 128]>,
-    capture_reflections: bool,
+    pub(super) capture_reflections: bool,
     reflected_metal_guides: bool,
     sample_tiles: Option<OfflineSampleTiles>,
     center_material: bool,
@@ -836,6 +836,7 @@ struct Flight {
     cancelled: bool,
     /// Resolution scale the batch was traced at.
     scale: f64,
+    merged_aov: Option<(u64, u32, u32)>,
 }
 /// Timing of one batch through completion of its enabled denoiser.
 struct AdaptiveFrame {
@@ -923,13 +924,13 @@ enum DenoiseDomain {
     Display,
 }
 #[derive(Default)]
-struct Denoise {
+pub(super) struct Denoise {
     domain: DenoiseDomain,
     options: Option<DenoiserOptions>,
     custom: super::custom_denoise::Filter,
-    custom_aovs: u32,
+    pub(super) custom_aovs: u32,
     custom_mode: super::DenoiseInputMode,
-    interactive: Option<interactive_preview::Preview>,
+    pub(super) interactive: Option<interactive_preview::Preview>,
     cancel: CancelToken,
     /// Kept across `set_denoiser` calls with the same library and backend.
     filter: Arc<Mutex<Option<crate::denoise::Denoiser>>>,
@@ -955,25 +956,25 @@ pub(super) struct RenderState {
     jnlm: Option<crate::display::jnlm::Options>,
     pub(super) fallback: Option<u64>,
     /// L0 context linked as a target to the engine's shared scene.
-    context: u64,
-    aov: Option<crate::aov::Output>,
+    pub(super) context: u64,
+    pub(super) aov: Option<crate::aov::Output>,
     temporal: Option<super::temporal::State>,
-    aov_camera: [u8; 128],
+    pub(super) aov_camera: [u8; 128],
     /// Display size at the latest commit, for display-resolution AOVs.
-    aov_display: [u32; 2],
+    pub(super) aov_display: [u32; 2],
     /// Display AOV sampling waits for its pipelines to compile.
-    aov_pending: bool,
+    pub(super) aov_pending: bool,
     /// Input generation whose display AOV pipelines were requested.
-    aov_requested: Option<u64>,
-    published: Option<TargetKey>,
+    pub(super) aov_requested: Option<u64>,
+    pub(super) published: Option<TargetKey>,
     /// `SharedScene::generation` of the published target.
     generation: u64,
     failed: Option<(TargetKey, String)>,
     /// Changes whenever this render publishes a new target/camera/size packet.
-    input_generation: u64,
+    pub(super) input_generation: u64,
     job: Option<Flight>,
     /// Complete samples in the published accumulation.
-    samples: u32,
+    pub(super) samples: u32,
     first_frame: bool,
     sample_ms: Option<f64>,
     gpu_sample_ms: Option<f64>,
@@ -986,25 +987,24 @@ pub(super) struct RenderState {
     needs_capture: bool,
     status: RenderStatus,
     error: bool,
-    busy: bool,
-    denoise: Denoise,
+    pub(super) busy: bool,
+    pub(super) denoise: Denoise,
     denoiser_revision: u64,
     adaptive: Adaptive,
 }
 impl RenderState {
-    fn aov_mask(&self) -> u32 {
+    pub(super) fn aov_mask(&self) -> u32 {
         let interactive = self
             .denoise
             .interactive
             .as_ref()
             .is_some_and(|p| p.available(self.published_size()));
-        self.settings.aovs
-            | self.denoise.custom_aovs
-            | if interactive {
-                interactive_preview::AOVS
-            } else {
-                0
-            }
+        let preview = if interactive {
+            interactive_preview::AOVS
+        } else {
+            0
+        };
+        self.settings.aovs | self.denoise.custom_aovs | preview
     }
 
     fn target_settings(&self, samples: u32, offset: u32) -> L0Settings {
@@ -1402,7 +1402,7 @@ fn commit(state: &mut State, id: u64, key: TargetKey, blocking: bool) -> Result<
         }
         match step? {
             Step::Published => {
-                request_display_aovs(state.renders.get_mut(&id).unwrap());
+                super::aov_render::request_display_aovs(state.renders.get_mut(&id).unwrap());
                 return Ok(true);
             }
             Step::Failed => return Ok(false),
@@ -1780,8 +1780,8 @@ fn commit_step(
 enum Poll {
     Idle,
     Running,
-    /// Total retained samples, batch start and resolution scale.
-    Completed(u32, Instant, f64),
+    /// Total retained samples, batch start, resolution scale and merged AOV info.
+    Completed(u32, Instant, f64, Option<(u64, u32, u32)>),
 }
 /// Observes the in-flight batch without waiting for the GPU.
 fn poll_job(render: &mut RenderState) -> Result<Poll> {
@@ -1818,7 +1818,15 @@ fn poll_job(render: &mut RenderState) -> Result<Poll> {
             if samples <= render.samples {
                 return Ok(Poll::Idle);
             }
-            Ok(Poll::Completed(samples, flight.started, flight.scale))
+            let merged = flight
+                .merged_aov
+                .filter(|_| context::job_aov_merged(flight.job));
+            Ok(Poll::Completed(
+                samples,
+                flight.started,
+                flight.scale,
+                merged,
+            ))
         }
         4 => {
             render.job = None;
@@ -1856,161 +1864,10 @@ fn drain(render: &mut RenderState) -> Result<Vec<SampleEvent>> {
     }
     Ok(events)
 }
-/// Starts compiling display AOV pipelines when a target is published, so they
-/// are usually ready by the first AOV sample. Compilation never blocks this thread.
-fn request_display_aovs(render: &mut RenderState) {
-    let mask = render.settings.aovs | render.denoise.custom_aovs;
-    if render.settings.aov_resolution != AovResolution::Display
-        || mask == 0
-        || render.aov_requested == Some(render.input_generation)
-    {
-        return;
-    }
-    render.aov_requested = Some(render.input_generation);
-    let layout = aov_layout(render, mask);
-    if let Ok(query) = context::aov_query(render.context) {
-        // Errors surface again when sampling needs the pipelines.
-        let _ = query.pipelines(layout);
-    }
-}
-fn update_aovs(render: &mut RenderState) -> Result<()> {
-    let mask = render.aov_mask();
-    if mask == 0 {
-        render.aov = None;
-        render.aov_pending = false;
-        return Ok(());
-    }
-    if render.samples == 0 {
-        return Ok(());
-    }
-    let mut target = render.samples;
-    if render.settings.aov_resolution == AovResolution::Display
-        && render.samples < render.settings.max_samples
-    {
-        // Display AOVs only add detail: keep the first beauty image's latency and
-        // spread their full-display samples over batches. The batch that reaches
-        // max_samples completes the rest.
-        let current = render
-            .aov
-            .as_ref()
-            .filter(|a| {
-                a.generation == render.input_generation
-                    && a.mask == mask
-                    && a.layout == aov_layout(render, mask)
-            })
-            .map_or(0, |a| a.samples);
-        target = (render.samples - 1).min(current + 1);
-    }
-    if target == 0 {
-        return Ok(());
-    }
-    let samples = target.min(render.settings.aov_cap());
-    if let Err(error) = render_aovs(render, mask, samples) {
-        let size = render.published_size();
-        if let Some(preview) = &mut render.denoise.interactive {
-            preview.failed(size);
-            render.aov = None;
-            render.aov_pending = false;
-            let ordinary = render.aov_mask();
-            if ordinary == 0 {
-                return Ok(());
-            }
-            return render_aovs(render, ordinary, samples);
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-/// AOV size and storage for the current settings and display.
-fn aov_layout(render: &RenderState, mask: u32) -> crate::aov::Layout {
-    let display =
-        render.settings.aov_resolution == AovResolution::Display && render.aov_display != [0; 2];
-    crate::aov::Layout {
-        size: if display {
-            render.aov_display
-        } else {
-            render.published_size()
-        },
-        display,
-        compact: display && mask & !crate::aov::COMPACT_MASK == 0,
-        primary: mask & (512 | 1024 | 2048) != 0,
-        reflections: render
-            .published
-            .as_ref()
-            .is_some_and(|key| key.capture_reflections),
-    }
-}
-fn render_aovs(render: &mut RenderState, mask: u32, samples: u32) -> Result<()> {
-    let query = context_result(context::aov_query(render.context))?;
-    if !render.busy {
-        return render_query_aovs(render, mask, samples, &query);
-    }
-    let operation = || render_query_aovs(render, mask, samples, &query);
-    super::checked_gpu(&query.gpu, "surface AOV", operation)
-}
-
-fn render_query_aovs(
-    render: &mut RenderState,
-    mask: u32,
-    samples: u32,
-    query: &crate::aov::Query,
-) -> Result<()> {
-    let mut layout = aov_layout(render, mask);
-    if !layout.display {
-        layout.size = query.size();
-    }
-    if render.aov.as_ref().is_none_or(|a| {
-        a.generation != render.input_generation || a.mask != mask || a.layout != layout
-    }) {
-        // Until display pipelines compile, the upscale uses EASU alone.
-        render.aov_pending = query
-            .pipelines(layout)
-            .map_err(|e| error(Status::Error, e.to_string()))?
-            .is_none();
-        if render.aov_pending {
-            return Ok(());
-        }
-        if let Some(preview) = &mut render.denoise.interactive {
-            // A fallback can trace AOVs without running the temporal filter.
-            // Its motion records cannot link to an older accepted history slot.
-            preview.check_motion_source(render.aov.as_ref().map(|aov| aov.generation));
-        }
-        // Only the center pass reads identities and history; compact display
-        // AOVs skip it and the metadata, whose primitive IDs walk every BVH leaf.
-        let words = if layout.compact {
-            vec![0; 64]
-        } else {
-            query
-                .metadata(
-                    &render.aov_camera,
-                    layout.size,
-                    mask & 64 != 0,
-                    render.published_window(),
-                )
-                .map_err(|e| error(Status::Error, e.to_string()))?
-        };
-        render.aov = Some(
-            crate::aov::Output::new(
-                query,
-                render.input_generation,
-                &words,
-                render.aov.as_ref(),
-                layout,
-            )
-            .map_err(|e| error(Status::Error, e.to_string()))?,
-        );
-    }
-    render
-        .aov
-        .as_mut()
-        .unwrap()
-        .render(query, samples, mask)
-        .map_err(|e| error(Status::Error, e.to_string()))
-}
 /// Polls the batch and accounts completed samples.
 fn observe(render: &mut RenderState) -> Result<Option<SampleEvent>> {
     match poll_job(render)? {
-        Poll::Completed(samples, started, scale) => {
+        Poll::Completed(samples, started, scale, merged_aov) => {
             let elapsed = started.elapsed().as_secs_f64() * 1e3;
             let count = samples - render.samples;
             render.adaptive.frame = Some(AdaptiveFrame {
@@ -2022,7 +1879,7 @@ fn observe(render: &mut RenderState) -> Result<Option<SampleEvent>> {
             render.sample_ms = Some(elapsed / count.max(1) as f64);
             render.gpu_sample_ms = context::job_gpu_sample_time(render.context);
             render.needs_capture = true;
-            update_aovs(render)?;
+            super::aov_render::update_aovs(render, merged_aov)?;
             let event = SampleEvent {
                 samples: render.samples,
                 is_first_frame: render.first_frame,
@@ -2070,11 +1927,13 @@ fn capture(render: &mut RenderState) -> Result<bool> {
 }
 fn submit(render: &mut RenderState, count: u32, following: u32, continuous: bool) -> Result<()> {
     let context = render.context;
+    let prepared = super::aov_render::prepare_query(render, count);
     let job = match context_result(context::submit_chunk(context, count, following, continuous)) {
         Ok(job) => job,
         Err(e) if e.status == Status::Busy => return Ok(()),
         Err(e) => return Err(e),
     };
+    let merged_aov = super::aov_render::attach_job_aov(render, job, prepared);
     let scale = render.adaptive.scale.min(render.adaptive.configured);
     render.job = Some(Flight {
         job,
@@ -2082,6 +1941,7 @@ fn submit(render: &mut RenderState, count: u32, following: u32, continuous: bool
         started: Instant::now(),
         cancelled: false,
         scale,
+        merged_aov,
     });
     // Dispatch now; a busy registry dispatches at the next poll instead.
     match context_result(context::poll_job(job, count.min(MAX_BATCH))) {
@@ -2374,7 +2234,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     // a new render or scene publication. Only explicit custom filtering pays for
     // these copies. OIDN retains its CPU path.
     if render.denoise.custom_aovs != 0 {
-        update_aovs(render)?;
+        super::aov_render::update_aovs(render, None)?;
     }
     let resident = if let Some(custom) = &custom {
         let buffers = render
@@ -2625,7 +2485,7 @@ fn interactive_filter(
     ]);
     #[cfg(test)]
     crate::display::effects_tests::record_order("TemporalAccumulate:SceneLinear");
-    let [color, albedo, normal] = render.denoise.interactive.as_mut().unwrap().submit(
+    let ([color, albedo, normal], retained) = render.denoise.interactive.as_mut().unwrap().submit(
         gpu,
         interactive_preview::Frame {
             size,
@@ -2634,6 +2494,7 @@ fn interactive_filter(
             camera,
             scene,
         },
+        options.library.is_none(),
     )?;
     let (pixels, preview) = if let Some(weights) = options.library.as_deref() {
         #[cfg(test)]
@@ -2648,17 +2509,7 @@ fn interactive_filter(
         )?
         .submit_hdr(gpu, [&color, &albedo, &normal], 1, flat, true)?
     } else {
-        let retained = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Retained temporal preview HDR"),
-            size: color.size(),
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&color, 0, &retained, 0, color.size());
-        gpu.queue.submit([encoder.finish()]);
+        let retained = retained.ok_or("Missing retained interactive preview HDR buffer")?;
         (retained.clone(), retained)
     };
     Ok(DenoisedImage::Gpu { pixels, preview })
@@ -2906,11 +2757,11 @@ impl Render {
                 .filter(|a| {
                     a.generation == r.input_generation
                         && a.mask == mask
-                        && a.layout == aov_layout(r, mask)
+                        && a.layout == super::aov_render::aov_layout(r, mask)
                 })
                 .map_or(0, |a| a.samples);
             if count < target {
-                render_aovs(r, mask, (count + 1).min(target))?;
+                super::aov_render::render_aovs(r, mask, (count + 1).min(target))?;
                 if stationary && kind == PixelKind::Motion {
                     let query = context::aov_query(r.context)
                         .map_err(|e| error(Status::Error, e.to_string()))?;
@@ -3844,7 +3695,7 @@ impl Render {
         while self.with(|state, id| {
             let render = state.renders.get_mut(&id).unwrap();
             if render.aov_pending {
-                update_aovs(render)?;
+                super::aov_render::update_aovs(render, None)?;
             }
             Ok(render.aov_pending)
         })? {
@@ -3948,7 +3799,7 @@ impl Render {
                     | PixelKind::CenterPosition.aov_mask()
                     | PixelKind::Roughness.aov_mask()
                     | (1 << 31);
-                render_aovs(render, mask, 1)?;
+                super::aov_render::render_aovs(render, mask, 1)?;
                 let aov = render
                     .aov
                     .as_ref()
@@ -4042,7 +3893,7 @@ impl Render {
                     "Enable TemporalDenoiser::AOVS at render resolution before convergence",
                 ));
             }
-            update_aovs(r)?;
+            super::aov_render::update_aovs(r, None)?;
             let aov = r
                 .aov
                 .as_ref()
@@ -4176,7 +4027,7 @@ impl Render {
                 if render.settings.aovs & kind.aov_mask() == 0 {
                     return Err(error(Status::InvalidState, "Requested AOV is not enabled"));
                 }
-                update_aovs(render)?;
+                super::aov_render::update_aovs(render, None)?;
                 return render
                     .aov
                     .as_ref()
@@ -4622,7 +4473,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
     if converged && render.aov_pending && render.denoise.worker.is_none() {
         // Beauty finished before the display AOV pipelines: keep ticking until
         // they compile, then complete the AOVs and present with detail.
-        update_aovs(render)?;
+        super::aov_render::update_aovs(render, None)?;
         if !render.aov_pending {
             render.output.invalidate();
         }
@@ -4859,6 +4710,7 @@ mod cancellation_tests {
                     started: Instant::now(),
                     cancelled: false,
                     scale: 1.,
+                    merged_aov: None,
                 });
                 if dispatched > 0 {
                     l0_blocking(|e, n| unsafe { context::mt_job_poll(job, dispatched, e, n) })?;

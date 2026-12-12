@@ -7,7 +7,7 @@ import {hostMaterials,hostThreeGeometries} from '../src/engine/nativeResources';
 import {HEADER as H} from '../../native/src/layout';
 import { cameraWords,NativeSceneEncoder } from '../src/engine/nativeScene';
 import { NativeRenderHost, NativeRender } from '../src/engine/NativeRenderHost';
-import { changeNativeDevice, nativeWindowAction } from '../src/engine/nativeCapabilities';
+import { changeNativeDevice, nativeWindowAction, notifyNativeViewportLayout } from '../src/engine/nativeCapabilities';
 vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { }, getState: () => ({ nativeRayReconstruction: false }) } }));
 const hosts: NativeRenderHost[] = [];
 afterEach(() => { hosts.splice(0).forEach(h => h.dispose()); vi.unstubAllGlobals(); });
@@ -215,5 +215,63 @@ describe('native Engine boundary', () => {
         window.mutracerNativeReceive?.({ event: 'windowState', value: { maximized: false, fullscreen: true } });
         expect(document.documentElement.dataset.nativeMaximized).toBeUndefined();
         expect(document.documentElement.dataset.nativeFullscreen).toBe('true');
+    });
+    it('saves PNG targets directly on the host without binary round-trips', async () => {
+        const { host, commands, uploads } = setup({ saveTarget: true });
+        const render = new NativeRender(host, { maxSamples: 8 });
+        host.finalId = render.id;
+        await host.flush();
+        const uploadsBefore = uploads.length;
+        const download = vi.spyOn(host, 'download');
+        const saved = await host.saveTargetImage(render, 'mutracer-scene-8spp.png');
+        expect(saved).toBe(true);
+        expect(uploads.length).toBe(uploadsBefore);
+        expect(download).not.toHaveBeenCalled();
+        expect(commands.at(-1)).toMatchObject({ command: 'saveTarget', args: { target: render.id, name: 'mutracer-scene-8spp.png' } });
+    });
+    it('syncs viewport bounds on layout notifications and deduplicates unchanged rectangles', () => {
+        const { host, canvas, commands } = setup();
+        let rect = { x: 10, y: 44, width: 400, height: 300 };
+        canvas.getBoundingClientRect = () => rect as DOMRect;
+        notifyNativeViewportLayout();
+        notifyNativeViewportLayout();
+        expect(commands.filter(c => c.command === 'viewport')).toHaveLength(1);
+        expect(commands.find(c => c.command === 'viewport')?.args).toEqual({ x: 10, y: 44, width: 400, height: 300, dpr: 1 });
+        rect = { x: 260, y: 44, width: 400, height: 300 };
+        notifyNativeViewportLayout();
+        expect(commands.filter(c => c.command === 'viewport')).toHaveLength(2);
+        expect(commands.filter(c => c.command === 'viewport').at(-1)?.args).toEqual({ x: 260, y: 44, width: 400, height: 300, dpr: 1 });
+        host.dispose();
+    });
+    it('keeps the native bridge of a host after an older host is disposed', async () => {
+        const older = setup().host;
+        await older.init();
+        const { host, commands } = setup();
+        await host.init();
+        older.dispose();
+        await expect(changeNativeDevice({ backend: 'software' })).resolves.toBeNull();
+        expect(commands.at(-1)?.command).toBe('device');
+        await expect(nativeWindowAction({ type: 'minimize' })).resolves.toBeNull();
+        expect(commands.at(-1)?.command).toBe('windowMinimize');
+    });
+    it('keeps layout notifications for a host after an older host is disposed', () => {
+        const older = setup().host;
+        const { canvas, commands } = setup();
+        older.dispose();
+        let rect = { x: 10, y: 44, width: 400, height: 300 };
+        canvas.getBoundingClientRect = () => rect as DOMRect;
+        notifyNativeViewportLayout();
+        rect = { x: 260, y: 44, width: 400, height: 300 };
+        notifyNativeViewportLayout();
+        expect(commands.filter(c => c.command === 'viewport').at(-1)?.args).toEqual({ x: 260, y: 44, width: 400, height: 300, dpr: 1 });
+    });
+    it('reports canvas moves that no layout notification announces', () => {
+        vi.useFakeTimers();
+        try {
+            const { canvas, commands } = setup();
+            canvas.getBoundingClientRect = () => ({ x: 120, y: 44, width: 400, height: 300 }) as DOMRect;
+            vi.advanceTimersByTime(500);
+            expect(commands.filter(c => c.command === 'viewport').at(-1)?.args).toEqual({ x: 120, y: 44, width: 400, height: 300, dpr: 1 });
+        } finally { vi.useRealTimers(); }
     });
 });

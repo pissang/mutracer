@@ -3,16 +3,11 @@ export type {AovIdComponent} from './renderer/aovDisplay.js';
 import {createCanvas} from './util/canvas.js';
 import type Engine from './Engine.js';
 import type Render from './Render.js';
+import type {TemporalFrame} from './temporal/frame.js';
 import type { ToneMapping, DisplayChannel } from './renderer/RenderingPipeline.js';
 import type { ColorRGB } from './types.js';
 import { displaySettingsKey, displayFilterSettingsKey, applyDisplaySettings } from './settings/display.js';
-interface TemporalBlobFrame {
-  readonly _temporalFrame: true;
-  readonly width: number;
-  readonly height: number;
-  readPixels(kind?: 'denoised'): Promise<{width: number; height: number; data: Float32Array}>;
-  _withPresentation<T>(callback: (render: Render) => T): T;
-}
+
 /** Display image channels. Default final. */
 export type {DisplayChannel} from './renderer/RenderingPipeline.js';
 /** Image encoding options for Display.toBlob. */
@@ -122,7 +117,7 @@ export default class Display {
   }
   private readonly _postProcesses: {pass: PostProcess; options: PostProcessOptions}[] = [];
   /** @internal Observes successful canvas submissions. */
-  _onPresent?: (render: Render | TemporalBlobFrame) => void;
+  _onPresent?: (render: Render | TemporalFrame) => void;
   private _warnedPostProcess = false;
   /** Registers a display pass in order and returns an idempotent removal function. Default no passes. WebGPU only; WebGL skips passes with one warning. Runs after composition on every present/toBlob, without tracing or invalidating denoising. A thrown error discards the whole chain, presents the original image and emits engine error. */
   addPostProcess(pass: PostProcess, options: PostProcessOptions = {}): () => void {
@@ -155,8 +150,8 @@ export default class Display {
   }
   /** Presents a complete image or fallback. Keeps fallback visible until the first intermediate filter finishes. Does not trace. */
   present(render: Render): Render | undefined;
-  present(render: TemporalBlobFrame): TemporalBlobFrame | undefined;
-  present(render: Render | TemporalBlobFrame): Render | TemporalBlobFrame | undefined {
+  present(render: TemporalFrame): TemporalFrame | undefined;
+  present(render: Render | TemporalFrame): Render | TemporalFrame | undefined {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');
       // The frame owns its captured image; later scene or camera commits do not make it stale.
@@ -186,7 +181,7 @@ export default class Display {
   }
 
   /** Encodes the display chain at its final dimensions (default render dimensions), cropping fixed renders before passes using these settings; leaves the display canvas unchanged. */
-  async toBlob(render: Render | TemporalBlobFrame, options: BlobOptions = {}): Promise<Blob> {
+  async toBlob(render: Render | TemporalFrame, options: BlobOptions = {}): Promise<Blob> {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');
       return render._withPresentation(presentation => this.toBlob(presentation, options));

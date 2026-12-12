@@ -589,16 +589,16 @@ ${diagnostics ? '  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
 export const mixedWindowWGSL = createMixedWindowWGSL(false);
 
 export interface InteractiveWindowOptions {
-  _jittered?: boolean;
-  _stationaryHistoryWeight?: number;
-  _fillEdges?: boolean;
-  _carryMixedHistory?: boolean;
-  _movingHistoryWeight?: number;
-  _validateMovingHistoryNeighborhood?: boolean;
-  _guideHistory?: {stationary: number; moving: number};
-  /** Accumulate demodulated luminance moments and history length beside the recursive history; requires `_guideHistory`. */
+  /** @internal */ _jittered?: boolean;
+  /** @internal */ _stationaryHistoryWeight?: number;
+  /** @internal */ _fillEdges?: boolean;
+  /** @internal */ _carryMixedHistory?: boolean;
+  /** @internal */ _movingHistoryWeight?: number;
+  /** @internal */ _validateMovingHistoryNeighborhood?: boolean;
+  /** @internal */ _guideHistory?: {stationary: number; moving: number};
+  /** @internal Accumulate demodulated luminance moments and history length beside the recursive history. Requires `_guideHistory`. */
   _moments?: boolean;
-  /** Accumulate the captured primary-hit specular radiance and its moments with the same weights; requires `_moments`. */
+  /** @internal Accumulate the captured primary-hit specular radiance and its moments with the same weights. Requires `_moments`. */
   _specular?: boolean;
 }
 

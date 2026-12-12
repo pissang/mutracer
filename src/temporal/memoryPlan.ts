@@ -17,7 +17,9 @@ export interface TemporalMemoryLimits {
   readonly maxStorageBufferBindingSize: number;
 }
 
-type TemporalMemoryOptions = NormalizedTemporalOptions & {readonly _accumulateInteractiveAlbedo?: boolean};
+interface TemporalMemoryOptions extends NormalizedTemporalOptions {
+  /** @internal */ readonly _accumulateInteractiveAlbedo?: boolean;
+}
 
 export function usesInteractiveAlbedoHistory(options: TemporalMemoryOptions) {
   if (options.mode !== 'interactive' || options.historyRadius.max <= 0) return false;

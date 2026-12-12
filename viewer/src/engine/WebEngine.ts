@@ -1,5 +1,5 @@
 import {createRenderEngine,createRender,createRenderLoop} from './renderRuntime';
-import {NativeRenderHost} from './NativeRenderHost';
+import {createViewerHostAdapter, type ViewerHostAdapter} from './viewerHostAdapter';
 import {ViewerBvhCache} from './bvhCache';
 import {causticOptions} from '../caustics';
 import { leavingDisplaySettings, presetSettings,presetStageSettings} from '../presetSettings';
@@ -40,7 +40,7 @@ import { readModelCamera } from './modelCamera';
 import { pushHistory, recordGroup } from '../history';
 import {hostMaterials,hostThreeGeometries} from './nativeResources';
 import { groundModel } from './modelGrounding';
-import { SelectionOutline } from './selectionOutline';
+import type { SelectionOutline } from './selectionOutline';
 import { DENOISER_FIELDS, getDenoiserOptions } from './denoiserSettings';
 import { buildStudioRig, createStudioAmbient, findStudioPreset } from './studio';
 import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from './areaFocus';
@@ -88,6 +88,10 @@ const AUTOFOCUS_TRACK_MS = 280;
  */
 export class WebEngine implements ViewerEngine {
   readonly engine: Engine;
+  private hostAdapter?: ViewerHostAdapter;
+  private get host(): ViewerHostAdapter {
+    return (this.hostAdapter ??= createViewerHostAdapter(this.engine));
+  }
   readonly preview: Render;
   readonly final: Render;
   readonly loop: RenderLoop;
@@ -191,8 +195,9 @@ export class WebEngine implements ViewerEngine {
     else if((window as Window & {mutracerEvidence?:boolean}).mutracerEvidence)setSettings({maxSamples:16},{record:false});
     this.settings = get().settings;
     this.engine = createRenderEngine(canvas);
+    this.hostAdapter = createViewerHostAdapter(this.engine);
     this.engine._bvhCache = new ViewerBvhCache();
-    this.outline = this.engine instanceof NativeRenderHost ? null : new SelectionOutline(canvas, this.modelGroup);
+    this.outline = this.host.createSelectionOutline(canvas, this.modelGroup);
     this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: PREVIEW_TARGET_FRAME_MS,
       adaptiveResolution: {targetFrameMs: PREVIEW_TARGET_FRAME_MS, minScale: PREVIEW_MIN_SCALE}, maxSamples: 1,
       bounces: 2, bevel: false, dispersionWavelengths: 1, directLightCandidates: 2});
@@ -203,7 +208,7 @@ export class WebEngine implements ViewerEngine {
     this.scene.add(this.modelGroup);
     this.studioRig.name = 'Studio lights';
     this.scene.add(this.studioRig);
-    if (this.engine instanceof NativeRenderHost) { this.nativeKey.name = 'Key light'; this.scene.add(this.nativeKey); }
+    if (this.host.isNative) { this.nativeKey.name = 'Key light'; this.scene.add(this.nativeKey); }
     this.scene.environment = this.environment.texture;
     const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 1 });
     groundMaterial.userData.mutracerShadowCatcher = true;
@@ -213,16 +218,7 @@ export class WebEngine implements ViewerEngine {
 
     this.controls = new ViewerOrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
-    if(this.engine instanceof NativeRenderHost){
-      this.controls.disconnect();
-      this.engine.onOpenModel=path=>{void this.loadHostPath(path);};
-      this.engine.onResize=()=>{this.needsResize=true;};
-      this.engine.onViewportClick=(x,y)=>{if(get().pickingFocus){set({pickingFocus:false});this.pickFocus(x,y);}else void this.pickAt(x,y,++this.pickRequest);};
-      this.engine.onCamera=(matrix,target,zoom)=>{
-        this.beginOrbit();this.camera.matrix.fromArray(matrix);this.camera.matrix.decompose(this.camera.position,this.camera.quaternion,this.camera.scale);this.camera.zoom=zoom;this.camera.updateProjectionMatrix();this.camera.updateMatrixWorld(true);
-        this.controls.target.fromArray(target);this.scheduleCameraSave();this.requestAutofocus();
-      };
-    }
+    this.bindHostViewport();
     this.controls.dampingFactor = 0.2;
     this.controls.addEventListener('start', () => {
       this.dragging = true;
@@ -241,7 +237,7 @@ export class WebEngine implements ViewerEngine {
     this.viewSync = new class extends Sync {
       update() {
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
-        if(this.engine instanceof NativeRenderHost)this.engine.cameraTarget=owner.controls.target.toArray();
+        if (owner.host.isNative) owner.host.setCameraTarget(owner.controls.target.toArray());
       }
       get active() { return !!get().animation?.playing || owner.pull !== null; }
     }(this.engine);
@@ -252,7 +248,7 @@ export class WebEngine implements ViewerEngine {
     this.applySettings(this.settings, null);
     void this.engine.init().then(info => {
       if (this.disposed) return;
-      set({ backend: { name: this.engine instanceof NativeRenderHost ? 'Native' : info.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2', adapter: shortAdapterName(info.adapterName) } });
+      set({ backend: { name: this.host.backendName(info), adapter: shortAdapterName(info.adapterName) } });
       this.configureUpscale();
       return this.updateDenoiser();
     }).catch(() => {});
@@ -287,9 +283,8 @@ export class WebEngine implements ViewerEngine {
   on<K extends keyof ViewerEngineEvents>(event: K, listener: (value: ViewerEngineEvents[K]) => void): () => void {
     if (event === 'frame') {
       const push = listener as (value: ViewerEngineEvents['frame']) => void;
-      if (this.engine instanceof NativeRenderHost) {
-        return this.on('sample', sample => push({source: 'native', intervalMs: sample.frameTimeMs}));
-      }
+      const nativeFrame = this.host.subscribeFrame((cb) => this.on('sample', cb), push);
+      if (nativeFrame) return nativeFrame;
       const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
       timing.listeners.add(push);
       return () => {
@@ -348,44 +343,39 @@ export class WebEngine implements ViewerEngine {
   // ---------------------------------------------------------------- loading
 
   openFiles() {
-    const host=this.engine;
-    if(!(host instanceof NativeRenderHost)){document.getElementById('open-files')?.click();return;}
-    void host.transport.request<string[]>('openFiles').then(async paths=>{
-      if(!paths.length)return;
-      const model=paths.find(path=>/\.(glb|gltf)$/i.test(path));
-      if(model){await this.loadHostPath(model);return;}
-      const files=await host.transport.request<import('./NativeRenderHost').NativeModelFiles>('readFiles',{paths});
-      await this.loadFiles((await host.readModelSource(files)).files);
-    }).catch(error=>showToast(`Could not open files: ${String(error)}`,'error'));
+    this.host.openFiles({
+      onHostModel: async (path) => { await this.loadHostPath(path); },
+      onFiles: async (files) => { await this.loadFiles(files); },
+      onError: (error) => showToast(`Could not open files: ${String(error)}`, 'error')
+    });
   }
 
-  private loadHostPath(path:string) {
-    const host=this.engine;
-    if(!(host instanceof NativeRenderHost))return Promise.resolve(false);
-    return this.load(path.split(/[\\/]/).pop()!,async(progress,signal)=>host.loadHostModel(await host.modelSource(path),progress,signal),{presetId:null,credit:null,sourceUrl:null});
+  private loadHostPath(path: string) {
+    if (!this.host.isNative) return Promise.resolve(false);
+    return this.load(
+      path.split(/[\\/]/).pop()!,
+      (progress, signal) => this.host.loadHostPath(path, progress, signal)!,
+      { presetId: null, credit: null, sourceUrl: null }
+    );
   }
 
   /** Explicit links win; otherwise reopen the sole cached model. */
   async loadInitialModel(presetId: string | null) {
-    if(this.engine instanceof NativeRenderHost){
-      await this.engine.init();
-      if (new URLSearchParams(location.search).has('recovered')) {
-        const loaded = await this.loadPreset('spheres');
-        showToast('The interface restarted after its content process stopped. The interrupted import was not reopened.', 'error');
-        return loaded;
-      }
-      const bridgeWindow=window as Window & {mutracerInitialModel?:import('./NativeRenderHost').NativeModelFiles};
-      const initial=bridgeWindow.mutracerInitialModel;
-      if(initial){
-        delete bridgeWindow.mutracerInitialModel;
-        const source = await this.engine.modelSource(initial);
-        return this.load(source.mainPath.split('/').pop()!, (progress, signal) => this.loadSource(source, progress, signal),
-          {presetId:null,credit:null,sourceUrl:null});
-      }
+    const initial = await this.host.takeInitialModel();
+    if (initial?.kind === 'recovered') {
+      const loaded = await this.loadPreset('spheres');
+      showToast('The interface restarted after its content process stopped. The interrupted import was not reopened.', 'error');
+      return loaded;
+    }
+    if (initial?.kind === 'model') {
+      return this.load(
+        initial.source.mainPath.split('/').pop()!,
+        (progress, signal) => this.loadSource(initial.source, progress, signal),
+        { presetId: null, credit: null, sourceUrl: null }
+      );
     }
     const token = ++this.loadToken;
-    const host = this.engine;
-    const cached = await readModelCache(host instanceof NativeRenderHost ? path => host.modelSource(path) : undefined);
+    const cached = await readModelCache(this.host.cachePathResolver());
     if (token !== this.loadToken) return;
     this.bareLink = !!presetId && !Object.keys(this.initialURLSettings ?? {}).length;
     this.cachedPresetId = cached?.meta.presetId ?? null;
@@ -470,9 +460,8 @@ export class WebEngine implements ViewerEngine {
   }
 
   private loadSource(source: import('./loadModel').ModelSource, progress: import('./loadModel').LoadProgress, signal: AbortSignal) {
-    return this.engine instanceof NativeRenderHost && source.hostPath
-      ? this.engine.loadHostModel(source,progress,signal)
-      : loadModelFromSource(source,progress,signal,this.modelBackend);
+    return this.host.loadHostModel(source, progress, signal)
+      ?? loadModelFromSource(source, progress, signal, this.modelBackend);
   }
 
   private modelBackend = async () => this.engine.backend ?? (await this.engine.init()).backend;
@@ -862,7 +851,7 @@ export class WebEngine implements ViewerEngine {
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
     this.handoff.settingsChanged();
     const r = this.final, display = this.engine.display;
-    if (this.engine instanceof NativeRenderHost && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
+    if (this.host.isNative && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
       const azimuth = THREE.MathUtils.degToRad(s.nativeKeyAzimuth), elevation = THREE.MathUtils.degToRad(s.nativeKeyElevation);
       this.nativeKey.visible = s.nativeKeyEnabled;
       this.nativeKey.intensity = s.nativeKeyIntensity;
@@ -968,7 +957,7 @@ export class WebEngine implements ViewerEngine {
   private async updateDenoiser() {
     if (this.disposed || !this.engine.backend) return;
     const token = ++this.denoiserUpdateToken;
-    const final = getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, false, this.engine instanceof NativeRenderHost);
+    const final = getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, false, this.host.isNative);
     const preview = this.settings.previewEnabled ? getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, true) : null;
     set({ oidnLoading: final?.type === 'oidn' || preview?.type === 'oidn' });
     const results = await Promise.allSettled([
@@ -987,6 +976,28 @@ export class WebEngine implements ViewerEngine {
     return this.settings.projection === 'orthographic' ? this.orthographicCamera : this.perspectiveCamera;
   }
 
+  private bindHostViewport() {
+    this.host.bindViewport(this.controls, {
+      onOpenModel: (path) => { void this.loadHostPath(path); },
+      onResize: () => { this.needsResize = true; },
+      onViewportClick: (x, y) => {
+        if (get().pickingFocus) { set({ pickingFocus: false }); this.pickFocus(x, y); }
+        else void this.pickAt(x, y, ++this.pickRequest);
+      },
+      onCamera: (matrix, target, zoom) => {
+        this.beginOrbit();
+        this.camera.matrix.fromArray(matrix);
+        this.camera.matrix.decompose(this.camera.position, this.camera.quaternion, this.camera.scale);
+        this.camera.zoom = zoom;
+        this.camera.updateProjectionMatrix();
+        this.camera.updateMatrixWorld(true);
+        this.controls.target.fromArray(target);
+        this.scheduleCameraSave();
+        this.requestAutofocus();
+      }
+    });
+  }
+
   /**
    * Hands the orbit controls from `from` to the camera of the current
    * projection. The orthographic view keeps the size of the perspective
@@ -999,15 +1010,7 @@ export class WebEngine implements ViewerEngine {
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = true;
-    if(this.engine instanceof NativeRenderHost){
-      this.controls.disconnect();
-      this.engine.onResize=()=>{this.needsResize=true;};
-      this.engine.onViewportClick=(x,y)=>{if(get().pickingFocus){set({pickingFocus:false});this.pickFocus(x,y);}else void this.pickAt(x,y,++this.pickRequest);};
-      this.engine.onCamera=(matrix,target,zoom)=>{
-        this.beginOrbit();this.camera.matrix.fromArray(matrix);this.camera.matrix.decompose(this.camera.position,this.camera.quaternion,this.camera.scale);this.camera.zoom=zoom;this.camera.updateProjectionMatrix();this.camera.updateMatrixWorld(true);
-        this.controls.target.fromArray(target);this.scheduleCameraSave();this.requestAutofocus();
-      };
-    }
+    this.bindHostViewport();
 
     const target = this.controls.target;
     const direction = from.position.clone().sub(target);
@@ -1038,8 +1041,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private viewAspect() {
-    if(this.engine instanceof NativeRenderHost&&this.engine.nativeSize)return this.engine.nativeSize[0]/Math.max(1,this.engine.nativeSize[1]);
-    return this.canvas.clientWidth / Math.max(1, this.canvas.clientHeight);
+    return this.host.viewAspect(this.canvas);
   }
 
   private scheduleCameraSave = () => {
@@ -1088,15 +1090,7 @@ export class WebEngine implements ViewerEngine {
     this.controls.enableDamping = false;
     this.controls.update();
     this.controls.enableDamping = true;
-    if(this.engine instanceof NativeRenderHost){
-      this.controls.disconnect();
-      this.engine.onResize=()=>{this.needsResize=true;};
-      this.engine.onViewportClick=(x,y)=>{if(get().pickingFocus){set({pickingFocus:false});this.pickFocus(x,y);}else void this.pickAt(x,y,++this.pickRequest);};
-      this.engine.onCamera=(matrix,target,zoom)=>{
-        this.beginOrbit();this.camera.matrix.fromArray(matrix);this.camera.matrix.decompose(this.camera.position,this.camera.quaternion,this.camera.scale);this.camera.zoom=zoom;this.camera.updateProjectionMatrix();this.camera.updateMatrixWorld(true);
-        this.controls.target.fromArray(target);this.scheduleCameraSave();this.requestAutofocus();
-      };
-    }
+    this.bindHostViewport();
     this.controls.autoRotate = this.settings.autoRotate;
     this.needsResize = true;
     return true;
@@ -1780,6 +1774,11 @@ export class WebEngine implements ViewerEngine {
 
   // ----------------------------------------------------------------- export
 
+  private exportFileName(samples: number, extension: 'png' | 'exr', suffix?: string) {
+    const base = (get().model?.name ?? 'mutracer').replace(/\.[^.]+$/, '');
+    return `mutracer-${base}${suffix ? `-${suffix}` : ''}-${samples}spp.${extension}`;
+  }
+
   /** Downloads the displayed viewport at its current size without restarting accumulation. */
   async downloadViewportImage(format: ExportFormat = 'png') {
     if (this.exporting) return;
@@ -1787,6 +1786,14 @@ export class WebEngine implements ViewerEngine {
       const render = this.displayed ?? this.final;
       const samples = format === 'exr' ? render.samples : this.displaySamples(render);
       if (samples === 0) throw new Error('The viewport has not rendered an image yet');
+      if (format === 'png') {
+        const name = this.exportFileName(samples, 'png', 'viewport');
+        const direct = this.host.saveTargetPng(render, name);
+        if (direct) {
+          if (await direct) showToast(`Saved ${name}`, 'success');
+          return;
+        }
+      }
       const blob = await this.captureImage(format === 'exr' ? EXR_MIME : 'image/png');
       this.downloadImage(blob, samples, 'viewport');
     } catch (error) {
@@ -1797,6 +1804,12 @@ export class WebEngine implements ViewerEngine {
   async exportImage(options: ExportOptions) {
     if (this.exporting) return;
     try {
+      if (options.format !== 'exr' && this.host.isNative) {
+        const name = this.exportFileName(options.samples, 'png');
+        const saved = await this.withExportRender(options, false, (image) => this.host.saveTargetPng(image, name)!);
+        if (saved) showToast(`Saved ${name}`, 'success');
+        return;
+      }
       const blob = await this.renderImage(options);
       this.downloadImage(blob, options.samples);
     } catch (error) {
@@ -1805,20 +1818,14 @@ export class WebEngine implements ViewerEngine {
   }
 
   private downloadImage(blob: Blob, samples: number, suffix?: string) {
-    const base = (get().model?.name ?? 'mutracer').replace(/\.[^.]+$/, '');
     const extension = blob.type === EXR_MIME ? 'exr' : 'png';
-    const name = `mutracer-${base}${suffix ? `-${suffix}` : ''}-${samples}spp.${extension}`;
-    if(this.engine instanceof NativeRenderHost){
-      const host=this.engine;
-      void blob.arrayBuffer().then(buffer=>host.upload(new Uint8Array(buffer))).then(payload=>host.transport.request<boolean>('save',{blob:payload,name})).then(saved=>{if(saved)showToast(`Saved ${name}`,'success');}).catch(error=>showToast(error.message,'error'));
-      return;
-    }
-    const link = document.createElement('a');link.download=name;
-    const url = URL.createObjectURL(blob);
-    link.href = url;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    showToast(`Saved ${link.download}`, 'success');
+    const name = this.exportFileName(samples, extension, suffix);
+    this.host.saveBlob(
+      blob,
+      name,
+      (savedName) => showToast(`Saved ${savedName}`, 'success'),
+      (message) => showToast(message, 'error')
+    );
   }
 
   captureImage(type = 'image/png', quality?: number): Promise<Blob> {
@@ -1827,10 +1834,8 @@ export class WebEngine implements ViewerEngine {
       : this.engine.display.toBlob(render, {type, quality});
   }
 
-  /** Renders an independent fixed-size image without resizing the viewport. */
-  async renderImage(options: ExportOptions, type = options.format === 'exr' ? EXR_MIME : 'image/png', quality?: number): Promise<Blob> {
+  private async withExportRender<T>(options: ExportOptions, exr: boolean, consume: (image: Render) => Promise<T>): Promise<T> {
     if (this.exporting) throw new Error('A render is already running');
-    const exr = type === EXR_MIME;
     this.frameTiming?.suspend();
     this.handoff.cancel();
     this.temporal?.reset();
@@ -1860,17 +1865,25 @@ export class WebEngine implements ViewerEngine {
       const clayCamera = this.lensCamera(camera, this.pull?.to ?? this.settings.focusDistance);
       await image.converge({samples: options.samples, camera: clayCamera, signal: this.exportAbort.signal, previewIntervalMs: 250,
         onProgress: ({stage, samples, targetSamples}) => set({export: {stage, samples, target: targetSamples}})});
-      if (exr) {
-        const blob = await exportExr(image, options.transparent);
-        this.exportAbort.signal.throwIfAborted();
-        return blob;
-      }
-      return await this.engine.display.toBlob(image, {type, quality});
+      return await consume(image);
     } finally {
       image?.dispose(); this.settings = get().settings; this.applyBackground();
       this.sync.update(); this.viewSync.update(); this.engine.update();
       this.exporting = false; this.configureUpscale(); this.exportAbort = null; set({export: null});
     }
+  }
+
+  /** Renders an independent fixed-size image without resizing the viewport. */
+  renderImage(options: ExportOptions, type = options.format === 'exr' ? EXR_MIME : 'image/png', quality?: number): Promise<Blob> {
+    const exr = type === EXR_MIME;
+    return this.withExportRender(options, exr, async (image) => {
+      if (exr) {
+        const blob = await exportExr(image, options.transparent);
+        this.exportAbort?.signal.throwIfAborted();
+        return blob;
+      }
+      return this.engine.display.toBlob(image, {type, quality});
+    });
   }
 
   cancelExport() {
@@ -1944,8 +1957,14 @@ export class WebEngine implements ViewerEngine {
 
   private resize() {
     this.needsResize = false;
-    if(this.engine instanceof NativeRenderHost&&this.engine.nativeSize){
-      const [width,height]=this.engine.nativeSize;this.engine.display.setSize(width,height);this.final.resolutionScale=renderResolutionScale(this.settings,height);this.configureUpscale();setAspect(this.activeCamera(),width/Math.max(1,height));return;
+    const nativeSize = this.host.nativeSize();
+    if (nativeSize) {
+      const [width, height] = nativeSize;
+      this.engine.display.setSize(width, height);
+      this.final.resolutionScale = renderResolutionScale(this.settings, height);
+      this.configureUpscale();
+      setAspect(this.activeCamera(), width / Math.max(1, height));
+      return;
     }
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const frame = this.canvas.parentElement;
@@ -2021,7 +2040,7 @@ export class WebEngine implements ViewerEngine {
   private get temporalEnabled() {
     const s = this.settings;
     return s.temporalPreview && s.previewEnabled && s.output === 'final' &&
-      this.engine.backend === 'webgpu' && !(this.engine instanceof NativeRenderHost);
+      this.engine.backend === 'webgpu' && !this.host.isNative;
   }
 
   /** Whether temporal preview can render: enabled, and its history has not failed for the current shot. */
@@ -2031,7 +2050,7 @@ export class WebEngine implements ViewerEngine {
 
   private cutTemporalPreview() {
     this.temporal?.cut();
-    if (this.engine instanceof NativeRenderHost) this.engine.temporalCut++;
+    this.host.cutTemporalPreview();
   }
 
   /**

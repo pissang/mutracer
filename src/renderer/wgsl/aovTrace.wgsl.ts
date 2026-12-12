@@ -154,13 +154,13 @@ ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y
 ` : ''}  let uv = (vec2f(${cameraWindow ? 'rasterPixel(id.xy)' : 'id.xy'}) + 0.5) / ${cameraWindow ? 'rasterSize(vec2f(size))' : 'vec2f(size)'};
   let ray = initCameraRay(uv${previewJitter ? ' + select(vec2f(0.), rtUniform.jitter, hasPreviewJitter())' : ''});
   var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
-  if (!aovSurface(ray, &si, &material)) { return; }
+  if (!aovSurface(ray, &si, &material)) {${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''} return; }
   if (AOV_PRIMARY) {
     let depth = max(dot(si.position-cameraUniform.viewInv[3].xyz, -normalize(cameraUniform.viewInv[2].xyz)), 0.0);
     aovCenter[primaryIndex] = AovCenter(bitcast<vec4u>(vec4f(si.normal, depth)), vec4f(si.position, ${reflections ? 'aovDielectricGloss(ray, si, material)' : '1.0'}));
   }
 ${centerMaterial ? `  if ((aovParameters.w & 0x80000000u) != 0u) {
-    // Geometry-only pilots use material data from the very same center hit.
+    // Center-material callers reuse material/hit data from this center trace.
     aovAccum[index].depthRoughness = vec4f(0.0, material.specularRoughness, material.baseMetalness, 0.0);
     aovAccum[index].position = vec4f(si.position, 1.0);
   }

@@ -21,7 +21,7 @@ declare global {
         mutracerNativeReceive?: (reply: NativeReply) => void;
     }
 }
-import { bindNativeDeviceChange, bindNativeWindowAction, type NativeCapabilities } from './nativeCapabilities';
+import { bindNativeDeviceChange, bindNativeViewportSync, bindNativeWindowAction, type NativeCapabilities } from './nativeCapabilities';
 export interface NativeModelFiles {
     hostPath: string;
     files: { path: string; blob: string; size: number; lastModified: number }[];
@@ -96,7 +96,10 @@ export class NativeRenderHost extends Engine {
         if (!window.ipc)
             throw new Error('Native IPC unavailable');
         this.transport = new NativeTransport(message => window.ipc!.postMessage(message), (name, value) => this.receive(name, value));
-        window.mutracerNativeReceive = reply => this.transport.receive(reply);
+        const receive = (reply: NativeReply) => this.transport.receive(reply);
+        window.mutracerNativeReceive = receive;
+        // A newer host may own the global receiver by the time this one is disposed.
+        this.off.push(() => { if (window.mutracerNativeReceive === receive) delete window.mutracerNativeReceive; });
         this.display.toBlob = async (render, options) => {
             await this.flush();
             const { blob } = await this.transport.request<{
@@ -113,16 +116,36 @@ export class NativeRenderHost extends Engine {
             return new Promise<Blob>((resolve, reject) => out.toBlob(value => value ? resolve(value) : reject(Error('Image encoding failed')), options.type, options.quality));
         };
         this.display.addPostProcess = () => { this.upscale = true; return () => { this.upscale = false; }; };
-        const bounds = () => { const r = canvas.getBoundingClientRect(); this.command('viewport', { x: r.x, y: r.y, width: r.width, height: r.height, dpr: devicePixelRatio }); };
-        const observer = new ResizeObserver(bounds);
-        observer.observe(canvas);
-        // A docking move need not resize the canvas.
         let oldBounds = '';
-        const timer = setInterval(() => { const r = canvas.getBoundingClientRect(), key = JSON.stringify([r.x, r.y, r.width, r.height, devicePixelRatio]); if (key !== oldBounds) {
+        const bounds = () => {
+            const r = canvas.getBoundingClientRect();
+            const key = `${r.x},${r.y},${r.width},${r.height},${devicePixelRatio}`;
+            if (key === oldBounds) return;
             oldBounds = key;
-            bounds();
-        } }, 500);
-        this.off.push(() => { observer.disconnect(); clearInterval(timer); });
+            this.command('viewport', { x: r.x, y: r.y, width: r.width, height: r.height, dpr: devicePixelRatio });
+        };
+        let boundsFrame = 0;
+        const scheduleBounds = () => {
+            if (typeof requestAnimationFrame !== 'function') { bounds(); return; }
+            if (boundsFrame) return;
+            boundsFrame = requestAnimationFrame(() => { boundsFrame = 0; bounds(); });
+        };
+        const observer = new ResizeObserver(scheduleBounds);
+        observer.observe(canvas);
+        if (typeof Element !== 'undefined' && typeof document !== 'undefined' && document.documentElement instanceof Element)
+            observer.observe(document.documentElement);
+        const onWindowResize = () => scheduleBounds();
+        window.addEventListener?.('resize', onWindowResize);
+        const unbindViewportSync = bindNativeViewportSync(scheduleBounds);
+        // Notifications cover known layout changes; the poll catches moves no observer reports.
+        const poll = setInterval(bounds, 500);
+        this.off.push(() => {
+            observer.disconnect();
+            window.removeEventListener?.('resize', onWindowResize);
+            unbindViewportSync();
+            clearInterval(poll);
+            if (boundsFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(boundsFrame);
+        });
         let held = false;
         const pointer = (op: number, e: PointerEvent) => window.ipc!.postMessage(pointerPacket(op, e.clientX, e.clientY, e.button, e.shiftKey ? 1 : 0));
         const down = (e: PointerEvent) => { if (e.button > 2)
@@ -144,8 +167,10 @@ export class NativeRenderHost extends Engine {
         canvas.addEventListener('contextmenu', contextMenu);
         this.off.push(() => canvas.removeEventListener('contextmenu', contextMenu));
         this.off.push(() => { canvas.removeEventListener('pointerdown', down); canvas.removeEventListener('pointermove', move); canvas.removeEventListener('pointerup', up); canvas.removeEventListener('pointercancel', up); canvas.removeEventListener('lostpointercapture', up); canvas.removeEventListener('wheel', wheel); });
-        this.off.push(useViewer.subscribe((state, prev) => { if (state.paused !== prev.paused)
-            this.command('pause', { paused: state.paused }); }));
+        this.off.push(useViewer.subscribe((state, prev) => {
+            if (state.paused !== prev.paused) this.command('pause', { paused: state.paused });
+            if (state.ui !== prev.ui || state.settings?.outputAspect !== prev.settings?.outputAspect) scheduleBounds();
+        }));
     }
     private receive(name: string, value: unknown) {
         if (name === 'state') {
@@ -229,14 +254,14 @@ export class NativeRenderHost extends Engine {
             if (capabilities.frameless) ds.nativeFrameless = 'true';
             if (capabilities.maximized) ds.nativeMaximized = 'true';
             if (capabilities.fullscreen) ds.nativeFullscreen = 'true';
-            bindNativeDeviceChange(options => this.transport.request('device', options));
-            bindNativeWindowAction(action => {
+            this.off.push(bindNativeDeviceChange(options => this.transport.request('device', options)));
+            this.off.push(bindNativeWindowAction(action => {
                 if (action.type === 'drag') return this.transport.request('windowDrag');
                 if (action.type === 'minimize') return this.transport.request('windowMinimize');
                 if (action.type === 'toggleMaximize') return this.transport.request('windowToggleMaximize');
                 if (action.type === 'close') return this.transport.request('windowClose');
                 return this.transport.request('windowResize', { direction: action.direction });
-            });
+            }));
             this.remoteInfo = { backend: 'webgpu', adapterName: capabilities.adapterName, limits: { maxTextureDimension2D: capabilities.maxImageDimension, maxTextureArrayLayers: 256 } };
             return this.remoteInfo;
         });
@@ -374,6 +399,10 @@ export class NativeRenderHost extends Engine {
     }
     async flush() { await this.init(); await this.updating; this.update(); await this.updating; if (this.syncError)
         throw this.syncError; }
+    async saveTargetImage(render: NativeRender, name: string): Promise<boolean> {
+        await this.flush();
+        return this.transport.request<boolean>('saveTarget', { target: render.id, name });
+    }
     override getDiagnostics() { return this.nativeDiagnostics; }
     override async waitForMaterialGraphs(options?: WaitForMaterialGraphsOptions): Promise<Awaited<ReturnType<Engine['waitForMaterialGraphs']>>> {
         await this.flush();
@@ -394,7 +423,7 @@ export class NativeRenderHost extends Engine {
     override async readDepthSamples(area?: DepthSampleArea) { await this.flush(); const values = await this.transport.request<number[] | null>('depth', area); return values ? new Float32Array(values) : undefined; }
     override async _pick(x: number, y: number) { await this.flush(); const result = await this.transport.request<Awaited<ReturnType<Engine['_pick']>> | 'unavailable'>('pick', { x, y }); return result === 'unavailable' ? undefined : result; }
     override dispose() { if (this.stopped)
-        return; this.stopped = true; this.off.forEach(off => off()); bindNativeDeviceChange(undefined); this.transport.dispose(); delete window.mutracerNativeReceive; super.dispose(); }
+        return; this.stopped = true; this.off.forEach(off => off()); this.transport.dispose(); super.dispose(); }
 }
 export class NativeRender extends Render {
     readonly id: number;

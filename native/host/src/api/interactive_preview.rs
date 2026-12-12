@@ -21,9 +21,12 @@ pub(super) struct Preview {
     history: Option<History>,
     kernels: Option<Kernels>,
     scene: Option<Scene>,
+    revisions_generation: u64,
     frames: u32,
     pending: Option<u64>,
     accepted_generation: Option<u64>,
+    retained_pending: Option<usize>,
+    retained_published: usize,
     failed_size: Option<[u32; 2]>,
 }
 
@@ -69,6 +72,9 @@ impl Preview {
         if let Some(generation) = self.pending.take() {
             self.frames = self.frames.checked_add(1).unwrap_or(0);
             self.accepted_generation = Some(generation);
+            if let Some(slot) = self.retained_pending.take() {
+                self.retained_published = slot;
+            }
         }
     }
 
@@ -94,7 +100,12 @@ impl Preview {
         self.failed_size = Some(size);
     }
 
-    pub fn submit(&mut self, gpu: &GpuDevice, frame: Frame<'_>) -> Result<[wgpu::Buffer; 3]> {
+    pub fn submit(
+        &mut self,
+        gpu: &GpuDevice,
+        frame: Frame<'_>,
+        copy_retained: bool,
+    ) -> Result<([wgpu::Buffer; 3], Option<wgpu::Buffer>)> {
         let changed = self
             .scene
             .as_ref()
@@ -107,6 +118,9 @@ impl Preview {
                     || has_emission_step(&s.emissions, &emissions)
             }) {
                 self.invalidate();
+            }
+            if self.scene.as_ref().is_none_or(|s| s.materials != materials) {
+                self.revisions_generation = self.revisions_generation.wrapping_add(1).max(1);
             }
             self.scene = Some(Scene {
                 descriptor: Arc::downgrade(frame.scene),
@@ -126,15 +140,33 @@ impl Preview {
         }
         let history = self.history.as_mut().unwrap();
         let generation = frame.aov.generation;
+        // The last accepted image stays readable while this frame runs, so
+        // copy into the other retained buffer.
+        let retained = copy_retained.then_some(1 - self.retained_published);
+        self.retained_pending = retained;
+        if let Some(slot) = retained.filter(|&slot| history.retained[slot].is_none()) {
+            // Only frames shown without OIDN read these, so allocate on first use.
+            let oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let created = buffer(&gpu.device, history.output.size());
+            if let Some(error) = pollster::block_on(oom.pop()) {
+                return Err(error.to_string().into());
+            }
+            history.retained[slot] = Some(created);
+        }
         history.submit(
             gpu,
             self.kernels.as_ref().unwrap(),
             self.frames,
             frame,
             revisions,
+            self.revisions_generation,
+            retained,
         );
         self.pending = Some(generation);
-        Ok(history.packed.clone())
+        Ok((
+            history.packed.clone(),
+            retained.and_then(|slot| history.retained[slot].clone()),
+        ))
     }
 }
 
@@ -202,10 +234,18 @@ struct History {
     recursive: [wgpu::Buffer; 2],
     albedo_history: wgpu::Buffer,
     packed: [wgpu::Buffer; 3],
+    retained: [Option<wgpu::Buffer>; 2],
     revisions: wgpu::Buffer,
+    revisions_generation: u64,
     capture_params: wgpu::Buffer,
     window_params: [wgpu::Buffer; 2],
     pack_params: wgpu::Buffer,
+    capture_bindings: [Option<([wgpu::Buffer; 4], wgpu::BindGroup)>; 2],
+    capture_slot: usize,
+    guides_bindings: [Option<([wgpu::Buffer; 4], wgpu::BindGroup)>; 2],
+    guides_slot: usize,
+    window_bindings: [[Option<wgpu::BindGroup>; 2]; 2],
+    pack_binding: Option<wgpu::BindGroup>,
 }
 impl History {
     fn new(gpu: &GpuDevice, size: [u32; 2]) -> Result<Self> {
@@ -262,10 +302,18 @@ impl History {
             recursive: std::array::from_fn(|_| buffer(device, bytes)),
             albedo_history: buffer(device, bytes),
             packed: std::array::from_fn(|_| buffer(device, bytes)),
+            retained: [None, None],
             revisions: buffer(device, 8),
+            revisions_generation: 0,
             capture_params: uniform_buffer(device, 24),
             window_params: std::array::from_fn(|_| uniform_buffer(device, 48)),
             pack_params: uniform_buffer(device, 16),
+            capture_bindings: Default::default(),
+            capture_slot: 0,
+            guides_bindings: Default::default(),
+            guides_slot: 0,
+            window_bindings: Default::default(),
+            pack_binding: None,
         };
         if let Some(error) = pollster::block_on(oom.pop()) {
             return Err(error.to_string().into());
@@ -280,6 +328,8 @@ impl History {
         index: u32,
         frame: Frame<'_>,
         revisions: &[[u32; 2]],
+        revisions_generation: u64,
+        retained: Option<usize>,
     ) {
         let [w, h] = self.size;
         let slot = index % SLOTS;
@@ -287,12 +337,17 @@ impl History {
         let [raw, albedo, normal] = frame.inputs;
         let (center, aov) = frame.aov.temporal_records();
         let revision_bytes = bytemuck::cast_slice(revisions);
-        if self.revisions.size() < revision_bytes.len() as u64 {
+        let grew_revisions = self.revisions.size() < revision_bytes.len() as u64;
+        if grew_revisions {
             self.revisions = buffer(&gpu.device, revision_bytes.len() as u64);
+            self.guides_bindings = Default::default();
         }
-        if !revision_bytes.is_empty() {
+        if !revision_bytes.is_empty()
+            && (grew_revisions || self.revisions_generation != revisions_generation)
+        {
             gpu.queue.write_buffer(&self.revisions, 0, revision_bytes);
         }
+        self.revisions_generation = revisions_generation;
         gpu.queue.write_buffer(
             &self.cameras,
             u64::from(slot) * 80,
@@ -305,60 +360,69 @@ impl History {
             Some(OVERFLOW_BYTES),
         );
         let image = wgpu::BindingResource::TextureView;
-        let mut dispatch = |pipeline: &wgpu::ComputePipeline,
-                            uniform: &wgpu::Buffer,
-                            params: &[u32],
-                            resources: &[wgpu::BindingResource<'_>]| {
-            gpu.queue
-                .write_buffer(uniform, 0, bytemuck::cast_slice(params));
-            let entries = std::iter::once(uniform.as_entire_binding())
-                .chain(resources.iter().cloned())
-                .enumerate()
-                .map(|(binding, resource)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource,
-                })
-                .collect::<Vec<_>>();
-            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(LABEL),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries: &entries,
-            });
+        let encode = |encoder: &mut wgpu::CommandEncoder,
+                      pipeline: &wgpu::ComputePipeline,
+                      group: &wgpu::BindGroup| {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);
         };
         let capture = [w, h, slot, 1, 0, revisions.len() as u32];
-        dispatch(
-            &kernels.capture,
-            &self.capture_params,
-            &capture,
-            &[
-                center.as_entire_binding(),
-                aov.as_entire_binding(),
-                albedo.as_entire_binding(),
-                raw.as_entire_binding(),
-                image(&self.surface),
-                image(&self.hdr),
-                image(&self.motion),
-                self.overflow.as_entire_binding(),
-                image(&self.material),
-            ],
+        gpu.queue
+            .write_buffer(&self.capture_params, 0, bytemuck::cast_slice(&capture));
+        let capture_key = [center.clone(), aov.clone(), albedo.clone(), raw.clone()];
+        let capture_group = cached_group(
+            &mut self.capture_bindings,
+            &mut self.capture_slot,
+            capture_key,
+            || {
+                bind_group(
+                    &gpu.device,
+                    &kernels.capture,
+                    &self.capture_params,
+                    &[
+                        center.as_entire_binding(),
+                        aov.as_entire_binding(),
+                        albedo.as_entire_binding(),
+                        raw.as_entire_binding(),
+                        image(&self.surface),
+                        image(&self.hdr),
+                        image(&self.motion),
+                        self.overflow.as_entire_binding(),
+                        image(&self.material),
+                    ],
+                )
+            },
         );
-        dispatch(
-            &kernels.guides,
-            &self.capture_params,
-            &capture,
-            &[
-                center.as_entire_binding(),
-                self.revisions.as_entire_binding(),
-                albedo.as_entire_binding(),
-                normal.as_entire_binding(),
-                image(&self.ids),
-                image(&self.guides),
-            ],
+        encode(&mut encoder, &kernels.capture, capture_group);
+        let guides_key = [
+            center.clone(),
+            self.revisions.clone(),
+            albedo.clone(),
+            normal.clone(),
+        ];
+        let guides_group = cached_group(
+            &mut self.guides_bindings,
+            &mut self.guides_slot,
+            guides_key,
+            || {
+                bind_group(
+                    &gpu.device,
+                    &kernels.guides,
+                    &self.capture_params,
+                    &[
+                        center.as_entire_binding(),
+                        self.revisions.as_entire_binding(),
+                        albedo.as_entire_binding(),
+                        normal.as_entire_binding(),
+                        image(&self.ids),
+                        image(&self.guides),
+                    ],
+                )
+            },
         );
+        encode(&mut encoder, &kernels.guides, guides_group);
         let neighbors = index.min(2);
         for (stage, distance) in [(0, neighbors.min(1)), (1, 2)]
             .into_iter()
@@ -380,44 +444,99 @@ impl History {
                 bank as u32,
                 0,
             ];
-            dispatch(
-                &kernels.window,
-                &self.window_params[stage as usize],
-                &params,
+            let uniform = &self.window_params[stage as usize];
+            gpu.queue
+                .write_buffer(uniform, 0, bytemuck::cast_slice(&params));
+            let window_group =
+                self.window_bindings[stage as usize][bank].get_or_insert_with(|| {
+                    bind_group(
+                        &gpu.device,
+                        &kernels.window,
+                        uniform,
+                        &[
+                            image(&self.surface),
+                            image(&self.ids),
+                            image(&self.hdr),
+                            self.cameras.as_entire_binding(),
+                            self.total.as_entire_binding(),
+                            self.output.as_entire_binding(),
+                            self.overflow.as_entire_binding(),
+                            self.rejects.as_entire_binding(),
+                            image(&self.motion),
+                            image(&self.material),
+                            self.recursive[1 - bank].as_entire_binding(),
+                            self.recursive[bank].as_entire_binding(),
+                            image(&self.guides),
+                            self.albedo_history.as_entire_binding(),
+                        ],
+                    )
+                });
+            encode(&mut encoder, &kernels.window, window_group);
+        }
+        let pack_params = [w, h, 1, bank as u32];
+        gpu.queue
+            .write_buffer(&self.pack_params, 0, bytemuck::cast_slice(&pack_params));
+        let [color, albedo, normal] = &self.packed;
+        let pack_group = self.pack_binding.get_or_insert_with(|| {
+            bind_group(
+                &gpu.device,
+                &kernels.pack,
+                &self.pack_params,
                 &[
-                    image(&self.surface),
-                    image(&self.ids),
-                    image(&self.hdr),
-                    self.cameras.as_entire_binding(),
-                    self.total.as_entire_binding(),
                     self.output.as_entire_binding(),
-                    self.overflow.as_entire_binding(),
-                    self.rejects.as_entire_binding(),
-                    image(&self.motion),
-                    image(&self.material),
-                    self.recursive[1 - bank].as_entire_binding(),
-                    self.recursive[bank].as_entire_binding(),
                     image(&self.guides),
+                    color.as_entire_binding(),
+                    albedo.as_entire_binding(),
+                    normal.as_entire_binding(),
                     self.albedo_history.as_entire_binding(),
                 ],
-            );
+            )
+        });
+        encode(&mut encoder, &kernels.pack, pack_group);
+        if let Some(retained) = retained.and_then(|slot| self.retained[slot].as_ref()) {
+            encoder.copy_buffer_to_buffer(&self.packed[0], 0, retained, 0, retained.size());
         }
-        let [color, albedo, normal] = &self.packed;
-        dispatch(
-            &kernels.pack,
-            &self.pack_params,
-            &[w, h, 1, bank as u32],
-            &[
-                self.output.as_entire_binding(),
-                image(&self.guides),
-                color.as_entire_binding(),
-                albedo.as_entire_binding(),
-                normal.as_entire_binding(),
-                self.albedo_history.as_entire_binding(),
-            ],
-        );
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+fn bind_group(
+    device: &wgpu::Device,
+    pipeline: &wgpu::ComputePipeline,
+    uniform: &wgpu::Buffer,
+    resources: &[wgpu::BindingResource<'_>],
+) -> wgpu::BindGroup {
+    let entries = std::iter::once(uniform.as_entire_binding())
+        .chain(resources.iter().cloned())
+        .enumerate()
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
+            binding: binding as u32,
+            resource,
+        })
+        .collect::<Vec<_>>();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(LABEL),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &entries,
+    })
+}
+
+fn cached_group<'a>(
+    slots: &'a mut [Option<([wgpu::Buffer; 4], wgpu::BindGroup)>; 2],
+    cursor: &mut usize,
+    key: [wgpu::Buffer; 4],
+    build: impl FnOnce() -> wgpu::BindGroup,
+) -> &'a wgpu::BindGroup {
+    if let Some(pos) = slots
+        .iter()
+        .position(|entry| entry.as_ref().is_some_and(|(k, _)| *k == key))
+    {
+        return &slots[pos].as_ref().unwrap().1;
+    }
+    let idx = *cursor % 2;
+    *cursor = idx ^ 1;
+    slots[idx] = Some((key, build()));
+    &slots[idx].as_ref().unwrap().1
 }
 
 fn buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {

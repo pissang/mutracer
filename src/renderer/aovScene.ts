@@ -1,5 +1,6 @@
 import {mat4} from '../math.js';
 import type Camera from '../scene/Camera.js';
+import type {Mat4} from '../types.js';
 import type MeshState from '../scene/MeshState.js';
 import type MaterialState from '../scene/MaterialState.js';
 import type Geometry from '../scene/Geometry.js';
@@ -35,19 +36,40 @@ export function aovInstanceOrder(tlas: FlattendBVH): Uint32Array {
   if (order.length) visit(0);
   return order;
 }
+type AovCameraFrame = Required<Pick<AovFrameSnapshot, 'viewProjection' | 'cameraEye' | 'cameraForward'>>;
+/** View-projection, eye and forward direction of an AOV frame. */
+export function aovCameraFrame(camera: Camera, projectionMatrix: Mat4): AovCameraFrame {
+  const viewProjection = new Float32Array(16), view = mat4.create();
+  mat4.invert(view, camera.transform);
+  mat4.mul(viewProjection, projectionMatrix, view);
+  const t = camera.transform, length = Math.hypot(t[8], t[9], t[10]);
+  return {viewProjection, cameraEye: new Float32Array([t[12], t[13], t[14], 1]),
+    cameraForward: new Float32Array([-t[8] / length, -t[9] / length, -t[10] / length, 0])};
+}
+/**
+ * Writes the camera words of an AOV scene packet: the previous view-projection
+ * and camera, the projection hash, and the current view-projection and camera.
+ * Every other packet word is independent of the camera.
+ */
+export function writeAovCamera(words: Uint32Array, frame: AovCameraFrame, projectionMatrix: Mat4,
+  previous?: Pick<AovFrameSnapshot, 'viewProjection' | 'cameraEye' | 'cameraForward'>) {
+  const floats = new Float32Array(words.buffer, words.byteOffset, words.length);
+  floats.fill(0, 0, 16); floats.fill(0, 44, 52);
+  if (previous) floats.set(previous.viewProjection);
+  let projectionHash = 2166136261;
+  for (const word of new Uint32Array(new Float32Array(Array.from(projectionMatrix)).buffer)) projectionHash = Math.imul(projectionHash ^ word, 16777619) >>> 0;
+  words[18] = projectionHash;
+  floats.set(frame.viewProjection, 20);
+  floats.set(frame.cameraEye, 36); floats.set(frame.cameraForward, 40);
+  if (previous?.cameraEye && previous.cameraForward) { floats.set(previous.cameraEye, 44); floats.set(previous.cameraForward, 48); }
+}
 export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: Camera,
   width: number, height: number, history: AovHistory, primitiveIds?: Uint32Array, includePrimitives = true, projectionMatrix = camera.getProjectionMatrix(width / height)): {words: Uint32Array; frame: AovFrameSnapshot} {
   const order = aovInstanceOrder(tlas);
   const instances = source.instances;
   const geometryVersions = history.captureDeformation ? new Map(source.geometries.map(g => [geometryId(g), g.version])) : undefined;
   const geometryPositions = history.captureDeformation ? new Map(source.geometries.map(g => [geometryId(g), g.position.array])) : undefined;
-  const frame: AovFrameSnapshot = {width, height, viewProjection: new Float32Array(16), instances: [], geometryPositions, geometryVersions};
-  const view = mat4.create(); mat4.invert(view, camera.transform);
-  mat4.mul(frame.viewProjection, projectionMatrix, view);
-  const eye = new Float32Array([camera.transform[12],camera.transform[13],camera.transform[14],1]);
-  const length = Math.hypot(camera.transform[8],camera.transform[9],camera.transform[10]);
-  const forward = new Float32Array([-camera.transform[8]/length,-camera.transform[9]/length,-camera.transform[10]/length,0]);
-  frame.cameraEye=eye; frame.cameraForward=forward;
+  const frame: AovFrameSnapshot = {width, height, ...aovCameraFrame(camera, projectionMatrix), instances: [], geometryPositions, geometryVersions};
   const records: AovInstanceSnapshot[] = [];
   for (let gpuIndex = 0; gpuIndex < order.length; gpuIndex++) {
     const index = order[gpuIndex];
@@ -77,16 +99,8 @@ export function packAovScene(source: AovSceneSource, tlas: FlattendBVH, camera: 
     snapshotWords += geometry.position.array.length;
   }
   const words = new Uint32Array(primitiveOffset + primitiveTailWords + snapshotWords), floats = new Float32Array(words.buffer);
-  const previous = history.previous(frame);
-  if (previous) floats.set(previous.viewProjection);
   words[16] = materialOffset; words[17] = primitiveOffset;
-  const projection = new Float32Array(Array.from(projectionMatrix));
-  let projectionHash=2166136261;
-  for (const word of new Uint32Array(projection.buffer)) projectionHash=Math.imul(projectionHash^word,16777619)>>>0;
-  words[18]=projectionHash;
-  floats.set(frame.viewProjection,20);
-  floats.set(eye,36);floats.set(forward,40);
-  if(previous?.cameraEye && previous.cameraForward){floats.set(previous.cameraEye,44);floats.set(previous.cameraForward,48);}
+  writeAovCamera(words, frame as AovCameraFrame, projectionMatrix, history.previous(frame));
   const objectIds = new Set<number>();
   for (const binding of source.instanceBindings) {
     const id = validateAovId(binding.mesh.aovId);

@@ -62,3 +62,7 @@ path = "diagnostics/gpu-availability.rs"
 [[bin]]
 name = "ray-query-probe"
 path = "diagnostics/ray-query-probe.rs"
+
+[[example]]
+name = "orbit-perf"
+required-features = ["viewer-support"]

@@ -35,10 +35,16 @@ let change: ((options: {
     backend?: 'hardware' | 'software';
 }) => Promise<void>) | undefined;
 let windowControl: ((action: NativeWindowAction) => Promise<void>) | undefined;
-export function bindNativeDeviceChange(callback: typeof change) { change = callback; }
+const viewportSyncs = new Set<() => void>();
+/** Registers the live host's device change; the returned function clears it only while it is still registered. */
+export function bindNativeDeviceChange(callback: NonNullable<typeof change>) { change = callback; return () => { if (change === callback) change = undefined; }; }
 export function changeNativeDevice(options: {
     gpu?: string;
     backend?: 'hardware' | 'software';
 }) { return change?.(options); }
-export function bindNativeWindowAction(callback: typeof windowControl) { windowControl = callback; }
+/** Registers the live host's window actions; the returned function clears them only while they are still registered. */
+export function bindNativeWindowAction(callback: NonNullable<typeof windowControl>) { windowControl = callback; return () => { if (windowControl === callback) windowControl = undefined; }; }
 export function nativeWindowAction(action: NativeWindowAction) { return windowControl?.(action); }
+/** Registers a host for layout notifications; the returned function removes only that host. */
+export function bindNativeViewportSync(callback: () => void) { viewportSyncs.add(callback); return () => { viewportSyncs.delete(callback); }; }
+export function notifyNativeViewportLayout() { for (const sync of viewportSyncs) sync(); }
