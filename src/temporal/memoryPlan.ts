@@ -1,3 +1,4 @@
+import {stabilityBytes, stabilitySlots, tapBytes} from './stability.js';
 import {PREVIEW_TAA_PARAMS_BYTES} from '../renderer/previewTaaShader.js';
 import {DEFAULT_ATROUS_OPTIONS, type NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
@@ -8,6 +9,8 @@ export interface TemporalMemoryPlan {
   readonly historyRadius: Readonly<{min: number; max: number}>;
   readonly postRadius: number;
   readonly bytes: number;
+  /** Effective additional frames per side. Absent when stabilization is disabled. */
+  readonly stabilizationRadius?: number;
 }
 
 export interface TemporalMemoryLimits {
@@ -18,6 +21,7 @@ export interface TemporalMemoryLimits {
 }
 
 interface TemporalMemoryOptions extends NormalizedTemporalOptions {
+  /** @internal */ readonly _meshCount?: number;
   /** @internal */ readonly _accumulateInteractiveAlbedo?: boolean;
 }
 
@@ -100,7 +104,8 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   // Two history textures, one window sum, the extended center AOV and the beauty sum.
   const reflection = usesTemporalReflectionWindow(options) ? pixels * (24 * historySlots + 64) : 0;
   const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
-  return history + window + atrous + taa + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
+  const stability = options.stabilizationRadius ? stabilityBytes(pixels, options.stabilizationRadius, options._meshCount ?? 0) : 0;
+  return stability + history + window + atrous + taa + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
 
 const scales = [2, 4, 8] as const;
@@ -109,7 +114,7 @@ function gridScratchBytes(width: number, height: number) {
   return grids.reduce((sum, scale) => sum + ceilDiv(width, scale * 3) * ceilDiv(height, scale * 3) * 8, 0);
 }
 
-function layerLimits(width: number, height: number, options: NormalizedTemporalOptions, limits: TemporalMemoryLimits, materialCount: number, samples: number) {
+function layerLimits(width: number, height: number, options: TemporalMemoryOptions, limits: TemporalMemoryLimits, materialCount: number, samples: number) {
   if (width > limits.maxTextureDimension2D || height > limits.maxTextureDimension2D) return false;
   const history = temporalHistorySlots(options);
   const post = postHistorySlots(options);
@@ -121,7 +126,9 @@ function layerLimits(width: number, height: number, options: NormalizedTemporalO
     ceilDiv(width, scale * 3) * ceilDiv(height, scale * 3) * 8);
   const revisionTable = Math.max(8, materialCount * 8);
   const changedMaterialIds = options.postRadius > 0 ? post * Math.max(8, (materialCount + 1) * 4) : 0;
-  const buffers = [image, overflow, history * 80, image / 4, ceilDiv(pixels, 64) * 4, revisionTable, changedMaterialIds,
+  const slots = options.stabilizationRadius ? stabilitySlots(options.stabilizationRadius) : 0;
+  if (slots > limits.maxTextureArrayLayers) return false;
+  const buffers = [slots * tapBytes, slots ? Math.max(1, options._meshCount ?? 0) * 8 : 0, image, overflow, history * 80, image / 4, ceilDiv(pixels, 64) * 4, revisionTable, changedMaterialIds,
     ...(post ? grids : []), ...(usesTemporalReflectionWindow(options) ? [pixels * 96] : []),
     ...(usesReflectionEndpointEligibility(options, samples) ? [reflectionEndpointSlotBytes(pixels) * history] : [])];
   return buffers.every(size => Number.isSafeInteger(size) &&
@@ -130,14 +137,19 @@ function layerLimits(width: number, height: number, options: NormalizedTemporalO
 
 function candidates(options: TemporalMemoryOptions) {
   const seen = new Set<string>(), result: TemporalMemoryOptions[] = [];
+  let stabilizationRadius = options.stabilizationRadius;
   const add = (historyRadius: Readonly<{min: number; max: number}>, postRadius: number) => {
-    const key = `${historyRadius.min}:${historyRadius.max}:${postRadius}`;
+    const key = `${historyRadius.min}:${historyRadius.max}:${postRadius}:${stabilizationRadius}`;
     if (seen.has(key)) return;
     seen.add(key);
-    result.push({...options, historyRadius: Object.freeze({...historyRadius}), postRadius});
+    result.push({...options, stabilizationRadius, historyRadius: Object.freeze({...historyRadius}), postRadius});
   };
   let radius = options.historyRadius;
   add(radius, options.postRadius);
+  while (stabilizationRadius) {
+    stabilizationRadius = Math.floor(stabilizationRadius / 2) || undefined;
+    add(radius, options.postRadius);
+  }
   for (const maximum of [8, 4, 2]) {
     if (radius.max <= maximum) continue;
     const min = Math.min(radius.min, maximum);
@@ -160,7 +172,7 @@ export function planTemporalMemory(width: number, height: number, options: Tempo
     const bytes = estimateTemporalMemory(width, height, candidate, materialCount, samples);
     minimum = Math.min(minimum, bytes);
     if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount, samples) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
-      return Object.freeze({historyRadius: candidate.historyRadius, postRadius: candidate.postRadius, bytes});
+      return Object.freeze({...radii(candidate), bytes});
     }
   }
   if (!Number.isFinite(minimum)) minimum = 0;
@@ -171,6 +183,7 @@ export function nextTemporalMemoryPlan(width: number, height: number, options: T
   current: TemporalMemoryPlan, limits: TemporalMemoryLimits, materialCount=0, samples=0): TemporalMemoryPlan | undefined {
   const tiers = candidates(options);
   const index = tiers.findIndex(candidate => candidate.historyRadius.min === current.historyRadius.min &&
+    candidate.stabilizationRadius === current.stabilizationRadius &&
     candidate.historyRadius.max === current.historyRadius.max && candidate.postRadius === current.postRadius);
   if (index < 0) return undefined;
   for (const candidate of tiers.slice(index + 1)) {
@@ -178,12 +191,16 @@ export function nextTemporalMemoryPlan(width: number, height: number, options: T
     // Reducing the weight cap alone leaves the interactive allocations unchanged.
     if (options.mode === 'interactive' && bytes >= current.bytes) continue;
     if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount, samples) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
-      return Object.freeze({historyRadius: candidate.historyRadius, postRadius: candidate.postRadius, bytes});
+      return Object.freeze({...radii(candidate), bytes});
     }
   }
   return undefined;
 }
 
+function radii({historyRadius, postRadius, stabilizationRadius}: NormalizedTemporalOptions) {
+  return {historyRadius, postRadius, ...(stabilizationRadius ? {stabilizationRadius} : {})};
+}
+
 export function temporalMemoryTiers(options: NormalizedTemporalOptions) {
-  return candidates(options).map(candidate => ({historyRadius: candidate.historyRadius, postRadius: candidate.postRadius}));
+  return candidates(options).map(radii);
 }

@@ -1,3 +1,4 @@
+import {lightingConfidenceWGSL} from './temporalLightingShader.js';
 import {reflectionWindowWGSL} from './temporalReflectionShader.js';
 import {temporalMaterialWGSL, temporalMetadataWGSL, temporalOverflowWGSL, temporalRadianceWGSL} from './temporalKernels.js';
 
@@ -244,55 +245,6 @@ fn footprintWeight(x:vec2i,q:vec2f,nearest:vec2i,targetDepth:f32)->f32 {
 }
 `;
 
-const lightingConfidenceWGSL = (reflections: boolean) => /* wgsl */ `
-fn lightingPatchMatches(at: vec2i, frame: u32, id: vec3u, revision: u32, center: vec4f) -> bool {
-  if (any(at < vec2i(0)) || any(at >= vec2i(p.size))) { return false; }
-  let flags = frameFlags(at,frame);
-  if ((flags & (CENTER_HIT | HDR_MISSING)) != CENTER_HIT || ((flags >> 2u) & 255u) < 250u) { return false; }
-  let key = textureLoad(ids,at,i32(frame),0);
-  if (any(key.xyz != id) || key.w != revision) { return false; }
-  let guide = textureLoad(surfaces,at,i32(frame*2u),0);
-  return dot(guide.xyz,center.xyz) >= .97 && abs(guide.w-center.w) < .025*center.w;
-}
-
-fn lightingSignal(at: vec2i, frame: u32, reflectedSignal: bool) -> vec3f {
-  ${reflections ? 'if (reflectedSignal) { return reflection(at,frame); }' : ''}
-  return radiance(at,frame);
-}
-
-fn lightingConfidence(x: vec2i, y: vec2i, reflectedSignal: bool) -> f32 {
-  if ((p.mode & 16u) == 0u) { return 1.; }
-  let id = ident(x,p.current);
-  let revision = revisionAt(x,p.current);
-  let current = vec4f(surface(x,p.current,1u).xyz,surface(x,p.current,0u).w);
-  let source = vec4f(surface(y,p.source,1u).xyz,surface(y,p.source,0u).w);
-  let luma = vec3f(.2126,.7152,.0722);
-  var sum = vec3f(0);
-  var squares = vec3f(0);
-  var count = 0.;
-  // Paired differences cancel static texture structure. Normalize each pair
-  // by its joint luminance to bound outliers without discarding chromatic changes.
-  for (var dy = -4; dy <= 4; dy += 2) { for (var dx = -4; dx <= 4; dx += 2) {
-    let offset = vec2i(dx,dy);
-    let a = x+offset;
-    let b = y+offset;
-    if (!lightingPatchMatches(a,p.current,id,revision,current) ||
-        !lightingPatchMatches(b,p.source,id,revision,source)) { continue; }
-    let ca = lightingSignal(a,p.current,reflectedSignal);
-    let cb = lightingSignal(b,p.source,reflectedSignal);
-    let difference = clamp((cb-ca)/max(.02,dot(ca+cb,luma)),vec3f(-1),vec3f(1));
-    sum += difference;
-    squares += difference*difference;
-    count += 1.;
-  }}
-  if (count < 4.) { return 0.; }
-  let mean = sum/count;
-  let sigma = sqrt(max(vec3f(0),squares/count-mean*mean)/(count-1.));
-  let evidence = abs(mean)-.75*sigma;
-  return 1.-smoothstep(.015,.055,max(evidence.x,max(evidence.y,evidence.z)));
-}
-`;
-
 const recoverHistoryWGSL = (trackRecovery: boolean) => /* wgsl */ `
 // Jittered hit coverage and square-root albedo share the motion flag lane.
 // The center-ray identity remains the only authority for accepting a surface.
@@ -519,7 +471,7 @@ fn loadNormal(at: vec2i, slot: u32) -> vec3f {
 
 // The native supplemental-sampling control can count the center at its actual
 // sample count regardless of coverage, matching a center-only supplement.
-export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false) => /* wgsl */ `${createWindowBindingsAndGeometry()}
+export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, adaptiveLighting = false) => /* wgsl */ `${createWindowBindingsAndGeometry()}
 ${diagnostics ? windowDiagnosticsWGSL : ''}${guides ? windowGuidesWGSL : ''}${recoverHistoryWGSL(!!sampleTileSize || diagnostics)}${silhouetteConfidenceWGSL}
 ${sampleTileSize ? /* wgsl */ `
 @group(0) @binding(${11 + (guides ? 3 : 0) + (reflections ? 3 : 0)}) var<storage, read> sampleTiles: array<u32>;
@@ -548,7 +500,7 @@ fn neighborSampleWeight(x: vec2i, tap: HistoryTap) -> f32 {
   return sampleWeight(tap.at,p.source,fullCoverage(x,tap.at) && tap.support>=1. && !tap.recovered);
 }
 ` : ''}${reflections ? reflectionWindowWGSL(guides ? 14 : 11, !!sampleTileSize, diagnostics, offAxis,
-  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
+  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections, adaptiveLighting)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
   if(reason==0u){
     tap.support=1.;
     if(partial){tap.support=footprintWeight(x,q.xy,nearest,q.z);}

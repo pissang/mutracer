@@ -4,10 +4,11 @@ export interface TemporalScheduleOptions {
   mode: TemporalMode;
   historyRadius: {min: number; max: number};
   postRadius: number;
+  stabilizationRadius?: number;
 }
 
 export function temporalLatency(options: TemporalScheduleOptions) {
-  return options.mode === 'offline' ? options.historyRadius.max + options.postRadius : 0;
+  return options.mode === 'offline' ? options.historyRadius.max + options.postRadius + (options.stabilizationRadius ?? 0) : 0;
 }
 
 export function hasTemporalFrameGap(previous: number | undefined, current: number) {

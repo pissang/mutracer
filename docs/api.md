@@ -255,8 +255,8 @@ rendering cost and image-quality limitations.
 
 Its options are `OfflineTemporalDenoiserOptions`, the default, or
 `InteractiveTemporalDenoiserOptions` with `mode: 'interactive'`. In offline mode,
-pass `accumulateGuides: true` or `reflectionMotion: true` to opt into guide
-accumulation or virtual-image reflection motion. In interactive mode,
+use `stabilizationRadius` for flicker on stationary surfaces, `accumulateGuides`
+for OIDN guides or `reflectionMotion` for reflections. In interactive mode,
 `denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
 built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it.
 Offline renders use `push()`, `drain()` and `flush()`. In interactive mode,

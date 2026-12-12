@@ -81,6 +81,12 @@ export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
    * uncertain motion can leave more noise. Default `false`.
    */
   reflectionMotion?: boolean;
+  /**
+   * Extra frames per side for static surfaces and gradual lighting, integer 0–32.
+   * Requires offline OIDN, automatic history invalidation and positive postRadius.
+   * Adds latency and GPU memory. Default 0 (disabled).
+   */
+  stabilizationRadius?: number;
 }
 
 /** Zero-latency history from earlier frames for previews. */
@@ -109,6 +115,7 @@ export interface NormalizedTemporalOptions {
   readonly denoiser: TemporalSpatialDenoiser;
   readonly accumulateGuides: boolean;
   readonly reflectionMotion: boolean;
+  readonly stabilizationRadius?: number;
   readonly historyInvalidation: 'auto' | 'manual';
   readonly memoryBudget?: number;
 }
@@ -126,7 +133,7 @@ const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: INTERACTIVE_HISTORY_W
 
 export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): NormalizedTemporalOptions {
   if (!value || typeof value !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
-  const known = new Set(['mode', 'historyRadius', 'taa', 'postRadius', 'stabilizeSparkle', 'denoiser', 'accumulateGuides', 'reflectionMotion', 'historyInvalidation', 'memoryBudget']);
+  const known = new Set(['mode', 'historyRadius', 'taa', 'stabilizationRadius', 'postRadius', 'stabilizeSparkle', 'denoiser', 'accumulateGuides', 'reflectionMotion', 'historyInvalidation', 'memoryBudget']);
   for (const key of Object.keys(value)) if (!known.has(key)) throw new Error(`Unknown temporal denoiser option ${key}.`);
   const mode = value.mode ?? 'offline';
   if (mode !== 'offline' && mode !== 'interactive') throw new Error("mode must be 'offline' or 'interactive'.");
@@ -152,7 +159,7 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   if (denoiser && 'schedule' in denoiser) throw new Error('Temporal spatial denoiser schedule is fixed.');
   const spatial = denoiser?.type === 'atrous' ? normalizeAtrous(denoiser, mode, historyRadius.max) : denoiser && Object.freeze({...denoiser});
   // Mode-specific options, read for JavaScript callers that pass them in the other mode.
-  const loose: {taa?: unknown; accumulateGuides?: unknown; reflectionMotion?: unknown} = value;
+  const loose: {stabilizationRadius?: number; taa?: unknown; accumulateGuides?: unknown; reflectionMotion?: unknown} = value;
   const taa = loose.taa ?? false;
   if (typeof taa !== 'boolean') throw new TypeError('taa must be a boolean.');
   if (taa && spatial?.type !== 'atrous') throw new Error('taa requires the interactive atrous denoiser.');
@@ -166,6 +173,10 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   const historyInvalidation = value.historyInvalidation ?? 'auto';
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
   if (value.memoryBudget !== undefined && (!Number.isSafeInteger(value.memoryBudget) || value.memoryBudget < 0)) throw new RangeError('memoryBudget must be a non-negative safe integer.');
-  return Object.freeze({mode, historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
+  const stabilizationRadius = integer(loose.stabilizationRadius ?? 0, 'stabilizationRadius', 0, 32);
+  if (stabilizationRadius && (mode !== 'offline' || spatial?.type !== 'oidn' || !postRadius || historyInvalidation !== 'auto')) {
+    throw new Error('stabilizationRadius requires offline OIDN with positive postRadius and automatic history invalidation.');
+  }
+  return Object.freeze({mode, ...(stabilizationRadius ? {stabilizationRadius} : {}), historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
     denoiser: spatial, ...(taa ? {taa: true as const} : {}), accumulateGuides, reflectionMotion, historyInvalidation, memoryBudget: value.memoryBudget});
 }

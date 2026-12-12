@@ -9,6 +9,7 @@ import {createComposePackWGSL} from '../../src/renderer/temporalComposeShader';
 import {TemporalHistoryGPU} from '../../src/renderer/WGPUTemporalHistory';
 import {TemporalPostGPU} from '../../src/renderer/WGPUTemporalPost';
 import {THREESync, fromTHREECamera} from '../../src/three';
+import {exerciseStability} from './temporalStability';
 import {runPreviewTaaTests} from './previewTaa';
 import displayOrder from '../fixtures/display-order.json';
 import * as THREE from 'three';
@@ -54,6 +55,7 @@ async function run() {
     check(max <= 1e-3, `Radius-zero accumulated identity failed: ${max}`);
     temporal.dispose();
     await exerciseAovRecordCapture(engine, render);
+    await exerciseStability(engine, render);
     const warmRender = new Render(engine, {resolutionScale: .6, maxSamples: 1});
     const warm = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 2, postRadius: 1, denoiser: null});
     warm.attach(warmRender);

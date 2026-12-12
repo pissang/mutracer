@@ -1,0 +1,119 @@
+import {makeShaderDataDefinitions} from 'webgpu-utils';
+import {captureStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
+import {describe, expect, it, vi} from 'vitest';
+import {AmbientLight, Mesh, OpenPBRMaterial, RectLight, createPlaneGeometry} from '../../src/main.js';
+import {mat4} from '../../src/math.js';
+import {normalizeTemporalOptions} from '../../src/temporal/options.js';
+import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory} from '../../src/temporal/memoryPlan.js';
+import {readyThrough, temporalLatency} from '../../src/temporal/schedule.js';
+import {LightPath, StationarySurfaces, stabilityCamera, tapBytes} from '../../src/temporal/stability.js';
+
+describe('offline stability', () => {
+  const limits = {maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 27, maxTextureArrayLayers: 256, maxTextureDimension2D: 8192};
+  it('matches the WebGPU tap layout and binding counts', () => {
+    vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
+    try {
+      for (const [code, bindings] of [[captureStability, 8], [gatherStability, 7], [resolveStability, 3]] as const) {
+        const shader = makeShaderDataDefinitions(code);
+        expect(shader.uniforms.p.size).toBe(16);
+        expect(shader.entryPoints.main.resources).toHaveLength(bindings);
+      }
+      expect(makeShaderDataDefinitions(gatherStability).structs.Tap.size).toBe(tapBytes);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('requires automatic offline OIDN with post stabilization', () => {
+    for (const option of [{mode: 'interactive'}, {denoiser: null}, {postRadius: 0}, {historyInvalidation: 'manual'}]) {
+      expect(() => normalizeTemporalOptions({...option, stabilizationRadius: 2, stabilizeSparkle: false} as never)).toThrow(/stabilizationRadius/);
+    }
+    for (const stabilizationRadius of [-1, .5, 33, NaN]) {
+      expect(() => normalizeTemporalOptions({stabilizationRadius})).toThrow(RangeError);
+    }
+    expect(normalizeTemporalOptions({stabilizationRadius: 0})).toEqual(normalizeTemporalOptions());
+  });
+
+  it('budgets the ring and pending images and reduces extra latency before base history', () => {
+    const base = normalizeTemporalOptions({historyRadius: 2, postRadius: 1});
+    const options = normalizeTemporalOptions({historyRadius: 2, postRadius: 1, stabilizationRadius: 8});
+    const full = planTemporalMemory(64, 32, options, limits);
+    const bytes = estimateTemporalMemory(64, 32, base);
+    expect(full.bytes - bytes).toBe(64 * 32 * (17 * 32 + 8 * 64 + 16) + 17 * 80 + 16 + 8);
+    expect(temporalLatency(options)).toBe(11);
+    expect(readyThrough(11, options)).toBe(-1);
+    expect(readyThrough(12, options)).toBe(0);
+    expect(readyThrough(2, options, true)).toBe(1);
+    const reduced = nextTemporalMemoryPlan(64, 32, options, full, limits);
+    expect(reduced?.stabilizationRadius).toBe(4);
+    expect(planTemporalMemory(64, 32, options, {...limits, maxTextureArrayLayers: 16})).toEqual(reduced);
+    expect(planTemporalMemory(64, 32, {...options, memoryBudget: bytes}, limits)).toEqual(planTemporalMemory(64, 32, base, limits));
+  });
+
+  it('snapshots mutable RGB, attenuates gradual hue changes and never bridges a flash', () => {
+    const path = new LightPath(), light = new AmbientLight();
+    for (const [i, red] of [1, .98, .96, 4, .96, .96].entries()) {
+      light.color[0] = red;
+      path.add([light], i, new Map(), 0);
+    }
+    expect(path.weight(0, 1)).toBeLessThan(1);
+    expect(path.weight(0, 2)).toBeLessThan(path.weight(0, 1));
+    expect(path.weight(2, 0)).toBeGreaterThan(0);
+    expect(path.weight(2, 4, true)).toBe(0);
+    expect(path.weight(2, 4)).toBe(0);
+    expect(path.weight(4, 5)).toBe(1);
+  });
+
+  it('ignores replacement lists with identical lighting without joining epochs', () => {
+    const path = new LightPath();
+    expect(path.add([new AmbientLight()], 1, new Map(), 0)).toBe(false);
+    expect(path.add([new AmbientLight()], 2, new Map(), 0)).toBe(true);
+    expect(path.add([new AmbientLight()], 2, new Map(), 0, 1)).toBe(false);
+    expect(path.weight(0, 2, true)).toBe(0);
+  });
+
+  it('distinguishes a fractional fade through black from an isolated emission step', () => {
+    const path = new LightPath();
+    for (const [i, power] of [0, .5, 1.5, 2.5, 2.5, 0, 0].entries()) {
+      path.add([], i, power ? new Map([[5, [power, power / 2, 0]]]) : new Map(), i);
+    }
+    expect(path.weight(0, 2)).toBe(0);
+    expect(path.weight(0, 2, true)).toBeGreaterThan(0);
+    expect(path.weight(4, 6, true)).toBe(0);
+  });
+
+  it('rejects light geometry edits even if the total intensity stays fixed', () => {
+    const path = new LightPath(), light = new RectLight();
+    path.add([light], 0, new Map(), 0);
+    light.size[0] *= 2;
+    path.add([light], 1, new Map(), 0);
+    expect(path.weight(0, 1, true)).toBe(0);
+  });
+
+  it('breaks correspondence on transform and vertex edits, including a return to the old pose', () => {
+    const poses = new StationarySurfaces();
+    const mesh = new Mesh(createPlaneGeometry(), new OpenPBRMaterial());
+    const first = poses.capture([mesh]);
+    expect(poses.capture([mesh])).toEqual(first);
+    mesh.position = [1, 0, 0];
+    expect(poses.capture([mesh])).toEqual([]);
+    mesh.position = [0, 0, 0];
+    expect(poses.capture([mesh])).toEqual([]);
+    const stopped = poses.capture([mesh]);
+    expect(stopped).not.toEqual(first);
+    mesh.geometry.markUpdated();
+    expect(poses.capture([mesh])).toEqual([]);
+    expect(poses.capture([mesh])).not.toEqual(stopped);
+  });
+
+  it('reprojects linear depth through translated perspective and orthographic cameras', () => {
+    const view = mat4.create();
+    const a = stabilityCamera(mat4.perspective(mat4.create(), Math.PI / 2, 1, .01, 100), view);
+    view[12] = -1;
+    const b = stabilityCamera(mat4.ortho(mat4.create(), -2, 2, -2, 2, .1, 100), view);
+    const m = mat4.mul(mat4.create(), b.matrix, a.inverse);
+    expect(a.perspective).toBe(true);
+    expect(b.perspective).toBe(false);
+    expect(m[12]).toBeCloseTo(-.5);
+    expect(m[10]).toBeCloseTo(1);
+    expect(m[15]).toBeCloseTo(1);
+  });
+});
