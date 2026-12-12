@@ -96,7 +96,10 @@ export class NativeRenderHost extends Engine {
         if (!window.ipc)
             throw new Error('Native IPC unavailable');
         this.transport = new NativeTransport(message => window.ipc!.postMessage(message), (name, value) => this.receive(name, value));
-        window.mutracerNativeReceive = reply => this.transport.receive(reply);
+        const receive = (reply: NativeReply) => this.transport.receive(reply);
+        window.mutracerNativeReceive = receive;
+        // A newer host may own the global receiver by the time this one is disposed.
+        this.off.push(() => { if (window.mutracerNativeReceive === receive) delete window.mutracerNativeReceive; });
         this.display.toBlob = async (render, options) => {
             await this.flush();
             const { blob } = await this.transport.request<{
@@ -251,14 +254,14 @@ export class NativeRenderHost extends Engine {
             if (capabilities.frameless) ds.nativeFrameless = 'true';
             if (capabilities.maximized) ds.nativeMaximized = 'true';
             if (capabilities.fullscreen) ds.nativeFullscreen = 'true';
-            bindNativeDeviceChange(options => this.transport.request('device', options));
-            bindNativeWindowAction(action => {
+            this.off.push(bindNativeDeviceChange(options => this.transport.request('device', options)));
+            this.off.push(bindNativeWindowAction(action => {
                 if (action.type === 'drag') return this.transport.request('windowDrag');
                 if (action.type === 'minimize') return this.transport.request('windowMinimize');
                 if (action.type === 'toggleMaximize') return this.transport.request('windowToggleMaximize');
                 if (action.type === 'close') return this.transport.request('windowClose');
                 return this.transport.request('windowResize', { direction: action.direction });
-            });
+            }));
             this.remoteInfo = { backend: 'webgpu', adapterName: capabilities.adapterName, limits: { maxTextureDimension2D: capabilities.maxImageDimension, maxTextureArrayLayers: 256 } };
             return this.remoteInfo;
         });
@@ -420,7 +423,7 @@ export class NativeRenderHost extends Engine {
     override async readDepthSamples(area?: DepthSampleArea) { await this.flush(); const values = await this.transport.request<number[] | null>('depth', area); return values ? new Float32Array(values) : undefined; }
     override async _pick(x: number, y: number) { await this.flush(); const result = await this.transport.request<Awaited<ReturnType<Engine['_pick']>> | 'unavailable'>('pick', { x, y }); return result === 'unavailable' ? undefined : result; }
     override dispose() { if (this.stopped)
-        return; this.stopped = true; this.off.forEach(off => off()); bindNativeDeviceChange(undefined); this.transport.dispose(); delete window.mutracerNativeReceive; super.dispose(); }
+        return; this.stopped = true; this.off.forEach(off => off()); this.transport.dispose(); super.dispose(); }
 }
 export class NativeRender extends Render {
     readonly id: number;

@@ -243,6 +243,17 @@ describe('native Engine boundary', () => {
         expect(commands.filter(c => c.command === 'viewport').at(-1)?.args).toEqual({ x: 260, y: 44, width: 400, height: 300, dpr: 1 });
         host.dispose();
     });
+    it('keeps the native bridge of a host after an older host is disposed', async () => {
+        const older = setup().host;
+        await older.init();
+        const { host, commands } = setup();
+        await host.init();
+        older.dispose();
+        await expect(changeNativeDevice({ backend: 'software' })).resolves.toBeNull();
+        expect(commands.at(-1)?.command).toBe('device');
+        await expect(nativeWindowAction({ type: 'minimize' })).resolves.toBeNull();
+        expect(commands.at(-1)?.command).toBe('windowMinimize');
+    });
     it('keeps layout notifications for a host after an older host is disposed', () => {
         const older = setup().host;
         const { canvas, commands } = setup();
