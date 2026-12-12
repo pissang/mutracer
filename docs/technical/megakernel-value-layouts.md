@@ -19,23 +19,25 @@ the GPU comparison even when the size contract passes.
 ## Contracts
 
 The test reflects generated default and graph-specialized WGSL with compact and
-uncompressed vertices, with and without scene alpha. The frame profiles below
-include scene alpha; omitting it removes one resolved-material member without
-changing its byte total, and the two `Path` emitter members (16 bytes):
+uncompressed vertices, with and without scene alpha. The profiles below
+include scene alpha. Omitting it removes one resolved-material member without
+changing its byte total. Alpha continuation keeps the scattering origin and
+stores the lower bound and source order in `Ray`. The corresponding hit values
+fit in `SurfaceInteraction` padding.
 
 | Value type | Frames off: members / bytes | Tangent and coat frames: members / bytes |
 | --- | --- | --- |
 | `OpenPbrResolvedMaterial` | 41 / 272 | 51 / 400 |
 | `OpenPbrPreparedBsdf` | 22 / 528 | 25 / 736 |
-| `SurfaceInteraction` | 21 / 192 | 26 / 272 |
-| `Path` | 12 / 112 | 12 / 112 |
+| `Ray` | 4 / 32 | 4 / 32 |
+| `SurfaceInteraction` | 23 / 192 | 28 / 272 |
+| `Path` | 11 / 96 | 11 / 96 |
 
-Boolean counts are also pinned: replacing a boolean with an equal-sized integer
-can change compilation even when member count and total size remain unchanged.
-These are WGSL layouts, not register counts or Metal ABI sizes. WGSL gives
-`bool` the same 4-byte size/alignment as `u32`; the reflection test substitutes
-that type in declarations only because the current reflection dependency reports
-zero-sized non-host-shareable booleans. See the
+The test also pins boolean counts because replacing a boolean with an integer
+can change compilation even when member count and byte size stay constant.
+WGSL gives `bool` and `u32` the same 4-byte size and alignment. The reflection
+library reports zero bytes for non-host-shareable booleans, so the size check
+substitutes `u32` in declarations. See the
 [WGSL layout rules](https://gpuweb.github.io/gpuweb/wgsl/#alignment-and-size).
 
 ## Editing continuation storage
@@ -82,9 +84,7 @@ variants, including arithmetic-only graphs as well as complex materials.
 The unified RGB integrator also uses a two-element **function-local**
 `SurfaceInteraction` array, indexed at runtime through the guard value of four.
 Only slot zero is live under that contract. Its nominal 544 WGSL bytes replace a
-272-byte scalar local; the 26-member surface type, resolved material, prepared
-BSDF and path layouts remain unchanged. Traversal and shading receive the same
-slot, rather than keeping another active surface or a traversal cursor.
+272-byte scalar local. Traversal and shading use the same slot.
 `editingQueries.test.ts` compares the complete value definitions and bindings of
 both generated shapes, including bevel, displacement and production formatting.
 Use the editing/direct HDR and timestamp comparisons when changing this storage:

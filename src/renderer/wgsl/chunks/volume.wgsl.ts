@@ -17,10 +17,10 @@ fn volumeInterval(ray: Ray, volume: VolumeRecord, maximum: f32) -> vec2f {
     let radius2 = (1.0 - dot(closest, closest)) / a;
     if (radius2 < 0.0 || a <= 0.0) { return vec2f(0.0); }
     let radius = sqrt(radius2);
-    let near = max(0.0, center - radius);
+    let near = max(ray.tMin, center - radius);
     return vec2f(near, max(near, min(maximum, center + radius)));
   }
-  var near = 0.0;
+  var near = ray.tMin;
   var far = maximum;
   for (var axis = 0; axis < 3; axis++) {
     if (direction[axis] == 0.0) {
@@ -148,17 +148,13 @@ export function createVolumeWgsl(hasVolumeNoise = false) { return createVolumeMe
 // geometry. Sampling beyond a terminating light would attenuate it twice.
 fn volumeSegmentMaximum(path: Path, si: SurfaceInteraction) -> f32 {
   var maximum = INF;
-  if (si.hit) { maximum = distance(si.position, path.ray.o); }
+  if (si.hit) { maximum = si.rayT; }
   // Analytic emitters are invisible to camera rays.
   if (path.fromEye) { return maximum; }
-  // Emitters use the same interval as completeVertex, then free flight
-  // measures them from this segment's origin.
-  let emitter = emitterRay(path);
-  let offset = distance(path.ray.o, emitter.o);
   for (var i = 0; i < rtUniform.lightsCount; i++) {
     var sample: LightSampleRec;
-    let d = intersectLight(emitter, analyticLights[i], &sample);
-    if (d != INF && d > emitterStart(path)) { maximum = min(maximum, max(d - offset, 0.0)); }
+    let d = intersectLight(path.ray, analyticLights[i], &sample);
+    if (d > path.ray.tMin) { maximum = min(maximum, d); }
   }
   return maximum;
 }
@@ -195,7 +191,7 @@ fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
   bounceIndex = u32(*depth);
   let scattered = sampleScattering(si, material, prepared, path, vec3f(0.0), false);
   (*si).mediumAnisotropy = originalAnisotropy;
-  (*path).ray.d = scattered.direction; resetEmitterRay(path);
+  initRay(&(*path).ray, (*path).ray.o, scattered.direction);
   (*path).scatteringPdf = scattered.pdf; (*path).scatteringIsDelta = false;
   (*path).fromEye = false; (*path).isNextRefraction = false;
   *depth += 1;
@@ -209,7 +205,7 @@ fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
 }
 
 // Camera query for the volume integrator, before primary guide setup. Skip
-// null sheets but advance only the query origin: free flight still starts at
+// null sheets but advance only the query lower bound: free flight still starts at
 // the camera. Like the surface camera ray, the sheets are single-sided.
 export function createVolumePrimaryWgsl(maxPathEvents = MAX_PATH_EVENTS_WEBGL, materialHooks: MaterialShaderHooks = {}) { return /* wgsl */ `
 fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) {
@@ -219,7 +215,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
     intersectScene(queryRay, si, 0, false, false, layer == 0);
     ${materialCall('ma', '(*si)', materialHooks)}
     if (!(*si).hit || (*ma).alpha > 0.0 || !alphaCoverageMaterial((*ma).materialType, true)) { break; }
-    queryRay.o = transmissionRayOrigin((*si).position, ray.d, queryRay.o);
+    continueAlpha(&queryRay, *si);
   }
 }
 `; }
@@ -297,8 +293,7 @@ ${sharePrefix ? '    }\n' : ''}    var winner = -1;
         split = true; coverage = clamp(ma.alpha, 0.0, 1.0);
         primarySi = si; primaryMa = ma;
         si.albedoSampled = false;
-        continueEmitterRay(&path, si.position);
-        path.ray.o = transmissionRayOrigin(si.position, ray.d, ray.o);
+        continueAlpha(&path.ray, si);
         first = false; resample = true;
         continue;
       }
@@ -309,11 +304,11 @@ ${sharePrefix ? '    }\n' : ''}    var winner = -1;
         (*outAux).shadowCounts = sampleShadowCatcher(si, 0, &path);
         path.li = vec3f(1.0); path.alpha = 1.0; path.abort = true;
       } else {
-${sharePrefix ? /* wgsl */ `        if (spActive && (event > 0 || maximum < select(INF, distance(si.position, path.ray.o), si.hit)) && ma.transmissionWeight > 0.001 && spDisperses(ma)) {
+${sharePrefix ? /* wgsl */ `        if (spActive && (event > 0 || maximum < select(INF, si.rayT, si.hit)) && ma.transmissionWeight > 0.001 && spDisperses(ma)) {
           ${prefixSave('spVolume', bindings)}
           spForkCall = spSlot; ${activate}
         }
-` : ''}        if (event > 0 || maximum < select(INF, distance(si.position, path.ray.o), si.hit)) {
+` : ''}        if (event > 0 || maximum < select(INF, si.rayT, si.hit)) {
           samplingBounce = completionBounce;
           // Emitters behind the hit are left to the segment after an
           // alpha-null traversal. Shading below advances the real depth.
@@ -368,7 +363,7 @@ fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> 
     si.albedoSampled = true;
   }
   var maximum = INF;
-  if (si.hit) { maximum = distance(si.position, ray.o); }
+  if (si.hit) { maximum = si.rayT; }
   let originalAux = *outAux;
   let guideTr = ${hasVolumeNoise ? 'select(1.0, 0.0, volumeHasDensity(ray, maximum))' : 'volumeTransmittance(ray, maximum)'};
   // Rough surfaces/glass already have a stable fallback. Coverage paths and

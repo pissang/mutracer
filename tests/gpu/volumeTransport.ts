@@ -11,7 +11,7 @@ import {checkVolumeNoiseValues, runVolumeShader} from './volumeNoise';
 // source triangle and test single-sided faces.
 const wgsl = /* wgsl */ `
 const INF = 1e30;
-struct Ray {o: vec3f, d: vec3f}
+struct Ray {o: vec3f, d: vec3f, tMin: f32}
 struct RayTraceAuxiliary {albedo: vec3f, normal: vec3f, isBlank: bool}
 struct VolumeRecord {
   worldToLocal: mat4x4f, colorAnisotropy: vec4f, params: vec4f,
@@ -33,19 +33,19 @@ fn intersectScene(ray: Ray, si: ptr<function, SurfaceInteraction>, depth: i32, d
   if (query.w == 0.0) { query.y = f32((*si).triangleIndex); }
   query.w += 1.0;
   if (doubleSided) { query.z += 1.0; }
-  let layer = select(1, 0, ray.o.z > 2.0);
+  let layer = select(1, 0, ray.tMin < 1.0);
   *si = SurfaceInteraction(true, vec3f(0, 0, 2.0 - f32(layer)), layer, 0, layer, vec2f(0), vec2f(0), vec4f(0));
 }
 fn getMaterial(ma: ptr<function, OpenPbrResolvedMaterial>, index: i32, uv: vec2f, uv1: vec2f, instance: i32, color: vec4f) {
   *ma = OpenPbrResolvedMaterial(0.0, index);
 }
 fn alphaCoverageMaterial(materialType: i32, fromEye: bool) -> bool { return fromEye && materialType == 0; }
-fn transmissionRayOrigin(p: vec3f, d: vec3f, o: vec3f) -> vec3f { return p + d * 1e-3; }
+fn continueAlpha(ray: ptr<function, Ray>, si: SurfaceInteraction) { (*ray).tMin = distance(si.position, (*ray).o); }
 ${createVolumeMediumWgsl(true)}
 ${createVolumePrimaryWgsl(4)}
 @group(0) @binding(0) var<storage, read_write> output: array<vec4f>;
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
-  let ray = Ray(vec3f(0,0,3), vec3f(0,0,-1));
+  let ray = Ray(vec3f(0,0,3), vec3f(0,0,-1), 0.0);
   var v: VolumeRecord;
   v.worldToLocal = mat4x4f(vec4f(1,0,0,0), vec4f(0,1,0,0), vec4f(0,0,1,0), vec4f(0,0,0,1));
   if (id.x == 5u) {

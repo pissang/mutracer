@@ -213,13 +213,18 @@ function getBVHTraverseCode(
 ) {
   const closest = anyHit !== true;
   const closestCandidate = /* wgsl */ `
+    // At equal t visit each (source instance, triangle) once in source order.
+    if (candidateT < ray.tMin || (candidateT == ray.tMin &&
+        !sourcePrecedes(ray.minOrder, currentTriangleIndex, sourceInstance, triangleIndex))) { continue; }
     if (traversalPass == 0) {
-      if (isHit && candidateT >= nearest) {
+      let earlier = sourcePrecedes(sourceInstance, triangleIndex, bestInstance, bestTriangle);
+      if (isHit && candidateT >= nearest && (${resolveCoincident} || !earlier)) {
         tied = ${resolveCoincident};
         continue;
       }
       tied = ${resolveCoincident} && isHit && nearest <= candidateT + rayRoundoff(ray.o, candidateT);
       nearest = candidateT;
+      bestInstance = sourceInstance; bestTriangle = triangleIndex;
       tMax = nearest;
       if (${resolveCoincident}) { tMax = min(queryLimit, nearest + rayRoundoff(ray.o, nearest)); }
     } else {
@@ -228,6 +233,7 @@ function getBVHTraverseCode(
         nearest = candidateT;
         tMax = min(queryLimit, nearest + rayRoundoff(ray.o, nearest));
       }
+      // The nearest hit fixes the tie window, even if another candidate wins.
       if (candidateT > tieLimit) { continue; }
       let runningHash = hashedCounter;
       hashedCounter = finalHash;
@@ -236,8 +242,9 @@ function getBVHTraverseCode(
       );
       hashedCounter = runningHash;
       let catcher = materialsBuffer[material].matType == f32(SHADOW_CATCHER);
-      let preferred = !isHit || closestHitPreferred(catcher, sourceInstance, triangleIndex, bestCatcher, bestInstance, bestTriangle);
-      if (!preferred) { continue; }
+      let preferred = select(sourcePrecedes(sourceInstance, triangleIndex, bestInstance, bestTriangle),
+        !catcher, catcher != bestCatcher);
+      if (isHit && !preferred) { continue; }
       bestCatcher = catcher;
       bestInstance = sourceInstance;
       bestTriangle = triangleIndex;
@@ -328,20 +335,8 @@ while (tlasTop >= 0) {
   if (tlasPointerOrPrimitiveCount >= 0) {
     let left = tlasNode + 2;
     let right = tlasPointerOrPrimitiveCount;
-    let d0 = intersectBox(
-      o,
-      bvhBuffer[left].xyz,
-      bvhBuffer[left + 1].xyz,
-      invD,
-      tMax
-    );
-    let d1 = intersectBox(
-      o,
-      bvhBuffer[right].xyz,
-      bvhBuffer[right + 1].xyz,
-      invD,
-      tMax
-    );
+    let d0 = intersectBox(o, bvhBuffer[left].xyz, bvhBuffer[left + 1].xyz, invD, tMax);
+    let d1 = intersectBox(o, bvhBuffer[right].xyz, bvhBuffer[right + 1].xyz, invD, tMax);
 
     if (d0 > d1) {
       if (d0 > 0.0) { tlasTop++; tlasStack[tlasTop] = left; }
@@ -708,6 +703,7 @@ fn intersectSceneQuery(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces:
       if (!HAS_ALPHA || intersectionAlphaPasses(i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x), index, hitBarycentric, hitPosition, hitNormal, triangleIndex, insIdx)) { return true; }
       tMax = shadowRayTMax;
     } else {
+      (*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
       (*si).triangleIndex = triangleIndex; hitTri = tri; hitIndex = index;
     }
   `, hasDisplacement, 'mode == 1', 1, hasAnisotropyDirections, '', perInstanceBounds, compactVertices)}
@@ -777,6 +773,7 @@ fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32,
 
   ${getBVHTraverseCode(
     `
+(*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
 (*si).triangleIndex = triangleIndex;
 hitTri = tri;
 hitIndex = index;
@@ -823,6 +820,7 @@ fn ${bevelName}(ray: Ray, si: ptr<function, SurfaceInteraction>, instanceIndex: 
 
   ${getBVHTraverseCode(
     `
+(*si).rayT = hitT; (*si).sourceOrder = sourceInstance;
 (*si).triangleIndex = triangleIndex;
 hitTri = tri;
 hitIndex = index;
@@ -1247,10 +1245,7 @@ fn randomPickMaterial(m0: vec3i, m1: vec3i, m2: vec3i, bary: vec3f) -> i32 {
   return i32(mIdx);
 }
 
-// The nearest hit fixes the tie window. Ranking against the last winner
-// would allow a chain of near-equal distances to move that window.
-fn closestHitPreferred(catcher: bool, instance: i32, triangle: i32, bestCatcher: bool, bestInstance: i32, bestTriangle: i32) -> bool {
-  if (catcher != bestCatcher) { return !catcher; }
+fn sourcePrecedes(instance: i32, triangle: i32, bestInstance: i32, bestTriangle: i32) -> bool {
   return instance < bestInstance || (instance == bestInstance && triangle < bestTriangle);
 }
 

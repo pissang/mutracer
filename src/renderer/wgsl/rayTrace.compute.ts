@@ -384,7 +384,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
   // traversal is decided first because it does not consume the bounce budget.
   let coverage = clamp((*ma).alpha, 0.0, 1.0);
   *sampleIgnoredOut = (*si).hit && alphaCoverageMaterial(matType, (*path).fromEye) && coverage < 1.0 && (coverage <= 0.0 || hashedSample(3u) >= coverage);
-  if (exhausted && !*sampleIgnoredOut) { (*path).abort = true; return; }
+  if ((exhausted || (*path).hitLight) && !*sampleIgnoredOut) { (*path).abort = true; return; }
   let isShadowCatcher = ${hasShadowCatcher ? /* wgsl */ `matType == SHADOW_CATCHER` : /* wgsl */ `false`};
   if (isShadowCatcher) {
     if ((*path).fromEye) {
@@ -475,8 +475,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
   if (*sampleIgnoredOut) {
     // Alpha-null traversal does not consume the receiver event. The first
     // accepted surface behind it is still the receiver for NEE/AOVs.
-    continueEmitterRay(path, (*si).position);
-    (*path).ray.o = transmissionRayOrigin((*si).position, (*path).ray.d, (*path).ray.o);
+    continueAlpha(&(*path).ray, *si);
   }
   else if ((matType == STANDARD || matType == UNLIT)) {
     if (rtUniform.transmissiveOutputAlphaMin < 1.0) {
@@ -540,23 +539,23 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
     return;
   }
 
-  // Resolve emitters in front of the hit only. After an alpha-null traversal
-  // the continuation reaches them, so occluders behind the alpha still count.
-  let emitter = emitterRay(*path);
+  // Each segment owns (tMin, end]. A light terminates shading, but null
+  // coverage can still expose other lights or the environment.
+  let emitter = (*path).ray;
   var lightSample: LightSampleRec;
   for (var i = 0; i < rtUniform.lightsCount; i++) {
     let light: Light = analyticLights[i];
     let d = intersectLight(emitter, light, &lightSample);
     lightSample.pdf *= light.selectionPmf;
-    let occluded = (*si).hit && d > distance((*si).position, emitter.o);
-    if (d != INF && d > emitterStart(*path) && !occluded) {
+    let occluded = (*si).hit && d > (*si).rayT;
+    if (d != INF && d > emitter.tMin && !occluded) {
       let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
       if (SPECTRAL) {
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
       }
       ${enabled || lightTracing || photonMapping ? 'if (!causticHitOwned(*path, true, true)) { causticHotRecord(*path,misWeight*lightSample.emission,2u); ' : ''}(*path).li += misWeight * (*path).beta * lightSample.emission;${enabled || lightTracing || photonMapping ? ' }' : ''}
       (*path).alpha = 1.0;
-      (*path).abort = true;
+      (*path).hitLight = true;
     }
   }
 
@@ -800,7 +799,7 @@ fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, 
   var branchMa = *ma;
   var branchAux = *outAux;
   if (split) {
-    branchRay.o = transmissionRayOrigin((*si).position, ray.d, ray.o);
+    continueAlpha(&branchRay, *si);
     branchSi.albedoSampled = false;
   }
   var back: vec4f;
@@ -865,7 +864,7 @@ ${primaryGuides}
       coverage = clamp(ma.alpha, 0.0, 1.0);
       split = si.hit & alphaCoverageMaterial(ma.materialType, true) & (coverage < 1.0);
       if (split) {
-        path.ray.o = transmissionRayOrigin(si.position, ray.d, ray.o);
+        continueAlpha(&path.ray, si);
         si.albedoSampled = false;
         continue;
       }
