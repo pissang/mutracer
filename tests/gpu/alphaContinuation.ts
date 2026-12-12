@@ -17,13 +17,23 @@ const emitter: OpenPBRMaterialParams = {baseColor: [0, 0, 0], specularWeight: 0,
 
 type Panel = [x: number, z: number, nx: number, nz: number, material: OpenPBRMaterialParams];
 // `expected` is a mean red value or the name of an earlier case to match.
-interface Case { panels: Panel[]; bounces: number; light: 'ambient' | 'rect' | 'none'; expected: number | string; tolerance: number; background?: number }
+interface Case { panels: Panel[]; bounces: number; light: 'ambient' | 'rect' | 'none'; expected: number | string; tolerance: number; background?: number; nearLight?: boolean; offset?: number }
 
 // Panels stand on the Y axis; [nx, nz] is the facing direction.
 const facing = (z: number, material: OpenPBRMaterialParams): Panel => [0, z, 0, 1, material];
 // Three mirrors fold the camera ray so the third bounce leaves along +X.
 const fold: Panel[] = [[0, 0, 1, 1, mirror], [3, 0, -1, 1, mirror], [3, 3, 1, -1, mirror]];
 const cases: Record<string, Case> = {
+  'two lights across sheet': {panels: [facing(0, mirror), facing(8, zero)], bounces: 2, nearLight: true, light: 'rect', expected: 2, tolerance: .01},
+  'light and sky across sheet': {panels: [facing(0, mirror), facing(8, zero)], bounces: 2, nearLight: true, light: 'ambient', expected: 2, tolerance: .01},
+  // Covered samples stop after the near light. Only uncovered samples reach
+  // the far light, and the glowing sheet itself contributes nothing.
+  'two lights across half coverage': {panels: [facing(0, mirror), [0, 8, 0, -1, glowing]], bounces: 2, nearLight: true, light: 'rect', expected: 1.5, tolerance: .06},
+  'light before a hidden emitter': {panels: [facing(0, mirror), facing(7, zero), [0, 8, 0, -1, emitter]], bounces: 2, nearLight: true, light: 'rect', expected: 1, tolerance: .01},
+  'thin gap before wall': {panels: [facing(0, mirror), facing(8.999991, zero), facing(8.999993, zero), facing(8.999996, black)], bounces: 2, light: 'rect', expected: 0, tolerance: .01},
+  'thin gap before emitter': {panels: [facing(0, mirror), facing(8.999994, zero), facing(8.999997, zero), [0, 9, 0, -1, emitter]], bounces: 2, light: 'none', expected: 1, tolerance: .01},
+  'translated thin gap before wall': {panels: [facing(0, mirror), facing(8.994140625, zero), facing(8.99609375, zero), facing(8.998046875, black)], offset: 8192, bounces: 2, light: 'rect', expected: 0, tolerance: .01},
+  'coplanar sheets and wall': {panels: [facing(0, mirror), facing(8, zero), facing(8, zero), facing(8, black)], bounces: 2, light: 'rect', expected: 0, tolerance: .01},
   'env through sheet': {panels: [facing(0, mirror), facing(4, zero)], bounces: 2, light: 'ambient', expected: 1, tolerance: .01},
   'env behind wall': {panels: [facing(0, mirror), facing(4, zero), facing(8, black)], bounces: 2, light: 'ambient', expected: 0, tolerance: .01},
   'rect light behind wall': {panels: [facing(0, mirror), facing(4, zero), facing(8, black)], bounces: 2, light: 'rect', expected: 0, tolerance: .01},
@@ -53,24 +63,28 @@ export async function capture() {
   document.body.append(canvas);
   const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
   const camera = new Camera({projection: 'orthographic', left: -.45, right: .45, top: .45, bottom: -.45, near: .1, far: 100});
-  camera.position = [0, 0, 3]; camera.lookAt([0, 0, 0]);
   engine.camera = camera;
   const rect = new RectLight({size: [12, 12], intensity: 1});
-  rect.position = [0, 0, 9]; rect.lookAt([0, 0, 0]);
+  const near = new RectLight({size: [12, 12], intensity: 1});
   const plane = createPlaneGeometry();
   const failures: string[] = [];
   const values: Record<string, number> = {};
   try {
     const info = await engine.init();
     for (const [name, test] of Object.entries(cases)) {
+      const offset = test.offset ?? 0;
+      camera.position = [0, 0, offset + 3]; camera.lookAt([0, 0, offset]);
+      rect.position = [0, 0, offset + 9]; rect.lookAt([0, 0, offset]);
+      near.position = [0, 0, offset + 6]; near.lookAt([0, 0, offset]);
       const meshes = test.panels.map(([x, z, nx, nz, material]) => {
         const mesh = new Mesh(plane, new OpenPBRMaterial(material));
         const a = 2.6 / Math.hypot(nx, nz);
-        mesh.transform = [nz * a, 0, -nx * a, 0, nx * a, 0, nz * a, 0, 0, -2.6, 0, 0, x, 0, z, 1];
+        mesh.transform = [nz * a, 0, -nx * a, 0, nx * a, 0, nz * a, 0, 0, -2.6, 0, 0, x, 0, offset + z, 1];
         return mesh;
       });
       const background = test.background ?? 0;
       const lights = test.light === 'none' ? [] : [test.light === 'rect' ? rect : new AmbientLight()];
+      if (test.nearLight) lights.push(near);
       engine.scene = {meshes, lights, background: [background, background, background, 1]};
       engine.update();
       const render = new Render(engine, {width: 12, height: 12, bounces: test.bounces, maxSamples: 32, clamping: 0});

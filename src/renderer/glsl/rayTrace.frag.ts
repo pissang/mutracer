@@ -200,7 +200,7 @@ ${intelMac ? doubleTransmissionCheckCode : ''}
   // Alpha is stochastic coverage: accepted radiance keeps full weight. A null
   // traversal is decided first because it does not consume the bounce budget.
   ${sharePrefix ? '' : 'bool '}sampleIgnored = si.hit && alphaCoverageMaterial(mat.materialType, path.fromEye) && mat.alpha < 1.0 && hashedSample(3u) >= mat.alpha;
-  if (exhausted && !sampleIgnored) {
+  if ((exhausted || path.hitLight) && !sampleIgnored) {
     path.abort = true;
     return;
   }
@@ -300,8 +300,7 @@ ${intelMac ? doubleTransmissionCheckCode : ''}
     }
   }
   if (sampleIgnored) {
-    continueEmitterRay(path, si.position);
-    path.ray.o = transmissionRayOrigin(si.position, path.ray.d, path.ray.o);
+    continueAlpha(path.ray, si);
   }
 
   if (!si.albedoSampled && !sampleIgnored) {
@@ -393,22 +392,22 @@ ${sharePrefix ? '' : /* glsl */ `  intersectScene(path.ray, si, true, false);
   }
 
 #ifdef NUM_LIGHTS
-  // Resolve emitters in front of the hit only. After an alpha-null traversal
-  // the continuation reaches them, so occluders behind the alpha still count.
-  Ray emitter = emitterRay(path);
+  // Each segment owns (tMin, end]. A light terminates shading, but null
+  // coverage can still expose other lights or the environment.
+  Ray emitter = path.ray;
   LightSampleRec lightSample;
   for (int i = 0; i < NUM_LIGHTS; i++) {
     Light light = fetchLight(i);
     float d = intersectLight(emitter, light, lightSample);
-    bool occluded = si.hit && d > distance(si.position, emitter.o);
-    if (d != INF && d > emitterStart(path) && !occluded) {
+    bool occluded = si.hit && d > si.rayT;
+    if (d != INF && d > emitter.tMin && !occluded) {
       lightSample.pdf *= light.selectionPmf;
       float misWeight = sampling_power_heuristic(path.scatteringPdf, lightSample.pdf);
       lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, pathChannel);
       ${enabled ? 'if (!causticHitOwned(path)) { ' : ''}path.li += misWeight * path.beta * lightSample.emission;${enabled ? ' }' : ''}
       // TODO set alpha to 1.0 will cause some sharp edges
       path.alpha = 1.0;
-      path.abort = true;
+      path.hitLight = true;
     }
   }
 #endif
@@ -564,7 +563,7 @@ vec4 integrateOnePathSample(SurfaceInteraction si, Ray ray, OpenPbrResolvedMater
   path.scatteringPdf = 0.0;
   path.scatteringIsDelta = false;
   path.isNextRefraction = false;
-  resetEmitterRay(path);
+  path.hitLight = false;
   path.abort = false;
   int depth = 0;
 ${sharePrefix ? /* glsl */ `  int spSlot = spCall++;
@@ -613,7 +612,7 @@ vec4 integrateOnePath(SurfaceInteraction si, Ray ray, OpenPbrResolvedMaterial ma
   // while the complementary branch continues straight to the scene behind it.
   // Secondary alpha hits remain stochastic to avoid exponential path growth.
   Ray backRay = ray;
-  backRay.o = transmissionRayOrigin(si.position, ray.d, ray.o);
+  continueAlpha(backRay, si);
   SurfaceInteraction backSi = si;
   backSi.albedoSampled = false;
   intersectScene(backRay, backSi, false, false);

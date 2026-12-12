@@ -41,11 +41,14 @@ bool alphaCoverageMaterial(int materialType, bool fromEye) {
 struct Ray {
   vec3 o;
   vec3 d;
-  float tMax;
+  float tMin;
+  int minOrder;
 };
 
 struct SurfaceInteraction {
   bool hit;
+  float rayT;
+  int sourceOrder;
   vec3 position;
   vec3 normal; // material shading normal
 #ifdef USE_COAT_NORMAL_FRAMES
@@ -171,7 +174,8 @@ struct Light {
 void initRay(inout Ray ray, vec3 origin, vec3 direction) {
   ray.o = origin;
   ray.d = direction;
-  ray.tMax = RAY_MAX_DISTANCE;
+  ray.tMin = 0.0;
+  ray.minOrder = -1;
 }
 
 // given the index from a 1D array, retrieve corresponding position from packed 2D texture
@@ -193,6 +197,7 @@ ivec4 fetchData(highp isampler2D s, int i, int columnsLog2) {
 struct Path {
   // Retain deferred roulette after an SSS walk reaches its boundary.
   bool scatteringMediumEntered;
+  bool hitLight;
   Ray ray;
   vec3 li;
   float alpha;
@@ -201,38 +206,14 @@ struct Path {
   bool abort;
   float scatteringPdf;
   bool scatteringIsDelta;
-  bool isNextRefraction;
-#ifdef HAS_ALPHA
-  // Last scattering origin of a ray continued through alpha, and the distance
-  // from it to the last alpha-null hit; 0 on a new ray.
-  vec3 emitterOrigin;
-  float emitterStart;
-#endif${fragments['core1'] ?? ''}
+  bool isNextRefraction;${fragments['core1'] ?? ''}
 };
 
-// Emitters on a ray continued through alpha are measured from its last
-// scattering origin, so MIS densities and the visible interval share one
-// reference. Each segment checks the interval after emitterStart.
-#ifdef HAS_ALPHA
-Ray emitterRay(Path path) {
-  Ray ray = path.ray;
-  if (path.emitterStart > 0.0) ray.o = path.emitterOrigin;
-  return ray;
+// Keep the scattering ray fixed and advance in hit order, including ties.
+void continueAlpha(inout Ray ray, SurfaceInteraction si) {
+  ray.tMin = si.rayT;
+  ray.minOrder = si.sourceOrder;
 }
-float emitterStart(Path path) { return path.emitterStart; }
-// Before an alpha-null traversal moves the origin past the hit at position.
-void continueEmitterRay(inout Path path, vec3 position) {
-  vec3 origin = emitterRay(path).o;
-  path.emitterOrigin = origin;
-  path.emitterStart = distance(position, origin);
-}
-void resetEmitterRay(inout Path path) { path.emitterStart = 0.0; }
-#else
-Ray emitterRay(Path path) { return path.ray; }
-float emitterStart(Path path) { return 0.0; }
-void continueEmitterRay(inout Path path, vec3 position) {}
-void resetEmitterRay(inout Path path) {}
-#endif
 
 struct LightSampleRec {
   vec3 normal;
