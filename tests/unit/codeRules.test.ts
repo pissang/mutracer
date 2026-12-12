@@ -194,7 +194,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/api/offline/gpu.rs': 1103,
     'native/host/src/api/d3d12_export.rs': 1091,
     'native/host/src/api/offline/mod.rs': 913,
-    'src/renderer/temporalWindowShader.ts': 1054,
+    'src/renderer/temporalWindowShader.ts': 1006,
     'native/host/src/caustics.rs': 972,
     'native/host/src/api/abi_vulkan.rs': 971,
     'native/host/src/query_guard.rs': 948,

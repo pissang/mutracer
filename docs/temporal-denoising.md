@@ -113,12 +113,18 @@ them is enabled.
 | `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `16`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, sets the maximum weight of reprojected history relative to one current frame. Still and reliably tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Interactive smooth metals use up to two past frames, bounded by this value. |
 | `taa` | `false` | Interactive only. Adds [temporal antialiasing](#interactive-à-trous-filter) to the à-trous preview. |
 | `postRadius` | Offline `3`. Interactive `0`. | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
+| `stabilizationRadius` | `0` | Extra frames per side to stabilize stationary surfaces under steady or gradually changing light. Accepts integers from 0 to 32. Requires offline OIDN, positive `postRadius` and automatic history invalidation. |
 | `stabilizeSparkle` | Offline `true`. Interactive `false`. | Suppresses one-frame bright impulses while preserving persistent highlights. |
 | `denoiser` | Offline OIDN `cleanAuxLarge`. Interactive OIDN `small`. | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
 | `reflectionMotion` | `false` | Offline only. Follows apparent reflection motion, with curvature correction in perspective views. |
 | `accumulateGuides` | `false` | Offline only. Averages OIDN albedo and normal guides across the window when the history radius is positive to reduce flicker. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce offline history locally. Interactive history splits on light edits. An interactive camera jump can use some old history on its first frame. Call `cut()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
 | `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget can reduce the effective radii in `plan`. |
+
+For flickering fine lines, try `stabilizationRadius: 8`. At 720p this adds
+eight frames of latency and about 990 MB of GPU memory. A tight budget
+reduces this radius first. The extra window skips instanced and moving
+meshes. Reduce it if moving shadows or reflections leave trails.
 
 Offline, smooth metals blend in more surface history as roughness increases. Near
 mirrors use mostly the current frame where reflection history is unavailable.

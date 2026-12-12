@@ -1,14 +1,15 @@
+import type {LightPath} from '../temporal/stability.js';
 import {accumulate, blur, reproject, snapshot} from './temporalKernels.js';
-import {combine, match, pyramid} from './temporalFlow.js';
+import {createCombine, match, pyramid} from './temporalFlow.js';
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
 
 const scales = [2, 4, 8];
 
 export class TemporalPostGPU {
   [key: string]: any;
-  static async create(history: TemporalHistoryGPU, slots: number, materialCount=0) {
+  static async create(history: TemporalHistoryGPU, slots: number, materialCount = 0, adaptive = false) {
     const ring = new TemporalPostGPU(history, slots, materialCount);
-    try { await ring.init(); return ring; }
+    try { await ring.init(adaptive); return ring; }
     catch (error) { ring.dispose(); throw error; }
   }
 
@@ -32,7 +33,7 @@ export class TemporalPostGPU {
     return buffer;
   }
 
-  async init() {
+  async init(adaptive: boolean) {
     const d = this.device, count = this.capacity;
     this.map = this.buffer(this.bytes);
     this.counts = this.buffer(80);
@@ -61,7 +62,7 @@ export class TemporalPostGPU {
       reproject: [reproject, [uniform,tex,ids,read,storage,storage,tex]],
       accumulate: [accumulate, [uniform,tex,storage,storage]],
       snapshot: [snapshot, [uniform,read,target]],
-      combine: [combine,[uniform,tex,tex,read,read,read,storage,storage,read,ids,read]],
+      combine: [createCombine(adaptive),[uniform,tex,tex,read,read,read,storage,storage,read,ids,read]],
       match: [match,[uniform,tex,read,read,storage]],
       pyramid: [pyramid,[uniform,tex,target]],
       blur: [blur,[uniform,tex,target]],
@@ -154,7 +155,26 @@ export class TemporalPostGPU {
       this.paramsFor(i,j,5,scale),'match-propagate',Math.ceil(this.width/(3*scale)),Math.ceil(this.height/(3*scale)));
   }
 
-  async filter(i:number, neighbors:number[], stats = false, onPath?:any, changedByFrame:ReadonlyMap<number,readonly number[]>=new Map()) {
+  async reconstruct(i: number, candidates: number[], revisions: ReadonlyMap<number, Map<number, number>>,
+    lighting: readonly number[], path?: LightPath) {
+    const stable: number[] = [];
+    const weights = new Map<number, number>();
+    const neighbors = candidates.filter(j => {
+      if (lighting[i] === lighting[j]) { stable.push(j); return true; }
+      const weight = path?.weight(i, j) ?? 0;
+      if (weight > 0) weights.set(j, weight);
+      return weight > 0;
+    });
+    const changed = new Map<number, number[]>();
+    for (const j of neighbors) {
+      const previous = revisions.get(j);
+      changed.set(j, [...revisions.get(i)!].filter(([id, revision]) => previous?.get(id) !== revision).map(([id]) => id));
+    }
+    await this.filter(i, neighbors, false, undefined, changed, weights);
+    return stable;
+  }
+
+  async filter(i:number, neighbors:number[], stats = false, onPath?:any, changedByFrame:ReadonlyMap<number,readonly number[]>=new Map(), weights?: ReadonlyMap<number, number>) {
     this.clearMaterialChanges();
     const init = [this.params, this.display, this.total, this.output];
     await this.dispatch('accumulate', init, this.paramsFor(i, i), 'post-init');
@@ -166,7 +186,9 @@ export class TemporalPostGPU {
       await this.mapping(j, i, false, this.reverseMap);
       await this.match(i, j, this.forward, this.map, this.forwardRefined);
       await this.match(j, i, this.backward, this.reverseMap, this.backwardRefined);
-      const combineParams = this.paramsFor(i, j, 4, this.history.slot(i));
+      // The combine dispatch uses the stage word as a light confidence, zero on the original path.
+      const confidence = new Uint32Array(Float32Array.of(weights?.get(j) ?? 0).buffer)[0];
+      const combineParams = this.paramsFor(i, j, confidence, this.history.slot(i));
       combineParams[7] = this.materialCapacity + 1;
       await this.dispatch('combine', [this.params, this.display, this.blurred, this.map, this.forwardRefined,
         this.backwardRefined, this.total, this.paths, this.reverseMap, this.history.id, this.changedMaterials], combineParams, 'combine');

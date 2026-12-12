@@ -1,3 +1,4 @@
+import {reuseShift, reuseScale} from './temporalLightingShader.js';
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
 import {previewAtrousBankBytes} from './previewAtrousShader.js';
 import {createInteractiveWindowWGSL, createMixedWindowWGSL, type InteractiveWindowOptions} from './temporalWindowShader.js';
@@ -30,7 +31,7 @@ export class DirectWindowGPU {
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
     accumulateGuides: boolean, private readonly sampleTileSize: number | undefined, private readonly offAxis: boolean,
     private readonly interactive: boolean, recursive: boolean, guideHistory: boolean, moments = false, specular = false,
-    private readonly jittered = false) {
+    private readonly jittered = false, private readonly adaptiveLighting = false) {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
@@ -71,14 +72,14 @@ export class DirectWindowGPU {
   }
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
-    sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0, interactiveOptions?: InteractiveWindowOptions) {
+    sampleTileSize?: number, offAxis = false, interactive = false, historyRadius = 0, interactiveOptions?: InteractiveWindowOptions, adaptiveLighting = false) {
     const recursive = interactive && historyRadius > 0;
     const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis,
       interactive, recursive, recursive && !!interactiveOptions?._guideHistory, !!interactiveOptions?._moments,
-      !!interactiveOptions?._moments && !!interactiveOptions._specular, !!interactiveOptions?._jittered);
+      !!interactiveOptions?._moments && !!interactiveOptions._specular, !!interactiveOptions?._jittered, adaptiveLighting);
     try {
       window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive, interactiveOptions) :
-        createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis));
+        createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, adaptiveLighting));
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
       if (history.reflections?.eligibility) await window.enableEndpointEligibility();
       return window;
@@ -93,7 +94,7 @@ export class DirectWindowGPU {
 
   async enableEndpointEligibility() {
     this.endpointEligibilityPipeline ??= await this.createPipeline(
-      createMixedWindowWGSL(!!this.guides, true, this.sampleTileSize, false, false, this.offAxis, true));
+      createMixedWindowWGSL(!!this.guides, true, this.sampleTileSize, false, false, this.offAxis, true, this.adaptiveLighting));
   }
 
   get capacity() { return this.history.capacity; }
@@ -109,12 +110,12 @@ export class DirectWindowGPU {
   }
 
   async dispatch(current: number, source: number, symmetric: boolean, stage: number,
-    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false) {
+    radiusMin: number, radiusMax: number, includeMaterialRevisions = true, checkLighting = false, reuse = 0) {
     const h = this.history, d = h.device;
     // Camera-cut validation uses stage 1 without a preceding window initialization.
     const mode = Number(this.adaptiveRadius) | 2 | (Number(includeMaterialRevisions) << 2) |
       (Number(!!this.guides && includeMaterialRevisions) << 3) | (Number(checkLighting) << 4) |
-      (Number(symmetric && !includeMaterialRevisions) << 7);
+      (Number(symmetric && !includeMaterialRevisions) << 7) | (Math.round(reuse * reuseScale) << reuseShift);
     d.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
       source - current, Number(symmetric), stage, mode, radiusMin, radiusMax]));
     const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];
@@ -167,7 +168,7 @@ export class DirectWindowGPU {
 
   async filter(current: number, neighbors: number[], symmetric: boolean,
     radiusMin = symmetric ? 8 : 17, radiusMax = this.adaptiveRadius ? 16 : radiusMin, lightingRevisions?: readonly number[],
-    onCameraCoverage?: (surfacePixels: number, acceptedPixels: number) => void) {
+    onCameraCoverage?: (surfacePixels: number, acceptedPixels: number) => void, reuse?: (i: number, j: number) => number) {
     const frames = this.history.frames;
     if (frames.get(this.history.slot(current)) !== current) throw Error('Current frame is missing.');
     for (const source of neighbors) {
@@ -197,7 +198,7 @@ export class DirectWindowGPU {
     await this.dispatch(current, current, symmetric, 0, radiusMin, radiusMax);
     for (const source of neighbors) {
       await this.dispatch(current, source, symmetric, 1, radiusMin, radiusMax, true,
-        lightingRevisions?.[current] !== lightingRevisions?.[source]);
+        lightingRevisions?.[current] !== lightingRevisions?.[source], reuse?.(current, source));
     }
     await this.dispatch(current, current, symmetric, 2, radiusMin, radiusMax);
     return this.output;

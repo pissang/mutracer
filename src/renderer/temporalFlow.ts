@@ -138,7 +138,8 @@ fn patchError(center: vec2f, motion: vec2f) -> f32 {
 }
 `;
 
-export const combine = params + grid + /* wgsl */ `
+export function createCombine(adaptive = false) {
+  return params + grid + /* wgsl */ `
 @group(0) @binding(1) var images: texture_2d_array<f32>;
 @group(0) @binding(2) var blurred: texture_2d_array<f32>;
 @group(0) @binding(3) var<storage, read> geometry: array<vec4f>;
@@ -178,21 +179,47 @@ fn sample(image: texture_2d_array<f32>, x: vec2f, frame: u32) -> vec3f {
   let imageDiff=abs(sample(blurred,imageMatch,p.b)-center);
   let geoDiff=abs(sample(blurred,geo.xy,p.b)-center);
   let distance=length(geo.xy-imageMatch);
-  let useGeometry=geo.z>0.0 && (distance<=0.5 ||
+${adaptive ? /* wgsl */ `
+  // Image matching is unreliable on smooth noisy regions. Test both footprints.
+  var flatPatch=p.stage!=0u && geo.z>0.;
+  if(flatPatch){
+    let source=sample(blurred,geo.xy,p.b);
+    for(var axis=0;axis<2;axis++){
+      let step=select(vec2f(2,0),vec2f(0,2),axis==1);
+      for(var side=-1;side<=1;side+=2){
+        let offset=f32(side)*step;
+        let change=max(abs(sample(blurred,x+offset,p.a)-center),abs(sample(blurred,geo.xy+offset,p.b)-source));
+        if(max(change.r,max(change.g,change.b))>10.) { flatPatch=false; }
+      }
+    }
+  }
+` : ''}  let useGeometry=geo.z>0.0 && (${adaptive ? 'flatPatch || ' : ''}distance<=0.5 ||
     (distance<=1.5 && dot(geoDiff-imageDiff,vec3f(1.0/3.0))<=0.5));
   let y=select(imageMatch,geo.xy,useGeometry);
   var reverse=sampleBackward((y+0.5)*0.5-0.5,n)*2.0;
-  if (useGeometry) {
+${adaptive ? '  var validRoundTrip=false;\n' : ''}  if (useGeometry) {
     let at=vec2u(round(y));
     let reverseGeo=reverseGeometry[at.y*p.size.x+at.x];
     if (reverseGeo.z>0.0 && length(reverseGeo.xy-x)<=1.0) {
       reverse=reverseGeo.xy-vec2f(at);
-    }
+${adaptive ? '      validRoundTrip=true;\n' : ''}    }
   }
   let consistency=exp(-sq(length(y-x+reverse)/2.2));
   let difference=select(imageDiff,geoDiff,useGeometry);
-  let weight=exp(-sq(f32(p.delta)/2.25)-sq(dot(difference,vec3f(1.0/24.0))))*consistency;
-  total[i]+=vec4f(sample(images,y,p.b)*weight,weight);
+  ${adaptive ? 'var' : 'let'} weight=exp(-sq(f32(p.delta)/2.25)-sq(dot(difference,vec3f(1.0/24.0))))*consistency;
+${adaptive ? /* wgsl */ `  if (p.stage!=0u) {
+    // When illumination changes, don't substitute an image-only match for missing geometry.
+    if (!validRoundTrip || (!flatPatch && distance>1.25)) { paths[i]=0u; return; }
+    if (flatPatch) {
+      weight=exp(-sq(f32(p.delta)/2.25)-sq(dot(difference,vec3f(1.0/39.0))))*consistency;
+    }
+    let local=abs(sample(images,y,p.b)-textureLoad(images,vec2i(g.xy),i32(p.a),0).rgb);
+    let peak=max(local.r,max(local.g,local.b));
+    weight*=bitcast<f32>(p.stage)*(1.-smoothstep(10.,30.,peak));
+  }
+` : ''}  total[i]+=vec4f(sample(images,y,p.b)*weight,weight);
   paths[i]=select(select(2u,1u,useGeometry),0u,weight<0.001);
 }
 `;
+}
+export const combine = createCombine();

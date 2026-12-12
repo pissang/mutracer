@@ -74,6 +74,11 @@
     {"name": "shot reset", "invalidation": "reset", "retainHistory": false},
     {"name": "canvas resize", "invalidation": "resize", "retainHistory": false}
   ],
+  "browserOfflineStability": {
+    "options": {"historyRadius": 0, "postRadius": 1, "stabilizationRadius": 2},
+    "intensities": [1, 1.02, 1.04, 8, 1.06, 1.08, 1.1, 1.12, 1.14],
+    "cut": 6, "flash": 3, "afterPush": [0, 0, 0, 1, 2, 3, 4, 5, 6], "tail": 3
+  },
   "temporalContract": {"handoffDeadlineMs": 350, "handoffRawSamples": 4, "interactiveHistoryWeight": 16, "interactiveMotionRadius": 5},
   "temporalHandoff": [
     {"name": "wait for the first filtered frame", "filter": true, "maxSamples": 16, "events": ["preview", "raw", "filtered"], "presented": [false, false, true]},
