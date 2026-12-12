@@ -3,7 +3,7 @@ import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
 import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './spectralPrefix.wgsl.js';
 import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
-import {MAX_PATH_EVENTS_WEBGL} from '../../pathLimits.js';
+import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
 export function createVolumeMediumWgsl(hasVolumeNoise = false) { return /* wgsl */ `
 fn volumeInterval(ray: Ray, volume: VolumeRecord, maximum: f32) -> vec2f {
@@ -90,12 +90,6 @@ fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
   return exp(-tau);
 }
 ${hasVolumeNoise ? volumeTrackingWgsl + '\n' : ''}
-// A null camera continuation still sees the displayed background. On
-// secondary rays defer light hits behind a coverage surface until shading
-// has either accepted it or continued through the remaining medium.
-fn deferVolumeLight(cameraNull: bool, coverageHit: bool, maximum: f32, surface: f32) -> bool {
-  return cameraNull || (coverageHit && maximum >= surface);
-}
 // Sweep the camera segment front to back. Each boundary changes the set
 // of contributors. Within a span, mix overlapping media by optical depth,
 // exact for homogeneous media and approximate for varying density.
@@ -126,8 +120,12 @@ fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>
     for (var i = 0; i < rtUniform.volumeCount; i++) {
       if (intervals[i].x > start || intervals[i].y <= start) { continue; }
       let volume = rtUniform.volumeRecords[i];
-      ${hasVolumeNoise ? /* wgsl */ `let ti = volumeRecordTransmittance(ray, volume, vec2f(start, end), 0xb810u + u32(i) * 256u);
-      let depth = -log(max(ti, ${VOLUME_GUIDE_TR_FLOOR}));` : 'let depth = volumeOpticalDepth(ray, volume, vec2f(start, end));'}
+      ${hasVolumeNoise ? 'var' : 'let'} depth = volumeOpticalDepth(ray, volume, vec2f(start, end));${hasVolumeNoise ? /* wgsl */ `
+      // Only modulated density needs tracking. Its floor would cap the
+      // optical depth of a dense homogeneous medium.
+      if (volumeModulated(volume)) {
+        depth = -log(max(volumeRecordTransmittance(ray, volume, vec2f(start, end), 0xb810u + u32(i) * 256u), ${VOLUME_GUIDE_TR_FLOOR}));
+      }` : ''}
       tau += depth;
       tint += depth * volume.colorAnisotropy.rgb;
     }
@@ -205,6 +203,22 @@ fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
 `;
 }
 
+// Camera query for the volume integrator, before primary guide setup. Skip
+// null sheets but advance only the query origin: free flight still starts at
+// the camera. Like the surface camera ray, the sheets are single-sided.
+export function createVolumePrimaryWgsl(maxPathEvents = MAX_PATH_EVENTS_WEBGL, materialHooks: MaterialShaderHooks = {}) { return /* wgsl */ `
+fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) {
+  (*si).triangleIndex = -1; (*si).instanceIndex = -1;
+  var queryRay = ray;
+  for (var layer = 0; layer < ${maxPathEvents}; layer++) {
+    intersectScene(queryRay, si, 0, false, false, layer == 0);
+    ${materialCall('ma', '(*si)', materialHooks)}
+    if (!(*si).hit || (*ma).alpha > 0.0 || !alphaCoverageMaterial((*ma).materialType, true)) { break; }
+    queryRay.o = transmissionRayOrigin((*si).position, ray.d, queryRay.o);
+  }
+}
+`; }
+
 export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, hasVolumeNoise = false, maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}) {
   const bindings: PrefixBindings = {
     path: ['Path', 'path'], si: ['SurfaceInteraction', 'si'], ma: ['OpenPbrResolvedMaterial', 'ma'],
@@ -219,7 +233,7 @@ export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, h
   const activate = /* wgsl */ `spFork(&path, &si);
     primarySi.spectralChannel = spChannel; primarySi.wavelength = spWavelength;
     back = vec4f(sampling_spectral_rgb_filter(back.rgb, spChannel), back.a);`;
-  return /* wgsl */ `
+  return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + /* wgsl */ `
 ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePath(uv: vec2f, ray: Ray, initialSi: SurfaceInteraction, initialMa: OpenPbrResolvedMaterial, traceVolume: bool, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si = initialSi; var ma = initialMa;${sharePrefix ? /* wgsl */ `
   if (spEnabled) { si.spectralChannel = select(spChannel, 0, spActive); si.wavelength = spWavelength; }` : ''}
@@ -233,7 +247,8 @@ ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePa
   var depth = 0; var event = 0; var query = false; var resample = false;
   var skipVolume = false; var first = true;
   var isOpaque = false;
-  let limit = min(max(rtUniform.bounces, 0) * 3, ${maxPathEvents});
+  let bounceLimit = max(rtUniform.bounces, 0);
+  let limit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
 ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
   if (spActive && spChannel > 1 && spCompleted[spSlot].ready) { return spReplay(spSlot, outAux); }
   var spResume = false; var completionBounce = 0u; var maximum = 0.0;
@@ -264,14 +279,14 @@ ${sharePrefix ? '    }\n' : ''}    var winner = -1;
     if (${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume) { winner = sampleVolumeEvent(&path, &si, maximum, resample); }
     skipVolume = false;
     if (winner >= 0) {
-      // A camera volumes event establishes an opaque primary path. Surface
-      // transparency otherwise retains the legacy three-events-per-bounce budget.
+      // A camera volume event makes the primary path opaque. Opaque paths
+      // stop after the scattering budget; alpha skips count only as events.
       if (event == 0) { isOpaque = true; }
-      if ((isOpaque && event > rtUniform.bounces) || event >= limit) { path.abort = true; }
+      if ((isOpaque && depth > bounceLimit) || event >= limit) { path.abort = true; }
       else { shadeVolumeVertex(&path, &si, winner, &depth); }
       first = false; resample = false; event++;
     } else {
-      if (${deterministicPrimaryAlpha ? 'true' : 'false'} && first && path.fromEye && si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT) && ma.alpha < 1.0) {
+      if (${deterministicPrimaryAlpha ? 'true' : 'false'} && first && path.fromEye && si.hit && alphaCoverageMaterial(ma.materialType, true) && ma.alpha < 1.0) {
         // Camera free flight was sampled before splitting coverage. Both
         // branches share that prefix; the front branch must not resample it.
         split = true; coverage = clamp(ma.alpha, 0.0, 1.0);
@@ -294,19 +309,19 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && (event > 0 || maximum < sele
         }
 ` : ''}        if (event > 0 || maximum < select(INF, distance(si.position, path.ray.o), si.hit)) {
           samplingBounce = completionBounce;
+          // Emitters behind the hit are left to the segment after an
+          // alpha-null traversal. Shading below advances the real depth.
           var completionDepth = depth;
-          let deferLight = deferVolumeLight(resample && path.fromEye, si.hit && ma.alpha < 1.0,
-            maximum, distance(si.position, path.ray.o));
-          completeVertex(&path, &completionDepth, &si, &ma, deferLight);
+          completeVertex(&path, &completionDepth, &si, &ma, resample);
         }
-        if (!path.abort && ((isOpaque && event > rtUniform.bounces) || event >= limit)) { path.abort = true; }
+        if (event >= limit) { path.abort = true; }
         if (!path.abort) {
           var ignored = false;
-          shadeVertex(uv, &path, &depth, &si, &ma, outAux, &ignored, false);
+          shadeVertex(uv, &path, &depth, &si, &ma, outAux, &ignored, isOpaque && depth > bounceLimit);
+          // An alpha-null traversal keeps the depth but draws a fresh hashed
+          // free-flight sample for the next segment.
           resample = ignored;
           if (!ignored) { depth++; }
-          // completeVertex advances surface depth. Alpha-null traversal must
-          // retain it, but consumes a fresh hashed free-flight sample.
         }
       }
       event++;
@@ -333,17 +348,7 @@ ${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort) {
 }
 fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
-  si.triangleIndex = -1;
-  si.instanceIndex = -1;
-  // Skip null sheets before choosing the camera guide endpoint. Advance
-  // only the query origin: free flight still starts at the camera.
-  var queryRay = ray;
-  for (var layer = 0; layer < ${maxPathEvents}; layer++) {
-    intersectScene(queryRay, &si, 0, layer != 0, false, layer == 0);
-    ${materialCall('&ma', 'si', materialHooks)}
-    if (!si.hit || ma.alpha > 0.0 || (ma.materialType != STANDARD && ma.materialType != UNLIT)) { break; }
-    queryRay.o = transmissionRayOrigin(si.position, ray.d, queryRay.o);
-  }
+  volumePrimary(ray, &si, &ma);
   if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
   if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
     (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
