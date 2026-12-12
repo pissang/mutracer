@@ -89,11 +89,7 @@ fn parse_args() -> Options {
                 opts.view = Some((eye, target));
             }
             "--fov" => opts.fov = next(&mut args, "--fov").parse().unwrap(),
-            "--yaw-step" => {
-                opts.yaw_step = next(&mut args, "--yaw-step").parse().unwrap();
-                // A still camera leaves the previous frame finished, so nothing renders.
-                assert!(opts.yaw_step != 0.0, "--yaw-step must be nonzero");
-            }
+            "--yaw-step" => opts.yaw_step = next(&mut args, "--yaw-step").parse().unwrap(),
             other => panic!("unknown argument: {other}"),
         }
     }
@@ -274,10 +270,11 @@ fn main() {
     let mut sizes = Vec::new();
     let mut last_size = [0u32; 2];
     for step in 0..(opts.frames + 2) {
-        let yaw = step as f32 * opts.yaw_step;
+        let yaw = (step + 1) as f32 * opts.yaw_step;
         let t0 = Instant::now();
         engine.set_camera(Some(camera(yaw))).unwrap();
-        engine.update().unwrap();
+        // A still camera leaves the previous frame finished, so nothing renders.
+        assert!(engine.update().unwrap(), "--yaw-step must move the camera");
         // A temporal frame is finished once its filtered image is accepted,
         // not when the beauty sample lands while the filter still runs.
         let deadline = Instant::now() + std::time::Duration::from_secs(30);

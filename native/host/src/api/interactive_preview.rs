@@ -144,10 +144,14 @@ impl Preview {
         // copy into the other retained buffer.
         let retained = copy_retained.then_some(1 - self.retained_published);
         self.retained_pending = retained;
-        if let Some(slot) = retained {
+        if let Some(slot) = retained.filter(|&slot| history.retained[slot].is_none()) {
             // Only frames shown without OIDN read these, so allocate on first use.
-            let bytes = history.output.size();
-            history.retained[slot].get_or_insert_with(|| buffer(&gpu.device, bytes));
+            let oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let created = buffer(&gpu.device, history.output.size());
+            if let Some(error) = pollster::block_on(oom.pop()) {
+                return Err(error.to_string().into());
+            }
+            history.retained[slot] = Some(created);
         }
         history.submit(
             gpu,
