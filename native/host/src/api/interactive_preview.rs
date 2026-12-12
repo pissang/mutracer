@@ -144,6 +144,11 @@ impl Preview {
         // copy into the other retained buffer.
         let retained = copy_retained.then_some(1 - self.retained_published);
         self.retained_pending = retained;
+        if let Some(slot) = retained {
+            // Only frames shown without OIDN read these, so allocate on first use.
+            let bytes = history.output.size();
+            history.retained[slot].get_or_insert_with(|| buffer(&gpu.device, bytes));
+        }
         history.submit(
             gpu,
             self.kernels.as_ref().unwrap(),
@@ -156,7 +161,7 @@ impl Preview {
         self.pending = Some(generation);
         Ok((
             history.packed.clone(),
-            retained.map(|slot| history.retained[slot].clone()),
+            retained.and_then(|slot| history.retained[slot].clone()),
         ))
     }
 }
@@ -225,7 +230,7 @@ struct History {
     recursive: [wgpu::Buffer; 2],
     albedo_history: wgpu::Buffer,
     packed: [wgpu::Buffer; 3],
-    retained: [wgpu::Buffer; 2],
+    retained: [Option<wgpu::Buffer>; 2],
     revisions: wgpu::Buffer,
     revisions_generation: u64,
     capture_params: wgpu::Buffer,
@@ -293,7 +298,7 @@ impl History {
             recursive: std::array::from_fn(|_| buffer(device, bytes)),
             albedo_history: buffer(device, bytes),
             packed: std::array::from_fn(|_| buffer(device, bytes)),
-            retained: std::array::from_fn(|_| buffer(device, bytes)),
+            retained: [None, None],
             revisions: buffer(device, 8),
             revisions_generation: 0,
             capture_params: uniform_buffer(device, 24),
@@ -484,8 +489,7 @@ impl History {
             )
         });
         encode(&mut encoder, &kernels.pack, pack_group);
-        if let Some(slot) = retained {
-            let retained = &self.retained[slot];
+        if let Some(retained) = retained.and_then(|slot| self.retained[slot].as_ref()) {
             encoder.copy_buffer_to_buffer(&self.packed[0], 0, retained, 0, retained.size());
         }
         gpu.queue.submit([encoder.finish()]);

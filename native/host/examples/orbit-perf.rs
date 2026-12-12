@@ -89,7 +89,11 @@ fn parse_args() -> Options {
                 opts.view = Some((eye, target));
             }
             "--fov" => opts.fov = next(&mut args, "--fov").parse().unwrap(),
-            "--yaw-step" => opts.yaw_step = next(&mut args, "--yaw-step").parse().unwrap(),
+            "--yaw-step" => {
+                opts.yaw_step = next(&mut args, "--yaw-step").parse().unwrap();
+                // A still camera leaves the previous frame finished, so nothing renders.
+                assert!(opts.yaw_step != 0.0, "--yaw-step must be nonzero");
+            }
             other => panic!("unknown argument: {other}"),
         }
     }
