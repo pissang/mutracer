@@ -234,6 +234,8 @@ pub(crate) struct Output {
     accumulated: wgpu::Buffer,
     center: wgpu::Buffer,
     previous_center: wgpu::Buffer,
+    /// What `previous_center` holds once the next frame advances.
+    history: Option<metadata::TracedFrame>,
     body: metadata::BodyCache,
     scene: wgpu::Buffer,
     params_buffer: wgpu::Buffer,
@@ -249,6 +251,18 @@ pub(crate) struct Output {
 impl Output {
     pub(crate) fn view_projection(&self) -> glam::Mat4 {
         self.body.view_projection()
+    }
+
+    /// Generation of the records the next frame's motion points back to.
+    pub(crate) fn motion_source(&self) -> Option<u64> {
+        self.traced_center().map(|(_, traced)| traced.generation)
+    }
+
+    fn traced_center(&self) -> Option<(&wgpu::Buffer, metadata::TracedFrame)> {
+        match self.samples {
+            0 => Some((&self.previous_center, self.history.clone()?)),
+            _ => Some((&self.center, self.body.traced(self.generation))),
+        }
     }
 
     pub(crate) fn body_revision(&self) -> u32 {
@@ -317,12 +331,14 @@ impl Output {
             .ok_or("Display AOV pipelines are not ready")?;
         // The optional primary-surface tail changes the buffer length, but the
         // first 32 bytes per pixel still hold the compatible ID/motion history.
-        let previous = previous.filter(|p| {
-            p.layout.size == layout.size
-                && p.layout.display == layout.display
-                && p.layout.compact == layout.compact
-                && !layout.compact
-        });
+        let previous = previous
+            .filter(|p| {
+                p.layout.size == layout.size
+                    && p.layout.display == layout.display
+                    && p.layout.compact == layout.compact
+                    && !layout.compact
+            })
+            .and_then(Self::traced_center);
         let center_bytes = if layout.compact {
             32
         } else {
@@ -342,12 +358,12 @@ impl Output {
         let current_header = metadata::BodyCache::header_from_slice(&raw_words);
         let (gpu_state, words) = if layout.compact {
             (metadata::GpuBodyState::Unreprojected, (*raw_words).clone())
-        } else if let Some(prev) = previous {
+        } else if let Some((_, prev)) = &previous {
             (
                 metadata::GpuBodyState::Custom,
                 metadata::reproject_metadata_with_header(
                     &raw_words,
-                    Some((&prev.body.current_header, prev.body.raw_words.as_slice())),
+                    Some((&prev.header, prev.raw_words.as_slice())),
                 ),
             )
         } else {
@@ -357,9 +373,9 @@ impl Output {
             )
         };
         let previous_center = buffer("Previous AOV center", center_bytes);
-        if let Some(previous) = previous {
+        if let Some((center, _)) = previous {
             let mut encoder = device.create_command_encoder(&Default::default());
-            encoder.copy_buffer_to_buffer(&previous.center, 0, &previous_center, 0, pixels * 32);
+            encoder.copy_buffer_to_buffer(center, 0, &previous_center, 0, pixels * 32);
             query.gpu.queue.submit([encoder.finish()]);
             counters::record_aov_submit();
         }
@@ -382,6 +398,7 @@ impl Output {
             generation,
             visualizations: HashMap::new(),
             previous_center,
+            history: previous.map(|(_, history)| history),
             body: metadata::BodyCache {
                 revision: body_revision,
                 current_header,
@@ -425,39 +442,24 @@ impl Output {
             self.pipelines = pipelines;
             self.bind_groups = [None, None];
         }
-        let has_previous = self.samples > 0;
-        if has_previous {
+        if self.samples > 0 {
             std::mem::swap(&mut self.center, &mut self.previous_center);
             self.parity ^= 1;
+            self.history = Some(self.body.traced(self.generation));
         }
         match packet {
             metadata::Packet::HeaderOnly {
                 body_revision,
                 header,
             } if body_revision != 0 && body_revision == self.body.revision => {
-                self.upload_stationary_update(&header, has_previous);
+                self.upload_against_history(body_revision, header, None);
             }
             metadata::Packet::Full {
                 body_revision,
                 words,
             } => {
-                let current_header = metadata::BodyCache::header_from_slice(&words);
-                if body_revision != 0 && body_revision == self.body.revision {
-                    self.upload_stationary_update(&current_header, has_previous);
-                } else {
-                    let prev = has_previous
-                        .then_some((&self.body.current_header, self.body.raw_words.as_slice()));
-                    let reprojected = metadata::reproject_metadata_with_header(&words, prev);
-                    self.upload_scene_words(&reprojected);
-                    self.body.revision = body_revision;
-                    self.body.current_header = current_header;
-                    self.body.raw_words = words;
-                    self.body.gpu_state = if has_previous {
-                        metadata::GpuBodyState::Custom
-                    } else {
-                        metadata::GpuBodyState::Unreprojected
-                    };
-                }
+                let header = metadata::BodyCache::header_from_slice(&words);
+                self.upload_against_history(body_revision, header, Some(words));
             }
             metadata::Packet::HeaderOnly { .. } => {
                 return Err("AOV body revision mismatch on compact packet".into());
@@ -472,13 +474,48 @@ impl Output {
         Ok(())
     }
 
+    /// Uploads `header` (and `words` when the body changed) with motion
+    /// relative to the last traced center records.
+    fn upload_against_history(
+        &mut self,
+        revision: u32,
+        header: [u32; metadata::HEADER_WORDS],
+        words: Option<Arc<Vec<u32>>>,
+    ) {
+        let history = self.history.clone();
+        if revision != 0
+            && revision == self.body.revision
+            && history.as_ref().is_none_or(|h| h.revision == revision)
+        {
+            return self.upload_stationary_update(&header, history.as_ref().map(|h| &h.header));
+        }
+        let words = words.unwrap_or_else(|| {
+            let mut words = (*self.body.raw_words).clone();
+            words[..metadata::HEADER_WORDS].copy_from_slice(&header);
+            Arc::new(words)
+        });
+        let previous = history
+            .as_ref()
+            .map(|h| (&h.header, h.raw_words.as_slice()));
+        self.upload_scene_words(&metadata::reproject_metadata_with_header(&words, previous));
+        self.body.revision = revision;
+        self.body.current_header = header;
+        self.body.raw_words = words;
+        self.body.gpu_state = if history.is_some() {
+            metadata::GpuBodyState::Custom
+        } else {
+            metadata::GpuBodyState::Unreprojected
+        };
+    }
+
     fn upload_stationary_update(
         &mut self,
         next_header: &[u32; metadata::HEADER_WORDS],
-        has_previous: bool,
+        previous: Option<&[u32; metadata::HEADER_WORDS]>,
     ) {
-        let header = if has_previous {
-            metadata::reprojected_header(next_header, &self.body.current_header)
+        let has_previous = previous.is_some();
+        let header = if let Some(previous) = previous {
+            metadata::reprojected_header(next_header, previous)
         } else {
             let mut header = *next_header;
             header[..16].fill(0);
@@ -713,10 +750,7 @@ impl Output {
         motion: bool,
         window: Option<crate::api::RenderWindow>,
     ) -> Result<()> {
-        let reuse = !layout.compact
-            && slot
-                .as_ref()
-                .is_some_and(|a| a.layout == layout && a.samples > 0);
+        let reuse = !layout.compact && slot.as_ref().is_some_and(|a| a.layout == layout);
         let known = if reuse {
             slot.as_ref().unwrap().body_revision()
         } else {
@@ -748,10 +782,13 @@ impl Output {
 
     pub(crate) fn settle_motion(&mut self, query: &Query) -> Result<()> {
         if !self.layout.compact {
-            std::mem::swap(&mut self.center, &mut self.previous_center);
-            self.parity ^= 1;
-            let current = self.body.current_header;
-            self.upload_stationary_update(&current, true);
+            if self.samples > 0 {
+                std::mem::swap(&mut self.center, &mut self.previous_center);
+                self.parity ^= 1;
+                self.history = Some(self.body.traced(self.generation));
+            }
+            let (revision, header) = (self.body.revision, self.body.current_header);
+            self.upload_against_history(revision, header, None);
         }
         // Motion is written by the center trace, rather than resolved from
         // metadata at display time. Refresh that record against the stationary

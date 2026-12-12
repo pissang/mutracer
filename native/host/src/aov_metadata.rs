@@ -105,7 +105,27 @@ pub(crate) struct BodyCache {
     pub(crate) gpu_capacity_bytes: u64,
 }
 
+/// Metadata of the last center records a trace completed. Later frames
+/// reproject against it until another trace completes, so a frame cancelled
+/// before it ran never becomes motion history.
+#[derive(Clone)]
+pub(crate) struct TracedFrame {
+    pub(crate) generation: u64,
+    pub(crate) revision: u32,
+    pub(crate) header: [u32; HEADER_WORDS],
+    pub(crate) raw_words: Arc<Vec<u32>>,
+}
+
 impl BodyCache {
+    pub(crate) fn traced(&self, generation: u64) -> TracedFrame {
+        TracedFrame {
+            generation,
+            revision: self.revision,
+            header: self.current_header,
+            raw_words: self.raw_words.clone(),
+        }
+    }
+
     pub(crate) fn view_projection(&self) -> glam::Mat4 {
         glam::Mat4::from_cols_slice(bytemuck::cast_slice(&self.current_header[..16]))
     }

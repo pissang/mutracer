@@ -307,3 +307,98 @@ fn camera_orbit_temporal_preview_is_o1_per_frame() {
     assert_eq!(after_delta.aov_submits, 0, "{after_delta:?}");
     assert_eq!(after_delta.scene_revision_hash_bytes, 0, "{after_delta:?}");
 }
+
+#[test]
+#[ignore = "requires real GPU"]
+fn unrendered_aov_frames_never_become_motion_history() {
+    let _guard = crate::abi_test_lock();
+    let descriptor = tests::lit_scene();
+    let camera_offset = u32::from_le_bytes(
+        descriptor[crate::layout::header::CAMERA_OFFSET * 4
+            ..crate::layout::header::CAMERA_OFFSET * 4 + 4]
+            .try_into()
+            .unwrap(),
+    ) as usize
+        * 4;
+    let camera = |dx: f32| {
+        let mut camera = descriptor[camera_offset..camera_offset + 128].to_vec();
+        let x = (crate::layout::camera::TRANSFORM + 12) * 4;
+        let moved = f32::from_le_bytes(camera[x..x + 4].try_into().unwrap()) + dx;
+        camera[x..x + 4].copy_from_slice(&moved.to_le_bytes());
+        camera
+    };
+    let settings = RenderSettings::default();
+    let raw_settings = settings.l0(settings.sample_cap(1), 0);
+    let mut handle = 0;
+    let mut error = [0i8; 1024];
+    unsafe {
+        assert_eq!(
+            crate::context::mt_context_create_with_backend(
+                super::aov_tests::aov_test_backend() as u32,
+                &mut handle,
+                error.as_mut_ptr(),
+                error.len(),
+            ),
+            0
+        );
+        assert_eq!(
+            crate::context::mt_context_commit_with_settings(
+                handle,
+                descriptor.as_ptr(),
+                descriptor.len(),
+                &raw_settings,
+                error.as_mut_ptr(),
+                error.len(),
+            ),
+            0
+        );
+    }
+    let query = crate::context::aov_query(handle).unwrap();
+    let layout = crate::aov::Layout {
+        size: query.size(),
+        display: false,
+        compact: false,
+        primary: false,
+        reflections: false,
+    };
+    let mask = PixelKind::Id.aov_mask() | PixelKind::Motion.aov_mask();
+    // A frame whose merged AOV work is cancelled advances metadata but never
+    // traces. The next traced frame must reproject against the last traced one.
+    let records = |cancelled: bool| {
+        let mut slot = None;
+        let sync = |slot: &mut Option<crate::aov::Output>, generation, dx| {
+            crate::aov::Output::sync(slot, &query, generation, layout, &camera(dx), true, None)
+                .unwrap()
+        };
+        sync(&mut slot, 1, 0.0);
+        slot.as_mut().unwrap().render(&query, 1, mask).unwrap();
+        if cancelled {
+            sync(&mut slot, 2, 0.3);
+            assert_eq!(slot.as_ref().unwrap().motion_source(), Some(1));
+        }
+        sync(&mut slot, 3, 0.6);
+        slot.as_mut().unwrap().render(&query, 1, mask).unwrap();
+        slot.unwrap().read_center_records().unwrap()
+    };
+    let direct = records(false);
+    let after_cancel = records(true);
+    let motion = bytemuck::cast_slice::<u8, [f32; 8]>(&direct)
+        .iter()
+        .filter(|record| record[4] != 0.0 || record[5] != 0.0)
+        .count();
+    assert!(motion > 0, "Fixture must produce camera motion");
+    let mismatched = after_cancel
+        .chunks(32)
+        .zip(direct.chunks(32))
+        .filter(|(a, b)| a != b)
+        .count();
+    assert_eq!(
+        mismatched, 0,
+        "Cancelled frame changed the next motion records"
+    );
+    drop(query);
+    assert_eq!(
+        unsafe { crate::context::mt_context_destroy(handle, error.as_mut_ptr(), error.len()) },
+        0
+    );
+}

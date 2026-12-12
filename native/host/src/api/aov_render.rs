@@ -207,7 +207,7 @@ fn sync_aov_output(
         if let Some(preview) = &mut render.denoise.interactive {
             // A fallback can trace AOVs without running the temporal filter.
             // Its motion records cannot link to an older accepted history slot.
-            preview.check_motion_source(render.aov.as_ref().map(|aov| aov.generation));
+            preview.check_motion_source(render.aov.as_ref().and_then(|aov| aov.motion_source()));
         }
         // Only the center pass reads identities and history; compact display
         // AOVs skip it and the metadata, whose primitive IDs walk every BVH leaf.
