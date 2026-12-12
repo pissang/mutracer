@@ -73,8 +73,10 @@ sets `window.backfaceResult` with any failures.
 [`gpu/alphaContinuation.html`](./gpu/alphaContinuation.html) (and `?webgl`)
 reflects rays through zero-opacity and half-covered sheets. Walls behind a sheet
 must block the environment and lights, a sheet must not use up the last bounce,
-and a reflected half-covered emitter must match the same sheet seen directly; it
-sets `window.alphaContinuationResult` with any failures.
+and a reflected half-covered emitter must match the same sheet seen directly.
+Moving a sheet between a diffuse receiver and a light, up to the light itself,
+must not change its light; it sets `window.alphaContinuationResult` with any
+failures.
 
 [`gpu/metalGuides.html`](./gpu/metalGuides.html) (and `?webgl`) renders metal
 spheres of several roughness values inside a one-color box and checks the

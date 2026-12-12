@@ -11,7 +11,7 @@ float emissiveHitMisWeight(SurfaceInteraction si,Path path) {
   if(!path.fromEye && emissiveWeightTotal>0.0) {
     vec3 emission=fetchMatData(si.materialIndex*MAT_DATA_SIZE+MAT_ROW_EMISSION).rgb;
     float value=dot(emission,vec3(.2126,.7152,.0722)),cosine=dot(si.faceNormal,-path.ray.d);
-    if(value>0.0&&cosine>0.0){float d=distance(si.position,path.ray.o);return sampling_power_heuristic(path.scatteringPdf,value/emissiveWeightTotal*d*d/cosine);}
+    if(value>0.0&&cosine>0.0){float d=distance(si.position,emitterRay(path).o);return sampling_power_heuristic(path.scatteringPdf,value/emissiveWeightTotal*d*d/cosine);}
   }
 #endif
   return 1.0;
@@ -299,6 +299,7 @@ ${fragments['sample5'] ?? ''}    path.beta *= f / scatteringPdf;
 
   path.scatteringPdf = scatteringPdf;
   initRay(path.ray, path.ray.o, scatterDir);
+  resetEmitterRay(path);
   if (mediumSampled) {${fragments['sample6'] ?? ''}
     path.isNextRefraction = false;
   }

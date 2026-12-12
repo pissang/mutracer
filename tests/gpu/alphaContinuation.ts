@@ -12,10 +12,12 @@ const zero: OpenPBRMaterialParams = {alphaMode: 'blend', opacity: 0, doubleSided
 const black: OpenPBRMaterialParams = {specularWeight: 0, baseColor: [0, 0, 0], doubleSided: true};
 const catcher: OpenPBRMaterialParams = {alphaMode: 'blend', opacity: .5, shadowCatcher: true, doubleSided: true};
 const glowing: OpenPBRMaterialParams = {alphaMode: 'blend', opacity: .5, baseColor: [0, 0, 0], specularWeight: 0, emissionLuminance: 2, doubleSided: true};
+const white: OpenPBRMaterialParams = {specularWeight: 0, baseColor: [1, 1, 1], doubleSided: true};
+const emitter: OpenPBRMaterialParams = {baseColor: [0, 0, 0], specularWeight: 0, emissionLuminance: 1};
 
 type Panel = [x: number, z: number, nx: number, nz: number, material: OpenPBRMaterialParams];
 // `expected` is a mean red value or the name of an earlier case to match.
-interface Case { panels: Panel[]; bounces: number; light: 'ambient' | 'rect'; expected: number | string; tolerance: number; background?: number }
+interface Case { panels: Panel[]; bounces: number; light: 'ambient' | 'rect' | 'none'; expected: number | string; tolerance: number; background?: number }
 
 // Panels stand on the Y axis; [nx, nz] is the facing direction.
 const facing = (z: number, material: OpenPBRMaterialParams): Panel => [0, z, 0, 1, material];
@@ -33,7 +35,17 @@ const cases: Record<string, Case> = {
   // A reflected half-covered emitter over the environment matches the same
   // sheet seen directly over an equal background: each covers with weight alpha.
   'glowing sheet': {panels: [facing(0, glowing)], bounces: 2, light: 'ambient', expected: 0, tolerance: Infinity, background: 1},
-  'reflected glowing sheet': {panels: [facing(0, mirror), [0, 4, 0, -1, glowing]], bounces: 2, light: 'ambient', expected: 'glowing sheet', tolerance: .03, background: 1}
+  'reflected glowing sheet': {panels: [facing(0, mirror), [0, 4, 0, -1, glowing]], bounces: 2, light: 'ambient', expected: 'glowing sheet', tolerance: .03, background: 1},
+  // A sheet next to or in the plane of the light must not hide it.
+  'rect light, sheet at light': {panels: [facing(0, mirror), facing(8.9999, zero)], bounces: 2, light: 'rect', expected: 1, tolerance: .01},
+  'rect light, sheet in light plane': {panels: [facing(0, mirror), facing(9, zero)], bounces: 2, light: 'rect', expected: 1, tolerance: .01},
+  // Moving a sheet between a diffuse receiver and an emitter must not change
+  // the MIS-weighted direct light: emitter densities keep the scattering origin.
+  'diffuse rect light': {panels: [facing(0, white)], bounces: 3, light: 'rect', expected: 0, tolerance: Infinity},
+  'diffuse rect light through sheet': {panels: [facing(0, white), facing(8, zero)], bounces: 3, light: 'rect', expected: 'diffuse rect light', tolerance: .01},
+  'diffuse rect light, sheet at light': {panels: [facing(0, white), facing(8.9999, zero)], bounces: 3, light: 'rect', expected: 'diffuse rect light', tolerance: .01},
+  'diffuse emitter': {panels: [facing(0, white), [0, 9, 0, -1, emitter]], bounces: 3, light: 'none', expected: 0, tolerance: Infinity},
+  'diffuse emitter through sheet': {panels: [facing(0, white), [0, 9, 0, -1, emitter], facing(8, zero)], bounces: 3, light: 'none', expected: 'diffuse emitter', tolerance: .01}
 };
 
 export async function capture() {
@@ -58,7 +70,8 @@ export async function capture() {
         return mesh;
       });
       const background = test.background ?? 0;
-      engine.scene = {meshes, lights: [test.light === 'rect' ? rect : new AmbientLight()], background: [background, background, background, 1]};
+      const lights = test.light === 'none' ? [] : [test.light === 'rect' ? rect : new AmbientLight()];
+      engine.scene = {meshes, lights, background: [background, background, background, 1]};
       engine.update();
       const render = new Render(engine, {width: 12, height: 12, bounces: test.bounces, maxSamples: 32, clamping: 0});
       try {
