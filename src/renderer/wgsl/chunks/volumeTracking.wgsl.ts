@@ -9,7 +9,7 @@ fn volumeDensityMask(p: vec3f, volume: VolumeRecord) -> f32 {
     mask = volumeNoiseMask(p, volume.noiseSizeOctaves, volume.noiseOffsetCoverage, volume.noiseParams.x, volume.noiseParams.w);
   }
   if (volume.noiseParams.y > 0.0) {
-    let local = (volume.worldToLocal * vec4f(p, 1.0)).xyz;
+    let local = volumeLocalPoint(volume, p);
     let edge = select(max(max(abs(local.x), abs(local.y)), abs(local.z)), length(local), volume.params.w > 0.5);
     mask *= smoothstep(0.0, volume.noiseParams.y, 1.0 - edge);
   }

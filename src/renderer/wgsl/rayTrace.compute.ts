@@ -1,3 +1,4 @@
+import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
 import {previewJitterWGSL} from '../previewJitter.js';
 import {RADIANCE_CACHE_BINDING, radianceCacheWgsl} from './radianceCache.wgsl.js';
 import {materialCall, materialQuery, type MaterialShaderHooks} from './materialShaderHooks.js';
@@ -521,6 +522,7 @@ ${queryPoints ? /* wgsl */ `  }
   }
 }
 
+${analyticHitsWgsl(enabled || lightTracing || photonMapping)}
 fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, sampleIgnored: bool) {
   if (SPECTRAL) {
     // Is glass
@@ -539,25 +541,7 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
     return;
   }
 
-  // Each segment owns (tMin, end]. A light terminates shading, but null
-  // coverage can still expose other lights or the environment.
-  let emitter = (*path).ray;
-  var lightSample: LightSampleRec;
-  for (var i = 0; i < rtUniform.lightsCount; i++) {
-    let light: Light = analyticLights[i];
-    let d = intersectLight(emitter, light, &lightSample);
-    lightSample.pdf *= light.selectionPmf;
-    let occluded = (*si).hit && d > (*si).rayT;
-    if (d != INF && d > emitter.tMin && !occluded) {
-      let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
-      if (SPECTRAL) {
-        lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
-      }
-      ${enabled || lightTracing || photonMapping ? 'if (!causticHitOwned(*path, true, true)) { causticHotRecord(*path,misWeight*lightSample.emission,2u); ' : ''}(*path).li += misWeight * (*path).beta * lightSample.emission;${enabled || lightTracing || photonMapping ? ' }' : ''}
-      (*path).alpha = 1.0;
-      (*path).hitLight = true;
-    }
-  }
+  accumulateAnalyticHits(path, (*si).spectralChannel, select(INF, (*si).rayT, (*si).hit));
 
   if (USE_ENVMAP) {
     if (!(*si).hit) {${lightTracing||photonMapping ? /* wgsl */ `

@@ -7,8 +7,12 @@ import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js
 // Volume-only source. The no-volumes generator never includes these declarations.
 // Volumes are WebGPU-only; reconnecting them must make WebGL ignore scene volumes.
 export function createVolumeMediumWgsl(hasVolumeNoise = false) { return /* wgsl */ `
+// The fourth column stores the world center. Subtract before scaling.
+fn volumeLocalPoint(volume: VolumeRecord, p: vec3f) -> vec3f {
+  return (volume.worldToLocal * vec4f(p - volume.worldToLocal[3].xyz, 0.0)).xyz;
+}
 fn volumeInterval(ray: Ray, volume: VolumeRecord, maximum: f32) -> vec2f {
-  let origin = (volume.worldToLocal * vec4f(ray.o, 1.0)).xyz;
+  let origin = volumeLocalPoint(volume, ray.o);
   let direction = (volume.worldToLocal * vec4f(ray.d, 0.0)).xyz;
   if (volume.params.w > 0.5) {
     let a = dot(direction, direction);
@@ -143,23 +147,12 @@ fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>
 }
 `; }
 
-export function createVolumeWgsl(hasVolumeNoise = false) { return createVolumeMediumWgsl(hasVolumeNoise) + /* wgsl */ `
-// Restrict free flight to the nearest visible analytic emitter as well as
-// geometry. Sampling beyond a terminating light would attenuate it twice.
-fn volumeSegmentMaximum(path: Path, si: SurfaceInteraction) -> f32 {
-  var maximum = INF;
-  if (si.hit) { maximum = si.rayT; }
-  // Analytic emitters are invisible to camera rays.
-  if (path.fromEye) { return maximum; }
-  for (var i = 0; i < rtUniform.lightsCount; i++) {
-    var sample: LightSampleRec;
-    let d = intersectLight(path.ray, analyticLights[i], &sample);
-    if (d > path.ray.tMin) { maximum = min(maximum, d); }
-  }
-  return maximum;
-}
-fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, maximum: f32, resample: bool) -> i32 {
+export function createVolumeFlightWgsl(hasVolumeNoise = false) { return /* wgsl */ `
+// Sample to geometry. An emitter contributes exactly when the free flight
+// survives to its distance. A nearer light cannot end flight for farther ones.
+fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, resample: bool) -> i32 {
   if ((*si).mediumType > 0 || (*si).volumeSuppressed) { return -1; }
+  let maximum = select(INF, (*si).rayT, (*si).hit);
   var nearest = maximum; var winner = -1;
   for (var i = 0; i < rtUniform.volumeCount; i++) {
     let volume = rtUniform.volumeRecords[i];
@@ -172,13 +165,23 @@ fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
     if (candidate < interval.y && candidate < nearest) { nearest = candidate; winner = i; }
   }
   if (winner >= 0) {
+    // A surviving segment is completed at the surface instead. Resolve
+    // hits here only when a collision interrupts the segment.
+    if (!(*path).fromEye) {
+      accumulateAnalyticHits(path, (*si).spectralChannel, nearest);
+      if ((*path).hitLight) { (*path).abort = true; return winner; }
+    }
     (*path).ray.o += nearest * (*path).ray.d;
     (*si).position = (*path).ray.o;
-    // A volumes event is not attached to the surface at the end of the segment.
+    // A volume event has no originating surface.
     (*si).triangleIndex = -1; (*si).instanceIndex = -1;
   }
   return winner;
 }
+`; }
+
+export function createVolumeWgsl(hasVolumeNoise = false) {
+  return createVolumeMediumWgsl(hasVolumeNoise) + createVolumeFlightWgsl(hasVolumeNoise) + /* wgsl */ `
 fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, winner: i32, depth: ptr<function, i32>) {
   let volume = rtUniform.volumeRecords[winner];
   (*path).beta *= volume.colorAnisotropy.rgb;
@@ -229,7 +232,7 @@ export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, h
     back: ['vec4f', 'back'], backAux: ['RayTraceAuxiliary', 'backAux'],
     query: ['bool', 'query'], resample: ['bool', 'resample'], skipVolume: ['bool', 'skipVolume'],
     first: ['bool', 'first'], opaque: ['bool', 'isOpaque'],
-    completion: ['u32', 'completionBounce'], maximum: ['f32', 'maximum'], ...prefixRandomBindings
+    completion: ['u32', 'completionBounce'], ...prefixRandomBindings
   };
   const activate = /* wgsl */ `spFork(&path, &si);
     primarySi.spectralChannel = spChannel; primarySi.wavelength = spWavelength;
@@ -252,7 +255,7 @@ ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePa
   let limit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
 ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
   if (spActive && spChannel > 1 && spCompleted[spSlot].ready) { return spReplay(spSlot, outAux); }
-  var spResume = false; var completionBounce = 0u; var maximum = 0.0;
+  var spResume = false; var completionBounce = 0u;
   if (spActive && spChannel > 1 && spForkCall == spSlot) {
     ${prefixRestore('spVolume', bindings)}
     spResume = true; ${activate}
@@ -275,16 +278,15 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
     query = true;
     ${sharePrefix ? 'if (!spResume) {\n      completionBounce = samplingBounce;' : 'let completionBounce = samplingBounce;'}
     samplingBounce = u32(depth);
-    ${sharePrefix ? 'maximum =' : 'let maximum ='} volumeSegmentMaximum(path, si);
 ${sharePrefix ? '    }\n' : ''}    var winner = -1;
-    if (${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume) { winner = sampleVolumeEvent(&path, &si, maximum, resample); }
+    if (${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume) { winner = sampleVolumeEvent(&path, &si, resample); }
     skipVolume = false;
     if (winner >= 0) {
       // A camera volume event makes the primary path opaque. Opaque paths
       // stop after the scattering budget; alpha skips count only as events.
       if (event == 0) { isOpaque = true; }
       if ((isOpaque && depth > bounceLimit) || event >= limit) { path.abort = true; }
-      else { shadeVolumeVertex(&path, &si, winner, &depth); }
+      else if (!path.abort) { shadeVolumeVertex(&path, &si, winner, &depth); }
       first = false; resample = false; event++;
     } else {
       if (${deterministicPrimaryAlpha ? 'true' : 'false'} && first && path.fromEye && si.hit && alphaCoverageMaterial(ma.materialType, true) && ma.alpha < 1.0) {
@@ -304,11 +306,11 @@ ${sharePrefix ? '    }\n' : ''}    var winner = -1;
         (*outAux).shadowCounts = sampleShadowCatcher(si, 0, &path);
         path.li = vec3f(1.0); path.alpha = 1.0; path.abort = true;
       } else {
-${sharePrefix ? /* wgsl */ `        if (spActive && (event > 0 || maximum < select(INF, si.rayT, si.hit)) && ma.transmissionWeight > 0.001 && spDisperses(ma)) {
+${sharePrefix ? /* wgsl */ `        if (spActive && event > 0 && ma.transmissionWeight > 0.001 && spDisperses(ma)) {
           ${prefixSave('spVolume', bindings)}
           spForkCall = spSlot; ${activate}
         }
-` : ''}        if (event > 0 || maximum < select(INF, si.rayT, si.hit)) {
+` : ''}        if (event > 0) {
           samplingBounce = completionBounce;
           // Emitters behind the hit are left to the segment after an
           // alpha-null traversal. Shading below advances the real depth.
