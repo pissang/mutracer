@@ -105,7 +105,7 @@
     "deploy": "wrangler deploy",
     "deploy:dev": "wrangler deploy --env dev",
     "pack:oidn-weights": "node scripts/pack-oidn-weights.mjs",
-    "check:lib-esm": "node scripts/check-lib-esm.mjs",
+    "check:lib-esm": "node scripts/check-lib-esm.mjs && tsc --noEmit -p tests/docExamples",
     "test:viewer": "vitest run --config viewer/vitest.config.ts",
     "test:viewer:related": "vitest related --run --config viewer/vitest.config.ts --passWithNoTests=false",
     "generate:material-comparison": "node scripts/generate-material-comparison.mjs",
