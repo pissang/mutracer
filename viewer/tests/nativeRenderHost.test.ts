@@ -243,4 +243,24 @@ describe('native Engine boundary', () => {
         expect(commands.filter(c => c.command === 'viewport').at(-1)?.args).toEqual({ x: 260, y: 44, width: 400, height: 300, dpr: 1 });
         host.dispose();
     });
+    it('keeps layout notifications for a host after an older host is disposed', () => {
+        const older = setup().host;
+        const { canvas, commands } = setup();
+        older.dispose();
+        let rect = { x: 10, y: 44, width: 400, height: 300 };
+        canvas.getBoundingClientRect = () => rect as DOMRect;
+        notifyNativeViewportLayout();
+        rect = { x: 260, y: 44, width: 400, height: 300 };
+        notifyNativeViewportLayout();
+        expect(commands.filter(c => c.command === 'viewport').at(-1)?.args).toEqual({ x: 260, y: 44, width: 400, height: 300, dpr: 1 });
+    });
+    it('reports canvas moves that no layout notification announces', () => {
+        vi.useFakeTimers();
+        try {
+            const { canvas, commands } = setup();
+            canvas.getBoundingClientRect = () => ({ x: 120, y: 44, width: 400, height: 300 }) as DOMRect;
+            vi.advanceTimersByTime(500);
+            expect(commands.filter(c => c.command === 'viewport').at(-1)?.args).toEqual({ x: 120, y: 44, width: 400, height: 300, dpr: 1 });
+        } finally { vi.useRealTimers(); }
+    });
 });

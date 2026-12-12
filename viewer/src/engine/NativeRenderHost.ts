@@ -133,11 +133,14 @@ export class NativeRenderHost extends Engine {
             observer.observe(document.documentElement);
         const onWindowResize = () => scheduleBounds();
         window.addEventListener?.('resize', onWindowResize);
-        bindNativeViewportSync(scheduleBounds);
+        const unbindViewportSync = bindNativeViewportSync(scheduleBounds);
+        // Notifications cover known layout changes; the poll catches moves no observer reports.
+        const poll = setInterval(bounds, 500);
         this.off.push(() => {
             observer.disconnect();
             window.removeEventListener?.('resize', onWindowResize);
-            bindNativeViewportSync(undefined);
+            unbindViewportSync();
+            clearInterval(poll);
             if (boundsFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(boundsFrame);
         });
         let held = false;
