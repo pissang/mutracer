@@ -373,7 +373,7 @@ fn unrendered_aov_frames_never_become_motion_history() {
     let records = |cancelled: bool| {
         let mut slot = None;
         let sync = |slot: &mut Option<crate::aov::Output>, generation, dx| {
-            crate::aov::Output::sync(slot, &query, generation, layout, &camera(dx), true, None)
+            crate::aov::Output::sync(slot, &query, generation, layout, &camera(dx), true, None, 0)
                 .unwrap()
         };
         sync(&mut slot, 1, 0.0);

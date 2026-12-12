@@ -35,7 +35,7 @@ interface AovCache {
   primitives: AovPrimitiveCache;
   signatures: Map<Geometry, {version: number; topology: number; value: Uint32Array}>;
   hardware?: AovRetainedScene['hardware']; hardwareIds?: Uint32Array;
-  packet?: {key: PacketKey; revision: number; bytes: Uint8Array};
+  packet?: {key: PacketKey; revision: number; bytes: Uint8Array; sceneRevision: number};
 }
 const aovCaches = new Map<number, AovCache>();
 let nextBodyRevision = 1;
@@ -73,22 +73,34 @@ function primitiveIdsOf(state: AovRetainedScene, cache: AovCache): Uint32Array {
   return cache.hardwareIds;
 }
 
+// The host publishes AOV targets for one engine scene revision; every scene
+// edit raises it, camera moves do not. While it and the retained objects are
+// unchanged, the cached body is current without walking the scene.
+function unchangedScene(cached: NonNullable<AovCache['packet']>, state: AovRetainedScene, capturePositions: boolean, sceneRevision: number): boolean {
+  const key = cached.key;
+  return sceneRevision !== 0 && cached.sceneRevision === sceneRevision && key.capturePositions === capturePositions && key.tlas === state.tlas
+    && key.meshes === state.meshes && key.blases === state.blases && key.materials === state.prepared.materials && key.hardware === state.hardware;
+}
+
 /**
  * Snapshots stable identities and transforms for an independent AOV target.
  * Only the header depends on the camera: while the retained scene is unchanged,
  * the previous packet is returned with its camera words rewritten, so callers
  * copy the result before the next call for the same token. When the caller
  * supplies a matching `knownBodyRevision`, only the 52-word camera header is
- * returned (flag bit 1) to avoid copying the full scene body across FFI.
+ * returned (flag bit 1) to avoid copying the full scene body across FFI. A
+ * nonzero `sceneRevision` lets an unchanged scene skip building the cache key.
  */
 export function aovPacket(state: AovRetainedScene, token: number, camera: Camera, width: number, height: number,
-  projection: Mat4, capturePositions: boolean, knownBodyRevision = 0): Uint8Array {
+  projection: Mat4, capturePositions: boolean, knownBodyRevision = 0, sceneRevision = 0): Uint8Array {
   let cache = aovCaches.get(token);
   if (!cache) { cache = {primitives: new AovPrimitiveCache(), signatures: new Map()}; aovCaches.set(token, cache); }
-  const primitiveIds = primitiveIdsOf(state, cache);
-  const key = packetKey(state, primitiveIds, capturePositions);
   const cached = cache.packet;
-  if (cached && sameKey(cached.key, key)) {
+  const fast = cached ? unchangedScene(cached, state, capturePositions, sceneRevision) : false;
+  const primitiveIds = fast && cached ? cached.key.primitiveIds : primitiveIdsOf(state, cache);
+  const key = fast && cached ? cached.key : packetKey(state, primitiveIds, capturePositions);
+  if (cached && (fast || sameKey(cached.key, key))) {
+    cached.sceneRevision = sceneRevision;
     const header = new Uint32Array(cached.bytes.buffer, cached.bytes.byteOffset + 16, 52);
     const frame = aovCameraFrame(camera, projection);
     writeAovCamera(header, frame, projection);
@@ -151,6 +163,6 @@ export function aovPacket(state: AovRetainedScene, token: number, camera: Camera
   const result = new Uint32Array(4 + packetWords); result.set([1, packetWords, revision, 0]); result.set(words, 4);
   const data = new Float32Array(result.buffer);
   for (const [offset, vertices] of positions) data.set(vertices, 4 + offset);
-  cache.packet = {key, revision, bytes: new Uint8Array(result.buffer)};
+  cache.packet = {key, revision, bytes: new Uint8Array(result.buffer), sceneRevision};
   return cache.packet.bytes;
 }

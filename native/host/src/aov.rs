@@ -111,7 +111,7 @@ impl Query {
         motion: bool,
         window: Option<crate::api::RenderWindow>,
     ) -> Result<Vec<u32>> {
-        self.metadata_for(camera, size, motion, window, 0)?
+        self.metadata_for(camera, size, motion, window, Default::default())?
             .into_full_words()
     }
     pub(crate) fn metadata_for(
@@ -120,10 +120,10 @@ impl Query {
         size: [u32; 2],
         motion: bool,
         window: Option<crate::api::RenderWindow>,
-        known_body_revision: u32,
+        known: metadata::Known,
     ) -> Result<metadata::Packet> {
         self.retained
-            .aov_metadata_for(camera, size, motion, window, known_body_revision)
+            .aov_metadata_for(camera, size, motion, window, known)
     }
     pub(crate) fn size(&self) -> [u32; 2] {
         self.size
@@ -749,13 +749,14 @@ impl Output {
         camera: &[u8],
         motion: bool,
         window: Option<crate::api::RenderWindow>,
+        scene: u32,
     ) -> Result<()> {
         let reuse = !layout.compact && slot.as_ref().is_some_and(|a| a.layout == layout);
-        let known = if reuse {
-            slot.as_ref().unwrap().body_revision()
-        } else {
-            0
-        };
+        let body = slot
+            .as_ref()
+            .filter(|_| reuse)
+            .map_or(0, Self::body_revision);
+        let known = metadata::Known { body, scene };
         let packet = if layout.compact {
             metadata::Packet::Full {
                 body_revision: 0,

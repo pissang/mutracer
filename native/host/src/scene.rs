@@ -1509,15 +1509,10 @@ impl PreparedState {
         size: [u32; 2],
         capture_positions: bool,
         window: Option<crate::api::RenderWindow>,
-        known_body_revision: u32,
+        known: crate::aov::metadata::Known,
     ) -> Result<crate::aov::metadata::Packet> {
-        let input = crate::aov::metadata::build_request(
-            camera,
-            size,
-            capture_positions,
-            window,
-            known_body_revision,
-        );
+        let input =
+            crate::aov::metadata::build_request(camera, size, capture_positions, window, known);
         let token = self.token;
         let packet = runtime::call(move || native_step(mt_core_scene_aov, &input, token))?;
         crate::aov::metadata::parse_packet(&packet)

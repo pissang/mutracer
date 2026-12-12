@@ -1,4 +1,5 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
+import MeshState from '../../src/scene/MeshState';
 import {releaseSceneParameters, retainedSceneParameters, sceneAovParameters} from '../../native/src/scene-core';
 import {CAMERA as C, GEOMETRY as G, HEADER as H, MATERIAL as MAT, MESH as M, VERSION} from '../../native/src/layout';
 
@@ -31,21 +32,17 @@ function triangleScene(meshX = 0) {
   return bytes;
 }
 
-function request(x: number, capturePositions = false, knownBodyRevision?: number) {
-  const extra = knownBodyRevision !== undefined ? 8 : capturePositions ? 4 : 0;
+function request(x: number, capturePositions = false, knownBodyRevision?: number, sceneRevision?: number) {
+  const extra = sceneRevision !== undefined ? 12 : knownBodyRevision !== undefined ? 8 : capturePositions ? 4 : 0;
   const bytes = new Uint8Array(136 + extra);
   new Uint32Array(bytes.buffer, 0, 2).set([48, 32]);
   bytes.set(new Uint8Array(cameraWords(x).buffer), 8);
-  if (knownBodyRevision !== undefined) {
-    new Uint32Array(bytes.buffer, 136, 2).set([capturePositions ? 1 : 0, knownBodyRevision]);
-  } else if (capturePositions) {
-    new Uint32Array(bytes.buffer, 136, 1)[0] = 1;
-  }
+  new Uint32Array(bytes.buffer, 136, extra / 4).set([capturePositions ? 1 : 0, knownBodyRevision ?? 0, sceneRevision ?? 0].slice(0, extra / 4));
   return bytes;
 }
 
-function aov(token: number, x: number, capturePositions = false, knownBodyRevision?: number) {
-  const packet = sceneAovParameters(request(x, capturePositions, knownBodyRevision), token).slice();
+function aov(token: number, x: number, capturePositions = false, knownBodyRevision?: number, sceneRevision?: number) {
+  const packet = sceneAovParameters(request(x, capturePositions, knownBodyRevision, sceneRevision), token).slice();
   expect(new Uint32Array(packet.buffer)[0]).toBe(1);
   return packet;
 }
@@ -95,5 +92,26 @@ describe('native AOV packet', () => {
       expect(after.subarray(16)).not.toEqual(before.subarray(16));
       expect(after.subarray(16)).toEqual(reference.subarray(16));
     } finally { releaseSceneParameters(token); releaseSceneParameters(fresh); }
+  });
+
+  it('skips walking an unchanged scene for a known scene revision', () => {
+    const token = 7305, fresh = 7306;
+    const meshIds = vi.spyOn(MeshState.prototype, 'aovId', 'get');
+    try {
+      retainedSceneParameters(triangleScene(), token);
+      const first = aov(token, 0, true, 0, 4);
+      meshIds.mockClear();
+      const moved = aov(token, .5, true, envelope(first).revision, 4);
+      expect(meshIds).not.toHaveBeenCalled();
+      expect(envelope(moved)).toEqual({version: 1, words: 52, revision: envelope(first).revision, flags: 1});
+
+      // A new scene revision checks the retained scene again.
+      retainedSceneParameters(triangleScene(2), token);
+      retainedSceneParameters(triangleScene(2), fresh);
+      const after = aov(token, 0, true, envelope(first).revision, 5);
+      expect(meshIds).toHaveBeenCalled();
+      expect(envelope(after).flags).toBe(0);
+      expect(after.subarray(16)).toEqual(aov(fresh, 0, true).subarray(16));
+    } finally { meshIds.mockRestore(); releaseSceneParameters(token); releaseSceneParameters(fresh); }
   });
 });

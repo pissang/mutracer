@@ -178,7 +178,13 @@ impl State {
             capabilities: Default::default(),
         };
         let words = retained
-            .aov_metadata_for(request.camera, request.size, false, request.window, 0)?
+            .aov_metadata_for(
+                request.camera,
+                request.size,
+                false,
+                request.window,
+                Default::default(),
+            )?
             .into_full_words()?;
         if let Some(previous) = self.history.previous_snapshot() {
             let old = &previous.geometry.aov_words;

@@ -220,6 +220,7 @@ fn sync_aov_output(
             &render.aov_camera,
             mask & 64 != 0,
             window,
+            render.published.as_ref().map_or(0, |key| key.scene as u32),
         )
         .map_err(|e| error(Status::Error, e.to_string()))?;
     } else {

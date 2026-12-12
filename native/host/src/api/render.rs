@@ -766,7 +766,7 @@ pub(super) struct OfflineSampleTiles {
 /// What a render's L0 context must hold to be current.
 #[derive(Clone, PartialEq)]
 pub(super) struct TargetKey {
-    scene: u64,
+    pub(super) scene: u64,
     camera: u64,
     size: [u32; 2],
     window: Option<RenderWindow>,

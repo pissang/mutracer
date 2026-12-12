@@ -27,13 +27,22 @@ impl Packet {
     }
 }
 
+/// Revisions the caller already holds. A nonzero `scene` is the engine scene
+/// revision the AOV target was published for; while it and the retained scene
+/// objects are unchanged, the core skips walking the scene for its cache key.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Known {
+    pub(crate) body: u32,
+    pub(crate) scene: u32,
+}
+
 /// Encodes the request payload for `mt_core_scene_aov`.
 pub(crate) fn build_request(
     camera: &[u8],
     size: [u32; 2],
     capture_positions: bool,
     window: Option<crate::api::RenderWindow>,
-    known_body_revision: u32,
+    known: Known,
 ) -> Vec<u8> {
     let mut input: Vec<u8> = Vec::with_capacity(160);
     input.extend_from_slice(bytemuck::cast_slice(&size));
@@ -42,7 +51,8 @@ pub(crate) fn build_request(
         input.extend_from_slice(bytemuck::cast_slice(&window.raster));
     }
     input.extend_from_slice(&u32::from(capture_positions).to_le_bytes());
-    input.extend_from_slice(&known_body_revision.to_le_bytes());
+    input.extend_from_slice(&known.body.to_le_bytes());
+    input.extend_from_slice(&known.scene.to_le_bytes());
     input
 }
 
