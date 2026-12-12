@@ -2,7 +2,10 @@
 use glam::{Mat4, Vec3};
 use mutracer_native::{
     api::{Backend, Camera, Engine, EngineOptions, Render, RenderLoop, RenderSettings},
-    scene_api::{Geometry, Instances, Light, Mesh, OpenPbrMaterial, Scene, Texture},
+    scene_api::{
+        Environment, Geometry, Instances, Light, Mesh, OpenPbrMaterial, Scene, Texture,
+        TexturePixels,
+    },
 };
 use serde_json::json;
 use std::{path::PathBuf, time::Instant};
@@ -15,6 +18,13 @@ struct Options {
     height: u32,
     frames: usize,
     temporal: bool,
+    fixed_resolution: bool,
+    /// Equirectangular Radiance HDR lighting the scene.
+    environment: Option<PathBuf>,
+    /// Eye and target: pan the view from `eye` instead of orbiting the scene.
+    view: Option<(Vec3, Vec3)>,
+    fov: f32,
+    yaw_step: f32,
 }
 
 fn parse_args() -> Options {
@@ -26,6 +36,19 @@ fn parse_args() -> Options {
         height: 720,
         frames: 24,
         temporal: true,
+        fixed_resolution: false,
+        environment: None,
+        view: None,
+        fov: 45.0,
+        yaw_step: 0.06,
+    };
+    let vec3 = |value: String| {
+        let v: Vec<f32> = value
+            .split(',')
+            .map(|x| x.trim().parse().unwrap())
+            .collect();
+        assert_eq!(v.len(), 3, "expected x,y,z");
+        Vec3::new(v[0], v[1], v[2])
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -45,7 +68,10 @@ fn parse_args() -> Options {
             }
             "--width" => opts.width = next(&mut args, "--width").parse().unwrap(),
             "--height" => opts.height = next(&mut args, "--height").parse().unwrap(),
-            "--frames" => opts.frames = next(&mut args, "--frames").parse().unwrap(),
+            "--frames" => {
+                opts.frames = next(&mut args, "--frames").parse().unwrap();
+                assert!(opts.frames > 0, "--frames must be at least 1");
+            }
             "--temporal" => {
                 opts.temporal = match next(&mut args, "--temporal").as_str() {
                     "on" | "true" | "1" => true,
@@ -53,6 +79,17 @@ fn parse_args() -> Options {
                     other => panic!("unknown temporal value: {other}"),
                 };
             }
+            "--fixed-resolution" => opts.fixed_resolution = true,
+            "--environment" => {
+                opts.environment = Some(PathBuf::from(next(&mut args, "--environment")))
+            }
+            "--view" => {
+                let eye = vec3(next(&mut args, "--view"));
+                let target = vec3(next(&mut args, "--view"));
+                opts.view = Some((eye, target));
+            }
+            "--fov" => opts.fov = next(&mut args, "--fov").parse().unwrap(),
+            "--yaw-step" => opts.yaw_step = next(&mut args, "--yaw-step").parse().unwrap(),
             other => panic!("unknown argument: {other}"),
         }
     }
@@ -99,15 +136,28 @@ fn build_procedural_scene(instances: usize) -> (Scene, Vec3, f32) {
     (scene, Vec3::ZERO, (side as f32).max(4.0) * 1.6)
 }
 
-fn orbit_camera(target: Vec3, radius: f32, yaw: f32) -> Camera {
+fn frame_finished(preview: &Render, temporal: bool) -> bool {
+    let samples = preview.samples();
+    samples > 0
+        && (!temporal
+            || preview
+                .diagnostics()
+                .is_some_and(|d| d.denoised_samples >= samples))
+}
+
+fn orbit_camera(target: Vec3, radius: f32, yaw: f32, fov: f32) -> Camera {
     let eye = target + Vec3::new(yaw.sin(), 0.25, yaw.cos()) * radius;
+    camera_at(eye, target, fov, radius)
+}
+
+fn camera_at(eye: Vec3, target: Vec3, fov: f32, distance: f32) -> Camera {
     Camera {
         world_matrix: Mat4::look_at_rh(eye, target, Vec3::Y)
             .inverse()
             .to_cols_array(),
-        fov: 45.0,
-        near_clip: (radius * 0.005).max(0.01),
-        far_clip: (radius * 20.0).max(200.0),
+        fov,
+        near_clip: (distance * 0.005).max(0.01),
+        far_clip: (distance * 20.0).max(200.0),
         ..Default::default()
     }
 }
@@ -115,7 +165,7 @@ fn orbit_camera(target: Vec3, radius: f32, yaw: f32) -> Camera {
 fn main() {
     let opts = parse_args();
     let load_start = Instant::now();
-    let (scene, target, radius) = if let Some(path) = &opts.model {
+    let (mut scene, target, radius) = if let Some(path) = &opts.model {
         let model =
             mutracer_native::scene_api::viewer_support::Model::load(path).expect("load glTF");
         let mut min = Vec3::splat(f32::INFINITY);
@@ -163,6 +213,20 @@ fn main() {
     } else {
         build_procedural_scene(opts.instances)
     };
+    if let Some(path) = &opts.environment {
+        let image = image::open(path).expect("load environment").into_rgba32f();
+        let (width, height) = image.dimensions();
+        let mut texture = Texture::rgba8(1, 1, vec![0u8; 4]);
+        (texture.width, texture.height) = (width, height);
+        texture.pixels = TexturePixels::Rgba32F(image.into_raw().into());
+        let texture = scene.add_texture(texture).unwrap();
+        scene
+            .set_environment(Environment {
+                texture: Some(texture),
+                ..Default::default()
+            })
+            .unwrap();
+    }
     let load_ms = load_start.elapsed().as_secs_f64() * 1e3;
 
     let engine = Engine::new(EngineOptions {
@@ -171,9 +235,16 @@ fn main() {
     .expect("create engine");
     engine.display().set_size(opts.width, opts.height).unwrap();
     engine.set_scene_object(&scene).unwrap();
-    engine
-        .set_camera(Some(orbit_camera(target, radius, 0.0)))
-        .unwrap();
+    let camera = |yaw: f32| match opts.view {
+        Some((eye, look)) => {
+            let (sin, cos) = yaw.sin_cos();
+            let d = look - eye;
+            let turned = Vec3::new(d.x * cos + d.z * sin, d.y, d.z * cos - d.x * sin);
+            camera_at(eye, eye + turned, opts.fov, d.length())
+        }
+        None => orbit_camera(target, radius, yaw, opts.fov),
+    };
+    engine.set_camera(Some(camera(0.0))).unwrap();
     let commit_start = Instant::now();
     engine.update().unwrap();
     let commit_ms = commit_start.elapsed().as_secs_f64() * 1e3;
@@ -182,6 +253,11 @@ fn main() {
         &engine,
         RenderSettings {
             max_samples: 1,
+            adaptive_resolution: if opts.fixed_resolution {
+                None
+            } else {
+                RenderLoop::preview_settings().adaptive_resolution
+            },
             ..RenderLoop::preview_settings()
         },
     )
@@ -194,14 +270,16 @@ fn main() {
     let mut sizes = Vec::new();
     let mut last_size = [0u32; 2];
     for step in 0..(opts.frames + 2) {
-        let yaw = step as f32 * 0.06;
+        let yaw = step as f32 * opts.yaw_step;
         let t0 = Instant::now();
-        engine
-            .set_camera(Some(orbit_camera(target, radius, yaw)))
-            .unwrap();
+        engine.set_camera(Some(camera(yaw))).unwrap();
         engine.update().unwrap();
-        while preview.samples() == 0 {
+        // A temporal frame is finished once its filtered image is accepted,
+        // not when the beauty sample lands while the filter still runs.
+        let deadline = Instant::now() + std::time::Duration::from_secs(30);
+        while !frame_finished(&preview, opts.temporal) {
             preview.refine().unwrap();
+            assert!(Instant::now() < deadline, "orbit frame did not finish");
         }
         engine.display().present(&preview).unwrap().unwrap();
         let elapsed = t0.elapsed().as_secs_f64() * 1e3;

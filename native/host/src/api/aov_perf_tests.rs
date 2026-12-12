@@ -247,7 +247,13 @@ fn camera_orbit_temporal_preview_is_o1_per_frame() {
         engine.set_camera(Some(orbit_camera(yaw))).unwrap();
         engine.update().unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while preview.samples() == 0 {
+        // Finish the frame only once its temporal result is accepted; the next
+        // camera move would otherwise cancel the filter before it lands.
+        while preview.samples() == 0
+            || preview
+                .diagnostics()
+                .is_none_or(|d| d.denoised_samples < preview.samples())
+        {
             preview.refine().unwrap();
             assert!(std::time::Instant::now() < deadline);
         }
