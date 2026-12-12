@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Volume transport checks</title>
+<pre id="results"></pre>
+<script type="module">
+  import {checkVolumeTransport} from './volumeTransport.ts';
+  const backend = location.search.includes('webgl') ? 'webgl' : 'webgpu';
+  const results = document.querySelector('#results');
+  window.volumeChecks = checkVolumeTransport(backend);
+  window.volumeChecks.then(value => results.textContent = JSON.stringify(value),
+    error => results.textContent = String(error));
+</script>

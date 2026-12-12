@@ -1,9 +1,11 @@
+import {VOLUME_GUIDE_TR_FLOOR} from '../../volumeTracking.js';
+import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
 import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './spectralPrefix.wgsl.js';
 import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
-export function createVolumeWgsl(hasVolumeNoise = false) { return /* wgsl */ `
+export function createVolumeMediumWgsl(hasVolumeNoise = false) { return /* wgsl */ `
 fn volumeInterval(ray: Ray, volume: VolumeRecord, maximum: f32) -> vec2f {
   let origin = (volume.worldToLocal * vec4f(ray.o, 1.0)).xyz;
   let direction = (volume.worldToLocal * vec4f(ray.d, 0.0)).xyz;
@@ -87,21 +89,62 @@ fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
   }
   return exp(-tau);
 }
-${hasVolumeNoise ? volumeTrackingWgsl + '\n' : ''}fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>) {
-  var tau = 0.0; var weight = 0.0; var albedo = vec3f(0.0);
+${hasVolumeNoise ? volumeTrackingWgsl + '\n' : ''}
+// A null camera continuation still sees the displayed background. On
+// secondary rays defer light hits behind a coverage surface until shading
+// has either accepted it or continued through the remaining medium.
+fn deferVolumeLight(cameraNull: bool, coverageHit: bool, maximum: f32, surface: f32) -> bool {
+  return cameraNull || (coverageHit && maximum >= surface);
+}
+// Sweep the camera segment front to back. Each boundary changes the set
+// of contributors. Within a span, mix overlapping media by optical depth,
+// exact for homogeneous media and approximate for varying density.
+fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>) {
+  var intervals: array<vec2f, ${MAX_VOLUMES}>;
+  var start = maximum;
   for (var i = 0; i < rtUniform.volumeCount; i++) {
     let volume = rtUniform.volumeRecords[i];
-    let opticalDepth = volumeOpticalDepth(ray, volume, volumeInterval(ray, volume, maximum));
-    let w = 1.0 - exp(-opticalDepth);
-    tau += opticalDepth; weight += w; albedo += w * volume.colorAnisotropy.rgb;
+    let span = volumeInterval(ray, volume, maximum);
+    if (volume.params.x > 0.0 && span.y > span.x) {
+      intervals[i] = span;
+      start = min(start, span.x);
+    }
   }
-  let transmittance = exp(-tau);
-  if (weight > 0.0) {
-    (*outAux).albedo = transmittance * (*outAux).albedo + (1.0 - transmittance) * albedo / weight;
-    (*outAux).normal *= transmittance;
-    (*outAux).isBlank = false;
+  if (start >= maximum) { return; }
+  (*outAux).isBlank = false;
+  var tr = 1.0;
+  var albedo = vec3f(0.0);
+  for (var step = 0; step < ${2 * MAX_VOLUMES - 1}; step++) {
+    var end = maximum;
+    for (var i = 0; i < rtUniform.volumeCount; i++) {
+      let span = intervals[i];
+      if (span.x > start) { end = min(end, span.x); }
+      if (span.y > start) { end = min(end, span.y); }
+    }
+    var tau = 0.0;
+    var tint = vec3f(0.0);
+    for (var i = 0; i < rtUniform.volumeCount; i++) {
+      if (intervals[i].x > start || intervals[i].y <= start) { continue; }
+      let volume = rtUniform.volumeRecords[i];
+      ${hasVolumeNoise ? /* wgsl */ `let ti = volumeRecordTransmittance(ray, volume, vec2f(start, end), 0xb810u + u32(i) * 256u);
+      let depth = -log(max(ti, ${VOLUME_GUIDE_TR_FLOOR}));` : 'let depth = volumeOpticalDepth(ray, volume, vec2f(start, end));'}
+      tau += depth;
+      tint += depth * volume.colorAnisotropy.rgb;
+    }
+    if (tau > 0.0) {
+      let next = tr * exp(-tau);
+      albedo += (tr - next) * (tint / tau);
+      tr = next;
+    }
+    if (tr == 0.0 || end >= maximum) { break; }
+    start = end;
   }
+  (*outAux).albedo = tr * (*outAux).albedo + albedo;
+  (*outAux).normal *= tr;
 }
+`; }
+
+export function createVolumeWgsl(hasVolumeNoise = false) { return createVolumeMediumWgsl(hasVolumeNoise) + /* wgsl */ `
 // Restrict free flight to the nearest visible analytic emitter as well as
 // geometry. Sampling beyond a terminating light would attenuate it twice.
 fn volumeSegmentMaximum(path: Path, si: SurfaceInteraction) -> f32 {
@@ -249,7 +292,13 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && (event > 0 || maximum < sele
           ${prefixSave('spVolume', bindings)}
           spForkCall = spSlot; ${activate}
         }
-` : ''}        if (event > 0 || maximum < select(INF, distance(si.position, path.ray.o), si.hit)) { samplingBounce = completionBounce; var completionDepth = depth; completeVertex(&path, &completionDepth, &si, &ma, resample); }
+` : ''}        if (event > 0 || maximum < select(INF, distance(si.position, path.ray.o), si.hit)) {
+          samplingBounce = completionBounce;
+          var completionDepth = depth;
+          let deferLight = deferVolumeLight(resample && path.fromEye, si.hit && ma.alpha < 1.0,
+            maximum, distance(si.position, path.ray.o));
+          completeVertex(&path, &completionDepth, &si, &ma, deferLight);
+        }
         if (!path.abort && ((isOpaque && event > rtUniform.bounces) || event >= limit)) { path.abort = true; }
         if (!path.abort) {
           var ignored = false;
@@ -286,8 +335,15 @@ fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> 
   var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
   si.triangleIndex = -1;
   si.instanceIndex = -1;
-  intersectScene(ray, &si, 0, false, false, true);
-  ${materialCall('&ma', 'si', materialHooks)}
+  // Skip null sheets before choosing the camera guide endpoint. Advance
+  // only the query origin: free flight still starts at the camera.
+  var queryRay = ray;
+  for (var layer = 0; layer < ${maxPathEvents}; layer++) {
+    intersectScene(queryRay, &si, 0, layer != 0, false, layer == 0);
+    ${materialCall('&ma', 'si', materialHooks)}
+    if (!si.hit || ma.alpha > 0.0 || (ma.materialType != STANDARD && ma.materialType != UNLIT)) { break; }
+    queryRay.o = transmissionRayOrigin(si.position, ray.d, queryRay.o);
+  }
   if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
   if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
     (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
@@ -345,7 +401,7 @@ ${sharePrefix ? /* wgsl */ `      spBegin(wavelengthSi.spectralChannel, waveleng
   }
   (*outAux).albedo = guides / f32(count); (*outAux).normal = normals / f32(count);
   (*outAux).isBlank = allBlank;
-  ${hasVolumeNoise ? 'volumeNoiseGuides' : 'volumeGuides'}(ray, maximum, outAux);
+  volumeGuides(ray, maximum, outAux);
   return vec4f(color, alpha);
 }
 `;

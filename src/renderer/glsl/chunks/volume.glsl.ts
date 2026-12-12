@@ -1,5 +1,7 @@
+import {VOLUME_GUIDE_TR_FLOOR} from '../../volumeTracking.js';
+import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './spectralPrefix.glsl.js';
-import {volumeTrackingGlsl, volumeNoiseGuidesGlsl} from './volumeTracking.glsl.js';
+import {volumeTrackingGlsl} from './volumeTracking.glsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 export function createVolumeGlsl(hasVolumeNoise = false) { return /* glsl */ `
 vec2 volumeInterval(Ray ray, int index, float maximum) {
@@ -85,18 +87,15 @@ export function createVolumePathGlsl(hasVolumeNoise = false, sharePrefix = false
   };
   const activate = /* glsl */ `spFork(path);
     back = vec4(sampling_spectral_rgb_filter(back.rgb, spChannel), back.a);`;
-  return /* glsl */ `${hasVolumeNoise ? volumeNoiseGuidesGlsl : ''}
-void volumeGuides(Ray ray, float maximum, inout RayTraceAuxiliary outAux) {
-  float tau = 0.0, weight = 0.0; vec3 albedo = vec3(0.0);
-  for (int i = 0; i < volumeCount; i++) {
-    float opticalDepth = volumeOpticalDepth(ray, i, volumeInterval(ray, i, maximum));
-    float w = 1.0 - exp(-opticalDepth);
-    tau += opticalDepth; weight += w; albedo += w * volumeColorAnisotropy[i].rgb;
-  }
-  float tr = exp(-tau);
-  if (weight > 0.0) {
-    outAux.albedo = tr * outAux.albedo + (1.0 - tr) * albedo / weight;
-    outAux.normal *= tr; outAux.isBlank = false;
+  return createVolumeGuidesGlsl(hasVolumeNoise) + /* glsl */ `
+// Camera query for the volume integrator, before primary guide setup.
+// Keep the original ray for free flight through skipped sheets.
+void volumePrimary(Ray ray, inout SurfaceInteraction si, out OpenPbrResolvedMaterial mat) {
+  for (int layer = 0; layer < ${MAX_PATH_EVENTS_WEBGL}; layer++) {
+    intersectScene(ray, si, layer != 0, layer == 0);
+    getMaterial(mat, si.materialIndex, si.uv, si.uv1, si.instanceIndex, si.vertexColor);
+    if (!si.hit || mat.alpha > 0.0 || (mat.materialType != STANDARD && mat.materialType != UNLIT)) break;
+    ray.o = transmissionRayOrigin(si.position, ray.d, ray.o);
   }
 }
 float volumeSegmentMaximum(Path path, SurfaceInteraction si) {
@@ -207,7 +206,13 @@ ${sharePrefix ? /* glsl */ `      if (spActive && (event > 0 || maximum < (si.hi
         ${prefixSave('spVolume', bindings)}
         spForkCall = spSlot; ${activate}
       }
-` : ''}      if (event > 0 || maximum < (si.hit ? distance(si.position, path.ray.o) : INF)) { samplingBounce = completionBounce; int completionDepth = depth; completeVolumeVertex(path, completionDepth, si, mat, resample); }
+` : ''}      if (event > 0 || maximum < (si.hit ? distance(si.position, path.ray.o) : INF)) {
+        samplingBounce = completionBounce;
+        int completionDepth = depth;
+        bool deferLight = deferVolumeLight(resample && path.fromEye, si.hit && mat.alpha < 1.0,
+          maximum, distance(si.position, path.ray.o));
+        completeVolumeVertex(path, completionDepth, si, mat, deferLight);
+      }
       if (!path.abort && ((isOpaque && event > bounceLimit) || event >= limit)) path.abort = true;
       if (!path.abort) {
         si.volumeResample = false;
@@ -238,3 +243,58 @@ ${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort) {
 }
 `;
 }
+
+export function createVolumeGuidesGlsl(hasVolumeNoise = false) { return /* glsl */ `
+
+// A null camera continuation still sees the displayed background. On
+// secondary rays defer light hits behind a coverage surface until shading
+// has either accepted it or continued through the remaining medium.
+bool deferVolumeLight(bool cameraNull, bool coverageHit, float maximum, float surface) {
+  return cameraNull || (coverageHit && maximum >= surface);
+}
+// Sweep the camera segment front to back. Each boundary changes the set
+// of contributors. Within a span, mix overlapping media by optical depth,
+// exact for homogeneous media and approximate for varying density.
+void volumeGuides(Ray ray, float maximum, inout RayTraceAuxiliary outAux) {
+  vec2 intervals[${MAX_VOLUMES}];
+  float start = maximum;
+  for (int i = 0; i < volumeCount; i++) {
+    vec2 span = volumeInterval(ray, i, maximum);
+    intervals[i] = vec2(0.0);
+    if (volumeParams[i].x > 0.0 && span.y > span.x) {
+      intervals[i] = span;
+      start = min(start, span.x);
+    }
+  }
+  if (start >= maximum) return;
+  outAux.isBlank = false;
+  float tr = 1.0;
+  vec3 albedo = vec3(0.0);
+  for (int step = 0; step < ${2 * MAX_VOLUMES - 1}; step++) {
+    float end = maximum;
+    for (int i = 0; i < volumeCount; i++) {
+      vec2 span = intervals[i];
+      if (span.x > start) end = min(end, span.x);
+      if (span.y > start) end = min(end, span.y);
+    }
+    float tau = 0.0;
+    vec3 tint = vec3(0.0);
+    for (int i = 0; i < volumeCount; i++) {
+      if (intervals[i].x > start || intervals[i].y <= start) continue;
+      ${hasVolumeNoise ? /* glsl */ `float ti = volumeRecordTransmittance(ray, i, vec2(start, end), 0xb810u + uint(i) * 256u);
+      float depth = -log(max(ti, ${VOLUME_GUIDE_TR_FLOOR}));` : 'float depth = volumeOpticalDepth(ray, i, vec2(start, end));'}
+      tau += depth;
+      tint += depth * volumeColorAnisotropy[i].rgb;
+    }
+    if (tau > 0.0) {
+      float next = tr * exp(-tau);
+      albedo += (tr - next) * (tint / tau);
+      tr = next;
+    }
+    if (tr == 0.0 || end >= maximum) break;
+    start = end;
+  }
+  outAux.albedo = tr * outAux.albedo + albedo;
+  outAux.normal *= tr;
+}
+`; }

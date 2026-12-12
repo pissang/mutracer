@@ -1,4 +1,4 @@
-import {MAX_VOLUME_TRACKING_STEPS} from '../../volumeTracking.js';
+import {MAX_VOLUME_TRACKING_STEPS, VOLUME_TAIL_STRATA} from '../../volumeTracking.js';
 export const volumeTrackingGlsl = /* glsl */ `
 bool volumeModulated(int index) {
   return volumeNoiseParams[index].z > 0.5 || volumeNoiseParams[index].y > 0.0;
@@ -15,6 +15,28 @@ float volumeDensityMask(vec3 p, int index) {
   }
   return clamp(mask, 0.0, 1.0);
 }
+// After a capped walk, approximate only the unvisited tail. Both camera
+// and shadow rays use the same piecewise mask, with exact height extinction
+// inside each stratum. Thin features below the stratum size can still be missed.
+// Return the first event distance and the integrated optical depth.
+vec2 volumeTail(Ray ray, int index, vec2 interval, uint tag, float targetDepth) {
+  float tau = 0.0, start = interval.x;
+  for (int j = 0; j < ${VOLUME_TAIL_STRATA}; j++) {
+    float end = mix(interval.x, interval.y, float(j + 1) / ${VOLUME_TAIL_STRATA}.0);
+    float t = mix(start, end, hashedSample(tag + ${2 * MAX_VOLUME_TRACKING_STEPS}u + uint(j)));
+    float mask = volumeDensityMask(ray.o + t * ray.d, index);
+    if (mask > 0.0) {
+      vec2 span = vec2(start, end);
+      float delta = mask * volumeOpticalDepth(ray, index, span);
+      if (targetDepth >= 0.0 && targetDepth < tau + delta) {
+        return vec2(volumeDistance(ray, index, span, (targetDepth - tau) / mask), tau);
+      }
+      tau += delta;
+    }
+    start = end;
+  }
+  return vec2(INF, tau);
+}
 float volumeDeltaDistance(Ray ray, int index, vec2 interval, float firstU, uint tag) {
   float t = interval.x, u = firstU;
   for (int step = 0; step < ${MAX_VOLUME_TRACKING_STEPS}; step++) {
@@ -23,10 +45,9 @@ float volumeDeltaDistance(Ray ray, int index, vec2 interval, float firstU, uint 
     if (hashedSample(tag + uint(step) * 2u) < volumeDensityMask(ray.o + t * ray.d, index)) return t;
     u = hashedSample(tag + uint(step) * 2u + 1u);
   }
-  return INF;
+  return volumeTail(ray, index, vec2(t, interval.y), tag, -log(1.0 - u)).x;
 }
-float volumeRecordTransmittance(Ray ray, int index, float maximum, uint tag) {
-  vec2 interval = volumeInterval(ray, index, maximum);
+float volumeRecordTransmittance(Ray ray, int index, vec2 interval, uint tag) {
   if (interval.y <= interval.x || volumeParams[index].x <= 0.0) return 1.0;
   if (!volumeModulated(index)) return exp(-volumeOpticalDepth(ray, index, interval));
   float t = interval.x, tr = 1.0;
@@ -41,11 +62,11 @@ float volumeRecordTransmittance(Ray ray, int index, float maximum, uint tag) {
       tr /= q;
     }
   }
-  return tr;
+  return tr * exp(-volumeTail(ray, index, vec2(t, interval.y), tag, -1.0).y);
 }
 float volumeShadowTransmittance(Ray ray, float maximum) {
   float tr = 1.0;
-  for (int i = 0; i < volumeCount; i++) tr *= volumeRecordTransmittance(ray, i, maximum, 0xa710u + uint(i) * 256u);
+  for (int i = 0; i < volumeCount; i++) tr *= volumeRecordTransmittance(ray, i, volumeInterval(ray, i, maximum), 0xa710u + uint(i) * 256u);
   return tr;
 }
 bool volumeHasDensity(Ray ray, float maximum) {
@@ -54,20 +75,5 @@ bool volumeHasDensity(Ray ray, float maximum) {
     if (volumeParams[i].x > 0.0 && interval.y > interval.x) return true;
   }
   return false;
-}
-`;
-export const volumeNoiseGuidesGlsl = /* glsl */ `
-void volumeNoiseGuides(Ray ray, float maximum, inout RayTraceAuxiliary outAux) {
-  float tr = 1.0, weight = 0.0; vec3 albedo = vec3(0.0);
-  for (int i = 0; i < volumeCount; i++) {
-    float ti = volumeRecordTransmittance(ray, i, maximum, 0xb810u + uint(i) * 256u);
-    float w = 1.0 - ti;
-    tr *= ti; weight += w; albedo += w * volumeColorAnisotropy[i].rgb;
-  }
-  if (weight > 0.0) {
-    outAux.albedo = tr * outAux.albedo + (1.0 - tr) * albedo / weight;
-    outAux.normal *= tr;
-  }
-  if (volumeHasDensity(ray, maximum)) outAux.isBlank = false;
 }
 `;
