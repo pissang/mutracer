@@ -318,7 +318,7 @@ fn emissiveHitMisWeight(
   if ((samplingLuminance <= 0.0) | (cosLight <= 0.0)) {
     return 1.0;
   }
-  let hitDistance = distance((*si).position, (*path).ray.o);
+  let hitDistance = distance((*si).position, emitterRay(*path).o);
   let lightPdf = samplingLuminance / rtUniform.lightWeightTotal *
     hitDistance * hitDistance / max(cosLight, 1e-8);
   return bsdfMISWeight((*path).scatteringPdf, lightPdf);
@@ -521,6 +521,7 @@ ${caustics ? /* wgsl */ `    causticAdvance(path, *ma, isNextRefraction, true);
   }
   (*path).scatteringPdf = scatteringPdf;
   (*path).ray.d = scatterDir;
+  resetEmitterRay(path);
   if (${mediumSampled}) {${caustics ? /* wgsl */ `
     causticAdvance(path, *ma, false, false);` : ''}
     (*path).isNextRefraction = false;

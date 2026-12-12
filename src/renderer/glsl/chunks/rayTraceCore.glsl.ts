@@ -201,8 +201,38 @@ struct Path {
   bool abort;
   float scatteringPdf;
   bool scatteringIsDelta;
-  bool isNextRefraction;${fragments['core1'] ?? ''}
+  bool isNextRefraction;
+#ifdef HAS_ALPHA
+  // Last scattering origin of a ray continued through alpha, and the distance
+  // from it to the last alpha-null hit; 0 on a new ray.
+  vec3 emitterOrigin;
+  float emitterStart;
+#endif${fragments['core1'] ?? ''}
 };
+
+// Emitters on a ray continued through alpha are measured from its last
+// scattering origin, so MIS densities and the visible interval share one
+// reference. Each segment checks the interval after emitterStart.
+#ifdef HAS_ALPHA
+Ray emitterRay(Path path) {
+  Ray ray = path.ray;
+  if (path.emitterStart > 0.0) ray.o = path.emitterOrigin;
+  return ray;
+}
+float emitterStart(Path path) { return path.emitterStart; }
+// Before an alpha-null traversal moves the origin past the hit at position.
+void continueEmitterRay(inout Path path, vec3 position) {
+  vec3 origin = emitterRay(path).o;
+  path.emitterOrigin = origin;
+  path.emitterStart = distance(position, origin);
+}
+void resetEmitterRay(inout Path path) { path.emitterStart = 0.0; }
+#else
+Ray emitterRay(Path path) { return path.ray; }
+float emitterStart(Path path) { return 0.0; }
+void continueEmitterRay(inout Path path, vec3 position) {}
+void resetEmitterRay(inout Path path) {}
+#endif
 
 struct LightSampleRec {
   vec3 normal;

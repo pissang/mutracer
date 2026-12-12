@@ -209,7 +209,11 @@ struct Path {
   abort: bool,
   scatteringPdf: f32,
   scatteringIsDelta: bool,
-  isNextRefraction: bool,${caustics ? /* wgsl */ `
+  isNextRefraction: bool,${hasSceneAlpha ? /* wgsl */ `
+  // Last scattering origin of a ray continued through alpha, and the distance
+  // from it to the last alpha-null hit; 0 on a new ray.
+  emitterOrigin: vec3f,
+  emitterStart: f32,` : ''}${caustics ? /* wgsl */ `
   causticK: u32,
   causticSingleT: bool,
   causticReceiverPrimary: bool,
@@ -217,6 +221,23 @@ struct Path {
   causticPhotonReceiver:bool,
   causticMneeReceiver: bool,` : ''}
 };
+// Emitters on a ray continued through alpha are measured from its last
+// scattering origin, so MIS densities and the visible interval share one
+// reference. Each segment checks the interval after emitterStart.
+${hasSceneAlpha ? /* wgsl */ `fn emitterRay(path: Path) -> Ray {
+  return Ray(select(path.ray.o, path.emitterOrigin, path.emitterStart > 0.0), path.ray.d);
+}
+fn emitterStart(path: Path) -> f32 { return path.emitterStart; }
+// Before an alpha-null traversal moves the origin past the hit at position.
+fn continueEmitterRay(path: ptr<function, Path>, position: vec3f) {
+  let origin = emitterRay(*path).o;
+  (*path).emitterOrigin = origin;
+  (*path).emitterStart = distance(position, origin);
+}
+fn resetEmitterRay(path: ptr<function, Path>) { (*path).emitterStart = 0.0; }` : /* wgsl */ `fn emitterRay(path: Path) -> Ray { return path.ray; }
+fn emitterStart(path: Path) -> f32 { return 0.0; }
+fn continueEmitterRay(path: ptr<function, Path>, position: vec3f) {}
+fn resetEmitterRay(path: ptr<function, Path>) {}`}
 ${radianceOutputs ? `
 var<private> primarySpecularDirect: vec3f;
 var<private> primaryContinuationStart: vec3f;

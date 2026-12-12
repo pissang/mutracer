@@ -141,7 +141,7 @@ void shadeVolumeVertex(inout Path path, inout SurfaceInteraction si, int winner,
   vec3 direction = sampling_henyey_greenstein(-path.ray.d, si.mediumAnisotropy, sample2D(bounceDim(PHASE_DIRECTION)));
   path.scatteringPdf = sampling_henyey_greenstein_phase(dot(direction, -path.ray.d), si.mediumAnisotropy);
   si.mediumAnisotropy = originalAnisotropy;
-  initRay(path.ray, path.ray.o, direction);
+  initRay(path.ray, path.ray.o, direction); resetEmitterRay(path);
   path.scatteringIsDelta = false; path.fromEye = false; path.isNextRefraction = false;
   depth++;
 #ifdef USE_RR
@@ -153,7 +153,7 @@ void shadeVolumeVertex(inout Path path, inout SurfaceInteraction si, int winner,
 #endif
 }
 ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}vec4 integrateVolumePath(SurfaceInteraction si, Ray ray, OpenPbrResolvedMaterial mat, bool traceVolume, inout RayTraceAuxiliary outAux) {
-${sharePrefix ? '  pathChannel = spActive ? 0 : spChannel;\n' : ''}  Path path; path.scatteringMediumEntered = false; path.ray = ray; path.beta = vec3(1.0); path.li = vec3(0.0); path.fromEye = true; path.abort = false;
+${sharePrefix ? '  pathChannel = spActive ? 0 : spChannel;\n' : ''}  Path path; path.scatteringMediumEntered = false; path.ray = ray; path.beta = vec3(1.0); path.li = vec3(0.0); path.fromEye = true; path.abort = false; resetEmitterRay(path);
   path.alpha = transmissiveOutputAlphaMin < 1.0 ? 0.0 : 1.0;
   path.scatteringPdf = 0.0; path.scatteringIsDelta = false; path.isNextRefraction = false; path.volumeScattered = false;
   Path originalPath = path; SurfaceInteraction primarySi = si; OpenPbrResolvedMaterial primaryMat = mat;
@@ -200,6 +200,7 @@ ${sharePrefix ? /* glsl */ `    query = true;
       if (first && path.fromEye && si.hit && (mat.materialType == STANDARD || mat.materialType == UNLIT) && mat.alpha < 1.0) {
         split = true; coverage = clamp(mat.alpha, 0.0, 1.0); primarySi = si; primaryMat = mat;
         si.albedoSampled = false;
+        continueEmitterRay(path, si.position);
         path.ray.o = transmissionRayOrigin(si.position, ray.d, ray.o); first = false; resample = true; continue;
       }
       first = false;

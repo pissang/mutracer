@@ -20,15 +20,15 @@ the GPU comparison even when the size contract passes.
 
 The test reflects generated default and graph-specialized WGSL with compact and
 uncompressed vertices, with and without scene alpha. The frame profiles below
-include scene alpha; omitting its mode removes one resolved-material member
-without changing these byte totals:
+include scene alpha; omitting it removes one resolved-material member without
+changing its byte total, and the two `Path` emitter members (16 bytes):
 
 | Value type | Frames off: members / bytes | Tangent and coat frames: members / bytes |
 | --- | --- | --- |
 | `OpenPbrResolvedMaterial` | 41 / 272 | 51 / 400 |
 | `OpenPbrPreparedBsdf` | 22 / 528 | 25 / 736 |
 | `SurfaceInteraction` | 21 / 192 | 26 / 272 |
-| `Path` | 10 / 96 | 10 / 96 |
+| `Path` | 12 / 112 | 12 / 112 |
 
 Boolean counts are also pinned: replacing a boolean with an equal-sized integer
 can change compilation even when member count and total size remain unchanged.

@@ -300,6 +300,7 @@ ${intelMac ? doubleTransmissionCheckCode : ''}
     }
   }
   if (sampleIgnored) {
+    continueEmitterRay(path, si.position);
     path.ray.o = transmissionRayOrigin(si.position, path.ray.d, path.ray.o);
   }
 
@@ -394,12 +395,13 @@ ${sharePrefix ? '' : /* glsl */ `  intersectScene(path.ray, si, true, false);
 #ifdef NUM_LIGHTS
   // Resolve emitters in front of the hit only. After an alpha-null traversal
   // the continuation reaches them, so occluders behind the alpha still count.
+  Ray emitter = emitterRay(path);
   LightSampleRec lightSample;
   for (int i = 0; i < NUM_LIGHTS; i++) {
     Light light = fetchLight(i);
-    float d = intersectLight(path.ray, light, lightSample);
-    bool occluded = si.hit && d > distance(si.position, path.ray.o);
-    if (d != INF && !occluded) {
+    float d = intersectLight(emitter, light, lightSample);
+    bool occluded = si.hit && d > distance(si.position, emitter.o);
+    if (d != INF && d > emitterStart(path) && !occluded) {
       lightSample.pdf *= light.selectionPmf;
       float misWeight = sampling_power_heuristic(path.scatteringPdf, lightSample.pdf);
       lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, pathChannel);
@@ -562,6 +564,7 @@ vec4 integrateOnePathSample(SurfaceInteraction si, Ray ray, OpenPbrResolvedMater
   path.scatteringPdf = 0.0;
   path.scatteringIsDelta = false;
   path.isNextRefraction = false;
+  resetEmitterRay(path);
   path.abort = false;
   int depth = 0;
 ${sharePrefix ? /* glsl */ `  int spSlot = spCall++;

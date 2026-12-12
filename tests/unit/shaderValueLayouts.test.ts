@@ -10,8 +10,8 @@ import {rayTrace,gpu} from './shaderSourceFormattingFixture';
 // WGSL value layouts are compiler inputs, not Metal register counts. A change
 // requires the GPU benchmark described in the linked contributor note.
 const layouts={
-    plain:{OpenPbrResolvedMaterial:[41,272,2],OpenPbrPreparedBsdf:[22,528,0],SurfaceInteraction:[21,192,2],Path:[10,96,5]},
-    frames:{OpenPbrResolvedMaterial:[51,400,4],OpenPbrPreparedBsdf:[25,736,1],SurfaceInteraction:[26,272,2],Path:[10,96,5]}
+    plain:{OpenPbrResolvedMaterial:[41,272,2],OpenPbrPreparedBsdf:[22,528,0],SurfaceInteraction:[21,192,2],Path:[12,112,5]},
+    frames:{OpenPbrResolvedMaterial:[51,400,4],OpenPbrPreparedBsdf:[25,736,1],SurfaceInteraction:[26,272,2],Path:[12,112,5]}
 };
 const graph=flattenGraph(normalizeGraph(new MaterialGraph({nodes:[
     {id:'uv',category:'texcoord',type:'vector2'},
@@ -45,7 +45,7 @@ describe('megakernel value-layout contracts',()=>{
             for(const [name,expected] of Object.entries(frames?layouts.frames:layouts.plain)) {
                 const struct=definitions.structs[name];
                 const bools=Object.values(original.structs[name].fields).filter(field=>'type' in field.type&&field.type.type==='bool').length;
-                const contract=expected.slice();if(!sceneAlpha&&name==='OpenPbrResolvedMaterial')contract[0]--;if(specialized&&frames&&name==='OpenPbrResolvedMaterial')contract[2]--;
+                const contract=expected.slice();if(!sceneAlpha&&name==='OpenPbrResolvedMaterial')contract[0]--;if(!sceneAlpha&&name==='Path'){contract[0]-=2;contract[1]-=16;}if(specialized&&frames&&name==='OpenPbrResolvedMaterial')contract[2]--;
                 expect([Object.keys(struct.fields).length,struct.size,bools],`${name}: review docs/technical/megakernel-value-layouts.md and run the GPU benchmark before changing this contract`).toEqual(contract);
             }
         });

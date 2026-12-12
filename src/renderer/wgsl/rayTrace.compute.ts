@@ -475,6 +475,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
   if (*sampleIgnoredOut) {
     // Alpha-null traversal does not consume the receiver event. The first
     // accepted surface behind it is still the receiver for NEE/AOVs.
+    continueEmitterRay(path, (*si).position);
     (*path).ray.o = transmissionRayOrigin((*si).position, (*path).ray.d, (*path).ray.o);
   }
   else if ((matType == STANDARD || matType == UNLIT)) {
@@ -519,8 +520,6 @@ ${queryPoints ? /* wgsl */ `  }
   if ((*path).abort) {
     return;
   }
-
-
 }
 
 fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, sampleIgnored: bool) {
@@ -543,13 +542,14 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
 
   // Resolve emitters in front of the hit only. After an alpha-null traversal
   // the continuation reaches them, so occluders behind the alpha still count.
+  let emitter = emitterRay(*path);
   var lightSample: LightSampleRec;
   for (var i = 0; i < rtUniform.lightsCount; i++) {
     let light: Light = analyticLights[i];
-    let d = intersectLight((*path).ray, light, &lightSample);
+    let d = intersectLight(emitter, light, &lightSample);
     lightSample.pdf *= light.selectionPmf;
-    let occluded = (*si).hit && d > distance((*si).position, (*path).ray.o);
-    if (d != INF && !occluded) {
+    let occluded = (*si).hit && d > distance((*si).position, emitter.o);
+    if (d != INF && d > emitterStart(*path) && !occluded) {
       let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
       if (SPECTRAL) {
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, (*si).spectralChannel);
