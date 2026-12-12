@@ -7,9 +7,6 @@ use std::{
 };
 
 pub(super) const AOVS: u32 = 4 | 64 | 512;
-pub(super) fn mask_with(requested: u32) -> u32 {
-    requested | AOVS | if requested & 31 == 0 { 1 << 31 } else { 0 }
-}
 const SLOTS: u32 = 3;
 /// Window base radius: the history span for fast motion without reliable correspondence. The
 /// 16-weight still and tracked-motion caps are compiled into the interactive window shader.

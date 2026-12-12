@@ -999,12 +999,12 @@ impl RenderState {
             .interactive
             .as_ref()
             .is_some_and(|p| p.available(self.published_size()));
-        let requested = self.settings.aovs | self.denoise.custom_aovs;
-        if interactive {
-            interactive_preview::mask_with(requested)
+        let preview = if interactive {
+            interactive_preview::AOVS
         } else {
-            requested
-        }
+            0
+        };
+        self.settings.aovs | self.denoise.custom_aovs | preview
     }
 
     fn target_settings(&self, samples: u32, offset: u32) -> L0Settings {
