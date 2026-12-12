@@ -50,7 +50,11 @@ export function packVolumes(volumes: readonly SceneVolume[] = []): PackedVolumes
     const axesY = [normalized[1], normalized[5], normalized[9]];
     const extentY = f.shape === 'ellipsoid' ? Math.hypot(...axesY) : axesY.reduce((sum, x) => sum + Math.abs(x), 0);
     const offset = i * VOLUME_FLOATS;
-    data.set(inverse, offset); data.set([...color, g], offset + 16);
+    // Store the world center alongside the inverse linear transform. Applying
+    // translation after scaling would cancel large float32 values in thin fog.
+    data.set(inverse, offset);
+    data.set(normalized.slice(12), offset + 12);
+    data.set([...color, g], offset + 16);
     data.set([f.density, k, f.baseHeight ?? normalized[13] - extentY, +(f.shape === 'ellipsoid')], offset + 20);
     data.set([...(noise?.size ?? [1, 1, 1]), noise?.octaves ?? 4], offset + 24);
     data.set([...(noise?.offset ?? [0, 0, 0]), noise?.coverage ?? .5], offset + 28);
