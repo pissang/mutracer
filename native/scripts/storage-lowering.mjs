@@ -5,6 +5,27 @@ import ts from 'typescript';
 
 const numericStorage = new Set(['Float32Array', 'Float64Array', 'Int32Array', 'Uint32Array', 'Uint16Array', 'Uint8Array', 'Uint8ClampedArray']);
 
+// Variants live beside the generic function. Carry each new name through the
+// same named imports and re-exports, including those behind a namespace.
+function bindVariant(checker, bindingsByFile, call, name) {
+  const callee = call.expression;
+  let symbol = checker.getSymbolAtLocation(ts.isPropertyAccessExpression(callee) ? callee.name : callee);
+  if (ts.isIdentifier(callee) && !symbol?.declarations?.some(ts.isImportSpecifier)) {
+    throw new Error(`Cannot import concrete numeric function: ${call.getSourceFile().fileName}:${call.getStart()}`);
+  }
+  while (symbol?.flags & ts.SymbolFlags.Alias) {
+    const spec = symbol.declarations?.find(d => ts.isImportSpecifier(d) || ts.isExportSpecifier(d));
+    if (!spec) break;
+    const file = spec.getSourceFile();
+    let bindings = bindingsByFile.get(file);
+    if (!bindings) bindingsByFile.set(file, bindings = new Map());
+    let names = bindings.get(spec.parent);
+    if (!names) bindings.set(spec.parent, names = new Set());
+    names.add(name);
+    symbol = checker.getImmediateAliasedSymbol(symbol);
+  }
+}
+
 // Monomorphization changes only types and call targets. All branches, arithmetic,
 // scale values and loop bodies remain the shared source's AST, without name-based
 // rewrites. Iterate because a concrete wrapper can expose further generic calls.
@@ -17,7 +38,7 @@ export function specializeStorageLoops(stage, entry) {
   const f = ts.factory, summary = {calls: 0, functions: 0, passes: 0, variants: []};
   for (let pass = 0; pass < 12; pass++) {
     const program = ts.createProgram([resolve(stage, entry)], {...options, noEmit: true});
-    const checker = program.getTypeChecker(), edits = new Map(), variants = new Map(), extraImports = new Map();
+    const checker = program.getTypeChecker(), edits = new Map(), variants = new Map(), bindingsByFile = new Map();
     function concrete(type) {
       if (type?.isUnion()) {
         const members = type.types.filter(t => !(t.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)));
@@ -71,13 +92,7 @@ export function specializeStorageLoops(stage, entry) {
               let functions = variants.get(target.fileName); if (!functions) variants.set(target.fileName, functions = new Map());
               if (!target.statements.some(n => ts.isFunctionDeclaration(n) && n.name?.text === name)) functions.set(name, {declaration, types});
               changes.set(node, name);
-              if (ts.isIdentifier(node.expression) && target !== file) {
-                const symbol = checker.getSymbolAtLocation(node.expression), spec = symbol?.declarations?.find(ts.isImportSpecifier);
-                if (!spec) throw new Error(`Cannot import concrete numeric function: ${file.fileName}:${node.getStart(file)}`);
-                const statement = spec.parent.parent.parent;
-                let imports = extraImports.get(file.fileName); if (!imports) extraImports.set(file.fileName, imports = new Map());
-                let names = imports.get(statement); if (!names) imports.set(statement, names = new Set()); names.add(name);
-              }
+              if (target !== file) bindVariant(checker, bindingsByFile, node, name);
             }
           }
         }
@@ -88,8 +103,8 @@ export function specializeStorageLoops(stage, entry) {
     if (!edits.size) break;
     summary.passes++;
     for (const file of program.getSourceFiles()) {
-      const changes = edits.get(file.fileName), functions = variants.get(file.fileName), imports = extraImports.get(file.fileName);
-      if (!changes && !functions) continue;
+      const changes = edits.get(file.fileName), functions = variants.get(file.fileName), bindings = bindingsByFile.get(file);
+      if (!changes && !functions && !bindings) continue;
       function cloneVariant(name, declaration, types) {
         const clone = ts.transform(declaration, [context => node => ts.visitNode(node, function visit(node) {
           if (ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && types.has(node.typeName.text)) return types.get(node.typeName.text).node;
@@ -113,12 +128,11 @@ export function specializeStorageLoops(stage, entry) {
           summary.calls++;
           return f.updateCallExpression(node, expression, undefined, node.arguments.map(a => ts.visitNode(a, visit)));
         }
-        if (imports?.has(node)) {
-          const bindings = node.importClause.namedBindings;
-          const added = [...imports.get(node)].filter(name => !bindings.elements.some(s => s.name.text === name))
-            .map(name => f.createImportSpecifier(false, undefined, f.createIdentifier(name)));
-          return f.updateImportDeclaration(node, node.modifiers, f.updateImportClause(node.importClause, false, node.importClause.name,
-            f.updateNamedImports(bindings, [...bindings.elements, ...added])), node.moduleSpecifier, node.attributes);
+        if (bindings?.has(node)) {
+          const names = [...bindings.get(node)].filter(name => !node.elements.some(s => s.name.text === name));
+          return ts.isNamedImports(node)
+            ? f.updateNamedImports(node, [...node.elements, ...names.map(name => f.createImportSpecifier(false, undefined, f.createIdentifier(name)))])
+            : f.updateNamedExports(node, [...node.elements, ...names.map(name => f.createExportSpecifier(false, undefined, f.createIdentifier(name)))]);
         }
         return ts.visitEachChild(node, visit, context);
       })]);

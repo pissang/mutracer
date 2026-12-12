@@ -23,6 +23,13 @@ function execute(source: string) {
   new Function('exports',code)(exports);return exports;
 }
 
+function expectValidModules(directory: string) {
+  const program = ts.createProgram([join(directory, 'entry.ts')], {noEmit: true, target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.ESNext, noUnusedLocals: true, lib: ['lib.es2022.d.ts'], types: []});
+  const errors = ts.getPreEmitDiagnostics(program).filter(d => d.file?.fileName.startsWith(directory));
+  expect(errors.map(d => ts.flattenDiagnosticMessageText(d.messageText, '\n'))).toEqual([]);
+}
+
 describe('checker-driven numeric monomorphization', () => {
   it('preserves closure state, caller scale, branches and arithmetic for each storage', () => {
     const source = `
@@ -58,8 +65,21 @@ describe('checker-driven numeric monomorphization', () => {
       const output=readFileSync(join(directory,'entry.ts'),'utf8');
       expect(output).toContain('value');
       expect(output).toContain('export { value }');
-      const program=ts.createProgram([join(directory,'entry.ts')],{noEmit:true,target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ESNext,noUnusedLocals:true,lib:['lib.es2022.d.ts'],types:[]});
-      expect(ts.getPreEmitDiagnostics(program).filter(d=>d.file?.fileName.startsWith(directory))).toEqual([]);
+      expectValidModules(directory);
+    });
+  });
+  it('resolves specialized calls through named re-exports and namespace exports', () => {
+    fixture(`import {vectors} from './math.js';
+      import {sample as first} from './vectors.js';
+      export function run(a: Float32Array, b: Float64Array) {
+        return vectors.sample(a) + first(b) + vectors.sample(a);
+      }`, directory => {
+      writeFileSync(join(directory, 'math.ts'), "export * as vectors from './vectors.js';");
+      writeFileSync(join(directory, 'vectors.ts'), "export {kernel as sample} from './kernel.js';");
+      writeFileSync(join(directory, 'kernel.ts'), 'export function kernel<T extends Float32Array | Float64Array>(data: T) {return data[0];}');
+      const result = specializeStorageLoops(directory, 'entry.ts');
+      expect(result.functions).toBe(2);
+      expectValidModules(directory);
     });
   });
   it('fails builds for direct and indirectly repeated storage dispatch', () => {
