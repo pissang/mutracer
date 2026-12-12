@@ -125,6 +125,7 @@ For flickering fine lines, try `stabilizationRadius: 8`. At 720p this adds
 eight frames of latency and about 990 MB of GPU memory. A tight budget
 reduces this radius first. The extra window skips instanced and moving
 meshes. Reduce it if moving shadows or reflections leave trails.
+[Stabilization design](technical/temporal-stability.md)
 
 Offline, smooth metals blend in more surface history as roughness increases. Near
 mirrors use mostly the current frame where reflection history is unavailable.

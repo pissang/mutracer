@@ -463,7 +463,9 @@ with a floor of 0.01 on the peak value. This uses the emission color and
 luminance controls. Texture and graph animation can require explicit cuts.
 The comparison retains the preceding capture's emissive values. The window
 uses paired radiance patches for taps across the revision. Display
-stabilization uses neighbors within the same revision.
+stabilization uses neighbors within the same revision unless
+[stationary-surface stabilization](./temporal-stability.md#lighting-path)
+validates a gradual change.
 
 The current window uses geometric and revision checks. An experimental
 per-tap radiance weight reduced ghosting on the deforming fixture but still
@@ -499,16 +501,18 @@ correspondence behavior. Spatial guides expire after the window runs, when the
 denoiser packs the presentation input. The post ring keeps the display image,
 its blur and the matching pyramid.
 
-Offline latency is the effective maximum history radius plus the post radius.
+Offline latency is the effective maximum history radius plus the post radius
+and the [stabilization radius](./temporal-stability.md#memory-and-latency).
 Interactive latency is zero. Its capture ring holds the current frame and
 enough past slots for the larger of the direct and post windows. Positive
 history also allocates two full-frame buffers for recursive accumulation. Raising the weight cap above two leaves the
 capture ring and recursive allocation sizes unchanged.
 
-When the budget or device limits require a reduction, the default offline
-history drops 16→8→4→2, then post drops 3→2→1, then the final tier uses history
-1 and post 0. A zero-history request remains zero. Allocation retries once
-with the next eligible plan after an out-of-memory error.
+When the budget or device limits require a reduction, a stabilization radius
+first halves until it reaches zero. Then the default offline history drops
+16→8→4→2, post drops 3→2→1, and the final tier uses history 1 and post 0.
+A zero-history request remains zero. Allocation retries once with the next
+eligible plan after an out-of-memory error.
 
 ## Regression gates
 

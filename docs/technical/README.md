@@ -33,6 +33,8 @@ limits. Usage stays in the [guides](../).
 - [Temporal denoising](./temporal-denoising.md): window, correspondence chain,
   memory and regression gates.
 - [Reflection motion](./temporal-reflection-motion.md) in the offline window.
+- [Stationary-surface stabilization](./temporal-stability.md): long display-space
+  window, surface keys and the lighting path.
 - [Flicker and ghosting findings](./temporal-flicker-ghosting.md): error sources,
   adopted and rejected fixes, open problems and evaluation lessons.
 - [Tile scheduling](./tiling.md): GPU-time tile prediction and unattainable budgets.
