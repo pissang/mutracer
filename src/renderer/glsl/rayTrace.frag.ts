@@ -46,20 +46,17 @@ for(int _idx_ = 0; _idx_ < BOUNCES; _idx_++) {{
   if (path.abort) {
     return vec4(path.li, path.alpha);
   }
-  bounce(path, depth, si, mat, outAux);
+  bounce(path, depth, si, mat, outAux, false);
 }}
 `;
 const bounceCodeOnOther = glsl`
 bool isOpaque = !si.isTransparency;
 int activeBounceLimit = min(BOUNCES, bounceLimit);
 for(int idx = 0; idx < min(BOUNCES * ${PATH_EVENTS_PER_BOUNCE}, ${MAX_PATH_EVENTS_WEBGL}); idx++) {
-  if (isOpaque && idx > activeBounceLimit) {
-    path.abort = true;
-  }
   if (path.abort) {
     return vec4(path.li, path.alpha);
   }
-  bounce(path, depth, si, mat, outAux);
+  bounce(path, depth, si, mat, outAux, isOpaque && depth > activeBounceLimit);
 }
 `;
 
@@ -193,13 +190,20 @@ float metalGuideWeight(float roughness, float metalness) {
   return specularGuideWeight(roughness);
 }
 
-${sharePrefix ? spectralPrefixGlsl + prefixCheckpoint('spSurface', surfacePrefix) : ''}void ${sharePrefix ? 'shadeSurfaceVertex' : 'bounce'}(inout Path path, inout int depth, inout SurfaceInteraction si, inout OpenPbrResolvedMaterial mat, inout RayTraceAuxiliary outAux${sharePrefix ? ', out bool sampleIgnored' : ''}) {${sharePrefix ? '\n  sampleIgnored = false;' : ''}
+${sharePrefix ? spectralPrefixGlsl + prefixCheckpoint('spSurface', surfacePrefix) : ''}void ${sharePrefix ? 'shadeSurfaceVertex' : 'bounce'}(inout Path path, inout int depth, inout SurfaceInteraction si, inout OpenPbrResolvedMaterial mat, inout RayTraceAuxiliary outAux${sharePrefix ? ', out bool sampleIgnored' : ''}, bool exhausted) {${sharePrefix ? '\n  sampleIgnored = false;' : ''}
   samplingBounce = uint(max(depth, 0));
   // The bounce will be doubled on the transmission material.
   // For other materials. We will quite early
   // TODO It is only used on Mac with AMD card. If I enabled it on windows.
   // It will cause shader compilation too slow.
 ${intelMac ? doubleTransmissionCheckCode : ''}
+  // Alpha is stochastic coverage: accepted radiance keeps full weight. A null
+  // traversal is decided first because it does not consume the bounce budget.
+  ${sharePrefix ? '' : 'bool '}sampleIgnored = si.hit && alphaCoverageMaterial(mat.materialType, path.fromEye) && mat.alpha < 1.0 && hashedSample(3u) >= mat.alpha;
+  if (exhausted && !sampleIgnored) {
+    path.abort = true;
+    return;
+  }
 
   bool isShadowCatcher = mat.materialType == SHADOW_CATCHER;
   if (isShadowCatcher) {
@@ -211,7 +215,7 @@ ${intelMac ? doubleTransmissionCheckCode : ''}
       si.hit = false;
       outAux.isShadowCatcher = true;
     }
-    else {
+    else if (!sampleIgnored) {
       // The catcher belongs only to the shadow-mask pass. Keep its default
       // white material out of glossy and transmission reflections.
 #ifdef USE_ENVMAP
@@ -282,28 +286,21 @@ ${intelMac ? doubleTransmissionCheckCode : ''}
     return;
   }
 
-${sharePrefix ? '  sampleIgnored = false;' : '  bool sampleIgnored = false;'}
   if ((mat.materialType == STANDARD || mat.materialType == UNLIT)) {
     if (transmissiveOutputAlphaMin < 1.0) {
       // TODO increase the alpha when there are more bounces.
       float alpha = max(1.0 - mat.transmissionWeight, 1.0 - pow(1.0 - transmissiveOutputAlphaMin, float(depth)));
       path.alpha = max(alpha, path.alpha);
     }
-    float alpha = mat.alpha;
-    if (alpha < 1.0) {
-      // Alpha is sampled as stochastic coverage. An accepted surface branch
-      // must use full radiance weight; multiplying by alpha again is biased.
-      path.alpha = max(path.alpha, alpha);
-      if (hashedSample(3u) >= alpha) {
-        sampleIgnored = true;
-      }
+    if (mat.alpha < 1.0) {
+      path.alpha = max(path.alpha, mat.alpha);
     }
     if (!sampleIgnored) {
       SampleMaterial(si, mat, path);
     }
-    else {
-      path.ray.o = transmissionRayOrigin(si.position, path.ray.d, path.ray.o);
-    }
+  }
+  if (sampleIgnored) {
+    path.ray.o = transmissionRayOrigin(si.position, path.ray.d, path.ray.o);
   }
 
   if (!si.albedoSampled && !sampleIgnored) {
@@ -389,20 +386,20 @@ ${sharePrefix ? '' : /* glsl */ `  intersectScene(path.ray, si, true, false);
     );
   }
 
-  if (sampleIgnored) {
+  // A camera ray continued through alpha resolves its background when shaded.
+  if (sampleIgnored && path.fromEye) {
     return;
   }
 
-  bool isAlphaOccluded = hashedSample(3u) < mat.alpha;
 #ifdef NUM_LIGHTS
-  // Use light if hit the light
+  // Resolve emitters in front of the hit only. After an alpha-null traversal
+  // the continuation reaches them, so occluders behind the alpha still count.
   LightSampleRec lightSample;
   for (int i = 0; i < NUM_LIGHTS; i++) {
-    // Fetch light Data
     Light light = fetchLight(i);
     float d = intersectLight(path.ray, light, lightSample);
     bool occluded = si.hit && d > distance(si.position, path.ray.o);
-    if (d != INF && !(occluded && isAlphaOccluded)) {
+    if (d != INF && !occluded) {
       lightSample.pdf *= light.selectionPmf;
       float misWeight = sampling_power_heuristic(path.scatteringPdf, lightSample.pdf);
       lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, pathChannel);
@@ -415,7 +412,7 @@ ${sharePrefix ? '' : /* glsl */ `  intersectScene(path.ray, si, true, false);
 #endif
 
 #ifdef USE_ENVMAP
-  if (!(si.hit && isAlphaOccluded)) {
+  if (!si.hit) {
     if (path.isNextRefraction) {
       // Camera-visible transmission must use the displayed background. The
       // raw environment remains the lighting source for non-transmission rays.
@@ -447,7 +444,7 @@ ${sharePrefix ? '' : /* glsl */ `  intersectScene(path.ray, si, true, false);
   }
 #endif
 
-  depth++;
+  if (!sampleIgnored) depth++;
 }
 
 
@@ -579,10 +576,10 @@ ${sharePrefix ? /* glsl */ `  int spSlot = spCall++;
   }
   int activeBounceLimit = min(BOUNCES, bounceLimit);
   for (int idx = ${intelMac ? '0' : 'spEvent'}; idx < ${intelMac ? 'BOUNCES' : `min(BOUNCES * ${PATH_EVENTS_PER_BOUNCE}, ${MAX_PATH_EVENTS_WEBGL})`}; idx++) {
-${intelMac ? '    if (idx < spEvent) continue;' : '    if (isOpaque && idx > activeBounceLimit) path.abort = true;'}
+${intelMac ? '    if (idx < spEvent) continue;' : ''}
     if (path.abort) break;
     if (!spResume) {
-      shadeSurfaceVertex(path, depth, si, mat, outAux, sampleIgnored);
+      shadeSurfaceVertex(path, depth, si, mat, outAux, sampleIgnored, ${intelMac ? 'false' : 'isOpaque && depth > activeBounceLimit'});
       if (!path.abort) {
         intersectScene(path.ray, si, true, false);
         getMaterial(mat, si.materialIndex, si.uv, si.uv1, si.instanceIndex, si.vertexColor);
@@ -604,7 +601,7 @@ ${intelMac ? '    if (idx < spEvent) continue;' : '    if (isOpaque && idx > act
 
 vec4 integrateOnePath(SurfaceInteraction si, Ray ray, OpenPbrResolvedMaterial mat, inout RayTraceAuxiliary outAux) {
   float coverage = clamp(mat.alpha, 0.0, 1.0);
-  if (!si.hit || (mat.materialType != STANDARD && mat.materialType != UNLIT) || coverage >= 1.0) {
+  if (!si.hit || !alphaCoverageMaterial(mat.materialType, true) || coverage >= 1.0) {
     return integrateOnePathSample(si, ray, mat, outAux);
   }
 

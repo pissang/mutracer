@@ -52,6 +52,11 @@ const RAY_MAX_DISTANCE = 9999.0;
 const STANDARD = 0;
 const UNLIT = ${UnlitMaterial};
 const SHADOW_CATCHER = ${ShadowCatcherMaterial};
+// Alpha is stochastic coverage. Camera rays never see a shadow catcher, so
+// its alpha covers only secondary rays.
+fn alphaCoverageMaterial(materialType: i32, fromEye: bool) -> bool {
+  return materialType == STANDARD || materialType == UNLIT || (!fromEye && materialType == SHADOW_CATCHER);
+}
 
 const RECT_LIGHT = ${CONSTANT_RECT_LIGHT};
 const SPHERE_LIGHT = ${CONSTANT_SPHERE_LIGHT};
