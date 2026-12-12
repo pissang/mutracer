@@ -5,6 +5,7 @@ import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type 
 import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
+// Volumes are WebGPU-only; reconnecting them must make WebGL ignore scene volumes.
 export function createVolumeMediumWgsl(hasVolumeNoise = false) { return /* wgsl */ `
 fn volumeInterval(ray: Ray, volume: VolumeRecord, maximum: f32) -> vec2f {
   let origin = (volume.worldToLocal * vec4f(ray.o, 1.0)).xyz;

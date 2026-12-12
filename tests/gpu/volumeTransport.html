@@ -4,9 +4,8 @@
 <pre id="results"></pre>
 <script type="module">
   import {checkVolumeTransport} from './volumeTransport.ts';
-  const backend = location.search.includes('webgl') ? 'webgl' : 'webgpu';
   const results = document.querySelector('#results');
-  window.volumeChecks = checkVolumeTransport(backend);
+  window.volumeChecks = checkVolumeTransport();
   window.volumeChecks.then(value => results.textContent = JSON.stringify(value),
     error => results.textContent = String(error));
 </script>

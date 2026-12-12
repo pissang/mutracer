@@ -1,5 +1,4 @@
 import {createVolumeMediumWgsl, createVolumePrimaryWgsl} from '../../src/renderer/wgsl/chunks/volume.wgsl';
-import {createVolumeGlsl, createVolumeGuidesGlsl, createVolumePrimaryGlsl} from '../../src/renderer/glsl/chunks/volume.glsl';
 import {checkVolumeNoiseValues, runVolumeShader} from './volumeNoise';
 
 // Exercise the retained shader chunks independently of the disabled scene API.
@@ -92,98 +91,16 @@ ${createVolumePrimaryWgsl(4)}
   output[id.x] = vec4f(aux.albedo, aux.normal.z);
 }`;
 
-const glsl = /* glsl */ `#version 300 es
-precision highp float;
-precision highp int;
-out vec4 color;
-const float INF = 1e30;
-struct Ray {vec3 o; vec3 d;};
-struct RayTraceAuxiliary {vec3 albedo; vec3 normal; bool isBlank;};
-int volumeCount;
-mat4 volumeWorldToLocal[2];
-vec4 volumeParams[2], volumeColorAnisotropy[2], volumeNoiseSizeOctaves[2], volumeNoiseOffsetCoverage[2], volumeNoiseParams[2];
-float hashedSample(uint tag) { return 0.5; }
-float volumeNoiseMask(vec3 p, vec4 size, vec4 offset, float softness, float warp) {
-  return p.z < offset.z ? 1.0 : 0.0;
-}
-struct SurfaceInteraction {
-  bool hit; vec3 position; int triangleIndex; int instanceIndex;
-  int materialIndex; vec2 uv; vec2 uv1; vec4 vertexColor;
-};
-struct OpenPbrResolvedMaterial {float alpha; int materialType;};
-vec4 query;
-void intersectScene(Ray ray, inout SurfaceInteraction si, bool doubleSided, bool coincident) {
-  if (query.w == 0.0) query.y = float(si.triangleIndex);
-  query.w += 1.0;
-  if (doubleSided) query.z += 1.0;
-  int layer = ray.o.z > 2.0 ? 0 : 1;
-  si = SurfaceInteraction(true, vec3(0, 0, 2.0 - float(layer)), layer, 0, layer, vec2(0), vec2(0), vec4(0));
-}
-void getMaterial(out OpenPbrResolvedMaterial mat, int index, vec2 uv, vec2 uv1, int instance, vec4 color) {
-  mat = OpenPbrResolvedMaterial(0.0, index);
-}
-bool alphaCoverageMaterial(int materialType, bool fromEye) { return fromEye && materialType == 0; }
-vec3 transmissionRayOrigin(vec3 p, vec3 d, vec3 o) { return p + d * 1e-3; }
-${createVolumeGlsl(true)}
-${createVolumeGuidesGlsl(true)}
-${createVolumePrimaryGlsl()}
-void main() {
-  int i = int(gl_FragCoord.x);
-  Ray ray = Ray(vec3(0,0,3), vec3(0,0,-1));
-  for (int j = 0; j < 2; j++) {
-    volumeWorldToLocal[j] = mat4(1);
-    volumeParams[j] = vec4(0);
-    volumeNoiseParams[j] = vec4(0);
-    volumeNoiseSizeOctaves[j] = vec4(1);
-    volumeNoiseOffsetCoverage[j] = vec4(0);
-  }
-  if (i == 5) {
-    query = vec4(0);
-    SurfaceInteraction si; OpenPbrResolvedMaterial mat;
-    si.triangleIndex = 7;
-    volumePrimary(ray, si, mat);
-    color = vec4(float(si.materialIndex), query.yzw);
-    return;
-  }
-  if (i == 4) {
-    volumeCount = 2;
-    volumeParams[0].x = 150.0; volumeColorAnisotropy[0] = vec4(1,0,0,0);
-    volumeParams[1].x = 50.0; volumeColorAnisotropy[1] = vec4(0,0,1,0);
-    RayTraceAuxiliary aux = RayTraceAuxiliary(vec3(0), vec3(0,0,1), true);
-    volumeGuides(ray, 10.0, aux);
-    color = vec4(aux.albedo, aux.normal.z);
-    return;
-  }
-  if (i < 2) {
-    volumeParams[0].x = 100.0;
-    volumeNoiseParams[0].z = 1.0;
-    volumeNoiseOffsetCoverage[0].z = i == 1 ? -2.0 : 0.0;
-    volumeCount = 1;
-    float t = volumeDeltaDistance(ray, 0, volumeInterval(ray, 0, 10.0), 0.5, 0u);
-    color = vec4(min(t, 10.0), volumeShadowTransmittance(ray, 10.0), 0, 0);
-    return;
-  }
-  volumeCount = 2;
-  volumeParams[1].x = log(2.0) / 2.0;
-  volumeColorAnisotropy[1] = vec4(1,0,0,0);
-  volumeWorldToLocal[0][3].z = i == 3 ? 0.0 : 3.0;
-  volumeParams[0].x = log(2.0);
-  volumeColorAnisotropy[0] = vec4(0,0,1,0);
-  RayTraceAuxiliary aux = RayTraceAuxiliary(vec3(0), vec3(0,0,1), true);
-  volumeGuides(ray, 10.0, aux);
-  color = vec4(aux.albedo, aux.normal.z);
-}`;
-
-export async function checkVolumeTransport(backend: 'webgpu' | 'webgl') {
-  const {maxError} = await checkVolumeNoiseValues(backend);
-  const values = await runVolumeShader(backend, 6, backend === 'webgpu' ? wgsl : glsl);
+export async function checkVolumeTransport() {
+  const {maxError} = await checkVolumeNoiseValues();
+  const values = await runVolumeShader(6, wgsl);
   const expected = [3 + Math.LN2 / 100, 0, 0, 0, 10, 1, 0, 0,
     .5, 0, .375, .125, .875 / 3, 0, .875 * 2 / 3, .125, .75, 0, .25, 0, 1, -1, 0, 2];
   // One residual stratum of positional uncertainty at the hard boundary.
   values.forEach((value, i) => {
     if (!Number.isFinite(value) || Math.abs(value - expected[i]) > (i === 0 ? .05 : 1e-5)) {
-      throw Error(`${backend} volume result ${i}: expected ${expected[i]}, got ${value}`);
+      throw Error(`volume result ${i}: expected ${expected[i]}, got ${value}`);
     }
   });
-  return {backend, maxError, values: Array.from(values)};
+  return {maxError, values: Array.from(values)};
 }
