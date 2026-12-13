@@ -1,3 +1,4 @@
+import {causticFogWgsl} from '../../src/renderer/wgsl/chunks/caustics.wgsl';
 import {packVolumes} from '../../src/renderer/volumeData';
 import {analyticHitsWgsl} from '../../src/renderer/wgsl/chunks/analyticHits.wgsl';
 import {createVolumeFlightWgsl, createVolumeMediumWgsl, createVolumePrimaryWgsl} from '../../src/renderer/wgsl/chunks/volume.wgsl';
@@ -70,7 +71,9 @@ fn intersectLight(ray: Ray, light: Light, sample: ptr<function, LightSampleRec>)
   return (light.z - ray.o.z) / ray.d.z;
 }
 ${analyticHitsWgsl(false)}
+fn makeRay(o: vec3f, d: vec3f) -> Ray { return Ray(o, d, 0.0); }
 ${createVolumeMediumWgsl(true)}
+${causticFogWgsl}
 ${createVolumeFlightWgsl(true)}
 ${createVolumePrimaryWgsl(4)}
 @group(0) @binding(0) var<storage, read_write> output: array<vec4f>;
@@ -78,6 +81,20 @@ ${createVolumePrimaryWgsl(4)}
   let ray = Ray(vec3f(0,0,3), vec3f(0,0,-1), 0.0);
   var v: VolumeRecord;
   v.worldToLocal = mat4x4f(vec4f(1,0,0,0), vec4f(0,1,0,0), vec4f(0,0,1,0), vec4f(0,0,0,1));
+  if (id.x == 9u) {
+    // A distant source spans both boxes even if the launch disk is
+    // inside the first. A finite source and a lens stop at their endpoints.
+    v.params.x = log(2.0);
+    v.worldToLocal[3].z = 1.0;
+    rtUniform.volumeRecords[0] = v;
+    v.worldToLocal[3].z = 2.0;
+    rtUniform.volumeRecords[1] = v;
+    rtUniform.volumeCount = 2;
+    let p = vec3f(0.0); let d = vec3f(0,0,1);
+    output[id.x] = vec4f(causticFog(p,d,1.0,true,false), causticFog(p,d,1.0,false,false),
+      causticFog(p,d,2.0,false,false), causticFog(p,d,2.0,false,true));
+    return;
+  }
   if (id.x == 6u) {
     // A translated, thin absorber has optical depth one up to the light.
     // Splitting the interval at two sheets must leave its product unchanged.
@@ -152,10 +169,10 @@ ${createVolumePrimaryWgsl(4)}
 
 export async function checkVolumeTransport() {
   const {maxError} = await checkVolumeNoiseValues();
-  const values = await runVolumeShader(9, wgsl);
+  const values = await runVolumeShader(10, wgsl);
   const expected = [3 + Math.LN2 / 100, 0, 0, 0, 10, 1, 0, 0,
     .5, 0, .375, .125, .875 / 3, 0, .875 * 2 / 3, .125, .75, 0, .25, 0, 1, -1, 0, 2,
-    Math.exp(-1), Math.exp(-1), Math.exp(-.25), Math.exp(-.5), 1, 0, 0, 1, 0, 1, 0, 1];
+    Math.exp(-1), Math.exp(-1), Math.exp(-.25), Math.exp(-.5), 1, 0, 0, 1, 0, 1, 0, 1, 1/16, .5, .125, 1];
   // One residual stratum of positional uncertainty at the hard boundary.
   values.forEach((value, i) => {
     if (!Number.isFinite(value) || Math.abs(value - expected[i]) > (i === 0 ? .05 : 1e-5)) {

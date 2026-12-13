@@ -5,7 +5,7 @@ import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type 
 import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
-export function createVolumeMediumWgsl(hasVolumeNoise = false) { return /* wgsl */ `
+export const volumeExtinctionWgsl = /* wgsl */ `
 // The fourth column stores the world center. Subtract before scaling.
 fn volumeLocalPoint(volume: VolumeRecord, p: vec3f) -> vec3f {
   return (volume.worldToLocal * vec4f(p - volume.worldToLocal[3].xyz, 0.0)).xyz;
@@ -93,7 +93,8 @@ fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
   }
   return exp(-tau);
 }
-${hasVolumeNoise ? volumeTrackingWgsl + '\n' : ''}
+`;
+export function createVolumeMediumWgsl(hasVolumeNoise = false) { return volumeExtinctionWgsl + /* wgsl */ `${hasVolumeNoise ? volumeTrackingWgsl + '\n' : ''}
 // Sweep the camera segment front to back. Each boundary changes the set
 // of contributors. Within a span, mix overlapping media by optical depth,
 // exact for homogeneous media and approximate for varying density.
@@ -179,7 +180,7 @@ fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
 }
 `; }
 
-export function createVolumeWgsl(hasVolumeNoise = false) {
+export function createVolumeWgsl(hasVolumeNoise = false, caustics = false) {
   return createVolumeMediumWgsl(hasVolumeNoise) + createVolumeFlightWgsl(hasVolumeNoise) + /* wgsl */ `
 fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, winner: i32, depth: ptr<function, i32>) {
   let volume = rtUniform.volumeRecords[winner];
@@ -191,7 +192,9 @@ fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
   (*si).mediumAnisotropy = volume.colorAnisotropy.w;
   var material: OpenPbrResolvedMaterial; var prepared: OpenPbrPreparedBsdf;
   bounceIndex = u32(*depth);
-  let scattered = sampleScattering(si, material, prepared, path, vec3f(0.0), false);
+  // A collision ends any preceding surface caustic chain. Only PT
+  // samples this event, even after a diffuse receiver and smooth glass.
+${caustics ? '  causticAdvance(path, material, false, false);\n' : ''}  let scattered = sampleScattering(si, material, prepared, path, vec3f(0.0), false);
   (*si).mediumAnisotropy = originalAnisotropy;
   (*path).ray = makeRay((*path).ray.o, scattered.direction);
   (*path).scatteringPdf = scattered.pdf; (*path).scatteringIsDelta = false;
