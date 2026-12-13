@@ -7,6 +7,7 @@ use wgpu::util::DeviceExt;
 pub(super) enum Resource {
     Buffer(wgpu::Buffer),
     Texture(wgpu::TextureView),
+    Sampler(wgpu::Sampler),
 }
 impl Resource {
     pub(super) fn buffer(&self) -> &wgpu::Buffer {
@@ -18,6 +19,7 @@ impl Resource {
     fn binding(&self) -> wgpu::BindingResource<'_> {
         match self {
             Self::Buffer(b) => b.as_entire_binding(),
+            Self::Sampler(s) => wgpu::BindingResource::Sampler(s),
             Self::Texture(v) => wgpu::BindingResource::TextureView(v),
         }
     }
@@ -28,6 +30,8 @@ pub(super) struct Passes {
     pub plan: TemporalPlan,
     pub bytes: u64,
     pub material_capacity: u32,
+    pub mesh_capacity: u32,
+    reuse: [u32; 2],
     accumulate_guides: bool,
     reflection_motion: bool,
     off_axis: bool,
@@ -48,6 +52,7 @@ impl Passes {
         size: [u32; 2],
         plan: TemporalPlan,
         materials: usize,
+        meshes: usize,
         sparkle: bool,
         accumulate_guides: bool,
         reflection_motion: bool,
@@ -56,7 +61,12 @@ impl Passes {
         supplement: bool,
         off_axis: bool,
     ) -> Result<Self> {
-        let shaders = &crate::postprocess::sources()?.temporal;
+        let sources = crate::postprocess::sources()?;
+        let windows = if plan.stabilization_radius > 0 {
+            &sources.adaptive_windows
+        } else {
+            &sources.windows
+        };
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let diagnostic =
             std::env::var_os("MUTRACER_TEMPORAL_WINDOW_DUMP").map(std::path::PathBuf::from);
@@ -72,6 +82,8 @@ impl Passes {
             plan,
             bytes: pixels * 16,
             material_capacity: materials.max(1) as u32,
+            mesh_capacity: meshes.max(1) as u32,
+            reuse: sources.reuse,
             accumulate_guides,
             reflection_motion,
             off_axis,
@@ -228,6 +240,10 @@ impl Passes {
                 names.push("sparkle");
             }
         }
+        if plan.stabilization_radius > 0 {
+            pass.allocate_stability();
+            names.extend(["captureStability", "gatherStability", "resolveStability"]);
+        }
         if pass.scan.is_some() {
             let variants = names
                 .iter()
@@ -239,8 +255,10 @@ impl Passes {
             let source = if name == "resolve" {
                 include_str!("resolve.wgsl")
             } else {
-                shaders
+                sources
+                    .temporal
                     .get(name)
+                    .or_else(|| windows.get(name))
                     .ok_or_else(|| format!("Missing shared temporal kernel {name}"))?
                     .as_str()
             };
@@ -281,6 +299,27 @@ impl Passes {
             pass.pipelines.insert(name.into(), pipeline);
         }
         Ok(pass)
+    }
+    fn allocate_stability(&mut self) {
+        use wgpu::TextureFormat::*;
+        for (name, format) in [
+            ("colors", Rgba16Float),
+            ("low", Rgba16Float),
+            ("keys", Rgba32Uint),
+        ] {
+            self.texture(name, self.plan.stability_slots(), self.size, format);
+        }
+        self.buffer("taps", self.plan.tap_bytes());
+        self.buffer("scratch", self.bytes);
+        self.buffer("intervals", u64::from(self.mesh_capacity) * 8);
+        self.resources.insert(
+            "linear",
+            Resource::Sampler(self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })),
+        );
     }
     fn texture(
         &mut self,
@@ -509,7 +548,11 @@ impl Passes {
         }
         Ok(())
     }
-    pub fn resize_materials(&mut self, count: u32) {
+    pub fn resize_tables(&mut self, count: u32, meshes: u32) {
+        if self.plan.stabilization_radius > 0 && meshes > self.mesh_capacity {
+            self.mesh_capacity = meshes;
+            self.buffer("intervals", u64::from(meshes) * 8);
+        }
         if count <= self.material_capacity {
             return;
         }
@@ -532,14 +575,14 @@ impl Passes {
     }
 
     pub fn window(&self, i: u32, j: u32, stage: u32, revisions: bool, check_lighting: bool) {
-        self.window_pass(i, j, stage, revisions, check_lighting, false);
+        self.window_pass(i, j, stage, revisions, check_lighting, false, 0.);
     }
     /// One tap of the supplement's past-half estimate, optionally on every
     /// second pixel in each direction.
     pub fn window_estimate(&self, i: u32, j: u32, stage: u32, check_lighting: bool, sparse: bool) {
-        self.window_pass(i, j, stage, true, check_lighting, sparse);
+        self.window_pass(i, j, stage, true, check_lighting, sparse, 0.);
     }
-    fn window_pass(
+    pub fn window_pass(
         &self,
         i: u32,
         j: u32,
@@ -547,6 +590,7 @@ impl Passes {
         revisions: bool,
         check_lighting: bool,
         sparse: bool,
+        reuse: f64,
     ) {
         let [w, h] = self.size;
         let p = self.plan;
@@ -557,7 +601,8 @@ impl Passes {
             | u32::from(self.accumulate_guides && revisions) << 3
             | u32::from(check_lighting) << 4
             | u32::from(self.diagnostic.is_some()) << 5
-            | u32::from(!revisions) << 7;
+            | u32::from(!revisions) << 7
+            | ((reuse * f64::from(self.reuse[0])).round() as u32) << self.reuse[1];
         let mut bindings = Vec::with_capacity(16);
         bindings.extend([
             &self["surface"],
@@ -728,10 +773,10 @@ impl Passes {
     pub fn post(
         &self,
         i: u32,
-        neighbors: &[(u32, Vec<u32>)],
+        neighbors: &[(u32, Vec<u32>, f32)],
         sparkle: bool,
         frame: u32,
-    ) -> Result<Resource> {
+    ) -> Result<()> {
         let [w, h] = self.size;
         let n = self.plan.post_slots();
         let stride = self.material_capacity + 1;
@@ -739,7 +784,7 @@ impl Passes {
         for slot in changes.chunks_exact_mut(stride as usize) {
             slot[0] = u32::MAX;
         }
-        for (j, changed) in neighbors {
+        for (j, changed, _) in neighbors {
             let offset = (j % n * stride) as usize;
             changes[offset] = changed.len() as u32;
             changes[offset + 1..offset + 1 + changed.len()].copy_from_slice(changed);
@@ -749,13 +794,16 @@ impl Passes {
         self.image_pass("accumulate", &self.post_params(i, i, 0, 0), &sum);
         let mut past = 0;
         let mut future = 0;
-        for (j, _) in neighbors {
+        for (j, _, confidence) in neighbors {
             let j = *j;
-            past = past.max(i.saturating_sub(j));
-            future = future.max(j.saturating_sub(i));
+            // Sparkle uses only neighbors with equivalent lighting.
+            if *confidence == 0. {
+                past = past.max(i.saturating_sub(j));
+                future = future.max(j.saturating_sub(i));
+            }
             self.map_match(i, j, "map", FORWARD);
             self.map_match(j, i, "reverse", BACKWARD);
-            let mut params = self.post_params(i, j, 4, i % self.plan.slots());
+            let mut params = self.post_params(i, j, confidence.to_bits(), i % self.plan.slots());
             params[7] = stride;
             self.image_pass(
                 "combine",
@@ -796,208 +844,10 @@ impl Passes {
             );
             self.scan_dump(frame, "sparkle.f32", "postOutput", self.bytes)?;
         }
-        let output = self.alloc("Finished temporal frame", self.bytes);
-        self.copy(&self["postOutput"], &output);
-        Ok(output)
-    }
-}
-impl Passes {
-    fn read_range<T: bytemuck::Pod>(
-        &self,
-        name: &str,
-        bytes: std::ops::Range<u64>,
-    ) -> Result<Vec<T>> {
-        Ok(bytemuck::pod_collect_to_vec(&self.gpu.queue.read_buffer(
-            &self.gpu.device,
-            self[name].buffer().slice(bytes),
-        )?))
-    }
-    fn linear_groups(count: u32) -> [u32; 2] {
-        let groups = count.div_ceil(64).max(1);
-        [groups.min(65535), groups.div_ceil(65535)]
-    }
-    /// Converts the current weight sums of slot `i` into a compact list of
-    /// pixels with extra sample counts. `mirror` extrapolates past-only sums to
-    /// a whole window; zero scores the sums as a complete window. With `hold`
-    /// set to `(fraction, previous)`, pixels keep `floor(fraction · n)` of the
-    /// counts that frame `i − 1` gave the surface they show when `previous`
-    /// is true, and the counts of `i` are stored for frame `i + 1`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn supplement_need(
-        &self,
-        i: u32,
-        base: u32,
-        cap: u32,
-        goal: f32,
-        mirror: f32,
-        radius: u32,
-        hold: Option<(f32, bool)>,
-        sparse: bool,
-        info: bool,
-    ) -> Result<(Vec<u32>, Option<Vec<f32>>)> {
-        let [w, h] = self.size;
-        self.clear("supplementList", 0, 4);
-        let reflected = if self.reflection_motion {
-            "reflectedTotal"
-        } else {
-            "sum"
-        };
-        let (fraction, mut flags) = match hold {
-            Some((fraction, previous)) => (fraction, u32::from(previous) | 2),
-            None => (0., 0),
-        };
-        if sparse {
-            flags |= 4;
-        }
-        let (previous, next) = if i % 2 == 0 {
-            ("supplementHold1", "supplementHold0")
-        } else {
-            ("supplementHold0", "supplementHold1")
-        };
-        let tiles = if self.sample_tile > 0 {
-            "sampleTiles"
-        } else {
-            "supplementUnused"
-        };
-        self.image_pass(
-            "supplementNeed",
-            &[
-                w,
-                h,
-                i % self.plan.slots(),
-                u32::from(self.reflection_motion),
-                base,
-                cap,
-                goal.to_bits(),
-                mirror.to_bits(),
-                radius,
-                fraction.to_bits(),
-                flags,
-                self.sample_tile,
-            ],
-            &[
-                &self["sum"],
-                &self[reflected],
-                &self["surface"],
-                &self["material"],
-                &self["supplementList"],
-                &self["supplementInfo"],
-                &self["motion"],
-                &self[previous],
-                &self[next],
-                &self[tiles],
-            ],
-        );
-        let count = self.read_range::<u32>("supplementList", 0..4)?[0];
-        let list = if count == 0 {
-            Vec::new()
-        } else {
-            self.read_range("supplementList", 4..4 + u64::from(count) * 4)?
-        };
-        let info = if info {
-            Some(self.read(&self["supplementInfo"])?)
-        } else {
-            None
-        };
-        Ok((list, info))
-    }
-    pub fn reflection_motion(&self) -> bool {
-        self.reflection_motion
-    }
-    pub fn supplement_dump(&self) -> Option<&std::path::Path> {
-        self.supplement_dump.as_deref()
-    }
-    /// Writes the requested extra samples as one byte per top-first pixel.
-    /// With `MUTRACER_SUPPLEMENT_DUMP_INFO`, also writes four floats per pixel:
-    /// surface and reflected weight sums, reflected share and extra samples.
-    pub fn write_supplement_dump(&self, frame: u32, kind: &str, info: &[f32]) -> Result<()> {
-        if let Some(path) = &self.supplement_dump {
-            std::fs::create_dir_all(path)?;
-            let need: Vec<u8> = info
-                .chunks_exact(4)
-                .map(|v| v[3].clamp(0., 255.) as u8)
-                .collect();
-            std::fs::write(path.join(format!("frame-{frame:04}.{kind}.u8")), need)?;
-            if std::env::var_os("MUTRACER_SUPPLEMENT_DUMP_INFO").is_some() {
-                std::fs::write(
-                    path.join(format!("frame-{frame:04}.{kind}.f32")),
-                    bytemuck::cast_slice(info),
-                )?;
-            }
-        }
         Ok(())
     }
-    /// Records the whole base-only window of slot `i` for selection diagnostics.
-    pub fn dump_supplement(
-        &self,
-        frame: u32,
-        i: u32,
-        base: u32,
-        cap: u32,
-        goal: f32,
-        radius: u32,
-    ) -> Result<()> {
-        if self.supplement_dump.is_some() {
-            let (_, info) =
-                self.supplement_need(i, base, cap, goal, 0., radius, None, false, true)?;
-            self.write_supplement_dump(frame, "full", &info.unwrap())?;
-        }
-        Ok(())
-    }
-    /// Reads a separate supplement accumulation at the listed pixels.
-    pub fn supplement_gather(
-        &self,
-        list: &[u32],
-        base: u32,
-        raw: &[wgpu::Buffer; 3],
-        radiance: Option<&wgpu::Buffer>,
-    ) -> Resource {
-        let count = list.len() as u32;
-        let mut words = Vec::with_capacity(list.len() + 1);
-        words.push(count);
-        words.extend_from_slice(list);
-        let upload = Resource::Buffer(self.gpu.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("Supplement list"),
-                contents: bytemuck::cast_slice(&words),
-                usage: wgpu::BufferUsages::STORAGE,
-            },
-        ));
-        let entries = self.alloc("Supplement entries", u64::from(count.max(1)) * 32);
-        let [color, albedo, normal] = raw.clone().map(Resource::Buffer);
-        let reflected = Resource::Buffer(
-            radiance
-                .cloned()
-                .unwrap_or_else(|| self["supplementUnused"].buffer().clone()),
-        );
-        self.dispatch(
-            "supplementGather",
-            &[
-                self.size[0],
-                self.size[1],
-                base,
-                u32::from(radiance.is_some()),
-            ],
-            &[&upload, &color, &albedo, &normal, &reflected, &entries],
-            Self::linear_groups(count),
-        );
-        entries
-    }
-    /// Adds gathered supplement samples to the current center before normalization.
-    pub fn supplement_blend(&self, entries: &Resource, count: u32) {
-        let reflected = if self.reflection_motion {
-            "reflectedTotal"
-        } else {
-            "supplementUnused"
-        };
-        self.dispatch(
-            "supplementBlend",
-            &[count, u32::from(self.reflection_motion)],
-            &[entries, &self["sum"], &self[reflected]],
-            Self::linear_groups(count),
-        );
-    }
 }
+mod supplement;
 impl std::ops::Index<&str> for Passes {
     type Output = Resource;
     fn index(&self, key: &str) -> &Resource {

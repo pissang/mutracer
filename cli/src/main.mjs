@@ -25,6 +25,7 @@ const warn = warning => {
 };
 const openWorker = async () => {
   const worker = await Worker.open();
+  worker.onPlan = emit;
   worker.onWarning = warning => emit({event:'warning', ...warning});
   return worker;
 };
@@ -41,6 +42,11 @@ const number = (value, label, min, max) => {
   if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${label} must be an integer in [${min}, ${max}].`);
   return n;
 };
+
+function temporalLatency(settings) {
+  const {historyRadius, postRadius = 3, stabilizationRadius = 0} = settings.temporal ?? {};
+  return (typeof historyRadius === 'number' ? historyRadius : historyRadius?.max ?? 16) + postRadius + stabilizationRadius;
+}
 
 // Experimental supplemental samples for pixels with weak temporal history.
 // Without a map, each frame selects pixels from the past half of its window.
@@ -115,7 +121,7 @@ function args() {
       'keep-frames': {type: 'string'}, 'contact-sheet': {type: 'string'},
       'seed-value': {type: 'string'}, 'sample-stride': {type: 'string'},
       'reflection-motion': {type: 'string'}, 'history-radius': {type: 'string'},
-      'post-radius': {type: 'string'}, 'timing-only': {type: 'boolean'},
+      'post-radius': {type: 'string'}, 'stabilization-radius': {type:'string'}, 'timing-only': {type: 'boolean'},
       'context': {type: 'string'}, 'sample-budget': {type: 'string'}, region: {type: 'string'},
       'artifact-scan': {type: 'boolean'},
       'sample-floor': {type: 'string'}, 'save-geometry': {type: 'boolean'},
@@ -203,7 +209,7 @@ function options(input, command, values) {
   if (denoise === 'temporal' && (preview || sampleSequence !== 'frame')) {
     throw new Error('Temporal rendering requires stride 1 and output.sampleSequence set to frame.');
   }
-  const experimentalKeys = ['seed-value','sample-stride','reflection-motion','history-radius','post-radius','timing-only','context','region','sample-budget','sample-floor','save-geometry','artifact-scan','supplement-goal','supplement-cap','supplement-map','supplement-mode','supplement-dispatch','supplement-radius','supplement-region','supplement-hold','supplement-estimate','supplement-feather'];
+  const experimentalKeys = ['seed-value','sample-stride','reflection-motion','history-radius','post-radius','stabilization-radius','timing-only','context','region','sample-budget','sample-floor','save-geometry','artifact-scan','supplement-goal','supplement-cap','supplement-map','supplement-mode','supplement-dispatch','supplement-radius','supplement-region','supplement-hold','supplement-estimate','supplement-feather'];
   const experimental = command === 'capture';
   if (!experimental && experimentalKeys.some(key => values[key] !== undefined)) {
     throw new Error('Experimental options require the capture command.');
@@ -219,7 +225,7 @@ function options(input, command, values) {
     }
     temporal.reflectionMotion = projection !== 'off';
   }
-  for (const [flag, key] of [['history-radius','historyRadius'], ['post-radius','postRadius']]) {
+  for (const [flag, key] of [['history-radius','historyRadius'], ['post-radius','postRadius'], ['stabilization-radius','stabilizationRadius']]) {
     if (values[flag] === undefined) continue;
     if (!temporal || denoise !== 'temporal') throw new Error(`--${flag} requires temporal denoising.`);
     temporal[key] = number(values[flag], flag, 0, key === 'postRadius' ? 3 : 32);
@@ -453,9 +459,7 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
   if (scan && !worker.info.capabilities.includes('experimental-artifact-scan')) {
     throw new Error('Build the native worker with artifact scan support.');
   }
-  const radius = settings.temporal?.historyRadius;
-  const latency = settings.denoise === 'temporal' ?
-    (typeof radius === 'number' ? radius : radius?.max ?? 16) + (settings.temporal?.postRadius ?? 3) : 0;
+  const latency = settings.denoise === 'temporal' ? temporalLatency(settings) : 0;
   const context = values.context?.split('-');
   if (context && !/^\d+-\d+$/.test(values.context)) throw new Error('Use --context FIRST-LAST.');
   const maxFrame = Math.ceil(duration * fps) - 1;
@@ -702,12 +706,18 @@ async function main() {
     }
     if (settings.denoise === 'temporal') {
       // Submit the surrounding shot context even when only a subrange is exported.
-      const radius = settings.temporal?.historyRadius;
-      const latency = (typeof radius === 'number' ? radius : radius?.max ?? 16) + (settings.temporal?.postRadius ?? 3);
+      const latency = temporalLatency(settings);
       const begin = Math.max(0,first-latency-1), end = Math.min(Math.ceil(duration*fps)-1,last+latency);
-      let next = first;
+      let next = first, windowKey;
+      const checkWindow = (index, {plan}) => {
+        if (index !== begin || !settings.temporal?.stabilizationRadius) return;
+        if (!plan) throw new Error('Update the native CLI to verify the selected stabilization radius.');
+        const key = hashJson(plan.temporal.selected);
+        if (next > first && key !== windowKey) throw new Error('Temporal radii changed during GPU retry. Restart the render.');
+        windowKey = key;
+      };
       await retryGpu(() => Math.min(next,last), async () => {
-        // Replay the same shot prefix to reconstruct motion, cuts and both history windows.
+        // Replay the same shot prefix to reconstruct motion, cuts and all temporal windows.
         const sources = new Map();
         async function* inputs() {
           for (let index=begin; index<=end; index++) {
@@ -717,7 +727,7 @@ async function main() {
           }
         }
         let expected = begin;
-        for await (const {frame:index,bytes} of worker.temporalFrames(inputs(),settings)) {
+        for await (const {frame:index,bytes} of worker.temporalFrames(inputs(),settings,checkWindow)) {
           if (index !== expected++) throw new NativeError(`Unexpected temporal frame ${index}.`);
           if (index<next || index>last) continue;
           const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);

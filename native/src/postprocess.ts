@@ -215,27 +215,53 @@ import {createAovTraceWgsl} from '../../src/renderer/wgsl/aovTrace.wgsl.js';
 import {createAovTraceDisplayWgsl} from '../../src/renderer/wgsl/aovTraceDisplay.wgsl.js';
 
 import {captureNativeAovGuidesWGSL, captureNativeAovRecordsWGSL, captureWGSL} from '../../src/renderer/temporalCaptureShader.js';
-import {createInteractiveWindowWGSL, createMixedWindowWGSL, mixedWindowWGSL} from '../../src/renderer/temporalWindowShader.js';
+import {createInteractiveWindowWGSL, createMixedWindowWGSL} from '../../src/renderer/temporalWindowShader.js';
 import {INTERACTIVE_HISTORY_WEIGHT, interactiveWindowTuning} from '../../src/temporal/interactiveHistory.js';
 import {createCaptureReflectionsWGSL} from '../../src/renderer/temporalReflectionShader.js';
 import {createVetoShader, vetoShader} from '../../src/renderer/temporalSparkleShader.js';
 import {composePackWGSL, createComposePackWGSL, motionCoverageWGSL} from '../../src/renderer/temporalComposeShader.js';
 import {idSnapshot, snapshot, reproject, accumulate, blur} from '../../src/renderer/temporalKernels.js';
-import {combine, match, pyramid} from '../../src/renderer/temporalFlow.js';
+import {createCombine, match, pyramid} from '../../src/renderer/temporalFlow.js';
 import {supplementBlendWGSL, supplementGatherWGSL, supplementNeedWGSL} from './offline-supplement.js';
-// The supplement's past-half estimate may run on every second pixel in each
-// direction. Tests and sums are unchanged at the pixels it visits.
-function sparseWindow(source: string): string {
-  const entry = 'if(any(g.xy>=p.size)){return;}\n  let x=vec2i(g.xy); let index=g.y*p.size.x+g.x;';
-  if (source.split(entry).length !== 2) throw new Error('Window entry changed; update the sparse supplement estimate.');
-  return source.replace(entry, 'let gs=g.xy*2u; if(any(gs>=p.size)){return;}\n  let x=vec2i(gs); let index=gs.y*p.size.x+gs.x;');
+import {captureStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
+import {reuseScale, reuseShift} from '../../src/renderer/temporalLightingShader.js';
+
+function offlineWindow(adaptive: boolean, guides = false, reflections = false, tile?: number, scan = false, actual = false, region = false, sparse = false) {
+  return createMixedWindowWGSL(guides, reflections, tile, scan, actual, region, false, adaptive, sparse);
+}
+function offlineWindows(adaptive: boolean) {
+  return {
+    window: offlineWindow(adaptive), combine: createCombine(adaptive),
+    windowReflections: offlineWindow(adaptive, false, true),
+    windowReflectionsRegion: offlineWindow(adaptive, false, true, undefined, false, false, true),
+    windowGuidesReflectionsRegion: offlineWindow(adaptive, true, true, undefined, false, false, true),
+    windowReflectionsRegionScan: offlineWindow(adaptive, false, true, undefined, true, false, true),
+    windowGuidesReflectionsRegionScan: offlineWindow(adaptive, true, true, undefined, true, false, true),
+    windowTiles: offlineWindow(adaptive, false, false, 4),
+    windowReflectionsTiles: offlineWindow(adaptive, false, true, 4),
+    windowTiles1: offlineWindow(adaptive, false, false, 1, false, true),
+    windowReflectionsTiles1: offlineWindow(adaptive, false, true, 1, false, true),
+    windowSparse: offlineWindow(adaptive, false, false, undefined, false, false, false, true),
+    windowReflectionsSparse: offlineWindow(adaptive, false, true, undefined, false, false, false, true),
+    windowTilesSparse: offlineWindow(adaptive, false, false, 4, false, false, false, true),
+    windowReflectionsTilesSparse: offlineWindow(adaptive, false, true, 4, false, false, false, true),
+    windowGuidesReflections: offlineWindow(adaptive, true, true),
+    windowGuides: offlineWindow(adaptive, true),
+    windowScan: offlineWindow(adaptive, false, false, undefined, true),
+    windowReflectionsScan: offlineWindow(adaptive, false, true, undefined, true),
+    windowTilesScan: offlineWindow(adaptive, false, false, 4, true),
+    windowReflectionsTilesScan: offlineWindow(adaptive, false, true, 4, true),
+    windowGuidesReflectionsScan: offlineWindow(adaptive, true, true, undefined, true),
+    windowGuidesScan: offlineWindow(adaptive, true, false, undefined, true),
+  };
 }
 export function postprocessParameters(): Uint8Array {
   // Match the transmission guides in the native scene shader for both AOV layouts.
   const aovTraceWGSL = createAovTraceWgsl({}, false, false, false, false, false, false, true);
   const aovTraceDisplayWGSL = createAovTraceDisplayWgsl({}, false, false, false, false, true);
   return new TextEncoder().encode(JSON.stringify({
-    temporal: {capture:captureWGSL, window:mixedWindowWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
+    windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
+    temporal: {capture:captureWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
       interactiveCapture: captureNativeAovRecordsWGSL,
       interactiveGuides: captureNativeAovGuidesWGSL,
       // Match the Web viewer preview's causal window and OIDN guide history.
@@ -243,29 +269,10 @@ export function postprocessParameters(): Uint8Array {
       interactivePack: createComposePackWGSL(false, true),
       captureReflections: createCaptureReflectionsWGSL(true),
       captureReflectionsRegion: createCaptureReflectionsWGSL(true, true),
-      windowReflections: createMixedWindowWGSL(false, true),
-      windowReflectionsRegion: createMixedWindowWGSL(false, true, undefined, false, false, true),
-      windowGuidesReflectionsRegion: createMixedWindowWGSL(true, true, undefined, false, false, true),
-      windowReflectionsRegionScan: createMixedWindowWGSL(false, true, undefined, true, false, true),
-      windowGuidesReflectionsRegionScan: createMixedWindowWGSL(true, true, undefined, true, false, true),
-      windowTiles: createMixedWindowWGSL(false, false, 4),
-      windowReflectionsTiles: createMixedWindowWGSL(false, true, 4),
-      windowTiles1: createMixedWindowWGSL(false, false, 1, false, true),
-      windowReflectionsTiles1: createMixedWindowWGSL(false, true, 1, false, true),
       supplementNeed: supplementNeedWGSL, supplementGather: supplementGatherWGSL, supplementBlend: supplementBlendWGSL,
-      windowSparse: sparseWindow(mixedWindowWGSL), windowReflectionsSparse: sparseWindow(createMixedWindowWGSL(false, true)),
-      windowTilesSparse: sparseWindow(createMixedWindowWGSL(false, false, 4)),
-      windowReflectionsTilesSparse: sparseWindow(createMixedWindowWGSL(false, true, 4)),
-      windowGuidesReflections: createMixedWindowWGSL(true, true),
-      windowGuides: createMixedWindowWGSL(true), packGuides: createComposePackWGSL(true),
-      windowScan: createMixedWindowWGSL(false, false, undefined, true),
-      windowReflectionsScan: createMixedWindowWGSL(false, true, undefined, true),
-      windowTilesScan: createMixedWindowWGSL(false, false, 4, true),
-      windowReflectionsTilesScan: createMixedWindowWGSL(false, true, 4, true),
-      windowGuidesReflectionsScan: createMixedWindowWGSL(true, true, undefined, true),
-      windowGuidesScan: createMixedWindowWGSL(true, false, undefined, true),
+      captureStability: captureStability, gatherStability: gatherStability, resolveStability: resolveStability, packGuides: createComposePackWGSL(true),
       sparkleScan: createVetoShader(true),
-      idSnapshot: idSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, combine: combine, match: match, pyramid: pyramid},
+      idSnapshot: idSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
     bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
     normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve,
     oidn_composition: [nativeDisplayEffectsShader(false, 'linear'), nativeDisplayEffectsShader(false, 'albedo')],

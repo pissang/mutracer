@@ -7,12 +7,12 @@ use crate::{
     warnings::{self, Warning},
 };
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashSet},
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    sync::{mpsc, Arc},
+    sync::{Arc, mpsc},
     thread,
     time::Instant,
 };
@@ -286,37 +286,8 @@ struct Stream {
     supplement: Option<Supplement>,
     supplement_render: Option<mutracer_native::api::Render>,
 }
-fn temporal_reply(
-    writer: &mut impl Write,
-    id: u32,
-    frame: Option<mutracer_native::api::OfflineFrame>,
-    format: Format,
-    done: bool,
-    latency: u32,
-    elapsed_ms: Option<f64>,
-    supplement: Option<Value>,
-) -> Result<()> {
-    let mut header = json!({"type":"frames","id":id,"done":done,"latency":latency,"frames":[]});
-    if let Some(elapsed_ms) = elapsed_ms {
-        header["elapsedMs"] = json!(elapsed_ms);
-    }
-    if let Some(supplement) = &supplement {
-        header["supplement"] = supplement.clone();
-    }
-    if let Some(frame) = frame {
-        let bytes = crate::temporal::encode(&frame, format)?;
-        if bytes.len() > MAX_PAYLOAD {
-            return Err(Error::budget(
-                "Temporal frame exceeds the stdio payload limit",
-            ));
-        }
-        header["frames"] = json!([{"frame":frame.index,"offset":0,"bytes":bytes.len(),"format":format}]);
-        header["bytes"] = json!(bytes.len());
-        reply(writer, header, Some(&bytes))
-    } else {
-        reply(writer, header, None)
-    }
-}
+mod frames;
+use frames::temporal_reply;
 
 /// Selects, traces and attaches the supplemental samples of the frame just pushed.
 fn supplement_frame(
@@ -487,7 +458,17 @@ impl Session {
             }
             Request::Flush { id } => {
                 let Some(stream) = self.temporal.as_mut() else {
-                    return temporal_reply(writer, id, None, Format::Png, true, 0, None, None);
+                    return temporal_reply(
+                        writer,
+                        id,
+                        None,
+                        Format::Png,
+                        true,
+                        0,
+                        None,
+                        None,
+                        None,
+                    );
                 };
                 stream.flushing = true;
                 let latency = stream.filter.latency();
@@ -497,7 +478,7 @@ impl Session {
                 if done {
                     self.temporal = None;
                 }
-                temporal_reply(writer, id, frame, format, done, latency, None, None)
+                temporal_reply(writer, id, frame, format, done, latency, None, None, None)
             }
             Request::Hello { id, protocol } => {
                 if protocol != 1 || self.hello {
@@ -795,7 +776,7 @@ impl Session {
                     .unwrap_or_default();
                 config.validate("/settings/temporal", defaults.map(|o| o.duration), fps)?;
                 if overrides.region.is_none() {
-                    config.check_budget(settings, "/settings/temporal")?;
+                    config.check_budget(settings, 0, "/settings/temporal")?;
                 }
                 if overrides.experimental_planar
                     && (settings.denoise != Denoise::Temporal || !config.options.reflection_motion)
@@ -1070,6 +1051,7 @@ impl Session {
                 }
                 let prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.;
                 let mut supplement_report = None;
+                let mut plan = None;
                 let image = if settings.denoise == Denoise::Temporal {
                     let base_started = Instant::now();
                     if self.temporal.is_none() {
@@ -1116,7 +1098,11 @@ impl Session {
                     }
                     let base_ms = base_started.elapsed().as_secs_f64() * 1000.;
                     let push_started = Instant::now();
+                    let first = stream.filter.plan().is_none();
                     crate::temporal::push(&mut stream.filter, frame, &renderer.render)?;
+                    if first {
+                        plan = Some(config.device_plan(&stream.filter, &renderer.render));
+                    }
                     let push_ms = push_started.elapsed().as_secs_f64() * 1000.;
                     if supplement.is_some() {
                         supplement_report =
@@ -1166,6 +1152,7 @@ impl Session {
                             .experimental_capture
                             .then(|| tick.elapsed().as_secs_f64() * 1000.),
                         supplement_report,
+                        plan,
                     );
                 };
                 reply(

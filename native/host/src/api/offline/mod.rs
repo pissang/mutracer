@@ -1,10 +1,14 @@
 //! Symmetric offline temporal reconstruction.
 mod gpu;
+mod lighting;
 mod plan;
+mod prepare;
 mod revisions;
+mod stability;
+mod supplement;
 use self::gpu::{Passes, Resource};
 pub use self::plan::{HistoryInvalidation, HistoryRadius, TemporalOptions, TemporalPlan};
-pub(super) use self::revisions::{has_emission_step, scene_emissions, scene_revisions};
+pub(super) use self::revisions::{Metadata, has_emission_step, scene_emissions, scene_revisions};
 use super::{ConvergeOptions, ConvergeResult, DisplaySettings, Engine, Image, Render, Status};
 use crate::{GpuDevice, Result};
 use std::{
@@ -80,6 +84,7 @@ impl OfflineFrame {
     }
 }
 pub(super) struct Capture {
+    pub metadata: Metadata,
     pub raw: bool,
     pub reflections: Option<(wgpu::Buffer, wgpu::Buffer)>,
     pub check_camera: bool,
@@ -89,13 +94,11 @@ pub(super) struct Capture {
     pub sample_tiles: Option<super::render::OfflineSampleTiles>,
     pub camera: [f32; 20],
     pub display: DisplaySettings,
-    pub revisions: Vec<[u32; 2]>,
-    pub scene_key: u64,
-    pub lighting_key: u64,
-    pub emissions: BTreeMap<u32, [f32; 3]>,
     pub guides: [wgpu::Buffer; 9],
 }
 struct State {
+    camera: Option<stability::Camera>,
+    intervals: Vec<[u32; 2]>,
     frame: u32,
     epoch: u64,
     lighting_revision: u64,
@@ -143,6 +146,9 @@ pub struct TemporalDenoiser {
     finished: VecDeque<OfflineFrame>,
     count: u32,
     window: u32,
+    post: u32,
+    surfaces: stability::Surfaces,
+    lights: lighting::LightPath,
     output: u32,
     epoch: u64,
     previous: Option<(u32, u64, u64)>,
@@ -162,6 +168,9 @@ impl TemporalDenoiser {
         spatial: TemporalSpatial,
     ) -> Result<Self> {
         options.validate()?;
+        if options.stabilization_radius > 0 && !matches!(spatial, TemporalSpatial::Oidn(_)) {
+            return Err("stabilizationRadius requires offline OIDN".into());
+        }
         Ok(Self {
             engine: engine.clone(),
             options,
@@ -182,6 +191,9 @@ impl TemporalDenoiser {
             finished: Default::default(),
             count: 0,
             window: 0,
+            post: 0,
+            surfaces: Default::default(),
+            lights: Default::default(),
             output: 0,
             epoch: 0,
             previous: None,
@@ -201,296 +213,19 @@ impl TemporalDenoiser {
         self.planar_reflections = enabled;
         Ok(())
     }
-    /// Enables experimental center-only supplemental samples before the first
-    /// push. `goal` is the effective number of base-count frames each pixel
-    /// should reach and `cap` limits the extra samples of one pixel. Selection
-    /// uses the weakest support of hit pixels within `radius & 255` pixels, or
-    /// their mean when bit 8 is set. Bits 16 to 19 feather the weakest
-    /// selection over that many more pixels.
-    #[doc(hidden)]
-    pub fn experimental_supplement(&mut self, goal: f32, cap: u32, radius: u32) -> Result<()> {
-        if self.passes.is_some() {
-            return Err("Configure supplemental sampling before pushing frames".into());
-        }
-        if !(goal.is_finite()
-            && goal >= 1.
-            && (1..=64).contains(&cap)
-            && radius & 255 <= 8
-            && radius & !0xf_01ff == 0
-            && radius >> 16 <= 8)
-        {
-            return Err(
-                "Supplement goal must be at least 1, the cap 1..64 and the radius 0..8".into(),
-            );
-        }
-        self.supplement_radius = radius;
-        self.supplement = true;
-        self.supplement_goal = goal;
-        self.supplement_cap = cap;
-        Ok(())
-    }
-    /// Lets each surface keep `floor(fraction · n)` of the `n` extra samples
-    /// that the previous frame gave it, following the frame's motion. Zero
-    /// selects every frame independently.
-    #[doc(hidden)]
-    pub fn experimental_supplement_hold(&mut self, fraction: f32) -> Result<()> {
-        if !(0. ..1.).contains(&fraction) {
-            return Err("Supplement hold must lie in [0, 1)".into());
-        }
-        self.supplement_hold = fraction;
-        Ok(())
-    }
-    /// Runs the past-half estimate on every second pixel in each direction.
-    /// Selection then takes the weakest visited pixel within the radius, or
-    /// within one pixel when the radius is zero.
-    #[doc(hidden)]
-    pub fn experimental_supplement_sparse(&mut self, sparse: bool) {
-        self.supplement_sparse = sparse;
-    }
-    /// Runs the past half of the newest frame's window and returns the pixels
-    /// whose extrapolated history falls short of the goal. Frames without past
-    /// history in their epoch request nothing.
-    #[doc(hidden)]
-    pub fn experimental_supplement_need(&mut self) -> Result<SupplementNeed> {
-        let Some(i) = self.count.checked_sub(1) else {
-            return Err("Push a frame before estimating supplemental samples".into());
-        };
-        let p = self.passes.as_ref().ok_or("Missing temporal passes")?;
-        if !self.supplement || p.plan.max == 0 {
-            return Err("Enable supplemental sampling with a temporal window".into());
-        }
-        let current = &self.frames[&i];
-        let past = (1..=p.plan.max)
-            .filter_map(|d| i.checked_sub(d))
-            .filter(|j| self.frames.get(j).is_some_and(|f| f.epoch == current.epoch))
-            .collect::<Vec<_>>();
-        let past_frames = past.len() as u32;
-        let gpu = p.gpu.clone();
-        let goal = self.supplement_goal;
-        let cap = self.supplement_cap;
-        let radius = self.supplement_radius;
-        let samples = current.base;
-        let frame = current.frame;
-        let hold = (self.supplement_hold > 0. && !past.is_empty()).then(|| {
-            let previous = self.supplement_held == i.checked_sub(1)
-                && i.checked_sub(1)
-                    .and_then(|j| self.frames.get(&j))
-                    .is_some_and(|f| f.epoch == current.epoch);
-            (self.supplement_hold, previous)
-        });
-        if hold.is_some() {
-            self.supplement_held = Some(i);
-        }
-        super::checked_gpu(&gpu, "supplement estimate", || {
-            let p = self.passes.as_ref().unwrap();
-            let info = p.supplement_dump().is_some();
-            if past.is_empty() && !info {
-                return Ok(SupplementNeed {
-                    pixels: Vec::new(),
-                    past_frames,
-                });
-            }
-            let sparse = self.supplement_sparse;
-            p.window_estimate(i, i, 0, false, sparse);
-            for &j in &past {
-                p.window_estimate(
-                    i,
-                    j,
-                    1,
-                    self.frames[&i].lighting_revision != self.frames[&j].lighting_revision,
-                    sparse,
-                );
-            }
-            // Extrapolate with the in-focus radius. Without past frames the
-            // goal is unreachable, so the estimate leaves the frame unchanged.
-            let window = p.plan.min.max(1);
-            let mass = |k: u32| {
-                (1..=k.min(window))
-                    .map(|d| (window + 1 - d) as f32 / (window + 1) as f32)
-                    .sum::<f32>()
-            };
-            let (pixels, info) = if past.is_empty() {
-                let (_, info) =
-                    p.supplement_need(i, samples, cap, 0., 1., radius, None, sparse, true)?;
-                (Vec::new(), info)
-            } else {
-                let mirror = 1. + mass(window) / mass(past_frames);
-                p.supplement_need(i, samples, cap, goal, mirror, radius, hold, sparse, info)?
-            };
-            if let Some(info) = info {
-                p.write_supplement_dump(frame, "past", &info)?;
-            }
-            Ok(SupplementNeed {
-                pixels,
-                past_frames,
-            })
-        })
-    }
-    /// Attaches the separate accumulation of `render` at `pixels` to the newest
-    /// frame's center. Neighboring frames continue to use its base samples.
-    #[doc(hidden)]
-    pub fn experimental_supplement_attach(
-        &mut self,
-        pixels: &[u32],
-        render: &Render,
-    ) -> Result<()> {
-        let Some(i) = self.count.checked_sub(1) else {
-            return Err("Push a frame before attaching supplemental samples".into());
-        };
-        if pixels.is_empty() {
-            return Ok(());
-        }
-        if i < self.window {
-            return Err("The frame's window already ran".into());
-        }
-        let (raw, radiance, size) = render.offline_supplement(&self.engine)?;
-        let p = self.passes.as_ref().ok_or("Missing temporal passes")?;
-        if size != p.size || radiance.is_some() != p.reflection_motion() {
-            return Err(
-                "Supplement render must match the temporal size and reflection capture".into(),
-            );
-        }
-        let samples = self.frames[&i].base;
-        let gpu = p.gpu.clone();
-        let entries = super::checked_gpu(&gpu, "supplement gather", || {
-            Result::Ok(self.passes.as_ref().unwrap().supplement_gather(
-                pixels,
-                samples,
-                &raw,
-                radiance.as_ref(),
-            ))
-        })?;
-        if std::env::var_os("MUTRACER_SUPPLEMENT_TIMING").is_some() {
-            GpuDevice::wait(&gpu.device)?;
-        }
-        self.frames.get_mut(&i).unwrap().supplement = Some((entries, pixels.len() as u32));
-        Ok(())
-    }
     /// Effective plan after the first push.
     pub fn plan(&self) -> Option<TemporalPlan> {
         self.passes.as_ref().map(|p| p.plan)
     }
     /// Required future frames. Before first push this uses the requested radii.
     pub fn latency(&self) -> u32 {
-        self.plan().map_or_else(
-            || {
-                let r = match self.options.history_radius {
-                    HistoryRadius::Fixed(r) => r,
-                    HistoryRadius::Adaptive { max, .. } => max,
-                };
-                r + self.options.post_radius
-            },
-            TemporalPlan::latency,
-        )
+        self.plan()
+            .unwrap_or_else(|| self.options.requested())
+            .latency()
     }
     /// Marks a boundary before the next input, preserving pending output.
     pub fn cut(&mut self) {
         self.epoch += 1;
-    }
-    fn prepare(
-        &mut self,
-        size: [u32; 2],
-        materials: usize,
-        sample_tile: u32,
-        off_axis: bool,
-    ) -> Result<()> {
-        let mut options = self.options;
-        if sample_tile > 0 {
-            if options.accumulate_guides {
-                return Err("Experimental tile sampling requires current-frame OIDN guides".into());
-            }
-            if let Some(budget) = options.memory_budget.as_mut() {
-                // Reserve the largest possible ring of tile counts before choosing a plan.
-                let tiles = u64::from(size[0].div_ceil(sample_tile))
-                    * u64::from(size[1].div_ceil(sample_tile));
-                let slots = 2 * u64::from(self.latency()) + 1;
-                *budget = budget
-                    .checked_sub((tiles + 1) * slots * 4)
-                    .ok_or("Tile counts exceed the temporal memory budget")?;
-            }
-        }
-
-        if let Some(p) = &mut self.passes {
-            if p.sample_tile != sample_tile {
-                return Err("Keep the sampling mode fixed throughout a temporal shot".into());
-            }
-            if p.size != size {
-                return Err("Flush before changing temporal dimensions".into());
-            }
-            if materials as u32 > p.material_capacity {
-                let cost = match self.spatial {
-                    TemporalSpatial::None => plan::SpatialCost::None,
-                    TemporalSpatial::Custom(_) => plan::SpatialCost::Custom,
-                    _ => plan::SpatialCost::Oidn,
-                };
-                let plans = options.plans(size, materials, cost, &p.gpu.device.limits())?;
-                let updated = plans
-                    .into_iter()
-                    .find(|x| {
-                        (x.min, x.max, x.post_radius)
-                            == (p.plan.min, p.plan.max, p.plan.post_radius)
-                    })
-                    .ok_or("Growing material table exceeds temporal memory budget")?;
-                p.resize_materials(materials as u32);
-                p.plan = updated;
-            }
-            return Ok(());
-        }
-        let gpu = self.engine.inner.gpu.clone();
-        let cost = match self.spatial {
-            TemporalSpatial::None => plan::SpatialCost::None,
-            TemporalSpatial::Custom(_) => plan::SpatialCost::Custom,
-            _ => plan::SpatialCost::Oidn,
-        };
-        let plans = options.plans(size, materials, cost, &gpu.device.limits())?;
-        for plan in plans.into_iter().take(2) {
-            let validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let allocation = (|| -> Result<_> {
-                let passes = Passes::new(
-                    gpu.clone(),
-                    size,
-                    plan,
-                    materials,
-                    self.options.stabilize_sparkle,
-                    self.options.guide_window(cost, plan.max),
-                    self.options.reflection_motion,
-                    self.planar_reflections,
-                    sample_tile,
-                    self.supplement,
-                    off_axis,
-                )?;
-                let spatial = match &self.spatial {
-                    TemporalSpatial::Oidn(weights) => Some((
-                        crate::oidn_webgpu::Denoiser::new_offline(
-                            &gpu,
-                            size,
-                            weights.as_deref(),
-                            self.options.memory_budget,
-                        )?,
-                        crate::display::Display::new(gpu.clone(), size),
-                    )),
-                    _ => None,
-                };
-                Ok((passes, spatial))
-            })();
-            let exhausted = pollster::block_on(oom.pop()).is_some();
-            let invalid = pollster::block_on(validation.pop());
-            if exhausted {
-                continue;
-            }
-            if let Some(e) = invalid {
-                return Err(e.to_string().into());
-            }
-            let (passes, spatial) = allocation?;
-            if let Some((oidn, display)) = spatial {
-                self.oidn = Some(oidn);
-                self.display = Some(display);
-            }
-            self.passes = Some(passes);
-            return Ok(());
-        }
-        Err("Temporal GPU allocation failed after reducing the plan".into())
     }
     /// Converges a render on the same engine for a subsequent [`Self::push`].
     /// Uses the temporal stream's spatial filter to select the guides and
@@ -550,6 +285,9 @@ impl TemporalDenoiser {
                 &self.engine,
                 self.options.history_invalidation == HistoryInvalidation::Auto,
                 self.options.reflection_motion,
+                self.plan().map_or(self.options.stabilization_radius, |p| {
+                    p.stabilization_radius
+                }) > 0,
             )
         })?;
         self.push_capture(index, capture)
@@ -591,9 +329,13 @@ impl TemporalDenoiser {
         let off_axis = capture
             .window
             .is_some_and(|w| w.size != [w.raster[2], w.raster[3]]);
+        let metadata = capture.metadata;
         self.prepare(
             capture.size,
-            capture.revisions.len(),
+            metadata.revisions.len(),
+            metadata.stability.as_ref().map_or(0, |(scene, _)| {
+                lighting::word(scene, crate::layout::header::MESH_COUNT)
+            }),
             capture.sample_tiles.as_ref().map_or(0, |plan| plan.tile),
             off_axis,
         )?;
@@ -623,7 +365,7 @@ impl TemporalDenoiser {
             guides[7] = normal;
         }
         let auto = self.options.history_invalidation == HistoryInvalidation::Auto;
-        let revisions = if auto { capture.revisions } else { Vec::new() };
+        let revisions = if auto { metadata.revisions } else { Vec::new() };
         p.capture(i, &guides, &capture.camera, &revisions, capture.raw);
         if self.options.reflection_motion {
             let (radiance, records) = capture
@@ -643,7 +385,7 @@ impl TemporalDenoiser {
         if let Some((previous, scene, epoch)) = self.previous {
             if previous.checked_add(1) != Some(index)
                 || auto
-                    && (scene != capture.scene_key
+                    && (scene != metadata.scene_key
                         || capture.check_camera
                             && epoch == self.epoch
                             && p.plan.max > 0
@@ -652,21 +394,43 @@ impl TemporalDenoiser {
                 self.epoch += 1;
             }
         }
-        self.previous = Some((index, capture.scene_key, self.epoch));
-        if auto {
-            if self.previous_lighting != Some(capture.lighting_key)
-                || has_emission_step(&self.previous_emissions, &capture.emissions)
-            {
-                self.lighting_revision += 1;
+        let mut camera = None;
+        let mut intervals = Vec::new();
+        let emission_step =
+            auto && has_emission_step(&self.previous_emissions, &metadata.emissions);
+        let mut changed =
+            auto && (self.previous_lighting != Some(metadata.lighting_key) || emission_step);
+        if p.plan.stabilization_radius > 0 {
+            let (scene, linear) = metadata
+                .stability
+                .ok_or("Missing stationary surface inputs")?;
+            if i > 0 && self.frames[&(i - 1)].display != capture.display {
+                self.epoch += 1;
             }
-            self.previous_lighting = Some(capture.lighting_key);
-            self.previous_emissions = capture.emissions;
+            camera = Some(linear);
+            changed = !self.lights.record(
+                i,
+                self.epoch,
+                &scene,
+                metadata.lighting_key,
+                &metadata.emissions,
+                emission_step,
+            );
+            intervals = self.surfaces.capture(scene);
         }
+        if auto {
+            self.lighting_revision += u64::from(changed);
+            self.previous_lighting = Some(metadata.lighting_key);
+            self.previous_emissions = metadata.emissions;
+        }
+        self.previous = Some((index, metadata.scene_key, self.epoch));
         let custom = matches!(self.spatial, TemporalSpatial::Custom(_))
             .then(|| [3, 7].map(|k| Resource::Buffer(guides[k].buffer().clone())));
         self.frames.insert(
             i,
             State {
+                camera,
+                intervals,
                 frame: index,
                 epoch: self.epoch,
                 lighting_revision: self.lighting_revision,
@@ -689,6 +453,13 @@ impl TemporalDenoiser {
             .flatten()
             .filter(|&j| j < count && self.frames[&i].epoch == self.frames[&j].epoch)
             .collect()
+    }
+    fn reuse(&self, i: u32, j: u32) -> f64 {
+        if self.plan().is_some_and(|p| p.stabilization_radius > 0) {
+            self.lights.weight(i, j, false)
+        } else {
+            0.
+        }
     }
     fn process(&mut self, flush: bool) -> Result<()> {
         let Some(plan) = self.plan() else {
@@ -714,12 +485,14 @@ impl TemporalDenoiser {
             let start = std::time::Instant::now();
             p.window(i, i, 0, true, false);
             for j in neighbors {
-                p.window(
+                p.window_pass(
                     i,
                     j,
                     1,
                     true,
                     self.frames[&i].lighting_revision != self.frames[&j].lighting_revision,
+                    false,
+                    self.reuse(i, j),
                 );
             }
             if self.supplement {
@@ -801,65 +574,105 @@ impl TemporalDenoiser {
                 p.store_display(i, &spatial);
             }
             self.window += 1;
-            self.publish(self.window.saturating_sub(plan.post_radius), capacity)?;
+            self.publish(
+                self.window.saturating_sub(plan.post_radius),
+                capacity,
+                false,
+            )?;
         }
         if flush && self.window == self.count {
-            self.publish(plan.ready_count(self.count, true), capacity)?;
+            self.publish(plan.ready_count(self.count, true), capacity, true)?;
         }
         Ok(())
     }
-    fn publish(&mut self, ready: u32, capacity: usize) -> Result<()> {
+    fn reconstruct(&mut self, i: u32) -> Result<()> {
         let p = self.passes.as_ref().unwrap();
-        while self.output < ready && self.finished.len() < capacity {
+        let current = &self.frames[&i].revisions;
+        let neighbors = self
+            .neighbors(i, self.window, p.plan.post_radius)
+            .into_iter()
+            .filter_map(|j| {
+                let confidence =
+                    if self.frames[&i].lighting_revision == self.frames[&j].lighting_revision {
+                        0.
+                    } else {
+                        let w = self.reuse(i, j);
+                        if w == 0. {
+                            return None;
+                        }
+                        w as f32
+                    };
+                let old = &self.frames[&j].revisions;
+                let changed = current
+                    .iter()
+                    .filter(|row| {
+                        old.binary_search_by_key(&row[0], |x| x[0])
+                            .ok()
+                            .is_none_or(|k| old[k][1] != row[1])
+                    })
+                    .map(|r| r[0])
+                    .collect();
+                Some((j, changed, confidence))
+            })
+            .collect::<Vec<_>>();
+        p.post(
+            i,
+            &neighbors,
+            self.options.stabilize_sparkle,
+            self.frames[&i].frame,
+        )?;
+        if p.plan.stabilization_radius > 0 {
+            p.store_stability(
+                i,
+                &std::mem::take(&mut self.frames.get_mut(&i).unwrap().intervals),
+            );
+        }
+        Ok(())
+    }
+    fn publish(&mut self, ready: u32, capacity: usize, end: bool) -> Result<()> {
+        let plan = self.plan().unwrap();
+        while self.finished.len() < capacity
+            && (self.post < ready || end && self.output < self.post)
+        {
+            if self.post < ready {
+                if plan.post_radius > 0 {
+                    self.reconstruct(self.post)?;
+                }
+                self.post += 1;
+            }
+            // Even a short shot must store all available future post images before resolving.
+            if self.output + plan.stabilization_radius >= self.post && (!end || self.post < ready) {
+                continue;
+            }
+            let p = self.passes.as_ref().unwrap();
             let i = self.output;
-            let denoised = if p.plan.post_radius == 0 {
-                self.frames.get_mut(&i).unwrap().spatial.take().unwrap()
+            let denoised = if plan.stabilization_radius > 0 {
+                p.stabilize(i, self.post, &self.frames, &self.lights)
+            } else if plan.post_radius > 0 {
+                let out = p.alloc("Finished temporal frame", p.bytes);
+                p.copy(&p["postOutput"], &out);
+                out
             } else {
-                let current = &self.frames[&i].revisions;
-                // The display-space passes do not have a radiance confidence test.
-                let neighbors = self
-                    .neighbors(i, self.window, p.plan.post_radius)
-                    .into_iter()
-                    .filter(|j| {
-                        self.frames[&i].lighting_revision == self.frames[j].lighting_revision
-                    })
-                    .map(|j| {
-                        let old = &self.frames[&j].revisions;
-                        let changed = current
-                            .iter()
-                            .filter(|row| {
-                                old.binary_search_by_key(&row[0], |x| x[0])
-                                    .ok()
-                                    .is_none_or(|k| old[k][1] != row[1])
-                            })
-                            .map(|r| r[0])
-                            .collect();
-                        (j, changed)
-                    })
-                    .collect::<Vec<_>>();
-                p.post(
-                    i,
-                    &neighbors,
-                    self.options.stabilize_sparkle,
-                    self.frames[&i].frame,
-                )?
+                self.frames.get_mut(&i).unwrap().spatial.take().unwrap()
             };
             let f = self.frames.get_mut(&i).unwrap();
             self.finished.push_back(OfflineFrame {
                 index: f.frame,
                 size: p.size,
-                region: self.raster_window.map(|window| window.crop),
+                region: self.raster_window.map(|w| w.crop),
                 gpu: p.gpu.clone(),
                 accumulated: f.accumulated.take().unwrap(),
                 denoised,
-                codes: p.plan.post_radius > 0,
+                codes: plan.post_radius > 0,
             });
             self.output += 1;
             let keep = self
                 .output
-                .saturating_sub(p.plan.post_radius)
-                .min(self.window.saturating_sub(p.plan.max));
+                .saturating_sub(plan.stabilization_radius)
+                .min(self.post.saturating_sub(plan.post_radius))
+                .min(self.window.saturating_sub(plan.max));
             self.frames.retain(|index, _| *index >= keep);
+            self.lights.discard_before(keep);
         }
         Ok(())
     }
@@ -887,6 +700,9 @@ impl TemporalDenoiser {
         }
         self.count = 0;
         self.window = 0;
+        self.post = 0;
+        self.surfaces = Default::default();
+        self.lights = Default::default();
         self.output = 0;
         self.frames.clear();
         self.previous = None;

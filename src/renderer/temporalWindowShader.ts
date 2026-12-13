@@ -404,10 +404,10 @@ fn observeConfidence(index: u32, reason: u32, confidence: f32) -> f32 {
 `;
 
 const startWindowWGSL = (guides = false, reflections = false, sampleTileSize?: number,
-  diagnostics = false) => /* wgsl */ `
+  diagnostics = false, sparse = false) => /* wgsl */ `
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g:vec3u) {
-  if(any(g.xy>=p.size)){return;}
-  let x=vec2i(g.xy); let index=g.y*p.size.x+g.x;
+  let pixel=g.xy${sparse ? '*2u' : ''}; if(any(pixel>=p.size)){return;}
+  let x=vec2i(pixel); let index=pixel.y*p.size.x+pixel.x;
   if(p.stage==0u){
     total[index]=vec4f(radiance(x,p.current),1.0);${reflections ? `
     let reflected = reflection(x,p.current);
@@ -471,7 +471,7 @@ fn loadNormal(at: vec2i, slot: u32) -> vec3f {
 
 // The native supplemental-sampling control can count the center at its actual
 // sample count regardless of coverage, matching a center-only supplement.
-export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, adaptiveLighting = false) => /* wgsl */ `${createWindowBindingsAndGeometry()}
+export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, adaptiveLighting = false, sparse = false) => /* wgsl */ `${createWindowBindingsAndGeometry()}
 ${diagnostics ? windowDiagnosticsWGSL : ''}${guides ? windowGuidesWGSL : ''}${recoverHistoryWGSL(!!sampleTileSize || diagnostics)}${silhouetteConfidenceWGSL}
 ${sampleTileSize ? /* wgsl */ `
 @group(0) @binding(${11 + (guides ? 3 : 0) + (reflections ? 3 : 0)}) var<storage, read> sampleTiles: array<u32>;
@@ -500,7 +500,7 @@ fn neighborSampleWeight(x: vec2i, tap: HistoryTap) -> f32 {
   return sampleWeight(tap.at,p.source,fullCoverage(x,tap.at) && tap.support>=1. && !tap.recovered);
 }
 ` : ''}${reflections ? reflectionWindowWGSL(guides ? 14 : 11, !!sampleTileSize, diagnostics, offAxis,
-  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections, adaptiveLighting, true)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
+  endpointEligibility ? 14 + (guides ? 3 : 0) + Number(!!sampleTileSize) : undefined) : ''}${lightingConfidenceWGSL(reflections, adaptiveLighting, true)}${startWindowWGSL(guides, reflections, sampleTileSize, diagnostics, sparse)}  var tap=HistoryTap(nearest,0.${sampleTileSize || diagnostics ? ',false' : ''});
   if(reason==0u){
     tap.support=1.;
     if(partial){tap.support=footprintWeight(x,q.xy,nearest,q.z);}

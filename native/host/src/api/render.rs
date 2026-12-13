@@ -3867,6 +3867,7 @@ impl Render {
         engine: &Engine,
         auto: bool,
         reflections: bool,
+        stabilize: bool,
     ) -> crate::Result<super::offline::Capture> {
         if !Arc::ptr_eq(&engine.inner, &self.engine.inner) {
             return Err("Temporal push needs a converged render on the same engine".into());
@@ -3937,21 +3938,13 @@ impl Render {
                 layout[33],
                 0.,
             ]);
-            let (scene_key, lighting_key, revisions, emissions) = if auto {
-                let scene = state
-                    .scene
-                    .as_ref()
-                    .ok_or_else(|| error(Status::InvalidState, "Missing temporal scene"))?;
-                let (scene_key, lighting_key, revisions) = super::offline::scene_revisions(scene);
-                (
-                    scene_key,
-                    lighting_key,
-                    revisions,
-                    super::offline::scene_emissions(scene),
-                )
-            } else {
-                Default::default()
-            };
+            let metadata = super::offline::Metadata::capture(
+                state.scene.as_ref(),
+                auto,
+                stabilize,
+                proj,
+                &layout[16..32],
+            )?;
             let reflection_capture = if reflections {
                 let radiance = context_result(context::reflected_radiance(r.context))?;
                 Some((radiance, aov.primary_records().clone()))
@@ -3959,6 +3952,7 @@ impl Render {
                 None
             };
             Ok(super::offline::Capture {
+                metadata,
                 reflections: reflection_capture,
                 raw: true,
                 check_camera: true,
@@ -3971,10 +3965,6 @@ impl Render {
                     .and_then(|key| key.sample_tiles.clone()),
                 camera,
                 display: state.display.settings,
-                revisions,
-                scene_key,
-                lighting_key,
-                emissions,
                 guides: [
                     // Keep the primary hit tag, which resolved depth reduces to a boolean.
                     aov.primary_records().clone(),

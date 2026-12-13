@@ -7,10 +7,11 @@ use crate::{
 };
 use mutracer_native::api;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::{io::Cursor, sync::mpsc, thread, time::Duration};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default, rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub mode: Option<String>,
     pub cuts: Vec<Cut>,
@@ -24,6 +25,51 @@ pub enum Cut {
     Time { time: f64 },
 }
 impl Config {
+    pub fn report(&self, plan: api::TemporalPlan) -> Value {
+        let options = self.options;
+        let history = match options.history_radius {
+            api::HistoryRadius::Fixed(_) => api::HistoryRadius::Fixed(plan.max),
+            api::HistoryRadius::Adaptive { .. } => api::HistoryRadius::Adaptive {
+                min: plan.min,
+                max: plan.max,
+            },
+        };
+        json!({
+            "requested": {
+                "historyRadius": options.history_radius,
+                "stabilizationRadius": options.stabilization_radius,
+                "postRadius": options.post_radius,
+                "stabilizeSparkle": options.stabilize_sparkle,
+            },
+            "selected": {
+                "historyRadius": history,
+                "stabilizationRadius": plan.stabilization_radius,
+                "postRadius": plan.post_radius,
+                "stabilizeSparkle": options.stabilize_sparkle && plan.post_radius > 0,
+            },
+            "reduced": plan.stabilization_radius != options.stabilization_radius || history != options.history_radius || plan.post_radius != options.post_radius,
+        })
+    }
+
+    pub fn estimate(&self, settings: Settings, objects: usize, cost: &mut Value) {
+        if let Ok(plan) = self.options.estimate_scene(settings.size, objects, objects) {
+            cost["temporalGpuBytes"] = json!(plan.bytes);
+            cost["latency"] = json!(plan.latency());
+            cost["temporal"] = self.report(plan);
+        }
+    }
+
+    pub fn device_plan(&self, stream: &api::TemporalDenoiser, render: &api::Render) -> Value {
+        let plan = stream.plan().expect("first temporal push produced a plan");
+        json!({
+            "event": "temporal",
+            "traversal": render.backend().ok().map(|(backend, _)| format!("{backend:?}")),
+            "latency": plan.latency(),
+            "gpuBytes": plan.bytes,
+            "temporal": self.report(plan),
+        })
+    }
+
     pub fn validate(&self, pointer: &str, duration: Option<f64>, fps: u32) -> Result<()> {
         if self.mode.as_deref().is_some_and(|m| m != "offline") {
             return Err(Error::validation(
@@ -36,7 +82,7 @@ impl Config {
             Error::validation(
                 pointer,
                 e,
-                "Check the history radius, post radius, sparkle setting and byte budget.",
+                "Check the radii, history invalidation, sparkle setting and byte budget.",
             )
         })?;
         for (i, cut) in self.cuts.iter().enumerate() {
@@ -54,15 +100,17 @@ impl Config {
         }
         Ok(())
     }
-    pub fn check_budget(&self, settings: Settings, pointer: &str) -> Result<()> {
+    pub fn check_budget(&self, settings: Settings, objects: usize, pointer: &str) -> Result<()> {
         if settings.denoise == Denoise::Temporal && self.options.memory_budget.is_some() {
-            self.options.estimate(settings.size, 0).map_err(|e| {
-                Error::validation(
-                    format!("{pointer}/memoryBudget"),
-                    e.to_string(),
-                    "Increase the byte budget or reduce the output size.",
-                )
-            })?;
+            self.options
+                .estimate_scene(settings.size, objects, objects)
+                .map_err(|e| {
+                    Error::validation(
+                        format!("{pointer}/memoryBudget"),
+                        e.to_string(),
+                        "Increase the byte budget or reduce the output size.",
+                    )
+                })?;
         }
         Ok(())
     }
@@ -239,6 +287,29 @@ pub fn encode(frame: &api::OfflineFrame, format: Format) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_the_window_that_fits_the_budget() {
+        let mut config = Config::default();
+        config.options.stabilization_radius = 32;
+        let size = [320, 180];
+        let minimum = api::TemporalOptions {
+            history_radius: api::HistoryRadius::Fixed(1),
+            post_radius: 0,
+            stabilize_sparkle: false,
+            ..Default::default()
+        };
+        config.options.memory_budget = Some(minimum.estimate(size, 1).unwrap().bytes);
+        let plan = config.options.estimate(size, 1).unwrap();
+        let report = config.report(plan);
+        assert_eq!(report["reduced"], true);
+        assert_eq!(report["requested"]["historyRadius"]["max"], 16);
+        assert_eq!(report["selected"]["historyRadius"]["max"], 1);
+        assert_eq!(report["requested"]["stabilizationRadius"], 32);
+        assert_eq!(report["selected"]["stabilizationRadius"], 0);
+        assert_eq!(report["selected"]["postRadius"], 0);
+        assert_eq!(report["selected"]["stabilizeSparkle"], false);
+    }
 
     #[test]
     fn parses_guide_accumulation_in_temporal_settings() {

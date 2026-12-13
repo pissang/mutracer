@@ -69,6 +69,30 @@
         "historyInvalidation": "auto",
         "memoryBudget": 4000000
       }
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "expected": {
+        "mode": "offline",
+        "stabilizationRadius": 32,
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizeSparkle": true,
+        "denoiser": {
+          "type": "oidn",
+          "model": "cleanAuxLarge"
+        },
+        "accumulateGuides": false,
+        "reflectionMotion": false,
+        "historyInvalidation": "auto"
+      }
     }
   ],
   "invalid": [
@@ -92,6 +116,18 @@
     },
     {
       "reflectionMotion": null
+    },
+    {
+      "stabilizationRadius": 33
+    },
+    {
+      "stabilizationRadius": 1,
+      "postRadius": 0,
+      "stabilizeSparkle": false
+    },
+    {
+      "stabilizationRadius": 1,
+      "historyInvalidation": "manual"
     }
   ],
   "schedule": [
@@ -126,6 +162,39 @@
       "flush": false,
       "ready": 0,
       "latency": 0
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "pushed": 39,
+      "flush": false,
+      "ready": -1,
+      "latency": 39
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "pushed": 40,
+      "flush": false,
+      "ready": 0,
+      "latency": 39
+    },
+    {
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "pushed": 3,
+      "flush": true,
+      "ready": 2,
+      "latency": 39
     }
   ],
   "limits": {
@@ -219,6 +288,89 @@
         },
         "postRadius": 0,
         "bytes": 131784
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizationRadius": 32,
+        "bytes": 11886214816
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32
+      },
+      "overrides": {
+        "maxTextureArrayLayers": 32
+      },
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizationRadius": 8,
+        "bytes": 5516111776
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32,
+        "memoryBudget": 3300000000
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "bytes": 3293211192
+      }
+    },
+    {
+      "width": 1920,
+      "height": 1080,
+      "materials": 5,
+      "input": {
+        "historyRadius": 4,
+        "postRadius": 3,
+        "stabilizationRadius": 32,
+        "memoryBudget": 5500000000
+      },
+      "overrides": {},
+      "expected": {
+        "historyRadius": {
+          "min": 4,
+          "max": 4
+        },
+        "postRadius": 3,
+        "stabilizationRadius": 4,
+        "bytes": 4454427936
       }
     }
   ]

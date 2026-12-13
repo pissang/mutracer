@@ -159,7 +159,7 @@ test('temporal retry rebuilds history and publishes each frame once', {
     const file = join(dir, 'shot.mjs');
     await writeFile(file, `
       export const output = {size:[32,24],fps:10,duration:0.8,spp:2,denoise:'temporal',
-        sampleSequence:'frame',temporal:{historyRadius:2,postRadius:1}};
+        sampleSequence:'frame',temporal:{historyRadius:2,postRadius:1,stabilizationRadius:2}};
       export function setup({THREE}) {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
         camera.position.z = 3;
@@ -189,6 +189,9 @@ test('temporal retry rebuilds history and publishes each frame once', {
     const [{stdout}] = await Promise.all([replay, inspect()]);
     const events = stdout.trim().split('\n').map(line => JSON.parse(line));
     assert.ok(killed);
+    const plan = events.find(e => e.event === 'temporal');
+    assert.equal(plan.latency, 5);
+    assert.equal(plan.temporal.selected.stabilizationRadius, 2);
     assert.equal(events.filter(e => e.event === 'retry').length, 1);
     const published = events.filter(e => e.event === 'frame').map(e => e.frame);
     assert.deepEqual(published, [0,1,2,3,4,5,6,7]);

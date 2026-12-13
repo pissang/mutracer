@@ -198,6 +198,7 @@ export class Worker {
       if (descriptor) await this.scene(descriptor, camera);
       if (cut) await this.request('cut', {});
       const result = await this.request('render', {frame, t, settings}, tiles);
+      if (result.header.plan) this.onPlan?.(result.header.plan);
       await submitted?.(frame, result.header);
       yield* unpack(result);
     }

@@ -30,6 +30,9 @@ pub struct TemporalOptions {
     pub history_radius: HistoryRadius,
     /// Display stabilization radius, from 0 through 3. Default 3.
     pub post_radius: u32,
+    /// Stationary-surface neighbors per side after post, 0 through 32. Default 0 disables
+    /// stabilization and gradual lighting reuse. Requires OIDN, Auto and a positive post radius.
+    pub stabilization_radius: u32,
     /// Suppress isolated impulses. Default true, requires post stabilization.
     pub stabilize_sparkle: bool,
     /// Accumulate albedo and normal for offline OIDN when the history radius is positive. Default false.
@@ -50,6 +53,7 @@ impl Default for TemporalOptions {
         Self {
             history_radius: Default::default(),
             post_radius: 3,
+            stabilization_radius: 0,
             stabilize_sparkle: true,
             accumulate_guides: false,
             reflection_motion: false,
@@ -58,18 +62,30 @@ impl Default for TemporalOptions {
         }
     }
 }
-/// Effective history, post radius, and temporal memory estimate.
+/// Effective radii and estimated temporal GPU memory in bytes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TemporalPlan {
     pub min: u32,
     pub max: u32,
     pub post_radius: u32,
+    /// Selected stationary-surface radius per side. Zero disables the long window.
+    pub stabilization_radius: u32,
     pub bytes: u64,
 }
 impl TemporalPlan {
     /// Number of future inputs required before an output is ready.
     pub fn latency(self) -> u32 {
-        self.max + self.post_radius
+        self.max + self.post_radius + self.stabilization_radius
+    }
+    pub(super) fn stability_slots(self) -> u32 {
+        if self.stabilization_radius == 0 {
+            0
+        } else {
+            self.stabilization_radius * 2 + 1
+        }
+    }
+    pub(super) fn tap_bytes(self) -> u64 {
+        u64::from(self.stability_slots()) * std::mem::size_of::<[f32; 20]>() as u64
     }
     pub(super) fn ready_count(self, count: u32, flush: bool) -> u32 {
         if flush {
@@ -103,11 +119,18 @@ pub(super) enum SpatialCost {
     Custom,
 }
 impl TemporalOptions {
-    /// Returns an error for out-of-range radii or incompatible sparkle settings.
+    /// Returns an error for invalid radii, incompatible filters or an invalid budget.
     pub fn validate(self) -> std::result::Result<(), String> {
         let (min, max) = self.range();
         if min > max || max > 32 {
             return Err("historyRadius requires 0 <= min <= max <= 32".into());
+        }
+        if self.stabilization_radius > 32
+            || (self.stabilization_radius > 0
+                && (self.post_radius == 0
+                    || self.history_invalidation != HistoryInvalidation::Auto))
+        {
+            return Err("stabilizationRadius must be 0 through 32 and requires positive postRadius and automatic history invalidation when enabled".into());
         }
         if self.post_radius > 3 || self.post_radius == 0 && self.stabilize_sparkle {
             return Err(
@@ -128,6 +151,16 @@ impl TemporalOptions {
             HistoryRadius::Adaptive { min, max } => (min, max),
         }
     }
+    pub(super) fn requested(self) -> TemporalPlan {
+        let (min, max) = self.range();
+        TemporalPlan {
+            min,
+            max,
+            post_radius: self.post_radius,
+            stabilization_radius: self.stabilization_radius,
+            bytes: 0,
+        }
+    }
     pub(super) fn guide_window(self, spatial: SpatialCost, max: u32) -> bool {
         self.accumulate_guides && matches!(spatial, SpatialCost::Oidn) && max > 0
     }
@@ -135,6 +168,7 @@ impl TemporalOptions {
         self,
         size: [u32; 2],
         materials: usize,
+        meshes: usize,
         spatial: SpatialCost,
         limits: &wgpu::Limits,
     ) -> crate::Result<Vec<TemporalPlan>> {
@@ -145,28 +179,34 @@ impl TemporalOptions {
         }
         let (mut min, mut max) = self.range();
         let post = self.post_radius;
-        let mut tiers = vec![(min, max, post)];
+        let mut radius = self.stabilization_radius;
+        let mut tiers = vec![(min, max, post, radius)];
+        while radius > 0 {
+            radius /= 2;
+            tiers.push((min, max, post, radius));
+        }
         for n in [8, 4, 2] {
             if max > n {
                 max = n;
                 min = min.min(n);
-                tiers.push((min, max, post));
+                tiers.push((min, max, post, 0));
             }
         }
         for p in [2, 1] {
             if post > p {
-                tiers.push((min, max, p));
+                tiers.push((min, max, p, 0));
             }
         }
         if max > 1 || post > 0 {
-            tiers.push((max.min(1), max.min(1), 0));
+            tiers.push((max.min(1), max.min(1), 0, 0));
         }
         let mut out = Vec::new();
-        for (min, max, post_radius) in tiers {
+        for (min, max, post_radius, stabilization_radius) in tiers {
             let mut plan = TemporalPlan {
                 min,
                 max,
                 post_radius,
+                stabilization_radius,
                 bytes: 0,
             };
             let history = u64::from(plan.slots());
@@ -183,11 +223,26 @@ impl TemporalOptions {
             let max_buffer = limits
                 .max_buffer_size
                 .min(limits.max_storage_buffer_binding_size as u64);
-            if history * 2 > limits.max_texture_array_layers as u64
+            let slots = u64::from(plan.stability_slots());
+            let intervals = if slots > 0 {
+                meshes.max(1) as u64 * 8
+            } else {
+                0
+            };
+            if slots > limits.max_texture_array_layers as u64
+                || history * 2 > limits.max_texture_array_layers as u64
                 || (self.reflection_motion && px * 96 > max_buffer)
-                || [px * 16, overflow, history * 80, revisions, changed]
-                    .into_iter()
-                    .any(|bytes| bytes > max_buffer)
+                || [
+                    px * 16,
+                    overflow,
+                    history * 80,
+                    revisions,
+                    changed,
+                    intervals,
+                    plan.tap_bytes(),
+                ]
+                .into_iter()
+                .any(|bytes| bytes > max_buffer)
             {
                 continue;
             }
@@ -225,6 +280,14 @@ impl TemporalOptions {
                 } else {
                     0
                 };
+            if slots > 0 {
+                // Shared Web estimate includes the full pending presentation inputs.
+                plan.bytes += slots * 32 * px
+                    + plan.tap_bytes()
+                    + intervals
+                    + 16
+                    + (64 * u64::from(stabilization_radius) + 16) * px;
+            }
             if self.memory_budget.is_none_or(|b| plan.bytes <= b) {
                 out.push(plan);
             }
@@ -234,27 +297,40 @@ impl TemporalOptions {
         }
         Ok(out)
     }
-    /// Estimates offline OIDN memory before a device is selected. A device may impose tighter limits.
+    /// Estimates offline OIDN memory before device selection. For a nonzero stabilization
+    /// radius this assumes one mesh. Use [`Self::estimate_scene`] for larger scenes.
     pub fn estimate(self, size: [u32; 2], materials: usize) -> crate::Result<TemporalPlan> {
-        self.plan(
+        self.estimate_scene(size, materials, 0)
+    }
+    /// Estimates offline OIDN memory including the stationary mesh table.
+    pub fn estimate_scene(
+        self,
+        size: [u32; 2],
+        materials: usize,
+        meshes: usize,
+    ) -> crate::Result<TemporalPlan> {
+        Ok(self.plans(
             size,
             materials,
+            meshes,
+            SpatialCost::Oidn,
             &wgpu::Limits {
                 max_texture_dimension_2d: 16384,
                 max_buffer_size: u64::MAX,
                 max_storage_buffer_binding_size: u32::MAX as _,
                 ..Default::default()
             },
-        )
+        )?[0])
     }
-    /// Estimates the first offline OIDN plan that fits the supplied device limits and budget.
+    /// Estimates the first offline OIDN plan that fits the supplied limits and budget.
+    /// Assumes one mesh for stabilization. Check the effective plan after the first push.
     pub fn plan(
         self,
         size: [u32; 2],
         materials: usize,
         limits: &wgpu::Limits,
     ) -> crate::Result<TemporalPlan> {
-        Ok(self.plans(size, materials, SpatialCost::Oidn, limits)?[0])
+        Ok(self.plans(size, materials, 0, SpatialCost::Oidn, limits)?[0])
     }
 }
 
@@ -277,7 +353,7 @@ mod tests {
             ..enabled
         };
         let plans = constrained
-            .plans(size, 0, SpatialCost::Oidn, &wgpu::Limits::default())
+            .plans(size, 0, 0, SpatialCost::Oidn, &wgpu::Limits::default())
             .unwrap();
         assert_eq!((plans[0].max, plans[1].max), (8, 4));
     }
@@ -319,6 +395,10 @@ mod tests {
                 expected["historyRadius"]
             );
             let fields = serde_json::to_value(opts).unwrap();
+            assert_eq!(
+                opts.stabilization_radius as u64,
+                expected["stabilizationRadius"].as_u64().unwrap_or_default()
+            );
             for field in [
                 "postRadius",
                 "stabilizeSparkle",
@@ -364,11 +444,16 @@ mod tests {
                         c["height"].as_u64().unwrap() as u32,
                     ],
                     c["materials"].as_u64().unwrap() as usize,
+                    0,
                     cost,
                     &limits,
                 )
                 .unwrap()[0];
             let e = &c["expected"];
+            assert_eq!(
+                plan.stabilization_radius as u64,
+                e["stabilizationRadius"].as_u64().unwrap_or_default()
+            );
             assert_eq!(plan.bytes, e["bytes"].as_u64().unwrap());
             assert_eq!(
                 (plan.min, plan.max, plan.post_radius),

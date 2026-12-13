@@ -2400,7 +2400,7 @@ fn offline_reflection_motion_follows_the_mirror_image_and_moving_endpoint() {
         }
         engine.update().unwrap();
         render.converge(ConvergeOptions::new(1)).unwrap();
-        let capture = render.offline_capture(&engine, false, true).unwrap();
+        let capture = render.offline_capture(&engine, false, true, false).unwrap();
         let (_, records) = capture.reflections.unwrap();
         let bytes = crate::hit_diagnostics::read_raw(&engine.inner.gpu, &records).unwrap();
         let words: Vec<u32> = bytemuck::pod_collect_to_vec(&bytes);

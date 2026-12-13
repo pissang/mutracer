@@ -197,10 +197,22 @@ A full output queue holds four frames. The effective `plan()` and `latency()`
 are available after the first push. Wider windows delay output and use more
 GPU memory. Smooth metals blend in more surface history as roughness increases.
 Near mirrors use mostly the current frame where reflection history is unavailable.
-Moving reflections and shadows can leave trails, and newly visible surfaces have
-less history. The
-[shot options](../cli/schema/shot.md#output-and-animation) describe the radii,
-byte budget and spatial weights used for video.
+Newly visible surfaces have less history. See the
+[shot options](../cli/schema/shot.md#output-and-animation) for video settings.
+
+For shimmering window frames or stair edges, try
+`TemporalOptions { stabilization_radius: 8, ..Default::default() }`.
+At 720p this adds eight frames of latency and about 990 MB of estimated
+GPU memory. Use `TemporalOptions::estimate_scene` with the material and
+mesh counts to check which radii fit your budget.
+
+The extra window follows camera motion on stationary surfaces. Moving
+meshes, instances and pixels within two pixels of moving silhouettes keep
+the short post result. A display settings change breaks history. Gradual
+changes to directional lights, untextured rectangles and spots without
+IES profiles can retain history. Other light types can interrupt reuse
+on every lighting edit. Moving reflections and shadows on stationary
+surfaces can still leave trails.
 
 Set `TemporalOptions::accumulate_guides` to `true` to average offline OIDN
 albedo and normal guides when the history radius is positive. The option

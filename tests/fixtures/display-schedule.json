@@ -74,7 +74,7 @@
     {"name": "shot reset", "invalidation": "reset", "retainHistory": false},
     {"name": "canvas resize", "invalidation": "resize", "retainHistory": false}
   ],
-  "browserOfflineStability": {
+  "offlineStability": {
     "options": {"historyRadius": 0, "postRadius": 1, "stabilizationRadius": 2},
     "intensities": [1, 1.02, 1.04, 8, 1.06, 1.08, 1.1, 1.12, 1.14],
     "cut": 6, "flash": 3, "afterPush": [0, 0, 0, 1, 2, 3, 4, 5, 6], "tail": 3

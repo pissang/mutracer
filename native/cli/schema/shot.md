@@ -54,16 +54,29 @@ when available. Otherwise it uses bundled weights and reports warning `W3`.
 | --- | --- |
 | `mode` | `"offline"` (default). |
 | `historyRadius` | Number of neighbors on each side, 0–32, or an adaptive range such as the default `{"min":8,"max":16}`. |
-| `postRadius` | Stabilization radius, 0–3. Default 3. |
+| `postRadius` | Short post-filter radius, 0–3. Default 3. |
+| `stabilizationRadius` | Extra frames per side for stationary surfaces and gradual lighting changes, 0–32. Default 0. Requires positive `postRadius` and automatic history invalidation. See [cost and limits](../../docs/denoising.md#offline-animation). |
 | `stabilizeSparkle` | Suppress isolated flashes. Default true. Set false when `postRadius` is 0. |
 | `reflectionMotion` | Default `false`. Use virtual-image motion for reflected radiance in offline temporal rendering. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
 | `accumulateGuides` | Default `false`. See [offline OIDN guide accumulation](../../docs/denoising.md#offline-animation). |
 | `historyInvalidation` | `"auto"` (default) reacts to scene and material changes. Choose `"manual"` when supplying shot boundaries yourself. |
 | `cuts` | Frame indices or `{"time": seconds}` entries. Each begins a new segment at the first frame at or after the cut. Default empty. |
-| `memoryBudget` | Maximum estimated temporal GPU bytes. Smaller budgets reduce the history and stabilization radii. A budget below the minimum plan fails. |
+| `memoryBudget` | Maximum estimated temporal GPU bytes. Smaller budgets halve `stabilizationRadius` down to zero before reducing history or post. A budget below the minimum plan fails. |
 
-Output starts after the effective history and post radii in future frames
-(default 19). The worker finishes the tail with the available neighbors.
+The CLI rejects unknown `output.temporal` fields. For flickering lines on
+stationary objects, try `"temporal": {"historyRadius": 4, "postRadius": 3, "stabilizationRadius": 8}`.
+
+Check `cost.temporal` in `mutracer validate` for the estimated settings.
+The `temporal` event from `mutracer render` shows the requested and actual
+windows in `temporal.requested` and `temporal.selected`. If any radius
+was reduced, `temporal.reduced` is true. When you request stabilization,
+keep the frame directory intact for resuming. If the selected radii
+change on resume, use a new directory.
+
+Output latency is the sum of the selected maximum history radius, post
+radius and stabilization radius (default 19 frames). With the example
+above it is 15 frames. A partial render samples neighboring frames outside
+the requested range. At shot boundaries it uses the available neighbors.
 A temporal EXR contains the stabilized display-linear result.
 
 An animatable value can be a constant or a channel such as

@@ -3,6 +3,7 @@ use crate::layout::{extension, graph, header as h, light, material as m, mesh, t
 use std::{
     collections::BTreeMap,
     hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -329,4 +330,44 @@ pub(in crate::api) fn has_emission_step(
         || previous
             .iter()
             .any(|(id, before)| !current.contains_key(id) && changed(before, &DARK))
+}
+
+#[derive(Default)]
+pub(in crate::api) struct Metadata {
+    pub scene_key: u64,
+    pub lighting_key: u64,
+    pub revisions: Vec<[u32; 2]>,
+    pub emissions: BTreeMap<u32, [f32; 3]>,
+    pub stability: Option<(Arc<Vec<u8>>, super::stability::Camera)>,
+}
+impl Metadata {
+    pub fn capture(
+        scene: Option<&Arc<Vec<u8>>>,
+        auto: bool,
+        stabilize: bool,
+        projection: glam::Mat4,
+        world: &[f32],
+    ) -> crate::api::Result<Self> {
+        use crate::api::{Status, error};
+        if !auto {
+            return Ok(Self::default());
+        }
+        let scene = scene.ok_or_else(|| error(Status::InvalidState, "Missing temporal scene"))?;
+        let (scene_key, lighting_key, revisions) = scene_revisions(scene);
+        let stability = if stabilize {
+            let camera =
+                super::stability::Camera::new(projection, glam::Mat4::from_cols_slice(world))
+                    .map_err(|e| error(Status::InvalidArgument, e.to_string()))?;
+            Some((scene.clone(), camera))
+        } else {
+            None
+        };
+        Ok(Self {
+            scene_key,
+            lighting_key,
+            revisions,
+            emissions: scene_emissions(scene),
+            stability,
+        })
+    }
 }

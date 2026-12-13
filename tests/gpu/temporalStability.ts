@@ -9,7 +9,7 @@ function check(value: unknown, message: string): asserts value {
 // Compare the flash with an isolated push of the very same sample sequence.
 // The first and last frames also exercise truncated windows and slot wrap.
 export async function exerciseStability(engine: Engine, render: Render) {
-  const {options, intensities, cut, flash, afterPush, tail} = schedule.browserOfflineStability;
+  const {options, intensities, cut, flash, afterPush, tail} = schedule.offlineStability;
   const scene = engine.scene!;
   const previous = scene.lights;
   const light = new AmbientLight();

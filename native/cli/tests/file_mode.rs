@@ -55,6 +55,40 @@ fn validate_checks_sidecars_and_reports_located_errors() {
 }
 
 #[test]
+fn validate_rejects_unused_temporal_fields_and_reports_planned_settings() {
+    let mut shot: Value =
+        serde_json::from_slice(&fs::read(fixture("examples/temporal-orbit.json")).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("temporal.json");
+    let check = |shot: &Value| {
+        fs::write(&path, serde_json::to_vec(shot).unwrap()).unwrap();
+        validate(path.to_str().unwrap())
+    };
+    shot["output"]["temporal"]["stabilizationRadius"] = 32.into();
+    for key in ["taa", "historyRaduis", "other/key"] {
+        shot["output"]["temporal"][key] = 32.into();
+        let (code, error) = check(&shot);
+        assert_eq!(code, 2, "{error}");
+        let key_path = key.replace('/', "~1");
+        assert_eq!(error["pointer"], format!("/output/temporal/{key_path}"));
+        shot["output"]["temporal"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+    }
+    let (code, valid) = check(&shot);
+    assert_eq!(code, 0, "{valid}");
+    let plan = &valid["cost"]["temporal"];
+    assert_eq!(plan["selected"]["historyRadius"], 4);
+    assert_eq!(plan["selected"]["stabilizationRadius"], 32);
+    assert_eq!(valid["cost"]["latency"], 38);
+    assert_eq!(plan["selected"]["postRadius"], 2);
+    assert_eq!(plan["requested"], plan["selected"]);
+    assert_eq!(plan["reduced"], false);
+}
+
+#[test]
 fn example_shots_pass_native_cpu_preparation() {
     for path in ["examples/turntable.json", "examples/material-sweep.json"] {
         let (status, result) = validate(path);
@@ -192,4 +226,65 @@ fn killing_only_the_supervisor_stops_the_worker_and_reuses_frames() {
             .any(|event| event["event"] == "frame" && event["frame"] == 7)
     );
     assert_eq!(fs::read(first_frame).unwrap(), complete);
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn temporal_resume_uses_the_selected_long_window() {
+    let mut shot: Value =
+        serde_json::from_slice(&fs::read(fixture("examples/temporal-orbit.json")).unwrap())
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shot.json");
+    let frames = dir.path().join("frames");
+    let video = dir.path().join("clip.mp4");
+    let output = &mut shot["output"];
+    output["size"] = serde_json::json!([96, 64]);
+    output["spp"] = 2.into();
+    output["temporal"] =
+        serde_json::json!({"historyRadius":1,"postRadius":1,"stabilizationRadius":2});
+    fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
+    let (code, estimate) = validate(path.to_str().unwrap());
+    assert_eq!(code, 0, "{estimate}");
+    shot["output"]["temporal"]["memoryBudget"] = estimate["cost"]["temporalGpuBytes"].clone();
+    shot["output"]["temporal"]["stabilizationRadius"] = 4.into();
+    fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
+    let render = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_mutracer"))
+            .arg("render")
+            .arg(&path)
+            .args(["--tracer", "software", "--frames", "4-17", "--keep-frames"])
+            .arg(&frames)
+            .arg("-o")
+            .arg(&video)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let events = String::from_utf8(result.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let plan = events.iter().find(|e| e["event"] == "temporal").unwrap();
+        assert_eq!(plan["traversal"], "Software");
+        assert_eq!(plan["latency"], 4);
+        assert_eq!(plan["temporal"]["requested"]["stabilizationRadius"], 4);
+        assert_eq!(plan["temporal"]["selected"]["stabilizationRadius"], 2);
+        assert_eq!(plan["temporal"]["reduced"], true);
+        events
+            .into_iter()
+            .filter(|e| e["event"] == "frame")
+            .map(|e| e["frame"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(render(), (4..=17).collect::<Vec<_>>());
+    let gap = frames.join("frame_000010.png");
+    let full = fs::read(&gap).unwrap();
+    fs::remove_file(&gap).unwrap();
+    assert_eq!(render(), [10]);
+    assert_eq!(fs::read(gap).unwrap(), full);
 }

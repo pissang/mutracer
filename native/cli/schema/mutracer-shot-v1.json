@@ -580,6 +580,16 @@
         "sampleSequence": {"enum": ["fixed", "frame"], "default": "fixed"},
         "temporal": {
           "type": "object",
+          "if": {
+            "required": ["stabilizationRadius"],
+            "properties": {"stabilizationRadius": {"minimum": 1}}
+          },
+          "then": {
+            "properties": {
+              "postRadius": {"minimum": 1},
+              "historyInvalidation": {"const": "auto"}
+            }
+          },
           "additionalProperties": false,
           "properties": {
             "mode": {
@@ -618,6 +628,13 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 3
+            },
+            "stabilizationRadius": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32,
+              "default": 0,
+              "description": "Extra frames per side to stabilize stationary surfaces under steady or gradually changing lighting."
             },
             "stabilizeSparkle": {
               "type": "boolean"

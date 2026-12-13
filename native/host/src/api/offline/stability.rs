@@ -1,0 +1,185 @@
+//! Stationary intervals, linear-depth cameras and the post-image ring.
+use super::{
+    Arc, BTreeMap, Passes, Resource, State,
+    lighting::{LightPath, word},
+};
+use crate::{
+    Result,
+    layout::{batch, header as h, mesh},
+};
+use glam::{DMat4, DVec4, Mat4};
+
+pub(in crate::api) struct Camera {
+    matrix: DMat4,
+    inverse: DMat4,
+    perspective: bool,
+}
+impl Camera {
+    pub fn new(projection: Mat4, world: Mat4) -> Result<Self> {
+        let mut rows = projection.as_dmat4().transpose();
+        let perspective = projection.z_axis.w.abs() > 0.5;
+        rows.z_axis = -DVec4::Z;
+        rows.w_axis = DVec4::W;
+        let matrix = rows.transpose() * world.as_dmat4().inverse();
+        let inverse = matrix.inverse();
+        if !inverse.is_finite() {
+            return Err("Stabilization requires an invertible camera".into());
+        }
+        Ok(Self {
+            matrix,
+            inverse,
+            perspective,
+        })
+    }
+}
+
+struct Pose {
+    geometry: usize,
+    transform: [u32; 16],
+    token: u32,
+}
+
+#[derive(Default)]
+pub(super) struct Surfaces {
+    previous: Option<Arc<Vec<u8>>>,
+    poses: BTreeMap<u32, Pose>,
+    token: u32,
+}
+impl Surfaces {
+    pub fn capture(&mut self, scene: Arc<Vec<u8>>) -> Vec<[u32; 2]> {
+        let u = |i| word(&scene, i);
+        let mut rows = Vec::new();
+        let ids = u(h::MESH_AOV_IDS);
+        let batches = u(h::BATCH_OFFSET);
+        let mut same = BTreeMap::new();
+        let mut poses = BTreeMap::new();
+        for i in 0..u(h::MESH_COUNT) {
+            let at = u(h::MESH_OFFSET) + i * mesh::WORDS;
+            if u(at + mesh::FLAGS) & 1 != 0
+                || batches != 0 && u(batches + i * batch::WORDS + batch::COUNT) != u32::MAX as usize
+            {
+                continue;
+            }
+            let id = if ids == 0 { i } else { u(ids + i) } as u32;
+            let geometry = u(at + mesh::GEOMETRY);
+            let transform = std::array::from_fn(|k| u(at + mesh::TRANSFORM + k) as u32);
+            let old = self.poses.get(&id);
+            let moved = old.is_some_and(|pose| {
+                pose.geometry != geometry
+                    || pose.transform != transform
+                    || !*same.entry(geometry).or_insert_with(|| {
+                        let prev = self.previous.as_ref().unwrap();
+                        Arc::ptr_eq(prev, &scene)
+                            || crate::commit_plan::geometry_unchanged_payload(
+                                prev, &scene, geometry,
+                            ) == Some(true)
+                    })
+            });
+            let token = match old {
+                Some(pose) if !moved => pose.token,
+                _ => {
+                    self.token += 1;
+                    self.token
+                }
+            };
+            poses.insert(
+                id,
+                Pose {
+                    geometry,
+                    transform,
+                    token,
+                },
+            );
+            if !moved {
+                rows.push([id, token]);
+            }
+        }
+        self.poses = poses;
+        self.previous = Some(scene);
+        rows.sort_unstable();
+        rows
+    }
+}
+
+impl Passes {
+    pub(super) fn store_stability(&self, i: u32, rows: &[[u32; 2]]) {
+        let [w, h] = self.size;
+        let layer = |name: &str| {
+            let Resource::Texture(view) = &self[name] else {
+                unreachable!()
+            };
+            Resource::Texture(view.texture().create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: i % self.plan.stability_slots(),
+                array_layer_count: Some(1),
+                ..Default::default()
+            }))
+        };
+        self.write("intervals", 0, rows);
+        self.image_pass(
+            "captureStability",
+            &[w, h, i % self.plan.slots(), rows.len() as u32],
+            &[
+                &self["postOutput"],
+                &self["surface"],
+                &self["id"],
+                &self["intervals"],
+                &layer("colors"),
+                &layer("low"),
+                &layer("keys"),
+            ],
+        );
+    }
+    pub(super) fn stabilize(
+        &self,
+        i: u32,
+        count: u32,
+        frames: &BTreeMap<u32, State>,
+        lights: &LightPath,
+    ) -> Resource {
+        let [w, h] = self.size;
+        let radius = self.plan.stabilization_radius;
+        let slots = self.plan.stability_slots();
+        let center = frames[&i].camera.as_ref().unwrap();
+        let mut taps = Vec::with_capacity(slots as usize);
+        let range = i.saturating_sub(radius)..count.min(i + radius + 1);
+        for j in std::iter::once(i).chain(range.filter(|&j| j != i)) {
+            if frames[&i].epoch != frames[&j].epoch {
+                continue;
+            }
+            let angle =
+                std::f64::consts::FRAC_PI_2 * f64::from(i.abs_diff(j)) / f64::from(radius + 1);
+            let strength = angle.cos().powi(2) * lights.weight(i, j, true);
+            if strength < 0.003 {
+                continue;
+            }
+            let source = frames[&j].camera.as_ref().unwrap();
+            let mut tap = [0f32; 20];
+            tap[..16].copy_from_slice(&(source.matrix * center.inverse).as_mat4().to_cols_array());
+            tap[16..].copy_from_slice(&[
+                (j % slots) as f32,
+                u32::from(source.perspective) as f32,
+                strength as f32,
+                (0.96 * (1. - lights.weight(i, j, false).powi(2))) as f32,
+            ]);
+            taps.push(tap);
+        }
+        self.write("taps", 0, &taps);
+        let params = [w, h, taps.len() as u32, center.perspective.into()];
+        self.image_pass(
+            "gatherStability",
+            &params,
+            &[
+                &self["taps"],
+                &self["colors"],
+                &self["low"],
+                &self["keys"],
+                &self["linear"],
+                &self["scratch"],
+            ],
+        );
+        let out = self.alloc("Stabilized temporal output", self.bytes);
+        self.image_pass("resolveStability", &params, &[&self["scratch"], &out]);
+        out
+    }
+}

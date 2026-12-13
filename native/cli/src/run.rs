@@ -1,3 +1,5 @@
+mod manifest;
+use manifest::{verify_manifest, verify_window};
 use crate::{
     assets::{self, Assets},
     encode::{self, Rate},
@@ -168,7 +170,7 @@ impl Settings {
         this.validate(shot.output.duration, "/output")?;
         shot.output
             .temporal
-            .check_budget(this, "/output/temporal")?;
+            .check_budget(this, shot.objects.len(), "/output/temporal")?;
         this.offset(
             shot::frame_count(shot.output.duration, this.fps)? - 1,
             "/output",
@@ -332,16 +334,10 @@ impl Input {
             "weightedPixelSamples": workload as f64 * material_factor
         });
         if settings.denoise == Denoise::Temporal {
-            if let Ok(plan) = self
-                .shot
+            self.shot
                 .output
                 .temporal
-                .options
-                .estimate(settings.size, self.shot.objects.len())
-            {
-                cost["temporalGpuBytes"] = json!(plan.bytes);
-                cost["latency"] = json!(plan.latency());
-            }
+                .estimate(settings, self.shot.objects.len(), &mut cost);
         }
         cost
     }
@@ -764,50 +760,6 @@ fn lock(path: &Path, wait: bool) -> Result<File> {
     Ok(file)
 }
 
-fn verify_manifest(directory: &Path, manifest: &serde_json::Value, create: bool) -> Result<()> {
-    let path = directory.join("manifest.json");
-    match fs::read(&path) {
-        Ok(bytes) => {
-            if serde_json::from_slice::<serde_json::Value>(&bytes)
-                .ok()
-                .as_ref()
-                != Some(manifest)
-            {
-                return Err(Error::validation(
-                    "/output/manifest",
-                    format!("{} describes a different render job", path.display()),
-                    "Use a new frame directory for changed shots, assets or render settings.",
-                ));
-            }
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound && create => {
-            if fs::read_dir(directory)
-                .map_err(|e| encode::failure(e.to_string()))?
-                .any(|entry| {
-                    entry.map_or(true, |entry| {
-                        entry
-                            .path()
-                            .extension()
-                            .is_some_and(|ext| ext == "png" || ext == "exr")
-                    })
-                })
-            {
-                return Err(Error::validation(
-                    "/output/manifest",
-                    "Frame directory contains images without a manifest",
-                    "Use a fresh frame directory.",
-                ));
-            }
-            let mut bytes = serde_json::to_vec_pretty(manifest).unwrap();
-            bytes.push(b'\n');
-            encode::atomic_bytes(&path, |file| file.write_all(&bytes))
-                .map_err(|e| encode::failure(e.to_string()))?;
-        }
-        Err(error) => return Err(encode::failure(format!("{}: {error}", path.display()))),
-    }
-    Ok(())
-}
-
 fn frame_path(directory: &Path, index: u32) -> PathBuf {
     directory.join(format!("frame_{index:06}.png"))
 }
@@ -1068,9 +1020,11 @@ fn temporal_sequence(
         }
         crate::temporal::push(&mut stream, i, &renderer.render)?;
         if i == begin {
-            progress(
-                json!({"event":"temporal","traversal":renderer.render.backend().ok().map(|(backend, _)| format!("{backend:?}")),"latency":stream.latency(),"gpuBytes":stream.plan().unwrap().bytes}),
-            );
+            let plan = config.device_plan(&stream, &renderer.render);
+            progress(plan.clone());
+            if config.options.stabilization_radius > 0 {
+                verify_window(directory, &plan["temporal"]["selected"])?;
+            }
         }
         warnings::emit_file(renderer.graph_warnings(&targets), &mut seen);
         if settings.aovs && missing.contains(&i) {
@@ -1146,26 +1100,6 @@ fn run_worker(deadline: Option<Instant>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn manifest_reuses_exact_job_and_rejects_changed_settings() {
-        let root =
-            std::env::temp_dir().join(format!("mutracer-manifest-test-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let original = json!({"version":1,"settings":{"spp":32}});
-        let changed = json!({"version":1,"settings":{"spp":8}});
-        verify_manifest(&root, &original, true).unwrap();
-        verify_manifest(&root, &original, false).unwrap();
-        assert_eq!(verify_manifest(&root, &changed, true).unwrap_err().code, 2);
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(
-                &fs::read(root.join("manifest.json")).unwrap()
-            )
-            .unwrap(),
-            original
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
 
     #[test]
     fn tracer_comes_from_the_shot_unless_overridden_and_keys_the_job() {

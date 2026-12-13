@@ -4,6 +4,9 @@ use std::sync::OnceLock;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub(crate) struct Sources {
+    pub windows: std::collections::BTreeMap<String, String>,
+    pub adaptive_windows: std::collections::BTreeMap<String, String>,
+    pub reuse: [u32; 2],
     pub temporal: std::collections::BTreeMap<String, String>,
     pub bloom: String,
     pub auxiliary: String,
@@ -63,7 +66,7 @@ pub(crate) fn sources() -> Result<&'static Sources> {
 fn shared_postprocess_sources_validate_and_match_js() {
     let sources = sources().unwrap();
     for source in [
-        &sources.temporal["windowGuides"],
+        &sources.windows["windowGuides"],
         &sources.temporal["packGuides"],
         &sources.bloom,
         &sources.auxiliary,
@@ -87,7 +90,12 @@ fn shared_postprocess_sources_validate_and_match_js() {
         .validate(&module)
         .unwrap();
     }
-    for source in sources.temporal.values() {
+    for source in sources
+        .temporal
+        .values()
+        .chain(sources.windows.values())
+        .chain(sources.adaptive_windows.values())
+    {
         let module = naga::front::wgsl::parse_str(source)
             .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
         naga::valid::Validator::new(

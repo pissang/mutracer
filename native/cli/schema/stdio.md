@@ -53,7 +53,9 @@ For descriptor input, display tracks are evaluated at the supplied `t`.
 With the `temporal-offline` capability, select `denoise: "temporal"` and
 `sampleSequence: "frame"`. Submit consecutive frame indices with the same
 render settings. A `frames` reply has a `frames` array and the effective
-`latency`. Each array entry has `frame`, `format`, `offset` and `bytes`
+`latency`. The first render reply includes the device plan in `plan`.
+Compare `plan.temporal.requested` with `plan.temporal.selected` to check
+for a reduction. Each array entry has `frame`, `format`, `offset` and `bytes`
 into the reply payload. An empty batch has no binary prefix. Consume each
 reply before sending the next request. Flush to completion before replacing
 a shot or changing the render settings.

@@ -102,10 +102,12 @@ fn frozen_offline_replay() {
                     samples: j["samples"].as_u64().unwrap() as u32,
                     camera,
                     display,
-                    revisions,
-                    scene_key: j["sceneRevision"].as_u64().unwrap_or(0),
-                    lighting_key: j["lightingRevision"].as_u64().unwrap_or(0),
-                    emissions: Default::default(),
+                    metadata: Metadata {
+                        revisions,
+                        scene_key: j["sceneRevision"].as_u64().unwrap_or(0),
+                        lighting_key: j["lightingRevision"].as_u64().unwrap_or(0),
+                        ..Default::default()
+                    },
                     guides,
                 },
             )
@@ -489,6 +491,7 @@ fn window_guides_match_web_packed_guides() {
         size,
         plan,
         0,
+        0,
         false,
         true,
         false,
@@ -588,6 +591,7 @@ fn supplement_samples_join_only_their_own_center() {
         gpu.clone(),
         size,
         plan,
+        0,
         0,
         false,
         false,
@@ -737,6 +741,7 @@ fn reflection_window_accumulates_a_translating_highlight_in_both_directions() {
         size,
         plan,
         0,
+        0,
         false,
         false,
         true,
@@ -869,6 +874,7 @@ fn curved_mirror_window(
         gpu.clone(),
         size,
         plan,
+        0,
         0,
         false,
         false,
@@ -1137,10 +1143,7 @@ fn offline_window_rejects_unexplained_bright_history_behind_foreground() {
                     window: None,
                     camera,
                     display: Default::default(),
-                    revisions: Vec::new(),
-                    scene_key: 0,
-                    lighting_key: 0,
-                    emissions: Default::default(),
+                    metadata: Metadata::default(),
                     guides,
                 },
             )
@@ -1176,4 +1179,279 @@ fn emission_steps_distinguish_cuts_from_small_or_dim_changes() {
         &BTreeMap::new(),
         &BTreeMap::from([(1, [0.001, 0., 0.])])
     ));
+}
+
+fn lighting_scene(power: f32) -> Vec<u8> {
+    use crate::layout::{header as h, light};
+    let mut scene = super::super::tests::lit_scene();
+    let offset = lighting::word(&scene, h::LIGHT_OFFSET) + light::INTENSITY;
+    scene[offset * 4..offset * 4 + 4].copy_from_slice(&power.to_le_bytes());
+    scene
+}
+
+#[test]
+fn light_path_tracks_ramps_flashes_and_emission_fades() {
+    let mut path = lighting::LightPath::default();
+    for (i, power) in [1., 0.98, 0.96, 4., 0.96, 0.96].into_iter().enumerate() {
+        let same = path.record(
+            i as u32,
+            0,
+            &lighting_scene(power),
+            i as u64,
+            &Default::default(),
+            false,
+        );
+        assert_eq!(same, i == 5);
+    }
+    assert!(path.weight(0, 1, false) < 1.);
+    assert!(path.weight(0, 2, false) < path.weight(0, 1, false));
+    assert!(path.weight(2, 0, false) > 0.);
+    assert_eq!(path.weight(2, 4, false), 0.);
+    assert_eq!(path.weight(2, 4, true), 0.);
+    assert_eq!(path.weight(4, 5, false), 1.);
+    assert!(!path.record(6, 1, &lighting_scene(0.96), 5, &Default::default(), false));
+    assert_eq!(path.weight(5, 6, true), 0.);
+    let mut path = lighting::LightPath::default();
+    for (i, power) in [0., 0.5, 1.5, 2.5, 2.5, 0., 0.].into_iter().enumerate() {
+        let mut emissions = BTreeMap::new();
+        if power > 0. {
+            emissions.insert(5, [power, power / 2., 0.]);
+        }
+        path.record(i as u32, 0, &lighting_scene(1.), 1, &emissions, true);
+    }
+    assert_eq!(path.weight(0, 2, false), 0.);
+    assert!(path.weight(0, 2, true) > 0.);
+    assert_eq!(path.weight(4, 6, true), 0.);
+}
+
+#[test]
+fn stationary_intervals_exclude_motion_and_geometry_edits() {
+    use crate::layout::{geometry, header as h, mesh};
+    let mut surfaces = stability::Surfaces::default();
+    let original = Arc::new(lighting_scene(1.));
+    let first = surfaces.capture(original.clone());
+    assert_eq!(first.len(), 2);
+    assert_eq!(surfaces.capture(Arc::new(lighting_scene(2.))), first);
+    let edit = |field: usize, value: u32| {
+        let mut scene = original.as_ref().clone();
+        scene[field * 4..field * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        Arc::new(scene)
+    };
+    let at = lighting::word(&original, h::MESH_OFFSET);
+    let moved = edit(at + mesh::TRANSFORM + 12, 1f32.to_bits());
+    assert_eq!(surfaces.capture(moved), first[1..]);
+    assert_eq!(surfaces.capture(original.clone()), first[1..]);
+    let stopped = surfaces.capture(original.clone());
+    assert_ne!(stopped[0], first[0]);
+    let geo = lighting::word(&original, h::GEOMETRY_OFFSET);
+    let deformed = edit(
+        lighting::word(&original, geo + geometry::POSITION),
+        2f32.to_bits(),
+    );
+    assert!(surfaces.capture(deformed.clone()).is_empty());
+    assert_ne!(surfaces.capture(deformed), stopped);
+    assert!(surfaces.capture(edit(at + mesh::FLAGS, 1)).is_empty());
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn offline_stability_uses_shared_schedule_and_isolates_flash() {
+    use crate::api::{RenderSettings, RenderSize};
+    let schedule: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/display-schedule.json"
+    ))
+    .unwrap();
+    let case = &schedule["offlineStability"];
+    let options: TemporalOptions = serde_json::from_value(case["options"].clone()).unwrap();
+    let engine = gpu_test_engine();
+    assert!(TemporalDenoiser::new(&engine, options, TemporalSpatial::None).is_err());
+    let mut filter = TemporalDenoiser::new(&engine, options, TemporalSpatial::Oidn(None)).unwrap();
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            size: RenderSize::Fixed {
+                width: 64,
+                height: 48,
+            },
+            max_samples: 1,
+            aovs: TemporalDenoiser::AOVS,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let push = |filter: &mut TemporalDenoiser, i: usize| {
+        engine
+            .set_scene(&lighting_scene(
+                case["intensities"][i].as_f64().unwrap() as f32
+            ))
+            .unwrap();
+        engine.update().unwrap();
+        let mut samples = ConvergeOptions::new(1);
+        samples.sample_sequence_offset = 400 + i as u32;
+        filter.converge(&render, samples).unwrap();
+        filter.push(i as u32, &render).unwrap();
+    };
+    let mut frames = Vec::new();
+    let count = case["intensities"].as_array().unwrap().len();
+    for i in 0..count {
+        if case["cut"] == i {
+            filter.cut();
+        }
+        push(&mut filter, i);
+        while let Some(f) = filter.drain() {
+            frames.push(f);
+        }
+        assert_eq!(
+            frames.len(),
+            case["afterPush"][i].as_u64().unwrap() as usize
+        );
+    }
+    let before = frames.len();
+    while let Some(f) = filter.flush().unwrap() {
+        frames.push(f);
+    }
+    assert_eq!(
+        frames.len() - before,
+        case["tail"].as_u64().unwrap() as usize
+    );
+    assert_eq!(frames.len(), count);
+    for (i, f) in frames.iter().enumerate() {
+        assert_eq!(f.index, i as u32);
+        let data = f.read_pixels(false).unwrap().data;
+        assert!(data.iter().all(|x| x.is_finite()));
+        assert!(data.chunks_exact(4).any(|p| p[0] > 0.));
+    }
+    for i in [case["flash"].as_u64().unwrap() as usize, 1] {
+        push(&mut filter, i);
+        let single = filter.flush().unwrap().unwrap();
+        assert!(filter.flush().unwrap().is_none());
+        assert_eq!(single.index, i as u32);
+        let a = frames[i].read_pixels(false).unwrap().data;
+        let b = single.read_pixels(false).unwrap().data;
+        assert_eq!(
+            a == b,
+            case["flash"] == i,
+            "flash must be isolated and ramp must borrow history"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn offline_stability_rejects_moving_edges_and_revised_materials() {
+    let engine = gpu_test_engine();
+    let gpu = engine.inner.gpu.clone();
+    let size = [32, 8];
+    let plan = TemporalOptions {
+        history_radius: HistoryRadius::Fixed(0),
+        post_radius: 1,
+        stabilization_radius: 1,
+        ..Default::default()
+    }
+    .plan(size, 2, &gpu.device.limits())
+    .unwrap();
+    let p = Passes::new(
+        gpu.clone(),
+        size,
+        plan,
+        2,
+        2,
+        false,
+        false,
+        false,
+        false,
+        0,
+        false,
+        false,
+    )
+    .unwrap();
+    let mut frames = BTreeMap::new();
+    let mut lights = lighting::LightPath::default();
+    let mut meta = [0f32; 20];
+    meta[..16].copy_from_slice(&glam::Mat4::IDENTITY.to_cols_array());
+    for i in 0..3 {
+        let moving = |x: u32| x == 4 + i * 4;
+        let guides = std::array::from_fn(|kind| {
+            let values = (0..256)
+                .map(|j| {
+                    let x = j % 32;
+                    match kind {
+                        0 => [1., 0., 0., 1.],
+                        1 => [0., 0., 1., 1.],
+                        6 => [
+                            f32::from_bits(moving(x) as u32),
+                            0.,
+                            f32::from_bits(u32::from(x == 18)),
+                            0.,
+                        ],
+                        _ => [1.; 4],
+                    }
+                })
+                .collect::<Vec<_>>();
+            Resource::Buffer(
+                gpu.device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: None,
+                        contents: bytemuck::cast_slice(&values),
+                        usage: wgpu::BufferUsages::STORAGE,
+                    }),
+            )
+        });
+        p.capture(i, &guides, &meta, &[[0, 1], [1, i]], false);
+        let post = (0..256)
+            .map(|j| {
+                [if moving(j % 32) {
+                    140f32
+                } else if i == 1 {
+                    100.
+                } else {
+                    110.
+                }; 4]
+            })
+            .collect::<Vec<_>>();
+        p.write("postOutput", 0, &post);
+        p.store_stability(i, &[[0, 1]]);
+        lights.record(
+            i,
+            0,
+            &lighting_scene(1. + i as f32 * 0.02),
+            i.into(),
+            &Default::default(),
+            false,
+        );
+        frames.insert(
+            i,
+            State {
+                camera: Some(
+                    stability::Camera::new(glam::Mat4::IDENTITY, glam::Mat4::IDENTITY).unwrap(),
+                ),
+                intervals: vec![],
+                frame: i,
+                epoch: 0,
+                lighting_revision: i.into(),
+                samples: 1,
+                base: 1,
+                display: Default::default(),
+                revisions: vec![],
+                custom: None,
+                accumulated: None,
+                spatial: None,
+                supplement: None,
+            },
+        );
+    }
+    let pixels = p
+        .read::<[f32; 4]>(&p.stabilize(1, 3, &frames, &lights))
+        .unwrap();
+    for row in pixels.chunks_exact(32) {
+        assert_eq!(row[8][0], 140.);
+        for x in [6, 7, 9, 10, 18] {
+            assert_eq!(row[x][0], 100.);
+        }
+        assert!(row[25][0] > 101. && row[25][0] < 110.);
+    }
+    eprintln!(
+        "Stabilized ramp profile {:?}",
+        pixels[..32].iter().map(|v| v[0]).collect::<Vec<_>>()
+    );
 }

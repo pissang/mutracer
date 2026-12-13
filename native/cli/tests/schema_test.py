@@ -32,6 +32,14 @@ class ShotSchemaTest(unittest.TestCase):
                 output["temporal"] = {key: value}
                 self.assertFalse(self.validator.is_valid(shot))
                 output["temporal"] = original
+        output["temporal"] = {"stabilizationRadius": 32}
+        self.validator.validate(shot)
+        for invalid in [{"stabilizationRadius": 33}, {"stabilizationRadius": 1.5},
+                        {"historyInvalidation": "manual"}, {"postRadius": 0}, {"taa": True}]:
+            output["temporal"] = {"stabilizationRadius": 1, **invalid}
+            self.assertFalse(self.validator.is_valid(shot))
+        output["temporal"] = {"stabilizationRadius": 0, "historyInvalidation": "manual"}
+        self.validator.validate(shot)
         output["sampleSequence"] = "fixed"
         self.assertFalse(self.validator.is_valid(shot))
 
