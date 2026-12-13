@@ -135,8 +135,13 @@ extinction per metre. At 0.01, about 90% of direct light passes through
 Positive values favor forward scattering, making shafts brighter when
 looking toward a light.
 
-Fog can require more samples to resolve shadows. Temporal denoising works
-with fog. Active fog disables light tracing and photon mapping.
+Fog works with temporal denoising. For surface caustics, set `lightTracing`,
+`photonMapping` or both to `true` under `output.render.caustics`. Both default
+to `false`. The usual [material graph limits](../../docs/scene.md#material-graphs)
+on casting caustics apply.
+
+Fog attenuates surface caustics. Scattering in the fog still uses ordinary
+path tracing, so light shafts may need more samples.
 
 ## Assets and limits
 

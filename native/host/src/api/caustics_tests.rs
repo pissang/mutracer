@@ -1,6 +1,16 @@
 use super::*;
-use crate::scene_api::{Geometry, Light, Mesh, OpenPbrMaterial, Scene};
+use crate::scene_api::{Geometry, Light, Mesh, OpenPbrMaterial, Scene, SceneVolume, VolumeBounds};
 use glam::{Mat4, Quat, Vec3};
+fn plane_geometry() -> Geometry {
+    let mut geometry = Geometry::new(
+        vec![-1., 0., -1., -1., 0., 1., 1., 0., -1., 1., 0., 1.],
+        vec![0, 1, 2, 2, 1, 3],
+    );
+    geometry.normals = vec![0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0.].into();
+    geometry.uv[0] = vec![0., 0., 1., 0., 0., 1., 1., 1.].into();
+    geometry
+}
+
 #[test]
 #[ignore = "requires a real GPU"]
 fn light_tracing_covers_images_beyond_one_dispatch_row() {
@@ -8,12 +18,7 @@ fn light_tracing_covers_images_beyond_one_dispatch_row() {
     const WIDTH: usize = 2736;
     const HEIGHT: usize = 1536;
     let mut scene = Scene::new();
-    let mut geometry = Geometry::new(
-        vec![-1., 0., -1., -1., 0., 1., 1., 0., -1., 1., 0., 1.],
-        vec![0, 1, 2, 2, 1, 3],
-    );
-    geometry.normals = vec![0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0.].into();
-    geometry.uv[0] = vec![0., 0., 1., 0., 0., 1., 1., 1.].into();
+    let geometry = plane_geometry();
     let geometry = scene.add_geometry(geometry).unwrap();
     let mut floor = OpenPbrMaterial::default();
     floor.values.color = [0.6; 3];
@@ -111,12 +116,7 @@ fn light_tracing_covers_images_beyond_one_dispatch_row() {
 
 fn caustic_plane() -> (Scene, Camera) {
     let mut scene = Scene::new();
-    let mut geometry = Geometry::new(
-        vec![-1., 0., -1., -1., 0., 1., 1., 0., -1., 1., 0., 1.],
-        vec![0, 1, 2, 2, 1, 3],
-    );
-    geometry.normals = vec![0., 1., 0., 0., 1., 0., 0., 1., 0., 0., 1., 0.].into();
-    geometry.uv[0] = vec![0., 0., 1., 0., 0., 1., 1., 1.].into();
+    let geometry = plane_geometry();
     let geometry = scene.add_geometry(geometry.clone()).unwrap();
     let mut floor = OpenPbrMaterial::default();
     floor.values.color = [0.6; 3];
@@ -267,6 +267,12 @@ fn caustics_shared_wgsl_modes_render_and_restart() {
 
 #[test]
 fn caustic_target_packet_preserves_plain_independent_frame_guides() {
+    for fog in [false, true] {
+        check_caustic_target(fog);
+    }
+}
+
+fn check_caustic_target(fog: bool) {
     let mut scene = Scene::new();
     let geometry = scene
         .add_geometry(Geometry::new(
@@ -280,6 +286,11 @@ fn caustic_target_packet_preserves_plain_independent_frame_guides() {
     let material = scene.add_material(glass).unwrap();
     scene.add_mesh(Mesh::new(geometry, material)).unwrap();
     scene.set_default_camera(Some(Camera::default()));
+    if fog {
+        scene
+            .set_volumes(&[absorbing_slab(-1., 1., 0., 1.)])
+            .unwrap();
+    }
     let input = scene.descriptor().unwrap();
     let settings = crate::settings::RenderSettings {
         caustic_flags: 6,
@@ -479,6 +490,118 @@ fn repeated_caustic_flights_preserve_hdr() {
                         .all(|(a, b)| (a - b).abs() < 1e-5),
                     "LT={light_tracing} PM={photon_mapping} iteration={iteration} pixel={pixel}: {actual:?} vs {expected:?}"
                 );
+            }
+        }
+    }
+}
+
+fn absorbing_slab(left: f32, right: f32, bottom: f32, top: f32) -> SceneVolume {
+    SceneVolume {
+        bounds: VolumeBounds {
+            min: [left, bottom, -3.],
+            max: [right, top, 3.],
+        },
+        density: std::f32::consts::LN_2 / (top - bottom),
+        color: [0.; 3],
+        anisotropy: 0.,
+    }
+}
+
+// A vertical sun crosses an index-matched solid. The orthographic lens
+// sees the floor from below the glass. Four columns isolate clear air,
+// a slab above the photon launch disk, a slab traversed twice (sun and
+// lens) and a slab entirely inside the solid.
+fn fog_caustic_scene() -> (Scene, Camera) {
+    let mut scene = Scene::new();
+    let plane = scene.add_geometry(plane_geometry()).unwrap();
+    let floor = scene.add_material(OpenPbrMaterial::default()).unwrap();
+    let mut glass = OpenPbrMaterial::default();
+    glass.values.transmission = 1.;
+    glass.values.roughness = 0.;
+    glass.values.ior = 1.;
+    glass.values.double_sided = true;
+    let glass = scene.add_material(glass).unwrap();
+    for (material, y, rotation) in [
+        (floor, 0., Quat::IDENTITY),
+        (glass, 2., Quat::IDENTITY),
+        (glass, 1., Quat::from_rotation_x(std::f32::consts::PI)),
+    ] {
+        let mut mesh = Mesh::new(plane, material);
+        mesh.transform =
+            Mat4::from_scale_rotation_translation(Vec3::splat(1.25), rotation, Vec3::Y * y);
+        scene.add_mesh(mesh).unwrap();
+    }
+    scene
+        .add_light(Light::Directional {
+            color: [1.; 3],
+            intensity: std::f32::consts::PI,
+            transform: Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        })
+        .unwrap();
+    scene
+        .set_volumes(&[
+            absorbing_slab(-0.5, 0., 8., 9.),
+            absorbing_slab(0., 0.5, 0.25, 0.5),
+            absorbing_slab(0.5, 1., 1.25, 1.75),
+        ])
+        .unwrap();
+    let camera = Camera {
+        projection: 1,
+        world_matrix: Mat4::look_at_rh(Vec3::Y * 0.75, Vec3::ZERO, Vec3::NEG_Z)
+            .inverse()
+            .to_cols_array(),
+        ..Default::default()
+    };
+    scene.set_default_camera(Some(camera));
+    (scene, camera)
+}
+
+#[test]
+#[ignore = "requires a hardware ray query GPU"]
+fn fog_attenuates_surface_caustics() {
+    let (scene, camera) = fog_caustic_scene();
+    for backend in [Backend::Software, Backend::Hardware] {
+        let engine = Engine::new(EngineOptions { backend }).unwrap();
+        engine.set_scene_object(&scene).unwrap();
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        for (light_tracing, photon_mapping) in [(true, false), (false, true), (true, true)] {
+            let render = Render::new(
+                &engine,
+                RenderSettings {
+                    size: RenderSize::Fixed {
+                        width: 48,
+                        height: 48,
+                    },
+                    bounces: 6,
+                    max_samples: 64,
+                    bevel: false,
+                    caustics: CausticSettings {
+                        light_tracing,
+                        photon_mapping,
+                        light_photons: 32768,
+                        photon_map_photons: 32768,
+                        photon_map_radius: 0.075,
+                    },
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            render.converge(ConvergeOptions::new(64)).unwrap();
+            assert_eq!(render.backend().unwrap().0, backend);
+            let image = render.read_pixels(PixelKind::Hdr).unwrap();
+            let mut energy = [0.; 4];
+            for (i, pixel) in image.data.chunks_exact(4).enumerate() {
+                assert!(pixel.iter().all(|v| v.is_finite()));
+                let x = i % 48;
+                if (3..9).contains(&(x % 12)) {
+                    energy[x / 12] += pixel[0] / (6. * 48.);
+                }
+            }
+            eprintln!("{backend:?} LT={light_tracing} PM={photon_mapping} fog columns {energy:?}");
+            assert!(energy[0] > 0.2);
+            for (value, expected) in energy[1..].iter().zip([0.5, 0.25, 1.]) {
+                assert!((value / energy[0] - expected).abs() < 0.055);
             }
         }
     }

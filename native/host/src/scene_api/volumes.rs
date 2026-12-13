@@ -62,8 +62,8 @@ impl SceneVolume {
 impl Scene {
     /// Replaces all fog boxes (default empty). Accepts up to eight. Invalid values
     /// leave the scene unchanged. Changes require a full scene update.
-    /// Active fog disables light tracing and photon mapping and requires
-    /// `radiance_cache_samples` to be zero.
+    /// Fog attenuates surface caustics from light tracing and photon mapping.
+    /// Active fog requires `radiance_cache_samples` to be zero.
     pub fn set_volumes(&mut self, boxes: &[SceneVolume]) -> Result<()> {
         if boxes.len() > LIMIT {
             return Err(invalid("Too many scene volumes"));

@@ -280,7 +280,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
     // Independently traced frame guides use the original PT scene bindings.
     // Their radiance estimate is separate from the merged beauty accumulation.
-    let effectiveFlags = frameInputs || constants.HAS_VOLUMES ? 0 : configuration.causticFlags;
+    let effectiveFlags = frameInputs ? 0 : configuration.causticFlags;
     if((effectiveFlags&6)&&hasStochasticCausticCaster(state.meshes,m=>!nativeGraphAffectsCausticCaster(m)&&isCausticSpecular(m)))effectiveFlags&=~6;
     const causticConfiguration={...configuration,causticFlags:effectiveFlags};
     const light=effectiveFlags?prepareNativeLightSampling(state.lights,state.table,state.emissive,state.environmentPower):undefined;

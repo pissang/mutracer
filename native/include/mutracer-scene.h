@@ -50,8 +50,8 @@ typedef struct mt_scene_header_v4 {
   uint32_t reserved_end[3];
 } mt_scene_header_v4;
 
-/* All values finite. Overlapping boxes add extinction. Active fog disables
- * light tracing and photon mapping and requires zero radiance cache samples. */
+/* All values finite. Overlapping boxes add extinction. Fog attenuates
+ * surface caustics and requires zero radiance cache samples. */
 typedef struct mt_volume {
   float min[3], max[3]; /* World bounds, min < max on each axis. */
   float color[3]; /* Single-scattering albedo in [0,1]. */
