@@ -44,6 +44,7 @@ fn defaults_match_the_browser_library() {
     assert!(settings.validate().is_ok());
     let display = DisplaySettings::default();
     assert_eq!(display.tone_mapping, ToneMapping::Agx);
+    assert_eq!(display.agx_contrast, 1.);
     assert_eq!(display.tone_mapping_exposure, 1.);
     assert_eq!((display.contrast, display.saturation), (1., 1.));
     assert_eq!((display.temperature, display.tint), (0., 0.));
@@ -249,6 +250,7 @@ fn rows_flip_to_top_first() {
 fn display_settings_map_to_the_shared_composition() {
     let settings = DisplaySettings {
         tone_mapping: ToneMapping::Reinhard,
+        agx_contrast: 1.4,
         tone_mapping_exposure: 2.,
         contrast: 1.5,
         saturation: 0.5,
@@ -259,6 +261,7 @@ fn display_settings_map_to_the_shared_composition() {
     };
     let composition = settings.composition();
     assert_eq!(composition.tone_mapping, 3);
+    assert_eq!(composition.agx_params(), [1., 1.]);
     assert_eq!(composition.output, 2);
     assert_eq!(composition.exposure, 2.);
     assert_eq!(composition.contrast, 1.5);

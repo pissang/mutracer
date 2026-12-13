@@ -6,6 +6,9 @@ mod effects;
 pub(crate) mod effects_tests;
 pub(crate) mod jnlm;
 mod oidn;
+mod settings;
+pub use settings::Settings;
+pub(crate) use settings::normalize_agx_contrast;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Metadata {
     has_catcher: bool,
@@ -42,52 +45,6 @@ impl Metadata {
     }
 }
 
-/// Display-only settings. Tone modes: AgX/ACES/Cineon/Reinhard/Linear (0–4).
-/// Output modes: final/normal/albedo/shadow/shadow-catcher (0–4). Shadow aliases
-/// final; shadow-catcher shows the raw mask. Exposure is a linear multiplier.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Settings {
-    pub tone_mapping: u32,
-    pub exposure: f32,
-    pub contrast: f32,
-    pub saturation: f32,
-    pub temperature: f32,
-    pub tint: f32,
-    pub output: u32,
-    pub preserve_alpha: bool,
-    /// Vignette strength in 0..1. Default 0.
-    pub vignette: f32,
-    /// Nonnegative bloom intensity; 0 disables it. Default 0.
-    pub bloom_intensity: f32,
-    /// Nonnegative bloom luminance threshold. Default 1.
-    pub bloom_threshold: f32,
-    /// Bloom radius in 0..1. Default 0.6.
-    pub bloom_radius: f32,
-    /// Nonnegative linear RGB shadow-catcher color. Default black.
-    pub shadow_catcher_color: [f32; 3],
-    /// Shadow-catcher opacity in 0..1. Default 1.
-    pub shadow_catcher_alpha: f32,
-}
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            tone_mapping: 0,
-            exposure: 1.,
-            contrast: 1.,
-            saturation: 1.,
-            temperature: 0.,
-            tint: 0.,
-            output: 0,
-            preserve_alpha: true,
-            vignette: 0.,
-            bloom_intensity: 0.,
-            bloom_threshold: 1.,
-            bloom_radius: 0.6,
-            shadow_catcher_color: [0.; 3],
-            shadow_catcher_alpha: 1.,
-        }
-    }
-}
 // Composition depends on coverage and catcher layers as well as filtered color.
 // Freeze them together so later captures cannot change a retained result.
 struct Denoised {
@@ -193,7 +150,7 @@ impl Display {
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -752,6 +709,7 @@ impl Display {
             .shown(settings)
             .map(|_| self.shown_group(target, settings));
         let group = retained_group.as_ref().unwrap_or(group);
+        let agx = settings.agx_params();
         let bytes: Vec<_> = bytemuck::cast_slice(&[
             self.size[0],
             self.size[1],
@@ -765,6 +723,8 @@ impl Display {
             settings.saturation.to_bits(),
             settings.temperature.to_bits(),
             settings.tint.to_bits(),
+            agx[0].to_bits(),
+            agx[1].to_bits(),
         ])
         .to_vec();
         self.gpu.queue.write_buffer(&self.params, 0, &bytes);

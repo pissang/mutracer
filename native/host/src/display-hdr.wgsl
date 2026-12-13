@@ -2,7 +2,7 @@
 struct Params {
   size: vec2u, samples: f32, exposure: f32,
   toneMode: u32, outputKind: u32, flags: u32, originalSamples: f32,
-  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec4u
+  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec2u, agx: vec2f
 }
 struct ShadowCatcherAccumulation { mask: vec4f, background: vec4f, moments: vec4f }
 @group(0) @binding(0) var<storage, read> filtered: array<vec4f>;
@@ -16,6 +16,7 @@ struct ShadowCatcherAccumulation { mask: vec4f, background: vec4f, moments: vec4
 @group(0) @binding(8) var normalizedImage: texture_storage_2d<rgba32float, write>;
 var<private> toneMappingParams: vec4f;
 var<private> colorGradingParams: vec4f;
+var<private> agxParams: vec2f;
 
 
 fn linearToneMapping(color: vec3f) -> vec3f {
@@ -48,39 +49,55 @@ fn acesToneMapping(inputColor: vec3f) -> vec3f {
   let color = inputMatrix * (inputColor / 0.6);
   return clamp(outputMatrix * rrtAndOdtFit(color), vec3f(0.0), vec3f(1.0));
 }
-fn agxDefaultContrastApprox(value: vec3f) -> vec3f {
-  let value2 = value * value;
-  let value4 = value2 * value2;
-  return 15.5 * value4 * value2 - 40.14 * value4 * value
-    + 31.96 * value4 - 6.868 * value2 * value
-    + 0.4298 * value2 + 0.1191 * value - 0.00232;
-}
 fn agxToneMapping(inputColor: vec3f) -> vec3f {
-  let linearRec2020ToLinearSrgb = mat3x3f(
-    vec3f(1.6605, -0.1246, -0.0182),
-    vec3f(-0.5876, 1.1329, -0.1006),
-    vec3f(-0.0728, -0.0083, 1.1187)
-  );
-  let linearSrgbToLinearRec2020 = mat3x3f(
-    vec3f(0.6274, 0.0691, 0.0164),
-    vec3f(0.3293, 0.9195, 0.0880),
-    vec3f(0.0433, 0.0113, 0.8956)
-  );
-  let insetMatrix = mat3x3f(
-    vec3f(0.856627153315983, 0.137318972929847, 0.11189821299995),
-    vec3f(0.0951212405381588, 0.761241990602591, 0.0767994186031903),
-    vec3f(0.0482516061458583, 0.101439036467562, 0.811302368396859)
-  );
-  let outsetMatrix = mat3x3f(
-    vec3f(1.1271005818144368, -0.1413297634984383, -0.14132976349843826),
-    vec3f(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
-    vec3f(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405)
-  );
-  var color = insetMatrix * (linearSrgbToLinearRec2020 * inputColor);
-  color = clamp((log2(max(color, vec3f(1e-10))) + 12.47393) / 16.5, vec3f(0.0), vec3f(1.0));
-  color = outsetMatrix * agxDefaultContrastApprox(color);
-  color = pow(max(color, vec3f(0.0)), vec3f(2.2));
-  return clamp(linearRec2020ToLinearSrgb * color, vec3f(0.0), vec3f(1.0));
+  // Linear Rec.709 to inset Rec.2020. Grade in stops relative to middle gray.
+  let inset = mat3x3f(
+    vec3f(0.54481474, 0.14041692, 0.08881043),
+    vec3f(0.37378741, 0.75413757, 0.17887179),
+    vec3f(0.08139784, 0.10544543, 0.73231777)
+  ) * inputColor;
+  let stops = log2(clamp(inset / 0.18, vec3f(0.0009765625), vec3f(32768)));
+  let neutral = vec3f(dot(stops, vec3f(0.2126, 0.7152, 0.0722)));
+  let graded = exp2(mix(neutral, stops, agxParams.y) * agxParams.x);
+
+  // Contrast can push a Rec.2020 channel below zero. The inset preserves
+  // white, so the neutral offset and luminance scale apply directly to graded.
+  let wide = mat3x3f(
+    vec3f(1.19744108, -0.19647463, -0.14655742),
+    vec3f(-0.14426151, 1.35409513, -0.10828406),
+    vec3f(-0.05317956, -0.15762051, 1.25484148)
+  ) * graded;
+  let lift = max(0.0, -min(wide.r, min(wide.g, wide.b)));
+  let luminance = dot(graded, vec3f(0.18082768, 0.75734235, 0.06182997));
+  let color = (graded + vec3f(lift)) * ((luminance + 0.5 * lift) / (luminance + lift));
+
+  // Both sides of the sigmoid share the tangent at middle gray.
+  let t = log2(color) * 0.14545454545454545;
+  let k = mix(vec3f(2.3504381258315488), vec3f(1.6533328783910237), step(vec3f(0.0), t));
+  let denominator = pow(vec3f(1.0) + k * abs(t) * sqrt(abs(t)), vec3f(2.0 / 3.0));
+  let formed = pow(max(vec3f(0.4894370895738783) + t / denominator, vec3f(0.0)), vec3f(2.4));
+
+  // A monotone curve preserves channel order. Remapping the input to the
+  // new range mixes hue within that same HSV sector without converting to HSV.
+  let low = min(graded.r, min(graded.g, graded.b));
+  let span = max(graded.r, max(graded.g, graded.b)) - low;
+  let black = min(formed.r, min(formed.g, formed.b));
+  let rangeOut = max(formed.r, max(formed.g, formed.b)) - black;
+  let originalHue = vec3f(black) + (graded - vec3f(low)) * (rangeOut / max(span, 1e-14));
+
+  // Combined outset and Rec.2020 to Rec.709, then compensate negative RGB.
+  let rgb = mat3x3f(
+    vec3f(1.96489400, -0.29930907, -0.16435643),
+    vec3f(-0.85600789, 1.32639187, -0.23820740),
+    vec3f(-0.10888611, -0.02708280, 1.40256383)
+  ) * mix(originalHue, formed, 0.4);
+  let offset = max(0.0, -min(rgb.r, min(rgb.g, rgb.b)));
+  // Fade the opponent-luminance correction toward white.
+  let y = max(0.0, dot(rgb, vec3f(0.21035243, 0.64979105, 0.13985651)));
+  let raised = y + offset;
+  let before = y + raised * (1.0 - pow(min(y, 1.0), 0.08));
+  let after = raised * (2.0 - pow(min(raised, 1.0), 0.08));
+  return clamp((rgb + vec3f(offset)) * (before / max(after, 1e-14)), vec3f(0.0), vec3f(1.0));
 }
 fn applyToneMapping(color: vec3f) -> vec3f {
   let toneMappingMode = i32(toneMappingParams.x);
@@ -171,6 +188,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let uv = vec2i(id.xy);
   toneMappingParams = vec4f(f32(params.toneMode), params.effects.x, 0.0, 0.0);
   colorGradingParams = params.grading;
+  agxParams = params.agx;
   let bloomIntensity = params.effects.y;
   let exposure = params.exposure;
   let hdrOutputEnabled = 1.0;

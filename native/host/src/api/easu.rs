@@ -73,7 +73,7 @@ pub struct EasuPass {
     guides: Option<[wgpu::Texture; 2]>,
     guide_key: Option<(Vec<wgpu::Texture>, [u64; 3])>,
     tone: Option<wgpu::Texture>,
-    tone_key: Option<[u32; 8]>,
+    tone_key: Option<([u32; 4], [u32; 4], [u32; 2])>,
     /// Slope and intercept of the local albedo-radiance fit at the input size.
     fit: Option<[wgpu::Texture; 2]>,
 }
@@ -230,8 +230,12 @@ impl EasuPass {
                 settings.temperature,
                 settings.tint,
             ];
-            let tone_key: [u32; 8] =
-                std::array::from_fn(|i| if i < 4 { tone[i] } else { grading[i - 4] }.to_bits());
+            let agx = settings.composition().agx_params();
+            let tone_key = (
+                tone.map(f32::to_bits),
+                grading.map(f32::to_bits),
+                agx.map(f32::to_bits),
+            );
             let table = self
                 .tone
                 .get_or_insert_with(|| {
@@ -253,7 +257,11 @@ impl EasuPass {
                 let group = bind(
                     device,
                     &pipeline,
-                    &[(0, uniform(tone)), (1, uniform(grading))],
+                    &[
+                        (0, uniform(tone)),
+                        (1, uniform(grading)),
+                        (2, uniform([agx[0], agx[1], 0., 0.])),
+                    ],
                 );
                 let encoder =
                     cache.get_or_insert_with(|| device.create_command_encoder(&Default::default()));

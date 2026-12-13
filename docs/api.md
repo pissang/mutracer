@@ -361,8 +361,8 @@ semantics are documented in [Custom denoisers](./denoising.md#custom-denoisers).
 
 ### AgX contrast
 
-On WebGPU and WebGL 2, the default `agx` tone mapper approximates Blender’s
-AgX sRGB view. The result differs from Three.js and native MuTracer.
+The default `agx` tone mapper approximates Blender’s AgX sRGB view.
+The result differs from Three.js.
 
 ```ts
 engine.display.toneMapping = 'agx';
@@ -371,7 +371,7 @@ engine.display.present(render);
 ```
 
 Raise `agxContrast` for deeper shadows and brighter highlights around 18% gray.
-It acts in log space after the general `contrast` and `saturation` controls.
+It applies after the general `contrast` and `saturation` controls.
 
 Blender’s seven contrast settings, from Very Low to Very High, correspond to
 `0.7`, `0.8`, `0.9`, `1` (Base), `1.2`, `1.4` and `1.57`. Saturation compensation

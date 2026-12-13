@@ -80,14 +80,14 @@ describe('viewer URL settings', () => {
     expect(readURLSettings('?agxContrast=NaN&toneMapping=agx-blender', '#agxContrast=2.1')).toEqual({});
   });
 
-  it('ignores Web contrast in the native viewer', async () => {
+  it('preserves AgX contrast in native viewer links', async () => {
     vi.stubEnv('MODE', 'native');
     try {
       vi.stubGlobal('location', new URL('https://viewer.example.com/?agxContrast=1.4'));
       const {useViewer, writeHash} = await import('../src/store');
-      expect(useViewer.getState().settings.agxContrast).toBe(1);
+      expect(useViewer.getState().settings.agxContrast).toBe(1.4);
       writeHash(useViewer.getState().settings, null);
-      expect(location.href).not.toContain('agxContrast');
+      expect(readURLSettings().agxContrast).toBe(1.4);
     } finally { vi.unstubAllEnvs(); }
   });
 

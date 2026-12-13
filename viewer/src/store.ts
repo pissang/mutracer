@@ -1,4 +1,4 @@
-import { AGX_CONTRAST_RANGE, supportsAgXContrast, toneMappingValues } from './toneMapping';
+import { AGX_CONTRAST_RANGE, toneMappingValues } from './toneMapping';
 import type {NativeCapabilities} from './engine/nativeCapabilities';
 import { create } from 'zustand';
 import { DEFAULT_JNLM_OPTIONS } from '@meimu/mutracer';
@@ -379,7 +379,7 @@ export function writeHash(settings: Settings, modelPreset: string | null) {
   for (const key of ['agxLook', 'agxSaturation', 'agxSlope', 'agxPower']) search.delete(key);
   for (const key of URL_SETTINGS_FIELDS) {
     // Keep explicit defaults so they still override the recipient's preferences.
-    const active = key !== 'agxContrast' || (supportsAgXContrast && settings.toneMapping === 'agx');
+    const active = key !== 'agxContrast' || settings.toneMapping === 'agx';
     if (active && (settings[key] !== DEFAULT_SETTINGS[key] || search.has(key) || previous.has(key))) {
       params.set(key, String(settings[key]));
     }
@@ -421,7 +421,7 @@ function validateSettings(settings: Settings): Settings {
     skyTime: number('skyTime', SKY_TIME_RANGE[0], SKY_TIME_RANGE[1]),
     studioAmbientColor: /^#[0-9a-f]{6}$/i.test(settings.studioAmbientColor) ? settings.studioAmbientColor : DEFAULT_SETTINGS.studioAmbientColor,
     toneMapping: toneMappingValues.includes(settings.toneMapping) ? settings.toneMapping : 'agx',
-    agxContrast: supportsAgXContrast ? number('agxContrast', ...AGX_CONTRAST_RANGE) : 1,
+    agxContrast: number('agxContrast', ...AGX_CONTRAST_RANGE),
     hdrOutputEnabled: settings.hdrOutputEnabled === true,
     radianceCache: typeof settings.radianceCache === 'boolean' ? settings.radianceCache : DEFAULT_SETTINGS.radianceCache,
     fStop: settings.fStop > 0 ? number('fStop', 0.5, 64) : 0,

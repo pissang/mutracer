@@ -236,9 +236,8 @@ impl Effects {
         words.extend([
             u32::from(display.shown_metadata(settings).has_catcher),
             u32::from(display.using_denoised),
-            0,
-            0,
         ]);
+        words.extend(settings.agx_params().map(f32::to_bits));
         if let Some(window) = display.window {
             words.extend(
                 window

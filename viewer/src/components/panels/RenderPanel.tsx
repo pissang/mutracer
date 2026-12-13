@@ -1,4 +1,4 @@
-import { AGX_CONTRAST_RANGE, supportsAgXContrast, toneMappingOptions } from '../../toneMapping';
+import { AGX_CONTRAST_RANGE, toneMappingOptions } from '../../toneMapping';
 import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { MAX_PATH_EVENTS_WEBGL, MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
@@ -173,7 +173,7 @@ export function RenderPanel() {
           options={toneMappingOptions}
           onChange={(v) => update({ toneMapping: v })}
         />
-        {supportsAgXContrast && !native && s.toneMapping === 'agx' && (webgl || !s.hdrOutputEnabled) && (
+        {s.toneMapping === 'agx' && (webgl || !s.hdrOutputEnabled) && (
           <Scrub label="AgX contrast" title="Adjust contrast around 18% gray" value={s.agxContrast}
             min={AGX_CONTRAST_RANGE[0]} max={AGX_CONTRAST_RANGE[1]} step={0.01}
             onChange={agxContrast => update({ agxContrast })} />

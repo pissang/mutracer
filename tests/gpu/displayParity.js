@@ -64,7 +64,7 @@ window.runBenchmark=async()=>{
   pipeline.releaseTarget(target);
  }
  if(errors.length)throw Error(errors.slice(0,2).join(' '));
- await checkAgX(pipeline, accumulation(false), table.webAgX, save);
+ await checkAgX(pipeline, accumulation(false), table.agx, save);
  if(device)await device.queue.onSubmittedWorkDone();
  if(errors.length)throw Error(errors.join('\n'));if(renderer?.gl.getError())throw Error('WebGL error');
  return {passed:true,backend,cases:records.length};

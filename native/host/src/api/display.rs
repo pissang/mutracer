@@ -108,6 +108,8 @@ impl AovDisplayOptions {
 pub struct DisplaySettings {
     /// Default [`ToneMapping::Agx`].
     pub tone_mapping: ToneMapping,
+    /// SDR AgX contrast around 18% gray. Clamped to 0.5–2. Default and non-finite fallback 1.
+    pub agx_contrast: f32,
     /// Linear exposure multiplier. Default 1.
     pub tone_mapping_exposure: f32,
     /// Contrast multiplier. Default 1.
@@ -143,6 +145,7 @@ impl Default for DisplaySettings {
     fn default() -> Self {
         Self {
             tone_mapping: ToneMapping::Agx,
+            agx_contrast: 1.,
             tone_mapping_exposure: 1.,
             contrast: 1.,
             saturation: 1.,
@@ -198,9 +201,14 @@ impl DisplaySettings {
         }
         Ok(())
     }
-    pub(super) fn composition(&self) -> crate::display::Settings {
+    pub(crate) fn composition(&self) -> crate::display::Settings {
         crate::display::Settings {
             tone_mapping: self.tone_mapping as u32,
+            agx_contrast: if self.tone_mapping == ToneMapping::Agx {
+                self.agx_contrast
+            } else {
+                1.
+            },
             exposure: self.tone_mapping_exposure,
             contrast: self.contrast,
             saturation: self.saturation,
@@ -416,7 +424,8 @@ impl Display {
     /// Validates the settings and uses them from the next presentation or export,
     /// without restarting accumulation. Changing HDR output inside a display pass
     /// is rejected.
-    pub fn set_settings(&self, settings: DisplaySettings) -> Result<()> {
+    pub fn set_settings(&self, mut settings: DisplaySettings) -> Result<()> {
+        settings.agx_contrast = crate::display::normalize_agx_contrast(settings.agx_contrast);
         settings.validate()?;
         let mut state = self.engine.live()?;
         if state.display.processing

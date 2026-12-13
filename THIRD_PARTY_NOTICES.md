@@ -216,7 +216,7 @@ See `LICENSES/MaterialX-Apache-2.0.txt` and `LICENSES/MaterialX-OSL-BSD-3-Clause
 
 ## AgX references
 
-MuTracer’s Web AgX is an independent implementation of the continuous
+MuTracer’s AgX is an independent implementation of the continuous
 color transform. The contrast settings and numerical parameters follow
 [Blender 5.2’s OpenColorIO configuration](https://github.com/blender/blender/blob/v5.2.0/release/datafiles/colormanagement/config.ocio)
 and [Eary Chow’s AgX generation scripts](https://github.com/EaryChow/AgX_LUT_Gen/tree/8485072ffe81d67be10b87dd7e2dc2e73e1d9d3a),

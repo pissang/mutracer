@@ -84,7 +84,7 @@ fn decode(@builtin(global_invocation_id) id: vec3u) {
 }
 
 import {nativeDisplayEffectsShader} from './display-shader.js';
-import {composeDefine, createCompositeDenoiseDisplayMain, hdrResolveWGSL} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
+import {linearToSrgbDefine, createCompositeDenoiseDisplayMain, hdrResolveWGSL} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
 const nativeOidnNormalizeShader = `// Generated native bindings around the shared HDR resolve equations.
 ${hdrResolveWGSL}
 ${oidnHighlightWGSL}
@@ -189,9 +189,7 @@ fn collect(@builtin(global_invocation_id) id: vec3u) {
 @group(0) @binding(0) var<storage, read> filtered: array<vec4f>;
 @group(0) @binding(1) var outputImage: texture_storage_2d<rgba8unorm, write>;
 @group(0) @binding(2) var<uniform> params: Params;
-var<private> toneMappingParams: vec4f;
-var<private> colorGradingParams: vec4f;
-${composeDefine}
+${linearToSrgbDefine}
 fn load_colorTex(uv: vec2i, level: i32) -> vec4f { return filtered[u32(uv.y) * params.size.x + u32(uv.x)]; }
 fn load_composedTex(uv: vec2i, level: i32) -> vec4f { return load_colorTex(uv, level); }
 struct FSOutput { color: vec4f }

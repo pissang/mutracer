@@ -3,7 +3,7 @@ import {makeWGPURenderTargets} from '/src/renderer/WGPURenderingPipeline.ts';
 import {initOpenPbrEnergyLut} from '/src/renderer/openPbrEnergyLut.browser.ts';
 import displayOrder from '/tests/fixtures/display-order.json';
 import{loadDenoiser}from'/node_modules/oidn-webgpu/dist/oidn.js';
-import{composeDefine,createComposeMain,compositeDenoiseOutputMain,createCompositeDenoiseDisplayMain}from'/src/renderer/wgsl/compose.frag.wgsl.ts';
+import{composeDefine,linearToSrgbDefine,createComposeMain,compositeDenoiseOutputMain,createCompositeDenoiseDisplayMain}from'/src/renderer/wgsl/compose.frag.wgsl.ts';
 const root=new URLSearchParams(location.search).get('input');
 const save=(name,body)=>fetch('/evidence/frozen-'+name,{method:'POST',body});
 async function run(){
@@ -14,7 +14,7 @@ async function run(){
  const raw=upload(images[0]),albedo=upload(images[1]),normal=upload(Float32Array.from(images[2],(x,i)=>i%4<3?x*.5+.5:x)),linear=upload(new Float32Array(images[0].length)),encoded=upload(new Float32Array(images[0].length)),guide=upload(new Float32Array(images[0].length));
  const read=async b=>{const t=device.createBuffer({size:bytes,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});const e=device.createCommandEncoder();e.copyBufferToBuffer(b,0,t,0,bytes);device.queue.submit([e.finish()]);await t.mapAsync(GPUMapMode.READ);const a=new Float32Array(t.getMappedRange().slice(0));t.unmap();t.destroy();return a;};
 
- const prefix=`var<private> toneMappingParams:vec4f;var<private> colorGradingParams:vec4f;${composeDefine}
+ const prefix=`const agxParams=vec2f(1.0);var<private> toneMappingParams:vec4f;var<private> colorGradingParams:vec4f;${composeDefine}
 fn indexOf(p:vec2i)->u32{return u32(p.y)*827u+u32(p.x);}
 fn colorTexRegion()->vec2u{return vec2u(827,767);}
 fn load_colorTex(p:vec2i,l:i32)->vec4f{return inputColor[indexOf(p)];}
@@ -38,7 +38,7 @@ let i=id.y*827u+id.x;outputColor[i]=output.denoiseColor;outputEncoded[i]=output.
  await save('input.f32',await read(linear));await save('albedo.f32',await read(guide));await save('normal.f32',await read(normal));
  const {output:filtered,stats}=await network.denoise({color:{data:linear,width:size[0],height:size[1]},albedo:{data:guide,width:size[0],height:size[1]},normal:{data:normal,width:size[0],height:size[1]}});actual.push('Denoise:DisplayLinear');
  const values=await read(filtered.data);await save('filtered.f32',values);
- const output=upload(new Float32Array(images[0].length));const encodeCode=`@group(0)@binding(0)var<storage,read>color:array<vec4f>;@group(0)@binding(1)var<storage,read>composed:array<vec4f>;@group(0)@binding(2)var<storage,read_write>result:array<vec4f>;var<private> toneMappingParams:vec4f;var<private> colorGradingParams:vec4f;${composeDefine}
+ const output=upload(new Float32Array(images[0].length));const encodeCode=`@group(0)@binding(0)var<storage,read>color:array<vec4f>;@group(0)@binding(1)var<storage,read>composed:array<vec4f>;@group(0)@binding(2)var<storage,read_write>result:array<vec4f>;${linearToSrgbDefine}
 fn load_colorTex(p:vec2i,l:i32)->vec4f{return color[u32(p.y)*827u+u32(p.x)];}fn load_composedTex(p:vec2i,l:i32)->vec4f{return composed[u32(p.y)*827u+u32(p.x)];}struct Output{color:vec4f}
 @compute @workgroup_size(8,8)fn main(@builtin(global_invocation_id)id:vec3u){if(any(id.xy>=vec2u(827,767))){return;}let uv=vec2i(id.xy);let denoisedAlpha=0.;var output:Output;${createCompositeDenoiseDisplayMain()}result[id.y*827u+id.x]=output.color;}`;
  const encodePipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module:device.createShaderModule({code:encodeCode}),entryPoint:'main'}});

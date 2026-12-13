@@ -28,6 +28,7 @@ export async function checkShadowCatcherLayers(device: GPUDevice) {
       {label: 'exposure', type: 'f32', data: 1},
       {label: 'toneMappingParams', type: 'vec2f', data: [4, 0]},
       {label: 'hdrOutputEnabled', type: 'f32', data: 0},
+      {label: 'agxParams', type: 'vec2f', data: [1, 1]},
       {label: 'colorGradingParams', type: 'vec4f', data: [1, 1, 0, 0]},
       {label: 'flatBackgroundColor', type: 'vec4f', data: [0, 0, 0, 1]},
       {label: 'shadowCatcherColor', type: 'vec3f', data: [0, 0, 0]},

@@ -19,7 +19,7 @@ export async function checkAgX(pipeline, input, {stops, colors, pureLevels, refe
     target._displayParity().load(input);
     const rows = new Uint8Array(references.length * patches.length * 4);
     const errors = [];
-    for (const [index, {contrast, gray, webRgbCmy}] of references.entries()) {
+    for (const [index, {contrast, gray, rgbCmy}] of references.entries()) {
       target.setToneMappingParams(contrast === 1 ? {} : {agxContrast: contrast});
       target.drawPostProcess();
       target.present();
@@ -28,8 +28,8 @@ export async function checkAgX(pipeline, input, {stops, colors, pureLevels, refe
       const row = Uint8Array.from(data.subarray(0, patches.length * 4), x => Math.round(x * 255));
       rows.set(row, index * row.length);
       const error = Math.max(...gray.flatMap((v, i) => [0, 1, 2].map(c => Math.abs(row[i * 4 + c] - v))));
-      // Check the continuous Web transform at unit RGB and CMY separately from the Blender ramp.
-      const colorError = Math.max(...webRgbCmy.flatMap((rgb, i) =>
+      // Check the continuous transform at unit RGB and CMY separately from the Blender ramp.
+      const colorError = Math.max(...rgbCmy.flatMap((rgb, i) =>
         rgb.map((v, c) => Math.abs(row[(unitStart + i) * 4 + c] - v))));
       if (colorError > 2) errors.push('AgX contrast ' + contrast + ' RGB/CMY error ' + colorError);
       if (error > 2) errors.push('AgX contrast ' + contrast + ' ramp error ' + error + ': ' + row);

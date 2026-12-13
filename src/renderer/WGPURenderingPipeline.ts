@@ -30,7 +30,7 @@ import WGPURayTracePass from './WGPURayTracePass.js';
 import type {MaterialTextureSelection} from './wgpuBindless.js';
 import {
   createComposeMain,
-  webComposeDefine,
+  composeDefine,
   compositeDenoiseOutputMain,
   compositeDenoiseDisplayMain,
   linearToSrgbDefine
@@ -274,7 +274,7 @@ output.color = color;
   const getComposePass = (regional: boolean) => scratch.get(regional ? 'composePassRegion' : 'composePass', () => new WGPUFullQuadPass('compose', device, {
     textureWillBeRead: true,
     fsMain: createComposeMain('srgb', regional, {temporalCoverage: true, toneLayout: 'packed'}) + compositeDenoiseOutputMain,
-    fsDefine: webComposeDefine,
+    fsDefine: composeDefine,
     uniforms: [
       ...(regional ? [{label: 'rasterWindow', type: 'vec4f' as const, data: [0, 0, 0, 0]}] : []),
       {label: 'toneMappingParams', type: 'vec4f', data: packedTone()},

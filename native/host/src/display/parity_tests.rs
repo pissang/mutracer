@@ -229,3 +229,57 @@ fn display_parity_hdr_retains_completed_display_linear_result() {
         }
     }
 }
+
+#[test]
+#[ignore = "real GPU AgX chart"]
+fn display_parity_agx() {
+    let gpu = GpuDevice::with_backend(0).unwrap();
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/display-order.json"
+    ))
+    .unwrap();
+    let chart = &table["agx"];
+    let mut pixels = Vec::new();
+    for stop in chart["stops"].as_array().unwrap() {
+        let x = stop.as_f64().unwrap().exp2();
+        pixels.push([x, x, x, 1.]);
+    }
+    for color in chart["colors"].as_array().unwrap() {
+        let [r, g, b]: [f64; 3] = serde_json::from_value(color.clone()).unwrap();
+        pixels.push([r, g, b, 1.]);
+    }
+    for level in chart["pureLevels"].as_array().unwrap() {
+        let x = level.as_f64().unwrap();
+        pixels.extend([
+            [x, 0., 0., 1.],
+            [0., x, 0., 1.],
+            [0., 0., x, 1.],
+            [0., x, x, 1.],
+            [x, 0., x, 1.],
+            [x, x, 0., 1.],
+        ]);
+    }
+    let mut display = snapshot(&gpu, [pixels.len() as u32, 1], 32, &pixels);
+    let linear = display.read_linear().unwrap();
+    let mut rows = Vec::new();
+    for row in chart["references"].as_array().unwrap() {
+        let settings = crate::api::DisplaySettings {
+            agx_contrast: row["contrast"].as_f64().unwrap() as f32,
+            ..Default::default()
+        }
+        .composition();
+        display.compose_inner(&settings, false).unwrap();
+        let bytes = display.read_texture().unwrap();
+        // An opaque chart over a flat background also exercises the effects uniforms.
+        display.metadata.flat_background = [0., 0., 0., 1.];
+        display.compose_inner(&settings, false).unwrap();
+        assert_eq!(display.read_texture().unwrap(), bytes);
+        display.metadata.flat_background = [0.; 4];
+        rows.extend(bytes);
+    }
+    assert_eq!(display.read_linear().unwrap(), linear);
+    if let Some(root) = std::env::var_os("MUTRACER_PARITY_OUTPUT") {
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(std::path::Path::new(&root).join("native-agx.rgba8"), rows).unwrap();
+    }
+}

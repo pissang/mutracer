@@ -32,7 +32,11 @@ frame index, seed, sample count and offset.
 
 Set `output.display.toneMapping` and `toneMappingExposure` to use the browser
 tone-mapping name and a nonnegative linear exposure multiplier. A multiplier
-of 2 doubles the exposure. The schema marks compatible older spellings as
+of 2 doubles the exposure. For AgX, set `output.display.agxContrast` to a
+number or a keyframe track. See [AgX contrast](../../../docs/api.md#agx-contrast)
+for the Blender settings.
+
+The schema marks compatible older spellings as
 deprecated, and `validate` reports the replacement for each one.
 
 Use `denoise: "none"` for raw frames and `"oidn"` for the bundled Standard

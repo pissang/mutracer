@@ -1,4 +1,4 @@
-"""Compare saved Web charts to a local Blender config with PyOpenColorIO.
+"""Compare saved Web and native charts to a local Blender config with PyOpenColorIO.
 
 After npm run test:parity, run
 python scripts/agx-reference.py /path/to/colormanagement/config.ocio [.cache/display-parity]
@@ -54,8 +54,10 @@ def main():
     names = {0.7: "Very Low", 0.8: "Low", 0.9: "Medium Low", 1: "Base",
              1.2: "Medium High", 1.4: "High", 1.57: "Very High"}
     results = {}
-    for backend in ("webgpu", "webgl"):
-        chart = json.loads((args.evidence / f"{backend}-agx.json").read_text())
+    chart = json.loads((args.evidence / "webgpu-agx.json").read_text())
+    for backend in ("webgpu", "webgl", "native"):
+        if backend == "native" and not (args.evidence / "native-agx.rgba8").exists():
+            continue
         pixels = (args.evidence / f"{backend}-agx.rgba8").read_bytes()
         stride = 4 * len(chart["patches"])
         if len(pixels) != stride * len(chart["contrasts"]):

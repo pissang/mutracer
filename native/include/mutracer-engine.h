@@ -297,6 +297,13 @@ int32_t mt_display_set_size(mt_display display, uint32_t width, uint32_t height,
 int32_t mt_display_set_settings(mt_display display, const mt_display_settings *settings, char *error, size_t capacity);
 int32_t mt_display_get_settings(mt_display display, mt_display_settings *output, char *error, size_t capacity);
 
+/* SDR AgX contrast around 18% gray, clamped to 0.5–2. Default and non-finite
+ * fallback 1. Takes effect on the next presentation or export. Other tone
+ * mappers ignore it. mt_display_set_settings preserves this value. */
+int32_t mt_display_set_agx_contrast(mt_display display, float contrast, char *error, size_t capacity);
+/* Writes the stored contrast. Null output returns MT_ERROR_INVALID_ARGUMENT. */
+int32_t mt_display_get_agx_contrast(mt_display display, float *output, char *error, size_t capacity);
+
 /* Edge-adaptive display upscale (AMD FidelityFX FSR 1 EASU) without
  * sharpening, shared with the browser library. Initialize with
  * mt_upscale_options_default. */

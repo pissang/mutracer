@@ -41,6 +41,15 @@ fn tracks_reject_duplicate_times_and_mixed_rotations_with_pointers() {
 }
 
 #[test]
+fn agx_contrast_defaults_and_interpolates() {
+    assert_eq!(Display::default().at(0.).agx_contrast, 1.);
+    let display: Display =
+        serde_json::from_str(r#"{"agxContrast":{"keys":[[0,0.5],[2,2]]}}"#).unwrap();
+    display.check(2., "/output/display").unwrap();
+    assert_eq!(display.at(1.).agx_contrast, 1.25);
+}
+
+#[test]
 fn display_accepts_zero_linear_exposure_and_rejects_duplicate_units() {
     let black: Display =
         serde_json::from_str(r#"{"toneMapping":"cineon","toneMappingExposure":0}"#).unwrap();

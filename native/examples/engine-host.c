@@ -297,6 +297,10 @@ int main(int argc, char **argv) {
     STATUS(mt_display_get_settings(display, &invalid, error, sizeof error), MT_ERROR_INVALID_ARGUMENT);
     REQUIRE(memcmp(&invalid, &untouched, sizeof invalid) == 0, "rejected display record unchanged");
   }
+  float agx_contrast;
+  OK(mt_display_get_agx_contrast(display, &agx_contrast, error, sizeof error));
+  REQUIRE(agx_contrast == 1.f, "default AgX contrast");
+  OK(mt_display_set_agx_contrast(display, 3.f, error, sizeof error));
   display_settings.vignette = 0.2f;
   display_settings.bloom_intensity = 0.1f;
   display_settings.shadow_catcher_color[0] = 0.25f;
@@ -304,6 +308,9 @@ int main(int argc, char **argv) {
   display_settings.tone_mapping = MT_TONE_MAPPING_REINHARD;
   display_settings.tone_mapping_exposure = 1.5f;
   OK(mt_display_set_settings(display, &display_settings, error, sizeof error));
+  OK(mt_display_get_agx_contrast(display, &agx_contrast, error, sizeof error));
+  REQUIRE(agx_contrast == 2.f, "display settings preserve clamped AgX contrast");
+  OK(mt_display_set_agx_contrast(display, 1.f, error, sizeof error));
   mt_display_settings settings_back = {.struct_size = sizeof settings_back};
   OK(mt_display_get_settings(display, &settings_back, error, sizeof error));
   REQUIRE(memcmp(&settings_back, &display_settings, sizeof display_settings) == 0, "display settings round trip");
@@ -429,7 +436,7 @@ int main(int argc, char **argv) {
   bad.width = 0;
   STATUS(mt_render_set_options(render, &bad, error, sizeof error), MT_ERROR_INVALID_ARGUMENT);
   STATUS(mt_render_read_pixels(render, MT_IMAGE_ID, NULL, 0, &written, error, sizeof error), MT_ERROR_INVALID_STATE);
-  STATUS(mt_render_read_pixels(render, 11, NULL, 0, &written, error, sizeof error), MT_ERROR_INVALID_ARGUMENT);
+  STATUS(mt_render_read_pixels(render, UINT32_MAX, NULL, 0, &written, error, sizeof error), MT_ERROR_INVALID_ARGUMENT);
   STATUS(mt_render_denoise_current(render, NULL, error, sizeof error), MT_ERROR_INVALID_STATE);
   STATUS(mt_engine_set_scene(engine, scene, 12, error, sizeof error), MT_ERROR_INVALID_ARGUMENT);
   STATUS(mt_render_set_fallback(render, render, error, sizeof error), MT_ERROR_INVALID_ARGUMENT);

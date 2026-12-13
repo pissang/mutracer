@@ -166,8 +166,7 @@ the setting's supported range. Colors use URL-encoded hex, for example
 
 With HDR output off, select **AgX** under **Render → Color** and adjust
 **AgX contrast**, or open `?toneMapping=agx&agxContrast=1.4`. Switching to
-another tone mapper removes `agxContrast` from the link. The native viewer
-ignores this setting.
+another tone mapper removes `agxContrast` from the link.
 
 `temporalPreview` reuses samples across camera and animation frames on WebGPU
 and Native. It applies to Final output with **Interactive preview** enabled.

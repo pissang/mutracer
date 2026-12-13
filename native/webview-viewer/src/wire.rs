@@ -219,6 +219,9 @@ pub fn display(v: &Value) -> Result<api::DisplaySettings> {
         Some("linear") => api::ToneMapping::Linear,
         _ => bail!("Unknown tone mapper"),
     };
+    if v.get("agxContrast").is_some() {
+        s.agx_contrast = n(v, "agxContrast")? as f32;
+    }
     s.tone_mapping_exposure = n(v, "toneMappingExposure")? as f32;
     s.contrast = n(v, "contrast")? as f32;
     s.saturation = n(v, "saturation")? as f32;

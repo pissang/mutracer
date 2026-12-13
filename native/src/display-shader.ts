@@ -5,7 +5,7 @@ export function nativeDisplayShader(): string {
 struct Params {
   size: vec2u, samples: f32, exposure: f32,
   toneMode: u32, outputKind: u32, flags: u32, originalSamples: f32,
-  grading: vec4f
+  grading: vec4f, agx: vec2f
 }
 @group(0) @binding(0) var<storage, read> accumulation: array<vec4f>;
 @group(0) @binding(1) var output: texture_storage_2d<rgba8unorm, write>;
@@ -15,11 +15,13 @@ struct Params {
 
 var<private> toneMappingParams: vec4f;
 var<private> colorGradingParams: vec4f;
+var<private> agxParams: vec2f;
 ${composeDefine}
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= params.size)) { return; }
   toneMappingParams = vec4f(f32(params.toneMode), 0.0, 0.0, 0.0);
   colorGradingParams = params.grading;
+  agxParams = params.agx;
   let index = (params.size.y - 1u - id.y) * params.size.x + id.x;
   let rgba = accumulation[index] / params.samples;
   var alpha = select(1.0, clamp(rgba.a, 0.0, 1.0), (params.flags & 1u) != 0u);
@@ -51,7 +53,7 @@ export function nativeDisplayEffectsShader(hdr = false, output: 'display' | 'lin
 struct Params {
   size: vec2u, samples: f32, exposure: f32,
   toneMode: u32, outputKind: u32, flags: u32, originalSamples: f32,
-  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec4u${region ? ', raster: vec4f' : ''}
+  grading: vec4f, effects: vec4f, catcher: vec4f, background: vec4f, scene: vec2u, agx: vec2f${region ? ', raster: vec4f' : ''}
 }
 struct ShadowCatcherAccumulation { mask: vec4f, background: vec4f, moments: vec4f }
 @group(0) @binding(0) var<storage, read> filtered: array<vec4f>;
@@ -65,6 +67,7 @@ struct ShadowCatcherAccumulation { mask: vec4f, background: vec4f, moments: vec4
 @group(0) @binding(8) var normalizedImage: texture_storage_2d<rgba32float, write>;
 var<private> toneMappingParams: vec4f;
 var<private> colorGradingParams: vec4f;
+var<private> agxParams: vec2f;
 ${composeDefine}
 fn indexOf(uv: vec2i) -> u32 { return (params.size.y - 1u - u32(uv.y)) * params.size.x + u32(uv.x); }
 fn colorTexRegion() -> vec2u { return params.size; }
@@ -123,6 +126,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let uv = vec2i(id.xy);
 ${region ? '  let rasterWindow = params.raster;\n' : ''}  toneMappingParams = vec4f(f32(params.toneMode), params.effects.x, 0.0, 0.0);
   colorGradingParams = params.grading;
+  agxParams = params.agx;
   let bloomIntensity = params.effects.y;
   let exposure = params.exposure;
   let hdrOutputEnabled = ${hdr ? '1.0' : '0.0'};

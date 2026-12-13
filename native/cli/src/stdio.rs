@@ -396,7 +396,7 @@ fn editable(pointer: &str) -> bool {
     match parts.as_slice() {
         ["", "camera", "fov" | "target" | "position" | "fStop" | "focusDistance" | "sensorHeight"]
         | ["", "camera", "orbit", "azimuth" | "elevation" | "distance"]
-        | ["", "output", "display", "exposure" | "toneMappingExposure"]
+        | ["", "output", "display", "exposure" | "toneMappingExposure" | "agxContrast"]
         | ["", "environment", "color" | "intensity" | "rotation"] => true,
         ["", "objects", n, "position" | "rotation" | "scale"]
         | ["", "objects", n, "animation", "time"]

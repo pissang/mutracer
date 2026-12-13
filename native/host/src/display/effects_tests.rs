@@ -495,12 +495,17 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
         ..Default::default()
     };
     let sdr = display.read_rgba(&settings).unwrap();
+    let base = read_half(&gpu, &display.compose_hdr(&settings).unwrap());
+    settings.agx_contrast = 1.4;
     let hdr = display.compose_hdr(&settings).unwrap();
+    assert_eq!(read_half(&gpu, &hdr), base);
     for pixel in read_half(&gpu, &hdr) {
         for (v, e) in pixel.into_iter().zip([8., 1., 0.5, 0.5]) {
             assert!((v - e).abs() < 0.01, "{v} != {e}");
         }
     }
+    assert_ne!(display.read_rgba(&settings).unwrap(), sdr);
+    settings.agx_contrast = 1.;
     assert_eq!(display.read_rgba(&settings).unwrap(), sdr);
     settings.contrast = 0.5;
     settings.vignette = 0.8;
@@ -560,7 +565,8 @@ fn hdr_display_preserves_extended_radiance_grading_bloom_and_coverage() {
     put(
         &gpu,
         display.shadow.as_ref().unwrap(),
-        &[8., 0., 0., 6., 0., 0., 0., 0., 0., 0., 0., 0.].repeat(48),
+        // Eight covered samples, six confirmed shadows out of eight eligible.
+        &[8., 0., 0., 0., 0., 0., 0., 0., 0., 0., 6., 8.].repeat(48),
     );
     display.metadata = Metadata {
         has_catcher: true,

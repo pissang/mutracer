@@ -5,7 +5,7 @@ export const toneModes = {agx: 0, aces: 1, cineon: 2, reinhard: 3, linear: 4} sa
 
 // Blender 5.2 config.ocio, AgX Log (contrast, saturation). Interpolate
 // between measured settings and hold the endpoint compensation outside them.
-const compensation = [
+export const compensation = [
   [.7, 1.15], [.8, 1.1], [.9, 1.05], [1, 1], [1.2, 1], [1.4, .95], [1.57, .9]
 ] as const;
 

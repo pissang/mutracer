@@ -26,37 +26,29 @@ if (!compareOnly) {
 }
 
 const results = [];
-const pair = ['webgpu', 'webgl'];
-const charts = pair.map(backend => resolve(out, backend + '-agx.rgba8'));
-if (compareOnly && !charts.some(existsSync) && !pair.some(b => existsSync(resolve(out, b + '-agx.json')))) {
-  console.log('[parity] SKIP web-agx: no AgX chart in archived evidence.');
-} else {
-  if (!charts.every(existsSync)) throw Error('Incomplete AgX evidence: expected both WebGPU and WebGL charts');
-  const [a, b] = charts.map(path => readFileSync(path));
-  if (!a.length || a.length !== b.length) throw Error('AgX image sizes differ');
-  const maxDifference = a.reduce((max, value, i) => Math.max(max, Math.abs(value - b[i])), 0);
-  const tolerance = 2;
-  const result = {case: 'web-agx', pair, maxDifference, tolerance, passed: maxDifference <= tolerance};
-  results.push(result);
-  console.log(result);
-}
-if (process.argv.includes('--browser-only')) process.exit(results.every(r => r.passed) ? 0 : 1);
+const browserOnly = process.argv.includes('--browser-only');
+const agxBackends = browserOnly ? ['webgpu', 'webgl'] : ['native', 'webgpu', 'webgl'];
+const archived = compareOnly && !agxBackends.some(b =>
+  existsSync(resolve(out, b + '-agx.rgba8')) || existsSync(resolve(out, b + '-agx.json')));
+if (archived) console.log('[parity] SKIP agx: no AgX chart in archived evidence.');
 const traces=[];
-for(const backend of ['native','webgpu','webgl']){
+if (!browserOnly) for(const backend of ['native','webgpu','webgl']){
  const rows=JSON.parse(readFileSync(resolve(out,backend+'-trace.json')));
  const expectedNames=table.cases.filter(r=>backend!=='webgl'||!r.hdr&&r.webgl!==false).map(r=>r.name);
  if(JSON.stringify(rows.map(r=>r.name))!==JSON.stringify(expectedNames))throw Error(backend+' scenario coverage differs');
  for(const row of table.cases)if(row[backend+'Trace']&&(!row[backend+'TraceExceptions']?.length||row[backend+'TraceExceptions'].some(name=>!table.exceptions[name])))throw Error('Trace override needs named exceptions: '+row.name);
  for(const row of rows){const expected=table.cases.find(r=>r.name===row.name);traces.push({backend,case:row.name,actual:row.trace,expected:expected[backend+'Trace']??expected.trace,passed:JSON.stringify(row.trace)===JSON.stringify(expected[backend+'Trace']??expected.trace)});}
 }
-// Shared SDR beauty cases use Reinhard until native and web AgX match.
-for(const row of table.cases){
- const names=row.hdr||row.webgl===false?['native','webgpu']:['native','webgpu','webgl'];
+const cases = browserOnly ? [] : [...table.cases];
+if (!archived) cases.push({name: 'agx'});
+for(const row of cases){
+ const names=row.name==='agx'?agxBackends:row.hdr||row.webgl===false?['native','webgpu']:['native','webgpu','webgl'];
  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
   const path=b=>resolve(out,b+'-'+row.name+(row.hdr?'.f32':'.rgba8'));
-  const a=readFileSync(path(names[i])),b=readFileSync(path(names[j]));if(a.length!==b.length)throw Error('Image sizes differ');
+  const a=readFileSync(path(names[i])),b=readFileSync(path(names[j]));if(!a.length||a.length!==b.length)throw Error('Image sizes differ');
   let max=0;for(let k=0;k<a.length;k+=row.hdr?4:1){const x=row.hdr?a.readFloatLE(k):a[k],y=row.hdr?b.readFloatLE(k):b[k];max=Math.max(max,row.hdr?Math.abs(x-y)/Math.max(1,Math.abs(x),Math.abs(y)):Math.abs(x-y));}
   const tolerance=row.tolerance??(row.hdr?.0015:2);results.push({case:row.name,pair:[names[i],names[j]],maxDifference:max,tolerance,passed:Number.isFinite(max)&&max<=tolerance});
  }
 }
+if (browserOnly) { console.log(results); process.exit(results.every(r => r.passed) ? 0 : 1); }
 const report={passed:results.every(r=>r.passed)&&traces.every(r=>r.passed),traces,exceptions:table.exceptions,results};writeFileSync(resolve(out,'comparison.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report,null,2));if(!report.passed)process.exitCode=1;
