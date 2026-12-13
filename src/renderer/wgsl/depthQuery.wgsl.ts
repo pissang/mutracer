@@ -38,7 +38,7 @@ fn depthQuery(@builtin(global_invocation_id) id: vec3u) {
       }
       return;
     }
-    continueAlpha(&ray, si);
+    ray = continueAlpha(ray, si);
   }
 }
 `;

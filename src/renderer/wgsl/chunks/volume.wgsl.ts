@@ -194,7 +194,7 @@ fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInterac
   bounceIndex = u32(*depth);
   let scattered = sampleScattering(si, material, prepared, path, vec3f(0.0), false);
   (*si).mediumAnisotropy = originalAnisotropy;
-  initRay(&(*path).ray, (*path).ray.o, scattered.direction);
+  (*path).ray = makeRay((*path).ray.o, scattered.direction);
   (*path).scatteringPdf = scattered.pdf; (*path).scatteringIsDelta = false;
   (*path).fromEye = false; (*path).isNextRefraction = false;
   *depth += 1;
@@ -218,7 +218,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
     intersectScene(queryRay, si, 0, false, false, layer == 0);
     ${materialCall('ma', '(*si)', materialHooks)}
     if (!(*si).hit || (*ma).alpha > 0.0 || !alphaCoverageMaterial((*ma).materialType, true)) { break; }
-    continueAlpha(&queryRay, *si);
+    queryRay = continueAlpha(queryRay, *si);
   }
 }
 `; }
@@ -295,7 +295,7 @@ ${sharePrefix ? '    }\n' : ''}    var winner = -1;
         split = true; coverage = clamp(ma.alpha, 0.0, 1.0);
         primarySi = si; primaryMa = ma;
         si.albedoSampled = false;
-        continueAlpha(&path.ray, si);
+        path.ray = continueAlpha(path.ray, si);
         first = false; resample = true;
         continue;
       }

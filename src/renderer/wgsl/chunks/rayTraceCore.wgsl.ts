@@ -224,9 +224,8 @@ struct Path {
 };
 // Keep the scattering ray fixed. Continue in increasing hit order, including
 // other surfaces at exactly the same distance, without a spatial offset.
-fn continueAlpha(ray: ptr<function, Ray>, si: SurfaceInteraction) {
-  (*ray).tMin = si.rayT;
-  (*ray).minOrder = si.sourceOrder;
+fn continueAlpha(ray: Ray, si: SurfaceInteraction) -> Ray {
+  return Ray(ray.o, si.rayT, ray.d, si.sourceOrder);
 }
 ${radianceOutputs ? `
 var<private> primarySpecularDirect: vec3f;
@@ -419,11 +418,13 @@ fn evaluateSpotEmissionMultiplier(light: Light, lightToSurface: vec3f) -> f32 {
 @group(2) @binding(2) var<${analyticLightStorage ? 'storage, read' : 'uniform'}> analyticLights: array<Light${analyticLightStorage ? '' : ', NUM_UNIFORM_LIGHTS'}>;
 // TODO uniform must be aligned to 16 bytes.
 
+// Passing a pointer to a nested Ray to a function is not portable to SPIR-V.
+fn makeRay(origin: vec3f, direction: vec3f) -> Ray {
+  return Ray(origin, 0.0, direction, -1);
+}
+
 fn initRay(ray: ptr<function, Ray>, origin: vec3f, direction: vec3f) {
-  (*ray).o = origin;
-  (*ray).d = direction;
-  (*ray).tMin = 0.0;
-  (*ray).minOrder = -1;
+  *ray = makeRay(origin, direction);
 }
 `;
 }

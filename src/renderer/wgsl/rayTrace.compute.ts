@@ -62,7 +62,7 @@ export interface RayTraceShaderOptions {
   independentTextures?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
-  /** Enable glass guides for browser OIDN. Default false. */
+  /** Enable glass guides for OIDN. Default false. */
   transmissionDenoisingGuides?: boolean;
   centerMaterialAov?: boolean;
   /** Add path-radiance split writes to the beauty invocation. Default false. */
@@ -476,7 +476,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
   if (*sampleIgnoredOut) {
     // Alpha-null traversal does not consume the receiver event. The first
     // accepted surface behind it is still the receiver for NEE/AOVs.
-    continueAlpha(&(*path).ray, *si);
+    (*path).ray = continueAlpha((*path).ray, *si);
   }
   else if ((matType == STANDARD || matType == UNLIT)) {
     if (rtUniform.transmissiveOutputAlphaMin < 1.0) {
@@ -783,7 +783,7 @@ fn integrateOnePath(uv: vec2f, si: ptr<function, SurfaceInteraction>, ray: Ray, 
   var branchMa = *ma;
   var branchAux = *outAux;
   if (split) {
-    continueAlpha(&branchRay, *si);
+    branchRay = continueAlpha(branchRay, *si);
     branchSi.albedoSampled = false;
   }
   var back: vec4f;
@@ -848,7 +848,7 @@ ${primaryGuides}
       coverage = clamp(ma.alpha, 0.0, 1.0);
       split = si.hit & alphaCoverageMaterial(ma.materialType, true) & (coverage < 1.0);
       if (split) {
-        continueAlpha(&path.ray, si);
+        path.ray = continueAlpha(path.ray, si);
         si.albedoSampled = false;
         continue;
       }
@@ -1291,7 +1291,7 @@ ${radianceOutputs ? `  if (!outAux.isShadowCatcher) {
 ` : ''}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
   // Append the query and AOV entry points, then specialize scene feature flags.
-  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter));
+  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,
     USE_BACKGROUND_MAP: 2,

@@ -214,8 +214,11 @@ default to `false`. At 720p with a radius of 16, the temporal plan reserves
 about 804 MB more GPU memory. It adds capture and window processing.
 Curvature correction is available in perspective views. Moving highlights
 may retain more noise where the reflection changes or motion is uncertain.
-Glass reflections can fall back to surface motion. Transmission uses
-surface motion.
+Glass reflections can fall back to surface motion.
+
+Transmitted light follows surface motion even with `reflection_motion`
+enabled. When the view through smooth, clear glass changes, the offline
+denoiser uses less history to limit trails. This can leave more noise.
 
 At 720p and below, offline OIDN may process the whole image on a supported GPU.
 This is faster and can use more temporary GPU memory. Set `memoryBudget` to

@@ -48,11 +48,11 @@ fn mtTrace(ray: Ray, limit: f32, shadow: bool, onlyInstance: i32, skipRecord: i3
   var best = previousHit;
   let resolveTie = best.kind != RAY_QUERY_INTERSECTION_NONE;
   var bestCatcher = false;
-  var minimum = 0.0;
+  var minimum = ray.tMin;
   var maximum = limit;
   if (resolveTie) {
     let tolerance = rayRoundoff(ray.o, best.t);
-    minimum = max(0.0, best.t - tolerance);
+    minimum = max(minimum, best.t - tolerance);
     maximum = min(limit, best.t + tolerance);
     if (HAS_SHADOW_CATCHER) {
       let insData = instancesBuffer[best.instance * 10];
@@ -128,6 +128,7 @@ ${features.hasDisplacement ? /* wgsl */ `
 ` : ''}
     }
     if (!(t > 0.0 && t >= minimum && t <= maximum)) { continue; }
+    if (!afterRayStart(t, ray, skipRecord, instance, record)) { continue; }
 ${diagnostic ? `    if (instance == mtWantedInstance && record == mtWantedRecord) { mtWantedDot = dot(normal, d); }` : ''}
     if (!shadow && !micro && !doubleSided && materialsBuffer[materialIndex].doubleSided <= 0.5
         && dot(normal, d) > 0.0) { continue; }
@@ -188,6 +189,8 @@ fn mtComplete(ray: Ray, si: ptr<function, SurfaceInteraction>, hit: MtHit) {
   let d = (w2l * vec4f(ray.d, 0.0)).xyz;
   let index = mtIndices(hit.instance, hit.record);
   (*si).triangleIndex = hit.record;
+  (*si).rayT = hit.t;
+  (*si).sourceOrder = hit.instance;
   completeSurfaceInteraction(si, mtTriangle(index), hit.barycentric, index, hit.micro,
     hit.instance, hit.normal, o + hit.t * d, -1);
 }
@@ -214,10 +217,11 @@ function flatTriangleCandidate(features: WGPUShaderFeatures): string {
   return /* wgsl */ `
     let t = candidate.t;
     if (!(t > 0.0 && t >= minimum && t <= maximum)) { continue; }
+    if (!afterRayStart(t, ray, skipRecord, instance, record)) { continue; }
     // When catcher priority is absent, most replay candidates can be rejected
     // using identity alone, including adjacent triangles in the same mesh.
     if (resolveTie && !HAS_SHADOW_CATCHER &&
-        !closestHitPreferred(false, instance, record, false, best.instance, best.record)) { continue; }
+        !sourcePrecedes(instance, record, best.instance, best.record)) { continue; }
 
     let barycentric = vec3f(1.0 - candidate.barycentrics.x - candidate.barycentrics.y, candidate.barycentrics);
     let insData = instancesBuffer[instance * ${INSTANCE_VEC4_STRIDE}];

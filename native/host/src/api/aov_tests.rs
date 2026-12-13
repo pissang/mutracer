@@ -2260,6 +2260,92 @@ fn primary_surface_semantics_web_fixture() {
 
 #[test]
 #[ignore = "requires real GPU"]
+fn offline_transmission_rejects_a_moving_card_but_keeps_matching_history() {
+    use crate::scene_api::{Mesh, OpenPbrMaterial};
+
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(aov_test_backend());
+    engine.display().set_size(32, 32).unwrap();
+    for reflection_motion in [false, true] {
+        let (mut scene, pane, glass) = full_plane_scene();
+        let material = &mut scene.material_mut(glass).unwrap().values;
+        material.transmission = 1.;
+        material.roughness = 0.;
+        material.ior = 1.01;
+        material.layers.thin_walled = true;
+        let geometry = scene.mesh_mut(pane).unwrap().geometry;
+        let cards = [[1., 0.25, 0.], [0., 0.25, 1.], [0., 0.25, 0.96875]].map(|emission| {
+            let mut card = OpenPbrMaterial::default();
+            card.values.color = [0.; 3];
+            card.values.layers.specular_weight = 0.;
+            card.values.emission = emission;
+            card.values.emission_strength = 1.;
+            let id = scene.add_material(card).unwrap();
+            scene.add_mesh(Mesh::new(geometry, id)).unwrap()
+        });
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 4,
+                bounces: 4,
+                aovs: TemporalDenoiser::AOVS,
+                capture_reflections: reflection_motion,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut filter = TemporalDenoiser::new(
+            &engine,
+            TemporalOptions {
+                history_radius: HistoryRadius::Fixed(1),
+                post_radius: 0,
+                stabilize_sparkle: false,
+                reflection_motion,
+                ..Default::default()
+            },
+            TemporalSpatial::None,
+        )
+        .unwrap();
+        let at = 4 * (16 * 32 + 16);
+        let pixel = |frame: OfflineFrame| {
+            let image = frame.read_pixels(true).unwrap();
+            [image.data[at], image.data[at + 2]]
+        };
+        let mut result = Vec::new();
+        for i in 0..3 {
+            for (k, &card) in cards.iter().enumerate() {
+                let x = if k < i { 40. } else { 0. };
+                scene.mesh_mut(card).unwrap().transform =
+                    glam::Mat4::from_translation(glam::Vec3::new(x, 0., -1. - k as f32));
+            }
+            engine.set_scene_object(&scene).unwrap();
+            engine.update().unwrap();
+            let mut options = ConvergeOptions::new(4);
+            options.sample_sequence_offset = 4 * i as u32;
+            filter.converge(&render, options).unwrap();
+            assert_eq!(render.backend().unwrap().0, aov_test_backend());
+            let depth = render.read_pixels(PixelKind::CenterDepth).unwrap().data;
+            assert_eq!(depth[at + 3], 1.);
+            assert!((depth[at] - 4.).abs() < 1e-4);
+            filter.push(i as u32, &render).unwrap();
+            while let Some(frame) = filter.drain() {
+                result.push(pixel(frame));
+            }
+        }
+        while let Some(frame) = filter.flush().unwrap() {
+            result.push(pixel(frame));
+        }
+        // The pane never moves. The first transition must reject in both
+        // directions, but the two similar blues must still share samples.
+        assert_eq!(result.len(), 3);
+        assert!(result[0][0] > 0.99 && result[0][1] < 0.001, "{result:?}");
+        assert!(result[1][0] < 0.001 && result[1][1] > 0.98, "{result:?}");
+        assert!(result[2][1] > 0.96875 && result[2][1] < 1., "{result:?}");
+    }
+}
+
+#[test]
+#[ignore = "requires real GPU"]
 fn offline_reflection_motion_follows_the_mirror_image_and_moving_endpoint() {
     use crate::scene_api::{Geometry, Mesh, OpenPbrMaterial};
 

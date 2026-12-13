@@ -213,8 +213,8 @@ import frameResolve from './frame-resolve.wgsl.js';
 import {areaDownsampleShader, easuShader} from '../../src/renderer/wgsl/easu.wgsl.js';
 import {albedoDownsampleShader, easuDetailShader, guidedCoefficientShader, toneLutShader, EASU_DETAIL, TONE_LUT_SIZE} from '../../src/renderer/wgsl/easuDetail.wgsl.js';
 import {specializeMotionIndices} from './shader-variants.js';
-import aovTraceWGSL from '../../src/renderer/wgsl/aovTrace.wgsl.js';
-import aovTraceDisplayWGSL from '../../src/renderer/wgsl/aovTraceDisplay.wgsl.js';
+import {createAovTraceWgsl} from '../../src/renderer/wgsl/aovTrace.wgsl.js';
+import {createAovTraceDisplayWgsl} from '../../src/renderer/wgsl/aovTraceDisplay.wgsl.js';
 
 import {captureNativeAovGuidesWGSL, captureNativeAovRecordsWGSL, captureWGSL} from '../../src/renderer/temporalCaptureShader.js';
 import {createInteractiveWindowWGSL, createMixedWindowWGSL, mixedWindowWGSL} from '../../src/renderer/temporalWindowShader.js';
@@ -233,6 +233,9 @@ function sparseWindow(source: string): string {
   return source.replace(entry, 'let gs=g.xy*2u; if(any(gs>=p.size)){return;}\n  let x=vec2i(gs); let index=gs.y*p.size.x+gs.x;');
 }
 export function postprocessParameters(): Uint8Array {
+  // Match the transmission guides in the native scene shader for both AOV layouts.
+  const aovTraceWGSL = createAovTraceWgsl({}, false, false, false, false, false, false, true);
+  const aovTraceDisplayWGSL = createAovTraceDisplayWgsl({}, false, false, false, false, true);
   return new TextEncoder().encode(JSON.stringify({
     temporal: {capture:captureWGSL, window:mixedWindowWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
       interactiveCapture: captureNativeAovRecordsWGSL,

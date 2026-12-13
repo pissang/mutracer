@@ -561,8 +561,8 @@ impl Output {
         }
     }
 
-    pub(crate) fn reflection_records(&self) -> &wgpu::Buffer {
-        debug_assert!(self.layout.reflections);
+    pub(crate) fn primary_records(&self) -> &wgpu::Buffer {
+        debug_assert!(self.layout.primary);
         &self.center
     }
     /// Shared AOV_COMPACT override of the resolve and display shaders.

@@ -2,6 +2,7 @@
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 
+import {hitOrderWGSL} from './hitOrder.wgsl.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import { uvProjectionConstants } from '../../materialConstants.js';
 import { INSTANCE_VEC4_STRIDE } from '../../bvhAccel.js';
@@ -214,8 +215,7 @@ function getBVHTraverseCode(
   const closest = anyHit !== true;
   const closestCandidate = /* wgsl */ `
     // At equal t visit each (source instance, triangle) once in source order.
-    if (candidateT < ray.tMin || (candidateT == ray.tMin &&
-        !sourcePrecedes(ray.minOrder, currentTriangleIndex, sourceInstance, triangleIndex))) { continue; }
+    if (!afterRayStart(candidateT, ray, currentTriangleIndex, sourceInstance, triangleIndex)) { continue; }
     if (traversalPass == 0) {
       let earlier = sourcePrecedes(sourceInstance, triangleIndex, bestInstance, bestTriangle);
       if (isHit && candidateT >= nearest && (${resolveCoincident} || !earlier)) {
@@ -242,8 +242,7 @@ function getBVHTraverseCode(
       );
       hashedCounter = runningHash;
       let catcher = materialsBuffer[material].matType == f32(SHADOW_CATCHER);
-      let preferred = select(sourcePrecedes(sourceInstance, triangleIndex, bestInstance, bestTriangle),
-        !catcher, catcher != bestCatcher);
+      let preferred = closestHitPreferred(catcher, sourceInstance, triangleIndex, bestCatcher, bestInstance, bestTriangle);
       if (isHit && !preferred) { continue; }
       bestCatcher = catcher;
       bestInstance = sourceInstance;
@@ -1245,10 +1244,7 @@ fn randomPickMaterial(m0: vec3i, m1: vec3i, m2: vec3i, bary: vec3f) -> i32 {
   return i32(mIdx);
 }
 
-fn sourcePrecedes(instance: i32, triangle: i32, bestInstance: i32, bestTriangle: i32) -> bool {
-  return instance < bestInstance || (instance == bestInstance && triangle < bestTriangle);
-}
-
+${hitOrderWGSL}
 fn resolveSurfaceMaterialIndex(
   fallbackMaterialIndex: i32,
   index: vec3i,

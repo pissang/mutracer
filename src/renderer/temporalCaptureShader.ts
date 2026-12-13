@@ -23,12 +23,10 @@ const nativeRecordsInput = /* wgsl */ `${recordParams}
 @group(0) @binding(4) var<storage, read> color: array<vec4f>;
 `;
 
-// The original raw-record mode (1) includes dielectric gloss. Without
-// reflection motion, keep the full roughness/metalness pair.
-export const centerRecordMode = {resolved: 0, reflection: 1, primary: 2} as const;
-
+// Raw primary records carry the transmission tag even without reflection
+// motion. Only reflection capture repurposes the metallic field for gloss.
 const captureSnapshotInput = /* wgsl */ `
-struct Params { size: vec2u, slot: u32, centerRecords: u32 }
+struct Params { size: vec2u, slot: u32, centerRecords: u32, reflections: u32 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> depth: array<vec4f>;
 @group(0) @binding(2) var<storage, read> normal: array<vec4f>;
@@ -97,7 +95,7 @@ ${records ? /* wgsl */ `  let pixel = accumulation[source];
   textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, 0u, false), 0, 0, 0));
   let guideAlbedo = ${native ? 'albedo[source] / f32(p.samples)' : 'textureLoad(albedo, at, 0)'};
   let peak = max(guideAlbedo.x, max(guideAlbedo.y, guideAlbedo.z));` : /* wgsl */ `  let r = roughness[i];
-  textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, gloss, p.centerRecords == ${centerRecordMode.reflection}u), 0, 0, 0));
+  textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, gloss, p.centerRecords != 0u && p.reflections != 0u), 0, 0, 0));
   let peak = max(albedo[i].x, max(albedo[i].y, albedo[i].z));`}
   let guide = u32(floor(255. * sqrt(clamp(peak, 0., 1.)) + .5));
   let coverage = u32(floor(255. * clamp(r.w, 0., 1.) + .5));

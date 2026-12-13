@@ -65,7 +65,7 @@ fn aovSurface(rayInput: Ray, si: ptr<function, SurfaceInteraction>, material: pt
     if (!(*si).hit) { return false; }
     ${materialCall('material', '(*si)', materialHooks)}
     if ((*material).materialType != SHADOW_CATCHER && (*material).alpha >= 0.5) { return true; }
-    continueAlpha(&ray, *si);
+    ray = continueAlpha(ray, *si);
   }
   return false;
 }

@@ -1069,7 +1069,7 @@ fn temporal_sequence(
         crate::temporal::push(&mut stream, i, &renderer.render)?;
         if i == begin {
             progress(
-                json!({"event":"temporal","latency":stream.latency(),"gpuBytes":stream.plan().unwrap().bytes}),
+                json!({"event":"temporal","traversal":renderer.render.backend().ok().map(|(backend, _)| format!("{backend:?}")),"latency":stream.latency(),"gpuBytes":stream.plan().unwrap().bytes}),
             );
         }
         warnings::emit_file(renderer.graph_warnings(&targets), &mut seen);

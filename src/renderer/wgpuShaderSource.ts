@@ -22,7 +22,7 @@ export interface WGPUShaderFeatures {
   shareSpectralPrefix?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
-  /** Follow smooth glass for browser OIDN guides. Default false. */
+  /** Follow clear glass for OIDN guides. Default false. */
   transmissionDenoisingGuides?: boolean;
   centerMaterialAov?: boolean;
   radianceOutputs?: boolean;

@@ -3901,7 +3901,7 @@ impl Render {
             // The native resolve pipeline uses consecutive channel indices.
             let resolve_mask = (0..10)
                 .filter(|i| PixelKind::from_aov_index(*i).aov_mask() & TemporalDenoiser::AOVS != 0)
-                .filter(|i| !reflections || PixelKind::from_aov_index(*i) != PixelKind::CenterDepth)
+                .filter(|i| PixelKind::from_aov_index(*i) != PixelKind::CenterDepth)
                 .fold(0, |mask, i| mask | 1 << i);
             let shots = context_result(aov.ordered_snapshot(resolve_mask, true))?;
             let get = |kind| {
@@ -3954,7 +3954,7 @@ impl Render {
             };
             let reflection_capture = if reflections {
                 let radiance = context_result(context::reflected_radiance(r.context))?;
-                Some((radiance, aov.reflection_records().clone()))
+                Some((radiance, aov.primary_records().clone()))
             } else {
                 None
             };
@@ -3976,12 +3976,8 @@ impl Render {
                 lighting_key,
                 emissions,
                 guides: [
-                    if reflections {
-                        // The reflection records share the buffer with the primary records.
-                        aov.reflection_records().clone()
-                    } else {
-                        get(PixelKind::CenterDepth)
-                    },
+                    // Keep the primary hit tag, which resolved depth reduces to a boolean.
+                    aov.primary_records().clone(),
                     get(PixelKind::CenterNormal),
                     get(PixelKind::Roughness),
                     albedo,

@@ -2,7 +2,7 @@ import type {PreviewJitter} from './previewJitter.js';
 import {createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from './temporalReflectionLayout.js';
 import type {TemporalCaptureInput, TemporalRecordCapture} from './accumulationTarget.js';
-import {captureAovGuidesWGSL, captureAovRecordsWGSL, captureWGSL, centerRecordMode} from './temporalCaptureShader.js';
+import {captureAovGuidesWGSL, captureAovRecordsWGSL, captureWGSL} from './temporalCaptureShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
 import {idSnapshot, snapshot, temporalMaterialBytes, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
 
@@ -209,9 +209,7 @@ export class TemporalHistoryGPU {
     }
     d.queue.submit([encoder.finish()]);
 
-    const mode = !centerRecords ? centerRecordMode.resolved :
-      reflection ? centerRecordMode.reflection : centerRecordMode.primary;
-    this.dispatch(this.capturePipeline, [slot, mode],
+    this.dispatch(this.capturePipeline, [slot, Number(!!centerRecords), Number(!!reflection)],
       [centerRecords ?? buffers.centerDepth, buffers.centerNormal, buffers.roughness, buffers.albedo, buffers.color,
         buffers.motion, this.surface, this.raw, this.motion, this.overflow, this.material]);
     this.writeCamera(meta, slot, eligibility ? reflection!.samples : 0);

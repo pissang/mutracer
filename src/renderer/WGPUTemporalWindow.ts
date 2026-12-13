@@ -79,7 +79,7 @@ export class DirectWindowGPU {
       !!interactiveOptions?._moments && !!interactiveOptions._specular, !!interactiveOptions?._jittered, adaptiveLighting);
     try {
       window.pipeline = await window.createPipeline(interactive ? createInteractiveWindowWGSL(!!window.recursive, interactiveOptions) :
-        createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, adaptiveLighting, true));
+        createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, adaptiveLighting));
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
       if (history.reflections?.eligibility) await window.enableEndpointEligibility();
       return window;
@@ -94,7 +94,7 @@ export class DirectWindowGPU {
 
   async enableEndpointEligibility() {
     this.endpointEligibilityPipeline ??= await this.createPipeline(
-      createMixedWindowWGSL(!!this.guides, true, this.sampleTileSize, false, false, this.offAxis, true, this.adaptiveLighting, true));
+      createMixedWindowWGSL(!!this.guides, true, this.sampleTileSize, false, false, this.offAxis, true, this.adaptiveLighting));
   }
 
   get capacity() { return this.history.capacity; }
