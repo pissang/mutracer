@@ -10,6 +10,7 @@ import {TemporalHistoryGPU} from '../../src/renderer/WGPUTemporalHistory';
 import {TemporalPostGPU} from '../../src/renderer/WGPUTemporalPost';
 import {THREESync, fromTHREECamera} from '../../src/three';
 import {exerciseStability} from './temporalStability';
+import {exerciseTransmission} from './temporalTransmission';
 import {runPreviewTaaTests} from './previewTaa';
 import displayOrder from '../fixtures/display-order.json';
 import * as THREE from 'three';
@@ -336,6 +337,8 @@ async function run() {
     await exerciseRecursiveBoundaries(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
     await exerciseLightingConfidence(device);
+    await exerciseTransmission(engine, false);
+    await exerciseTransmission(engine, true);
     await exerciseFocusPull(device);
     await exerciseCurvedCapture(device);
     const offlineCounts = await exerciseOfflineSampleWeights(device);

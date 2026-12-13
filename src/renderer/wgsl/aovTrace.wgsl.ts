@@ -1,8 +1,9 @@
+import {CLEAR_TRANSMISSION_HIT} from '../denoisingGuidePolicy.js';
 import {aovReflectionWgsl} from './aovReflection.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation. Storage usage remains four scene + three AOV buffers.
-export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false) { return /* wgsl */ `
+export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false) { return /* wgsl */ `
 override AOV_REFLECTANCE: bool = true;
 override AOV_PRIMARY: bool = false;
 struct AovAccumulation {
@@ -157,7 +158,8 @@ ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y
   if (!aovSurface(ray, &si, &material)) {${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''} return; }
   if (AOV_PRIMARY) {
     let depth = max(dot(si.position-cameraUniform.viewInv[3].xyz, -normalize(cameraUniform.viewInv[2].xyz)), 0.0);
-    aovCenter[primaryIndex] = AovCenter(bitcast<vec4u>(vec4f(si.normal, depth)), vec4f(si.position, ${reflections ? 'aovDielectricGloss(ray, si, material)' : '1.0'}));
+    aovCenter[primaryIndex] = AovCenter(bitcast<vec4u>(vec4f(si.normal, depth)), vec4f(si.position, ${reflections ? 'aovDielectricGloss(ray, si, material)' : '1.0'}));${transmissionGuides ? `
+    if (isClearGuideDielectric(&material)) { aovCenter[primaryIndex].motion.w = ${CLEAR_TRANSMISSION_HIT}; }` : ''}
   }
 ${centerMaterial ? `  if ((aovParameters.w & 0x80000000u) != 0u) {
     // Center-material callers reuse material/hit data from this center trace.

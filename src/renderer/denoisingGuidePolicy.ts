@@ -4,3 +4,6 @@ export const MIN_METALNESS_FOR_GUIDES = 0.98;
 export const LEGACY_MIRROR_GUIDE_ROUGHNESS = 0.02;
 export const SPECULAR_GUIDE_ROUGHNESS_RANGE = [0.08, 0.20] as const;
 export const MAX_DENOISING_GUIDE_DEPTH = 5;
+// Raw primary motion.w encodes a miss as 0 and opaque hits (including
+// packed gloss) at or above 1. Keep the transmission tag above the hit cutoff.
+export const CLEAR_TRANSMISSION_HIT = 0.75;

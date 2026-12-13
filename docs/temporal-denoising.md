@@ -194,7 +194,10 @@ rest of the shot. Other renderer and OIDN allocations are additional.
   once it settles.
 - `reflectionMotion` requires 10 storage buffers per shader stage, or 11 with
   bindless textures. Glass reflections can fall back to surface motion.
-  Transmission uses surface motion.
+- In offline WebGPU, transmitted light follows surface motion even with
+  `reflectionMotion` enabled. When the view through smooth, clear glass
+  changes, the denoiser uses less history to limit trails. This can leave
+  more noise.
 - `frame.readPixels('denoised')` returns final RGBA float32 pixels in the
   captured display's linear color space with OIDN, or in scene-linear HDR with
   the à-trous filter, a custom filter or no spatial filter. TAA with post

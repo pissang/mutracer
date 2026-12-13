@@ -7,6 +7,7 @@ const CENTER_HIT = 1u << 18u;
 const NEARER_FOREGROUND = 1u << 19u;
 const HDR_OVERFLOW = 1u << 20u;
 const HDR_MISSING = 1u << 21u;
+const CLEAR_TRANSMISSION = 1u << 22u;
 `;
 
 // Reflection capture uses the upper word of nonmetal records for dielectric

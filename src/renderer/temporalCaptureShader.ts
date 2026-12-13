@@ -1,3 +1,4 @@
+import {CLEAR_TRANSMISSION_HIT} from './denoisingGuidePolicy.js';
 import {temporalFlagsWGSL, temporalMaterialFormat, temporalMaterialRevisionWGSL, temporalMaterialWGSL, temporalOverflowWGSL} from './temporalKernels.js';
 import {aovResolveRecordTypes} from './wgsl/aovResolve.wgsl.js';
 
@@ -21,6 +22,10 @@ const nativeRecordsInput = /* wgsl */ `${recordParams}
 @group(0) @binding(3) var<storage, read> albedo: array<vec4f>;
 @group(0) @binding(4) var<storage, read> color: array<vec4f>;
 `;
+
+// The original raw-record mode (1) includes dielectric gloss. Without
+// reflection motion, keep the full roughness/metalness pair.
+export const centerRecordMode = {resolved: 0, reflection: 1, primary: 2} as const;
 
 const captureSnapshotInput = /* wgsl */ `
 struct Params { size: vec2u, slot: u32, centerRecords: u32 }
@@ -92,7 +97,7 @@ ${records ? /* wgsl */ `  let pixel = accumulation[source];
   textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, 0u, false), 0, 0, 0));
   let guideAlbedo = ${native ? 'albedo[source] / f32(p.samples)' : 'textureLoad(albedo, at, 0)'};
   let peak = max(guideAlbedo.x, max(guideAlbedo.y, guideAlbedo.z));` : /* wgsl */ `  let r = roughness[i];
-  textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, gloss, p.centerRecords != 0u), 0, 0, 0));
+  textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, gloss, p.centerRecords == ${centerRecordMode.reflection}u), 0, 0, 0));
   let peak = max(albedo[i].x, max(albedo[i].y, albedo[i].z));`}
   let guide = u32(floor(255. * sqrt(clamp(peak, 0., 1.)) + .5));
   let coverage = u32(floor(255. * clamp(r.w, 0., 1.) + .5));
@@ -100,7 +105,8 @@ ${records ? /* wgsl */ `  let motion = center[source].motion;
   let m = vec4f(motion.xy, motion.w, select(0.0, 3.0, motion.w != 0.0));` : '  let m = motion[i];'}
   var flags = u32(m.w) | (guide << 10u) | (coverage << 2u) |
     select(0u, CENTER_HIT, hit);
-  if (hit && nearerForeground(at, depthAndHit.x)) { flags |= NEARER_FOREGROUND; }
+${records ? '' : `  if (p.centerRecords != 0u && depthAndHit.y == ${CLEAR_TRANSMISSION_HIT}) { flags |= CLEAR_TRANSMISSION; }
+`}  if (hit && nearerForeground(at, depthAndHit.x)) { flags |= NEARER_FOREGROUND; }
 
   let rgba = ${native ? 'vec4f(color[source].rgb / select(f32(p.samples), albedo[source].w, albedo[source].w > 0.0), color[source].a / f32(p.samples))' :
     records ? 'textureLoad(color, at, 0)' : 'color[i]'};

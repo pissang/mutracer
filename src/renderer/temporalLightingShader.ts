@@ -1,7 +1,9 @@
+import {SPECULAR_GUIDE_ROUGHNESS_RANGE} from './denoisingGuidePolicy.js';
+
 export const reuseShift = 16;
 export const reuseScale = 255;
 
-export const lightingConfidenceWGSL = (reflections: boolean, adaptive = false) => /* wgsl */ `
+export const lightingConfidenceWGSL = (reflections: boolean, adaptive = false, transmission = false) => /* wgsl */ `
 fn lightingPatchMatches(at: vec2i, frame: u32, id: vec3u, revision: u32, center: vec4f) -> bool {
   if (any(at < vec2i(0)) || any(at >= vec2i(p.size))) { return false; }
   let flags = frameFlags(at,frame);
@@ -18,7 +20,11 @@ fn lightingSignal(at: vec2i, frame: u32, reflectedSignal: bool) -> vec3f {
 }
 
 fn lightingConfidence(x: vec2i, y: vec2i, reflectedSignal: bool) -> f32 {
-  if ((p.mode & 16u) == 0u) { return 1.; }
+  ${transmission ? /* wgsl */ `let lightingChanged = (p.mode & 16u) != 0u;
+  let glass = !reflectedSignal && !lightingChanged &&
+    (frameFlags(x,p.current) & CLEAR_TRANSMISSION) != 0u;
+  if (!glass && !lightingChanged) { return 1.; }
+  if (glass && surfaceMaterial(x).x >= ${SPECULAR_GUIDE_ROUGHNESS_RANGE[1]}) { return 1.; }` : 'if ((p.mode & 16u) == 0u) { return 1.; }'}
   let id = ident(x,p.current);
   let revision = revisionAt(x,p.current);
   let current = vec4f(surface(x,p.current,1u).xyz,surface(x,p.current,0u).w);
@@ -30,7 +36,9 @@ fn lightingConfidence(x: vec2i, y: vec2i, reflectedSignal: bool) -> f32 {
   // Paired differences cancel static texture structure. Normalize each pair
   // by its joint luminance to bound outliers without discarding chromatic changes.
   for (var dy = -4; dy <= 4; dy += 2) { for (var dx = -4; dx <= 4; dx += 2) {
-    let offset = vec2i(dx,dy);
+    ${transmission ? /* wgsl */ `// The history samples being weighted must not vote for themselves.
+    if (glass && dx == 0 && dy == 0) { continue; }
+    let offset = select(vec2i(dx,dy),vec2i(dx,dy)/2,glass);` : 'let offset = vec2i(dx,dy);'}
     let a = x+offset;
     let b = y+offset;
     if (!lightingPatchMatches(a,p.current,id,revision,current) ||
@@ -45,7 +53,7 @@ fn lightingConfidence(x: vec2i, y: vec2i, reflectedSignal: bool) -> f32 {
   if (count < 4.) { return 0.; }
   let mean = sum/count;
   let sigma = sqrt(max(vec3f(0),squares/count-mean*mean)/(count-1.));
-  let evidence = abs(mean)-.75*sigma;
+${transmission ? transmissionConfidence : ''}  let evidence = abs(mean)-.75*sigma;
   ${adaptive ? 'let strict=' : 'return '}1.-smoothstep(.015,.055,max(evidence.x,max(evidence.y,evidence.z)));
 ${adaptive ? /* wgsl */ `  let reuse=f32(p.mode >> ${reuseShift}u)/${reuseScale}.;
   if (reuse<=0. || count<8. || reflectedSignal) { return strict; }
@@ -55,4 +63,22 @@ ${adaptive ? /* wgsl */ `  let reuse=f32(p.mode >> ${reuseShift}u)/${reuseScale}
   let relaxed=1.-smoothstep(.035,.11,max(reliable.x,max(reliable.y,reliable.z)));
   return mix(strict,relaxed,reuse);
 ` : ''}}
+`;
+
+// Surface motion tracks the entry point, which can see a different part of
+// the scene through a moving dielectric. The larger of the ray and normal
+// changes limits trust in a noisy patch match. Keep the independent
+// reflected-image estimate and broaden the tolerance for rough transmission.
+const transmissionConfidence = /* wgsl */ `  if (glass) {
+    let roughness = surfaceMaterial(x).x;
+    let sharp = 1. - smoothstep(${SPECULAR_GUIDE_ROUGHNESS_RANGE[0]}, ${SPECULAR_GUIDE_ROUGHNESS_RANGE[1]}, roughness);
+    let incident = length(viewRay(vec2f(x),p.current) - viewRay(vec2f(y),p.source));
+    let turn = length(current.xyz-source.xyz);
+    let change = cameras[p.current].lens.x * max(incident,turn);
+    let footprint = max(1.,cameras[p.current].lens.x * roughness * roughness);
+    let slip = max(0., change/footprint - 1.);
+    let evidence = abs(mean) - 1.5*sigma;
+    let mismatch = smoothstep(.035,.14,max(evidence.r,max(evidence.g,evidence.b)));
+    return mix(1.,(1.-mismatch) * inverseSqrt(1. + .1*slip),sharp);
+  }
 `;
