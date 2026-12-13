@@ -1,8 +1,8 @@
-import { AGX_RANGES, viewerToneMapping } from './toneMapping';
+import { AGX_CONTRAST_RANGE, supportsAgXContrast, toneMappingValues } from './toneMapping';
 import type {NativeCapabilities} from './engine/nativeCapabilities';
 import { create } from 'zustand';
 import { DEFAULT_JNLM_OPTIONS } from '@meimu/mutracer';
-import type { BVHBuilder, OIDNModel, SamplingPattern, AgXLook, ToneMapping, DisplayChannel, AovKind, AovIdComponent } from '@meimu/mutracer';
+import type { BVHBuilder, OIDNModel, SamplingPattern, ToneMapping, DisplayChannel, AovKind, AovIdComponent } from '@meimu/mutracer';
 import type { TextureSampling } from './engine/modelCache';
 import type { MaterialValues, TextureKey } from './engine/materialParams';
 import type { GraphImageSummary, GraphInputSummary } from './engine/materialGraphSummary';
@@ -80,11 +80,7 @@ export interface Settings {
   /** Zero lets OIDN choose the tile size. */
   oidnMaxTileSize: number;
   toneMapping: ToneMapping;
-  agxLook: AgXLook;
   agxContrast: number;
-  agxSaturation: number;
-  agxSlope: number;
-  agxPower: number;
   /** Extended-range display on compatible WebGPU browsers. Default false. */
   hdrOutputEnabled: boolean;
   exposure: number;
@@ -169,7 +165,7 @@ export const DEFAULT_SETTINGS: Settings = {
   oidnModel: 'standard',
   oidnMaxTileSize: 0,
   toneMapping: 'agx',
-  agxLook: 'base', agxContrast: 1, agxSaturation: 1, agxSlope: 1, agxPower: 1,
+  agxContrast: 1,
   hdrOutputEnabled: false,
   exposure: 1,
   contrast: 1,
@@ -354,7 +350,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'displayUpscale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
-  'toneMapping', 'agxLook', 'agxContrast', 'agxSaturation', 'agxSlope', 'agxPower',
+  'toneMapping', 'agxContrast',
   'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'temporalDenoiser', 'radianceCache'
 ];
 
@@ -379,13 +375,18 @@ export function writeHash(settings: Settings, modelPreset: string | null) {
   const previous = new URLSearchParams(location.hash.slice(1));
   const params = new URLSearchParams();
   if (modelPreset) params.set('model', modelPreset);
+  // Drop retired controls from incoming preview links.
+  for (const key of ['agxLook', 'agxSaturation', 'agxSlope', 'agxPower']) search.delete(key);
   for (const key of URL_SETTINGS_FIELDS) {
-    // Keep explicit defaults (especially false), so they still override the recipient's preferences.
-    const activeLook = settings.toneMapping === 'agx-blender' && key.startsWith('agx');
-    if (activeLook || settings[key] !== DEFAULT_SETTINGS[key] || search.has(key) || previous.has(key)) params.set(key, String(settings[key]));
+    // Keep explicit defaults so they still override the recipient's preferences.
+    const active = key !== 'agxContrast' || (supportsAgXContrast && settings.toneMapping === 'agx');
+    if (active && (settings[key] !== DEFAULT_SETTINGS[key] || search.has(key) || previous.has(key))) {
+      params.set(key, String(settings[key]));
+    }
     // Move overrides to the hash so later UI edits cannot leave a stale query override behind.
     search.delete(key);
   }
+  if (params.has('agxContrast')) params.set('toneMapping', settings.toneMapping);
   const hash = params.toString();
   const query = search.toString();
   history.replaceState(null, '', location.pathname + (query ? `?${query}` : '') + (hash ? `#${hash}` : ''));
@@ -419,11 +420,8 @@ function validateSettings(settings: Settings): Settings {
     studioSize: number('studioSize', 0.1, 4),
     skyTime: number('skyTime', SKY_TIME_RANGE[0], SKY_TIME_RANGE[1]),
     studioAmbientColor: /^#[0-9a-f]{6}$/i.test(settings.studioAmbientColor) ? settings.studioAmbientColor : DEFAULT_SETTINGS.studioAmbientColor,
-    ...viewerToneMapping(settings.toneMapping, settings.agxLook),
-    agxContrast: number('agxContrast', ...AGX_RANGES.agxContrast),
-    agxSaturation: number('agxSaturation', ...AGX_RANGES.agxSaturation),
-    agxSlope: number('agxSlope', ...AGX_RANGES.agxSlope),
-    agxPower: number('agxPower', ...AGX_RANGES.agxPower),
+    toneMapping: toneMappingValues.includes(settings.toneMapping) ? settings.toneMapping : 'agx',
+    agxContrast: supportsAgXContrast ? number('agxContrast', ...AGX_CONTRAST_RANGE) : 1,
     hdrOutputEnabled: settings.hdrOutputEnabled === true,
     radianceCache: typeof settings.radianceCache === 'boolean' ? settings.radianceCache : DEFAULT_SETTINGS.radianceCache,
     fStop: settings.fStop > 0 ? number('fStop', 0.5, 64) : 0,
@@ -502,7 +500,7 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   groundShadow: 'Ground shadow', groundOpacity: 'Ground opacity',
   maxSamples: 'Samples', displayUpscale: 'Display upscale', resolutionScale: 'Resolution', resolutionHeight: 'Resolution',
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
-  agxLook: 'AgX look', agxContrast: 'AgX contrast', agxSaturation: 'AgX saturation', agxSlope: 'AgX slope', agxPower: 'AgX power',
+  agxContrast: 'AgX contrast',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
   bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', temporalDenoiser: 'Preview denoiser', radianceCache: 'Radiance cache',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
@@ -535,8 +533,6 @@ export function setSettings(patch: Partial<Settings>, { record = true } = {}) {
   const next = useViewer.getState().settings;
   // An uploaded environment ('custom') cannot be restored from settings alone.
   const fields = Object.keys(patch) as (keyof Settings)[];
-  // A shorthand tone mapper can select a look as part of the same undo step.
-  if (fields.includes('toneMapping') && !fields.includes('agxLook')) fields.push('agxLook');
   const keys = fields.filter((key) => !UNDOABLE_EXCLUDED.has(key) &&
     previous[key] !== next[key] && !(key === 'envId' && (previous.envId === 'custom' || next.envId === 'custom')));
   if (!keys.length) return;

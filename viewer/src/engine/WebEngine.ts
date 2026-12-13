@@ -876,8 +876,7 @@ export class WebEngine implements ViewerEngine {
     this.preview.adaptiveResolution = {targetFrameMs: PREVIEW_TARGET_FRAME_MS, minScale: Math.min(PREVIEW_MIN_SCALE, s.previewMaxResolutionScale)};
     const displaySettings: DisplaySettings = {
       toneMapping: s.toneMapping, toneMappingExposure: s.exposure,
-      agxLook: s.agxLook, agxContrast: s.agxContrast, agxSaturation: s.agxSaturation,
-      agxSlope: s.agxSlope, agxPower: s.agxPower,
+      agxContrast: s.agxContrast,
       hdrOutputEnabled: s.hdrOutputEnabled,
       contrast: s.contrast, saturation: s.saturation,
       temperature: s.temperature, tint: s.tint,

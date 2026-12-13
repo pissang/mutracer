@@ -9,7 +9,6 @@
  *
  * @packageDocumentation
  */
-export type {AgXLook} from './renderer/toneMapping.js';
 export type {MaterialGraphCompilationState} from './renderer/materialGraph/state.js';
 export { VERSION } from './version.js';
 

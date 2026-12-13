@@ -64,30 +64,34 @@ describe('viewer URL settings', () => {
     expect(useViewer.getState().settings.output).toBe('final');
   });
 
-  it('round trips the AgX shorthand and validated adjustments through the hash', async () => {
-    vi.stubGlobal('location', new URL('https://viewer.example.com/?toneMapping=agx-high-contrast&agxPower=1.1&agxSaturation=0'));
+  it('shares contrast with the active mapper and clears stale query and hash overrides', async () => {
+    vi.stubGlobal('location', new URL('https://viewer.example.com/?webgl&agxContrast=1.57&agxPower=1.1#agxContrast=0.9'));
     const {useViewer, writeHash} = await import('../src/store');
     const {settings} = useViewer.getState();
-    expect(settings).toMatchObject({toneMapping: 'agx-blender', agxLook: 'high-contrast', agxPower: 1.1, agxSaturation: 0});
+    expect(settings.agxContrast).toBe(1.57);
     writeHash(settings, null);
-    expect(readURLSettings()).toMatchObject({
-      toneMapping: 'agx-blender', agxLook: 'high-contrast', agxPower: 1.1, agxSaturation: 0, agxContrast: 1, agxSlope: 1
-    });
-    expect(readURLSettings('?agxPower=0&agxSlope=2&agxLook=constructor&agxContrast=NaN', '')).toEqual({});
+    expect(location.search).toBe('?webgl=');
+    expect(readURLSettings()).toEqual({toneMapping: 'agx', agxContrast: 1.57});
+    writeHash({...settings, agxContrast: 1}, null);
+    expect(readURLSettings().agxContrast).toBe(1);
+    writeHash({...settings, toneMapping: 'aces'}, null);
+    expect(readURLSettings()).toEqual({toneMapping: 'aces'});
+    expect(location.href).not.toContain('agx');
+    expect(readURLSettings('?agxContrast=NaN&toneMapping=agx-blender', '#agxContrast=2.1')).toEqual({});
   });
 
-  it('keeps Web-only modes out of the native host', async () => {
+  it('ignores Web contrast in the native viewer', async () => {
     vi.stubEnv('MODE', 'native');
     try {
-      const {viewerToneMapping, toneMappingOptions} = await import('../src/toneMapping');
-      expect(toneMappingOptions.map(o => o.value)).toEqual(['agx', 'aces', 'cineon', 'reinhard', 'linear']);
-      expect(viewerToneMapping('agx-high-contrast', 'base').toneMapping).toBe('agx');
-      expect(viewerToneMapping('agx-blender', 'hue').toneMapping).toBe('agx');
+      vi.stubGlobal('location', new URL('https://viewer.example.com/?agxContrast=1.4'));
+      const {useViewer, writeHash} = await import('../src/store');
+      expect(useViewer.getState().settings.agxContrast).toBe(1);
+      writeHash(useViewer.getState().settings, null);
+      expect(location.href).not.toContain('agxContrast');
     } finally { vi.unstubAllEnvs(); }
   });
 
   it('gives valid query values priority over the hash', () => {
-    expect(readURLSettings('?toneMapping=agx-high-contrast')).toEqual({ toneMapping: 'agx-high-contrast' });
     expect(readURLSettings('?hdrOutputEnabled=1&toneMapping=aces', '#hdrOutputEnabled=false&toneMapping=linear'))
       .toEqual({ hdrOutputEnabled: true, toneMapping: 'aces' });
     expect(readURLSettings('?maxSamples=NaN', '#maxSamples=128')).toEqual({ maxSamples: 128 });

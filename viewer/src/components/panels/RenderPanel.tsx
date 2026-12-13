@@ -1,4 +1,4 @@
-import { AGX_RANGES, agxLookOptions, toneMappingOptions } from '../../toneMapping';
+import { AGX_CONTRAST_RANGE, supportsAgXContrast, toneMappingOptions } from '../../toneMapping';
 import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { MAX_PATH_EVENTS_WEBGL, MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
@@ -7,13 +7,6 @@ import { DEFAULT_SETTINGS, setSettings, useViewer, type Settings } from '../../s
 import { ResolutionSelect } from '../ResolutionSelect';
 import { Field, Hint, Scrub, Section, Segmented, Select, Switch } from '../ui/controls';
 
-
-const agxControls = [
-  { key: 'agxContrast', label: 'AgX contrast', title: 'Increase contrast around 18% gray in log space' },
-  { key: 'agxSaturation', label: 'AgX saturation', title: 'Adjust color intensity in log space' },
-  { key: 'agxSlope', label: 'AgX slope', title: 'Raise to brighten the log signal before power' },
-  { key: 'agxPower', label: 'AgX power', title: 'Raise to darken midtones' }
-] as const;
 
 export function RenderPanel() {
   const s = useViewer((state) => state.settings);
@@ -180,15 +173,11 @@ export function RenderPanel() {
           options={toneMappingOptions}
           onChange={(v) => update({ toneMapping: v })}
         />
-        {s.toneMapping === 'agx-blender' && (webgl || !s.hdrOutputEnabled) && <>
-          <Select label="AgX look" prefix="Look" value={s.agxLook} options={agxLookOptions} onChange={agxLook => update({ agxLook })} />
-          {agxControls.map(({ key, label, title }) => (
-            <Scrub key={key} label={label} title={title} value={s[key]}
-              min={AGX_RANGES[key][0]} max={AGX_RANGES[key][1]}
-              disabled={key === 'agxSaturation' && s.agxLook === 'greyscale'}
-              onChange={value => update({ [key]: value })} />
-          ))}
-        </>}
+        {supportsAgXContrast && !native && s.toneMapping === 'agx' && (webgl || !s.hdrOutputEnabled) && (
+          <Scrub label="AgX contrast" title="Adjust contrast around 18% gray" value={s.agxContrast}
+            min={AGX_CONTRAST_RANGE[0]} max={AGX_CONTRAST_RANGE[1]} step={0.01}
+            onChange={agxContrast => update({ agxContrast })} />
+        )}
         <Scrub label="Exposure" value={s.exposure} min={0} max={4} onChange={(v) => update({ exposure: v })} />
         <Scrub label="Contrast" value={s.contrast} min={0.5} max={1.5} onChange={(v) => update({ contrast: v })} />
         <Scrub label="Saturation" value={s.saturation} min={0} max={2} onChange={(v) => update({ saturation: v })} />

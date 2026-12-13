@@ -178,13 +178,13 @@ struct Result {@location(0) diffuse: vec4f, @location(1) specular: vec4f, ${dept
 
 // Builds the tone lookup rows for the current grading and tone mapping.
 // toneMappingParams: x mode, y maximum display value, z exposure, w 1 for extended output.
-export const toneLutShader = createToneLutShader({agxLooks: false});
-export const webToneLutShader = createToneLutShader({agxLooks: true});
-function createToneLutShader({agxLooks}: {agxLooks: boolean}) {
+export const toneLutShader = createToneLutShader({web: false});
+export const webToneLutShader = createToneLutShader({web: true});
+function createToneLutShader({web}: {web: boolean}) {
   return /* wgsl */ `
 @group(0) @binding(0) var<uniform> toneMappingParams: vec4f;
 @group(0) @binding(1) var<uniform> colorGradingParams: vec4f;
-${agxLooks ? '@group(0) @binding(2) var<uniform> agxParams: vec4f;\n' + webComposeDefine : composeDefine}
+${web ? '@group(0) @binding(2) var<uniform> agxParams: vec2f;\n' + webComposeDefine : composeDefine}
 fn toneGray(x: f32) -> vec3f {
   var v=gradeColor(vec3f(x)*toneMappingParams.z);
   if(toneMappingParams.w<0.5){v=applyToneMapping(v);}

@@ -4,7 +4,6 @@ import {createCanvas} from './util/canvas.js';
 import type Engine from './Engine.js';
 import type Render from './Render.js';
 import type {TemporalFrame} from './temporal/frame.js';
-import type {AgXLook} from './renderer/toneMapping.js';
 import type { ToneMapping, DisplayChannel } from './renderer/RenderingPipeline.js';
 import type { ColorRGB } from './types.js';
 import { displaySettingsKey, displayFilterSettingsKey, applyDisplaySettings } from './settings/display.js';
@@ -18,12 +17,8 @@ export interface BlobOptions {
 }
 /** Optional shared display settings; defaults match Display. */
 export interface DisplaySettings {
-  /** SDR transform. Default agx. Use agx-blender for adjustable looks or agx-high-contrast to force its High Contrast look. */ toneMapping?: ToneMapping;
-  /** Look for agx-blender. Default base. */ agxLook?: AgXLook;
-  /** AgX log contrast multiplier around 18% gray, clamped to 0.5–2. Default 1. */ agxContrast?: number;
-  /** AgX log saturation multiplier, clamped to 0–2. Default 1. */ agxSaturation?: number;
-  /** AgX log slope multiplier before power, clamped to 0.5–1.5. Default 1. */ agxSlope?: number;
-  /** AgX log exponent multiplier, clamped to 0.5–1.5. Default 1. */ agxPower?: number;
+  /** SDR transform. Default agx, approximating Blender’s AgX sRGB view. */ toneMapping?: ToneMapping;
+  /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast?: number;
   /** Linear exposure multiplier. Default 1. */ toneMappingExposure?: number;
   /** Contrast multiplier. Default 1. */ contrast?: number;
   /** Saturation multiplier. Default 1. */ saturation?: number;
@@ -62,12 +57,8 @@ export type PostProcess = (context: PostProcessContext) => void;
 /** Canvas presentation and shared display settings; obtained from engine.display. */
 export default class Display {
   /** Display canvas. Default the supplied Engine canvas, or a new canvas (OffscreenCanvas without document). */ readonly canvas: HTMLCanvasElement | OffscreenCanvas;
-  /** SDR transform. Default agx. Use agx-blender for adjustable looks or agx-high-contrast to force its High Contrast look. */ toneMapping: ToneMapping = 'agx';
-  /** Look for agx-blender. Default base. */ agxLook: AgXLook = 'base';
-  /** AgX log contrast multiplier around 18% gray, clamped to 0.5–2. Default 1. */ agxContrast = 1;
-  /** AgX log saturation multiplier, clamped to 0–2. Default 1. */ agxSaturation = 1;
-  /** AgX log slope multiplier before power, clamped to 0.5–1.5. Default 1. */ agxSlope = 1;
-  /** AgX log exponent multiplier, clamped to 0.5–1.5. Default 1. */ agxPower = 1;
+  /** SDR transform. Default agx, approximating Blender’s AgX sRGB view. */ toneMapping: ToneMapping = 'agx';
+  /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast = 1;
   /** Linear exposure multiplier. Default 1. */ toneMappingExposure = 1;
   /** Contrast multiplier. Default 1. */ contrast = 1;
   /** Saturation multiplier. Default 1. */ saturation = 1;
@@ -88,7 +79,7 @@ export default class Display {
   private constructor(private readonly engine: Engine, canvas: HTMLCanvasElement | OffscreenCanvas) { this.canvas = canvas; }
   /** @internal */ static _create(engine: Engine, canvas: HTMLCanvasElement | OffscreenCanvas) { return new Display(engine, canvas); }
   /** @internal */ _snapshotSettings(): Required<DisplaySettings> {
-    return {agxLook:this.agxLook,agxContrast:this.agxContrast,agxSaturation:this.agxSaturation,agxSlope:this.agxSlope,agxPower:this.agxPower,
+    return {agxContrast:this.agxContrast,
       toneMapping:this.toneMapping,toneMappingExposure:this.toneMappingExposure,contrast:this.contrast,saturation:this.saturation,
       temperature:this.temperature,tint:this.tint,vignette:this.vignette,bloomIntensity:this.bloomIntensity,bloomThreshold:this.bloomThreshold,
       bloomRadius:this.bloomRadius,hdrOutputEnabled:this.hdrOutputEnabled,channel:this.channel,aovDepthRange:[...this.aovDepthRange],

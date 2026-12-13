@@ -4,15 +4,15 @@ import { renderFixture } from '../helpers/renderPipeline';
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Display', () => {
-  it('switches to AgX High Contrast without restarting sampling', () => {
+  it('adjusts AgX contrast without restarting sampling', () => {
     const {engine, targets} = renderFixture();
     const render = new Render(engine);
     render.refine();
     engine.display.present(render);
-    engine.display.toneMapping = 'agx-high-contrast';
+    engine.display.agxContrast = 1.4;
     engine.display.present(render);
     expect(targets[0].setToneMappingParams).toHaveBeenLastCalledWith(expect.objectContaining({
-      toneMapping: 'agx-high-contrast', exposure: 1
+      toneMapping: 'agx', agxContrast: 1.4, exposure: 1
     }));
     expect(render.samples).toBe(1);
     engine.dispose();

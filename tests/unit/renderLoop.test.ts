@@ -176,10 +176,8 @@ describe('RenderLoop selection and presentation', () => {
     loop.tick(); loop.tick(); expect(sync.update).toHaveBeenCalledTimes(3); expect(update).toHaveBeenCalledTimes(3);
     expect(targets[0].trace).toHaveBeenCalledOnce(); expect(targets[0].present).toHaveBeenCalledTimes(present);
     engine.display.toneMappingExposure = 2; loop.tick(); expect(targets[0].present).toHaveBeenCalledTimes(present + 2);
-    engine.display.toneMapping = 'agx-blender'; loop.tick();
-    engine.display.agxLook = 'punchy'; loop.tick();
-    engine.display.agxPower = 1.1; loop.tick();
-    expect(targets[0].present).toHaveBeenCalledTimes(present + 8);
+    engine.display.agxContrast = 1.1; loop.tick(); loop.tick();
+    expect(targets[0].present).toHaveBeenCalledTimes(present + 4);
     expect(targets[0].trace).toHaveBeenCalledOnce(); loop.dispose(); engine.dispose();
   });
 });

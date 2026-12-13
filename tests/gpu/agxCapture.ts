@@ -1,8 +1,7 @@
 // One accumulation for every image in the AgX contact sheet.
 import * as T from 'three';
-import {Engine, Render, type DisplaySettings} from '../../src/main.js';
+import {Engine, Render} from '../../src/main.js';
 import {THREESync} from '../../src/three.js';
-import {AGX_LOOKS, type AgXLook} from '../../src/renderer/toneMapping.js';
 
 async function capture() {
   const engine = new Engine({canvas: document.querySelector('canvas')!, backend: 'webgpu'});
@@ -41,17 +40,15 @@ async function capture() {
   };
   const hdr = (await render.readPixels('hdr')).data;
   await save('input.f32', new Float32Array(hdr));
-  const variants: Record<string, DisplaySettings> = {legacy: {toneMapping: 'agx'}};
-  for (const agxLook of Object.keys(AGX_LOOKS) as AgXLook[]) variants[agxLook] = {toneMapping: 'agx-blender', agxLook};
-  variants.custom = {toneMapping: 'agx-blender', agxLook: 'base', agxContrast: 1.1, agxSaturation: .55, agxSlope: 1.04, agxPower: 1.05};
-  for (const [name, settings] of Object.entries(variants)) {
-    Object.assign(engine.display, settings);
+  const contrasts = [.7, .8, .9, 1, 1.2, 1.4, 1.57];
+  for (const contrast of contrasts) {
+    engine.display.agxContrast = contrast;
     engine.display.present(render);
-    await save(name + '.png', await engine.display.toBlob(render));
+    await save('agx-' + contrast + '.png', await engine.display.toBlob(render));
   }
   const after = (await render.readPixels('hdr')).data;
   if (render.samples !== samples || !hdr.every((v, i) => Number.isFinite(v) && v === after[i])) throw Error('HDR input changed');
   engine.dispose();
-  return {samples, images: Object.keys(variants).length};
+  return {samples, images: contrasts.length};
 }
 Object.assign(window, {runBenchmark: capture});

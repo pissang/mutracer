@@ -273,8 +273,7 @@ output.color = color;
   let hdrPeakMeter: WGPUHDRPeakMeter | undefined;
   const getComposePass = (regional: boolean) => scratch.get(regional ? 'composePassRegion' : 'composePass', () => new WGPUFullQuadPass('compose', device, {
     textureWillBeRead: true,
-    fsMain: 'let exposure = toneMappingParams.z; let hdrOutputEnabled = toneMappingParams.w;\n'
-      + createComposeMain('srgb', regional, true) + compositeDenoiseOutputMain,
+    fsMain: createComposeMain('srgb', regional, {temporalCoverage: true, toneLayout: 'packed'}) + compositeDenoiseOutputMain,
     fsDefine: webComposeDefine,
     uniforms: [
       ...(regional ? [{label: 'rasterWindow', type: 'vec4f' as const, data: [0, 0, 0, 0]}] : []),
@@ -284,7 +283,7 @@ output.color = color;
         type: 'vec4f',
         data: [tone.contrast, tone.saturation, tone.temperature, tone.tint]
       },
-      {label: 'agxParams', type: 'vec4f', data: tone.agxParams},
+      {label: 'agxParams', type: 'vec2f', data: tone.agxParams},
       {
         label: 'flatBackgroundColor',
         type: 'vec4f',

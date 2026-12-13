@@ -64,11 +64,9 @@ it('downsamples albedo again only when the borrowed AOV contents change',async()
  const downsamples=()=>labels.filter(label=>label==='Albedo area downsample').length;
  const pass=createEasuPass({albedoDetail:true});
  pass(context);pass(context);expect(downsamples()).toBe(1);expect(labels.filter(label=>label==='EASU tone table')).toHaveLength(1);expect(labels.filter(label=>label==='FSR 1 EASU')).toHaveLength(2);
- Object.assign(context.render._engine.display, {toneMapping:'agx-blender'});
- pass(context);
- context.render._engine.display.agxSlope = 1.1;
+ context.render._engine.display.agxContrast = 1.1;
  pass(context);pass(context);
- expect(labels.filter(label=>label==='EASU tone table')).toHaveLength(3);
+ expect(labels.filter(label=>label==='EASU tone table')).toHaveLength(2);
  borrowedAovRevision.set(aovs.specularColor,(borrowedAovRevision.get(aovs.specularColor)??0)+1);
  pass(context);expect(downsamples()).toBe(2);
  pass({...context,input:image(8,6)});expect(downsamples()).toBe(3);

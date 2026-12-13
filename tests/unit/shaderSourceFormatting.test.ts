@@ -74,7 +74,7 @@ describe('shader generation independent of source formatting', () => {
         inputs: ['colorTex', 'bloomTex', 'flatBackgroundMaskTex', 'foregroundTex', 'catcherBackgroundTex', 'shadowCatcherTex'],
         outputs: ['color', 'denoiseColor'], samplers: {linearSampler: {}},
         fsDefine: compose.webComposeDefine,
-        fsMain: compose.composeMain + compose.compositeDenoiseOutputMain
+        fsMain: compose.createComposeMain('srgb', scratch, {toneLayout: 'packed', temporalCoverage: true}) + compose.compositeDenoiseOutputMain
       });
       if (scratch) pass.reserveCapacity();
       return pass._getFullFs();

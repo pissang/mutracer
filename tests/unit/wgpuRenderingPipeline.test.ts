@@ -691,16 +691,21 @@ it('retires an AOV presentation selection before tracing with AOVs disabled', ()
   pipeline.manager.dispose();
 });
 
-it('combines AgX looks and bounded multipliers only on the selected version', () => {
+it('packs AgX contrast with automatic saturation compensation', () => {
   const pipeline = createPipeline(false);
   const compose = mocks.Pass.instances.get('compose')!;
-  const controls = {agxContrast: 4, agxSaturation: -.2, agxPower: Infinity, agxSlope: NaN};
-  expect(pipeline.setToneMappingParams({toneMapping: 'agx', ...controls})).toBe(false);
-  expect(pipeline.setToneMappingParams({toneMapping: 'agx-high-contrast', agxLook: 'hue', ...controls})).toBe(true);
-  expect(compose.setUniform).toHaveBeenCalledWith('agxParams', [2.8, 0, 1, 1]);
-  expect(pipeline.setToneMappingParams({toneMapping: 'agx-blender', agxLook: 'high-contrast', agxContrast: 2, agxSaturation: 0})).toBe(false);
-  expect(pipeline.setToneMappingParams({toneMapping: 'agx-blender', agxLook: 'constructor' as never})).toBe(true);
-  expect(pipeline.setToneMappingParams({toneMapping: 'agx-blender', agxLook: 'base'})).toBe(false);
+  expect(pipeline.setToneMappingParams({agxContrast: NaN})).toBe(false);
+  for (const [value, contrast, saturation] of [
+    [0, .5, 1.15], [.7, .7, 1.15], [.8, .8, 1.1], [.9, .9, 1.05], [1, 1, 1],
+    [1.1, 1.1, 1], [1.2, 1.2, 1], [1.3, 1.3, .975], [1.4, 1.4, .95],
+    [1.57, 1.57, .9], [4, 2, .9], [Infinity, 1, 1]
+  ]) {
+    expect(pipeline.setToneMappingParams({agxContrast: value})).toBe(true);
+    expect(compose.setUniform).toHaveBeenLastCalledWith('agxParams', [contrast, expect.closeTo(saturation, 6)]);
+    expect(pipeline.setToneMappingParams({agxContrast: contrast})).toBe(false);
+  }
+  expect(pipeline.setToneMappingParams({toneMapping: 'aces'})).toBe(true);
+  expect(pipeline.setToneMappingParams({toneMapping: 'aces', agxContrast: 1.4})).toBe(false);
   pipeline.dispose();
 });
 

@@ -9,7 +9,10 @@ import {JNLM_DEFAULT_SHAPE} from '/src/renderer/jnlm.ts';
 import table from '/tests/fixtures/display-order.json';
 const size=16, count=size*size, samples=32;
 const backend=new URLSearchParams(location.search).has('webgl')?'webgl':'webgpu';
-const save=(name,body)=>fetch('/evidence/'+backend+'-'+name,{method:'POST',body});
+const save=async(name,body)=>{
+ const response=await fetch('/evidence/'+backend+'-'+name,{method:'POST',body});
+ if(!response.ok)throw Error('Failed to save '+backend+'-'+name);
+};
 const repeat=v=>Float32Array.from({length:count*4},(_,i)=>v[i%4]);
 function accumulation(catcher){
  const color=Float32Array.from({length:count*4},(_,i)=>i%4===3?(catcher?.5:1)*samples:
@@ -36,6 +39,7 @@ window.runBenchmark=async()=>{
  }else{renderer=new WebGLDevice({canvas,parallelShaderCompile:false});pipeline=makeWebGLRenderTargets(renderer);}
  const records=[];
  try{for(const row of table.cases.filter(r=>backend!=='webgl'||!r.hdr&&r.webgl!==false)){
+  const trace=[];records.push({name:row.name,trace});
   const target=pipeline.createTarget(row.name);target.activate();
   const diagnostics=target._displayParity();
   target.setToneMappingParams({exposure:row.exposure??1,toneMapping:['agx','aces','cineon','reinhard','linear'][row.tone??0]});
@@ -43,7 +47,7 @@ window.runBenchmark=async()=>{
   target.setOutput(['final','normal','albedo','shadow','shadowCatcher'][row.output]);
   if(row.hdr&&!target.setHDROutputEnabled(true))throw Error('HDR surface unavailable');
   diagnostics.load(accumulation(row.catcher));
-  const trace=[];diagnostics.record(trace);
+  diagnostics.record(trace);
   // A scene filter publishes through the custom-denoiser path; its deterministic
   // stand-in scales RGB, preserving alpha through the production coverage pass.
   if(row.filter==='scene')await target.performDenoise({kind:'custom',denoiser:{denoise(input){
@@ -56,15 +60,16 @@ window.runBenchmark=async()=>{
   const {data}=await target.readPresentation();diagnostics.record();
   // LinearHDRSurface: comparison-only decode, never part of the execution trace.
   const values=row.hdr&&!row.output?data.map((x,i)=>i%4===3?x:x<=.04045?x/12.92:((x+.055)/1.055)**2.4):data;
-  records.push({name:row.name,trace});
   await save(row.name+(row.hdr?'.f32':'.rgba8'),row.hdr?values:Uint8Array.from(values,x=>Math.round(Math.max(0,Math.min(1,x))*255)));
   pipeline.releaseTarget(target);
  }
  if(errors.length)throw Error(errors.slice(0,2).join(' '));
  await checkAgX(pipeline, accumulation(false), table.webAgX, save);
- await save('trace.json',JSON.stringify(records));
  if(device)await device.queue.onSubmittedWorkDone();
  if(errors.length)throw Error(errors.join('\n'));if(renderer?.gl.getError())throw Error('WebGL error');
  return {passed:true,backend,cases:records.length};
- }finally{pipeline.dispose();if(device){await device.queue.onSubmittedWorkDone();device.destroy();}}
+ }finally{
+  try{await save('trace.json',JSON.stringify(records));}
+  finally{pipeline.dispose();if(device){await device.queue.onSubmittedWorkDone();device.destroy();}}
+ }
 };
