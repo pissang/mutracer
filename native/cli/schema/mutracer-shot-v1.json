@@ -12,6 +12,7 @@
       "additionalProperties": {"$ref": "#/$defs/asset"}
     },
     "environment": {"$ref": "#/$defs/environment"},
+    "volumes": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/volume"}},
     "objects": {"type": "array", "items": {"$ref": "#/$defs/object"}, "minItems": 1, "maxItems": 65536},
     "lights": {"type": "array", "items": {"$ref": "#/$defs/light"}, "minItems": 0, "maxItems": 1024},
     "camera": {"$ref": "#/$defs/camera"}
@@ -43,6 +44,22 @@
           "additionalProperties": false
         }
       ]
+    },
+    "volume": {
+      "type": "object",
+      "properties": {
+        "bounds": {
+          "type": "object",
+          "properties": {"min": {"$ref": "#/$defs/point"}, "max": {"$ref": "#/$defs/point"}},
+          "required": ["min", "max"],
+          "additionalProperties": false
+        },
+        "density": {"type": "number", "minimum": 0},
+        "color": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0, "maximum": 1}, "default": [1, 1, 1]},
+        "anisotropy": {"type": "number", "minimum": -0.999, "maximum": 0.999, "default": 0}
+      },
+      "required": ["bounds", "density"],
+      "additionalProperties": false
     },
     "point": {
       "type": "array",

@@ -1,6 +1,7 @@
+import {MAX_VOLUMES} from '../scene/SceneVolume.js';
 import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_CAPACITY, RADIANCE_CACHE_CELL_BYTES,
   RADIANCE_CACHE_LIMIT_BINDING, RADIANCE_CACHE_UPDATE_BINDING, RADIANCE_CACHE_UPDATE_WORKGROUP_SIZE} from './wgsl/radianceCache.wgsl.js';
-import {makeRayTraceUniform} from './wgpuSceneUniform.js';
+import {makeRayTraceUniform, makeVolumeTraceUniform} from './wgpuSceneUniform.js';
 
 type Field = readonly [string, number];
 const field = (name: string, words = 1): Field => [name, words];
@@ -16,12 +17,16 @@ function record(fields: Field[]): Record<string, number> {
 // bindings. Descriptor offsets are u32 words; uniform offsets are bytes.
 export const WORD_BYTES = 4;
 export const protocolVersions = {SCENE: 8, RESOURCE_PACKET: 1, RESOURCE_WRITES: 3,TARGET_PACKET:4, GEOMETRY_KERNELS: 1};
-export function sceneRecords() { return {
+export function sceneRecords() {
+  const volumeFields = record([field('MIN', 3), field('MAX', 3), field('COLOR', 3), field('DENSITY'), field('ANISOTROPY')]);
+  return {
   HEADER: record([field('VERSION'), field('LENGTH'), field('WIDTH'), field('HEIGHT'),
     field('GEOMETRY_COUNT'), field('MESH_COUNT'), field('MATERIAL_COUNT'), field('LIGHT_COUNT'), field('TEXTURE_COUNT'),
     field('GEOMETRY_OFFSET'), field('MESH_OFFSET'), field('MATERIAL_OFFSET'), field('LIGHT_OFFSET'), field('TEXTURE_OFFSET'),
     field('CAMERA_OFFSET'), field('RESERVED'), field('BACKGROUND_COLOR', 4), field('ENVIRONMENT_TEXTURE'),
-    field('BACKGROUND_TEXTURE'), field('QUALITY_FLAGS'), field('BATCH_OFFSET'), field('MESH_AOV_IDS'), field('MATERIAL_AOV_IDS'), field('ENVIRONMENT_SETTINGS'), field('GROUNDED_BACKGROUND'), field('RESERVED_END', 4)]),
+    field('BACKGROUND_TEXTURE'), field('QUALITY_FLAGS'), field('BATCH_OFFSET'), field('MESH_AOV_IDS'), field('MATERIAL_AOV_IDS'), field('ENVIRONMENT_SETTINGS'), field('GROUNDED_BACKGROUND'), field('VOLUMES'), field('RESERVED_END', 3)]),
+  VOLUME: volumeFields,
+  VOLUME_TABLE: record([field('COUNT'), field('DATA', MAX_VOLUMES * volumeFields.WORDS)]),
   GEOMETRY: record([field('VERTEX_COUNT'), field('INDEX_COUNT'), field('POSITION'), field('INDICES'), field('NORMAL'),
     field('UV'), field('UV1'), field('COLOR'), field('TANGENT'), field('MATERIAL_INDEX'), field('RESERVED', 2)]),
   MESH: record([field('GEOMETRY'), field('MATERIAL'), field('MATERIAL_TABLE'), field('MATERIAL_COUNT'), field('TRANSFORM', 16), field('FLAGS')]),
@@ -98,10 +103,11 @@ export function rayTraceBindGroupLayouts(): GPUBindGroupLayoutDescriptor[] {
 }
 
 export function rayTraceUniformOffsets() {
-const uniform = makeRayTraceUniform();
+const uniform = makeVolumeTraceUniform();
 const rayTraceUniform = Object.fromEntries(Object.entries(uniform.views).map(([name, view]) =>
   [name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').toUpperCase(), view.byteOffset]));
-rayTraceUniform.BYTES = uniform.buffer.byteLength;
+rayTraceUniform.BYTES = makeRayTraceUniform().buffer.byteLength;
+rayTraceUniform.VOLUME_BYTES = uniform.buffer.byteLength;
 return rayTraceUniform;
 }
 export const uniformSizes = {CAMERA_BYTES: 144, LIGHT_BYTES: 0};

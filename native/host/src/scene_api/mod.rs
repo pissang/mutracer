@@ -1,6 +1,8 @@
 //! Scene construction with checked, generational handles. Arrays are shared; edits
 //! take effect when the scene is passed to `Engine::set_scene_object` and updated.
 mod encoder;
+pub(crate) mod volumes;
+pub use volumes::{SceneVolume, VolumeBounds};
 mod material_graph;
 pub use material_graph::schema as graph_schema;
 pub use material_graph::{GraphInput, GraphNode, GraphTerminal, MaterialGraph};
@@ -568,6 +570,7 @@ pub struct Scene {
     lights: Arena<Light>,
     environment: Environment,
     environment_settings: EnvironmentSettings,
+    volumes: Vec<SceneVolume>,
     grounded_background: Option<GroundedBackground>,
     camera: Option<Camera>,
     dirty: Mutex<Dirty>,
@@ -592,6 +595,7 @@ impl Scene {
             lights: Arena::new(owner),
             environment: Environment::default(),
             environment_settings: EnvironmentSettings::default(),
+            volumes: Vec::new(),
             grounded_background: None,
             camera: None,
             dirty: Mutex::new(Dirty {
@@ -982,32 +986,6 @@ impl Scene {
         self.encode_into(&mut words, None)?;
         Ok(words)
     }
-    fn write_aov_ids(&self, words: &mut Vec<u32>) {
-        for (field, ids) in [
-            (
-                h::MESH_AOV_IDS,
-                self.meshes
-                    .iter()
-                    .map(|(key, _)| self.aov_handles.get(&key).copied().unwrap_or(key.aov))
-                    .collect::<Vec<_>>(),
-            ),
-            (
-                h::MATERIAL_AOV_IDS,
-                self.materials
-                    .iter()
-                    .map(|(key, _)| self.aov_handles.get(&key).copied().unwrap_or(key.aov))
-                    .collect::<Vec<_>>(),
-            ),
-        ] {
-            if words[field] == 0 {
-                words[field] = words.len() as u32;
-                words.resize(words.len() + ids.len(), 0);
-            }
-            let offset = words[field] as usize;
-            words[offset..offset + ids.len()].copy_from_slice(&ids);
-        }
-        words[h::LENGTH] = words.len() as u32;
-    }
     /// Encodes the whole scene, patching `words` in place when its layout still
     /// fits. Returns the resolved payloads that later patches compare against.
     fn encode_into(
@@ -1044,7 +1022,7 @@ impl Scene {
             .map_err(|e| api::error(Status::InvalidArgument, e.to_string()))?;
         // Camera/environment settings and stable identity tables are appended below.
         let total = count
-            .checked_add(r.meshes.len() + r.materials.len() + 22 + self.graph_word_count()?)
+            .checked_add(r.meshes.len() + r.materials.len() + self.extra_words()?)
             .filter(|n| *n <= u32::MAX as usize)
             .ok_or_else(|| {
                 api::error(
@@ -1054,7 +1032,9 @@ impl Scene {
             })?;
         crate::memory_budget::check(total * 4, "Scene descriptor")
             .map_err(|e| api::error(Status::InvalidArgument, e.to_string()))?;
-        if !self.graphs_fit(words) || !data.patch_selected(words, &camera, [1, 1], &env, previous) {
+        if !self.extensions_fit(words)
+            || !data.patch_selected(words, &camera, [1, 1], &env, previous)
+        {
             *words = data.encode(&camera, [1, 1], &env);
         }
         if self.materials.iter().any(|(_, m)| m.graph.is_some()) {
@@ -1064,6 +1044,7 @@ impl Scene {
         words[h::BACKGROUND_TEXTURE] = r.background_index;
         self.environment_settings.encode(words);
         GroundedBackground::encode(self.grounded_background, words);
+        self.encode_volumes(words);
         self.write_aov_ids(words);
         Ok((r.geometries, r.textures))
     }
@@ -1840,7 +1821,6 @@ mod tests {
         assert_eq!(*a, b);
     }
 }
-#[cfg(any(feature = "gltf", feature = "viewer-support"))]
 mod descriptor;
 #[cfg(test)]
 mod gpu_tests;

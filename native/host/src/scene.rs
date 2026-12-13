@@ -234,6 +234,10 @@ pub(crate) fn invertible_affine(matrix: &[f32; 16]) -> bool {
         && a.dot(b.cross(c)).abs() / scale >= 1e-12
         && glam::Mat4::from_cols_array(matrix).inverse().is_finite()
 }
+pub(crate) fn valid_trace_size(size: usize) -> bool {
+    use crate::layout::ray_uniform::{BYTES, VOLUME_BYTES};
+    matches!(size, BYTES | VOLUME_BYTES)
+}
 struct Words<'a>(&'a [u8]);
 impl Words<'_> {
     fn len(&self) -> usize {
@@ -342,6 +346,16 @@ pub(super) fn validate_changed(bytes: &[u8], unchanged: &[u8]) -> Result<()> {
     )?;
     w.reserved(h::RESERVED, 1)?;
 
+    let volumes = w.u(h::VOLUMES);
+    if volumes != 0 {
+        if version < 8 {
+            return Err("Volumes require descriptor v8".into());
+        }
+        let count = crate::layout::volume_table::WORDS;
+        w.span(volumes, count)?;
+        crate::scene_api::volumes::validate_table(&bytes[volumes * 4..(volumes + count) * 4])
+            .map_err(|e| e.to_string())?;
+    }
     w.reserved(h::RESERVED_END, h::WORDS - h::RESERVED_END)?;
     if w.u(h::GROUNDED_BACKGROUND) != 0 {
         let at = w.u(h::GROUNDED_BACKGROUND);
@@ -1613,7 +1627,7 @@ impl PreparedState {
             0
         };
         if camera != if window.is_some() { 160 } else { 144 }
-            || trace != crate::layout::ray_uniform::BYTES
+            || !valid_trace_size(trace)
             || packet.len() != header + camera + trace + shader + extra
         {
             return Err("Invalid native render target packet".into());
@@ -3384,27 +3398,7 @@ pub(crate) mod tests {
 }
 
 #[cfg(test)]
-mod affine_scale_tests {
-    #[test]
-    fn invertibility_is_independent_of_uniform_units_and_rejects_degeneracy() {
-        for scale in [0.00001, 0.0001, 0.001, 1., 1000., 1e10] {
-            let matrix = glam::Mat4::from_scale_rotation_translation(
-                glam::Vec3::splat(scale),
-                glam::Quat::from_rotation_y(0.7),
-                glam::Vec3::new(1., 2., 3.),
-            );
-            assert!(super::invertible_affine(&matrix.to_cols_array()), "{scale}");
-        }
-        for scale in [glam::Vec3::ZERO, glam::Vec3::new(1., 0., 1.)] {
-            assert!(!super::invertible_affine(
-                &glam::Mat4::from_scale(scale).to_cols_array()
-            ));
-        }
-        let mut matrix = glam::Mat4::IDENTITY.to_cols_array();
-        matrix[3] = 0.1;
-        assert!(!super::invertible_affine(&matrix));
-    }
-}
+mod affine_scale_tests;
 
 /// Serialized AOT call used by CPU material importers; no device is created.
 pub(crate) fn fold_material_graph(bytes: Vec<u8>) -> Result<Vec<u8>> {

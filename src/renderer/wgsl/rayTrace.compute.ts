@@ -5,6 +5,7 @@ import {materialCall, materialQuery, type MaterialShaderHooks} from './materialS
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
 import {photonQuerySource} from './photonMap.compute.js';
 import backgroundWgsl from './chunks/background.wgsl.js';
+import {createVolumeWgsl, createVolumeIntegratorWgsl} from './chunks/volume.wgsl.js';
 import {researchTransport} from '../researchTransport.js';
 import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
@@ -21,7 +22,7 @@ import {createDepthQueryWgsl} from './depthQuery.wgsl.js';
 import commonWgsl from './chunks/common.wgsl.js';
 import { WGPU_SCENE_FEATURE_BITS } from '../WGPUSceneFeatures.js';
 import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
-import rayTraceCoreWgsl from './chunks/rayTraceCore.wgsl.js';
+import rayTraceCoreWgsl, {primaryVariablesFor} from './chunks/rayTraceCore.wgsl.js';
 import { createMaterialBufferWgsl } from './chunks/materialBuffer.wgsl.js';
 import createIntersectionWgsl from './chunks/intersect.wgsl.js';
 import randomWgsl, {sobolWgsl} from './chunks/random.wgsl.js';
@@ -70,6 +71,8 @@ export interface RayTraceShaderOptions {
   /** Generate world-space indirect radiance lookup and training. Default false. */
   radianceCache?: boolean;
   hasDisplacement: boolean;
+  /** Include homogeneous scene volumes. Default false. */
+  hasVolumes?: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
   previewJitter?: boolean;
@@ -127,13 +130,14 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const radianceInstrumentation = !!options.radianceOutputs;
   const sharedGraph = materialHooks.graph?.precomputed !== undefined;
   const maxPathEvents = options.maxPathEvents ?? MAX_PATH_EVENTS_WEBGL;
-  const research = researchTransport()?.compute(options);
+  const research = options.hasVolumes ? undefined : researchTransport()?.compute(options);
   const enabled = research?.enabled ?? false;
   const partitionDepth = research?.maxDepth ?? 20;
   const debugGroup = research?.debugGroup ?? options.debugGroup ?? -1;
   let {
   compactVertices = false,
   hasDisplacement,workgroupSize=WORKGROUP_SIZE,
+  hasVolumes = false,
   lightTracing = false,photonMapping=false,photonMaxDepth=20,
   hasAnisotropyDirections = false,
   hasCoatNormals = false,
@@ -147,7 +151,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   materialCapabilities = ALL_MATERIAL_SHADER_CAPABILITIES,
   lightCapabilities
 } = options;
-  const queryPoints = !!options.unifiedEditingQueries && spectral === false && !hasAlpha && blasLayoutMask === 1 &&
+  const queryPoints = !hasVolumes && !!options.unifiedEditingQueries && spectral === false && !hasAlpha && blasLayoutMask === 1 &&
     compactVertices && sharedGraph && !!materialHooks.graph?.opacity && !enabled && !lightTracing && !photonMapping;
   const earlyScattering = queryPoints && (options.samplingPattern === 0 || options.samplingPattern === 1);
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
@@ -174,23 +178,6 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     ...surfacePrefix, si: ['SurfaceInteraction', 'si'], ma: ['OpenPbrResolvedMaterial', 'ma'],
     aux: ['RayTraceAuxiliary', 'wavelengthAux']
   };
-  // Query loops retain one live vertex in a function array. The uniform index
-  // is zero for the guard value of four; its second slot keeps the value
-  // addressable across traversal and shading instead of expanding every field
-  // into loop-carried PHIs. Direct templates use their original locals.
-  const primaryVariablesFor = (interaction = 'si', storage = 'var si: SurfaceInteraction;', materialStorage = 'var ma: OpenPbrResolvedMaterial;') => /* wgsl */ `
-  ${storage}
-  ${materialStorage}
-  ${interaction}.albedoSampled = false;
-  ${interaction}.triangleIndex = -1;
-  ${interaction}.instanceIndex = -1;
-  ${interaction}.mediumType = 0;
-  ${interaction}.mediumExtinction = vec3f(0.0);
-  ${interaction}.mediumScattering = vec3f(0.0);
-  ${interaction}.mediumAnisotropy = 0.0;
-  ${interaction}.barycentrics = vec2f(0.0);
-
-`;
   const primaryVariables = primaryVariablesFor();
   const primaryInput = (interaction: string) => !inputHooks?.primarySurface ? '' : interaction === 'si' ? inputHooks.primarySurface : `\n  { var si = ${interaction};\n${inputHooks.primarySurface}\n    ${interaction} = si; }\n`;
   const primaryGuidesFor = (interaction = 'si', material = 'ma', guidePath = 'path', pathStorage = 'var path: Path;') => /* wgsl */ `${primaryInput(interaction)}  if (${hasShadowCatcher ? /* wgsl */ `${interaction}.hit && ${material}.materialType == SHADOW_CATCHER` : /* wgsl */ `false`}) {
@@ -236,7 +223,7 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
 
 ${commonWgsl}
 
-${rayTraceCoreWgsl({ materialHooks, independentTextures: options.independentTextures, compactVertices, runtimeVertexLayout: options.runtimeVertexLayout, cameraProjectionInverse: options.cameraProjectionInverse, rasterWindow, analyticLightStorage: options.analyticLightStorage, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals, lightCapabilities, caustics: enabled || lightTracing || photonMapping, radianceOutputs: radianceInstrumentation })}
+${rayTraceCoreWgsl({ hasVolumes, materialHooks, independentTextures: options.independentTextures, compactVertices, runtimeVertexLayout: options.runtimeVertexLayout, cameraProjectionInverse: options.cameraProjectionInverse, rasterWindow, analyticLightStorage: options.analyticLightStorage, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals, lightCapabilities, caustics: enabled || lightTracing || photonMapping, radianceOutputs: radianceInstrumentation })}
 
 ${uvProjectionWgsl}
 
@@ -313,7 +300,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${hasVolumes ? createVolumeWgsl() : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache, hasVolumes)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -424,7 +411,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
           (*path).ray,
           (*si).spectralChannel
         );
-        (*path).li += (*path).beta * bg.rgb * bg.a;
+        ${hasVolumes ? 'if (!(*path).volumeScattered) { ' : ''}(*path).li += (*path).beta * bg.rgb * bg.a;${hasVolumes ? ' }' : ''}
       }
       (*path).abort = true;
       return;
@@ -460,7 +447,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
       if (!USE_ENVMAP) {
         // A display background is not an illumination environment, but a
         // visible secondary ray (e.g. through glass) still resolves it.
-        if (towardsCam) {
+        if (towardsCam${hasVolumes ? ' && !(*path).volumeScattered' : ''}) {
           // This is a terminal BSDF-hit contribution, not a replacement for
           // NEE accumulated at earlier vertices on the same path.
           (*path).li += (*path).beta *
@@ -814,7 +801,7 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = mix(backAux.spec
 
 // Path tracing integrator as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Path_Tracing.html#
-${spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, false, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
   var primaryMa: OpenPbrResolvedMaterial;

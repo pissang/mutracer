@@ -47,6 +47,7 @@ impl Descriptor {
         d.bytes()
     }
 }
+#[cfg(any(feature = "gltf", feature = "viewer-support"))]
 impl Scene {
     /// Builds a scene from decoded indexed records, resolving all references to
     /// checked handles. Large vertex/image arrays remain shared.
@@ -269,7 +270,7 @@ impl Scene {
             .word_count(&env)
             .map_err(|e| api::error(Status::InvalidArgument, e.to_string()))?;
         let total = words
-            .checked_add(data.meshes.len() + data.materials.len() + 22 + self.graph_word_count()?)
+            .checked_add(data.meshes.len() + data.materials.len() + self.extra_words()?)
             .filter(|n| *n <= u32::MAX as usize)
             .ok_or_else(|| {
                 api::error(
@@ -279,7 +280,10 @@ impl Scene {
             })?;
         crate::memory_budget::check(total * 4, "Scene descriptor")
             .map_err(|e| api::error(Status::InvalidArgument, e.to_string()))?;
-        if cached.as_ref().is_some_and(|d| !self.graphs_fit(&d.words)) {
+        if cached
+            .as_ref()
+            .is_some_and(|d| !self.extensions_fit(&d.words))
+        {
             *cached = None;
         }
         Descriptor::update(cached, &data, camera, size, &env);
@@ -291,6 +295,7 @@ impl Scene {
         d.words[h::BACKGROUND_TEXTURE] = r.background_index;
         self.environment_settings.encode(&mut d.words);
         super::GroundedBackground::encode(self.grounded_background, &mut d.words);
+        self.encode_volumes(&mut d.words);
         self.write_aov_ids(&mut d.words);
         Ok(d.bytes())
     }
@@ -317,5 +322,46 @@ impl encoder::SceneData<'_> {
             .collect();
         scene.aov_handles.extend(identities);
         Ok(scene)
+    }
+}
+
+impl Scene {
+    // Rebuild on removal so toggling fog cannot leave unreachable tables.
+    pub(super) fn extensions_fit(&self, words: &[u32]) -> bool {
+        self.graphs_fit(words) && (!self.volumes.is_empty() || words[h::VOLUMES] == 0)
+    }
+    pub(super) fn extra_words(&self) -> Result<usize> {
+        let fog = if self.volumes.is_empty() {
+            0
+        } else {
+            crate::layout::volume_table::WORDS
+        };
+        Ok(22 + fog + self.graph_word_count()?)
+    }
+    pub(super) fn write_aov_ids(&self, words: &mut Vec<u32>) {
+        for (field, ids) in [
+            (
+                h::MESH_AOV_IDS,
+                self.meshes
+                    .iter()
+                    .map(|(key, _)| self.aov_handles.get(&key).copied().unwrap_or(key.aov))
+                    .collect::<Vec<_>>(),
+            ),
+            (
+                h::MATERIAL_AOV_IDS,
+                self.materials
+                    .iter()
+                    .map(|(key, _)| self.aov_handles.get(&key).copied().unwrap_or(key.aov))
+                    .collect::<Vec<_>>(),
+            ),
+        ] {
+            if words[field] == 0 {
+                words[field] = words.len() as u32;
+                words.resize(words.len() + ids.len(), 0);
+            }
+            let offset = words[field] as usize;
+            words[offset..offset + ids.len()].copy_from_slice(&ids);
+        }
+        words[h::LENGTH] = words.len() as u32;
     }
 }

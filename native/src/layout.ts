@@ -49,8 +49,22 @@ export const HEADER = {
   "MATERIAL_AOV_IDS": 25,
   "ENVIRONMENT_SETTINGS": 26,
   "GROUNDED_BACKGROUND": 27,
-  "RESERVED_END": 28,
+  "VOLUMES": 28,
+  "RESERVED_END": 29,
   "WORDS": 32
+} as const;
+export const VOLUME = {
+  "MIN": 0,
+  "MAX": 3,
+  "COLOR": 6,
+  "DENSITY": 9,
+  "ANISOTROPY": 10,
+  "WORDS": 11
+} as const;
+export const VOLUME_TABLE = {
+  "COUNT": 0,
+  "DATA": 1,
+  "WORDS": 89
 } as const;
 export const GEOMETRY = {
   "VERTEX_COUNT": 0,
@@ -340,7 +354,10 @@ export const RAY_UNIFORM = {
   "ENVIRONMENT_ROTATION": 176,
   "BACKGROUND_MAP_TRANSFORM": 240,
   "BACKGROUND_MAP_ROTATION": 256,
-  "BYTES": 320
+  "VOLUME_COUNT": 320,
+  "VOLUME_RECORDS": 336,
+  "BYTES": 320,
+  "VOLUME_BYTES": 1104
 } as const;
 export const UNIFORM_SIZE = {
   "CAMERA_BYTES": 144,

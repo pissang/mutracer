@@ -49,8 +49,22 @@ pub mod header {
     pub const MATERIAL_AOV_IDS: usize = 25;
     pub const ENVIRONMENT_SETTINGS: usize = 26;
     pub const GROUNDED_BACKGROUND: usize = 27;
-    pub const RESERVED_END: usize = 28;
+    pub const VOLUMES: usize = 28;
+    pub const RESERVED_END: usize = 29;
     pub const WORDS: usize = 32;
+}
+pub mod volume {
+    pub const MIN: usize = 0;
+    pub const MAX: usize = 3;
+    pub const COLOR: usize = 6;
+    pub const DENSITY: usize = 9;
+    pub const ANISOTROPY: usize = 10;
+    pub const WORDS: usize = 11;
+}
+pub mod volume_table {
+    pub const COUNT: usize = 0;
+    pub const DATA: usize = 1;
+    pub const WORDS: usize = 89;
 }
 pub mod geometry {
     pub const VERTEX_COUNT: usize = 0;
@@ -340,7 +354,10 @@ pub mod ray_uniform {
     pub const ENVIRONMENT_ROTATION: usize = 176;
     pub const BACKGROUND_MAP_TRANSFORM: usize = 240;
     pub const BACKGROUND_MAP_ROTATION: usize = 256;
+    pub const VOLUME_COUNT: usize = 320;
+    pub const VOLUME_RECORDS: usize = 336;
     pub const BYTES: usize = 320;
+    pub const VOLUME_BYTES: usize = 1104;
 }
 pub mod uniform_size {
     pub const CAMERA_BYTES: usize = 144;

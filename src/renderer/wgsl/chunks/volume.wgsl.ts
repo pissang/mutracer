@@ -5,7 +5,6 @@ import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type 
 import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
-// Volumes are WebGPU-only; reconnecting them must make WebGL ignore scene volumes.
 export function createVolumeMediumWgsl(hasVolumeNoise = false) { return /* wgsl */ `
 // The fourth column stores the world center. Subtract before scaling.
 fn volumeLocalPoint(volume: VolumeRecord, p: vec3f) -> vec3f {
@@ -223,7 +222,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 }
 `; }
 
-export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, hasVolumeNoise = false, maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}) {
+export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, hasVolumeNoise = false, maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false) {
   const bindings: PrefixBindings = {
     path: ['Path', 'path'], si: ['SurfaceInteraction', 'si'], ma: ['OpenPbrResolvedMaterial', 'ma'],
     aux: ['RayTraceAuxiliary', '*outAux'], depth: ['i32', 'depth'], event: ['i32', 'event'],
@@ -243,7 +242,7 @@ ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePa
   if (spEnabled) { si.spectralChannel = select(spChannel, 0, spActive); si.wavelength = spWavelength; }` : ''}
   var path: Path; path.ray = ray; path.beta = vec3f(1.0); path.fromEye = true;
   path.alpha = select(1.0, 0.0, rtUniform.transmissiveOutputAlphaMin < 1.0);
-  let originalPath = path;
+${radianceOutputs ? '  resetRadianceSplit();\n' : ''}  let originalPath = path;
   var primarySi = si; var primaryMa = ma;
   let originalAux = *outAux;
   var coverage = 1.0; var split = false; var front = false;
@@ -330,11 +329,11 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && event > 0 && ma.transmission
       event++;
     }
 ${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort) {
-      let result = vec4f(path.li, path.alpha);
+${radianceOutputs ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      let result = vec4f(path.li, path.alpha);
       if (!split || coverage <= 0.0) { return ${sharePrefix ? 'spFinish(spSlot, result, *outAux)' : 'result'}; }
       if (front) {
         (*outAux).albedo = mix(backAux.albedo, (*outAux).albedo, coverage);
-        let blendedNormal = mix(backAux.normal, (*outAux).normal, coverage);
+${radianceOutputs ? '        (*outAux).specularRadiance = mix(backAux.specularRadiance, (*outAux).specularRadiance, coverage);\n' : ''}        let blendedNormal = mix(backAux.normal, (*outAux).normal, coverage);
         (*outAux).normal = select(vec3f(0.0), normalize(blendedNormal), dot(blendedNormal, blendedNormal) > 1e-12);
         (*outAux).isBlank = backAux.isBlank && (*outAux).isBlank;
         (*outAux).isShadowCatcher = backAux.isShadowCatcher && (*outAux).isShadowCatcher;
@@ -343,7 +342,7 @@ ${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort) {
       }
       back = result; backAux = *outAux;
       front = true; path = originalPath; si = primarySi; ma = primaryMa; ma.alpha = 1.0;
-      *outAux = originalAux;
+${radianceOutputs ? '      resetRadianceSplit();\n' : ''}      *outAux = originalAux;
       depth = 0; event = 0; query = false; resample = false; skipVolume = true;
     }
   }
@@ -353,7 +352,7 @@ fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> 
   var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
   volumePrimary(ray, &si, &ma);
   if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
-  if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
+${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
     (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
     (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, si.position - cameraUniform.viewInv[3].xyz) > 0.0);
     si.albedoSampled = ma.transmissionWeight > 0.5;
@@ -393,7 +392,7 @@ ${sharePrefix ? /* wgsl */ `      spBegin(wavelengthSi.spectralChannel, waveleng
 ` : ''}      wavelengthMa.specularIor = sampling_cauchy_ior(wavelengthSi.wavelength, ma.specularIor, ma.transmissionDispersionScale, ma.dispersionAbbeNumber);
     }
     let result = integrateVolumePath(uv, ray, wavelengthSi, wavelengthMa, true, &aux);
-    if (guideTr < 1.0) {
+${radianceOutputs ? '    (*outAux).specularRadiance += aux.specularRadiance * select(1.0, 3.0, SPECTRAL && single && dispersive);\n' : ''}    if (guideTr < 1.0) {
       if (replayGuides) {
         let endRng = s0; let endCounter = hashedCounter;
         s0 = rng; hashedCounter = counter; samplingBounce = 0u;

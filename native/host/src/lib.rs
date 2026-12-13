@@ -1688,7 +1688,7 @@ impl GpuScene {
         let mut clear = Vec::new();
         for (id, bytes) in [
             (res::CAMERA, camera_bytes),
-            (res::TRACE_UNIFORM, layout::ray_uniform::BYTES as u64),
+            (res::TRACE_UNIFORM, packet.trace.len() as u64),
             (res::COLOR, pixels * 16),
             (res::NORMAL, pixels * 16),
             (res::ALBEDO, pixels * 16),

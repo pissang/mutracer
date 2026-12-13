@@ -7,7 +7,6 @@ mod audit;
 use crate::{GpuDevice, GpuScene, Mutex, Result, Target, layout, native_completion, profiling};
 #[cfg(test)]
 use audit::AuditBindings;
-
 const DEFAULT_DISPATCHES: u32 = 4;
 
 // Hosts can wrap the same wgpu device in more than one engine. Hold a weak
@@ -267,7 +266,8 @@ impl Bindings {
     fn new(scene: &GpuScene, target: &Target, capacity: u32, shared_uniform: bool) -> Self {
         let device = &scene.gpu.device;
         let alignment = device.limits().min_uniform_buffer_offset_alignment as usize;
-        let stride = layout::ray_uniform::BYTES.div_ceil(alignment) * alignment;
+        let size = target.buffers[&layout::resource::TRACE_UNIFORM].size();
+        let stride = (size as usize).div_ceil(alignment) * alignment;
         let capacity = capacity.next_multiple_of(8);
         let bytes = vec![0; stride * capacity as usize];
         let descriptor = wgpu::BufferDescriptor {
@@ -303,7 +303,7 @@ impl Bindings {
                             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                                 buffer: &uniform,
                                 offset: u64::from(index) * stride as u64,
-                                size: std::num::NonZeroU64::new(layout::ray_uniform::BYTES as u64),
+                                size: std::num::NonZeroU64::new(size),
                             }),
                         },
                         wgpu::BindGroupEntry {

@@ -164,6 +164,10 @@ impl Prepared {
             environment: sdk::Environment::default(),
             ambient: None,
         };
+        prepared
+            .scene
+            .set_volumes(&shot.volumes)
+            .map_err(|e| validation("/volumes", e))?;
         let mut images = BTreeMap::new();
         for (i, obj) in shot.objects.iter().enumerate() {
             let p = format!("/objects/{i}");
@@ -784,92 +788,4 @@ fn primitive(shape: shot::Shape, size: f32) -> sdk::Geometry {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::Path;
-
-    fn sample(name: &str) -> crate::run::Input {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("examples")
-            .join(name);
-        crate::run::Input::load(&path).unwrap()
-    }
-
-    #[test]
-    fn lens_animates_and_follows_the_projected_object_center() {
-        let mut input = crate::run::Input::from_bytes(
-            br#"{
-            "version": 1, "output": {"duration": 1},
-            "camera": {"position": [0,0,5], "target": [0,0,0],
-                "fStop": {"keys": [[0,2],[1,4]]}, "focusDistance": "ball", "sensorHeight": 30},
-            "objects": [{"name":"ball","shape":"sphere",
-                "position":{"keys":[[0,[2,0,1]],[1,[2,0,3]]]}}]
-        }"#,
-            Path::new("."),
-        )
-        .unwrap();
-        let (start, _) = input.prepared.evaluate(&input.shot, 0., [16, 16]).unwrap();
-        let (end, _) = input.prepared.evaluate(&input.shot, 0.5, [16, 16]).unwrap();
-        assert_eq!(
-            [start.f_stop, start.focus_distance, start.sensor_height],
-            [2., 4., 30.]
-        );
-        assert_eq!(
-            [end.f_stop, end.focus_distance, end.sensor_height],
-            [3., 3., 30.]
-        );
-    }
-
-    #[test]
-    fn materialx_fixture_animates_a_connected_parameter() {
-        let mut input = sample("materialx-growth.json");
-        let id = input.prepared.objects[0].material.as_ref().unwrap().0;
-        let graph = input
-            .prepared
-            .scene
-            .material(id)
-            .unwrap()
-            .graph
-            .clone()
-            .unwrap();
-        input
-            .prepared
-            .evaluate(&input.shot, 1., [1280, 720])
-            .unwrap();
-        let after = input
-            .prepared
-            .scene
-            .material(id)
-            .unwrap()
-            .graph
-            .as_ref()
-            .unwrap();
-        assert_eq!(graph.nodes, after.nodes);
-        assert_eq!(graph.terminals, after.terminals);
-        let changed = graph
-            .parameters
-            .iter()
-            .zip(&after.parameters)
-            .filter(|(a, b)| a != b)
-            .collect::<Vec<_>>();
-        assert_eq!(changed, vec![(&[0., 0., 0., 0.], &[1., 0., 0., 0.])]);
-        sdk::Scene::validate_descriptor(&input.prepared.scene.descriptor().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn native_gltf_clip_updates_transforms_and_can_revisit_time() {
-        let mut input = sample("gltf-animation.json");
-        let id = input.prepared.objects[0].meshes[0].0;
-        let initial = input.prepared.scene.mesh(id).unwrap().transform;
-        input
-            .prepared
-            .evaluate(&input.shot, 1., [1280, 720])
-            .unwrap();
-        assert_ne!(input.prepared.scene.mesh(id).unwrap().transform, initial);
-        input
-            .prepared
-            .evaluate(&input.shot, 0., [1280, 720])
-            .unwrap();
-        assert_eq!(input.prepared.scene.mesh(id).unwrap().transform, initial);
-    }
-}
+mod tests;

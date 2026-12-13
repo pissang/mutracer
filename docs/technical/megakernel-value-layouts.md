@@ -33,6 +33,11 @@ fit in `SurfaceInteraction` padding.
 | `SurfaceInteraction` | 23 / 192 | 28 / 272 |
 | `Path` | 11 / 96 | 11 / 96 |
 
+The native fog variant stores one additional boolean in the padding of
+each of `SurfaceInteraction` and `Path`. Their byte sizes stay unchanged.
+Only scenes with active fog extend the trace uniform with a 16-byte
+count block and eight 96-byte box records.
+
 The test also pins boolean counts because replacing a boolean with an integer
 can change compilation even when member count and byte size stay constant.
 WGSL gives `bool` and `u32` the same 4-byte size and alignment. The reflection

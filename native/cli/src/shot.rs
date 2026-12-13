@@ -611,6 +611,8 @@ pub struct Shot {
     pub objects: Vec<Object>,
     #[serde(default)]
     pub lights: Vec<Light>,
+    #[serde(default)]
+    pub volumes: Vec<mutracer_native::scene_api::SceneVolume>,
     pub camera: Camera,
     #[serde(skip)]
     pub deprecated_fields: Vec<(String, String)>,
@@ -1054,67 +1056,4 @@ pub fn finite<const N: usize>(a: [f32; N]) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn channels_clamp_ease_and_switch_steps_at_exact_keys() {
-        let linear: Channel<f32> = serde_json::from_str(r#"{"keys":[[1,2],[3,6]]}"#).unwrap();
-        let step: Channel<f32> =
-            serde_json::from_str(r#"{"keys":[[1,2],[3,6]],"ease":"step"}"#).unwrap();
-        let curve: Channel<f32> =
-            serde_json::from_str(r#"{"keys":[[1,2],[3,6]],"ease":{"bezier":[0,0,1,1]}}"#).unwrap();
-        assert_eq!(
-            [linear.at(0.), linear.at(2.), linear.at(3.), linear.at(4.)],
-            [2., 4., 6., 6.]
-        );
-        assert_eq!([step.at(2.999), step.at(3.)], [2., 6.]);
-        assert!((curve.at(2.) - 4.).abs() < 1e-6);
-    }
-
-    #[test]
-    fn tracks_reject_duplicate_times_and_mixed_rotations_with_pointers() {
-        let dupe: Channel<f32> = serde_json::from_str(r#"{"keys":[[0,2],[0,6]]}"#).unwrap();
-        assert_eq!(
-            dupe.check("/amount", 1., "amount", f32::is_finite)
-                .unwrap_err()
-                .pointer
-                .as_deref(),
-            Some("/amount/keys/1/0")
-        );
-        let mixed: Channel<Rotation> =
-            serde_json::from_str(r#"{"keys":[[0,[0,0,0]],[1,[0,0,0,1]]]}"#).unwrap();
-        assert_eq!(
-            mixed
-                .check("/rotation", 1., "one rotation type", |_| true)
-                .unwrap_err()
-                .pointer
-                .as_deref(),
-            Some("/rotation/keys/1/1")
-        );
-        let a = Rotation::Quaternion([0., 0., 0., 1.]);
-        let b = Rotation::Quaternion([0., 0., 0., -1.]);
-        assert!(a.mix(b, 0.5).quaternion().abs_diff_eq(Quat::IDENTITY, 1e-6));
-    }
-
-    #[test]
-    fn display_accepts_zero_linear_exposure_and_rejects_duplicate_units() {
-        let black: Display =
-            serde_json::from_str(r#"{"toneMapping":"cineon","toneMappingExposure":0}"#).unwrap();
-        black.check(1., "/output/display").unwrap();
-        assert_eq!(black.at(0.).tone_mapping_exposure, 0.);
-        let duplicate: Display =
-            serde_json::from_str(r#"{"exposure":0,"toneMappingExposure":1}"#).unwrap();
-        assert!(duplicate.check(1., "/output/display").is_err());
-    }
-
-    #[test]
-    fn image_and_sequence_limits_are_checked() {
-        assert!(check_size([8192, 8192]).is_err());
-        assert!(check_size([4096, 4096]).is_ok());
-        assert!(check_samples(0, 0).is_err());
-        assert!(check_samples(2, u32::MAX).is_err());
-        assert_eq!(frame_count(1., 24).unwrap(), 24);
-        assert_eq!(frame_count(0.1, 24).unwrap(), 3);
-    }
-}
+mod tests;

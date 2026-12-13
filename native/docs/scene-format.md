@@ -99,6 +99,13 @@ the rules the validator enforces.
   to six floats: capture height, dome radius, floor Y, capture center X/Z and 0.
   All values are finite, height is positive and radius exceeds height. Projection
   changes camera-ray backgrounds without changing the environment lighting.
+- `volumes_offset` (v8) is 0 for clear air or points to an `mt_volume_table`.
+  Supply a count from 1 to 8 followed by eight `mt_volume` records. Zero any
+  unused records. Each record holds world-space min, max and linear RGB
+  triples, then density and anisotropy. Each minimum must be below its
+  maximum with a finite float32 reciprocal half-extent. Color channels are
+  in [0, 1], density is nonnegative, and anisotropy is in [−0.999, 0.999].
+  See [volume fog](../cli/schema/shot.md#volume-fog) for lighting behavior.
 - `mesh_aov_ids_offset` and `material_aov_ids_offset` optionally point to one
   uint32 ID per mesh or material. IDs in each table must be unique and must
   exclude `UINT32_MAX` (the background ID). Omitted tables use descriptor indices.

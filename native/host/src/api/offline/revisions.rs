@@ -195,7 +195,11 @@ pub(in crate::api) fn scene_revisions(scene: &[u8]) -> (u64, u64, Vec<[u32; 2]>)
             .and_then(|i| textures.get(i))
             .hash(&mut global);
     }
-    for (field, count) in [(h::ENVIRONMENT_SETTINGS, 4), (h::GROUNDED_BACKGROUND, 6)] {
+    for (field, count) in [
+        (h::VOLUMES, crate::layout::volume_table::WORDS),
+        (h::ENVIRONMENT_SETTINGS, 4),
+        (h::GROUNDED_BACKGROUND, 6),
+    ] {
         if word(field) != 0 {
             table(word(field), count).hash(&mut global);
         }

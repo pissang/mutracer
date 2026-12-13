@@ -46,8 +46,23 @@ typedef struct mt_scene_header_v4 {
     * lighting yaw, background intensity, background yaw. Yaw is radians about +Y;
     * intensities are finite and nonnegative. Defaults 1,0,1,0. */
   uint32_t grounded_background_offset; /* 0 disables projection, or six floats: height, radius, floor Y, center X/Z, 0. Height > 0, radius > height; all finite. */
-  uint32_t reserved_end[4];
+  uint32_t volumes_offset; /* 0 for no fog, or one mt_volume_table. */
+  uint32_t reserved_end[3];
 } mt_scene_header_v4;
+
+/* All values finite. Overlapping boxes add extinction. Active fog disables
+ * light tracing and photon mapping and requires zero radiance cache samples. */
+typedef struct mt_volume {
+  float min[3], max[3]; /* World bounds, min < max on each axis. */
+  float color[3]; /* Single-scattering albedo in [0,1]. */
+  float density; /* Extinction per world unit, nonnegative. Zero disables a box. */
+  float anisotropy; /* Henyey–Greenstein g in [-0.999,0.999], 0 for isotropic. */
+} mt_volume;
+#define MT_MAX_VOLUMES ((MT_VOLUME_TABLE_WORDS - MT_VOLUME_TABLE_DATA) / MT_VOLUME_WORDS)
+typedef struct mt_volume_table {
+  uint32_t count; /* 1..MT_MAX_VOLUMES. Zero unused entries. */
+  mt_volume boxes[MT_MAX_VOLUMES];
+} mt_volume_table;
 
 typedef struct mt_geometry_v4 {
   uint32_t vertex_count, index_count;
@@ -137,6 +152,9 @@ typedef struct mt_batch_v4 {
 #define MT_SCENE_FIELD(type, field, word) (offsetof(type, field) == (word) * MT_WORD_BYTES)
 MT_SCENE_ASSERT(header_size, sizeof(mt_scene_header_v4) == MT_HEADER_WORDS * MT_WORD_BYTES);
 MT_SCENE_ASSERT(header_background, MT_SCENE_FIELD(mt_scene_header_v4, background_color, MT_HEADER_BACKGROUND_COLOR));
+MT_SCENE_ASSERT(header_volumes, MT_SCENE_FIELD(mt_scene_header_v4, volumes_offset, MT_HEADER_VOLUMES));
+MT_SCENE_ASSERT(volume_size, sizeof(mt_volume) == MT_VOLUME_WORDS * MT_WORD_BYTES);
+MT_SCENE_ASSERT(volume_table_size, sizeof(mt_volume_table) == MT_VOLUME_TABLE_WORDS * MT_WORD_BYTES);
 MT_SCENE_ASSERT(header_batch, MT_SCENE_FIELD(mt_scene_header_v4, batch_offset, MT_HEADER_BATCH_OFFSET));
 MT_SCENE_ASSERT(geometry_size, sizeof(mt_geometry_v4) == MT_GEOMETRY_WORDS * MT_WORD_BYTES);
 MT_SCENE_ASSERT(geometry_material_index, MT_SCENE_FIELD(mt_geometry_v4, material_index_offset, MT_GEOMETRY_MATERIAL_INDEX));

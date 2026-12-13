@@ -18,8 +18,8 @@ import {decodeCamera} from './camera-core.js';
 import {sceneErrorPacket} from './scene-errors.js';
 import {takeGeometryKernelHints, releaseGeometryKernelHints, geometryKernelBounds, encodeGeometryKernelHints, type GeometryKernelHint} from './geometry-kernel-hints.js';
 import {matrixStorage} from '../../src/math/storage.js';
-import {initialSceneConstants, sceneTraversalConstants, autoDirectLightCandidates, prepareSceneLightSampling, writeTraceLighting, packSceneAnalyticLights, writeTraceQuality, writeTraceSampling} from '../../src/renderer/sceneAssembly.js';
-import {defaultSceneConfiguration, decodeSceneConfiguration} from './scene-configuration.js';
+import {initialSceneConstants, sceneTraversalConstants, autoDirectLightCandidates, prepareSceneLightSampling, writeTraceLighting, packSceneAnalyticLights} from '../../src/renderer/sceneAssembly.js';
+import {defaultSceneConfiguration, decodeSceneConfiguration, writeTargetTrace} from './scene-configuration.js';
 import {nativeShaderVariant} from './shader-variants.js';
 import {displacementBaseGeometry, displacementPrismAabbs} from '../../src/renderer/displacementPreparation.js';
 import type {GeometryUpdateState} from '../../src/renderer/geometryUpdateState.js';
@@ -71,7 +71,8 @@ import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, update
 import { wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import { wgpuShaderSource } from '../../src/renderer/wgpuShaderSource.js';
-import { makeRayTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
+import {readVolumes, sceneTraceUniform} from './volumes.js';
+import { copyTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
 import { getOpenPbrEnergyLutData, OPENPBR_ENERGY_LUT_WIDTH, OPENPBR_ENERGY_LUT_HEIGHT } from '../../src/renderer/openPbrEnergyLut.js';
 
 interface NativeLayout {
@@ -109,16 +110,6 @@ interface SceneShader {
   graphs?: NativeGraphPlan;
   constants: Record<string, boolean | number>; features: Parameters<typeof wgpuShaderSource>[1];
   variantFlags: number; isEmpty: boolean; hardware: boolean; opaqueClosest: boolean;
-}
-/** Trace-uniform fields owned by one target: size, sampling and per-render quality. */
-function writeTargetTrace(views: ReturnType<typeof makeRayTraceUniform>['views'],
-  configuration: ReturnType<typeof defaultSceneConfiguration>, width: number, height: number, qualityFlags: number, autoCandidates: number) {
-  views.outputSize.set([width, height]); views.scaleOffset.set([1, 1, 0, 0]); views.jitter.set([0, 0]);
-  writeTraceSampling(views, configuration.sampling);
-  views.clamping[0] = configuration.clamping; views.transmissiveOutputAlphaMin[0] = configuration.transmissiveAlphaMin;
-  views.sampleSequenceOffset[0] = configuration.sequenceOffset;
-  writeTraceQuality(views, {bounces: configuration.bounces, bevel: !!(qualityFlags & 1), dispersionWavelengths: qualityFlags & 2 ? 3 : 1,
-    directLightCandidates: configuration.directLightCandidates === -1 ? autoCandidates : configuration.directLightCandidates});
 }
 /** Production WGSL: the software shader, or the ray-query shader for hardware scenes. */
 function productionShader(id: number, shader: SceneShader): Uint8Array {
@@ -268,8 +259,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     if (!width || !height || u[5] > 1 || u[6] > 1 || u[7] > 1 || (shaderId !== RESOURCE.SOFTWARE_SHADER && shaderId !== RESOURCE.HWRT_SHADER)) throw new Error('Invalid target request');
     const raster = readRasterWindow(bytes, rasterOffset, width, height);
     const camera = sceneCameraParameters(bytes.subarray(cameraOffset, rasterOffset), width, height, raster);
-    const rt = makeRayTraceUniform();
-    new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+    const rt = copyTraceUniform(state.rt);
     writeTargetTrace(rt.views, configuration, width, height, qualityFlags, state.autoCandidates);
     const {constants} = state.shader;
     // Match WGPURayTracePass: deterministic source-over specializes only scenes
@@ -284,12 +274,13 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     if (radianceOutputs) frameFeatures.radianceOutputs = true;
     if (centerMaterialAov) frameFeatures.centerMaterialAov = true;
     const radianceCache = !frameInputs && !!(configuration.variants & RADIANCE_CACHE.TARGET_VARIANT);
+    if (constants.HAS_VOLUMES && radianceCache) throw new Error('Scene volumes require radiance cache samples set to zero.');
     if (radianceCache) frameFeatures.radianceCache = true;
     const targetConstants: Record<string,boolean|number>={...constants, SAMPLING_PATTERN:configuration.sampling.code,BEVEL_SAMPLES:configuration.bevelSamples};
     const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
     // Independently traced frame guides use the original PT scene bindings.
     // Their radiance estimate is separate from the merged beauty accumulation.
-    let effectiveFlags=frameInputs?0:configuration.causticFlags;
+    let effectiveFlags = frameInputs || constants.HAS_VOLUMES ? 0 : configuration.causticFlags;
     if((effectiveFlags&6)&&hasStochasticCausticCaster(state.meshes,m=>!nativeGraphAffectsCausticCaster(m)&&isCausticSpecular(m)))effectiveFlags&=~6;
     const causticConfiguration={...configuration,causticFlags:effectiveFlags};
     const light=effectiveFlags?prepareNativeLightSampling(state.lights,state.table,state.emissive,state.environmentPower):undefined;
@@ -418,7 +409,7 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
     const packed = new Uint8Array(packNativeGraphs(state.table.getBufferArray(),ordered,state.table.textures,!!sceneConfigurations.get(token)?.causticFlags).buffer);
     const records: number[][] = [resourceRecord(RESOURCE.MATERIALS, KIND.BUFFER, packed.length, 0, 0, 0, 0)];
     const parts = [packed];
-    const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+    const rt = copyTraceUniform(state.rt);
     rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(after);
     let emissive = state.emissive, bindings = state.prepared.emissiveBindings;
     let autoCandidates = state.autoCandidates;
@@ -526,7 +517,7 @@ function decodeScene(bytes: Uint8Array, token = 0) {
     lights.push(decodeLight(bytes, u, f, u[H.LIGHT_OFFSET] + i * lightStride, textures, iesProfiles, u[H.VERSION]));
   }
   preparationMark('decode.end');
-  return {width, height, environment, background, environmentSettings, grounded, qualityFlags, environmentDistribution,
+  return {width, height, volumes: readVolumes(u, f), environment, background, environmentSettings, grounded, qualityFlags, environmentDistribution,
     materials, geometries, compactSources, meshes, lights, textureIds, backgroundColor: f.slice(H.BACKGROUND_COLOR, H.BACKGROUND_COLOR + 4),
     cameraUniform: sceneCameraParameters(bytes.subarray(u[H.CAMERA_OFFSET] * WORD_BYTES, u[H.CAMERA_OFFSET] * WORD_BYTES + C.WORDS * WORD_BYTES), width, height)};
 }
@@ -721,7 +712,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
   const lighting = prepareNativeLightSampling(lights, table, emissive, estimateEnvironmentPower(environment));
   const {lightData, lightWidth, lightHeight, lightUniform} = lighting;
-  const rt = makeRayTraceUniform();
+  const rt = sceneTraceUniform(input.volumes, constants);
   writeEnvironmentSettings(rt, environmentSettings);
   writeGroundedSettings(rt, grounded);
   rt.views.lightsCount[0] = lights.length;
@@ -1035,7 +1026,7 @@ function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<num
     preparationMark('update.emissive.end');
   const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-    const uniform = makeRayTraceUniform(); new Uint8Array(uniform.buffer).set(new Uint8Array(state.rt));
+    const uniform = copyTraceUniform(state.rt);
     packLightingUniform(uniform, lighting, token); rt = uniform.buffer; autoCandidates = lighting.autoCandidates;
     for (const [id, kind, data, width, height, format] of [
       [RESOURCE.TRACE_UNIFORM, KIND.BUFFER, new Uint8Array(rt), 0, 0, 0],
@@ -1074,8 +1065,7 @@ export function sceneEnvironmentParameters(bytes: Uint8Array, token: number): Ui
   const distribution = environment ? envMapDistribution(environment) : undefined;
   const environmentPower = estimateEnvironmentPower(environment);
   const lighting = prepareNativeLightSampling(state.lights, state.table, state.emissive, environmentPower);
-  const rt = makeRayTraceUniform();
-  new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const rt = copyTraceUniform(state.rt);
   writeEnvironmentSettings(rt, settings);
   if (u[0] === 3) writeGroundedSettings(rt, f.slice(16, 22));
   if (!background && !u[3]) rt.views.backgroundColor.set(f.slice(4, 8));
@@ -1095,7 +1085,7 @@ export function sceneEnvironmentParameters(bytes: Uint8Array, token: number): Ui
   return updatePacket(records, parts);
 }
 
-function packLightingUniform(rt: ReturnType<typeof makeRayTraceUniform>, lighting: ReturnType<typeof prepareNativeLightSampling>, token: number) {
+function packLightingUniform(rt: ReturnType<typeof copyTraceUniform>, lighting: ReturnType<typeof prepareNativeLightSampling>, token: number) {
   if (sceneConfigurations.get(token)?.directLightCandidates === -1) rt.views.directLightCandidates[0] = lighting.autoCandidates;
   writeTraceLighting(rt.views, lighting);
 }
@@ -1112,7 +1102,7 @@ export function sceneLightParameters(bytes: Uint8Array, token: number): Uint8Arr
   if (light.type === 'SpotLight' && previous.type === 'SpotLight') light.iesProfile = previous.iesProfile;
   const lights = state.lights.slice(); lights[u[1]] = light;
   const lighting = prepareNativeLightSampling(lights, state.table, state.emissive, state.environmentPower);
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const rt = copyTraceUniform(state.rt);
   packLightingUniform(rt, lighting, token);
   pendingLighting.set(token, {lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower});
   return updatePacket([
@@ -1146,7 +1136,7 @@ export function sceneLightListParameters(bytes: Uint8Array, token: number): Uint
     table.lightTexturesIndices = lightTextures;
     const lighting = prepareNativeLightSampling(lights, table, state.emissive, state.environmentPower);
     table.lightTexturesIndices = committedTextures;
-    const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+    const rt = copyTraceUniform(state.rt);
     rt.views.lightsCount[0] = lights.length;
     packLightingUniform(rt, lighting, token);
     pendingLighting.set(token, {lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower, lightTextures});
@@ -1369,7 +1359,7 @@ export function sceneAtlasParameters(bytes: Uint8Array, token: number): Uint8Arr
       return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
     }
     const lighting = prepareNativeLightSampling(state.lights, table, state.emissive, state.environmentPower);
-    const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+    const rt = copyTraceUniform(state.rt);
     packLightingUniform(rt, lighting, token);
     pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower, atlas: {table, textureIds}});
     const records: number[][] = [], parts: Uint8Array[] = [], destinations: number[] = [];
@@ -1444,7 +1434,7 @@ function packTransformUpdate(stage: TransformStage, tlas: FlattendBVH, token: nu
   preparationMark('update.emissive.end');
   const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const rt = copyTraceUniform(state.rt);
   rt.views.blasOffset[0] = tlas.buffer.byteLength / 16;
   rt.views.isEmpty[0] = Number(meshInstancesLength(instances) === 0);
   packLightingUniform(rt, lighting, token);
@@ -1696,7 +1686,7 @@ function packGeometryUpdate(stage: GeometryStage, tlas: FlattendBVH, token: numb
   preparationMark('update.emissive.end');
   const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const rt = copyTraceUniform(state.rt);
   rt.views.blasOffset[0] = tlas.buffer.byteLength / 16; rt.views.isEmpty[0] = Number(meshInstancesLength(instances) === 0);
   packLightingUniform(rt, lighting, token);
   const geometries = state.geometries.slice(); geometries[sourceIndex] = geometry;
@@ -1717,12 +1707,12 @@ function scaleEnvironment(image: {width: number; height: number; data: Float32Ar
   for (let i = 0; i < data.length; i += 4) for (let c = 0; c < 3; c++) data[i + c] *= intensity;
   return {width: image.width, height: image.height, data};
 }
-function writeGroundedSettings(rt: ReturnType<typeof makeRayTraceUniform>, values: Float32Array) {
+function writeGroundedSettings(rt: ReturnType<typeof copyTraceUniform>, values: Float32Array) {
   rt.views.groundedBackgroundParams.set([values[0], values[1], values[2], Number(values[0] > 0)]);
   rt.views.backgroundFlags[0] = (rt.views.backgroundFlags[0] & ~4) | (values[0] > 0 ? 4 : 0);
   rt.views.groundedBackgroundCenter.set([values[3], values[4]]);
 }
-function writeEnvironmentSettings(rt: ReturnType<typeof makeRayTraceUniform>, values: Float32Array) {
+function writeEnvironmentSettings(rt: ReturnType<typeof copyTraceUniform>, values: Float32Array) {
   const c = Math.cos(values[1]), s = Math.sin(values[1]);
   rt.views.environmentRotation.set([c, 0, s === 0 ? 0 : -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
   rt.views.backgroundMapTransform.set([Math.cos(values[3]), Math.sin(values[3]), values[2], 0]);
@@ -1899,7 +1889,7 @@ function prepareNativeHardwareAppend(state: NonNullable<ReturnType<typeof retain
   preparationMark('update.emissive.end');
   const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
-  const rt = makeRayTraceUniform(); new Uint8Array(rt.buffer).set(new Uint8Array(state.rt));
+  const rt = copyTraceUniform(state.rt);
   rt.views.isEmpty[0] = Number(instanceCount === 0); packLightingUniform(rt, lighting, token);
   preparationMark('append.lighting.end');
   phase = 'nativeLayoutBytes';

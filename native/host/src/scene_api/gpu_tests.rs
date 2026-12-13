@@ -356,7 +356,7 @@ fn assert_append_render_matches_fresh(
     }
 }
 
-fn wait_for_commit(render: &Render) {
+pub(super) fn wait_for_commit(render: &Render) {
     let started = std::time::Instant::now();
     loop {
         assert!(

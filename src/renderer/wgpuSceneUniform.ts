@@ -1,3 +1,5 @@
+import {BOX_RECORD_FLOATS} from './volumeBox.js';
+import {MAX_VOLUMES} from '../scene/SceneVolume.js';
 import {matrixStorage} from '../math/storage.js';
 import type {ReadonlyMathArray} from '../math/types.js';
 import { getRectLightUOrV, getRectLightArea, getSphereLightArea, getSpotLightArea, getSpotLightRadiance, getLightDirection, getRigidLightFrame, validateSceneLights, getDiskLightArea, getCylinderLightArea, getAreaLightRadiance } from './lightsData.js';
@@ -64,9 +66,27 @@ function makeRayTraceUniformCore(RayTraceUniformValues: ArrayBuffer) {
     views: RayTraceUniformViews
   };
 }
+const TRACE_BASE_BYTES = 320;
 export function makeRayTraceUniform(runtimeVertexLayout = false) {
-  const result = makeRayTraceUniformCore(new ArrayBuffer(runtimeVertexLayout ? 352 : 320));
-  return {...result, vertexLayout: runtimeVertexLayout ? new Int32Array(result.buffer, 320, 8) : undefined};
+  const result = makeRayTraceUniformCore(new ArrayBuffer(TRACE_BASE_BYTES + (runtimeVertexLayout ? 32 : 0)));
+  return {...result, vertexLayout: runtimeVertexLayout ? new Int32Array(result.buffer, TRACE_BASE_BYTES, 8) : undefined};
+}
+
+// Retained edits must preserve the committed size and any fog records.
+export function copyTraceUniform(source: ArrayBuffer) {
+  const result = makeRayTraceUniformCore(new ArrayBuffer(source.byteLength));
+  new Uint8Array(result.buffer).set(new Uint8Array(source));
+  return result;
+}
+
+export function makeVolumeTraceUniform() {
+  const offset = TRACE_BASE_BYTES + 16; // volumeCount and padding to mat4 alignment
+  const records = MAX_VOLUMES * BOX_RECORD_FLOATS;
+  const uniform = makeRayTraceUniformCore(new ArrayBuffer(offset + records * 4));
+  return {...uniform, views: {...uniform.views,
+    volumeCount: new Int32Array(uniform.buffer, TRACE_BASE_BYTES, 1),
+    volumeRecords: new Float32Array(uniform.buffer, offset, records)
+  }};
 }
 
 export function packWgpuAnalyticLights(

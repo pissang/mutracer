@@ -11,7 +11,7 @@ import {NativeMaterialSnapshot, captureNativeMaterial, nativeMaterialMatches, sy
 import {inheritNativeGraph,decodeNativeGraph} from './material-graph.js';
 import {decodeTexture, textureStride, decodeMaterial, decodeMeshMaterials, decodeInstances, decodeLight} from './scene-records.js';
 import {HEADER as H, TEXTURE as T, MATERIAL as MAT, GEOMETRY as G, MESH as M, BATCH as B, LIGHT as L, CAMERA as C, EXTENSION as E,
-  VERSION} from './layout.js';
+  VOLUME_TABLE, VERSION} from './layout.js';
 import Geometry, {Attribute} from '../../src/scene/Geometry.js';
 import MeshState from '../../src/scene/MeshState.js';
 import MaterialState from '../../src/scene/MaterialState.js';
@@ -35,6 +35,7 @@ export class NativeBackground {
   texture: PixelTexture | undefined = undefined;
   hidden = false;
   environmentSettings = new Float32Array([1, 0, 1, 0]);
+  volumes = new Uint32Array(0);
   grounded = new Float32Array(6);
 }
 
@@ -98,6 +99,7 @@ function captureBackground(background: NativeBackground | undefined): NativeBack
   const c = background.color;
   const values = [c[0], c[1], c[2], c[3], background.hidden ? 1 : 0, background.environmentSettings[0], background.environmentSettings[1], background.environmentSettings[2], background.environmentSettings[3]];
   for (let i=0;i<6;i++) values.push(background.grounded[i]);
+  for (let i = 0; i < background.volumes.length; i++) values.push(background.volumes[i]);
   return new NativeBackgroundSnapshot(values, background.texture);
 }
 const nativeAdapter: SceneSnapshotAdapter<NativeLight, NativeBackground, NativeMaterialSnapshot, NativeLightSnapshot, NativeBackgroundSnapshot> = {
@@ -399,6 +401,8 @@ export class SyncedScene {
     for (let i = 0; i < 4; i++) if (!Object.is(background.color[i], f[H.BACKGROUND_COLOR + i])) background.color[i] = f[H.BACKGROUND_COLOR + i];
     background.texture = u[H.BACKGROUND_TEXTURE] ? this.textures[u[H.BACKGROUND_TEXTURE] - 1] : undefined;
     background.hidden = (u[H.QUALITY_FLAGS] & 4) !== 0;
+    const volumes = u[H.VOLUMES];
+    background.volumes = volumes ? u.slice(volumes, volumes + VOLUME_TABLE.WORDS) : new Uint32Array(0);
     const grounded = u[H.GROUNDED_BACKGROUND];
     background.grounded.set(grounded ? f.subarray(grounded, grounded + 6) : new Float32Array(6));
     const at = u[H.ENVIRONMENT_SETTINGS];

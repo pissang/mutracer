@@ -1,3 +1,4 @@
+import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import {vertexAttributeReaders} from './vertexAttributes.wgsl.js';
 import { materialBufferWgsl } from '../../materialLayoutSchema.js';
@@ -20,6 +21,7 @@ export default function rayTraceCore({
   runtimeVertexLayout = false,
   hasAnisotropyDirections = true,
   hasCoatNormals = false,
+  hasVolumes = false,
   hasSceneAlpha = true,
   cameraProjectionInverse = false,
   rasterWindow = cameraProjectionInverse,
@@ -34,6 +36,7 @@ export default function rayTraceCore({
   runtimeVertexLayout?: boolean;
   hasAnisotropyDirections?: boolean;
   hasCoatNormals?: boolean;
+  hasVolumes?: boolean;
   hasSceneAlpha?: boolean;
   cameraProjectionInverse?: boolean;
   rasterWindow?: boolean;
@@ -93,7 +96,8 @@ ${hasCoatNormals ? /* wgsl */ `
 ` : ''}
   vertexNormal: vec3f, // interpolated mesh normal before normal mapping
   sourceOrder: i32,
-  shadowOffset: vec3f, // smooth-surface offset for direct-light shadow rays
+  shadowOffset: vec3f, // smooth-surface offset for direct-light shadow rays${hasVolumes ? /* wgsl */ `
+  volumeSuppressed: bool,` : ''}
 
   faceNormal: vec3f, // normal of the triangle
   hit: bool,
@@ -202,7 +206,8 @@ ${hasCoatNormals ? /* wgsl */ `
   thinWalled: bool,
 };
 
-struct Path {
+struct Path {${hasVolumes ? /* wgsl */ `
+  volumeScattered: bool,` : ''}
   // Sticky for this path: an SSS walk must retain its chance to reach the boundary.
   scatteringMediumEntered: bool,
   hitLight: bool,
@@ -308,7 +313,12 @@ struct CameraUniform {
   metersPerUnit: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,' : ''}${rasterWindow ? '\n  rasterWindow: vec4f,' : ''}
 };
 
-struct RayTraceUniform {
+${hasVolumes ? /* wgsl */ `struct VolumeRecord {
+  worldToLocal: mat4x4f,
+  colorAnisotropy: vec4f,
+  params: vec4f,
+}
+` : ''}struct RayTraceUniform {
   outputSize: vec2f,
   sampleCount: f32,
   // Nonzero selects the OIDN metal guide rule (docs/technical/metal-denoising-guides.md).
@@ -346,7 +356,9 @@ struct RayTraceUniform {
   shadowCatcherChoiceCount: i32,
   environmentRotation: mat4x4f,
   backgroundMapTransform: vec4f,
-  backgroundMapRotation: mat4x4f,${runtimeVertexLayout ? '\n  vertexLayout0: vec4i,\n  vertexLayout1: vec4i,' : ''}
+  backgroundMapRotation: mat4x4f,${runtimeVertexLayout ? '\n  vertexLayout0: vec4i,\n  vertexLayout1: vec4i,' : ''}${hasVolumes ? /* wgsl */ `
+  volumeCount: i32,
+  volumeRecords: array<VolumeRecord, ${MAX_VOLUMES}>,` : ''}
 }
 
 // Buffers
@@ -428,3 +440,21 @@ fn initRay(ray: ptr<function, Ray>, origin: vec3f, direction: vec3f) {
 }
 `;
 }
+
+// Query loops retain one live vertex in a function array. The uniform index
+// is zero for the guard value of four; its second slot keeps the value
+// addressable across traversal and shading instead of expanding every field
+// into loop-carried PHIs. Direct templates use their original locals.
+export const primaryVariablesFor = (interaction = 'si', storage = 'var si: SurfaceInteraction;', materialStorage = 'var ma: OpenPbrResolvedMaterial;') => /* wgsl */ `
+  ${storage}
+  ${materialStorage}
+  ${interaction}.albedoSampled = false;
+  ${interaction}.triangleIndex = -1;
+  ${interaction}.instanceIndex = -1;
+  ${interaction}.mediumType = 0;
+  ${interaction}.mediumExtinction = vec3f(0.0);
+  ${interaction}.mediumScattering = vec3f(0.0);
+  ${interaction}.mediumAnisotropy = 0.0;
+  ${interaction}.barycentrics = vec2f(0.0);
+
+`;

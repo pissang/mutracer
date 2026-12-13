@@ -1,7 +1,8 @@
+import type {copyTraceUniform} from '../../src/renderer/wgpuSceneUniform.js';
 import {SETTINGS as S, WORD_BYTES} from './layout.js';
 import {normalizeBounces} from '../../src/renderer/pathLimits.js';
 import {normalizeBevelSamples, normalizeDirectLightCandidates} from '../../src/renderer/renderingLimits.js';
-import {traceSampling} from '../../src/renderer/sceneAssembly.js';
+import {traceSampling, writeTraceQuality, writeTraceSampling} from '../../src/renderer/sceneAssembly.js';
 
 export function defaultSceneConfiguration() {
   return {bounces: 6, directLightCandidates: 2, bevelSamples: 8, clamping: 0, transmissiveAlphaMin: 1,
@@ -24,4 +25,15 @@ export function decodeSceneConfiguration(bytes: Uint8Array) {
   return {textureBudgetBytes, textureDimension: u[S.TEXTURE_DIMENSION] || 16384, textureBindings: u[S.TEXTURE_BINDINGS], bounces: normalizeBounces(f[S.BOUNCES / 2]), directLightCandidates: candidates === -1 ? -1 : normalizeDirectLightCandidates(candidates),
     bevelSamples: normalizeBevelSamples(f[S.BEVEL_SAMPLES / 2]), clamping: f[S.CLAMPING / 2], transmissiveAlphaMin: f[S.TRANSMISSIVE_ALPHA_MIN / 2],
     causticFlags:u[S.CAUSTIC_FLAGS],lightPhotons:u[S.LIGHT_PHOTONS],photonMapPhotons:u[S.PHOTON_MAP_PHOTONS],photonMapRadius:new Float32Array(bytes.buffer,bytes.byteOffset+S.PHOTON_MAP_RADIUS*4,1)[0],sequenceOffset: u[S.SEQUENCE_OFFSET], sampling: traceSampling(pattern, u[S.MAX_SAMPLES], u[S.SEED]), variants: u[S.VARIANTS]};
+}
+
+/** Trace-uniform fields owned by one target: size, sampling and per-render quality. */
+export function writeTargetTrace(views: ReturnType<typeof copyTraceUniform>['views'],
+  configuration: ReturnType<typeof defaultSceneConfiguration>, width: number, height: number, qualityFlags: number, autoCandidates: number) {
+  views.outputSize.set([width, height]); views.scaleOffset.set([1, 1, 0, 0]); views.jitter.set([0, 0]);
+  writeTraceSampling(views, configuration.sampling);
+  views.clamping[0] = configuration.clamping; views.transmissiveOutputAlphaMin[0] = configuration.transmissiveAlphaMin;
+  views.sampleSequenceOffset[0] = configuration.sequenceOffset;
+  writeTraceQuality(views, {bounces: configuration.bounces, bevel: !!(qualityFlags & 1), dispersionWavelengths: qualityFlags & 2 ? 3 : 1,
+    directLightCandidates: configuration.directLightCandidates === -1 ? autoCandidates : configuration.directLightCandidates});
 }

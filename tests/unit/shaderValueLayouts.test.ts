@@ -33,6 +33,21 @@ describe('megakernel value-layout contracts',()=>{
         const result=makeShaderDataDefinitions(declaration).structs.MXResult;
         expect([Object.keys(result.fields).length,result.size]).toEqual(indexed?[1,432]:[27,208]);
     });
+    for (const frames of [false,true]) it(`fits fog flags in existing padding (frames=${frames})`,()=>{
+        gpu();
+        const source=rayTrace({hasVolumes:true,hasDisplacement:false,hasAnisotropyDirections:frames,hasCoatNormals:frames});
+        const defs=valueDefinitions(source).structs;
+        const original=makeShaderDataDefinitions(source).structs;
+        for(const name of ['SurfaceInteraction','Path'] as const) {
+            const [members,size,bools]=(frames?layouts.frames:layouts.plain)[name];
+            const fields=Object.values(original[name].fields);
+            expect([fields.length,defs[name].size,fields.filter(f=>'type' in f.type&&f.type.type==='bool').length]).toEqual([members+1,size,bools+1]);
+        }
+        expect(defs.VolumeRecord.size).toBe(96);
+        expect(defs.RayTraceUniform.fields.volumeCount.offset).toBe(320);
+        expect(defs.RayTraceUniform.fields.volumeRecords.offset).toBe(336);
+        expect(defs.RayTraceUniform.size).toBe(1104);
+    });
     it('accounts for boolean size and alignment in nested value types',()=>{
         gpu();const structs=valueDefinitions('struct Flag { value:bool, }; struct Mixed { flag:Flag, normal:vec3f, };').structs;
         expect(structs.Flag.size).toBe(4);expect(structs.Mixed.fields.normal.offset).toBe(16);expect(structs.Mixed.size).toBe(32);

@@ -50,7 +50,7 @@ fn getMaterial(ma: ptr<function, OpenPbrResolvedMaterial>, index: i32, uv: vec2f
   *ma = OpenPbrResolvedMaterial(0.0, index);
 }
 fn alphaCoverageMaterial(materialType: i32, fromEye: bool) -> bool { return fromEye && materialType == 0; }
-fn continueAlpha(ray: ptr<function, Ray>, si: SurfaceInteraction) { (*ray).tMin = si.rayT; }
+fn continueAlpha(ray: Ray, si: SurfaceInteraction) -> Ray { return Ray(ray.o, ray.d, si.rayT); }
 // Unit-weight light hits and fixed free-flight quantiles.
 struct Path {
   ray: Ray, beta: vec3f, li: vec3f, scatteringPdf: f32, alpha: f32,

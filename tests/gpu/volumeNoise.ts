@@ -31,7 +31,7 @@ export async function runVolumeShader(count: number, code: string) {
   device.addEventListener('uncapturederror',e=>errors.push((e as GPUUncapturedErrorEvent).error.message));
   try {
     const module=device.createShaderModule({code});const info=await module.getCompilationInfo();
-    if(info.messages.some(m=>m.type==='error'))throw Error(JSON.stringify(info.messages));
+    if(info.messages.some(m=>m.type==='error'))throw Error(info.messages.map(m => `${m.lineNum}: ${m.message}`).join('\n'));
     const pipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'main'}});
     const output=device.createBuffer({size:count*16,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
     const readback=device.createBuffer({size:count*16,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});

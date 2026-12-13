@@ -124,7 +124,7 @@ impl FrameProducer {
         scene.gpu.loss.check()?;
         if self.device != scene.gpu.frame_device
             || camera.len() != if window.is_some() { 160 } else { 144 }
-            || trace.len() != crate::layout::ray_uniform::BYTES
+            || !crate::scene::valid_trace_size(trace.len())
         {
             return Err("Frame producer device/camera/trace mismatch".into());
         }
