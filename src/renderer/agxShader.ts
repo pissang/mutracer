@@ -1,52 +1,78 @@
-// Fit to the neutral ramp of Blender 5.2 OCIO, Linear Rec.709 -> AgX Base
-// Contrast -> sRGB. Undo sRGB and take the 2.2 root before least squares
-// on 4097 equidistant stops in [-12.47393, 4.02607], endpoints weighted 3000x.
-const curve = [
-  .24615705, .77853002, 1.17496135, .09472462, -3.22636064, -2.65681073,
-  5.2251031, 5.78297829, -4.30601047, -5.25003909, 1.38584777, 1.750315
-];
+// Independent continuous AgX implementation. References for the log look,
+// primaries, sigmoid and gamut compensation (no upstream code or LUTs):
+// https://github.com/blender/blender/blob/v5.2.0/release/datafiles/colormanagement/config.ocio
+// https://github.com/EaryChow/AgX_LUT_Gen/tree/8485072ffe81d67be10b87dd7e2dc2e73e1d9d3a
+const gray = 0.18;
+const toe = 10;
+const shoulder = 6.5;
+const gamma = 2.4;
+const logCeiling = 15;
+const slope = 2.4 / (toe + shoulder); // Curve slope, independent of the display exponent.
+const rolloff = 0.08;
+const hueShift = 0.4;
+const epsilon = 1e-14;
+const pivot = gray ** (1 / gamma);
 
-// Both languages start from the existing inset Rec.2020 color. A pair of
-// white-preserving matrices around the neutral fit approximates the 3D view.
-// Joint least-squares fit in sRGB over linear Rec.709 primaries and log-random
-// RGB at base, high and both extreme contrast settings. Most error is at
-// saturated gamut boundaries where a matrix cannot reproduce the LUT.
+// For distance t along the tangent, t / (1 + k |t|^1.5)^(2/3)
+// must reach black at -10 stops and white at +6.5 stops.
+function curvature(stops: number, distance: number) {
+  return distance ** -1.5 - (stops * slope) ** -1.5;
+}
+
 export function agxToneMapping(language: 'wgsl' | 'glsl'): string {
   const wgsl = language === 'wgsl';
   const vec = wgsl ? 'vec3f' : 'vec3';
   const mat = wgsl ? 'mat3x3f' : 'mat3';
-  const decl = wgsl ? 'let' : vec;
-  const polynomial = curve.reduceRight<string>((acc, coefficient) =>
-    acc ? '(' + acc + ' * x + ' + vec + '(' + coefficient + '))' : vec + '(' + coefficient + ')', '');
+  const v = wgsl ? 'let' : vec;
+  const f = wgsl ? 'let' : 'float';
   return `${wgsl ? 'fn agxToneMapping(inputColor: vec3f) -> vec3f' : 'vec3 agxToneMapping(vec3 inputColor)'} {
-  ${wgsl ? 'let' : 'const mat3'} linearSrgbToLinearRec2020 = ${mat}(
-    ${vec}(0.6274, 0.0691, 0.0164),
-    ${vec}(0.3293, 0.9195, 0.0880),
-    ${vec}(0.0433, 0.0113, 0.8956)
-  );
-  ${wgsl ? 'let' : 'const mat3'} insetMatrix = ${mat}(
-    ${vec}(0.856627153315983, 0.137318972929847, 0.11189821299995),
-    ${vec}(0.0951212405381588, 0.761241990602591, 0.0767994186031903),
-    ${vec}(0.0482516061458583, 0.101439036467562, 0.811302368396859)
-  );
-  ${decl} color = insetMatrix * (linearSrgbToLinearRec2020 * inputColor);
-  ${decl} stops = log2(max(color, ${vec}(1e-10))) + ${vec}(12.47393);
-  ${decl} adjusted = (stops - ${vec}(10.0)) * agxParams.x + ${vec}(10.0);
-  ${decl} grade = clamp(adjusted * (1.0 / 25.0), ${vec}(0.0), ${vec}(1.0)) * 25.0;
-  ${decl} gray = ${vec}(dot(grade, ${vec}(0.2126, 0.7152, 0.0722)));
-  ${decl} graded = exp2(clamp(mix(gray, grade, agxParams.y), ${vec}(-25.0), ${vec}(50.0)));
-  ${decl} inset = ${mat}(
-    ${vec}(1.16369075, -0.00872626, 0.05138304),
-    ${vec}(-0.21787901, 0.97816755, -0.01028455),
-    ${vec}(0.05418826, 0.03055872, 0.95890152)
+  // Linear Rec.709 to inset Rec.2020. Grade in stops relative to middle gray.
+  ${v} inset = ${mat}(
+    ${vec}(0.54481474, 0.14041692, 0.08881043),
+    ${vec}(0.37378741, 0.75413757, 0.17887179),
+    ${vec}(0.08139784, 0.10544543, 0.73231777)
+  ) * inputColor;
+  ${v} stops = log2(clamp(inset / ${gray}, ${vec}(${2 ** -toe}), ${vec}(${2 ** logCeiling})));
+  ${v} neutral = ${vec}(dot(stops, ${vec}(0.2126, 0.7152, 0.0722)));
+  ${v} graded = exp2(mix(neutral, stops, agxParams.y) * agxParams.x);
+
+  // Contrast can push a Rec.2020 channel below zero. The inset preserves
+  // white, so the neutral offset and luminance scale apply directly to graded.
+  ${v} wide = ${mat}(
+    ${vec}(1.19744108, -0.19647463, -0.14655742),
+    ${vec}(-0.14426151, 1.35409513, -0.10828406),
+    ${vec}(-0.05317956, -0.15762051, 1.25484148)
   ) * graded;
-  ${decl} x = clamp(log2(max(inset, ${vec}(1.0))) / 8.25 - ${vec}(1.0), ${vec}(-1.0), ${vec}(1.0));
-  ${decl} linear = pow(clamp(${polynomial}, ${vec}(0.0), ${vec}(1.0)), ${vec}(2.2));
-  ${decl} mapped = ${mat}(
-    ${vec}(1.66651591, -0.23086051, -0.20903003),
-    ${vec}(-0.47542315, 1.25287424, -0.26089167),
-    ${vec}(-0.19109277, -0.02201373, 1.4699217)
-  ) * linear;
-  return clamp(mapped, ${vec}(0.0), ${vec}(1.0));
+  ${f} lift = max(0.0, -min(wide.r, min(wide.g, wide.b)));
+  ${f} luminance = dot(graded, ${vec}(0.18082768, 0.75734235, 0.06182997));
+  ${v} color = (graded + ${vec}(lift)) * ((luminance + 0.5 * lift) / (luminance + lift));
+
+  // Both sides of the sigmoid share the tangent at middle gray.
+  ${v} t = log2(color) * ${slope};
+  ${v} k = mix(${vec}(${curvature(toe, pivot)}), ${vec}(${curvature(shoulder, 1 - pivot)}), step(${vec}(0.0), t));
+  ${v} denominator = pow(${vec}(1.0) + k * abs(t) * sqrt(abs(t)), ${vec}(2.0 / 3.0));
+  ${v} formed = pow(max(${vec}(${pivot}) + t / denominator, ${vec}(0.0)), ${vec}(${gamma}));
+
+  // A monotone curve preserves channel order. Remapping the input to the
+  // new range mixes hue within that same HSV sector without converting to HSV.
+  ${f} low = min(graded.r, min(graded.g, graded.b));
+  ${f} span = max(graded.r, max(graded.g, graded.b)) - low;
+  ${f} black = min(formed.r, min(formed.g, formed.b));
+  ${f} rangeOut = max(formed.r, max(formed.g, formed.b)) - black;
+  ${v} originalHue = ${vec}(black) + (graded - ${vec}(low)) * (rangeOut / max(span, ${epsilon}));
+
+  // Combined outset and Rec.2020 to Rec.709, then compensate negative RGB.
+  ${v} rgb = ${mat}(
+    ${vec}(1.96489400, -0.29930907, -0.16435643),
+    ${vec}(-0.85600789, 1.32639187, -0.23820740),
+    ${vec}(-0.10888611, -0.02708280, 1.40256383)
+  ) * mix(originalHue, formed, ${hueShift});
+  ${f} offset = max(0.0, -min(rgb.r, min(rgb.g, rgb.b)));
+  // Fade the opponent-luminance correction toward white.
+  ${f} y = max(0.0, dot(rgb, ${vec}(0.21035243, 0.64979105, 0.13985651)));
+  ${f} raised = y + offset;
+  ${f} before = y + raised * (1.0 - pow(min(y, 1.0), ${rolloff}));
+  ${f} after = raised * (2.0 - pow(min(raised, 1.0), ${rolloff}));
+  return clamp((rgb + ${vec}(offset)) * (before / max(after, ${epsilon})), ${vec}(0.0), ${vec}(1.0));
 }`;
 }
