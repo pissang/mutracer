@@ -64,6 +64,9 @@ it('downsamples albedo again only when the borrowed AOV contents change',async()
  const downsamples=()=>labels.filter(label=>label==='Albedo area downsample').length;
  const pass=createEasuPass({albedoDetail:true});
  pass(context);pass(context);expect(downsamples()).toBe(1);expect(labels.filter(label=>label==='EASU tone table')).toHaveLength(1);expect(labels.filter(label=>label==='FSR 1 EASU')).toHaveLength(2);
+ context.render._engine.display.agxContrast = 1.1;
+ pass(context);pass(context);
+ expect(labels.filter(label=>label==='EASU tone table')).toHaveLength(2);
  borrowedAovRevision.set(aovs.specularColor,(borrowedAovRevision.get(aovs.specularColor)??0)+1);
  pass(context);expect(downsamples()).toBe(2);
  pass({...context,input:image(8,6)});expect(downsamples()).toBe(3);
@@ -73,7 +76,7 @@ it('declares the bindings the pass supplies in every EASU shader', async()=>{
  vi.stubGlobal('GPUShaderStage',{VERTEX:1,FRAGMENT:2,COMPUTE:4});
  const {makeShaderDataDefinitions}=await import('webgpu-utils');
  const {easuShader,areaDownsampleShader}=await import('../../src/renderer/wgsl/easu.wgsl');
- const {easuDetailShader,albedoDownsampleShader,toneLutShader,guidedCoefficientShader}=await import('../../src/renderer/wgsl/easuDetail.wgsl');
+ const {easuDetailShader,albedoDownsampleShader,toneLutShader,webToneLutShader,guidedCoefficientShader}=await import('../../src/renderer/wgsl/easuDetail.wgsl');
  const bindings=(code:string)=>{const parsed=makeShaderDataDefinitions(code);
   return [...Object.values(parsed.uniforms),...Object.values(parsed.textures)].map(value=>(value as {binding:number}).binding).sort((a,b)=>a-b);};
  expect(bindings(easuShader)).toEqual([0,1]);expect(bindings(areaDownsampleShader)).toEqual([0,1]);
@@ -85,6 +88,7 @@ it('declares the bindings the pass supplies in every EASU shader', async()=>{
  expect(bindings(guidedCoefficientShader)).toEqual([0,1,2,8,9]);
  for(const depth of [false,true]) expect(bindings(albedoDownsampleShader(depth))).toEqual([0,1,2,3]);
  expect(bindings(toneLutShader)).toEqual([0,1]);
+ expect(bindings(webToneLutShader)).toEqual([0,1,2]);
 });
 
 it('copies an input that already has the output size without creating pipelines',()=>{

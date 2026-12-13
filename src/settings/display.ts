@@ -10,6 +10,7 @@ type Descriptor<K extends keyof DisplaySettings> = {
 const both = ['webgpu', 'webgl'] as const;
 export const displaySchema = {
   toneMapping: {key: 'toneMapping', default: 'agx', kind: 'display', backends: both, group: 'toneMapping', parameter: 'toneMapping'},
+  agxContrast: {key: 'agxContrast', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'agxContrast'},
   toneMappingExposure: {key: 'toneMappingExposure', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'exposure'},
   contrast: {key: 'contrast', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'contrast'},
   saturation: {key: 'saturation', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'saturation'},

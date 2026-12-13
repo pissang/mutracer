@@ -213,3 +213,12 @@ Its HSV and noise operators derive from Sony Pictures Imageworks' Open Shading L
 Inc., et al.). Source: https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.4/libraries/stdlib/genglsl/lib/mx_hsv.glsl.
 Noise source: https://github.com/AcademySoftwareFoundation/MaterialX/blob/v1.39.4/libraries/stdlib/genglsl/lib/mx_noise.glsl.
 See `LICENSES/MaterialX-Apache-2.0.txt` and `LICENSES/MaterialX-OSL-BSD-3-Clause.txt`.
+
+## AgX references
+
+MuTracer’s Web AgX is an independent implementation of the continuous
+color transform. The contrast settings and numerical parameters follow
+[Blender 5.2’s OpenColorIO configuration](https://github.com/blender/blender/blob/v5.2.0/release/datafiles/colormanagement/config.ocio)
+and [Eary Chow’s AgX generation scripts](https://github.com/EaryChow/AgX_LUT_Gen/tree/8485072ffe81d67be10b87dd7e2dc2e73e1d9d3a),
+building on [Troy Sobotka’s AgX](https://github.com/sobotka/SB2383-Configuration-Generation).
+No upstream code, configuration files or lookup tables are included.

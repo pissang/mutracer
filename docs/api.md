@@ -319,7 +319,8 @@ quality defaults to the browser encoder value.
 
 | Setting | Default |
 | --- | --- |
-| `toneMapping` | `'agx'` (`aces`, `cineon`, `reinhard`, `linear` also supported) |
+| `toneMapping` | `'agx'` for SDR. Other choices are `aces`, `cineon`, `reinhard` and `linear` |
+| [`agxContrast`](#agx-contrast) | `1` (Blender Base) |
 | `toneMappingExposure`, `contrast`, `saturation` | `1` |
 | `temperature`, `tint`, `vignette` | `0` |
 | `bloomIntensity`, `bloomThreshold`, `bloomRadius` | `0`, `1`, `0.6` |
@@ -357,6 +358,29 @@ result. Schedule-only edits keep inference running. See [denoising](./denoising.
 plus abort signal/schedule.
 The packed buffer formats, ownership, cancellation, device changes and display
 semantics are documented in [Custom denoisers](./denoising.md#custom-denoisers).
+
+### AgX contrast
+
+On WebGPU and WebGL 2, the default `agx` tone mapper approximates Blender’s
+AgX sRGB view. The result differs from Three.js and native MuTracer.
+
+```ts
+engine.display.toneMapping = 'agx';
+engine.display.agxContrast = 1.4;
+engine.display.present(render);
+```
+
+Raise `agxContrast` for deeper shadows and brighter highlights around 18% gray.
+It acts in log space after the general `contrast` and `saturation` controls.
+
+Blender’s seven contrast settings, from Very Low to Very High, correspond to
+`0.7`, `0.8`, `0.9`, `1` (Base), `1.2`, `1.4` and `1.57`. Saturation compensation
+varies linearly between those values and stays constant beyond either end.
+
+The display clamps finite values to 0.5–2 and uses 1 for non-finite values.
+Highly saturated colors can differ from Blender even at Base contrast.
+`agxContrast` has no effect on other tone mappers, active HDR output or
+`readPixels('hdr')`.
 
 ### Pixel outputs
 

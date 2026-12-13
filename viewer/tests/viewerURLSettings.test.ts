@@ -64,6 +64,33 @@ describe('viewer URL settings', () => {
     expect(useViewer.getState().settings.output).toBe('final');
   });
 
+  it('shares contrast with the active mapper and clears stale query and hash overrides', async () => {
+    vi.stubGlobal('location', new URL('https://viewer.example.com/?webgl&agxContrast=1.57&agxPower=1.1#agxContrast=0.9'));
+    const {useViewer, writeHash} = await import('../src/store');
+    const {settings} = useViewer.getState();
+    expect(settings.agxContrast).toBe(1.57);
+    writeHash(settings, null);
+    expect(location.search).toBe('?webgl=');
+    expect(readURLSettings()).toEqual({toneMapping: 'agx', agxContrast: 1.57});
+    writeHash({...settings, agxContrast: 1}, null);
+    expect(readURLSettings().agxContrast).toBe(1);
+    writeHash({...settings, toneMapping: 'aces'}, null);
+    expect(readURLSettings()).toEqual({toneMapping: 'aces'});
+    expect(location.href).not.toContain('agx');
+    expect(readURLSettings('?agxContrast=NaN&toneMapping=agx-blender', '#agxContrast=2.1')).toEqual({});
+  });
+
+  it('ignores Web contrast in the native viewer', async () => {
+    vi.stubEnv('MODE', 'native');
+    try {
+      vi.stubGlobal('location', new URL('https://viewer.example.com/?agxContrast=1.4'));
+      const {useViewer, writeHash} = await import('../src/store');
+      expect(useViewer.getState().settings.agxContrast).toBe(1);
+      writeHash(useViewer.getState().settings, null);
+      expect(location.href).not.toContain('agxContrast');
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   it('gives valid query values priority over the hash', () => {
     expect(readURLSettings('?hdrOutputEnabled=1&toneMapping=aces', '#hdrOutputEnabled=false&toneMapping=linear'))
       .toEqual({ hdrOutputEnabled: true, toneMapping: 'aces' });

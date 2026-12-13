@@ -1,5 +1,4 @@
-/** Mode indices understood by applyToneMapping. */
-export const TONE_MAPPING_MODES: Readonly<Record<string, number>> = {agx: 0, aces: 1, cineon: 2, reinhard: 3, linear: 4};
+import {agxToneMapping} from '../agxShader.js';
 
 export const linearToSrgbDefine = /* wgsl */ `
 fn linearToSrgb(color: vec3f) -> vec3f {
@@ -10,39 +9,8 @@ fn linearToSrgb(color: vec3f) -> vec3f {
 }
 `;
 
-export const composeDefine = /* wgsl */ `
-
-fn linearToneMapping(color: vec3f) -> vec3f {
-  return clamp(color, vec3f(0.0), vec3f(1.0));
-}
-fn reinhardToneMapping(color: vec3f) -> vec3f {
-  return clamp(color / (vec3f(1.0) + color), vec3f(0.0), vec3f(1.0));
-}
-fn cineonToneMapping(inputColor: vec3f) -> vec3f {
-  let color = max(vec3f(0.0), inputColor - 0.004);
-  return pow((color * (6.2 * color + 0.5)) /
-    (color * (6.2 * color + 1.7) + 0.06), vec3f(2.2));
-}
-fn rrtAndOdtFit(value: vec3f) -> vec3f {
-  let numerator = value * (value + 0.0245786) - 0.000090537;
-  let denominator = value * (0.983729 * value + 0.4329510) + 0.238081;
-  return numerator / denominator;
-}
-fn acesToneMapping(inputColor: vec3f) -> vec3f {
-  let inputMatrix = mat3x3f(
-    vec3f(0.59719, 0.07600, 0.02840),
-    vec3f(0.35458, 0.90834, 0.13383),
-    vec3f(0.04823, 0.01566, 0.83777)
-  );
-  let outputMatrix = mat3x3f(
-    vec3f(1.60475, -0.10208, -0.00327),
-    vec3f(-0.53108, 1.10813, -0.07276),
-    vec3f(-0.07367, -0.00605, 1.07602)
-  );
-  let color = inputMatrix * (inputColor / 0.6);
-  return clamp(outputMatrix * rrtAndOdtFit(color), vec3f(0.0), vec3f(1.0));
-}
-fn agxDefaultContrastApprox(value: vec3f) -> vec3f {
+// Native still consumes the original curve and separate exposure/HDR uniforms.
+const nativeAgX = /* wgsl */ `fn agxDefaultContrastApprox(value: vec3f) -> vec3f {
   let value2 = value * value;
   let value4 = value2 * value2;
   return 15.5 * value4 * value2 - 40.14 * value4 * value
@@ -75,7 +43,45 @@ fn agxToneMapping(inputColor: vec3f) -> vec3f {
   color = outsetMatrix * agxDefaultContrastApprox(color);
   color = pow(max(color, vec3f(0.0)), vec3f(2.2));
   return clamp(linearRec2020ToLinearSrgb * color, vec3f(0.0), vec3f(1.0));
+}`;
+
+export const composeDefine = createComposeDefine({target: 'native'});
+export const webComposeDefine = createComposeDefine({target: 'web'});
+
+function createComposeDefine({target}: {target: 'native' | 'web'}) {
+  return /* wgsl */ `
+
+fn linearToneMapping(color: vec3f) -> vec3f {
+  return clamp(color, vec3f(0.0), vec3f(1.0));
 }
+fn reinhardToneMapping(color: vec3f) -> vec3f {
+  return clamp(color / (vec3f(1.0) + color), vec3f(0.0), vec3f(1.0));
+}
+fn cineonToneMapping(inputColor: vec3f) -> vec3f {
+  let color = max(vec3f(0.0), inputColor - 0.004);
+  return pow((color * (6.2 * color + 0.5)) /
+    (color * (6.2 * color + 1.7) + 0.06), vec3f(2.2));
+}
+fn rrtAndOdtFit(value: vec3f) -> vec3f {
+  let numerator = value * (value + 0.0245786) - 0.000090537;
+  let denominator = value * (0.983729 * value + 0.4329510) + 0.238081;
+  return numerator / denominator;
+}
+fn acesToneMapping(inputColor: vec3f) -> vec3f {
+  let inputMatrix = mat3x3f(
+    vec3f(0.59719, 0.07600, 0.02840),
+    vec3f(0.35458, 0.90834, 0.13383),
+    vec3f(0.04823, 0.01566, 0.83777)
+  );
+  let outputMatrix = mat3x3f(
+    vec3f(1.60475, -0.10208, -0.00327),
+    vec3f(-0.53108, 1.10813, -0.07276),
+    vec3f(-0.07367, -0.00605, 1.07602)
+  );
+  let color = inputMatrix * (inputColor / 0.6);
+  return clamp(outputMatrix * rrtAndOdtFit(color), vec3f(0.0), vec3f(1.0));
+}
+${target === 'native' ? nativeAgX : agxToneMapping('wgsl')}
 fn applyToneMapping(color: vec3f) -> vec3f {
   let toneMappingMode = i32(toneMappingParams.x);
   if (toneMappingMode == 1) { return acesToneMapping(color); }
@@ -101,11 +107,16 @@ fn gradeColor(inputColor: vec3f) -> vec3f {
   return max(mix(vec3f(luminance), color, saturation), vec3f(0.0));
 }
 `;
+}
 
-export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb', region = false, temporalCoverage = false): string {
+export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb', region = false,
+  {temporalCoverage = false, toneLayout = 'separate'}: {temporalCoverage?: boolean; toneLayout?: 'packed' | 'separate'} = {}
+): string {
   return /* wgsl */ `
 
-var finalColor = load_colorTex(uv, 0);
+${toneLayout === 'packed' ? `let exposure = toneMappingParams.z;
+let hdrOutputEnabled = toneMappingParams.w;
+` : ''}var finalColor = load_colorTex(uv, 0);
 var bloomTexel = vec4(0.0);
 if (bloomIntensity > 0.0) {
   bloomTexel = load_bloomTex(uv, 0) * bloomIntensity;

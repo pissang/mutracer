@@ -1,8 +1,8 @@
 import type {PostProcess} from '../Display.js';
 import {areaDownsampleShader, easuShader} from './wgsl/easu.wgsl.js';
-import {albedoDownsampleShader, easuDetailShader, guidedCoefficientShader, toneLutShader, EASU_DETAIL, TONE_LUT_SIZE} from './wgsl/easuDetail.wgsl.js';
+import {albedoDownsampleShader, easuDetailShader, guidedCoefficientShader, webToneLutShader, EASU_DETAIL, TONE_LUT_SIZE} from './wgsl/easuDetail.wgsl.js';
 import {borrowedAovRevision} from './WGPUAov.js';
-import {TONE_MAPPING_MODES} from './wgsl/compose.frag.wgsl.js';
+import {toneUniforms} from './toneMapping.js';
 
 /** createEasuPass options. */
 export interface EasuOptions {
@@ -103,13 +103,14 @@ export function createEasuPassImpl(options: EasuTuning = {}, separate = false, s
       // The ratio is applied through the same grading and tone mapping as the composed image,
       // tabulated once per display setting.
       const display = render._engine.display, extended = output.format === 'rgba16float';
-      const tone = [TONE_MAPPING_MODES[display.toneMapping] ?? 0, extended ? 16 : 1, display.toneMappingExposure, extended ? 1 : 0];
+      const {toneMappingMode, agxParams} = toneUniforms(display);
+      const tone = [toneMappingMode, extended ? 16 : 1, display.toneMappingExposure, extended ? 1 : 0];
       const grading = [display.contrast, display.saturation, display.temperature, display.tint];
-      const toneKey = [...tone, ...grading].join(',');
+      const toneKey = [...tone, ...grading, ...agxParams].join(',');
       state.tone ??= device.createTexture({label:'EASU tone table',size:[TONE_LUT_SIZE,2],format:'rgba32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT});
       if (state.toneKey !== toneKey) {
-        const build = pipeline('EASU tone table',toneLutShader,['rgba32float']);
-        const group = device.createBindGroup({layout:build.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:buffer(tone)}},{binding:1,resource:{buffer:buffer(grading)}}]});
+        const build = pipeline('EASU tone table',webToneLutShader,['rgba32float']);
+        const group = device.createBindGroup({layout:build.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:buffer(tone)}},{binding:1,resource:{buffer:buffer(grading)}},{binding:2,resource:{buffer:buffer(agxParams)}}]});
         const draw = cached().beginRenderPass({label:'EASU tone table',colorAttachments:[{view:state.tone.createView(),loadOp:'clear',storeOp:'store'}]});
         draw.setPipeline(build);draw.setBindGroup(0,group);draw.draw(3);draw.end();
         state.toneKey = toneKey;

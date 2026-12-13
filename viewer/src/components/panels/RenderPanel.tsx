@@ -1,3 +1,4 @@
+import { AGX_CONTRAST_RANGE, supportsAgXContrast, toneMappingOptions } from '../../toneMapping';
 import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { MAX_PATH_EVENTS_WEBGL, MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
@@ -169,19 +170,18 @@ export function RenderPanel() {
           prefix="Tone mapping"
           value={s.toneMapping}
           disabled={!webgl && s.hdrOutputEnabled}
-          options={[
-            { value: 'agx', label: 'AgX' },
-            { value: 'aces', label: 'ACES' },
-            { value: 'cineon', label: 'Cineon' },
-            { value: 'reinhard', label: 'Reinhard' },
-            { value: 'linear', label: 'Linear' }
-          ]}
+          options={toneMappingOptions}
           onChange={(v) => update({ toneMapping: v })}
         />
+        {supportsAgXContrast && !native && s.toneMapping === 'agx' && (webgl || !s.hdrOutputEnabled) && (
+          <Scrub label="AgX contrast" title="Adjust contrast around 18% gray" value={s.agxContrast}
+            min={AGX_CONTRAST_RANGE[0]} max={AGX_CONTRAST_RANGE[1]} step={0.01}
+            onChange={agxContrast => update({ agxContrast })} />
+        )}
         <Scrub label="Exposure" value={s.exposure} min={0} max={4} onChange={(v) => update({ exposure: v })} />
+        <Scrub label="Contrast" value={s.contrast} min={0.5} max={1.5} onChange={(v) => update({ contrast: v })} />
+        <Scrub label="Saturation" value={s.saturation} min={0} max={2} onChange={(v) => update({ saturation: v })} />
         <div className="grid2">
-          <Scrub label="Contrast" value={s.contrast} min={0.5} max={1.5} onChange={(v) => update({ contrast: v })} />
-          <Scrub label="Saturation" value={s.saturation} min={0} max={2} onChange={(v) => update({ saturation: v })} />
           <Scrub label="Temp" title="Temperature" value={s.temperature} min={-1} max={1} onChange={(v) => update({ temperature: v })} />
           <Scrub label="Tint" value={s.tint} min={-1} max={1} onChange={(v) => update({ tint: v })} />
         </div>

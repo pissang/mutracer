@@ -73,8 +73,8 @@ describe('shader generation independent of source formatting', () => {
       const pass = new WGPUFullQuadPass('formatting', device, {
         inputs: ['colorTex', 'bloomTex', 'flatBackgroundMaskTex', 'foregroundTex', 'catcherBackgroundTex', 'shadowCatcherTex'],
         outputs: ['color', 'denoiseColor'], samplers: {linearSampler: {}},
-        fsDefine: compose.composeDefine,
-        fsMain: compose.composeMain + compose.compositeDenoiseOutputMain
+        fsDefine: compose.webComposeDefine,
+        fsMain: compose.createComposeMain('srgb', scratch, {toneLayout: 'packed', temporalCoverage: true}) + compose.compositeDenoiseOutputMain
       });
       if (scratch) pass.reserveCapacity();
       return pass._getFullFs();
@@ -133,6 +133,7 @@ describe('display upscale shaders independent of source formatting', () => {
     }
     for (const depth of [false, true]) expect(tokens(compact.albedoDownsampleShader(depth))).toEqual(tokens(source.albedoDownsampleShader(depth)));
     expect(tokens(compact.guidedCoefficientShader)).toEqual(tokens(source.guidedCoefficientShader));
+    expect(tokens(compact.webToneLutShader)).toEqual(tokens(source.webToneLutShader));
     expect(tokens(compact.toneLutShader)).toEqual(tokens(source.toneLutShader));
     // The detail variants must differ from plain EASU in both builds.
     const easu = original('src/renderer/wgsl/easu.wgsl.ts').easuShader, compactEasu = stripped('src/renderer/wgsl/easu.wgsl.ts').easuShader;

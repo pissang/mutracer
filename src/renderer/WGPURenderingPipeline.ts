@@ -2,7 +2,8 @@ import type {PreviewJitter} from './previewJitter.js';
 import {WEBGPU_RASTER_ALIGNMENT, type RasterWindow} from './rasterWindow.js';
 import {oidnHighlightWGSL} from './wgsl/oidnHighlight.wgsl.js';
 import type {DisplayParityAccumulation, DisplayParityGPUAccumulation, DisplayParityTarget} from './displayParityDiagnostics.js';
-import {hdrResolveWGSL, TONE_MAPPING_MODES} from './wgsl/compose.frag.wgsl.js';
+import {toneUniforms, sameToneUniforms} from './toneMapping.js';
+import {hdrResolveWGSL} from './wgsl/compose.frag.wgsl.js';
 import {getOIDNGuidePasses} from './WGPUOIDNGuides.js';
 import {displayAovKind, DEFAULT_AOV_DISPLAY, type AovDisplayOptions} from './aovDisplay.js';
 import {WGPUAov} from './WGPUAov.js';
@@ -29,7 +30,7 @@ import WGPURayTracePass from './WGPURayTracePass.js';
 import type {MaterialTextureSelection} from './wgpuBindless.js';
 import {
   createComposeMain,
-  composeDefine,
+  webComposeDefine,
   compositeDenoiseOutputMain,
   compositeDenoiseDisplayMain,
   linearToSrgbDefine
@@ -165,13 +166,7 @@ function makeWGPUAccumulationTarget(
   let bloomThreshold = 1;
   let bloomRadius = 0.6;
 
-  let exposure = 1;
-  let toneMappingMode = 0;
-  let contrast = 1;
-  let saturation = 1;
-  let temperature = 0;
-  let tint = 0;
-  let vignette = 0;
+  let tone = toneUniforms();
   let hdrOutputRequested = false;
   let hdrOutputActive = false;
   let output: DisplayChannel = 'final';
@@ -278,30 +273,17 @@ output.color = color;
   let hdrPeakMeter: WGPUHDRPeakMeter | undefined;
   const getComposePass = (regional: boolean) => scratch.get(regional ? 'composePassRegion' : 'composePass', () => new WGPUFullQuadPass('compose', device, {
     textureWillBeRead: true,
-    fsMain: createComposeMain('srgb', regional, true) + compositeDenoiseOutputMain,
-    fsDefine: composeDefine,
+    fsMain: createComposeMain('srgb', regional, {temporalCoverage: true, toneLayout: 'packed'}) + compositeDenoiseOutputMain,
+    fsDefine: webComposeDefine,
     uniforms: [
       ...(regional ? [{label: 'rasterWindow', type: 'vec4f' as const, data: [0, 0, 0, 0]}] : []),
-      {
-        label: 'exposure',
-        type: 'f32',
-        data: exposure
-      },
-      {
-        label: 'toneMappingParams',
-        type: 'vec2f',
-        data: [toneMappingMode, vignette]
-      },
-      {
-        label: 'hdrOutputEnabled',
-        type: 'f32',
-        data: 0
-      },
+      {label: 'toneMappingParams', type: 'vec4f', data: packedTone()},
       {
         label: 'colorGradingParams',
         type: 'vec4f',
-        data: [contrast, saturation, temperature, tint]
+        data: [tone.contrast, tone.saturation, tone.temperature, tone.tint]
       },
+      {label: 'agxParams', type: 'vec2f', data: tone.agxParams},
       {
         label: 'flatBackgroundColor',
         type: 'vec4f',
@@ -566,10 +548,7 @@ output.color = color;
     composePass.setOutputParams({ color: { format: composeColorFormat }, denoiseColor: { format: 'rgba32float' }, denoiseAlbedo: { format: 'rgba8unorm' } });
     const raster = rasterWindow;
     if (raster) composePass.setUniform('rasterWindow', [raster.x, raster.fullHeight - raster.y - raster.height, raster.fullWidth, raster.fullHeight]);
-    composePass.setUniform('exposure', exposure);
-    composePass.setUniform('toneMappingParams', [toneMappingMode, vignette]);
-    composePass.setUniform('colorGradingParams', [contrast, saturation, temperature, tint]);
-    composePass.setUniform('hdrOutputEnabled', +hdrOutputActive);
+    applyToneUniforms();
     composePass.setUniform('shadowCatcherColor', shadowCatcherColor);
     composePass.setUniform('shadowCatcherAlpha', shadowCatcherAlpha);
     compositeDenoiseDisplayPass.setSize(renderWidth, renderHeight);
@@ -1085,39 +1064,23 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     pendingFlatBackground = flatBackgroundColor;
   }
 
+  // Keep regional composition within WebGPU's 12 uniform buffers per stage.
+  function packedTone() {
+    return [tone.toneMappingMode, tone.vignette, tone.exposure, +hdrOutputActive];
+  }
+
+  function applyToneUniforms() {
+    composePass.setUniform('toneMappingParams', packedTone());
+    composePass.setUniform('colorGradingParams', [tone.contrast, tone.saturation, tone.temperature, tone.tint]);
+    composePass.setUniform('agxParams', tone.agxParams);
+  }
+
   function setToneMappingParams(params: ToneMappingParams) {
-    const newExposure = params.exposure ?? 1;
-    const newToneMappingMode = TONE_MAPPING_MODES[params.toneMapping ?? 'agx'] ?? 0;
-    const newContrast = params.contrast ?? 1;
-    const newSaturation = params.saturation ?? 1;
-    const newTemperature = params.temperature ?? 0;
-    const newTint = params.tint ?? 0;
-    const newVignette = params.vignette ?? 0;
-    if (
-      newExposure === exposure &&
-      newToneMappingMode === toneMappingMode &&
-      newContrast === contrast &&
-      newSaturation === saturation &&
-      newTemperature === temperature &&
-      newTint === tint &&
-      newVignette === vignette
-    ) return false;
+    const next = toneUniforms(params);
+    if (sameToneUniforms(next, tone)) return false;
     invalidateCompositeDenoise();
-    exposure = newExposure;
-    toneMappingMode = newToneMappingMode;
-    contrast = newContrast;
-    saturation = newSaturation;
-    temperature = newTemperature;
-    tint = newTint;
-    vignette = newVignette;
-    composePass.setUniform('exposure', exposure);
-    composePass.setUniform('toneMappingParams', [toneMappingMode, vignette]);
-    composePass.setUniform('colorGradingParams', [
-      contrast,
-      saturation,
-      temperature,
-      tint
-    ]);
+    tone = next;
+    applyToneUniforms();
     return true;
   }
 
@@ -1145,7 +1108,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       hdrPeakMeter?.reset();
     }
     compositeDenoiseDisplayPass.setOutputParams({ color: { format: composeColorFormat } });
-    composePass.setUniform('hdrOutputEnabled', hdrOutputActive ? 1 : 0);
+    composePass.setUniform('toneMappingParams', packedTone());
     return wasActive !== hdrOutputActive;
   }
 

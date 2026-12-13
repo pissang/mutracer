@@ -51,6 +51,7 @@ const RENDER_DEFAULTS = { maxSamples: 2048, bounces: 3, resolutionScale: 1, samp
 const PREVIEW_DEFAULTS = { resolutionScale: 0.5, minScale: 0.125, bounces: 2 };
 const DISPLAY_DEFAULTS: [keyof Settings, string, unknown][] = [
   ['toneMapping', 'toneMapping', 'agx'], ['exposure', 'toneMappingExposure', 1], ['contrast', 'contrast', 1],
+  ['agxContrast', 'agxContrast', 1],
   ['saturation', 'saturation', 1], ['temperature', 'temperature', 0], ['tint', 'tint', 0],
   ['bloomIntensity', 'bloomIntensity', 0], ['bloomThreshold', 'bloomThreshold', 1], ['bloomRadius', 'bloomRadius', 0.6],
   ['vignette', 'vignette', 0], ['output', 'channel', 'final'], ['hdrOutputEnabled', 'hdrOutputEnabled', false]
@@ -280,7 +281,10 @@ export function generateCode(snapshot: CodeSnapshot): string {
   }
 
   const display: Record<string, unknown> = {};
-  for (const [key, name, fallback] of DISPLAY_DEFAULTS) if (s[key] !== fallback) display[name] = s[key];
+  for (const [key, name, fallback] of DISPLAY_DEFAULTS) {
+    if (key === 'agxContrast' && s.toneMapping !== 'agx') continue;
+    if (s[key] !== fallback) display[name] = s[key];
+  }
   const aovs = VIEWER_AOVS.filter(kind => kind === s.output);
   if (aovs.length) {
     if (s.aovDepthFar !== 10) display.aovDepthRange = [0, s.aovDepthFar];

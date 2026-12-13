@@ -29,6 +29,7 @@ export interface ToneMappingParams {
   exposure?: number;
   /** Display tone mapper. Default `agx`. */
   toneMapping?: ToneMapping;
+  /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast?: number;
   /** Contrast multiplier. Default `1`. */
   contrast?: number;
   /** Saturation multiplier. Default `1`. */

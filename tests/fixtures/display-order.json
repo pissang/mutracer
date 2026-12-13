@@ -15,6 +15,26 @@
     "nativeInteractiveTrace": ["TemporalAccumulate:SceneLinear", "Denoise:SceneLinear", "Compose:DisplayEncoded"],
     "trace": ["CapturedCompose:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "TemporalDenoise:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "Encode:DisplayEncoded"]
   },
+  "webAgX": {
+    "stops": [-9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4],
+    "colors": [
+      [0.42, 0.21, 0.14], [0.14, 0.066, 0.045],
+      [0.09, 0.24, 0.51], [0.055, 0.18, 0.039],
+      [0.41, 0.04, 0.01], [0.85, 0.29, 0.024],
+      [0.28, 0.055, 0.35], [0.042, 0.36, 0.28],
+      [1, 0.03, 0.02], [0.04, 0.1, 2]
+    ],
+    "pureLevels": [0.18, 1, 4, 16],
+    "references": [
+      {"contrast": 0.7, "webRgbCmy": [[203, 75, 57], [107, 179, 81], [56, 94, 199], [121, 179, 180], [187, 113, 186], [181, 175, 99]], "gray": [14, 22, 32, 44, 60, 79, 104, 130, 155, 177, 196, 211, 223, 234]},
+      {"contrast": 0.8, "webRgbCmy": [[210, 69, 49], [107, 186, 79], [48, 90, 204], [125, 186, 186], [193, 114, 192], [187, 181, 100]], "gray": [8, 16, 25, 38, 54, 75, 102, 132, 160, 184, 203, 219, 232, 242]},
+      {"contrast": 0.9, "webRgbCmy": [[215, 63, 42], [108, 192, 80], [39, 87, 208], [130, 192, 192], [197, 115, 198], [194, 187, 104]], "gray": [5, 10, 20, 32, 48, 71, 100, 134, 165, 190, 211, 226, 239, 249]},
+      {"contrast": 1, "webRgbCmy": [[219, 57, 34], [110, 197, 81], [30, 84, 211], [135, 198, 198], [202, 117, 202], [200, 193, 108]], "gray": [2, 6, 15, 27, 43, 66, 98, 136, 170, 197, 217, 233, 245, 255]},
+      {"contrast": 1.2, "webRgbCmy": [[231, 48, 27], [105, 209, 72], [46, 90, 219], [140, 209, 209], [212, 117, 214], [211, 204, 107]], "gray": [1, 2, 7, 18, 34, 58, 94, 139, 178, 208, 229, 244, 255, 255]},
+      {"contrast": 1.4, "webRgbCmy": [[237, 53, 40], [107, 218, 74], [60, 95, 222], [149, 218, 218], [219, 127, 221], [220, 213, 118]], "gray": [0, 1, 3, 11, 26, 51, 90, 143, 186, 217, 238, 253, 255, 255]},
+      {"contrast": 1.57, "webRgbCmy": [[241, 57, 48], [112, 225, 80], [67, 98, 224], [158, 224, 225], [223, 137, 226], [227, 220, 137]], "gray": [0, 0, 1, 6, 21, 46, 88, 146, 193, 224, 245, 255, 255, 255]}
+    ]
+  },
   "cases": [
     {
       "name": "sdr-transfer",
@@ -30,6 +50,7 @@
     },
     {
       "name": "sdr-raw",
+      "tone": 3,
       "hdr": false,
       "bloom": false,
       "filter": "none",
@@ -40,6 +61,7 @@
     },
     {
       "name": "sdr-bloom",
+      "tone": 3,
       "hdr": false,
       "bloom": true,
       "filter": "none",
@@ -50,6 +72,7 @@
     },
     {
       "name": "sdr-jnlm",
+      "tone": 3,
       "hdr": false,
       "bloom": false,
       "filter": "jnlm",
@@ -68,6 +91,7 @@
     },
     {
       "name": "sdr-bloom-jnlm",
+      "tone": 3,
       "hdr": false,
       "bloom": true,
       "filter": "jnlm",
@@ -227,6 +251,7 @@
     },
     {
       "name": "sdr-catcher",
+      "tone": 3,
       "hdr": false,
       "bloom": false,
       "filter": "none",
@@ -238,6 +263,7 @@
     },
     {
       "name": "sdr-catcher-scene-filtered",
+      "tone": 3,
       "hdr": false,
       "bloom": false,
       "filter": "scene",

@@ -17,7 +17,8 @@ export interface BlobOptions {
 }
 /** Optional shared display settings; defaults match Display. */
 export interface DisplaySettings {
-  /** Tone mapping transform. Default agx. */ toneMapping?: ToneMapping;
+  /** SDR transform. Default agx, approximating Blender’s AgX sRGB view. */ toneMapping?: ToneMapping;
+  /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast?: number;
   /** Linear exposure multiplier. Default 1. */ toneMappingExposure?: number;
   /** Contrast multiplier. Default 1. */ contrast?: number;
   /** Saturation multiplier. Default 1. */ saturation?: number;
@@ -56,7 +57,8 @@ export type PostProcess = (context: PostProcessContext) => void;
 /** Canvas presentation and shared display settings; obtained from engine.display. */
 export default class Display {
   /** Display canvas. Default the supplied Engine canvas, or a new canvas (OffscreenCanvas without document). */ readonly canvas: HTMLCanvasElement | OffscreenCanvas;
-  /** Tone mapping transform. Default agx. */ toneMapping: ToneMapping = 'agx';
+  /** SDR transform. Default agx, approximating Blender’s AgX sRGB view. */ toneMapping: ToneMapping = 'agx';
+  /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast = 1;
   /** Linear exposure multiplier. Default 1. */ toneMappingExposure = 1;
   /** Contrast multiplier. Default 1. */ contrast = 1;
   /** Saturation multiplier. Default 1. */ saturation = 1;
@@ -77,7 +79,8 @@ export default class Display {
   private constructor(private readonly engine: Engine, canvas: HTMLCanvasElement | OffscreenCanvas) { this.canvas = canvas; }
   /** @internal */ static _create(engine: Engine, canvas: HTMLCanvasElement | OffscreenCanvas) { return new Display(engine, canvas); }
   /** @internal */ _snapshotSettings(): Required<DisplaySettings> {
-    return {toneMapping:this.toneMapping,toneMappingExposure:this.toneMappingExposure,contrast:this.contrast,saturation:this.saturation,
+    return {agxContrast:this.agxContrast,
+      toneMapping:this.toneMapping,toneMappingExposure:this.toneMappingExposure,contrast:this.contrast,saturation:this.saturation,
       temperature:this.temperature,tint:this.tint,vignette:this.vignette,bloomIntensity:this.bloomIntensity,bloomThreshold:this.bloomThreshold,
       bloomRadius:this.bloomRadius,hdrOutputEnabled:this.hdrOutputEnabled,channel:this.channel,aovDepthRange:[...this.aovDepthRange],
       aovPositionScale:this.aovPositionScale,aovMotionScale:this.aovMotionScale,aovIdComponent:this.aovIdComponent,
