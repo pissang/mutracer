@@ -24,3 +24,4 @@ dist-viewer-native/
 native/webview-viewer/target/
 
 native/cli/target/
+native/target
