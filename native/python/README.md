@@ -71,8 +71,15 @@ mutracer validate shot.json
 The importer writes a shot and binary mesh sidecars. It supports polygon
 meshes, UVs, sampled transforms, perspective cameras with lens settings,
 UsdLux emitters, OpenPBR and PreviewSurface constants, and local MaterialX
-source assets. It converts Y-up
-or Z-up coordinates using the authored `metersPerUnit` and samples animated
-properties in the stage's authored time range. Tessellate subdivision meshes
-and split material subsets before import. Animated vertex buffers, shear,
-orthographic cameras and textured PreviewSurface node networks are unsupported.
+source assets. Use Y-up or Z-up and set `metersPerUnit` and the animation range.
+
+Use one dome with a solid color or a local HDR environment. A uniformly scaled
+`SphereLight` with a positive radius, normalization off and a shaping cone
+half-angle between 0 and 90 degrees (exclusive) imports as a point spot.
+Its radius sets the axial intensity but produces no penumbra. The spot uses
+the shot's fixed falloff instead of USD cone softness. IES and focus shaping
+are unsupported for these spots.
+
+Tessellate subdivision meshes and split material subsets before import.
+Animated vertex buffers, shear, orthographic cameras and textured
+PreviewSurface node networks are unsupported.

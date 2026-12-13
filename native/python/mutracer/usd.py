@@ -359,6 +359,24 @@ class Importer:
             record["focusDistance"] = self.channel(lens_times, focus_metres)
         return record
 
+    def spot_cone(self, prim):
+        if not prim.HasAPI(self.Lux.ShapingAPI):
+            return None
+        shaping = self.Lux.ShapingAPI(prim)
+        cone = shaping.GetShapingConeAngleAttr()
+        angles = [cone.Get(self.Usd.TimeCode(t)) for t in self.times([cone])]
+        if all(a >= 90 for a in angles):
+            return None
+        if not all(0 < a < 90 for a in angles):
+            raise Located(cone.GetPath(), "Keep the cone half-angle strictly between 0 and 90 degrees.")
+        if prim.GetTypeName() != "SphereLight":
+            raise Located(prim.GetPath(), "Only a SphereLight can be converted to a spot.")
+        for attr in (shaping.GetShapingFocusAttr(), shaping.GetShapingIesFileAttr(),
+                     self.Lux.SphereLight(prim).GetTreatAsPointAttr()):
+            if any(attr.Get(self.Usd.TimeCode(t)) for t in self.times([attr])):
+                raise Located(attr.GetPath(), "A spot requires a finite sphere without IES or focus shaping.")
+        return cone
+
     def light(self, prim):
         kind = str(prim.GetTypeName())
         path = prim.GetPath()
@@ -370,8 +388,12 @@ class Importer:
         if kind == "DomeLight":
             dome = self.Lux.DomeLight(prim)
             texture = dome.GetTextureFileAttr().Get(self.first)
-            if not texture or not texture.resolvedPath:
-                raise Located(path, "The dome needs a local resolved HDR environment.")
+            if not texture:
+                timeline = self.times([intensity, exposure, color])
+                return None, {"color": self.channel(timeline, lambda t: list(color.Get(t))),
+                              "intensity": self.channel(timeline, lambda t: intensity.Get(t) * 2 ** exposure.Get(t))}
+            if not texture.resolvedPath:
+                raise Located(path, "Use a local resolved HDR environment or omit the texture.")
             self.assets[str(path)] = {"hdr": relative(texture.resolvedPath, self.output.parent)}
             return None, {"map": str(path), "intensity": self.channel(self.times([intensity,exposure]),
                      lambda t: intensity.Get(t) * 2 ** exposure.Get(t))}
@@ -381,20 +403,25 @@ class Importer:
             raise Located(path, f"Unsupported light type {kind}.")
         if kind in ("RectLight","SphereLight") and any(normalized.Get(self.Usd.TimeCode(t)) for t in self.times([normalized])):
             raise Located(path.AppendProperty("inputs:normalize"), f"Disable normalize for {kind}; it uses radiance units.")
-        shading = self.Lux.ShapingAPI(prim)
-        if prim.HasAPI(self.Lux.ShapingAPI) and shading.GetShapingConeAngleAttr().Get(self.first) < 90:
-            raise Located(path, "Shaped UsdLux emitters require authoring a spot in the resulting shot.")
+        cone = self.spot_cone(prim)
         radius = prim.GetAttribute("inputs:radius")
         length = prim.GetAttribute("inputs:length")
         width = prim.GetAttribute("inputs:width")
         height = prim.GetAttribute("inputs:height")
         angle = prim.GetAttribute("inputs:angle")
-        attrs = [a for a in (intensity, exposure, color, normalized, radius, length, width, height, angle) if a]
+        attrs = [a for a in (intensity, exposure, color, normalized, radius, length, width, height, angle, cone) if a]
         timeline = self.times(attrs, prim)
         def power(t):
             value = intensity.Get(t) * 2 ** exposure.Get(t)
             norm = normalized.Get(t)
-            if kind == "DiskLight" and norm:
+            if cone:
+                # Axial intensity is radiance times projected area in square metres.
+                scale = self.transform(prim, t)[2]
+                r = radius.Get(t) * scale[0]
+                if not isfinite(r) or r <= 0 or max(scale) - min(scale) > 1e-6 * max(scale):
+                    raise Located(path, "A spot needs a positive radius and uniform scale.")
+                value *= pi * r ** 2
+            elif kind == "DiskLight" and norm:
                 value /= pi * radius.Get(t) ** 2
             elif kind == "CylinderLight" and norm:
                 value /= 2 * pi * radius.Get(t) * length.Get(t)
@@ -407,7 +434,9 @@ class Importer:
         record = {"type":types[kind], "position":self.channel(timeline,lambda t:self.pose(prim,t)[0]),
                   "target":self.channel(timeline,lambda t:self.pose(prim,t)[1]),
                   "intensity":self.channel(timeline,power), "color":self.channel(timeline,lambda t:list(color.Get(t)))}
-        if radius:
+        if cone:
+            record.update(type="spot", angle=self.channel(timeline, lambda t: 2 * cone.Get(t)))
+        elif radius:
             record["radius"] = self.channel(timeline,lambda t:radius.Get(t)*self.units)
         if length:
             record["length"] = self.channel(timeline,lambda t:length.Get(t)*self.units)
