@@ -398,13 +398,8 @@ impl Display {
             ));
         }
         let mut state = self.engine.live()?;
-        let max = self
-            .engine
-            .inner
-            .gpu
-            .device
-            .limits()
-            .max_texture_dimension_2d;
+        let limits = self.engine.inner.gpu.device.limits();
+        let max = limits.max_texture_dimension_2d;
         if width > max || height > max {
             return Err(error(
                 Status::InvalidArgument,
@@ -424,10 +419,16 @@ impl Display {
     /// Validates the settings and uses them from the next presentation or export,
     /// without restarting accumulation. Changing HDR output inside a display pass
     /// is rejected.
-    pub fn set_settings(&self, mut settings: DisplaySettings) -> Result<()> {
+    pub fn set_settings(&self, settings: DisplaySettings) -> Result<()> {
+        self.update_settings(|current| *current = settings)
+    }
+    // Merge partial C updates under the same lock as validation and publication.
+    pub(super) fn update_settings(&self, update: impl FnOnce(&mut DisplaySettings)) -> Result<()> {
+        let mut state = self.engine.live()?;
+        let mut settings = state.display.settings;
+        update(&mut settings);
         settings.agx_contrast = crate::display::normalize_agx_contrast(settings.agx_contrast);
         settings.validate()?;
-        let mut state = self.engine.live()?;
         if state.display.processing
             && settings.hdr_output_enabled != state.display.settings.hdr_output_enabled
         {

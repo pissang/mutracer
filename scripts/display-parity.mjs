@@ -27,12 +27,16 @@ if (!compareOnly) {
 
 const results = [];
 const browserOnly = process.argv.includes('--browser-only');
-const agxBackends = browserOnly ? ['webgpu', 'webgl'] : ['native', 'webgpu', 'webgl'];
-const archived = compareOnly && !agxBackends.some(b =>
-  existsSync(resolve(out, b + '-agx.rgba8')) || existsSync(resolve(out, b + '-agx.json')));
-if (archived) console.log('[parity] SKIP agx: no AgX chart in archived evidence.');
+const backends = browserOnly ? ['webgpu', 'webgl'] : ['native', 'webgpu', 'webgl'];
+// Fresh runs require all charts. Archives can predate AgX on individual backends.
+const allowMissing = compareOnly && !process.argv.includes('--require-agx');
+const agxBackends = backends.filter(backend => {
+  if (!allowMissing || existsSync(resolve(out, backend + '-agx.rgba8'))) return true;
+  console.log(`[parity] SKIP agx (${backend}): no chart in archived evidence.`);
+  return false;
+});
 const traces=[];
-if (!browserOnly) for(const backend of ['native','webgpu','webgl']){
+if (!browserOnly) for(const backend of backends){
  const rows=JSON.parse(readFileSync(resolve(out,backend+'-trace.json')));
  const expectedNames=table.cases.filter(r=>backend!=='webgl'||!r.hdr&&r.webgl!==false).map(r=>r.name);
  if(JSON.stringify(rows.map(r=>r.name))!==JSON.stringify(expectedNames))throw Error(backend+' scenario coverage differs');
@@ -40,9 +44,9 @@ if (!browserOnly) for(const backend of ['native','webgpu','webgl']){
  for(const row of rows){const expected=table.cases.find(r=>r.name===row.name);traces.push({backend,case:row.name,actual:row.trace,expected:expected[backend+'Trace']??expected.trace,passed:JSON.stringify(row.trace)===JSON.stringify(expected[backend+'Trace']??expected.trace)});}
 }
 const cases = browserOnly ? [] : [...table.cases];
-if (!archived) cases.push({name: 'agx'});
+if (agxBackends.length >= 2) cases.push({name: 'agx'});
 for(const row of cases){
- const names=row.name==='agx'?agxBackends:row.hdr||row.webgl===false?['native','webgpu']:['native','webgpu','webgl'];
+ const names=row.name==='agx'?agxBackends:row.hdr||row.webgl===false?['native','webgpu']:backends;
  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
   const path=b=>resolve(out,b+'-'+row.name+(row.hdr?'.f32':'.rgba8'));
   const a=readFileSync(path(names[i])),b=readFileSync(path(names[j]));if(!a.length||a.length!==b.length)throw Error('Image sizes differ');

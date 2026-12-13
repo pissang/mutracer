@@ -98,9 +98,7 @@ pub unsafe extern "C" fn mt_display_set_aov_options(
 ) -> i32 {
     call(error_out, capacity, || {
         let options = unsafe { record(options)? };
-        let display = display_of(handle)?;
-        let mut settings = display.settings();
-        settings.aov = AovDisplayOptions {
+        let aov = AovDisplayOptions {
             depth_range: options.depth_range,
             position_scale: options.position_scale,
             motion_scale: options.motion_scale,
@@ -112,7 +110,7 @@ pub unsafe extern "C" fn mt_display_set_aov_options(
                 _ => return Err(invalid("Unknown AOV ID component")),
             },
         };
-        display.set_settings(settings)
+        display_of(handle)?.update_settings(|current| current.aov = aov)
     })
 }
 #[unsafe(no_mangle)]
@@ -150,11 +148,11 @@ pub unsafe extern "C" fn mt_display_set_settings(
 ) -> i32 {
     call(error_out, capacity, || {
         let mut settings = display_settings(unsafe { record(settings)? })?;
-        let display = display_of(handle)?;
-        let current = display.settings();
-        settings.aov = current.aov;
-        settings.agx_contrast = current.agx_contrast;
-        display.set_settings(settings)
+        display_of(handle)?.update_settings(|current| {
+            settings.aov = current.aov;
+            settings.agx_contrast = current.agx_contrast;
+            *current = settings;
+        })
     })
 }
 #[unsafe(no_mangle)]
@@ -247,11 +245,7 @@ pub unsafe extern "C" fn mt_display_set_agx_contrast(
     capacity: usize,
 ) -> i32 {
     call(error_out, capacity, || {
-        let display = display_of(handle)?;
-        display.set_settings(DisplaySettings {
-            agx_contrast: contrast,
-            ..display.settings()
-        })
+        display_of(handle)?.update_settings(|current| current.agx_contrast = contrast)
     })
 }
 
@@ -265,4 +259,62 @@ pub unsafe extern "C" fn mt_display_get_agx_contrast(
     call(error_out, capacity, || unsafe {
         write_required(output, display_of(handle)?.settings().agx_contrast)
     })
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn concurrent_display_settings_preserve_independent_fields() {
+    use std::ptr::null_mut;
+    let _lock = crate::abi_test_lock();
+    let engine = register_engine(
+        Engine::new(EngineOptions {
+            backend: Backend::Software,
+        })
+        .unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut display = 0;
+    assert_eq!(
+        unsafe { mt_engine_display(engine, &mut display, null_mut(), 0) },
+        0
+    );
+    for i in 1..=64 {
+        let value = 1. + i as f32 / 128.;
+        let expected = DisplaySettings {
+            tone_mapping_exposure: value,
+            agx_contrast: value,
+            aov: AovDisplayOptions {
+                position_scale: value,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let start = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let record = display_record(&expected);
+                start.wait();
+                assert_eq!(
+                    unsafe { mt_display_set_settings(display, &record, null_mut(), 0) },
+                    0
+                );
+            });
+            scope.spawn(|| {
+                let record = aov_display_record(expected.aov);
+                start.wait();
+                assert_eq!(
+                    unsafe { mt_display_set_aov_options(display, &record, null_mut(), 0) },
+                    0
+                );
+            });
+            start.wait();
+            assert_eq!(
+                unsafe { mt_display_set_agx_contrast(display, value, null_mut(), 0) },
+                0
+            );
+        });
+        assert_eq!(display_of(display).unwrap().settings(), expected);
+    }
+    assert_eq!(unsafe { mt_engine_destroy(engine, null_mut(), 0) }, 0);
 }

@@ -22,7 +22,7 @@ try{
  run('browser preview TAA',process.execPath,['scripts/test-temporal-denoise.mjs','--preview-taa']);
  run('native parity and schedule',process.execPath,['native/scripts/ci.mjs','--only',process.env.MUTRACER_AOT_PREBUILT?'host-tests':'aot-build,host-tests',
   '--gpu-tests','display_parity|display_schedule_event_table','--batch-gpu-tests']);
- run('cross-backend images and traces',process.execPath,['scripts/display-parity.mjs','--compare-only']);
+ run('cross-backend images and traces',process.execPath,['scripts/display-parity.mjs','--compare-only','--require-agx']);
  run('browser schedule',process.execPath,[process.env.npm_execpath??'node_modules/vitest/vitest.mjs',
   ...(process.env.npm_execpath?['exec','--','vitest']:[]),'run','tests/unit/displaySchedule.test.ts']);
  if(process.env.MUTRACER_OIDN_DISPLAY_INPUT){
