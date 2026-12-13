@@ -12,7 +12,7 @@ import {hasStochasticCausticCaster,causticCasterSpheres,casterDirectionPdf,caust
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
 import rayTrace from '../../src/renderer/wgsl/rayTrace.compute';
 import fragment from '../../src/renderer/glsl/rayTrace.frag';
-import {makeRayTraceUniform} from '../../src/renderer/WGPURayTracePass';
+import {makeRayTraceUniform, makeVolumeTraceUniform} from '../../src/renderer/wgpuSceneUniform';
 import {gpu} from './shaderSourceFormattingFixture';
 registerMnee();
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -40,6 +40,20 @@ describe('caustic contracts', () => {
     expect(definitions.uniforms.caustic.size).toBe(CAUSTIC_UNIFORM_BYTES);
     expect(definitions.entryPoints.main.stage).toBe(4);
     expect(Object.keys(definitions.storages)).toHaveLength(mode === 'lightTracing' ? 5 : 4);
+  });
+  it('binds the same fog records for both photon emitters and the camera', () => {
+    gpu();
+    const constants = {NUM_MAPS: 1, NUM_UNIFORM_LIGHTS: 1, TLAS_STACK_SIZE: 8, BLAS_STACK_SIZE: 32, HAS_VOLUMES: true};
+    const uniform = makeVolumeTraceUniform();
+    for (const shader of [
+      causticLightCompute(constants, 1, false, 'lightTracing'),
+      causticLightCompute(constants, 1, false, 'photonMapping'),
+      rayTrace({hasDisplacement: false, hasVolumes: true, lightTracing: true, photonMapping: true})
+    ]) {
+      const {uniforms, structs} = makeShaderDataDefinitions(shader);
+      expect(uniforms.rtUniform.size).toBe(uniform.buffer.byteLength);
+      expect(structs.RayTraceUniform.fields.volumeRecords.offset).toBe(uniform.views.volumeRecords.byteOffset);
+    }
   });
   it('classifies resolved material combinations', () => {
     for (const [params, smooth] of [
