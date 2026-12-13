@@ -6,6 +6,12 @@ const out=resolve(process.env.MUTRACER_PARITY_OUTPUT??'.cache/display-parity');m
 const table=JSON.parse(readFileSync(resolve(root,'tests/fixtures/display-order.json')));
 const server=await serve(root,out,resolve(root,'tests/gpu/displayParity.js'));let chrome;
 try{if(!process.argv.includes('--compare-only')){chrome=await launchChrome();for(const backend of ['webgpu','webgl']){const page=await chrome.page(server.url+(backend==='webgl'?'?webgl':''));try{await ready(page.tab);console.log(await page.tab.evaluate('window.runBenchmark()'));}finally{await page.close();}}}}finally{await chrome?.close();await server.close();}
+const agx = ['webgpu', 'webgl'].map(backend => readFileSync(resolve(out, backend + '-agx.rgba8')));
+if (!agx[0].length || agx[0].length !== agx[1].length) throw Error('AgX image sizes differ');
+const maxDifference = Math.max(...Array.from(agx[0], (v, i) => Math.abs(v - agx[1][i])));
+const agxResult = {case: 'web-agx', pair: ['webgpu', 'webgl'], maxDifference, tolerance: 2, passed: maxDifference <= 2};
+console.log(agxResult);
+if (!agxResult.passed) throw Error('WebGPU and WebGL AgX outputs differ');
 if(process.argv.includes('--browser-only'))process.exit(0);
 const traces=[];
 for(const backend of ['native','webgpu','webgl']){
@@ -15,7 +21,7 @@ for(const backend of ['native','webgpu','webgl']){
  for(const row of table.cases)if(row[backend+'Trace']&&(!row[backend+'TraceExceptions']?.length||row[backend+'TraceExceptions'].some(name=>!table.exceptions[name])))throw Error('Trace override needs named exceptions: '+row.name);
  for(const row of rows){const expected=table.cases.find(r=>r.name===row.name);traces.push({backend,case:row.name,actual:row.trace,expected:expected[backend+'Trace']??expected.trace,passed:JSON.stringify(row.trace)===JSON.stringify(expected[backend+'Trace']??expected.trace)});}
 }
-const results=[];
+const results=[agxResult];
 for(const row of table.cases){
  const names=row.hdr||row.webgl===false?['native','webgpu']:['native','webgpu','webgl'];
  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){

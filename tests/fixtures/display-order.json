@@ -15,6 +15,20 @@
     "nativeInteractiveTrace": ["TemporalAccumulate:SceneLinear", "Denoise:SceneLinear", "Compose:DisplayEncoded"],
     "trace": ["CapturedCompose:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "TemporalDenoise:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "Encode:DisplayEncoded"]
   },
+  "webAgX": {
+    "stops": [-9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4],
+    "srgb8": {
+      "very-low-contrast": [14, 22, 32, 44, 60, 79, 104, 130, 155, 177, 196, 211, 223, 234],
+      "low-contrast": [8, 16, 25, 38, 54, 75, 102, 132, 160, 184, 203, 219, 232, 242],
+      "medium-low-contrast": [5, 10, 20, 32, 48, 71, 100, 134, 165, 190, 211, 226, 239, 249],
+      "base": [2, 6, 15, 27, 43, 66, 98, 136, 170, 197, 217, 233, 245, 255],
+      "medium-high-contrast": [1, 2, 7, 18, 34, 58, 94, 139, 178, 208, 229, 244, 255, 255],
+      "high-contrast": [0, 1, 3, 11, 26, 51, 90, 143, 186, 217, 238, 253, 255, 255],
+      "very-high-contrast": [0, 0, 1, 6, 21, 46, 88, 146, 193, 224, 245, 255, 255, 255],
+      "punchy": [1, 1, 2, 6, 21, 42, 71, 105, 144, 177, 202, 222, 237, 249],
+      "greyscale": [2, 6, 15, 27, 43, 66, 98, 136, 170, 197, 217, 233, 245, 255]
+    }
+  },
   "cases": [
     {
       "name": "sdr-transfer",

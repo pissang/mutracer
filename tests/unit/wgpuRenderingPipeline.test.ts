@@ -691,13 +691,26 @@ it('retires an AOV presentation selection before tracing with AOVs disabled', ()
   pipeline.manager.dispose();
 });
 
+it('combines AgX looks and bounded multipliers only on the selected version', () => {
+  const pipeline = createPipeline(false);
+  const compose = mocks.Pass.instances.get('compose')!;
+  const controls = {agxContrast: 4, agxSaturation: -.2, agxPower: Infinity, agxSlope: NaN};
+  expect(pipeline.setToneMappingParams({toneMapping: 'agx', ...controls})).toBe(false);
+  expect(pipeline.setToneMappingParams({toneMapping: 'agx-high-contrast', agxLook: 'hue', ...controls})).toBe(true);
+  expect(compose.setUniform).toHaveBeenCalledWith('agxParams', [2.8, 0, 1, 1]);
+  expect(pipeline.setToneMappingParams({toneMapping: 'agx-blender', agxLook: 'high-contrast', agxContrast: 2, agxSaturation: 0})).toBe(false);
+  expect(pipeline.setToneMappingParams({toneMapping: 'agx-blender', agxLook: 'constructor' as never})).toBe(true);
+  expect(pipeline.setToneMappingParams({toneMapping: 'agx-blender', agxLook: 'base'})).toBe(false);
+  pipeline.dispose();
+});
+
 it('falls back to AgX for unknown tone mapping values', () => {
   const pipeline = createPipeline(false);
   pipeline.setToneMappingParams({ toneMapping: 'aces' });
   const compose = mocks.Pass.instances.get('compose')!;
   compose.setUniform.mockClear();
   pipeline.setToneMappingParams({ toneMapping: 'removed-mode' as never });
-  expect(compose.setUniform).toHaveBeenCalledWith('toneMappingParams', [0, 0]);
+  expect(compose.setUniform).toHaveBeenCalledWith('toneMappingParams', [0, 0, 1, 0]);
   pipeline.dispose();
 });
 
@@ -742,7 +755,7 @@ it('supplies HDR buffers to a custom filter and applies display settings after i
   expect(mocks.Pass.instances.get('Custom HDR input copy')!.createPass.mock.lastCall![1].guide.texture).toBe(raw);
   const compose = mocks.Pass.instances.get('compose')!;
   expect(compose.createPass.mock.lastCall![1].colorTex).not.toBe(raw);
-  expect(compose.setUniform).toHaveBeenCalledWith('exposure', 2);
+  expect(compose.setUniform).toHaveBeenCalledWith('toneMappingParams', [0, 0, 2, 0]);
   expect(compose.setUniform).toHaveBeenLastCalledWith('bloomIntensity', 0);
   pipeline.present(); expect(displayedTexture()).toBe(compose.getOutput('color')); pipeline.manager.dispose();
 });

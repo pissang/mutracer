@@ -156,6 +156,7 @@ Parameter names match the viewer settings and are case-sensitive:
 | Background and ground | `background`, `backgroundColor`, `groundedHeight`, `groundedRadius`, `groundShadow`, `groundOpacity` |
 | Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewEnabled`, `previewMaxResolutionScale`, `temporalPreview` |
 | Denoising | `denoise`, `denoiseModel`, `denoiseWhileConverging`, `jnlmStrength`, `jnlmSearchRadius`, `jnlmPatchRadius`, `jnlmAlbedoBandwidth`, `jnlmNormalBandwidth`, `jnlmIterations`, `oidnModel`, `oidnMaxTileSize` |
+| [AgX looks](./api.md#agx-looks) | `agxLook`, `agxContrast`, `agxSaturation`, `agxSlope`, `agxPower` |
 | Display | `hdrOutputEnabled`, `toneMapping`, `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
 
 Booleans accept `true`/`false` or `1`/`0`. Numbers must be finite and within
@@ -163,6 +164,10 @@ the setting's supported range. Colors use URL-encoded hex, for example
 `backgroundColor=%232a2b30`. Use `null` for automatic `groundedHeight` or
 `groundedRadius`. Choices use the setting's value, for example
 `toneMapping=agx`, `envResolution=2k` or `denoiseModel=jnlm`.
+
+In the web viewer, choose **Render → Color → AgX (Blender)** with HDR output
+off to adjust the look. For example, `?toneMapping=agx-blender&agxLook=punchy`
+selects Punchy. The native viewer falls back to the original AgX for these links.
 
 `temporalPreview` reuses samples across camera and animation frames on WebGPU
 and Native. It applies to Final output with **Interactive preview** enabled.

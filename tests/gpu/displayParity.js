@@ -1,3 +1,4 @@
+import {checkAgX} from './agxParity.js';
 import {initOpenPbrEnergyLut} from '/src/renderer/openPbrEnergyLut.browser.ts';
 await initOpenPbrEnergyLut();
 // Fixed additive inputs; all display decisions and trace nodes belong to production.
@@ -59,6 +60,8 @@ window.runBenchmark=async()=>{
   await save(row.name+(row.hdr?'.f32':'.rgba8'),row.hdr?values:Uint8Array.from(values,x=>Math.round(Math.max(0,Math.min(1,x))*255)));
   pipeline.releaseTarget(target);
  }
+ if(errors.length)throw Error(errors.slice(0,2).join(' '));
+ await checkAgX(pipeline, accumulation(false), table.webAgX, save);
  await save('trace.json',JSON.stringify(records));
  if(device)await device.queue.onSubmittedWorkDone();
  if(errors.length)throw Error(errors.join('\n'));if(renderer?.gl.getError())throw Error('WebGL error');

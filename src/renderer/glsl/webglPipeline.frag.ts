@@ -1,3 +1,4 @@
+import {agxGrade} from '../agxShader.js';
 import { FragmentShader, Shader, glsl } from '../shader.js';
 
 export const brightFragment = new FragmentShader({
@@ -40,6 +41,7 @@ export const composeFragment = new FragmentShader({
     shadowCatcherAlpha: Shader.uniform('float', 1),
     shadowCatcherEnabled: Shader.uniform('float', 0),
     bloomIntensity: Shader.uniform('float', 0),
+    agxParams: Shader.uniform('vec4', [1, 1, 1, 1]),
     toneMappingMode: Shader.uniform('int', 0),
     contrast: Shader.uniform('float', 1),
     saturation: Shader.uniform('float', 1),
@@ -113,7 +115,7 @@ vec3 agxToneMapping(vec3 color) {
     vec3(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
     vec3(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405)
   );
-  color = insetMatrix * (LINEAR_SRGB_TO_LINEAR_REC2020 * color);
+  color = insetMatrix * (LINEAR_SRGB_TO_LINEAR_REC2020 * color);${agxGrade('glsl')}
   color = clamp((log2(max(color, 1e-10)) + 12.47393) / 16.5, 0.0, 1.0);
   color = outsetMatrix * agxDefaultContrastApprox(color);
   color = pow(max(color, 0.0), vec3(2.2));

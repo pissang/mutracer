@@ -29,6 +29,11 @@ function syntaxErrors(code: string) {
 }
 
 describe('viewer code snippet', () => {
+  it('exports only active AgX controls', () => {
+    const code = generateCode(snapshot({toneMapping: 'agx-blender', agxLook: 'high-contrast', agxPower: 1.02}));
+    expect(code).toContain("toneMapping: 'agx-blender', agxLook: 'high-contrast', agxPower: 1.02");
+    expect(generateCode(snapshot({toneMapping: 'aces', agxLook: 'hue'}))).not.toContain('agxLook');
+  });
   it('explains the PBRT limitation instead of passing it to GLTFLoader', () => {
     const code = generateCode(snapshot({}, { pbrt: true, modelUrl: 'https://example.com/scene.pbrt' }));
     expect(syntaxErrors(code)).toEqual([]);

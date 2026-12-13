@@ -1,3 +1,4 @@
+import { AGX_RANGES, agxLookOptions, toneMappingValues } from './toneMapping';
 import type { Settings } from './store';
 import { STUDIO_PRESETS } from './engine/studio';
 import { SKY_TIME_RANGE } from './engine/sky';
@@ -34,7 +35,10 @@ const parsers = {
   jnlmAlbedoBandwidth: number(0.0001, 10), jnlmNormalBandwidth: number(0.0001, 10), jnlmIterations: number(1, 4, true),
   oidnModel: choice('standard', 'small', 'cleanAuxLarge'),
   oidnMaxTileSize: (raw: string) => ['0', '256', '512', '1024', '2048'].includes(raw) ? Number(raw) : undefined,
-  toneMapping: choice('agx', 'aces', 'cineon', 'reinhard', 'linear'), hdrOutputEnabled: boolean,
+  toneMapping: choice(...toneMappingValues), hdrOutputEnabled: boolean,
+  agxLook: choice(...agxLookOptions.map(({ value }) => value)),
+  agxContrast: number(...AGX_RANGES.agxContrast), agxSaturation: number(...AGX_RANGES.agxSaturation),
+  agxSlope: number(...AGX_RANGES.agxSlope), agxPower: number(...AGX_RANGES.agxPower),
   exposure: number(0), contrast: number(0), saturation: number(0), temperature: number(-1, 1), tint: number(-1, 1),
   bloomIntensity: number(0), bloomThreshold: number(0), bloomRadius: number(0, 1), vignette: number(0, 1),
   output: (raw: string) => output(raw === 'shadow' ? 'final' : raw),

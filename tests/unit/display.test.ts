@@ -4,6 +4,19 @@ import { renderFixture } from '../helpers/renderPipeline';
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('Display', () => {
+  it('switches to AgX High Contrast without restarting sampling', () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine);
+    render.refine();
+    engine.display.present(render);
+    engine.display.toneMapping = 'agx-high-contrast';
+    engine.display.present(render);
+    expect(targets[0].setToneMappingParams).toHaveBeenLastCalledWith(expect.objectContaining({
+      toneMapping: 'agx-high-contrast', exposure: 1
+    }));
+    expect(render.samples).toBe(1);
+    engine.dispose();
+  });
   it('presents guide channels immediately while the first final filter is pending', () => {
     const {engine} = renderFixture();
     const preview = new Render(engine); preview.refine();

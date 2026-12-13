@@ -1,3 +1,4 @@
+import {toneUniforms, sameToneUniforms} from './toneMapping.js';
 import type {RasterWindow} from './rasterWindow.js';
 import type {DisplayParityAccumulation, DisplayParityTarget} from './displayParityDiagnostics.js';
 import {displayAovKind, DEFAULT_AOV_DISPLAY, type AovDisplayOptions} from './aovDisplay.js';
@@ -80,13 +81,7 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
   let bloomIntensity = 0;
   let bloomThreshold = 1;
   let bloomRadius = 0.6;
-  let exposure = 1;
-  let toneMappingMode = 0;
-  let contrast = 1;
-  let saturation = 1;
-  let temperature = 0;
-  let tint = 0;
-  let vignette = 0;
+  let tone = toneUniforms();
   let output: DisplayChannel = 'final';
   let aovDisplayOptions: AovDisplayOptions = DEFAULT_AOV_DISPLAY;
   let pageLeaveTime = performance.now();
@@ -112,17 +107,11 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
     outputParams: { color: { type: constants.UNSIGNED_BYTE } }
   }));
   composePass.setUniforms({
-    exposure,
+    ...tone,
     shadowCatcherColor,
     shadowCatcherAlpha,
     shadowCatcherEnabled: 0,
     bloomIntensity: 0,
-    toneMappingMode,
-    contrast,
-    saturation,
-    temperature,
-    tint,
-    vignette,
     outputMode: 0,
     sRGBOutput: 1
   });
@@ -202,7 +191,7 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
     }
 
     composePass.setSize(renderWidth, renderHeight);
-    composePass.setUniforms({ exposure, toneMappingMode, contrast, saturation, temperature, tint, vignette, shadowCatcherColor, shadowCatcherAlpha });
+    composePass.setUniforms({ ...tone, shadowCatcherColor, shadowCatcherAlpha });
     const colorTexture = rayTraceOutputPass.getOutput('color');
     const bloomEnabled = bloomIntensity > 0;
     const samplesSkipped = sampleCount < 10 || sampleCount % 10 > 0;
@@ -497,44 +486,10 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
     drawPostProcess: () => drawPostProcess(true),
     setSize,
     setToneMappingParams(params: ToneMappingParams) {
-      const nextExposure = params.exposure ?? 1;
-      const nextToneMappingMode = {
-        agx: 0,
-        aces: 1,
-        cineon: 2,
-        reinhard: 3,
-        linear: 4
-      }[params.toneMapping ?? 'agx'] ?? 0;
-      const nextContrast = params.contrast ?? 1;
-      const nextSaturation = params.saturation ?? 1;
-      const nextTemperature = params.temperature ?? 0;
-      const nextTint = params.tint ?? 0;
-      const nextVignette = params.vignette ?? 0;
-      if (
-        nextExposure === exposure &&
-        nextToneMappingMode === toneMappingMode &&
-        nextContrast === contrast &&
-        nextSaturation === saturation &&
-        nextTemperature === temperature &&
-        nextTint === tint &&
-        nextVignette === vignette
-      ) return false;
-      exposure = nextExposure;
-      toneMappingMode = nextToneMappingMode;
-      contrast = nextContrast;
-      saturation = nextSaturation;
-      temperature = nextTemperature;
-      tint = nextTint;
-      vignette = nextVignette;
-      composePass.setUniforms({
-        exposure,
-        toneMappingMode,
-        contrast,
-        saturation,
-        temperature,
-        tint,
-        vignette
-      });
+      const next = toneUniforms(params);
+      if (sameToneUniforms(next, tone)) return false;
+      tone = next;
+      composePass.setUniforms(tone);
       return true;
     },
     setOfflineRenderOptions(options) {

@@ -319,7 +319,8 @@ quality defaults to the browser encoder value.
 
 | Setting | Default |
 | --- | --- |
-| `toneMapping` | `'agx'` (`aces`, `cineon`, `reinhard`, `linear` also supported) |
+| `toneMapping` | `'agx'` (original SDR appearance), also `agx-blender`, `agx-high-contrast`, `aces`, `cineon`, `reinhard`, `linear` |
+| [AgX look and adjustments](#agx-looks) | `agxLook: 'base'`, all four multipliers `1` |
 | `toneMappingExposure`, `contrast`, `saturation` | `1` |
 | `temperature`, `tint`, `vignette` | `0` |
 | `bloomIntensity`, `bloomThreshold`, `bloomRadius` | `0`, `1`, `0.6` |
@@ -357,6 +358,51 @@ result. Schedule-only edits keep inference running. See [denoising](./denoising.
 plus abort signal/schedule.
 The packed buffer formats, ownership, cancellation, device changes and display
 semantics are documented in [Custom denoisers](./denoising.md#custom-denoisers).
+
+### AgX looks
+
+For adjustable SDR tone mapping on WebGPU or WebGL 2, choose `agx-blender`
+and set `agxLook`. To adjust exposure in stops, use `toneMappingExposure = 2 ** EV`.
+
+```ts
+Object.assign(engine.display, {
+  toneMapping: 'agx-blender',
+  agxLook: 'high-contrast',
+  agxSaturation: 0.85
+});
+engine.display.present(render);
+```
+
+`toneMapping: 'agx-high-contrast'` selects the same version and forces
+`high-contrast` regardless of `agxLook`. Both modes accept the multipliers below.
+The original `agx` and other tone mappers ignore them.
+
+| `agxLook` | Effect |
+| --- | --- |
+| `very-low-contrast`, `low-contrast`, `medium-low-contrast` | Lift shadows and soften highlights, strongest first |
+| `base` (default) | Neutral starting point |
+| `medium-high-contrast`, `high-contrast`, `very-high-contrast` | Deepen shadows and brighten highlights, strongest last |
+| `punchy` | Darken shadows and midtones |
+| `greyscale` | Convert to monochrome before grading. Saturation cannot restore color |
+| `hue` | Boost color and brighten highlights |
+
+The controls multiply the selected look's settings in log space after the
+general linear `contrast` and `saturation` adjustments. Each is unitless and
+defaults to `1`. The display clamps finite multipliers to these ranges and
+uses `1` for non-finite values.
+
+| Setting | Range | Effect |
+| --- | --- | --- |
+| `agxContrast` | 0.5–2 | Increase to separate tones around 18% gray |
+| `agxSaturation` | 0–2 | Set to 0 for monochrome or raise above 1 for stronger color |
+| `agxSlope` | 0.5–1.5 | Increase to brighten the image before applying power |
+| `agxPower` | 0.5–1.5 | Increase to darken midtones or decrease to lift them |
+
+The Blender looks approximate its AgX sRGB view. `hue` approximates the
+[Unity pack's Hue look](https://github.com/meenphie/AgX-Tonemapping-Unity#what-is-this).
+Highly saturated colors can differ, and strong adjustments can clip detail.
+Active HDR presentation bypasses tone mapping. Linear `readPixels('hdr')`
+values are unchanged. The native SDK and CLI support only the original AgX.
 
 ### Pixel outputs
 

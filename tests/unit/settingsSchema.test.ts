@@ -14,6 +14,7 @@ const renderChanges: Record<string, unknown> = {
 };
 const displayChanges: Record<string, unknown> = {
   aovDepthRange:[1,20],aovPositionScale:2,aovMotionScale:32,aovIdComponent:'material',
+  agxLook: 'punchy', agxContrast: 1.3, agxSaturation: .8, agxPower: .9, agxSlope: 1.1,
   toneMapping: 'linear', toneMappingExposure: 2, contrast: 2, saturation: .5, temperature: .2,
   tint: .1, vignette: .4, bloomIntensity: .5, bloomThreshold: 2, bloomRadius: .2,
   hdrOutputEnabled: true, channel: 'normal', shadowCatcherColor: [.2, .4, .6], shadowCatcherAlpha: .5,

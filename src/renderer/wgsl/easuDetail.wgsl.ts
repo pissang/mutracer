@@ -1,5 +1,5 @@
 import {easuShader} from './easu.wgsl.js';
-import {composeDefine} from './compose.frag.wgsl.js';
+import {composeDefine, webComposeDefine} from './compose.frag.wgsl.js';
 
 /** Scene-linear log2 range covered by the tone lookup table. */
 export const TONE_LUT_LOG2 = [-24, 24] as const;
@@ -178,10 +178,13 @@ struct Result {@location(0) diffuse: vec4f, @location(1) specular: vec4f, ${dept
 
 // Builds the tone lookup rows for the current grading and tone mapping.
 // toneMappingParams: x mode, y maximum display value, z exposure, w 1 for extended output.
-export const toneLutShader = /* wgsl */ `
+export const toneLutShader = createToneLutShader({agxLooks: false});
+export const webToneLutShader = createToneLutShader({agxLooks: true});
+function createToneLutShader({agxLooks}: {agxLooks: boolean}) {
+  return /* wgsl */ `
 @group(0) @binding(0) var<uniform> toneMappingParams: vec4f;
 @group(0) @binding(1) var<uniform> colorGradingParams: vec4f;
-${composeDefine}
+${agxLooks ? '@group(0) @binding(2) var<uniform> agxParams: vec4f;\n' + webComposeDefine : composeDefine}
 fn toneGray(x: f32) -> vec3f {
   var v=gradeColor(vec3f(x)*toneMappingParams.z);
   if(toneMappingParams.w<0.5){v=applyToneMapping(v);}
@@ -202,6 +205,7 @@ fn toneGray(x: f32) -> vec3f {
   return vec4f(result,1);
 }
 `;
+}
 
 // Per low-resolution pixel, fits scene-linear radiance x ~ slope * albedo + offset over a
 // 3x3 window of guided samples, per channel (a guided-filter regression). Flat albedo

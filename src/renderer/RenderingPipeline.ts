@@ -1,3 +1,4 @@
+import type {AgXLook} from './toneMapping.js';
 import type {OutputCrop, RasterWindow} from './rasterWindow.js';
 import type {SurfaceHit} from './surfaceHit.js';
 import type {PostProcess} from '../Display.js';
@@ -19,6 +20,8 @@ import type {
 
 export type ToneMapping =
   | 'agx'
+  | 'agx-blender'
+  | 'agx-high-contrast'
   | 'aces'
   | 'cineon'
   | 'reinhard'
@@ -29,6 +32,11 @@ export interface ToneMappingParams {
   exposure?: number;
   /** Display tone mapper. Default `agx`. */
   toneMapping?: ToneMapping;
+  /** Look for agx-blender. Default base. */ agxLook?: AgXLook;
+  /** AgX log contrast multiplier around 18% gray, clamped to 0.5–2. Default 1. */ agxContrast?: number;
+  /** AgX log saturation multiplier, clamped to 0–2. Default 1. */ agxSaturation?: number;
+  /** AgX log slope multiplier before power, clamped to 0.5–1.5. Default 1. */ agxSlope?: number;
+  /** AgX log exponent multiplier, clamped to 0.5–1.5. Default 1. */ agxPower?: number;
   /** Contrast multiplier. Default `1`. */
   contrast?: number;
   /** Saturation multiplier. Default `1`. */

@@ -1,6 +1,7 @@
 export {displayAovKind as aovChannel} from './aovDisplay.js';
 import type Render from '../Render.js';
 import type Display from '../Display.js';
+import {displaySettingsKey} from '../settings/display.js';
 import { traceSchema } from '../settings/render.js';
 
 // Every setting that changes the traced image, including caustics.
@@ -19,10 +20,6 @@ export function loopImageState(render: Render, display: Display): string {
     render.samples, render.width, render.height, render.maxSamples, imageFields.map(key => render[key]),
     render.resolutionScale, render.adaptiveResolution, render.denoiser, render.denoising,
     render.aovs, render.aovSamples, render.aovResolution,
-    display.canvas.width, display.canvas.height, display.toneMapping, display.toneMappingExposure,
-    display.contrast, display.saturation, display.temperature, display.tint, display.vignette,
-    display.bloomIntensity, display.bloomThreshold, display.bloomRadius, display.hdrOutputEnabled,
-    display.channel, display.shadowCatcherColor, display.shadowCatcherAlpha,
-    display.aovDepthRange, display.aovPositionScale, display.aovMotionScale, display.aovIdComponent,
+    display.canvas.width, display.canvas.height, displaySettingsKey(display)
   ]);
 }

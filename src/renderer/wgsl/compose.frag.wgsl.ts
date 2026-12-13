@@ -1,5 +1,4 @@
-/** Mode indices understood by applyToneMapping. */
-export const TONE_MAPPING_MODES: Readonly<Record<string, number>> = {agx: 0, aces: 1, cineon: 2, reinhard: 3, linear: 4};
+import {agxGrade} from '../agxShader.js';
 
 export const linearToSrgbDefine = /* wgsl */ `
 fn linearToSrgb(color: vec3f) -> vec3f {
@@ -10,7 +9,11 @@ fn linearToSrgb(color: vec3f) -> vec3f {
 }
 `;
 
-export const composeDefine = /* wgsl */ `
+export const composeDefine = createComposeDefine({agxLooks: false});
+export const webComposeDefine = createComposeDefine({agxLooks: true});
+
+function createComposeDefine({agxLooks}: {agxLooks: boolean}) {
+  return /* wgsl */ `
 
 fn linearToneMapping(color: vec3f) -> vec3f {
   return clamp(color, vec3f(0.0), vec3f(1.0));
@@ -70,7 +73,7 @@ fn agxToneMapping(inputColor: vec3f) -> vec3f {
     vec3f(-0.11060664309660323, 1.157823702216272, -0.11060664309660294),
     vec3f(-0.016493938717834573, -0.016493938717834257, 1.2519364065950405)
   );
-  var color = insetMatrix * (linearSrgbToLinearRec2020 * inputColor);
+  var color = insetMatrix * (linearSrgbToLinearRec2020 * inputColor);${agxLooks ? agxGrade('wgsl') : ''}
   color = clamp((log2(max(color, vec3f(1e-10))) + 12.47393) / 16.5, vec3f(0.0), vec3f(1.0));
   color = outsetMatrix * agxDefaultContrastApprox(color);
   color = pow(max(color, vec3f(0.0)), vec3f(2.2));
@@ -101,6 +104,7 @@ fn gradeColor(inputColor: vec3f) -> vec3f {
   return max(mix(vec3f(luminance), color, saturation), vec3f(0.0));
 }
 `;
+}
 
 export function createComposeMain(sdrEncoding: 'gamma22' | 'srgb' = 'srgb', region = false, temporalCoverage = false): string {
   return /* wgsl */ `
