@@ -122,15 +122,12 @@ export function planGraphTiers(candidates: readonly GraphTierCandidate[], model 
     let gained = 0;
     const chosen: string[] = [];
     for (const c of ranked) {
+        // The full set exceeded the budget without the interpreter. Keep the
+        // lowest-ranked remaining structure interpreted so its helpers stay shared.
+        if (chosen.length + 1 === optional.length) break;
         const ms = cost(c);
         if (usedMs + ms > budget.budgetMs || usedBytes + c.sourceBytes > capBytes) continue;
         usedMs += ms; usedBytes += c.sourceBytes; gained += benefit(c); chosen.push(c.key);
-    }
-    // Specializing every interpretable structure would drop the interpreter, but
-    // then the full set is over budget (allMs above); keep the last pick interpreted.
-    if (chosen.length && chosen.length === optional.length) {
-        const last = optional.find(c => c.key === chosen.pop())!;
-        usedMs -= cost(last); usedBytes -= last.sourceBytes; gained -= benefit(last);
     }
     const coverage = total > 0 ? gained / total : 0;
     if (coverage >= budget.minBenefitShare) for (const key of chosen) specialized.add(key);

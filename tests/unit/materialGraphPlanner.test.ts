@@ -75,6 +75,20 @@ describe('material graph tier planner', () => {
         expect(planGraphTiers(set, model, {...budget, budgetMs: 2000}).interpreter).toBe(false);
     });
 
+    it('keeps only the last ranked pick interpreted when shared helpers tip the full set over budget', () => {
+        const hot = candidate('hot', 3, 3, 10, ['noise']);
+        const cold = candidate('cold', 1, 2, 10, ['noise']);
+        // The helper costs 200 ms without the interpreter. With it, both picks fit.
+        for (const order of [[hot, cold], [cold, hot]]) {
+            const decision = planGraphTiers(order, model, {...budget, budgetMs: 600}, 100);
+            expect(decision.interpreter).toBe(true);
+            expect([...decision.specialized]).toEqual(['hot']);
+            expect(decision.estimatedMs).toBe(400);
+            expect(decision.specializedBytes).toBe(3 * 1024);
+            expect(decision.coverage).toBeCloseTo(0.75);
+        }
+    });
+
     it('counts helper libraries once and only without the interpreter', () => {
         // 3 + 3 KB plus a 2 KB library: 800 ms without the interpreter.
         const noisy = [candidate('a', 1, 3, 10, ['noise']), candidate('b', 2, 3, 10, ['noise'])];
