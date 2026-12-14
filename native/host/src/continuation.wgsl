@@ -2,7 +2,9 @@
 
     struct Header {
   count: atomic<u32>, resume: u32, attempted: u32,
-  medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>, }
+  medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,
+      records: array<array<vec4u, 8>>
+    }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
     @compute @workgroup_size(1) fn reset() {
@@ -14,7 +16,7 @@
     }
     @compute @workgroup_size(1) fn prepare() {
       q.attempted = atomicLoad(&q.count);
-      let valid = min(q.attempted, 524287u);
+      let valid = min(q.attempted, arrayLength(&q.records));
       atomicStore(&q.count, valid);
       q.resume = 1u;
       args[0] = (valid + 63u) / 64u;

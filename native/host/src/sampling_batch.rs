@@ -239,6 +239,12 @@ pub(super) fn completed(
     batch: &native_completion::Batch,
     repaired: bool,
 ) {
+    if (repaired || batch.health.is_some())
+        && batch.checkpoint.as_ref().is_some_and(|c| c.start == 0)
+        && let Some(queue) = &target.continuation
+    {
+        queue.credit(repaired);
+    }
     if let Some(state) = &target.sampling_batch {
         let mut state = state.lock().unwrap();
         if batch.health.is_some() {

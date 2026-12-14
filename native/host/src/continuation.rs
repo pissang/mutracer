@@ -3,39 +3,319 @@
 use super::*;
 use layout::continuation as wire;
 
-fn mode(name: Option<&str>) -> usize {
-    match name {
-        Some("box") => wire::BOX,
-        Some("compact") => wire::COMPACT,
-        Some("count") => wire::COUNT,
-        _ => 0,
+mod adaptive;
+mod policy;
+use adaptive::History;
+use policy::TIERS;
+
+const MIB: usize = 1024 * 1024;
+
+#[derive(Default, Debug, PartialEq, Clone, Copy)]
+struct Config {
+    mode: usize,
+    budget: usize,
+}
+
+impl Config {
+    fn read() -> Self {
+        let name = std::env::var("MUTRACER_NATIVE_VOLUME_CONTINUATION").ok();
+        if name.is_none() {
+            return Self::default();
+        }
+        Self::parse(
+            name.as_deref(),
+            std::env::var("MUTRACER_NATIVE_CONTINUATION_MIB")
+                .ok()
+                .as_deref(),
+        )
+    }
+    fn parse(name: Option<&str>, budget: Option<&str>) -> Self {
+        let mode = match name {
+            Some("box") => wire::BOX,
+            Some("surface") => wire::SURFACE,
+            Some("compact") => wire::COMPACT,
+            Some("count") => wire::COUNT,
+            Some("auto") => wire::PROBE,
+            Some("on" | "fixed") => wire::ON,
+            _ => return Self::default(),
+        };
+        let budget = match budget {
+            Some(s) => s.parse::<usize>().unwrap_or(0),
+            None if mode == wire::PROBE => TIERS[TIERS.len() - 1],
+            None if name == Some("fixed") => 0,
+            None => wire::DEFAULT_MIB,
+        };
+        if mode != wire::PROBE && mode != wire::BOX && !TIERS.contains(&budget) {
+            return Self::default();
+        }
+        Self { mode, budget }
     }
 }
 
-fn fits(limits: &wgpu::Limits, storage: usize) -> bool {
-    storage < limits.max_storage_buffers_per_shader_stage as usize
-        && wire::BINDING < limits.max_bindings_per_bind_group as usize
-        && wire::BYTES <= limits.max_storage_buffer_binding_size as usize
-        && wire::BYTES as u64 <= limits.max_buffer_size
-        && wire::CAPACITY.div_ceil(wire::EDGE * wire::EDGE)
-            <= limits.max_compute_workgroups_per_dimension as usize
+#[derive(Default)]
+pub(super) struct Request {
+    mode: usize,
+    history: Option<History>,
+    reserve: Option<Reservation>,
+}
+// The two control pipelines are independent of capacity. Never cache
+// bindings or path buffers across concurrent targets.
+#[derive(Default)]
+pub(super) struct Cache {
+    history: Option<History>,
+    controls: Option<Controls>,
+}
+
+impl Cache {
+    pub(super) fn invalidate(&mut self, steps: &[commit_plan::Step]) {
+        use commit_plan::Step;
+        // Parameter animation can change the potential saving but never the
+        // eligibility contract (AOT rechecks it). Re-probe after structural edits.
+        if self.history.is_some()
+            && !steps.iter().all(|step| {
+                matches!(
+                    step,
+                    Step::Camera(_)
+                        | Step::Transform(_)
+                        | Step::Light(_)
+                        | Step::Material(_)
+                        | Step::InstanceColors(_)
+                )
+            })
+        {
+            self.history = None;
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Controls {
+    reset: wgpu::ComputePipeline,
+    prepare: wgpu::ComputePipeline,
+}
+
+struct Reservation {
+    controls: Option<Controls>,
+    device: wgpu::Device,
+    size: usize,
+    reuse: Option<Queue>,
+}
+
+impl Request {
+    // Only reserve after AOT has accepted the exact specialization. On a
+    // rejected allocation regenerate the ordinary packet before publication.
+    pub(super) fn packet(
+        &self,
+        build: impl Fn(usize) -> Result<scene::TargetPacket>,
+    ) -> Result<scene::TargetPacket> {
+        self.try_packet(build, |plan, mode| {
+            if let Some(queue) = &plan.reuse {
+                return Ok(queue.clone());
+            }
+            let device = &plan.device;
+            with_error_scopes(
+                device,
+                || {
+                    if mode == wire::PROBE {
+                        return Ok(Queue::probe(device, self.history.as_ref().unwrap()));
+                    }
+                    Ok(Queue::new(device, mode, plan.size, plan.controls.as_ref()))
+                },
+                |error| error.to_string().into(),
+            )
+        })
+    }
+
+    fn try_packet(
+        &self,
+        build: impl Fn(usize) -> Result<scene::TargetPacket>,
+        allocate: impl FnOnce(&Reservation, usize) -> Result<Queue>,
+    ) -> Result<scene::TargetPacket> {
+        let mut packet = build(self.mode)?;
+        if let Some(plan) = &self.reserve
+            && packet.volume != 0
+        {
+            match allocate(plan, packet.volume) {
+                Ok(queue) => packet.scratch = Some(queue),
+                Err(error) => {
+                    native_log!("Continuation allocation failed, using ordinary target: {error}");
+                    return build(0);
+                }
+            }
+        }
+        Ok(packet)
+    }
+
+    pub(super) fn publish(self, scene: &mut GpuScene, target: &Target) {
+        if scene.continuation.controls.is_none()
+            && let Some(d) = target.continuation.as_ref().and_then(Queue::dispatch)
+        {
+            scene.continuation.controls = Some(Controls {
+                reset: d.reset.pipeline.clone(),
+                prepare: d.prepare.pipeline.clone(),
+            });
+        }
+        if self.history.is_some() && (self.mode == wire::BOX || target.continuation.is_some()) {
+            scene.continuation.history = self.history;
+        }
+    }
 }
 
 pub(super) fn request(
     scene: &GpuScene,
     options: &context::TargetOptions<'_>,
     reflected: bool,
-) -> usize {
-    let requested = mode(
-        std::env::var("MUTRACER_NATIVE_VOLUME_CONTINUATION")
-            .ok()
-            .as_deref(),
-    );
-    if requested != 0 && eligible(scene, options, reflected) {
-        requested
-    } else {
-        0
+    previous: Option<&Target>,
+    size: [u32; 2],
+    camera: &[u8; 128],
+) -> Request {
+    plan(
+        Config::read(),
+        scene,
+        options,
+        reflected,
+        previous,
+        size,
+        camera,
+    )
+}
+
+// Use the current Metal working set, including still-live previous targets.
+// Leave space for other target and checkpoint resources. This is an admission
+// heuristic; allocations still run in an OOM scope.
+#[cfg(target_os = "macos")]
+fn headroom(device: &wgpu::Device) -> usize {
+    use objc2_metal::MTLDevice;
+    let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return 0;
+    };
+    let raw = hal.raw_device();
+    let recommended = raw.recommendedMaxWorkingSetSize() as usize;
+    (recommended - recommended / 8).saturating_sub(raw.currentAllocatedSize())
+}
+#[cfg(not(target_os = "macos"))]
+fn headroom(_: &wgpu::Device) -> usize {
+    0
+}
+
+fn plan(
+    config: Config,
+    scene: &GpuScene,
+    options: &context::TargetOptions<'_>,
+    reflected: bool,
+    previous: Option<&Target>,
+    size: [u32; 2],
+    camera: &[u8; 128],
+) -> Request {
+    if config.mode == 0 || !eligible(scene, options, reflected) {
+        return Request::default();
     }
+    if config.mode == wire::BOX {
+        return Request {
+            mode: wire::BOX,
+            ..Default::default()
+        };
+    }
+    let device = &scene.gpu.device;
+    let limit = config.budget.min(crate::memory_budget::bytes() / MIB);
+    let available = headroom(device);
+    let limits = device.limits();
+    let previous = previous.and_then(|t| t.continuation.as_ref());
+    let reuse = |mode, bytes: usize| {
+        previous.filter(|q| mode != wire::PROBE && q.mode == mode && q.paths.size() == bytes as u64)
+    };
+    let queued_mode = if config.mode == wire::PROBE {
+        wire::ON
+    } else {
+        config.mode
+    };
+    let mut tiers = vec![];
+    for mib in TIERS {
+        if mib > limit {
+            break;
+        }
+        if let Some(bytes) = allocation(&limits, mib) {
+            if bytes + wire::ARGS > available && reuse(queued_mode, bytes).is_none() {
+                continue;
+            }
+            let slots = (bytes - wire::HEADER) / wire::STRIDE;
+            if tiers.last().is_none_or(|&(_, n)| n != slots) {
+                tiers.push((mib, slots));
+            }
+        }
+    }
+    if tiers.is_empty() {
+        return Request::default();
+    }
+    let (mode, mib, history) = if config.mode == wire::PROBE {
+        if options.sample_tiles.is_some() {
+            return Request::default();
+        }
+        let (mode, h) = History::select(
+            scene.continuation.history.as_ref(),
+            adaptive::View::new(size, camera),
+            &tiers,
+        );
+        (mode, h.budget(), Some(h))
+    } else {
+        if config.budget > limit {
+            return Request::default();
+        }
+        (config.mode, config.budget, None)
+    };
+    if mode == wire::BOX {
+        return Request {
+            mode,
+            history,
+            reserve: None,
+        };
+    }
+    let bytes = if mode == wire::PROBE {
+        adaptive::BYTES as usize
+    } else {
+        let Some(bytes) = allocation(&limits, mib) else {
+            return Request::default();
+        };
+        bytes
+    };
+    let reuse = reuse(mode, bytes).cloned();
+    let required = if mode == wire::PROBE {
+        2 * bytes
+    } else {
+        bytes + wire::ARGS
+    };
+    if reuse.is_none() && required > available {
+        return Request::default();
+    }
+    Request {
+        mode,
+        history,
+        reserve: Some(Reservation {
+            controls: scene.continuation.controls.clone(),
+            device: device.clone(),
+            size: bytes,
+            reuse,
+        }),
+    }
+}
+
+// The same binding is used by the producer and prepare. Both read the actual
+// array length, including on devices with a smaller indirect X dimension.
+fn allocation(limits: &wgpu::Limits, mib: usize) -> Option<usize> {
+    let bound = (limits.max_storage_buffer_binding_size as usize)
+        .min(usize::try_from(limits.max_buffer_size).unwrap_or(usize::MAX))
+        .min(mib.checked_mul(MIB)?.checked_sub(wire::ARGS)?);
+    let slots = (bound.checked_sub(wire::HEADER)? / wire::STRIDE).min(
+        (limits.max_compute_workgroups_per_dimension as usize)
+            .saturating_mul(wire::EDGE * wire::EDGE),
+    );
+    (slots >= wire::CAPACITY).then_some(wire::HEADER + slots * wire::STRIDE)
+}
+
+fn fits(limits: &wgpu::Limits, storage: usize) -> bool {
+    storage < limits.max_storage_buffers_per_shader_stage as usize
+        && wire::BINDING < limits.max_bindings_per_bind_group as usize
+        && allocation(limits, wire::DEFAULT_MIB) == Some(wire::BYTES)
 }
 
 fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: bool) -> bool {
@@ -54,16 +334,19 @@ fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: b
         )
 }
 
-pub(super) fn extend(scene: &mut Scene, volume: usize) -> bool {
-    let queued = matches!(volume, wire::COMPACT | wire::COUNT);
+pub(super) fn extend(scene: &mut Scene, volume: usize) {
+    let queued = matches!(
+        volume,
+        wire::COMPACT | wire::COUNT | wire::SURFACE | wire::PROBE | wire::ON
+    );
     if queued {
         scene.bind_groups[layout::group::OUTPUT]
             .layout
             .push(storage_layout(wire::BINDING as u32, false));
     }
-    queued
 }
 
+#[derive(Clone)]
 struct Stage {
     pipeline: wgpu::ComputePipeline,
     group: wgpu::BindGroup,
@@ -76,19 +359,60 @@ impl Stage {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Queue {
     paths: wgpu::Buffer,
+    mode: usize,
+    operation: Operation,
+}
+
+#[derive(Clone)]
+enum Operation {
+    Paths(Dispatch),
+    Survey(adaptive::Probe),
+}
+
+#[derive(Clone)]
+pub(super) struct Dispatch {
     pub(super) args: wgpu::Buffer,
     reset: Stage,
     prepare: Stage,
-    mode: usize,
 }
 
 impl Queue {
-    fn new(device: &wgpu::Device, mode: usize) -> Self {
+    fn probe(device: &wgpu::Device, history: &History) -> Self {
+        let paths = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Continuation survey masks"),
+            size: adaptive::BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        Self {
+            paths,
+            mode: wire::PROBE,
+            operation: Operation::Survey(history.probe(device)),
+        }
+    }
+    pub(super) fn dispatch(&self) -> Option<&Dispatch> {
+        match &self.operation {
+            Operation::Paths(d) => Some(d),
+            _ => None,
+        }
+    }
+    pub(super) fn readback(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Operation::Survey(p) = &self.operation {
+            p.encode(encoder, &self.paths);
+        }
+    }
+    pub(super) fn credit(&self, repaired: bool) {
+        if let Operation::Survey(p) = &self.operation {
+            p.credit(repaired);
+        }
+    }
+    fn new(device: &wgpu::Device, mode: usize, size: usize, controls: Option<&Controls>) -> Self {
         let buffer = |label, bytes, extra| {
             let mut usage = wgpu::BufferUsages::STORAGE | extra;
-            if mode == wire::COUNT {
+            if mode == wire::COUNT || (cfg!(test) && mode == wire::SURFACE) {
                 usage |= wgpu::BufferUsages::COPY_SRC;
             }
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -98,29 +422,14 @@ impl Queue {
                 mapped_at_creation: false,
             })
         };
-        let paths = buffer(
-            "Volume continuation",
-            wire::BYTES,
-            wgpu::BufferUsages::empty(),
-        );
+        let paths = buffer("Volume continuation", size, wgpu::BufferUsages::empty());
         let args = buffer(
             "Volume continuation arguments",
             wire::ARGS,
             wgpu::BufferUsages::INDIRECT,
         );
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Volume queue dispatch"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("continuation.wgsl").into()),
-        });
-        let stage = |name, buffers: &[&wgpu::Buffer]| {
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        let controls = controls.cloned().unwrap_or_else(|| Controls::new(device));
+        let stage = |pipeline: wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]| {
             let entries = buffers
                 .iter()
                 .enumerate()
@@ -130,22 +439,48 @@ impl Queue {
                 })
                 .collect::<Vec<_>>();
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(name),
+                label: Some("Continuation dispatch"),
                 layout: &pipeline.get_bind_group_layout(0),
                 entries: &entries,
             });
             Stage { pipeline, group }
         };
-        let reset = stage("reset", &[&paths]);
-        let prepare = stage("prepare", &[&paths, &args]);
+        let reset = stage(controls.reset, &[&paths]);
+        let prepare = stage(controls.prepare, &[&paths, &args]);
         Self {
             paths,
-            args,
-            reset,
-            prepare,
             mode,
+            operation: Operation::Paths(Dispatch {
+                args,
+                reset,
+                prepare,
+            }),
         }
     }
+}
+impl Controls {
+    fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Volume queue dispatch"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("continuation.wgsl").into()),
+        });
+        let pipeline = |name| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                module: &module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Self {
+            reset: pipeline("reset"),
+            prepare: pipeline("prepare"),
+        }
+    }
+}
+impl Dispatch {
     pub(super) fn reset(&self, pass: &mut wgpu::ComputePass<'_>) {
         self.reset.run(pass);
     }
@@ -155,25 +490,17 @@ impl Queue {
 }
 
 pub(super) fn prepare(
-    device: &wgpu::Device,
-    queued: bool,
     volume: usize,
     guard: Option<&query_guard::Guard>,
-    previous: &mut Option<Target>,
+    scratch: Option<Queue>,
 ) -> Result<Option<Queue>> {
     if volume != 0 && guard.is_none() {
-        return Err("Volume experiment requires a guarded Metal pipeline".into());
+        return Err("Continuation requires a guarded Metal pipeline".into());
     }
-    if !queued {
-        return Ok(None);
+    if scratch.as_ref().map_or(0, |q| q.mode) != (if volume == wire::BOX { 0 } else { volume }) {
+        return Err("Mismatched continuation resources".into());
     }
-    Ok(Some(
-        previous
-            .as_mut()
-            .and_then(|t| t.continuation.take())
-            .filter(|q| q.mode == volume)
-            .unwrap_or_else(|| Queue::new(device, volume)),
-    ))
+    Ok(scratch)
 }
 
 // Both the ordinary output group and the checkpoint rebind these same resources.

@@ -959,6 +959,7 @@ impl Target {
     }
 }
 struct GpuScene {
+    continuation: continuation::Cache,
     radiance_caches: Mutex<radiance_cache::Pool>,
     aov_pipelines: aov::PipelineCache,
     depth_shader: wgpu::ShaderModule,
@@ -1364,6 +1365,7 @@ impl GpuScene {
         groups.truncate(layout::group::FRAME);
         Ok((
             Self {
+                continuation: Default::default(),
                 radiance_caches: Default::default(),
                 aov_pipelines,
                 depth_shader,
@@ -1625,7 +1627,7 @@ impl GpuScene {
                 .layout
                 .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
         }
-        let queued = continuation::extend(&mut target_scene, packet.volume);
+        continuation::extend(&mut target_scene, packet.volume);
         let (pipeline, layouts, aov_shader, aov_pipelines, query_guard) = match packet.shader {
             Some(source) => {
                 let source = if radiance_cache.is_some() {
@@ -1665,14 +1667,8 @@ impl GpuScene {
                 self.query_guard.clone(),
             ),
         };
-        let mut previous = previous;
-        let continuation = continuation::prepare(
-            device,
-            queued,
-            packet.volume,
-            query_guard.as_ref(),
-            &mut previous,
-        )?;
+        let continuation =
+            continuation::prepare(packet.volume, query_guard.as_ref(), packet.scratch)?;
         let pixels = size[0] as u64 * size[1] as u64;
         let (mut reusable, mut frame_inputs) = previous
             .map(|t| (t.buffers, t.frame_inputs))

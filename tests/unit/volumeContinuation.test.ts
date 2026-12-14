@@ -33,7 +33,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); });
 
 it('matches host capacity, header and queue binding to the reflected WGSL layout', () => {
-  const {structs, storages} = makeShaderDataDefinitions(declarations);
+  const {structs, storages} = makeShaderDataDefinitions(declarations('compact'));
   expect(structs.Continuation.size).toBe(CONTINUATION_BYTES);
   expect(Object.values(structs.Continuation.fields).map(f => f.offset)).toEqual([
     0, 12, 16, 28, 32, 44, 48, 60, 64, 80, 92, 96, 108, 112, 116, 120, 124
@@ -118,5 +118,23 @@ it('preserves queue bindings through build formatting and omits them for ordinar
     expect(tokens(shader)).toEqual(tokens(rayTrace(enabled)));
     expect(makeShaderDataDefinitions(shader).storages.queue.binding).toBe(CONTINUATION_BINDING);
     expect(rayTrace({...enabled, volumeMode: 'analytic'})).toBe(rayTrace({...options, volumeMode: 'analytic'}));
+  }
+});
+
+it('binds a survey or a path queue only for the matching integrator', () => {
+  gpu();
+  const surface = {hasDisplacement: false, hasVolumes: false, spectral: false, hasAlpha: false};
+  const box = {...surface, hasVolumes: true, volumeMode: 'singleBox' as const};
+  for (const [options, continuation, wrong] of [
+    [surface, 'probeSurface', box], [box, 'probeBox', surface], [surface, 'surface', box]
+  ] as const) {
+    const enabled = {...options, continuation};
+    const shader = compactRayTrace(enabled);
+    expect(tokens(shader)).toEqual(tokens(rayTrace(enabled)));
+    const {storages} = makeShaderDataDefinitions(shader);
+    const queue = continuation === 'surface';
+    expect(storages[queue ? 'queue' : 'survey'].binding).toBe(CONTINUATION_BINDING);
+    expect(storages[queue ? 'survey' : 'queue']).toBeUndefined();
+    expect(rayTrace({...wrong, continuation})).toBe(rayTrace(wrong));
   }
 });

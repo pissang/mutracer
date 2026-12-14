@@ -836,17 +836,7 @@ impl Drop for PreparedData {
         });
     }
 }
-/// Target-owned uniforms; `shader` is a pattern/bevel-sample variant of the scene shader.
-pub(super) struct TargetPacket {
-    pub camera: Vec<u8>,
-    pub trace: Vec<u8>,
-    /// Prepared before GPU publication so it never waits for AOT under REGISTRY.
-    pub frames: Vec<[u8; 16]>,
-    pub shader: Option<String>,
-    pub caustics: Option<crate::caustics::Packet>,
-    pub capture_reflections: bool,
-    pub volume: usize,
-}
+pub(super) use target::TargetPacket;
 // Buffer records have zero dimensions; texture records carry their exact extent.
 #[derive(Clone)]
 pub(super) struct LightingUpdates {

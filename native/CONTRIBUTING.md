@@ -623,6 +623,35 @@ retains its vertex order. `MUTRACER_NATIVE_GEOMETRY_SCANS=serial` selects the se
 path for same-binary performance comparisons.
 
 
+### Metal HWRT path continuation
+
+Set `MUTRACER_NATIVE_VOLUME_CONTINUATION` before starting the process. The
+default is `off`. These internal controls apply to guarded RGB Sobol beauty
+targets. The automatic and forced modes require six bounces and either one
+eligible fog box or a surface scene without alpha coverage or unified
+editing queries.
+
+- `auto` measures the first sample of a new view without queuing paths. A
+  subsequent target can compact paths once after depth 2. The survey uses
+  two 32 KiB buffers. The first survey and the first compact frame can each
+  incur pipeline compilation. A single still cannot benefit from a cold survey.
+- `on` requests compaction immediately, with a 64 MiB default. `fixed` requires
+  an explicit tier. Set `MUTRACER_NATIVE_CONTINUATION_MIB` to 64, 128, 256 or
+  512 for a fixed tier, or use it as the queue ceiling for `auto` (default 512).
+  The ceiling applies per target. A replacement may briefly coexist with
+  the old allocation. Device and memory limits can reduce capacity or prevent
+  compaction. Overflow paths continue in place.
+- For comparisons, `box` specializes the single fog box without compaction,
+  `compact` and `surface` request only their respective integrators, and
+  `count` enables fog queue diagnostics. Compare equal seeds, cameras and
+  sample ranges in one process and include the survey and switch in sequence
+  timings.
+
+A scene retains one observation for up to 15 subsequent targets. Large
+camera changes, resizing and structural edits trigger a new survey. Animated
+parameters can make a prediction stale until the next survey. Eligibility is
+checked for every target. A poor estimate can cost time and memory.
+
 ### glTF import profiling
 
 `MUTRACER_NATIVE_PROFILE=1` reports attribute reads, local/world bounds, index

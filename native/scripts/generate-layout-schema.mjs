@@ -13,7 +13,9 @@ const guard=readFileSync(resolve(root,'native/host/src/workgroup_canary.wgsl'),'
 const dimensions=guard.match(/@compute\s+@workgroup_size\((\d+),\s*(\d+),\s*1\)/);
 if(!dimensions || !Number(dimensions[1]) || !Number(dimensions[2]) || Number(dimensions[1]) % Number(dimensions[2]))
   throw Error('Guarded entry must tile a square of continuation slots');
-const continuation={TARGET_PACKET:5, BOX:64, COMPACT:128, COUNT:256, BINDING:queue.CONTINUATION_BINDING, BYTES:queue.bufferBytes, ARGS:queue.argsBytes,
+const continuation={TARGET_PACKET:5, BOX:64, COMPACT:128, COUNT:256, SURFACE:512, PROBE:1024, ON:2048,
+  PROBE_GROUPS:queue.probeGroups, PROBE_WORDS:queue.probeWords, ...queue.probeMasks, BINDING:queue.CONTINUATION_BINDING, BYTES:queue.bufferBytes, ARGS:queue.argsBytes,
+  STRIDE:queue.CONTINUATION_BYTES, HEADER:queue.CONTINUATION_HEADER_BYTES, DEFAULT_MIB:queue.defaultMiB,
   CAPACITY:queue.continuationCapacity, EDGE:Number(dimensions[1]), GUARDED_HEIGHT:Number(dimensions[2])};
 const errors=JSON.parse(readFileSync(resolve(root,'native/schemas/scene-error-schema.json'),'utf8'));
 const groups={ERROR_PACKET:errors.packet,ERROR_CODE:errors.codes,...schema.sceneRecords(), VERSION:schema.protocolVersions, RESOURCE:schema.resourceIds, SAMPLER:schema.samplerIds, KIND:schema.packetKinds, FORMAT:schema.textureFormats,

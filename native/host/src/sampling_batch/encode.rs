@@ -48,7 +48,8 @@ impl GpuScene {
                 pass.set_bind_group(1, self.sample_texture_group(target), &[]);
                 pass.set_bind_group(3, output, &[]);
             };
-            if target.continuation.is_none() {
+            let dispatch = target.continuation.as_ref().and_then(|q| q.dispatch());
+            if dispatch.is_none() {
                 bind(&mut pass);
             }
             for sample in sample..stop {
@@ -56,12 +57,12 @@ impl GpuScene {
                 if partial.is_some_and(|s| sample > s) {
                     continue;
                 }
-                if let Some(queue) = &target.continuation {
+                if let Some(queue) = dispatch {
                     queue.reset(&mut pass);
                     bind(&mut pass);
                 }
                 #[cfg(test)]
-                if bindings.audit.is_some() && target.continuation.is_none() {
+                if bindings.audit.is_some() && dispatch.is_none() {
                     bind(&mut pass);
                 }
                 let slot = (sample - first) as usize;
@@ -74,7 +75,7 @@ impl GpuScene {
                     rows
                 };
                 pass.dispatch_workgroups(target.width.div_ceil(target.workgroup_size), rows, 1);
-                if let Some(queue) = &target.continuation {
+                if let Some(queue) = dispatch {
                     queue.prepare(&mut pass);
                     bind(&mut pass);
                     pass.set_bind_group(2, &bindings.groups[slot], &[]);
@@ -106,6 +107,11 @@ impl GpuScene {
                 cache.update(&mut encoder, timestamp_writes);
             }
             sample = stop;
+        }
+        if first == 0
+            && let Some(queue) = &target.continuation
+        {
+            queue.readback(&mut encoder);
         }
         if resolve {
             if let Some(timer) = timer {

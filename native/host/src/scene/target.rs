@@ -1,5 +1,18 @@
 //! Request a retained target and decode its specialized resources.
 use super::*;
+/// Target-owned uniforms; `shader` is a pattern/bevel-sample variant of the scene shader.
+pub(crate) struct TargetPacket {
+    pub camera: Vec<u8>,
+    pub trace: Vec<u8>,
+    /// Prepared before GPU publication so it never waits for AOT under REGISTRY.
+    pub frames: Vec<[u8; 16]>,
+    pub shader: Option<String>,
+    pub caustics: Option<crate::caustics::Packet>,
+    pub capture_reflections: bool,
+    pub volume: usize,
+    pub(crate) scratch: Option<continuation::Queue>,
+}
+
 impl PreparedState {
     pub(crate) fn target(
         &self,
@@ -157,6 +170,7 @@ impl PreparedState {
         let bounces = i32::from_le_bytes(word(layout::ray_uniform::BOUNCES)) as f32;
         let frames = runtime::frames_with_loss(loss, bounces, seed)?;
         Ok(TargetPacket {
+            scratch: None,
             volume,
             caustics,
             capture_reflections,

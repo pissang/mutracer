@@ -50,7 +50,7 @@ export interface RayTraceInputHooks {
 }
 
 export interface RayTraceShaderOptions {
-  continuation?: import('../continuationLayout.js').VolumeContinuation;
+  continuation?: import('../continuationLayout.js').PathContinuation;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;
@@ -118,8 +118,8 @@ export interface RayTraceShaderOptions {
 
 /** Generates the WebGPU megakernel path tracing compute shader. */
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
-  const continuation = !pathDiagnostic && !inputHooks && options.hasVolumes && options.volumeMode === 'singleBox'
-    ? options.continuation : undefined;
+  const continuation = !pathDiagnostic && !inputHooks && (options.hasVolumes ? options.volumeMode === 'singleBox' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
+    ? tail.forIntegrator(options.continuation, !!options.hasVolumes) : undefined;
   const cache = options.radianceCache;
   const cacheTailParameter = cache ? ', atBounceLimit: bool' : '';
   const cacheTailArgument = cache ? ', atBounceLimit' : '';
@@ -308,7 +308,7 @@ const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
-${continuation ? tail.declarations + '\n' : ''}@group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
+${continuation ? tail.declarations(continuation) + '\n' : ''}@group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
 @group(3) @binding(1) var<storage, read_write> outNormal: array<vec4f>;
 @group(3) @binding(2) var<storage, read_write> outAlbedo: array<vec4f>;
 ${radianceOutputs ? '@group(3) @binding(14) var<storage, read_write> outRadiance: array<vec4f>;\n' : ''}
@@ -894,7 +894,7 @@ ${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}${cacheBeginRgb}  l
   // The extra iteration completes the last ray query, as the legacy bounce
   // did before testing the event budget. Queries consume the preceding bounce's
   // random stream; shading advances samplingBounce only after hit completion.
-  for (var event = 0; event <= eventLimit; event++) {
+${continuation ? tail.restore(continuation) : '  for (var event = 0; event <= eventLimit; event++) {'}
 ${queryPoints ? /* wgsl */ `
     ${pendingQuery}.ray = ${mainPath}.ray;
     ${pendingQuery}.maximum = RAY_MAX_DISTANCE;
@@ -928,7 +928,7 @@ ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
 ${queryPoints ? '      }' : ''}
     shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored, isNotTransparent && depth > bounceLimit${queryPoints ? ', queryStage != 0u' : ''}${cacheTailLimit});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}
-    if (${mainPath}.abort) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+${continuation ? tail.enqueue(continuation) + '\n' : ''}    if (${mainPath}.abort) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? `      break;
     }` : ''}
   }
@@ -1214,7 +1214,7 @@ ${options.previewJitter ? `  if (hasPreviewJitter()) {
   resetMetalGuide(&outAux);
 ${radianceInstrumentation ? `  outAux.specularRadiance = vec3f(0.0);
 ` : ''}${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}  var liAndAlpha = integrator(uv + jitter, cam, &outAux);
-${continuation ? '  if (suspended) { return; }\n' : ''}${inputHooks?.unclampedColor ?? ''}
+${continuation !== undefined && !tail.probing(continuation) ? '  if (suspended) { return; }\n' : ''}${inputHooks?.unclampedColor ?? ''}
 ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAndAlpha=${debugGroup>=50?`vec4f(photonQueryStats,1.0)`:debugGroup>=30?`vec4f(causticHot[${debugGroup-30}],1.0)`:research?.debugOutput ?? 'liAndAlpha'};
 ` : ''}  // Clamp at Integration Level to reduce fireflies.
   // TODO Path level configuration?

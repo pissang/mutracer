@@ -1,3 +1,4 @@
+mod automatic;
 use super::*;
 use layout::{header as h, volume as v, volume_table as table};
 
@@ -58,8 +59,16 @@ fn target(
 
 #[test]
 fn opt_in_and_device_limits() {
+    let mode = |name| Config::parse(name, None).mode;
     assert_eq!(mode(None), 0);
+    assert_eq!(mode(Some("off")), 0);
+    assert_eq!(mode(Some("auto")), wire::PROBE);
+    assert_eq!(mode(Some("on")), wire::ON);
+    assert_eq!(mode(Some("fixed")), 0);
+    assert_eq!(Config::parse(Some("fixed"), Some("256")).budget, 256);
+    assert_eq!(Config::parse(Some("fixed"), Some("384")), Config::default());
     assert_eq!(mode(Some("unknown")), 0);
+    assert_eq!(mode(Some("surface")), wire::SURFACE);
     assert_eq!(mode(Some("compact")), wire::COMPACT);
     let mut limits = wgpu::Limits::default();
     assert!(fits(
@@ -101,6 +110,13 @@ fn aot_selects_only_eligible_targets_without_mutating_the_retained_shader() {
             )
         };
         let original = packet(0, 0);
+        // An all-zero volume table is normalized to the ordinary surface scene.
+        let surface = if densities.iter().all(|&d| d == 0.) {
+            wire::SURFACE
+        } else {
+            0
+        };
+        assert_eq!(packet(wire::SURFACE, 0).volume, surface);
         for request in [wire::BOX, wire::COMPACT, wire::COUNT] {
             let specialized = packet(request, 0);
             assert_eq!(specialized.volume, if eligible { request } else { 0 });
@@ -125,8 +141,111 @@ fn aot_selects_only_eligible_targets_without_mutating_the_retained_shader() {
     }
 }
 
-fn fog_renderer(gpu: &GpuDevice) -> (GpuScene, scene::PreparedState, Vec<u8>) {
-    let (input, offset) = fog(&[1.0]);
+// Closed diffuse box with the camera at the origin. All faces point inwards.
+fn room() -> (Vec<u8>, usize) {
+    use layout::{geometry as g, material as m};
+    let mut w: Vec<u32> = bytemuck::pod_collect_to_vec(&scene::tests::input());
+    let camera = w[h::CAMERA_OFFSET] as usize * layout::WORD_BYTES;
+    let geo = w[h::GEOMETRY_OFFSET] as usize;
+    let material = w[h::MATERIAL_OFFSET] as usize;
+    let color = material + m::BASE_COLOR;
+    w[color..color + 3].fill(0.96f32.to_bits());
+    let emission = material + m::EMISSION_COLOR;
+    w[emission..emission + 3].fill(0.6f32.to_bits());
+    w[material + m::EMISSION_LUMINANCE] = 0.1f32.to_bits();
+    w.truncate(w[geo + g::POSITION] as usize);
+    for i in 0..8 {
+        for bit in [1, 2, 4] {
+            w.push(if i & bit == 0 { -1f32 } else { 1f32 }.to_bits());
+        }
+    }
+    w[geo + g::VERTEX_COUNT] = 8;
+    w[geo + g::INDICES] = w.len() as u32;
+    for [a, b, c, d] in [
+        [0, 1, 3, 2],
+        [4, 6, 7, 5],
+        [0, 2, 6, 4],
+        [1, 5, 7, 3],
+        [0, 4, 5, 1],
+        [2, 3, 7, 6],
+    ] {
+        w.extend([a, b, c, a, c, d]);
+    }
+    w[geo + g::INDEX_COUNT] = w.len() as u32 - w[geo + g::INDICES];
+    w[h::LENGTH] = w.len() as u32;
+    (bytemuck::cast_slice(&w).to_vec(), camera)
+}
+
+#[test]
+fn surface_is_explicit_and_requires_ordinary_sobol_paths() {
+    let _test = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    runtime::init();
+    let (input, offset) = room();
+    let (_, _, retained) = scene::prepare_retained(&input, true).unwrap();
+    let get = |request, sampling| {
+        target(
+            &retained,
+            &input[offset..offset + 128],
+            [65, 37],
+            request,
+            sampling,
+        )
+    };
+    let original = get(0, 0);
+    let x = get(wire::SURFACE, 0);
+    assert_eq!(x.volume, wire::SURFACE);
+    queue_layout(x.shader.as_ref().unwrap());
+    assert_eq!(x.camera, original.camera);
+    assert_eq!(x.trace, original.trace);
+    assert_eq!(x.frames, original.frames);
+    assert_eq!(get(wire::COMPACT, 0).volume, 0);
+    assert_eq!(get(wire::SURFACE, 1).volume, 0);
+    assert_eq!(get(wire::SURFACE, 2).volume, 0);
+    assert_eq!(get(0, 0).shader, original.shader);
+}
+
+fn budget_mib() -> usize {
+    Config::parse(
+        Some("on"),
+        std::env::var("MUTRACER_NATIVE_CONTINUATION_MIB")
+            .ok()
+            .as_deref(),
+    )
+    .budget
+}
+
+fn make_target(
+    renderer: &GpuScene,
+    packet: scene::TargetPacket,
+    size: [u32; 2],
+    previous: Option<Target>,
+) -> Result<Target> {
+    let config = Config {
+        mode: packet.volume,
+        budget: budget_mib(),
+    };
+    let request = plan(
+        config,
+        renderer,
+        &Default::default(),
+        false,
+        previous.as_ref(),
+        size,
+        &[0; 128],
+    );
+    let packet = std::cell::RefCell::new(Some(packet));
+    let prepared = request.packet(|mode| {
+        assert_eq!(mode, config.mode);
+        Ok(packet.borrow_mut().take().unwrap())
+    })?;
+    renderer.target(prepared, size, previous)
+}
+
+fn make_renderer(
+    gpu: &GpuDevice,
+    (input, offset): (Vec<u8>, usize),
+) -> (GpuScene, scene::PreparedState, Vec<u8>) {
     let (mut scene, mut assets, retained) = scene::prepare_retained(&input, true).unwrap();
     scene.hwrt = Some(
         hardware::capture_from_resources(&mut assets, scene.native_layout.as_ref().unwrap())
@@ -155,10 +274,26 @@ fn guarded_queue_replays_a_nonzero_prefix_and_reuses_scratch() {
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
-    let (renderer, retained, camera) = fog_renderer(&gpu);
+    replay(&gpu, fog(&[1.0]), wire::BOX, wire::COUNT);
+}
+
+#[test]
+#[ignore = "requires a Metal ray query device"]
+fn surface_replays_a_nonzero_prefix_and_reuses_scratch() {
+    let _test = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    let gpu = GpuDevice::with_backend(1).unwrap();
+    if gpu.info.backend != wgpu::Backend::Metal {
+        return;
+    }
+    replay(&gpu, room(), 0, wire::SURFACE);
+}
+
+fn replay(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode: usize) {
+    let (renderer, retained, camera) = make_renderer(gpu, input);
     let make = |size, mode, previous| {
         let packet = target(&retained, &camera, size, mode, 0);
-        renderer.target(packet, size, previous).unwrap()
+        make_target(&renderer, packet, size, previous).unwrap()
     };
     let read = |target: &Target| {
         (0..4)
@@ -178,12 +313,28 @@ fn guarded_queue_replays_a_nonzero_prefix_and_reuses_scratch() {
     options.pixel_list = false;
     options.radiance_cache.samples = 1;
     assert!(!eligible(&renderer, &options, false));
-    assert!(prepare(&gpu.device, true, wire::COMPACT, None, &mut None).is_err());
-    let mut normal = make(size, wire::BOX, None);
+    assert!(prepare(wire::COMPACT, None, None).is_err());
+    let mut normal = make(size, plain, None);
     assert!(normal.continuation.is_none());
     renderer.add_samples(&mut normal, 8).unwrap();
-    let expected = read(&normal);
-    let mut queued = make(size, wire::COUNT, Some(normal));
+    let mut expected = read(&normal);
+    if mode == wire::SURFACE {
+        assert!(
+            expected[0]
+                .chunks_exact(16)
+                .any(|p| f32::from_le_bytes(p[..4].try_into().unwrap()) > 0.)
+        );
+        // A clean X run is the bit-exact reference for X recovery, including
+        // all auxiliary channels. Compare ordinary versus X separately.
+        let mut clean = make(size, mode, None);
+        renderer.add_samples(&mut clean, 8).unwrap();
+        let reference = read(&clean);
+        for (kind, (a, b)) in reference.iter().zip(&expected).enumerate() {
+            compare_surface(kind, a, b, 8);
+        }
+        expected = reference;
+    }
+    let mut queued = make(size, mode, Some(normal));
     assert!(queued.query_guard.is_some());
     renderer.add_samples(&mut queued, 4).unwrap();
     let scratch = queued.continuation.as_ref().unwrap().paths.clone();
@@ -193,7 +344,9 @@ fn guarded_queue_replays_a_nonzero_prefix_and_reuses_scratch() {
             .unwrap(),
     );
     assert!(header[0] > 0);
-    assert_eq!(header[0], header[5]);
+    if mode == wire::COUNT {
+        assert_eq!(header[0], header[5]);
+    }
     // Force a verified rotation before the silent-miss injection.
     queued
         .sampling_batch
@@ -231,7 +384,7 @@ fn guarded_queue_replays_a_nonzero_prefix_and_reuses_scratch() {
     for (actual, reference) in read(&queued).iter().zip(expected) {
         assert!(actual == &reference, "replay changed a sampling plane");
     }
-    let resized = make([63, 31], wire::COUNT, Some(queued));
+    let resized = make([63, 31], mode, Some(queued));
     assert_eq!(resized.continuation.unwrap().paths, scratch);
 }
 
@@ -240,44 +393,53 @@ fn incompatible_target_requests_keep_the_ordinary_variant() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     runtime::init();
-    let (input, offset) = fog(&[0.1]);
-    for hardware in [false, true] {
-        let (_, _, retained) = scene::prepare_retained(&input, hardware).unwrap();
-        for (frame, reflected, center, caustic_flags) in [
-            (false, false, false, 0),
-            (true, false, false, 0),
-            (false, true, false, 0),
-            (false, false, true, 0),
-            (false, false, false, 6),
-        ] {
-            if hardware && !(frame || reflected || center || caustic_flags != 0) {
-                continue;
+    for ((input, offset), request) in [(fog(&[0.1]), wire::COMPACT), (room(), wire::SURFACE)] {
+        for hardware in [false, true] {
+            let (_, _, retained) = scene::prepare_retained(&input, hardware).unwrap();
+            for (frame, reflected, center, caustic_flags) in [
+                (false, false, false, 0),
+                (true, false, false, 0),
+                (false, true, false, 0),
+                (false, false, true, 0),
+                (false, false, false, 6),
+            ] {
+                let packet = |mode, bounces| {
+                    retained
+                        .target_with_reflections(
+                            &settings::RenderSettings {
+                                caustic_flags,
+                                bounces,
+                                ..Default::default()
+                            },
+                            [17, 11],
+                            0,
+                            0,
+                            hardware,
+                            &input[offset..offset + 128],
+                            &Default::default(),
+                            frame,
+                            reflected,
+                            center,
+                            false,
+                            None,
+                            mode,
+                        )
+                        .unwrap()
+                };
+                if hardware && !(frame || reflected || center || caustic_flags != 0) {
+                    if request == wire::SURFACE {
+                        for bounces in [5, 7] {
+                            let fallback = packet(request, bounces);
+                            assert_eq!(fallback.volume, 0);
+                            assert_eq!(fallback.shader, packet(0, bounces).shader);
+                        }
+                    }
+                    continue;
+                }
+                let actual = packet(request, 6);
+                assert_eq!(actual.volume, 0);
+                assert_eq!(actual.shader, packet(0, 6).shader);
             }
-            let packet = |mode| {
-                retained
-                    .target_with_reflections(
-                        &settings::RenderSettings {
-                            caustic_flags,
-                            ..Default::default()
-                        },
-                        [17, 11],
-                        0,
-                        0,
-                        hardware,
-                        &input[offset..offset + 128],
-                        &Default::default(),
-                        frame,
-                        reflected,
-                        center,
-                        false,
-                        None,
-                        mode,
-                    )
-                    .unwrap()
-            };
-            let actual = packet(wire::COMPACT);
-            assert_eq!(actual.volume, 0);
-            assert_eq!(actual.shader, packet(0).shader);
         }
     }
 }
@@ -334,9 +496,17 @@ fn check_queue(gpu: &GpuDevice, target: &Target, layout: (usize, usize, usize)) 
     };
     let head: Vec<u32> = bytemuck::pod_collect_to_vec(&read(&q.paths, start));
     let (valid, attempted) = (head[0] as usize, head[2] as usize);
-    assert_eq!(valid, attempted.min(wire::CAPACITY));
-    assert_eq!(head[5] as usize, valid);
-    let args: Vec<u32> = bytemuck::pod_collect_to_vec(&read(&q.args, wire::ARGS));
+    let size = q.paths.size() as usize;
+    let capacity = (size - start) / stride;
+    assert_eq!(size, start + capacity * stride);
+    assert_eq!(Some(size), allocation(&gpu.device.limits(), budget_mib()));
+    assert_eq!(valid, attempted.min(capacity));
+    eprintln!("queue bytes={size} capacity={capacity} attempts={attempted} valid={valid}");
+    if q.mode == wire::COUNT {
+        assert_eq!(head[5] as usize, valid);
+    }
+    let args: Vec<u32> =
+        bytemuck::pod_collect_to_vec(&read(&q.dispatch().unwrap().args, wire::ARGS));
     assert_eq!(
         args,
         [
@@ -358,6 +528,15 @@ fn check_queue(gpu: &GpuDevice, target: &Target, layout: (usize, usize, usize)) 
     (valid, attempted)
 }
 
+// Use a field large enough to overflow even the selected budget.
+fn overflow_size() -> [u32; 2] {
+    if budget_mib() == wire::DEFAULT_MIB {
+        [1281, 801]
+    } else {
+        [3201, 1921]
+    }
+}
+
 #[test]
 #[ignore = "requires a Metal ray query device"]
 fn overflow_and_sparse_tail_finish_each_pixel_once() {
@@ -367,18 +546,16 @@ fn overflow_and_sparse_tail_finish_each_pixel_once() {
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
-    let (renderer, retained, camera) = fog_renderer(&gpu);
+    let (renderer, retained, camera) = make_renderer(&gpu, fog(&[1.0]));
     let packet = |size, mode| target(&retained, &camera, size, mode, 0);
-    let size = [1025, 769];
+    let size = overflow_size();
     let dense = packet(size, wire::COUNT);
     let layout = queue_layout(dense.shader.as_ref().unwrap());
-    let mut queued = renderer.target(dense, size, None).unwrap();
+    let mut queued = make_target(&renderer, dense, size, None).unwrap();
     renderer.add_samples(&mut queued, 1).unwrap();
     let (count, attempted) = check_queue(&gpu, &queued, layout);
     assert!(attempted > count, "dense fog must saturate the queue");
-    let mut control = renderer
-        .target(packet(size, wire::BOX), size, None)
-        .unwrap();
+    let mut control = make_target(&renderer, packet(size, wire::BOX), size, None).unwrap();
     renderer.add_samples(&mut control, 1).unwrap();
     let read = |t: &Target, kind| {
         gpu.queue
@@ -400,9 +577,7 @@ fn overflow_and_sparse_tail_finish_each_pixel_once() {
         }
     }
     let size = [9, 5];
-    let mut sparse = renderer
-        .target(packet(size, wire::COUNT), size, Some(queued))
-        .unwrap();
+    let mut sparse = make_target(&renderer, packet(size, wire::COUNT), size, Some(queued)).unwrap();
     let tiles = [0, 3, 2, 1, 1, 0];
     renderer.set_sample_tiles(&mut sparse, &tiles, 4).unwrap();
     renderer.add_samples(&mut sparse, 3).unwrap();
@@ -414,9 +589,8 @@ fn overflow_and_sparse_tail_finish_each_pixel_once() {
         let (x, y) = (i % 9, 4 - i / 9);
         assert_eq!(p[12..], (tiles[y / 4 * 3 + x / 4] as f32).to_le_bytes());
     }
-    let mut production = renderer
-        .target(packet(size, wire::COMPACT), size, Some(sparse))
-        .unwrap();
+    let mut production =
+        make_target(&renderer, packet(size, wire::COMPACT), size, Some(sparse)).unwrap();
     assert!(
         !production
             .continuation
@@ -430,9 +604,7 @@ fn overflow_and_sparse_tail_finish_each_pixel_once() {
         .set_sample_tiles(&mut production, &tiles, 4)
         .unwrap();
     renderer.add_samples(&mut production, 4).unwrap();
-    let mut plain = renderer
-        .target(packet(size, wire::BOX), size, Some(control))
-        .unwrap();
+    let mut plain = make_target(&renderer, packet(size, wire::BOX), size, Some(control)).unwrap();
     renderer.set_sample_tiles(&mut plain, &tiles, 4).unwrap();
     renderer.add_samples(&mut plain, 4).unwrap();
     for kind in 0..4 {
@@ -441,8 +613,110 @@ fn overflow_and_sparse_tail_finish_each_pixel_once() {
             "partial tail changed plane {kind}"
         );
     }
-    let default = renderer
-        .target(packet(size, 0), size, Some(production))
-        .unwrap();
+    let default = make_target(&renderer, packet(size, 0), size, Some(production)).unwrap();
     assert!(default.continuation.is_none());
+}
+
+fn compare_surface(kind: usize, actual: &[u8], reference: &[u8], samples: u32) {
+    assert_eq!(actual.len(), reference.len());
+    if kind != 3 || samples == 1 {
+        assert!(actual == reference, "different plane {kind}");
+        return;
+    }
+    // ShadowCatcherAccumulation has mask, background and moments. Metal
+    // variants may round the repeated multiply-add in moments.y differently.
+    // Keep the first moment, alpha, catcher counts and every other word exact.
+    for (i, (a, b)) in actual
+        .chunks_exact(4)
+        .zip(reference.chunks_exact(4))
+        .enumerate()
+    {
+        if i % 12 == 9 {
+            let x = f32::from_le_bytes(a.try_into().unwrap());
+            let y = f32::from_le_bytes(b.try_into().unwrap());
+            assert!(
+                x.is_finite() && y.is_finite() && x.to_bits().abs_diff(y.to_bits()) <= 3,
+                "second moment at {i}: {x} vs {y}"
+            );
+        } else {
+            assert_eq!(a, b, "different auxiliary word {i}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal ray query device"]
+fn surface_overflow_resizes_and_disables_cleanly() {
+    let _test = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    let gpu = GpuDevice::with_backend(1).unwrap();
+    if gpu.info.backend != wgpu::Backend::Metal {
+        return;
+    }
+    let (renderer, retained, camera) = make_renderer(&gpu, room());
+    let mut previous = None;
+    let dense = overflow_size();
+    for (size, spp) in [(dense, 1), ([73, 39], 8)] {
+        let packet = |mode| target(&retained, &camera, size, mode, 0);
+        let x = packet(wire::SURFACE);
+        let layout = queue_layout(x.shader.as_ref().unwrap());
+        let mut queued = make_target(&renderer, x, size, previous.take()).unwrap();
+        let mut control = make_target(&renderer, packet(0), size, None).unwrap();
+        assert!(control.continuation.is_none());
+        renderer.add_samples(&mut queued, spp).unwrap();
+        renderer.add_samples(&mut control, spp).unwrap();
+        let (n, attempts) = check_queue(&gpu, &queued, layout);
+        assert!(n > 0);
+        assert_eq!(attempts > n, spp == 1);
+        for kind in 0..4 {
+            let read = |t: &Target| {
+                gpu.queue
+                    .read_buffer(&gpu.device, t.output(kind).unwrap().slice(..))
+                    .unwrap()
+            };
+            let plane = read(&queued);
+            compare_surface(kind as usize, &plane, &read(&control), spp);
+            if kind == 1 {
+                assert!(
+                    plane
+                        .chunks_exact(16)
+                        .all(|p| p[12..] == (spp as f32).to_le_bytes())
+                );
+            }
+        }
+        previous = Some(queued);
+    }
+    let size = [73, 39];
+    let plain = make_target(
+        &renderer,
+        target(&retained, &camera, size, 0, 0),
+        size,
+        previous,
+    )
+    .unwrap();
+    assert!(plain.continuation.is_none());
+}
+
+#[test]
+fn budget_uses_the_tightest_binding_buffer_or_dispatch_limit() {
+    let mut limits = wgpu::Limits::default();
+    limits.max_buffer_size = u32::MAX as u64;
+    limits.max_storage_buffer_binding_size = u32::MAX as u64;
+    for m in [wire::DEFAULT_MIB, 128, 256, 512] {
+        let size = allocation(&limits, m).unwrap();
+        let slots = (size - wire::HEADER) / wire::STRIDE;
+        let per_group = wire::EDGE * wire::EDGE;
+        let max = limits.max_compute_workgroups_per_dimension as usize;
+        let budget = m * 1024 * 1024;
+        assert!(size + wire::ARGS <= budget);
+        assert!(slots.div_ceil(per_group) <= max);
+        assert!(slots == max * per_group || size + wire::ARGS + wire::STRIDE > budget);
+    }
+    let tighter = wire::BYTES + wire::STRIDE;
+    limits.max_buffer_size = (tighter + 1) as u64;
+    assert_eq!(allocation(&limits, 512), Some(tighter));
+    limits.max_storage_buffer_binding_size = wire::BYTES as u64;
+    assert_eq!(allocation(&limits, 512), Some(wire::BYTES));
+    limits.max_storage_buffer_binding_size -= 1;
+    assert_eq!(allocation(&limits, 512), None);
 }

@@ -743,13 +743,13 @@ impl GpuScene {
             repaired = true;
             self.repair_target(target, checkpoint.start, end, &batch, error)?;
         }
-        target
-            .sampling_batch
-            .as_ref()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .verified = end;
+        let state = target.sampling_batch.as_ref().unwrap();
+        state.lock().unwrap().verified = end;
+        if checkpoint.start == 0
+            && let Some(queue) = &target.continuation
+        {
+            queue.credit(repaired);
+        }
         Ok(repaired)
     }
 }

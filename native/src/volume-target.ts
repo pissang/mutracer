@@ -2,16 +2,27 @@ import {CONTINUATION as V, WORD_BYTES} from './layout.js';
 import {samplingPatternCode} from '../../src/renderer/sampling.js';
 import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 
-// Specialize only a retained target. The ordinary scene remains analytic.
+// Resolve generic requests here, after normalizing zero-density volumes.
 export function volumeTarget(variants: number, constants: Record<string, boolean | number>,
-  features: WGPUShaderFeatures, eligible: boolean | undefined) {
-  const mode = variants & (V.BOX | V.COMPACT | V.COUNT);
-  if (!eligible || !constants.HAS_VOLUMES || constants.SPECTRAL ||
-      constants.SAMPLING_PATTERN !== samplingPatternCode('sobol') ||
-      (mode !== V.BOX && mode !== V.COMPACT && mode !== V.COUNT)) return 0;
-  constants.SINGLE_VOLUME_BOX = true;
-  if (mode !== V.BOX) features.continuation = mode === V.COMPACT ? 'compact' : 'count';
-  return mode;
+  features: WGPUShaderFeatures, bounces: number, singleBox: boolean | undefined, eligible: boolean) {
+  if (!eligible || constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return 0;
+  const request = variants & (V.BOX | V.COMPACT | V.COUNT | V.SURFACE | V.ON | V.PROBE);
+  const probe = request === V.PROBE;
+  let mode = request;
+  if (probe || request === V.ON) {
+    if (bounces !== 6) return 0;
+    mode = constants.HAS_VOLUMES ? V.COMPACT : V.SURFACE;
+  }
+  if (mode === V.SURFACE) {
+    if (constants.HAS_VOLUMES || features.hasAlpha || features.unifiedEditingQueries || bounces !== 6) return 0;
+    features.continuation = probe ? 'probeSurface' : 'surface';
+  } else {
+    if (!singleBox || !constants.HAS_VOLUMES ||
+        (mode !== V.BOX && mode !== V.COMPACT && mode !== V.COUNT)) return 0;
+    constants.SINGLE_VOLUME_BOX = true;
+    if (mode !== V.BOX) features.continuation = probe ? 'probeBox' : mode === V.COMPACT ? 'compact' : 'count';
+  }
+  return request;
 }
 
 // A fifth header word acknowledges the actual specialization selected by AOT.

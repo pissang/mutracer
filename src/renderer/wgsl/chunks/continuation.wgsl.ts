@@ -1,14 +1,35 @@
-import {CONTINUATION_BINDING, queueHeaderFields, type VolumeContinuation} from '../../continuationLayout.js';
+import {CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
-const flags = [
-  'path.volumeScattered', 'path.scatteringMediumEntered', 'path.scatteringIsDelta',
-  'path.isNextRefraction', 'si.volumeSuppressed', 'si.albedoSampled', 'isOpaque',
-  '(*outAux).isBlank', 'path.fromEye', 'path.hitLight'
-];
-const positiveSpan = 1 << flags.length;
+function pathFlags(surface: boolean) {
+  return [
+    ...(surface ? [] : ['path.volumeScattered']),
+    'path.scatteringMediumEntered', 'path.scatteringIsDelta', 'path.isNextRefraction',
+    ...(surface ? [] : ['si.volumeSuppressed']), 'si.albedoSampled', surface ? 'isNotTransparent' : 'isOpaque',
+    '(*outAux).isBlank', 'path.fromEye', 'path.hitLight'
+  ];
+}
+const positiveSpan = 1 << pathFlags(false).length;
 
-export const declarations = /* wgsl */ `
+export function forIntegrator(mode: PathContinuation | undefined, volume: boolean) {
+  if (!mode) return undefined;
+  const surface = mode === 'surface' || mode === 'probeSurface';
+  return volume === surface ? undefined : mode;
+}
+
+export function probing(mode?: PathContinuation) {
+  return mode === 'probeBox' || mode === 'probeSurface';
+}
+
+export function declarations(mode: PathContinuation) {
+  if (probing(mode)) return /* wgsl */ `
+@group(3) @binding(${CONTINUATION_BINDING}) var<storage, read_write> survey: array<atomic<u32>>;
+var<private> canSuspend: bool;
+var<private> primaryTr: f32;
+var<private> surveyBase: u32;
+var<private> surveyBit: u32;
+`;
+  return /* wgsl */ `
 struct Continuation {
   origin: vec3f, near: f32,
   direction: vec3f, order: i32,
@@ -30,22 +51,59 @@ var<private> primaryTr: f32;
 var<private> primaryAlbedo: vec3f;
 var<private> primaryNormal: vec3f;
 `;
+}
 
-export function enqueue(mode: VolumeContinuation) {
-  const packed = [...flags, 'cameraSpan.y > cameraSpan.x'].map((v,i) => `select(0u, ${1 << i}u, ${v})`);
-  // canSuspend already excludes resumed paths and guide replay. Only diagnostics
-  // need to distinguish first-pass paths rejected before the medium check.
-  const live = `depth == ${nextDepth} && !path.abort`;
+// A physical guarded workgroup is one 32-lane mask. Pick one complete
+// group per stratum, varying the locations with the sample sequence.
+function surveyCoordinates(edge: number) {
+  const rows = 32 / edge;
+  return /* wgsl */ `
+  let coord = globalId.xy * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
+  let grid = (vec2u(outputSize) + vec2u(${edge - 1}u, ${rows - 1}u)) / vec2u(${edge}u, ${rows}u);
+  let group = globalId.y / ${rows}u * grid.x + globalId.x / ${edge}u;
+  let groups = grid.x * grid.y;
+  let stride = (groups + ${probeGroups - 1}u) / ${probeGroups}u;
+  let stratum = group / stride;
+  if (stratum < groups / stride && group % stride == sampleHash(stratum ^ rtUniform.sampleSequenceOffset) % stride) {
+    surveyBase = stratum * ${probeWords}u;
+    surveyBit = 1u << (globalId.y % ${rows}u * ${edge}u + globalId.x % ${edge}u);
+  }`;
+}
+
+export function enqueue(mode: PathContinuation) {
+  const surface = mode === 'surface' || mode === 'probeSurface';
+  const flags = pathFlags(surface);
+  if (!surface) flags.push('cameraSpan.y > cameraSpan.x');
+  const packed = flags.map((v,i) => `select(0u, ${1 << i}u, ${v})`);
+  // Surface depth advances after the following query, unlike volume depth.
+  const live = `${surface ? 'depth + 1' : 'depth'} == ${nextDepth} && !path.abort`;
+  const eligible = surface ? `${probing(mode) ? '' : 'queue.resume == 0u && '}!sampleIgnored && si.albedoSampled` :
+    `canSuspend && !split && traceVolume &&
+        !resample && (primaryTr < 1.0 || si.albedoSampled)`;
+  const medium = `si.mediumType != 0 || any(bitcast<vec3u>(si.mediumExtinction) != vec3u(0)) ||
+          any(bitcast<vec3u>(si.mediumScattering) != vec3u(0)) ||
+          bitcast<u32>(si.mediumAnisotropy) != 0u`;
+  if (probing(mode)) return /* wgsl */ `
+    if (surveyBit != 0u && pixelSampleIndex == rtUniform.sampleSequenceOffset &&
+        !path.abort && ${surface ? '!sampleIgnored' : 'traceVolume && !resample && !split'}) {
+      let next = ${surface ? 'depth + 1' : 'depth'};
+      if (next == ${nextDepth}) {
+        atomicOr(&survey[surveyBase + ${probeMasks.LIVE}u], surveyBit);
+        if (${eligible}) {
+          let field = select(${probeMasks.ELIGIBLE}u, ${probeMasks.MEDIUM}u, ${medium});
+          atomicOr(&survey[surveyBase + field], surveyBit);
+        }
+      } else if (next == ${nextDepth + 2}) {
+        atomicOr(&survey[surveyBase + ${probeMasks.TAIL}u], surveyBit);
+      }
+    }`;
   const rejected = mode === 'count' ? /* wgsl */ ` else if (${live} && traceVolume && !resample && queue.resume == 0u) {
       atomicAdd(&queue.other, 1u);
     }` : '';
   return /* wgsl */ `
-    if (${live} && canSuspend && !split && traceVolume &&
-        !resample && (primaryTr < 1.0 || si.albedoSampled)) {
+    if (${live} && ${eligible}) {
       // Only the exact, zero-initialized medium can be reconstructed on resume.
-      if (si.mediumType != 0 || any(bitcast<vec3u>(si.mediumExtinction) != vec3u(0)) ||
-          any(bitcast<vec3u>(si.mediumScattering) != vec3u(0)) ||
-          bitcast<u32>(si.mediumAnisotropy) != 0u) {
+      if (${medium}) {
         ${mode === 'count' ? 'atomicAdd(&queue.medium, 1u);' : ''}
         continue;
       }
@@ -55,25 +113,35 @@ export function enqueue(mode: VolumeContinuation) {
       let flags = ${packed.join(' | ')};
       queue.paths[index] = Continuation(path.ray.o, path.ray.tMin, path.ray.d, path.ray.minOrder,
         path.li, path.alpha, path.beta, path.scatteringPdf, s0,
-        select((*outAux).albedo, primaryAlbedo, primaryTr < 1.0), primaryTr,
-        select((*outAux).normal, primaryNormal, primaryTr < 1.0), pixel,
-        flags | (u32(event) << 16u), hashedCounter, si.triangleIndex, si.instanceIndex);
+        ${surface ? '(*outAux).albedo, 1.0, (*outAux).normal' : `select((*outAux).albedo, primaryAlbedo, primaryTr < 1.0), primaryTr,
+        select((*outAux).normal, primaryNormal, primaryTr < 1.0)`}, pixel,
+        flags | (u32(${surface ? 'event + 1' : 'event'}) << 16u), hashedCounter, si.triangleIndex, si.instanceIndex);
       suspended = true;
       return vec4f(0.0);
     }${rejected}`;
 }
 
-export const restore = /* wgsl */ `
+export function restore(mode: PathContinuation) {
+  if (mode === 'probeSurface') return '  for (var event = 0; event <= eventLimit; event++) {';
+  if (mode === 'probeBox') return '';
+  const surface = mode === 'surface';
+  // Surface completeVertex advances depth after the next query. Volumes
+  // advance it before enqueue, while the query still uses the prior stream.
+  return /* wgsl */ `${surface ? '  var startEvent = 0;' : ''}
   if (queue.resume != 0u) {
     let p = queue.paths[slot];
     path.ray = Ray(p.origin, p.near, p.direction, p.order);
     path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
-    ${flags.map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
+    ${pathFlags(surface).map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
     s0 = p.rng; hashedCounter = p.counter;
     samplingBounce = ${nextDepth - 1}u; bounceIndex = samplingBounce;
     si.triangleIndex = p.triangle; si.instanceIndex = p.instance;
-    first = false; query = true; event = i32(p.flags >> 16u); depth = ${nextDepth};
-  }`;
+    ${surface ? `(*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
+    startEvent = i32(p.flags >> 16u); depth = i32(samplingBounce);
+  }
+  for (var event = startEvent; event <= eventLimit; event++) {` : `first = false; query = true; event = i32(p.flags >> 16u); depth = ${nextDepth};
+  }`}`;
+}
 
 // Only the nonempty-span predicate and original transmittance survive the camera segment.
 export const primary = /* wgsl */ `  var cameraSpan: vec2f; var guideTr: f32;
@@ -83,7 +151,8 @@ export const primary = /* wgsl */ `  var cameraSpan: vec2f; var guideTr: f32;
     guideTr = p.tr; (*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
   } else {`;
 
-export function coordinates(edge: number, mode: VolumeContinuation) {
+export function coordinates(edge: number, mode: PathContinuation) {
+  if (probing(mode)) return surveyCoordinates(edge);
   return /* wgsl */ `
   var coord = globalId.xy * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
   if (queue.resume != 0u) {
