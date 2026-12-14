@@ -184,7 +184,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/renderer/wgsl/rayTrace.compute.ts': 1296,
     'native/cli/src/stdio.rs': 1397,
     'src/renderer/WebGLRayTracePass.ts': 1305,
-    'native/cli/src/run.rs': 1151,
+    'native/cli/src/run.rs': 1099,
     'src/renderer/glsl/chunks/intersect.glsl.ts': 1213,
     'native/host/src/display.rs': 1162,
     'native/cli/src/shot.rs': 989,
