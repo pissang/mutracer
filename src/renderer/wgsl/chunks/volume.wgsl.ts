@@ -273,7 +273,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 }
 `; }
 
-export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../volumeContinuation.js').VolumeContinuation) {
+export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../continuationLayout.js').VolumeContinuation) {
   const singleBox = mode === 'singleBox';
   const spanArgument = singleBox ? ', cameraSpan' : '';
   const bindings: PrefixBindings = {

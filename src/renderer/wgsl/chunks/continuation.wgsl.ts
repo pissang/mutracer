@@ -1,4 +1,4 @@
-import {CONTINUATION_BINDING, queueHeaderFields, type VolumeContinuation} from '../../volumeContinuation.js';
+import {CONTINUATION_BINDING, queueHeaderFields, type VolumeContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
 const flags = [

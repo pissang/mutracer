@@ -50,7 +50,7 @@ export interface RayTraceInputHooks {
 }
 
 export interface RayTraceShaderOptions {
-  continuation?: import('../volumeContinuation.js').VolumeContinuation;
+  continuation?: import('../continuationLayout.js').VolumeContinuation;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;

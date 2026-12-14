@@ -583,21 +583,13 @@ impl Checkpoint {
                 resource: target.output(binding).unwrap().as_entire_binding(),
             })
             .collect();
-        if let Some(buffer) = &target.reflected_radiance {
-            entries.push(wgpu::BindGroupEntry {
-                binding: REFLECTED_RADIANCE_BINDING,
-                resource: buffer.as_entire_binding(),
-            });
-        }
-        if let Some(buffer) = &target.pixel_list {
-            entries.push(wgpu::BindGroupEntry {
-                binding: PIXEL_LIST_BINDING,
-                resource: buffer.as_entire_binding(),
-            });
-        }
-        if let Some(cache) = &target.radiance_cache {
-            entries.extend(cache.entries());
-        }
+        continuation::append_outputs(
+            &mut entries,
+            &target.continuation,
+            &target.radiance_cache,
+            &target.reflected_radiance,
+            &target.pixel_list,
+        );
         entries.extend(resources.entries(&flag));
         let pipeline = target.pipeline.as_ref().unwrap_or(&scene.pipeline);
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -379,6 +379,18 @@ pub mod radiance_cache {
     pub const CELL_BYTES: usize = 48;
     pub const UPDATE_WORKGROUP_SIZE: usize = 64;
 }
+pub(crate) mod continuation {
+    pub const TARGET_PACKET: usize = 5;
+    pub const BOX: usize = 64;
+    pub const COMPACT: usize = 128;
+    pub const COUNT: usize = 256;
+    pub const BINDING: usize = 15;
+    pub const BYTES: usize = 67108768;
+    pub const ARGS: usize = 12;
+    pub const CAPACITY: usize = 524287;
+    pub const EDGE: usize = 8;
+    pub const GUARDED_HEIGHT: usize = 4;
+}
 pub mod group {
     pub const SCENE: usize = 0;
     pub const TEXTURES: usize = 1;

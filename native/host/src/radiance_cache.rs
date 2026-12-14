@@ -334,3 +334,19 @@ impl TargetCache {
         gpu.queue.submit([encoder.finish()]);
     }
 }
+
+impl GpuScene {
+    pub(super) fn bevel_samples(&self, quality: u32, settings: &settings::RenderSettings) -> u32 {
+        if quality & 1 != 0
+            && self
+                .scene
+                .native_layout
+                .as_ref()
+                .is_some_and(|layout| layout.bevel)
+        {
+            settings.bevel_samples.clamp(1, 32)
+        } else {
+            0
+        }
+    }
+}

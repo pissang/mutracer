@@ -85,6 +85,7 @@ mod test_support;
 mod texture_budget;
 #[rustfmt::skip]
 pub mod layout;
+mod continuation;
 mod material_properties;
 mod native_completion;
 mod postprocess;
@@ -878,6 +879,7 @@ impl SampleTargets {
 }
 
 struct Target {
+    continuation: Option<continuation::Queue>,
     radiance_cache: Option<radiance_cache::TargetCache>,
     sample_targets: Option<SampleTargets>,
     /// `[count, x | y << 16 ...]`, bottom row first, when the target dispatches
@@ -1328,6 +1330,7 @@ impl GpuScene {
                 .filter_map(|id| buffers.remove(&id).map(|b| (id, b)))
                 .collect();
             Some(Target {
+                continuation: None,
                 radiance_cache: None,
                 sample_targets: None,
                 pixel_list: None,
@@ -1400,7 +1403,7 @@ impl GpuScene {
     }
     fn sampling_group_rows(&self, target: &Target) -> u32 {
         let height = if target.query_guard.is_some() {
-            4
+            layout::continuation::GUARDED_HEIGHT as u32
         } else {
             target.workgroup_size
         };
@@ -1500,8 +1503,8 @@ impl GpuScene {
             display::Metadata::from_trace(&self.display_trace).opaque_background(),
         )
     }
-    fn supports_radiance_cache(&self, reflected: bool, compact: bool) -> bool {
-        let storage = self.scene.bind_groups.iter().flat_map(|group| &group.layout)
+    fn storage_count(&self, reflected: bool, compact: bool) -> usize {
+        self.scene.bind_groups.iter().flat_map(|group| &group.layout)
             .filter(|entry| matches!(entry.ty, wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { .. }, ..
             }))
@@ -1511,8 +1514,10 @@ impl GpuScene {
             // diagnostic guard window when that variant is active in tests.
             + usize::from(self.hardware.is_some())
             + usize::from(self.query_guard.is_some())
-            + usize::from(cfg!(test) && self.query_guard.is_some());
-        radiance_cache::fits(&self.gpu.device, storage)
+            + usize::from(cfg!(test) && self.query_guard.is_some())
+    }
+    fn supports_radiance_cache(&self, reflected: bool, compact: bool) -> bool {
+        radiance_cache::fits(&self.gpu.device, self.storage_count(reflected, compact))
     }
 
     /// Builds a render target from its AOT packet, reusing `previous` buffers of
@@ -1611,33 +1616,16 @@ impl GpuScene {
             if packet.shader.is_none() || caustic_packet.is_some() {
                 return Err("Compact pixel dispatch needs a target shader without caustics".into());
             }
-            target_scene.bind_groups[layout::group::OUTPUT].layout.push(
-                wgpu::BindGroupLayoutEntry {
-                    binding: PIXEL_LIST_BINDING,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            );
+            target_scene.bind_groups[layout::group::OUTPUT]
+                .layout
+                .push(storage_layout(PIXEL_LIST_BINDING, true));
         }
         if packet.capture_reflections {
-            target_scene.bind_groups[layout::group::OUTPUT].layout.push(
-                wgpu::BindGroupLayoutEntry {
-                    binding: REFLECTED_RADIANCE_BINDING,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: false },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-            );
+            target_scene.bind_groups[layout::group::OUTPUT]
+                .layout
+                .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
         }
+        let queued = continuation::extend(&mut target_scene, packet.volume);
         let (pipeline, layouts, aov_shader, aov_pipelines, query_guard) = match packet.shader {
             Some(source) => {
                 let source = if radiance_cache.is_some() {
@@ -1677,6 +1665,14 @@ impl GpuScene {
                 self.query_guard.clone(),
             ),
         };
+        let mut previous = previous;
+        let continuation = continuation::prepare(
+            device,
+            queued,
+            packet.volume,
+            query_guard.as_ref(),
+            &mut previous,
+        )?;
         let pixels = size[0] as u64 * size[1] as u64;
         let (mut reusable, mut frame_inputs) = previous
             .map(|t| (t.buffers, t.frame_inputs))
@@ -1781,21 +1777,13 @@ impl GpuScene {
                 })
                 .collect();
             if index == layout::group::OUTPUT {
-                if let Some(cache) = &radiance_cache {
-                    entries.extend(cache.entries());
-                }
-                if let Some(buffer) = &reflected_radiance {
-                    entries.push(wgpu::BindGroupEntry {
-                        binding: REFLECTED_RADIANCE_BINDING,
-                        resource: buffer.as_entire_binding(),
-                    });
-                }
-                if let Some(buffer) = &pixel_list {
-                    entries.push(wgpu::BindGroupEntry {
-                        binding: PIXEL_LIST_BINDING,
-                        resource: buffer.as_entire_binding(),
-                    });
-                }
+                continuation::append_outputs(
+                    &mut entries,
+                    &continuation,
+                    &radiance_cache,
+                    &reflected_radiance,
+                    &pixel_list,
+                );
                 if let Some(check) = caustics.as_ref().and_then(|c| c.query_check.as_ref()) {
                     entries.extend(check.entries());
                 } else if let Some(guard) = &query_guard {
@@ -1850,6 +1838,7 @@ impl GpuScene {
             caustics.is_some(),
         );
         Ok(Target {
+            continuation,
             radiance_cache,
             sample_targets: None,
             pixel_list,

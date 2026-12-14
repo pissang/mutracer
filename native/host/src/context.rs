@@ -442,29 +442,19 @@ pub(crate) fn set_target(
         let scene = ready(source)?;
         let cache = options.radiance_cache.samples != 0
             && scene.supports_radiance_cache(capture_reflections, options.pixel_list);
-        let bevel_samples = if quality & 1 != 0
-            && scene
-                .scene
-                .native_layout
-                .as_ref()
-                .is_some_and(|layout| layout.bevel)
-        {
-            settings.bevel_samples.clamp(1, 32)
-        } else {
-            0
-        };
+        let bevel_samples = scene.bevel_samples(quality, settings);
+        let volume = continuation::request(scene, &options, capture_reflections);
         Ok((
             scene.retained.as_ref().ok_or("No retained scene")?.clone(),
             scene.hwrt_shader,
             loss,
             publication,
             current.publication.clone(),
-            cache,
-            bevel_samples,
+            cache.then_some(bevel_samples),
+            volume,
         ))
     })?;
-    let (retained, hardware, loss, scene_publication, target_publication, cache, bevel_samples) =
-        snapshot;
+    let (retained, hardware, loss, scene_publication, target_publication, cache, volume) = snapshot;
     // Both the target packet and its packed sample sequence wait for the shared
     // AOT thread. Keep the registry free for other contexts' render/poll/cancel.
     let packet = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -480,12 +470,13 @@ pub(crate) fn set_target(
                 false,
                 capture_reflections,
                 options.center_material,
-                cache,
+                cache.is_some(),
                 options.window,
+                volume,
             )
             .and_then(|packet| {
                 let cache = cache
-                    .then(|| -> Result<_> {
+                    .map(|bevel_samples| -> Result<_> {
                         Ok(radiance_cache::Request {
                             options: options.radiance_cache,
                             bevel_samples,

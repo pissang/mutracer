@@ -1,0 +1,175 @@
+//! Request a retained target and decode its specialized resources.
+use super::*;
+impl PreparedState {
+    pub(crate) fn target(
+        &self,
+        settings: &settings::RenderSettings,
+        size: [u32; 2],
+        quality: u32,
+        alpha_blend_strategy: u32,
+        hardware: bool,
+        camera: &[u8],
+        loss: &crate::device_loss::DeviceLossNotifier,
+        frame_inputs: bool,
+    ) -> Result<TargetPacket> {
+        self.target_with_reflections(
+            settings,
+            size,
+            quality,
+            alpha_blend_strategy,
+            hardware,
+            camera,
+            loss,
+            frame_inputs,
+            false,
+            false,
+            false,
+            None,
+            0,
+        )
+    }
+    pub(crate) fn target_with_reflections(
+        &self,
+        settings: &settings::RenderSettings,
+        size: [u32; 2],
+        quality: u32,
+        alpha_blend_strategy: u32,
+        hardware: bool,
+        camera: &[u8],
+        loss: &crate::device_loss::DeviceLossNotifier,
+        frame_inputs: bool,
+        capture_reflections: bool,
+        center_material: bool,
+        radiance_cache: bool,
+        window: Option<crate::api::RenderWindow>,
+        volume_request: usize,
+    ) -> Result<TargetPacket> {
+        if camera.len() != cam::WORDS * WORD_BYTES {
+            return Err("Camera descriptor must contain exactly 128 bytes".into());
+        }
+        validate_camera(&Words(camera), 0)?;
+        // The descriptor limits of a scene of this size.
+        if !crate::image_limits::valid(size) || quality > 3 || alpha_blend_strategy > 1 {
+            return Err(fail(
+                Status::InvalidArgument,
+                "Invalid render target size, quality or alpha strategy",
+            ));
+        }
+        let mut variants = if frame_inputs { 31 } else { 15 };
+        if radiance_cache {
+            variants |= layout::radiance_cache::TARGET_VARIANT as u32;
+        }
+        let mut input = settings.wire(variants | volume_request as u32)?;
+        let shader = if hardware {
+            res::HWRT_SHADER
+        } else {
+            res::SOFTWARE_SHADER
+        } as u32;
+        input.extend_from_slice(bytemuck::cast_slice(&[
+            size[0],
+            size[1],
+            quality,
+            shader,
+            1,
+            alpha_blend_strategy,
+            u32::from(capture_reflections),
+            u32::from(center_material),
+        ]));
+        input.extend_from_slice(camera);
+        if let Some(window) = window {
+            input.extend_from_slice(bytemuck::cast_slice(&window.raster));
+        }
+        let state = self.clone();
+        let packet = runtime::call_with_loss(loss, move || {
+            native_step(mt_core_scene_target, &input, state.token)
+        })?;
+        if packet.len() < 16 {
+            return Err("Invalid native render target header".into());
+        }
+        let w = Words(&packet);
+        let (shader, camera, trace) = (w.u(1), w.u(2), w.u(3));
+        let extended = w.u(0) == crate::layout::version::TARGET_PACKET;
+        let specialized = w.u(0) == layout::continuation::TARGET_PACKET;
+        let header = if extended {
+            32
+        } else if specialized {
+            20
+        } else if w.u(0) == 1 {
+            16
+        } else {
+            return Err("Unexpected native render target version".into());
+        };
+        if packet.len() < header {
+            return Err("Invalid native render target header".into());
+        }
+        let volume = if specialized {
+            if volume_request == 0 || w.u(4) != volume_request || shader == 0 || !hardware {
+                return Err("Unexpected volume target specialization".into());
+            }
+            volume_request
+        } else {
+            0
+        };
+        let extra = if extended {
+            w.u(4) + w.u(5) + w.u(6) + w.u(7)
+        } else {
+            0
+        };
+        if camera != if window.is_some() { 160 } else { 144 }
+            || !valid_trace_size(trace)
+            || packet.len() != header + camera + trace + shader + extra
+        {
+            return Err("Invalid native render target packet".into());
+        }
+        let caustics = if extended {
+            let base = header + camera + trace + shader;
+            let meta = w.u(4);
+            let distribution = w.u(5);
+            let lighting = w.u(6);
+            let uniform = w.u(7);
+            let metadata: crate::caustics::Metadata =
+                serde_json::from_slice(&packet[base..base + meta])?;
+            if ![1, 2, 4, 8].contains(&metadata.workgroup_size) {
+                return Err("Invalid caustic workgroup size".into());
+            }
+            Some(crate::caustics::Packet {
+                metadata,
+                distribution: packet[base + meta..base + meta + distribution].to_vec(),
+                lighting: packet[base + meta + distribution..base + meta + distribution + lighting]
+                    .to_vec(),
+                uniform: packet[base + meta + distribution + lighting
+                    ..base + meta + distribution + lighting + uniform]
+                    .to_vec(),
+            })
+        } else {
+            None
+        };
+        let camera_bytes = packet[header..header + camera].to_vec();
+        if !camera_bytes
+            .chunks_exact(4)
+            .all(|b| f32::from_le_bytes(b.try_into().unwrap()).is_finite())
+        {
+            return Err("Camera produces non-finite GPU parameters".into());
+        }
+        let trace_bytes = packet[header + camera..header + camera + trace].to_vec();
+        let word = |at: usize| -> [u8; 4] { trace_bytes[at..at + 4].try_into().unwrap() };
+        let seed = u32::from_le_bytes(word(layout::ray_uniform::SEQUENCE_SEED));
+        let bounces = i32::from_le_bytes(word(layout::ray_uniform::BOUNCES)) as f32;
+        let frames = runtime::frames_with_loss(loss, bounces, seed)?;
+        Ok(TargetPacket {
+            volume,
+            caustics,
+            capture_reflections,
+            camera: camera_bytes,
+            trace: trace_bytes,
+            frames,
+            shader: (shader > 0)
+                .then(|| {
+                    String::from_utf8(
+                        packet[header + camera + trace..header + camera + trace + shader].to_vec(),
+                    )
+                })
+                .transpose()?,
+        })
+    }
+}

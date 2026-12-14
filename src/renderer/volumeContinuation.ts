@@ -1,19 +1,8 @@
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
-export type VolumeContinuation = 'compact' | 'count';
-export const CONTINUATION_BINDING = 15;
-// The producer and both dispatch stages bind the same header. The runtime
-// array starts on the next 16-byte boundary; reflection checks that offset.
-export const queueHeaderFields = /* wgsl */ `
-  count: atomic<u32>, resume: u32, attempted: u32,
-  medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,`;
-export const CONTINUATION_HEADER_BYTES = 32;
-export const CONTINUATION_BYTES = 128;
-const argsBytes = 3 * Uint32Array.BYTES_PER_ELEMENT;
-const budget = 64 * 1024 * 1024;
-export const continuationCapacity = Math.floor((budget - CONTINUATION_HEADER_BYTES - argsBytes) / CONTINUATION_BYTES);
-const bufferBytes = CONTINUATION_HEADER_BYTES + CONTINUATION_BYTES * continuationCapacity;
+import {argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
+export {CONTINUATION_BINDING, CONTINUATION_HEADER_BYTES, CONTINUATION_BYTES, continuationCapacity, type VolumeContinuation} from './continuationLayout.js';
 
 // Fixed per pass. The other inputs are part of the trace variant signature.
 // The atlas trace binds four scene buffers, analytic lights and four outputs.
@@ -27,26 +16,7 @@ export function continuationMode(requested: VolumeContinuation | undefined, limi
 }
 
 function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer) {
-  const lanes = edge * edge;
-  const module = device.createShaderModule({label: 'Volume continuation dispatch', code: /* wgsl */ `
-    struct Header { ${queueHeaderFields} }
-    @group(0) @binding(0) var<storage, read_write> q: Header;
-    @group(0) @binding(1) var<storage, read_write> args: array<u32>;
-    @compute @workgroup_size(1) fn reset() {
-      atomicStore(&q.count, 0u);
-      q.resume = 0u;
-      atomicStore(&q.medium, 0u);
-      atomicStore(&q.other, 0u);
-      atomicStore(&q.resumed, 0u);
-    }
-    @compute @workgroup_size(1) fn prepare() {
-      q.attempted = atomicLoad(&q.count);
-      let valid = min(q.attempted, ${continuationCapacity}u);
-      atomicStore(&q.count, valid);
-      q.resume = 1u;
-      args[0] = (valid + ${lanes - 1}u) / ${lanes}u;
-      args[1] = 1; args[2] = 1;
-    }`});
+  const module = device.createShaderModule({label: 'Volume continuation dispatch', code: continuationDispatch(edge)});
   function stage(entryPoint: string, buffers: GPUBuffer[]) {
     const pipeline = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint}});
     const group = device.createBindGroup({
