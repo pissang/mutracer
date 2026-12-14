@@ -17,7 +17,7 @@ import {createSampleLightWgsl} from './chunks/sampleLight.wgsl.js';
 import uv from './chunks/uvProjection.wgsl.js';
 import {volumeExtinctionWgsl} from './chunks/volume.wgsl.js';
 import {causticFogWgsl, causticPartitionWGSL} from './chunks/caustics.wgsl.js';
-import {wgpuShaderPreamble} from '../wgpuShaderSource.js';
+import {wgpuShaderPreamble, volumeShaderMode} from '../wgpuShaderSource.js';
 import {WGPU_SCENE_FEATURE_BITS} from '../WGPUSceneFeatures.js';
 
 export const CAUSTIC_UNIFORM_BYTES = 112;
@@ -83,7 +83,7 @@ ${background.replace(
       {USE_BACKGROUND: 1, USE_BACKGROUND_MAP: 2, USE_GROUNDED_BACKGROUND: 4}[name]
     }) != 0)`
 )}
-${causticPartitionWGSL(false, false)}${hasVolumes ? volumeExtinctionWgsl + causticFogWgsl : ''}
+${causticPartitionWGSL(false, false)}${hasVolumes ? volumeExtinctionWgsl(volumeShaderMode(constants)) + causticFogWgsl : ''}
 ${adjoint}
   struct CausticLightUniform {
     casterSphere: vec4f,

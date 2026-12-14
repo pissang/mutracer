@@ -18,7 +18,7 @@ function volumeTransform(z: number, end: number) {
 // the tracking floor. The camera query skips a null sheet at z = 2 and stops
 // at a null sheet at z = 1 that is not camera coverage; it must start from no
 // source triangle and test single-sided faces.
-const wgsl = /* wgsl */ `
+const prelude = /* wgsl */ `
 const INF = 1e30;
 struct Ray {o: vec3f, d: vec3f, tMin: f32}
 struct RayTraceAuxiliary {albedo: vec3f, normal: vec3f, isBlank: bool}
@@ -28,7 +28,11 @@ struct VolumeRecord {
 }
 struct Scene {lightsCount: i32, volumeCount: i32, volumeRecords: array<VolumeRecord, 2>}
 var<private> rtUniform: Scene;
-fn hashedSample(tag: u32) -> f32 { return 0.5; }
+var<private> draws: u32;
+fn hashedSample(tag: u32) -> f32 {
+  draws = draws * 10u + select(9u, 1u, tag == 0xf091u);
+  return 0.5;
+}
 fn volumeNoiseMask(p: vec3f, size: vec4f, offset: vec4f, softness: f32, warp: f32) -> f32 {
   return select(0.0, 1.0, p.z < offset.z);
 }
@@ -63,7 +67,7 @@ const analyticLights = array(Light(6, vec3f(1,0,0), .5), Light(9, vec3f(0,1,0), 
 const SPECTRAL = false;
 const BOUNCE_STRIDE = 4u;
 fn bounceDim(i: u32) -> u32 { return i; }
-fn sample1D(i: u32) -> f32 { return 0.5; }
+fn sample1D(i: u32) -> f32 { draws = draws * 10u + i; return 0.5; }
 fn bsdfMISWeight(a: f32, b: f32) -> f32 { return 1.0; }
 fn sampling_spectral_rgb_filter(rgb: vec3f, channel: i32) -> vec3f { return rgb; }
 fn intersectLight(ray: Ray, light: Light, sample: ptr<function, LightSampleRec>) -> f32 {
@@ -72,11 +76,13 @@ fn intersectLight(ray: Ray, light: Light, sample: ptr<function, LightSampleRec>)
 }
 ${analyticHitsWgsl(false)}
 fn makeRay(o: vec3f, d: vec3f) -> Ray { return Ray(o, d, 0.0); }
-${createVolumeMediumWgsl(true)}
+@group(0) @binding(0) var<storage, read_write> output: array<vec4f>;`;
+
+const wgsl = prelude + /* wgsl */ `
+${createVolumeMediumWgsl('tracking')}
 ${causticFogWgsl}
-${createVolumeFlightWgsl(true)}
+${createVolumeFlightWgsl('tracking')}
 ${createVolumePrimaryWgsl(4)}
-@group(0) @binding(0) var<storage, read_write> output: array<vec4f>;
 @compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
   let ray = Ray(vec3f(0,0,3), vec3f(0,0,-1), 0.0);
   var v: VolumeRecord;
@@ -167,7 +173,70 @@ ${createVolumePrimaryWgsl(4)}
   output[id.x] = vec4f(aux.albedo, aux.normal.z);
 }`;
 
+// Compare fresh rays against the retained general path. The continuation
+// deliberately receives the original camera span, which it must discard.
+function boxCases(single: boolean) {
+  const mode = single ? 'singleBox' : 'analytic';
+  return prelude + createVolumeMediumWgsl(mode) + createVolumeFlightWgsl(mode) + /* wgsl */ `
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let test = id.x / 2u;
+  var v: VolumeRecord;
+  v.worldToLocal = ${volumeTransform(2, 4)};
+  v.params.x = select(log(2.0), 1e-12, test == 6u);
+  v.colorAnisotropy = vec4f(0.25, 0.5, 0.75, 0.2);
+  rtUniform.volumeRecords[0] = v;
+  rtUniform.volumeCount = 1;
+  var ray = makeRay(vec3f(4, 0, 0), vec3f(0, 0, 1));
+  var maximum = 5.0;
+  if (test == 1u) { ray.o.x = 4.001; }
+  if (test == 2u) { maximum = 2.0; }
+  if (test == 3u) { maximum = 2.5; }
+  if (test == 7u) {
+    rtUniform.volumeRecords[0].worldToLocal = ${volumeTransform(8192 + 8.984375, 8192 + 9.03125)};
+    rtUniform.volumeRecords[0].params.x = 64.0;
+    ray.o.z = 8192.0; maximum = 9.0;
+  }
+  var aux = RayTraceAuxiliary(vec3f(1.0), vec3f(0, 1, 0), true);
+  ${single ? `let span = volumeBoxInterval(ray, maximum);
+  volumeGuides(span, exp(-volumeBoxDepth(span)), &aux);` : 'volumeGuides(ray, maximum, &aux);'}
+  if (id.x % 2u == 0u) {
+    output[id.x] = vec4f(aux.albedo.r, aux.normal.y, f32(aux.isBlank), volumeTransmittance(ray, maximum));
+    return;
+  }
+  var path: Path; path.fromEye = true; path.ray = ray;
+  var si: SurfaceInteraction; si.hit = true; si.rayT = maximum;
+  si.volumeSuppressed = test == 4u;
+  si.mediumType = i32(test == 5u);
+  let resample = test == 8u;
+  if (resample) { path.ray.tMin = 3.5; }
+  let winner = sampleVolumeEvent(&path, &si, resample${single ? ', !resample, span' : ''});
+  output[id.x] = vec4f(f32(winner), f32(draws), path.ray.o.z - ray.o.z, aux.albedo.b);
+}`;
+}
+
+async function checkSingleBox() {
+  const reference = await runVolumeShader(18, boxCases(false));
+  const fast = await runVolumeShader(18, boxCases(true));
+  const check = (index: number, expected: number) => {
+    if (!Number.isFinite(fast[index]) || Math.abs(fast[index] - expected) > 1e-5) {
+      throw Error(`box result ${index}: expected ${expected}, got ${fast[index]}`);
+    }
+  };
+  reference.forEach((value, index) => check(index, value));
+  // Parallel face, outside, clipped, short, suppressed, inside material,
+  // positive density rounding Tr to one, translated thin slab, alpha skip.
+  [.25, 1, 1, Math.SQRT1_2, .25, .25, 1, Math.exp(-1), .25].forEach((tr, i) => {
+    check(i * 8, tr + (1 - tr) * .25);
+    check(i * 8 + 1, tr);
+    check(i * 8 + 2, +(i === 1 || i === 2));
+    check(i * 8 + 3, tr);
+  });
+  [3, 0, 0, 3, 0, 0, 3, 3, 31].forEach((draws, i) => check(i * 8 + 5, draws));
+  check(4, 0); check(6, 3); check(8 * 8 + 4, -1);
+}
+
 export async function checkVolumeTransport() {
+  await checkSingleBox();
   const {maxError} = await checkVolumeNoiseValues();
   const values = await runVolumeShader(10, wgsl);
   const expected = [3 + Math.LN2 / 100, 0, 0, 0, 10, 1, 0, 0,

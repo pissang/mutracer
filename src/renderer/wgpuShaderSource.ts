@@ -77,11 +77,15 @@ export function wgpuShaderPreamble(constants: Record<string, boolean | number>, 
   }).join('\n');
   return `\n${defineCode}\n${constantsCode}\n`;
 }
+export function volumeShaderMode(constants: Record<string, boolean | number>) {
+  return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
+}
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;
   const source = rayTraceCompute({
     ...features,
     hasVolumes: Boolean(constants.HAS_VOLUMES),
+    volumeMode: volumeShaderMode(constants),
     spectral: bake ? Boolean(constants.SPECTRAL) : undefined,
     samplingPattern: bake ? Number(constants.SAMPLING_PATTERN) : undefined,
     sceneCapabilities: bake && constants.SCENE_CAPABILITIES !== undefined ? Number(constants.SCENE_CAPABILITIES) : undefined,
@@ -90,4 +94,22 @@ export function wgpuShaderSource(constants: Record<string, boolean | number>, fe
   }, sceneIntersections, pathDiagnostic, inputHooks);
   return (features.independentTextures ? 'enable wgpu_binding_array;\n' : '') + wgpuShaderPreamble(constants, bake, features.runtimeVertexLayout) +
     (features.runtimeVertexLayout ? runtimeVertexLayoutSource(source) : source);
+}
+
+export function shaderSourceLineCount(source: string) {
+  let lines = 1;
+  for (let offset = source.indexOf('\n'); offset >= 0;
+    offset = source.indexOf('\n', offset + 1)) {
+    lines++;
+  }
+  return lines;
+}
+
+/** Fast diagnostic fingerprint; cache implementations use their own hashes. */
+export function shaderSourceFingerprint(source: string) {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < source.length; index++) {
+    hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
 }

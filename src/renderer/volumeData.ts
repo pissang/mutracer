@@ -1,9 +1,8 @@
-import {packVolumeBox} from './volumeBox.js';
+import {packVolumeBox, VOLUME_FLOATS, type PackedVolumes} from './volumeBox.js';
 import {create, invert} from '../math/mat4.js';
 import {MAX_VOLUMES, type SceneVolume} from '../scene/SceneVolume.js';
 
-export const VOLUME_FLOATS = 36;
-export interface PackedVolumes {count: number; hasNoise: boolean; data: Float32Array;}
+export {VOLUME_FLOATS, type PackedVolumes} from './volumeBox.js';
 
 /** Resolve and validate once, before committing any external scene edits. */
 export function packVolumes(volumes: readonly SceneVolume[] = []): PackedVolumes {

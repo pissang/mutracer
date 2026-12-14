@@ -58,9 +58,9 @@ import {
   type MaterialTextureSelection
 } from './wgpuBindless.js';
 import {wgpuMaterialConstants} from './wgpuMaterialConstants.js';
-import {wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
+import {shaderSourceFingerprint, shaderSourceLineCount, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
 import {packWgpuVertexLayout} from './wgpuVertexLayout.js';
-import {makeRayTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
+import {makeRayTraceUniform, withAnalyticVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
 import {constants} from './textureData.js';
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
 import {normalizeBounces, MAX_PATH_EVENTS_WGPU} from './pathLimits.js';
@@ -265,23 +265,7 @@ function shaderCompilationNow() {
   return typeof performance === 'undefined' ? Date.now() : performance.now();
 }
 
-function shaderSourceLineCount(source: string) {
-  let lines = 1;
-  for (let offset = source.indexOf('\n'); offset >= 0;
-    offset = source.indexOf('\n', offset + 1)) {
-    lines++;
-  }
-  return lines;
-}
-
-/** Fast diagnostic fingerprint; cache implementations use their own hashes. */
-export function shaderSourceFingerprint(source: string) {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < source.length; index++) {
-    hash = Math.imul(hash ^ source.charCodeAt(index), 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
+export {shaderSourceFingerprint} from './wgpuShaderSource.js';
 
 export function isWebGPUPipelineSpecializationFailure(...errors: unknown[]) {
   return errors.some((error) =>
@@ -432,7 +416,8 @@ class WGPURayTracePass {
   };
   /** The universal editing variant reads vertex layouts from the uniform on the measured
    * backends, so it survives displacement and generated-tangent layout changes. */
-  private _rtUniform = makeRayTraceUniform(['d3d12', 'metal'].includes(graphCompilerBackend()));
+  private readonly _runtimeVertexLayout = ['d3d12', 'metal'].includes(graphCompilerBackend());
+  private _rtUniform = makeRayTraceUniform(this._runtimeVertexLayout);
   private _lobeVariantFirst = graphCompilerBackend() === 'd3d12';
   private _mapInfoUniform!: GPUBuffer;
   private _attributeData?: Uint32Array;
@@ -2207,7 +2192,7 @@ class WGPURayTracePass {
     const target = this._activeTarget;
     const option = this._radianceCacheOption;
     let cache: RadianceCacheTable | undefined;
-    if (option && radianceCacheFits(this._device.limits, !!this._bindless, this._captureReflections)) {
+    if (option && !this._constants.HAS_VOLUMES && radianceCacheFits(this._device.limits, !!this._bindless, this._captureReflections)) {
       const views = this._rtUniform.views;
       const photons = this._causticSettings?.photonMapping;
       const initialRadius = this._photonMapping && typeof photons === 'object' ? photons.initialRadius : undefined;
@@ -2230,7 +2215,7 @@ class WGPURayTracePass {
 
   private _setCaustics(settings?: import('../Render.js').CausticSettings) {
     this._causticSettings = settings;
-    const transport = researchTransport()?.configure(this, 'webgpu');
+    const transport = researchTransport()?.configure(this, 'webgpu', !!this._constants?.HAS_VOLUMES);
     if (!!transport?.enabled !== !!this._transport?.enabled) this._needsUpdateLightSamplingData = true;
     this._transport = transport;
     this._causticGraphFlags = !!(settings?.lightTracing || settings?.photonMapping) && this._visibleMeshes().some(mesh => mesh.materials.some(material => graphAffectsCausticCaster(material as OpenPBRMaterial, this._graphTerminals)));
@@ -2551,6 +2536,17 @@ class WGPURayTracePass {
     this._maxTextureArrayBytes = next;
     this._needsUpdateMeshData = true;
     return true;
+  }
+
+  // Internal web transport entry point. Scene volumes remain disconnected from the public API.
+  setAnalyticVolumes(volumes: import('./volumeBox.js').PackedVolumes) {
+    const next = withAnalyticVolumes(this._rtUniform, volumes, this._constants, this._runtimeVertexLayout);
+    if (next.buffer.byteLength !== this._rtUniform.buffer.byteLength) {
+      this._uniforms.rtUniform.destroy();
+      this._uniforms.rtUniform = this._uniformBuffer(next.buffer.byteLength);
+    }
+    this._rtUniform = next;
+    this.invalidateRadianceCache();
   }
 
   setBackground(background?: SceneBackground) {

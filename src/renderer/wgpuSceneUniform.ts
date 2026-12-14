@@ -1,4 +1,4 @@
-import {BOX_RECORD_FLOATS} from './volumeBox.js';
+import {BOX_RECORD_FLOATS, VOLUME_FLOATS, isSingleVolumeBox, type PackedVolumes} from './volumeBox.js';
 import {MAX_VOLUMES} from '../scene/SceneVolume.js';
 import {matrixStorage} from '../math/storage.js';
 import type {ReadonlyMathArray} from '../math/types.js';
@@ -87,6 +87,33 @@ export function makeVolumeTraceUniform() {
     volumeCount: new Int32Array(uniform.buffer, TRACE_BASE_BYTES, 1),
     volumeRecords: new Float32Array(uniform.buffer, offset, records)
   }};
+}
+
+// The browser's compact analytic table and editing vertex layout both start
+// after the common prefix. Only one extension can be bound at a time.
+export function withAnalyticVolumes(previous: ReturnType<typeof makeRayTraceUniform>, volumes: PackedVolumes,
+  constants: Record<string, boolean | number>, runtimeVertexLayout: boolean) {
+  const {count, hasNoise, data} = volumes;
+  // The compact table carries only the analytic prefix. Tracking requires
+  // full records, so never silently discard density masks.
+  if (hasNoise) throw new RangeError('Analytic volumes cannot represent noise or edge fade.');
+  const fog = count ? makeVolumeTraceUniform() : undefined;
+  const next = fog ? {...fog, vertexLayout: undefined} : makeRayTraceUniform(runtimeVertexLayout);
+  new Uint8Array(next.buffer, 0, TRACE_BASE_BYTES).set(new Uint8Array(previous.buffer, 0, TRACE_BASE_BYTES));
+  // The unbaked module key includes constant names. Omit inactive flags so
+  // all three source variants have distinct keys even without their values.
+  delete constants.HAS_VOLUMES;
+  delete constants.SINGLE_VOLUME_BOX;
+  if (fog) {
+    fog.views.volumeCount[0] = count;
+    for (let i = 0; i < count; i++) {
+      const start = i * VOLUME_FLOATS;
+      fog.views.volumeRecords.set(data.subarray(start, start + BOX_RECORD_FLOATS), i * BOX_RECORD_FLOATS);
+    }
+    constants.HAS_VOLUMES = true;
+    if (isSingleVolumeBox(volumes)) constants.SINGLE_VOLUME_BOX = true;
+  }
+  return next;
 }
 
 export function packWgpuAnalyticLights(
