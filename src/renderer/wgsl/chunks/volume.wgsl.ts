@@ -1,3 +1,4 @@
+import * as tail from './continuation.wgsl.js';
 import {VOLUME_GUIDE_TR_FLOOR} from '../../volumeTracking.js';
 import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
@@ -272,7 +273,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 }
 `; }
 
-export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false) {
+export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../volumeContinuation.js').VolumeContinuation) {
   const singleBox = mode === 'singleBox';
   const spanArgument = singleBox ? ', cameraSpan' : '';
   const bindings: PrefixBindings = {
@@ -302,7 +303,7 @@ ${radianceOutputs ? '  resetRadianceSplit();\n' : ''}  let originalPath = path;
   var depth = 0; var event = 0; var query = false; var resample = false;
   var skipVolume = false; var first = true;
   var isOpaque = false;
-  let bounceLimit = max(rtUniform.bounces, 0);
+${continuation ? tail.restore + '\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
   let limit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
 ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
   if (spActive && spChannel > 1 && spCompleted[spSlot].ready) { return spReplay(spSlot, outAux); }
@@ -383,7 +384,7 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && event > 0 && ma.transmission
       }
       event++;
     }
-${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort) {
+${sharePrefix ? '    spResume = false;\n' : ''}${continuation ? tail.enqueue(continuation) + '\n' : ''}    if (path.abort) {
 ${radianceOutputs ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      let result = vec4f(path.li, path.alpha);
       if (!split || coverage <= 0.0) { return ${sharePrefix ? 'spFinish(spSlot, result, *outAux)' : 'result'}; }
       if (front) {
@@ -405,7 +406,7 @@ ${radianceOutputs ? '      resetRadianceSplit();\n' : ''}      *outAux = origina
 }
 fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
-  volumePrimary(ray, &si, &ma);
+${continuation ? tail.primary + '\n' : ''}  volumePrimary(ray, &si, &ma);
   if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
 ${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
     (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
@@ -420,8 +421,11 @@ ${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType =
   }
   var maximum = INF;
   if (si.hit) { maximum = si.rayT; }
-  let originalAux = *outAux;
-${singleBox ? /* wgsl */ `  let cameraSpan = volumeBoxInterval(ray, maximum);
+${continuation ? `  cameraSpan = volumeBoxInterval(ray, maximum);
+  guideTr = exp(-volumeBoxDepth(cameraSpan));
+  }
+` : ''}  let originalAux = *outAux;
+${continuation ? '' : singleBox ? /* wgsl */ `  let cameraSpan = volumeBoxInterval(ray, maximum);
   let guideTr = exp(-volumeBoxDepth(cameraSpan));` : `  let guideTr = ${mode === 'tracking' ? 'select(1.0, 0.0, volumeHasDensity(ray, maximum))' : 'volumeTransmittance(ray, maximum)'};`}
   // Rough surfaces/glass already have a stable fallback. Coverage paths and
   // metals that blend in their reflected guide need their ordinary
@@ -429,7 +433,10 @@ ${singleBox ? /* wgsl */ `  let cameraSpan = volumeBoxInterval(ray, maximum);
   // volumes applies the same metal guide blend as the surface integrator.
   let replayGuides = guideTr < 1.0 && si.hit && !si.albedoSampled &&
     (ma.alpha < 1.0 || metalGuideWeight(ma.specularRoughness, ma.baseMetalness) > 0.0);
-  let wavelengthSample = sample1D(CAMERA_WAVELENGTH);
+${continuation ? `
+  canSuspend = queue.resume == 0u && !replayGuides;
+  primaryTr = guideTr; primaryAlbedo = originalAux.albedo; primaryNormal = originalAux.normal;
+` : ''}  let wavelengthSample = sample1D(CAMERA_WAVELENGTH);
   let rng = s0; let counter = hashedCounter;
   let single = rtUniform.dispersionWavelengths == 1;
   let dispersive = si.hit && ma.transmissionWeight > 0.001 && ma.transmissionDispersionScale > 0.001;

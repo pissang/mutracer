@@ -1,0 +1,122 @@
+import {compactRayTrace, gpu, rayTrace, tokens} from './shaderSourceFormattingFixture';
+import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import {makeShaderDataDefinitions} from 'webgpu-utils';
+import {samplingPatternCode} from '../../src/renderer/sampling';
+import {WORKGROUP_SIZE} from '../../src/renderer/wgsl/rayTrace.compute';
+import {declarations} from '../../src/renderer/wgsl/chunks/continuation.wgsl';
+import {
+  CONTINUATION_BINDING, CONTINUATION_BYTES, CONTINUATION_HEADER_BYTES,
+  continuationCapacity, continuationMode, ContinuationResources, dispatchTrace
+} from '../../src/renderer/volumeContinuation';
+
+const limits = {
+  maxBufferSize: 2 ** 26, maxStorageBufferBindingSize: 2 ** 26,
+  maxComputeWorkgroupsPerDimension: 65535, maxStorageBuffersPerShaderStage: 10
+} as GPUSupportedLimits;
+const flags = {HAS_VOLUMES: true, SINGLE_VOLUME_BOX: true, SPECTRAL: false, SAMPLING_PATTERN: samplingPatternCode('sobol')};
+
+function mockDevice() {
+  const createBuffer = vi.fn(({size}: GPUBufferDescriptor) => ({size, destroy: vi.fn()}));
+  const device = {
+    createBuffer, createShaderModule: () => ({}), createBindGroup: () => ({}),
+    createComputePipeline: ({compute}: GPUComputePipelineDescriptor) => ({
+      label: compute.entryPoint, getBindGroupLayout: () => ({})
+    })
+  } as unknown as GPUDevice;
+  return {device, createBuffer};
+}
+
+beforeEach(() => {
+  vi.stubGlobal('GPUBufferUsage', {STORAGE: 1, COPY_SRC: 2, INDIRECT: 4});
+  vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
+});
+afterEach(() => { vi.unstubAllGlobals(); });
+
+it('matches host capacity, header and queue binding to the reflected WGSL layout', () => {
+  const {structs, storages} = makeShaderDataDefinitions(declarations);
+  expect(structs.Continuation.size).toBe(CONTINUATION_BYTES);
+  expect(Object.values(structs.Continuation.fields).map(f => f.offset)).toEqual([
+    0, 12, 16, 28, 32, 44, 48, 60, 64, 80, 92, 96, 108, 112, 116, 120, 124
+  ]);
+  expect(Object.values(structs.PathQueue.fields).map(f => f.offset)).toEqual([0, 4, 8, 12, 16, 20, 32]);
+  expect(structs.PathQueue.fields.paths.offset).toBe(CONTINUATION_HEADER_BYTES);
+  expect(storages.queue.binding).toBe(CONTINUATION_BINDING);
+  const {device} = mockDevice();
+  const resources = new ContinuationResources();
+  resources.use(device, WORKGROUP_SIZE, 'compact');
+  const q = resources.current!;
+  expect(q.buffer.size).toBe(structs.PathQueue.fields.paths.offset + continuationCapacity * structs.Continuation.size);
+  expect(q.bytes).toBeLessThanOrEqual(64 * 1024 * 1024);
+  expect(q.bytes + CONTINUATION_BYTES).toBeGreaterThan(64 * 1024 * 1024);
+});
+
+it('keeps the original pipeline unless both configuration and device support continuation', () => {
+  expect(continuationMode(undefined, limits, flags, WORKGROUP_SIZE, false)).toBeUndefined();
+  expect(continuationMode('compact', limits, flags, WORKGROUP_SIZE, false)).toBe('compact');
+  expect(continuationMode('compact', limits, flags, WORKGROUP_SIZE, true)).toBeUndefined();
+  for (const edit of [{HAS_VOLUMES: false}, {SINGLE_VOLUME_BOX: false}, {SPECTRAL: true},
+    {SAMPLING_PATTERN: samplingPatternCode('random')}, {SAMPLING_PATTERN: samplingPatternCode('zsobol')}]) {
+    expect(continuationMode('compact', limits, {...flags, ...edit}, WORKGROUP_SIZE, false)).toBeUndefined();
+  }
+  for (const edit of [{maxBufferSize: 1024}, {maxStorageBufferBindingSize: 1024},
+    {maxComputeWorkgroupsPerDimension: 1}, {maxStorageBuffersPerShaderStage: 9}]) {
+    expect(continuationMode('compact', {...limits, ...edit}, flags, WORKGROUP_SIZE, false)).toBeUndefined();
+  }
+});
+
+it('reuses scratch across resolutions, resets every dispatch and releases on switching off', () => {
+  const {device, createBuffer} = mockDevice();
+  const resources = new ContinuationResources();
+  const calls: unknown[] = [];
+  const pass = {
+    setPipeline: (p: GPUComputePipeline) => calls.push(p.label),
+    setBindGroup: vi.fn(),
+    dispatchWorkgroups: (...dims: number[]) => calls.push(dims),
+    dispatchWorkgroupsIndirect: (buffer: GPUBuffer, offset: number) => calls.push([buffer, offset])
+  } as unknown as GPUComputePassEncoder;
+  const trace = {label: 'trace'} as GPUComputePipeline;
+  const draw = (width: number) => dispatchTrace(pass, trace, [], width, 9, WORKGROUP_SIZE, resources.current);
+  draw(4);
+  resources.use(device, WORKGROUP_SIZE, 'compact');
+  const first = resources.current!;
+  draw(17);
+  resources.use(device, WORKGROUP_SIZE, 'compact');
+  draw(3840);
+  expect(createBuffer).toHaveBeenCalledTimes(2);
+  resources.use(device, WORKGROUP_SIZE);
+  draw(4);
+  expect(calls).toEqual([
+    'trace', [1, 2, 1],
+    'reset', [1], 'trace', [3, 2, 1], 'prepare', [1], 'trace', [first.args, 0],
+    'reset', [1], 'trace', [480, 2, 1], 'prepare', [1], 'trace', [first.args, 0],
+    'trace', [1, 2, 1]
+  ]);
+  resources.use(device, WORKGROUP_SIZE, 'compact');
+  expect(resources.current).not.toBe(first);
+  resources.dispose();
+  resources.dispose();
+  for (const {value} of createBuffer.mock.results) expect(value.destroy).toHaveBeenCalledTimes(1);
+});
+
+it('releases the first allocation when creating indirect arguments fails', () => {
+  const {device, createBuffer} = mockDevice();
+  const buffer = {size: 0, destroy: vi.fn()};
+  createBuffer.mockReturnValueOnce(buffer).mockImplementationOnce(() => { throw Error('allocation'); });
+  const resources = new ContinuationResources();
+  expect(() => resources.use(device, WORKGROUP_SIZE, 'compact')).toThrow('allocation');
+  expect(buffer.destroy).toHaveBeenCalledOnce();
+  expect(resources.current).toBeUndefined();
+});
+
+it('preserves queue bindings through build formatting and omits them for ordinary traces', () => {
+  gpu();
+  const options = {hasDisplacement: false, hasVolumes: true, volumeMode: 'singleBox' as const, spectral: false};
+  expect(makeShaderDataDefinitions(rayTrace(options)).storages.queue).toBeUndefined();
+  for (const continuation of ['compact', 'count'] as const) {
+    const enabled = {...options, continuation};
+    const shader = compactRayTrace(enabled);
+    expect(tokens(shader)).toEqual(tokens(rayTrace(enabled)));
+    expect(makeShaderDataDefinitions(shader).storages.queue.binding).toBe(CONTINUATION_BINDING);
+    expect(rayTrace({...enabled, volumeMode: 'analytic'})).toBe(rayTrace({...options, volumeMode: 'analytic'}));
+  }
+});

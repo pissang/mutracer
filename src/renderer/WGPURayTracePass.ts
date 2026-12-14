@@ -47,10 +47,11 @@ import {
   traceSampling,
   writeTraceSampling
 } from './sceneAssembly.js';
-import {rayTraceBindGroupLayouts} from './sceneLayoutSchema.js';
+import {tracePipelineLayout} from './tracePipelineLayout.js';
+import {CONTINUATION_BINDING, continuationMode, ContinuationResources, dispatchTrace, type VolumeContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
-import {bindlessBindGroupLayouts, bindlessShaderSource} from './wgpuBindlessSource.js';
+import {bindlessShaderSource} from './wgpuBindlessSource.js';
 import {
   bindlessLimitReason,
   resourceTableLayout,
@@ -203,6 +204,7 @@ function joinWebGPUErrors(...errors: unknown[]) {
 
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 interface TraceVariant {
+  continuation?: VolumeContinuation;
   graphKey: string;
   graphRevision: number;
   baseSignature: string;
@@ -245,6 +247,7 @@ interface TraceRequest {
   editingFamily?: string;
   constants: Record<string, boolean | number>; hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string;
   pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
+  continuation?: VolumeContinuation;
   signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
   captureReflections: boolean;
   radianceCache: boolean;
@@ -361,7 +364,7 @@ class WGPURayTracePass {
   private _radianceCacheOption: RadianceCacheSettings = false;
   private _radianceCacheLimit?: GPUBuffer;
   private _radianceCacheLimitData?: Uint32Array;
-  private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; cache?: RadianceCacheTable }>();
+  private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; cache?: RadianceCacheTable; queue?: GPUBuffer }>();
 
   releaseTarget(target: object) {
     this._radianceCaches?.release(target);
@@ -369,6 +372,7 @@ class WGPURayTracePass {
     const output = this._targetOutputs.get(target);
     if (!output) return;
     this._targetOutputs.delete(target);
+    if (!this._targetOutputs.size) this._queues?.dispose();
     this._causticLight?.release(target);
     this._photonMap?.release(target);
     for (const buffer of output.buffers) buffer.destroy();
@@ -381,6 +385,7 @@ class WGPURayTracePass {
   getTargetMemoryBytes(target: object) {
     return (
       (this._targetOutputs.get(target)?.buffers.reduce((sum, buffer) => sum + buffer.size, 0) ?? 0) +
+      (target === this._activeTarget ? this._queues?.current?.bytes ?? 0 : 0) +
       (this._causticLight?.bytes(target) ?? 0) +
       (this._photonMap?.bytes(target) ?? 0)
     );
@@ -394,7 +399,7 @@ class WGPURayTracePass {
     [this._outColorBuffer, this._outNormalBuffer, this._outAlbedoBuffer, this._outShadowCatcherBuffer,
       this._outReflectedRadianceBuffer] =
       output?.buffers ?? [];
-    if (output?.bindGroup && output.pipeline === this._rayTracePipeline && this._rayTraceBindGroups) {
+    if (output?.bindGroup && output.pipeline === this._rayTracePipeline && output.queue === this._queues?.current?.buffer && this._rayTraceBindGroups) {
       this._rayTraceBindGroups[this._bindless ? 2 : 3] = output.bindGroup;
       this._needsUpdateOutputBindGroup = false;
     } else {
@@ -551,9 +556,13 @@ class WGPURayTracePass {
   // Fold scene invariants before backend inlining; runtime edits use uniforms.
   private _bakePipelineConstants = true;
 
+  private readonly _queues?: ContinuationResources;
+  // A regional render samples in full-frame coordinates but writes a local buffer.
+  private get _localContinuation() { return this._raster ? undefined : this._continuation; }
 
-
-  constructor(device: GPUDevice, private _textureSelection: MaterialTextureSelection = {requested: 'atlas'}) {
+  constructor(device: GPUDevice, private _textureSelection: MaterialTextureSelection = {requested: 'atlas'},
+    private readonly _continuation?: VolumeContinuation) {
+    if (_continuation) this._queues = new ContinuationResources();
     this._device = device;
     this._shaderCache = new WGPUShaderCache(device);
     if (_textureSelection.support) this._bindless = new WGPUBindlessTextures(device);
@@ -874,50 +883,6 @@ class WGPURayTracePass {
     }
   }
 
-  private _createPipelineLayout(bindless: boolean, photonMapping: boolean, captureReflections: boolean, radianceCache: boolean) {
-    const descriptor = {
-      label: 'Ray Trace Pipeline Layout',
-      bindGroupLayouts: (bindless ? bindlessBindGroupLayouts() : rayTraceBindGroupLayouts()).map(
-        (layout, index) => {
-          if (index === (bindless ? 1 : 2)) layout = {
-            ...layout,
-            entries: Array.from(layout.entries, entry => entry.binding === 2
-              ? {...entry, buffer: {type: 'read-only-storage' as const}}
-              : entry)
-          };
-          if (photonMapping && index === (bindless ? 0 : 1))
-            layout = {
-              ...layout,
-              entries: [
-                ...layout.entries,
-                ...[11, 12].map((binding) => ({
-                  binding: binding + (bindless ? 4 : 0),
-                  visibility: GPUShaderStage.COMPUTE,
-                  texture: {sampleType: 'uint' as const}
-                }))
-              ]
-            };
-          if (captureReflections && index === (bindless ? 2 : 3)) {
-            layout = {...layout, entries: [...layout.entries, {
-              binding: 14, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
-            }]};
-          }
-          if (radianceCache && index === (bindless ? 2 : 3)) {
-            layout = {...layout, entries: [
-              ...layout.entries,
-              {binding: RADIANCE_CACHE_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}},
-              {binding: RADIANCE_CACHE_LIMIT_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'uniform'}}
-            ]};
-          }
-          return this._shaderCache.createBindGroupLayout(layout);
-        }
-      )
-    };
-    return this._shaderCache.createPipelineLayout(
-      bindless ? resourceTableLayout(descriptor) : descriptor
-    );
-  }
-
   private _updateGPUBuffer(
     label: string,
     gpuBuffer: GPUBuffer | undefined,
@@ -1036,7 +1001,7 @@ class WGPURayTracePass {
       this.graphs.tick(this._activeCompiles + this._queuedCompiles.length);
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
-      const fallbackSignature = JSON.stringify([this._constants, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : []), ...(this._radianceCache ? ['radiance-cache'] : [])]);
+      const fallbackSignature = JSON.stringify([this._constants, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : []), ...(this._radianceCache ? ['radiance-cache'] : [])]) + (this._localContinuation ?? '');
       // A variant request: lean (what the scene needs) or, with editing prefetch, the
       // editing variant that also enables every lobe and code-adding structure flag.
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
@@ -1077,7 +1042,7 @@ class WGPURayTracePass {
         this._causticKey,
         !!this._bindless,
         ...(this._captureReflections ? ['reflections'] : []), ...(this._radianceCache ? ['radiance-cache'] : [])
-      ]);
+      ]) + (this._localContinuation ?? '');
       // Steady rendering must not repeat capability retention and pipeline-key
       // preparation. Dirty resources still take the normal bind-group path.
       if (
@@ -1127,7 +1092,7 @@ class WGPURayTracePass {
       const previousVariant = this._traceVariants.get(signature);
       if(previousVariant?.status === 'failed' && previousVariant.graphKey && previousVariant.graphRevision < this.graphs.revision) this._traceVariants.delete(signature);
       const variant = this._traceVariants.get(signature) ??
-        this._startTraceVariant(signature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, graphPlan: chosen.graphPlan, baseSignature:fallbackSignature, blasLayoutMask: chosen.blasLayoutMask, editingFamily: chosen.editingFamily, captureReflections: chosen.captureReflections, radianceCache: chosen.radianceCache}, this.graphs.compileRole(chosen.graphPlan));
+        this._startTraceVariant(signature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, graphPlan: chosen.graphPlan, baseSignature:fallbackSignature, blasLayoutMask: chosen.blasLayoutMask, editingFamily: chosen.editingFamily, continuation: chosen.continuation, captureReflections: chosen.captureReflections, radianceCache: chosen.radianceCache}, this.graphs.compileRole(chosen.graphPlan));
       this._requestedVariant = variant;
       this._canTraceOldGraph = !!this._activeVariant && this._activeVariant.baseSignature === fallbackSignature && this._activeVariant.graphKey !== variant.graphKey;
       // A gated upgrade or a structure edit that needs a new variant compiles while
@@ -1156,7 +1121,7 @@ class WGPURayTracePass {
         } else {
           const prefetchSignature = baseSignature + '\n' + graphShaderKey(prefetch);
           if (!this._traceVariants.has(prefetchSignature))
-            this._startTraceVariant(prefetchSignature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, capabilities, graphPlan: prefetch, baseSignature: fallbackSignature, captureReflections: chosen.captureReflections,
+            this._startTraceVariant(prefetchSignature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, capabilities, graphPlan: prefetch, baseSignature: fallbackSignature, continuation: chosen.continuation, captureReflections: chosen.captureReflections,
               structureKey: JSON.stringify({...JSON.parse(structureKey), graph: graphShaderKey(prefetch)})}, 'prefetch');
         }
       }
@@ -1186,6 +1151,7 @@ class WGPURayTracePass {
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && this._shareSpectralPrefix,
       hasDisplacement: runtimeVertexLayout || this._hasDisplacement,
       ...(runtimeVertexLayout ? {runtimeVertexLayout: true} : {}),
+      continuation: this._localContinuation,
       caustics: this._causticKey,
       bindless: !!this._bindless,
       hasAlpha,
@@ -1225,7 +1191,7 @@ class WGPURayTracePass {
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
     return {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
-      graphPlan: plan, fallbackSignature, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, radianceCache: !!this._radianceCache};
+      graphPlan: plan, fallbackSignature, continuation: structure.continuation, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, radianceCache: !!this._radianceCache};
   }
 
   /** Start scene-independent work as soon as the device/resources exist. */
@@ -1272,6 +1238,7 @@ class WGPURayTracePass {
       this._needsUpdateBindGroups = true;
     }
     this._canTraceOldGraph = false;
+    this._queues?.use(this._device, WORKGROUP_SIZE, variant.continuation);
     if (this._activeVariant !== variant) {
       this._activeVariant = variant;
       this._rayTracePipeline = variant.pipeline;
@@ -1310,6 +1277,7 @@ class WGPURayTracePass {
 
   /** Snapshots everything compilation needs. The task must not read mutable pass state afterwards. */
   private _startTraceVariant(signature: string, constants: Record<string, boolean | number>, shader: {
+    continuation?: VolumeContinuation;
     hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string; pipelineConstantsKeys: string[];
     structureKey: string; capabilities: ShaderCapabilities; graphPlan: GraphPlan; baseSignature: string; blasLayoutMask?: number; editingFamily?: string; captureReflections: boolean; radianceCache?: boolean;
   }, role: CompileRole = 'edit') {
@@ -1331,7 +1299,10 @@ class WGPURayTracePass {
       label: 'Ray Trace', entryPoint: 'main', firstFrameRequired: true, status: 'compiling',
       startedAtMs: 0, concurrentCompilationCount: 1
     };
+    const continuation = shader.continuation && continuationMode(shader.continuation, this._device.limits, constants, WORKGROUP_SIZE,
+      !!(bindless || captureReflections || radianceCache || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
     const variant: TraceVariant = {
+      continuation,
       graphKey: graphShaderKey(shader.graphPlan), graphRevision: this.graphs.revision, baseSignature: shader.baseSignature,
       status: 'pending', capabilities: shader.capabilities, structureKey: shader.structureKey,
       settled: undefined!,
@@ -1363,13 +1334,13 @@ class WGPURayTracePass {
       // quality edit can share the module that the driver has already parsed.
       const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
-        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(radianceCache ? ['radiance-cache'] : [])]);
+        bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(radianceCache ? ['radiance-cache'] : [])]) + (continuation ?? '');
       let source = this._traceModules.get(moduleKey);
       if (!source) {
         let code = wgpuShaderSource(
           constants,
           {
-            materialHooks,
+            materialHooks, continuation,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
             emissiveInstanceIndices: true,
             hasDisplacement,
@@ -1420,7 +1391,7 @@ class WGPURayTracePass {
       if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < (bindless ? 11 : 10)) {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
-      const layout = this._createPipelineLayout(!!bindless, photonMapping, captureReflections, !!radianceCache);
+      const layout = tracePipelineLayout(this._shaderCache, !!continuation, !!bindless, photonMapping, captureReflections, !!radianceCache);
       const pipelineConstants = !bake
         ? pipelineConstantsKeys.reduce(
             (obj, key) => {
@@ -1839,11 +1810,13 @@ class WGPURayTracePass {
     }
     const target = this._targetOutputs.get(this._activeTarget)!;
     const cache = this._radianceCache;
+    const queue = this._queues?.current?.buffer;
     const outputBindGroup =
-      (target.pipeline === bindGroupPipeline && target.cache === cache && target.bindGroup) ||
+      (target.queue === queue && target.pipeline === bindGroupPipeline && target.cache === cache && target.bindGroup) ||
       _device.createBindGroup({
         layout: bindGroupPipeline.getBindGroupLayout(this._bindless ? 2 : 3),
         entries: [
+          ...(queue ? [{binding: CONTINUATION_BINDING, resource: {buffer: queue}}] : []),
           ...target.buffers.map((buffer, i) => ({
             binding: i === 4 ? 14 : i,
             resource: {buffer}
@@ -1855,6 +1828,7 @@ class WGPURayTracePass {
         ]
       });
 
+    target.queue = queue;
     target.bindGroup = outputBindGroup;
     target.pipeline = bindGroupPipeline;
     target.cache = cache;
@@ -1981,17 +1955,8 @@ class WGPURayTracePass {
     if (!this._rayTracePipeline || !this._rayTraceBindGroups) {
       throw new Error('WebGPU ray tracing pass was submitted before it was ready.');
     }
-    pass.setPipeline(this._rayTracePipeline);
-    this._rayTraceBindGroups!.forEach((bindGroup, idx) => {
-      pass.setBindGroup(idx, bindGroup);
-    });
-
-    researchTransport()?.capture(this);
-    pass.dispatchWorkgroups(
-      Math.ceil(dispatchWidth / (this._transport?.workgroupSize ?? WORKGROUP_SIZE)),
-      Math.ceil(dispatchHeight / (this._transport?.workgroupSize ?? WORKGROUP_SIZE)),
-      1
-    );
+    dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
+      this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this);
     pass.end();
     if (updateCache) this._radianceCaches!.update(encoder, updateCache, querySet);
     if (this._lightTracing && this._causticLight) {
@@ -3451,6 +3416,7 @@ class WGPURayTracePass {
     this._retiredBindless.clear();
     this._causticLight?.dispose();
     this._photonMap?.dispose();
+    this._queues?.dispose();
     this._radianceCaches?.dispose();
     this._shaderCache.clear();
     this._shaderCapabilities.clear();
