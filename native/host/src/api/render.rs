@@ -669,9 +669,9 @@ pub struct DenoiserOptions {
     pub library: Option<PathBuf>,
     /// Default [`DenoiseSchedule::Converged`].
     pub schedule: DenoiseSchedule,
-    /// oidn-webgpu maximum output tile edge. Default 0 (whole image).
-    /// 0 or 16..=16384; positive values round down to multiples of 16. Ignored by OIDN.
-    /// Smaller tiles reduce temporary GPU memory at extra work cost.
+    /// Legacy tile edge. Backend 5 still accepts 0 (default) or 16..=16384,
+    /// but selects the layout automatically. This field no longer limits
+    /// temporary GPU memory. Other backends ignore it.
     pub max_tile_size: u32,
 }
 /// Cross-thread cancellation for [`Render::converge`] and [`Render::refine_until`].
@@ -2172,7 +2172,6 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 &state.gpu,
                 size,
                 options.library.as_deref(),
-                options.max_tile_size,
             )
             .map_err(|e| format!("{e:#}"))?;
             if render.denoise.domain == DenoiseDomain::Display {
@@ -2500,14 +2499,8 @@ fn interactive_filter(
         #[cfg(test)]
         crate::display::effects_tests::record_order("Denoise:SceneLinear");
         // Viewer-only path: guard peaks like the browser and the final render.
-        crate::oidn_webgpu::Denoiser::fit(
-            &mut render.denoise.gpu_filter,
-            gpu,
-            size,
-            Some(weights),
-            options.max_tile_size,
-        )?
-        .submit_hdr(gpu, [&color, &albedo, &normal], 1, flat, true)?
+        crate::oidn_webgpu::Denoiser::fit(&mut render.denoise.gpu_filter, gpu, size, Some(weights))?
+            .submit_hdr(gpu, [&color, &albedo, &normal], 1, flat, true)?
     } else {
         let retained = retained.ok_or("Missing retained interactive preview HDR buffer")?;
         (retained.clone(), retained)
@@ -3056,9 +3049,7 @@ impl Render {
                 _ => render.denoise.filter.clone(),
             };
             let gpu_filter = match (&render.denoise.options, &options) {
-                (Some(old), Some(new))
-                    if device(old) == device(new) && old.max_tile_size == new.max_tile_size =>
-                {
+                (Some(old), Some(new)) if device(old) == device(new) => {
                     render.denoise.gpu_filter.take()
                 }
                 _ => None,
@@ -4947,6 +4938,10 @@ mod oidn_webgpu_tests {
                     .zip(filtered.data.chunks_exact(4))
                     .all(|(a, b)| a[3] == b[3])
             );
+            // A legacy tile edge change must not rebuild the prepared network.
+            let mut options = render.denoiser().unwrap();
+            options.max_tile_size = 0;
+            render.set_denoiser(Some(options)).unwrap();
             // New scene/camera publications can replace target buffers at the same
             // dimensions. Normalization must rebind them without recording again.
             render.restart().unwrap();

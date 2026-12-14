@@ -279,7 +279,7 @@ fn protected_scene_oidn_filters_before_composition_without_firefly_spread() {
             .write_buffer(&buffer, 0, bytemuck::cast_slice(&bottom));
         buffer
     });
-    let mut filter = crate::oidn_webgpu::Denoiser::new(gpu, size, None, 512).unwrap();
+    let mut filter = crate::oidn_webgpu::Denoiser::new(gpu, size, None).unwrap();
     let mut display = crate::display::Display::new(gpu.clone(), size);
     display.capture(&raw, &normal, &albedo, &raw, Default::default(), 1);
     let composed = buffer();

@@ -10,7 +10,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wgpu::util::DeviceExt;
 
 pub(crate) const BACKEND: u32 = 5;
-const OFFLINE_TILE_SIZE: u32 = 432;
+// Bound each network independently, including whole-image plans. Clean-aux
+// keeps three workspaces resident alongside the temporal history.
+const OFFLINE_WORKSPACE_MIB: u32 = 448;
+const REDUCED_WORKSPACE_MIB: u32 = OFFLINE_WORKSPACE_MIB / 2;
+
+fn offline_options(workspace_mib: u32) -> DenoiserOptions {
+    let mut options = DenoiserOptions::default();
+    options.max_memory_mb = workspace_mib;
+    options
+}
+
 pub(crate) fn required_features() -> wgpu::Features {
     Network::required_features()
 }
@@ -150,20 +160,14 @@ impl Denoiser {
         weights: Option<&Path>,
         memory_budget: Option<u64>,
     ) -> Result<Self> {
-        // Preserve the tiled footprint for explicitly budgeted plans. Bound the
-        // default whole-image workspace to the 720p class, including padding.
-        let [w, h] = size.map(|edge| u64::from(edge).div_ceil(16));
-        if memory_budget.is_none()
-            && w * h <= 80 * 45
-            && gpu
-                .device
-                .features()
-                .contains(wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX)
-        {
+        // The temporal budget covers the frame plan. Start with the smaller
+        // workspace when the caller has also constrained history memory.
+        let prepare = |limit| Self::with_options(gpu, size, weights, offline_options(limit));
+        if memory_budget.is_none() {
             let oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-            let whole = Self::new(gpu, size, weights, 0);
+            let preferred = prepare(OFFLINE_WORKSPACE_MIB);
             if pollster::block_on(oom.pop()).is_none() {
-                match whole {
+                match preferred {
                     Ok(filter) => return Ok(filter),
                     // The upstream preparation scope reports allocation errors
                     // as GPU errors. Retry with the smaller workspace.
@@ -179,14 +183,18 @@ impl Denoiser {
                 }
             }
         }
-        Self::new(gpu, size, weights, OFFLINE_TILE_SIZE)
+        prepare(REDUCED_WORKSPACE_MIB)
     }
 
-    pub(crate) fn new(
+    pub(crate) fn new(gpu: &GpuDevice, size: [u32; 2], weights: Option<&Path>) -> Result<Self> {
+        Self::with_options(gpu, size, weights, DenoiserOptions::default())
+    }
+
+    fn with_options(
         gpu: &GpuDevice,
         size: [u32; 2],
         weights: Option<&Path>,
-        max_tile_size: u32,
+        options: DenoiserOptions,
     ) -> Result<Self> {
         let clean_aux = weights.filter(|p| {
             p.file_name()
@@ -201,9 +209,8 @@ impl Denoiser {
             return Err("OIDN requires color/albedo/normal weights".into());
         }
         let network = |model: &Model, hdr: bool| -> Result<Network> {
-            let mut options = DenoiserOptions::default();
+            let mut options = options.clone();
             options.hdr = hdr;
-            options.max_tile_size = max_tile_size;
             // Keep upstream's checked shaders. No planner FFI, shader extraction,
             // unchecked execution or private network options are needed here.
             Ok(Network::new(&gpu.device, &gpu.adapter, model, options)?)
@@ -286,14 +293,13 @@ impl Denoiser {
         gpu: &GpuDevice,
         size: [u32; 2],
         weights: Option<&Path>,
-        max_tile_size: u32,
     ) -> Result<&'a mut Self> {
         match slot.take() {
             Some(mut filter) => {
                 filter.resize(gpu, size)?;
                 Ok(slot.insert(filter))
             }
-            None => Ok(slot.insert(Self::new(gpu, size, weights, max_tile_size)?)),
+            None => Ok(slot.insert(Self::new(gpu, size, weights)?)),
         }
     }
     /// Prepares a new image size, reusing the compiled networks and weights.

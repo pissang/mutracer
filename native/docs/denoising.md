@@ -33,7 +33,6 @@ image to the CPU.
 ```rust
 render.set_denoiser(Some(DenoiserOptions {
     backend: DENOISE_OIDN_WEBGPU,
-    max_tile_size: 512,
     ..Default::default()
 }))?;
 ```
@@ -45,10 +44,11 @@ keep `rt_hdr_calb_cnrm_large.tza`, `rt_alb_large.tza` and `rt_nrm_large.tza`
 together and select the first file. Its albedo and normal prefilters run before
 beauty filtering; they use more GPU memory and time than Standard or Small.
 
-Rust callers can lower `max_tile_size` to reduce temporary GPU memory at the
-cost of overlapping work. The C render interface uses whole-image inference.
-Preparing the first image or a new size can block; later frames reuse that
-preparation.
+Rust and C process the whole image when it fits the device limits.
+Larger images can use row strips or rectangular tiles. The Rust field
+`max_tile_size` no longer controls the layout. If you previously used small
+tiles, temporary GPU memory use may increase. Preparing the first image or
+a new size can block. Later frames reuse that preparation.
 
 Color is normalized like `MT_IMAGE_HDR`, guides are per-sample averages, and
 color alpha passes through unchanged. The filter uses HDR/PU with input scale 1;
@@ -232,9 +232,11 @@ Transmitted light follows surface motion even with `reflection_motion`
 enabled. When the view through smooth, clear glass changes, the offline
 denoiser uses less history to limit trails. This can leave more noise.
 
-At 720p and below, offline OIDN may process the whole image on a supported GPU.
-This is faster and can use more temporary GPU memory. Set `memoryBudget` to
-keep OIDN tiled.
+Offline OIDN selects the whole image, row strips or rectangular tiles to fit
+the GPU and a 448 MiB workspace limit per filter. Setting `memoryBudget`
+lowers this limit to 224 MiB per filter and can increase processing time.
+These workspaces are separate from the temporal frame budget. Large clean-aux
+keeps three workspaces in memory, one each for color, albedo and normal.
 
 A failed convergence leaves previously pushed frames available to flush. On
 an observed Metal queue, a failed input capture also leaves the window usable.

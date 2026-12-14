@@ -62,7 +62,14 @@ fn tiled_clean_aux_matches_the_same_input_after_queue_renewal() {
         let size = [1280, 720];
         let weights = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../oidn/weights/rt_hdr_calb_cnrm_large.tza");
-        let mut filter = Denoiser::new(&gpu, size, Some(&weights), 432).unwrap();
+        let mut filter = Denoiser::with_options(
+            &gpu,
+            size,
+            Some(&weights),
+            offline_options(REDUCED_WORKSPACE_MIB),
+        )
+        .unwrap();
+        assert!(filter.prepared.info().parts > 1);
         let values: Vec<[f32; 4]> = (0..size[0] * size[1])
             .map(|i| [0.25 + (i % 11) as f32 / 32., 0.5, 1., 1.])
             .collect();
@@ -101,24 +108,49 @@ fn normalization_shader_is_valid_wgsl() {
 
 #[test]
 #[ignore = "requires native OIDN on a real GPU"]
-fn offline_oidn_preserves_checked_tiles_for_explicit_budgets() {
+fn offline_oidn_uses_checked_automatic_layouts() {
     let _test = crate::abi_test_lock();
     let gpu = GpuDevice::with_backend(1).unwrap();
     let size = [448, 32];
-    let budgeted = Denoiser::new_offline(&gpu, size, None, Some(128 << 20)).unwrap();
-    assert_eq!(budgeted.prepared.info().tile_count, 2);
-    assert!(budgeted.prepared.info().runtime_checks);
+    for budget in [None, Some(128 << 20)] {
+        let filter = Denoiser::new_offline(&gpu, size, None, budget).unwrap();
+        let info = filter.prepared.info();
+        assert_eq!(info.route, oidn_webgpu::Route::Whole);
+        assert_eq!(info.parts, 1);
+        assert!(info.runtime_checks);
+    }
+    let render = Denoiser::new(&gpu, size, None).unwrap();
+    assert_eq!(render.prepared.info().route, oidn_webgpu::Route::Whole);
+    assert_eq!(render.prepared.info().parts, 1);
+}
 
-    let default = Denoiser::new_offline(&gpu, size, None, None).unwrap();
-    let matrix = wgpu::Features::EXPERIMENTAL_COOPERATIVE_MATRIX;
-    let tiles = if gpu.adapter.features().contains(matrix) {
-        assert!(gpu.device.features().contains(matrix));
-        1
-    } else {
-        2
-    };
-    assert_eq!(default.prepared.info().tile_count, tiles);
-    assert!(default.prepared.info().runtime_checks);
+#[test]
+#[ignore = "requires native OIDN on a real GPU"]
+fn offline_large_bounds_all_three_workspaces() {
+    let _test = crate::abi_test_lock();
+    let gpu = GpuDevice::with_backend(1).unwrap();
+    let weights =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../oidn/weights/rt_hdr_calb_cnrm_large.tza");
+    for (budget, limit) in [
+        (None, OFFLINE_WORKSPACE_MIB),
+        (Some(4 << 30), REDUCED_WORKSPACE_MIB),
+    ] {
+        let filter = Denoiser::new_offline(&gpu, [1920, 1080], Some(&weights), budget).unwrap();
+        let guides = &filter.auxiliary.as_ref().unwrap().prepared;
+        let networks = std::iter::once(&filter.prepared).chain(guides);
+        for (name, net) in ["color", "albedo", "normal"].into_iter().zip(networks) {
+            let info = net.info();
+            eprintln!("{name} ({limit} MiB) {:?} x {}", info.route, info.parts);
+            assert!(info.runtime_checks);
+            assert!(info.workspace_bytes <= u64::from(limit) << 20);
+            assert!(info.parts > 1);
+            if info.precision == oidn_webgpu::Precision::Fp16
+                && gpu.device.limits().max_storage_buffer_binding_size >= 512 << 20
+            {
+                assert_eq!(info.route, oidn_webgpu::Route::Strips);
+            }
+        }
+    }
 }
 
 #[test]
@@ -171,7 +203,7 @@ fn accumulated_inputs_match_the_documented_rust_api_and_retained_outputs() {
     let small =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../oidn/weights/rt_hdr_alb_nrm_small.tza");
     for weights_path in [None, Some(small.as_path())] {
-        let mut integrated = Denoiser::new(&gpu, size, weights_path, 16).unwrap();
+        let mut integrated = Denoiser::new(&gpu, size, weights_path).unwrap();
         for flat in [false, true] {
             let (result, _) = integrated
                 .submit(
@@ -211,8 +243,7 @@ fn accumulated_inputs_match_the_documented_rust_api_and_retained_outputs() {
                     include_bytes!("../../../oidn/weights/rt_hdr_alb_nrm.tza").to_vec()
                 });
             let model = Model::from_tza(&weights).unwrap();
-            let mut options = DenoiserOptions::default();
-            options.max_tile_size = 16;
+            let options = DenoiserOptions::default();
             let mut direct = Network::new(&gpu.device, &gpu.adapter, &model, options).unwrap();
             let mut prepared = direct
                 .prepare(
