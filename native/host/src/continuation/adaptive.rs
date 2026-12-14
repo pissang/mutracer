@@ -1,5 +1,4 @@
-//! One observation per scene, independent of target ownership. GPU callbacks
-//! only fill their own receipt. Replaced views cannot update the new view.
+//! A bounded set of views per scene. Callbacks can only fill their own receipt.
 use super::{policy::Survey, wire};
 use crate::layout::camera as cam;
 use std::sync::{
@@ -8,6 +7,7 @@ use std::sync::{
 };
 
 const REFRESH: usize = 16;
+const VIEWS: usize = 4;
 pub(super) const BYTES: u64 = (wire::PROBE_GROUPS * wire::PROBE_WORDS * size_of::<u32>()) as u64;
 
 #[derive(Clone)]
@@ -24,7 +24,7 @@ impl View {
     }
 
     // Compare to the measured view, not the immediately preceding frame.
-    // Translation is in scene units relative to the camera's focus distance.
+    // Use one scene unit as the scale when the camera has no focus distance.
     fn nearby(&self, other: &Self) -> bool {
         let a = &self.camera;
         let b = &other.camera;
@@ -51,8 +51,10 @@ impl View {
                 .map(|i| (a[i] - b[i]).powi(2))
                 .sum::<f32>()
         };
+        let focus = a[cam::FOCUS_DISTANCE];
+        let scale = if focus > 0.0 { focus } else { 1.0 };
         distance(cam::TRANSFORM, 12) <= 0.25
-            && distance(cam::TRANSFORM + 12, 3) <= (a[cam::FOCUS_DISTANCE] * 0.25).powi(2)
+            && distance(cam::TRANSFORM + 12, 3) <= (scale * 0.25).powi(2)
     }
 }
 
@@ -66,6 +68,7 @@ pub(super) struct Receipt {
 impl Receipt {
     const VERIFIED: u8 = 1;
     const REPAIRED: u8 = 2;
+    const ABANDONED: u8 = 3;
 
     fn credit(&self, repaired: bool) {
         // A later repair in the same epoch revokes a previously verified
@@ -80,8 +83,35 @@ impl Receipt {
         );
     }
 
+    #[cfg(test)]
     fn trusted(&self) -> bool {
         self.status.load(Ordering::Acquire) == Self::VERIFIED
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Views(Vec<History>);
+
+impl Views {
+    pub(super) fn select(&self, view: View, tiers: &[(usize, usize)]) -> (usize, History) {
+        let previous = self.0.iter().rev().find(|h| h.view.nearby(&view));
+        History::select(previous, view, tiers)
+    }
+
+    pub(super) fn publish(&mut self, history: History) {
+        if let Some(i) = self.0.iter().rposition(|h| h.view.nearby(&history.view)) {
+            self.0.remove(i);
+        } else if self.0.len() == VIEWS {
+            self.0.remove(0);
+        }
+        self.0.push(history);
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.0.clear();
+    }
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
     }
 }
 
@@ -101,18 +131,24 @@ impl History {
         let previous = previous.filter(|h| h.view.nearby(&view));
         if let Some(h) = previous
             && h.age + 1 < REFRESH
-            && h.receipt.trusted()
-            && let Some(Some(s)) = h.receipt.survey.get()
         {
-            let mib = s.choose(h.mib, tiers);
-            return (
-                if mib == 0 { wire::BOX } else { wire::ON },
-                Self {
-                    age: h.age + 1,
-                    mib,
-                    ..h.clone()
-                },
-            );
+            let status = h.receipt.status.load(Ordering::Acquire);
+            match (status, h.receipt.survey.get()) {
+                (Receipt::VERIFIED, Some(Some(s))) => {
+                    let mib = s.choose(h.mib, tiers);
+                    return (
+                        if mib == 0 { wire::BOX } else { wire::ON },
+                        Self {
+                            age: h.age + 1,
+                            mib,
+                            ..h.clone()
+                        },
+                    );
+                }
+                (Receipt::REPAIRED | Receipt::ABANDONED, _) | (_, Some(None)) => {}
+                // Mapping and checkpoint verification can complete in either order.
+                _ => return (wire::BOX, h.clone()),
+            }
         }
         (
             wire::PROBE,
@@ -143,14 +179,40 @@ impl History {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Probe {
     staging: wgpu::Buffer,
     size: [u32; 2],
     receipt: Arc<Receipt>,
 }
 
+// An encoder can be discarded before submission. In that case the callback
+// itself is dropped, and a later checkpoint must not wait on it indefinitely.
+struct Mapping(Arc<Receipt>);
+
+impl Drop for Mapping {
+    fn drop(&mut self) {
+        let _ = self.0.survey.set(None);
+    }
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        // The last producer disappeared before it could verify the checkpoint.
+        // A verified receipt can still be waiting for the mapping callback.
+        let _ = self.receipt.status.compare_exchange(
+            0,
+            Receipt::ABANDONED,
+            Ordering::Release,
+            Ordering::Relaxed,
+        );
+    }
+}
+
 impl Probe {
+    pub(super) fn unstarted(&self, history: &History) -> bool {
+        Arc::ptr_eq(&self.receipt, &history.receipt)
+            && !self.receipt.encoded.load(Ordering::Acquire)
+    }
     pub fn credit(&self, repaired: bool) {
         self.receipt.credit(repaired);
     }
@@ -163,8 +225,9 @@ impl Probe {
         encoder.copy_buffer_to_buffer(paths, 0, &self.staging, 0, BYTES);
         let buffer = self.staging.clone();
         let size = self.size;
-        let receipt = self.receipt.clone();
+        let mapping = Mapping(self.receipt.clone());
         encoder.map_buffer_on_submit(&self.staging, wgpu::MapMode::Read, .., move |result| {
+            let receipt = &mapping.0;
             let survey = result.ok().and_then(|_| {
                 let survey = buffer
                     .slice(..)
@@ -182,6 +245,107 @@ impl Probe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn view(size: [u32; 2]) -> View {
+        View {
+            size,
+            camera: [0.; cam::WORDS],
+        }
+    }
+    fn measured() -> Survey {
+        Survey {
+            sampled: 1000,
+            groups: 16000,
+            eligible: 6000,
+            tail: 3000,
+            clear: 990,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn pending_keeps_receipt_and_age_in_either_completion_order() {
+        let v = view([960, 540]);
+        let select = |h: &History| History::select(Some(h), v.clone(), &[(64, wire::CAPACITY)]);
+        for map_first in [true, false] {
+            let (_, h) = History::select(None, v.clone(), &[]);
+            let (mode, pending) = select(&h);
+            assert_eq!(mode, wire::BOX);
+            assert!(Arc::ptr_eq(&h.receipt, &pending.receipt));
+            if map_first {
+                h.receipt.survey.set(Some(measured())).unwrap();
+            } else {
+                h.receipt.credit(false);
+            }
+            let (mode, next) = select(&pending);
+            assert_eq!(mode, wire::BOX);
+            assert_eq!(next.age, h.age);
+            assert!(Arc::ptr_eq(&h.receipt, &next.receipt));
+            if map_first {
+                h.receipt.credit(false);
+            } else {
+                h.receipt.survey.set(Some(measured())).unwrap();
+            }
+            assert_eq!(select(&next).0, wire::ON);
+            h.receipt.credit(true);
+            assert_eq!(select(&next).0, wire::PROBE);
+        }
+        let (_, h) = History::select(None, v.clone(), &[]);
+        drop(Mapping(h.receipt.clone()));
+        h.receipt.credit(false);
+        assert_eq!(select(&h).0, wire::PROBE);
+    }
+
+    #[test]
+    fn interleaved_views_keep_independent_hints_and_evict_the_least_recent() {
+        let mut views = Views::default();
+        let tiers = [(64, wire::CAPACITY)];
+        let mut rotated = view([960, 540]);
+        rotated.camera[cam::TRANSFORM] = 1.;
+        let inputs = [
+            view([960, 540]),
+            view([320, 180]),
+            rotated,
+            view([800, 600]),
+        ];
+        let mut receipts = Vec::new();
+        for v in &inputs {
+            let (mode, h) = views.select(v.clone(), &tiers);
+            assert_eq!(mode, wire::PROBE);
+            receipts.push(h.receipt.clone());
+            views.publish(h);
+        }
+        for (v, r) in inputs.iter().zip(receipts) {
+            r.survey.set(Some(measured())).unwrap();
+            r.credit(false);
+            let (mode, h) = views.select(v.clone(), &tiers);
+            assert_eq!(mode, wire::ON);
+            assert!(Arc::ptr_eq(&r, &h.receipt));
+            views.publish(h);
+        }
+        for v in [inputs[0].clone(), view([300, 300])] {
+            let (_, h) = views.select(v, &tiers);
+            views.publish(h);
+        }
+        assert_eq!(views.select(inputs[0].clone(), &tiers).0, wire::ON);
+        assert_eq!(views.select(inputs[1].clone(), &tiers).0, wire::PROBE);
+        views.clear();
+        for v in inputs {
+            assert_eq!(views.select(v, &tiers).0, wire::PROBE);
+        }
+    }
+
+    #[test]
+    fn no_focus_uses_scene_units_for_translation() {
+        for focus in [0., -1.] {
+            let mut v = view([960, 540]);
+            v.camera[cam::FOCUS_DISTANCE] = focus;
+            let mut moved = v.clone();
+            moved.camera[cam::TRANSFORM + 12] = 0.2;
+            assert!(v.nearby(&moved));
+            moved.camera[cam::TRANSFORM + 12] = 0.3;
+            assert!(!v.nearby(&moved));
+        }
+    }
     #[test]
     fn later_epoch_repair_discards_a_completed_hint() {
         let r = Receipt::default();
@@ -205,16 +369,8 @@ mod tests {
             |previous: Option<&History>, v: &View| History::select(previous, v.clone(), &tiers);
         let (mode, mut h) = select(None, &view);
         assert_eq!(mode, wire::PROBE);
-        let s = Survey {
-            sampled: 1000,
-            groups: 16000,
-            eligible: 6000,
-            tail: 3000,
-            clear: 990,
-            ..Default::default()
-        };
-        h.receipt.survey.set(Some(s)).unwrap();
-        assert_eq!(select(Some(&h), &view).0, wire::PROBE);
+        h.receipt.survey.set(Some(measured())).unwrap();
+        assert_eq!(select(Some(&h), &view).0, wire::BOX);
         h.receipt.credit(false);
         let mut moved = view.clone();
         moved.camera[cam::TRANSFORM + 12] = 0.5;

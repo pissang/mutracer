@@ -18,37 +18,47 @@ struct Config {
 
 impl Config {
     fn read() -> Self {
-        let name = std::env::var("MUTRACER_NATIVE_VOLUME_CONTINUATION").ok();
-        if name.is_none() {
+        let Some(name) = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION") else {
             return Self::default();
-        }
+        };
+        let budget = std::env::var_os("MUTRACER_NATIVE_CONTINUATION_MIB");
         Self::parse(
-            name.as_deref(),
-            std::env::var("MUTRACER_NATIVE_CONTINUATION_MIB")
-                .ok()
-                .as_deref(),
+            Some(&name.to_string_lossy()),
+            budget.as_ref().map(|s| s.to_string_lossy()).as_deref(),
         )
     }
     fn parse(name: Option<&str>, budget: Option<&str>) -> Self {
+        Self::checked(name, budget).unwrap_or_else(|reason| {
+            native_log!("MUTRACER_NATIVE_VOLUME_CONTINUATION rejected ({name:?}): {reason}; MUTRACER_NATIVE_CONTINUATION_MIB={budget:?}");
+            Self::default()
+        })
+    }
+    fn checked(
+        name: Option<&str>,
+        budget: Option<&str>,
+    ) -> std::result::Result<Self, &'static str> {
         let mode = match name {
+            None | Some("off") => return Ok(Self::default()),
             Some("box") => wire::BOX,
             Some("surface") => wire::SURFACE,
             Some("compact") => wire::COMPACT,
             Some("count") => wire::COUNT,
             Some("auto") => wire::PROBE,
             Some("on" | "fixed") => wire::ON,
-            _ => return Self::default(),
+            _ => return Err("unknown mode"),
         };
         let budget = match budget {
-            Some(s) => s.parse::<usize>().unwrap_or(0),
+            Some(s) => s
+                .parse::<usize>()
+                .map_err(|_| "expected a nonnegative integer MiB budget")?,
             None if mode == wire::PROBE => TIERS[TIERS.len() - 1],
-            None if name == Some("fixed") => 0,
+            None if name == Some("fixed") => return Err("fixed requires an explicit MiB tier"),
             None => wire::DEFAULT_MIB,
         };
         if mode != wire::PROBE && mode != wire::BOX && !TIERS.contains(&budget) {
-            return Self::default();
+            return Err("unsupported MiB tier");
         }
-        Self { mode, budget }
+        Ok(Self { mode, budget })
     }
 }
 
@@ -62,7 +72,7 @@ pub(super) struct Request {
 // bindings or path buffers across concurrent targets.
 #[derive(Default)]
 pub(super) struct Cache {
-    history: Option<History>,
+    views: adaptive::Views,
     controls: Option<Controls>,
 }
 
@@ -71,7 +81,7 @@ impl Cache {
         use commit_plan::Step;
         // Parameter animation can change the potential saving but never the
         // eligibility contract (AOT rechecks it). Re-probe after structural edits.
-        if self.history.is_some()
+        if !self.views.is_empty()
             && !steps.iter().all(|step| {
                 matches!(
                     step,
@@ -83,7 +93,7 @@ impl Cache {
                 )
             })
         {
-            self.history = None;
+            self.views.clear();
         }
     }
 }
@@ -155,8 +165,10 @@ impl Request {
                 prepare: d.prepare.pipeline.clone(),
             });
         }
-        if self.history.is_some() && (self.mode == wire::BOX || target.continuation.is_some()) {
-            scene.continuation.history = self.history;
+        if let Some(history) = self.history
+            && (self.mode == wire::BOX || target.continuation.is_some())
+        {
+            scene.continuation.views.publish(history);
         }
     }
 }
@@ -251,17 +263,28 @@ fn plan(
         if options.sample_tiles.is_some() {
             return Request::default();
         }
-        let (mode, h) = History::select(
-            scene.continuation.history.as_ref(),
-            adaptive::View::new(size, camera),
-            &tiers,
-        );
+        let (mode, h) = scene
+            .continuation
+            .views
+            .select(adaptive::View::new(size, camera), &tiers);
         (mode, h.budget(), Some(h))
     } else {
         if config.budget > limit {
             return Request::default();
         }
         (config.mode, config.budget, None)
+    };
+    // Reconfiguration before sample zero transfers the original unsubmitted
+    // survey within this context. Other contexts wait on its receipt.
+    let transfer = previous.filter(|q| {
+        mode == wire::BOX
+            && matches!((&q.operation, &history),
+            (Operation::Survey(p), Some(h)) if p.unstarted(h))
+    });
+    let mode = if transfer.is_some() {
+        wire::PROBE
+    } else {
+        mode
     };
     if mode == wire::BOX {
         return Request {
@@ -278,7 +301,7 @@ fn plan(
         };
         bytes
     };
-    let reuse = reuse(mode, bytes).cloned();
+    let reuse = transfer.or_else(|| reuse(mode, bytes)).cloned();
     let required = if mode == wire::PROBE {
         2 * bytes
     } else {
@@ -369,7 +392,7 @@ pub(super) struct Queue {
 #[derive(Clone)]
 enum Operation {
     Paths(Dispatch),
-    Survey(adaptive::Probe),
+    Survey(Arc<adaptive::Probe>),
 }
 
 #[derive(Clone)]
@@ -390,7 +413,7 @@ impl Queue {
         Self {
             paths,
             mode: wire::PROBE,
-            operation: Operation::Survey(history.probe(device)),
+            operation: Operation::Survey(Arc::new(history.probe(device))),
         }
     }
     pub(super) fn dispatch(&self) -> Option<&Dispatch> {

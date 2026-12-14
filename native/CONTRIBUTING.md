@@ -640,17 +640,20 @@ editing queries.
   512 for a fixed tier, or use it as the queue ceiling for `auto` (default 512).
   The ceiling applies per target. A replacement may briefly coexist with
   the old allocation. Device and memory limits can reduce capacity or prevent
-  compaction. Overflow paths continue in place.
+  compaction. Overflow paths continue in place. Rejected modes and invalid
+  budgets are reported through the native log callback.
 - For comparisons, `box` specializes the single fog box without compaction,
   `compact` and `surface` request only their respective integrators, and
   `count` enables fog queue diagnostics. Compare equal seeds, cameras and
   sample ranges in one process and include the survey and switch in sequence
   timings.
 
-A scene retains one observation for up to 15 subsequent targets. Large
-camera changes, resizing and structural edits trigger a new survey. Animated
-parameters can make a prediction stale until the next survey. Eligibility is
-checked for every target. A poor estimate can cost time and memory.
+A scene remembers up to four recent views, each for up to 15 subsequent
+targets. A new size or distant camera needs its own survey. Structural edits
+clear all observations. While a survey is pending, other matching targets
+render without compaction. Animated parameters can make a prediction stale
+until the next survey. Eligibility is checked for every target. A poor
+estimate can cost time and memory.
 
 ### glTF import profiling
 

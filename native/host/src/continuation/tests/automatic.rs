@@ -73,6 +73,14 @@ fn automatic_survey_selects_reuses_and_falls_back() {
     assert!(fallback.scratch.is_none());
     let mut ordinary = renderer.target(fallback, size, None).unwrap();
     renderer.add_samples(&mut ordinary, 1).unwrap();
+    // Drop an unused target. A different context can no longer wait on it.
+    let request = select(&renderer, None, auto);
+    let unused = renderer
+        .target(request.packet(build).unwrap(), size, None)
+        .unwrap();
+    request.publish(&mut renderer, &unused);
+    assert_eq!(select(&renderer, None, auto).mode, wire::BOX);
+    drop(unused);
     let mut previous = None;
     let mut reused = None;
     for expected in [wire::PROBE, wire::ON, wire::ON] {
@@ -81,6 +89,17 @@ fn automatic_survey_selects_reuses_and_falls_back() {
         let packet = request.packet(build).unwrap();
         let mut frame = renderer.target(packet, size, previous.take()).unwrap();
         request.publish(&mut renderer, &frame);
+        if expected == wire::PROBE {
+            // Changing render settings before sampling must not strand the survey.
+            let request = select(&renderer, Some(&frame), auto);
+            assert_eq!(request.mode, wire::PROBE);
+            let paths = frame.continuation.as_ref().unwrap().paths.clone();
+            frame = renderer
+                .target(request.packet(build).unwrap(), size, Some(frame))
+                .unwrap();
+            request.publish(&mut renderer, &frame);
+            assert_eq!(frame.continuation.as_ref().unwrap().paths, paths);
+        }
         renderer.add_samples(&mut frame, 1).unwrap();
         let q = frame.continuation.as_ref().unwrap();
         if expected == wire::ON {
@@ -99,6 +118,18 @@ fn automatic_survey_selects_reuses_and_falls_back() {
         }
         previous = Some(frame);
     }
+    let other = [577, 337];
+    let thumbnail = |r: &GpuScene| plan(auto, r, &Default::default(), false, None, other, view);
+    let request = thumbnail(&renderer);
+    assert_eq!(request.mode, wire::PROBE);
+    let packet = request
+        .packet(|mode| Ok(target(&retained, &camera, other, mode, 0)))
+        .unwrap();
+    let mut thumb = renderer.target(packet, other, None).unwrap();
+    request.publish(&mut renderer, &thumb);
+    assert_eq!(select(&renderer, previous.as_ref(), auto).mode, wire::ON);
+    renderer.add_samples(&mut thumb, 1).unwrap();
+    assert_eq!(thumbnail(&renderer).mode, wire::ON);
     renderer
         .continuation
         .invalidate(&[commit_plan::Step::Transform(vec![])]);
@@ -118,6 +149,7 @@ fn automatic_survey_selects_reuses_and_falls_back() {
     renderer
         .continuation
         .invalidate(&[commit_plan::Step::Geometry(vec![])]);
+    assert_eq!(thumbnail(&renderer).mode, wire::PROBE);
     assert_eq!(select(&renderer, None, auto).mode, wire::PROBE);
     let request = select(&renderer, None, auto);
     let mut probe = renderer

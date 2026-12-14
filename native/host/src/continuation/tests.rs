@@ -88,6 +88,26 @@ fn opt_in_and_device_limits() {
 }
 
 #[test]
+fn rejected_requests_explain_why_they_are_disabled() {
+    for (mode, budget, reason) in [
+        ("unknown", None, "unknown mode"),
+        ("fixed", None, "explicit"),
+        ("fixed", Some("65"), "tier"),
+        ("on", Some("100"), "tier"),
+        ("auto", Some("large"), "integer"),
+    ] {
+        let error = Config::checked(Some(mode), budget).unwrap_err();
+        assert!(error.contains(reason));
+        assert_eq!(Config::parse(Some(mode), budget), Config::default());
+    }
+    assert!(Config::checked(Some("off"), Some("invalid")).is_ok());
+    assert_eq!(
+        Config::checked(Some("auto"), Some("100")).unwrap().budget,
+        100
+    );
+}
+
+#[test]
 fn aot_selects_only_eligible_targets_without_mutating_the_retained_shader() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
