@@ -272,7 +272,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 }
 `; }
 
-export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false) {
+export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false) {
   const singleBox = mode === 'singleBox';
   const spanArgument = singleBox ? ', cameraSpan' : '';
   const bindings: PrefixBindings = {
@@ -375,7 +375,10 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && event > 0 && ma.transmission
           // An alpha-null traversal keeps the depth but draws a fresh hashed
           // free-flight sample for the next segment.
           resample = ignored;
-          if (!ignored) { depth++; }
+          if (!ignored) { depth++; }${diagnostics ? '' : /* wgsl */ `
+          // Only the guide pair survives RGB replay. Keep tracing split
+          // branches and wavelengths that share random state with later work.
+          if (!traceVolume && !SPECTRAL && ${deterministicPrimaryAlpha ? '!split && ' : ''}si.albedoSampled) { path.abort = true; }`}
         }
       }
       event++;

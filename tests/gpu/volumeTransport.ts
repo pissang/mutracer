@@ -1,3 +1,4 @@
+import {checkVolumeGuideReplay} from './volumeGuideReplay';
 import {causticFogWgsl} from '../../src/renderer/wgsl/chunks/caustics.wgsl';
 import {packVolumes} from '../../src/renderer/volumeData';
 import {analyticHitsWgsl} from '../../src/renderer/wgsl/chunks/analyticHits.wgsl';
@@ -237,6 +238,7 @@ async function checkSingleBox() {
 
 export async function checkVolumeTransport() {
   await checkSingleBox();
+  await checkVolumeGuideReplay();
   const {maxError} = await checkVolumeNoiseValues();
   const values = await runVolumeShader(10, wgsl);
   const expected = [3 + Math.LN2 / 100, 0, 0, 0, 10, 1, 0, 0,
