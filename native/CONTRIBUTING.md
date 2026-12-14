@@ -650,10 +650,11 @@ editing queries.
 
 A scene remembers up to four recent views, each for up to 15 subsequent
 targets. A new size or distant camera needs its own survey. Structural edits
-clear all observations. While a survey is pending, other matching targets
-render without compaction. Animated parameters can make a prediction stale
-until the next survey. Eligibility is checked for every target. A poor
-estimate can cost time and memory.
+clear all observations. While a survey is pending, up to 15 matching targets
+render without compaction before another target can retry the survey.
+Animated parameters can make a prediction stale until the next survey.
+Eligibility is checked for every target. A poor estimate can cost time and
+memory.
 
 ### glTF import profiling
 

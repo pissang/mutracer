@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
-const REFRESH: usize = 16;
+pub(super) const REFRESH: usize = 16;
 const VIEWS: usize = 4;
 pub(super) const BYTES: u64 = (wire::PROBE_GROUPS * wire::PROBE_WORDS * size_of::<u32>()) as u64;
 
@@ -120,6 +120,7 @@ pub(super) struct History {
     view: View,
     receipt: Arc<Receipt>,
     age: usize,
+    waits: usize,
     mib: usize,
 }
 impl History {
@@ -140,14 +141,25 @@ impl History {
                         if mib == 0 { wire::BOX } else { wire::ON },
                         Self {
                             age: h.age + 1,
+                            waits: 0,
                             mib,
                             ..h.clone()
                         },
                     );
                 }
                 (Receipt::REPAIRED | Receipt::ABANDONED, _) | (_, Some(None)) => {}
-                // Mapping and checkpoint verification can complete in either order.
-                _ => return (wire::BOX, h.clone()),
+                // Keep the pending receipt through either completion order, but
+                // let another context take over if its owner never renders.
+                _ if h.waits + 1 < REFRESH => {
+                    return (
+                        wire::BOX,
+                        Self {
+                            waits: h.waits + 1,
+                            ..h.clone()
+                        },
+                    );
+                }
+                _ => {}
             }
         }
         (
@@ -156,6 +168,7 @@ impl History {
                 view,
                 receipt: Arc::default(),
                 age: 0,
+                waits: 0,
                 mib: previous.map_or(0, |h| h.mib),
             },
         )
@@ -293,6 +306,33 @@ mod tests {
         drop(Mapping(h.receipt.clone()));
         h.receipt.credit(false);
         assert_eq!(select(&h).0, wire::PROBE);
+    }
+
+    #[test]
+    fn idle_producer_cannot_starve_another_context_or_overwrite_its_survey() {
+        let mut views = Views::default();
+        let v = view([960, 540]);
+        let tiers = [(64, wire::CAPACITY)];
+        let (_, idle) = views.select(v.clone(), &tiers);
+        views.publish(idle.clone());
+        for i in 1..REFRESH {
+            let (mode, pending) = views.select(v.clone(), &tiers);
+            assert_eq!((mode, pending.age, pending.waits), (wire::BOX, 0, i));
+            assert!(Arc::ptr_eq(&idle.receipt, &pending.receipt));
+            views.publish(pending);
+        }
+        let (mode, replacement) = views.select(v.clone(), &tiers);
+        assert_eq!((mode, replacement.waits), (wire::PROBE, 0));
+        assert!(!Arc::ptr_eq(&idle.receipt, &replacement.receipt));
+        views.publish(replacement.clone());
+        idle.receipt.survey.set(Some(measured())).unwrap();
+        idle.receipt.credit(false);
+        assert_eq!(views.select(v.clone(), &tiers).0, wire::BOX);
+        replacement.receipt.credit(false);
+        replacement.receipt.survey.set(Some(measured())).unwrap();
+        let (mode, next) = views.select(v, &tiers);
+        assert_eq!((mode, next.age, next.waits), (wire::ON, 1, 0));
+        assert!(Arc::ptr_eq(&next.receipt, &replacement.receipt));
     }
 
     #[test]

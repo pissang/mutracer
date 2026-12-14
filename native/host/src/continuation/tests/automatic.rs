@@ -81,7 +81,25 @@ fn automatic_survey_selects_reuses_and_falls_back() {
     request.publish(&mut renderer, &unused);
     assert_eq!(select(&renderer, None, auto).mode, wire::BOX);
     drop(unused);
+    // Keep the next producer alive without ever submitting it. The other
+    // context first renders ordinary targets, then takes over the survey.
+    let request = select(&renderer, None, auto);
+    assert_eq!(request.mode, wire::PROBE);
+    let idle = renderer
+        .target(request.packet(build).unwrap(), size, None)
+        .unwrap();
+    request.publish(&mut renderer, &idle);
     let mut previous = None;
+    for _ in 1..adaptive::REFRESH {
+        let request = select(&renderer, previous.as_ref(), auto);
+        assert_eq!(request.mode, wire::BOX);
+        let frame = renderer
+            .target(request.packet(build).unwrap(), size, previous.take())
+            .unwrap();
+        request.publish(&mut renderer, &frame);
+        assert!(frame.continuation.is_none());
+        previous = Some(frame);
+    }
     let mut reused = None;
     for expected in [wire::PROBE, wire::ON, wire::ON] {
         let request = select(&renderer, previous.as_ref(), auto);
@@ -118,6 +136,7 @@ fn automatic_survey_selects_reuses_and_falls_back() {
         }
         previous = Some(frame);
     }
+    drop(idle);
     let other = [577, 337];
     let thumbnail = |r: &GpuScene| plan(auto, r, &Default::default(), false, None, other, view);
     let request = thumbnail(&renderer);
