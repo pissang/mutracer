@@ -1,6 +1,6 @@
 import {loadCausticsRuntime} from '../../src/renderer/lazyCaustics';
 await loadCausticsRuntime();
-import {describe, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import WGPURayTracePass, {makeRayTraceUniform} from '../../src/renderer/WGPURayTracePass';
 import {WGPUShaderCache} from '../../src/renderer/WGPUShaderCache';
 import {WGPUShaderCapabilities} from '../../src/renderer/WGPUShaderCapabilities';
@@ -10,7 +10,9 @@ import Mesh from '../../src/scene/Mesh';
 
 const pipeline = () => ({getBindGroupLayout: () => ({})}) as unknown as GPUComputePipeline;
 
+afterEach(() => { vi.unstubAllGlobals(); });
 function fixture() {
+  vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
   const completions: (() => void)[] = [];
   let failNext = false;
   const compile = vi.fn(() => new Promise<GPUComputePipeline>((resolve, reject) => {
@@ -18,6 +20,7 @@ function fixture() {
     completions.push(() => failed ? reject(new Error('Compilation failed')) : resolve(pipeline()));
   }));
   const device = {createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}),
     createComputePipelineAsync: compile, pushErrorScope() {}, popErrorScope: async () => null} as unknown as GPUDevice;
   const pass = Object.create(WGPURayTracePass.prototype) as any;
   const maps = new Map<object, {data: object}>();
@@ -25,7 +28,7 @@ function fixture() {
     _pendingGeometryUpdates: new Set(), _dirtyColorMeshes: new Set(), _traceVariants: new Map(), _queuedCompiles: [], _activeCompiles: 0, _failedPrefetch: new Set(), _traceModules: new Map(), _targetTransport: new WeakMap(),
     _constants: {NUM_MAPS: 20, TLAS_STACK_SIZE: 8, BLAS_STACK_SIZE: 32, NUM_UNIFORM_LIGHTS: 64},
     _blasLayoutMask: 1, _shaderCapabilities: new WGPUShaderCapabilities(), _bevelSamples: 8, _hasDisplacement: false,
-    _createPipelineLayout: () => ({}), _updateBindGroups: () => {pass._rayTraceBindGroups = [];},
+    _updateBindGroups: () => {pass._rayTraceBindGroups = [];},
     _meshes: [new Mesh(createPlaneGeometry(), new OpenPBRMaterial({transmissionWeight: 1, specularRoughness: 0}))],
     _analyticLights: [], _emissiveTriangles: [], _targetOutputs: new Map(), _width: 16, _height: 16,
     _causticLight: {setDistribution() {}, use() {}, prepare: async () => pipeline()},
