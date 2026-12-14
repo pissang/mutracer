@@ -71,6 +71,7 @@ import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, update
 import { wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import { wgpuShaderSource } from '../../src/renderer/wgpuShaderSource.js';
+import {volumeTarget, targetPacket} from './volume-target.js';
 import {readVolumes, sceneTraceUniform} from './volumes.js';
 import { copyTraceUniform, WGPU_SCENE_BUFFER_MIN_BYTES } from '../../src/renderer/wgpuSceneUniform.js';
 import { getOpenPbrEnergyLutData, OPENPBR_ENERGY_LUT_WIDTH, OPENPBR_ENERGY_LUT_HEIGHT } from '../../src/renderer/openPbrEnergyLut.js';
@@ -107,7 +108,7 @@ const retainedScenes = new Map<number, {source: MaterialState[]; ordered: Materi
   shader: SceneShader}>();
 /** Inputs of the production shader, retained for target quality and sampling variants. */
 interface SceneShader {
-  graphs?: NativeGraphPlan;
+  singleBox?: boolean; graphs?: NativeGraphPlan;
   constants: Record<string, boolean | number>; features: Parameters<typeof wgpuShaderSource>[1];
   variantFlags: number; isEmpty: boolean; hardware: boolean; opaqueClosest: boolean;
 }
@@ -237,13 +238,7 @@ function readRasterWindow(bytes: Uint8Array, offset: number, width: number, heig
 }
 /**
  * One render target of a retained scene, without preparing the scene again.
- * Input: render settings record, then width, height, quality flags, production shader id,
- * camera flag (0 = the descriptor camera), alpha strategy, reflection capture,
- * center material capture and one camera record. A regional target appends the
- * bottom-first raster origin and full dimensions.
- * Output: version 1, shader byte length, then the camera uniform, the trace uniform (the
- * scene's current one with this target's fields) and, for specialized targets
- * including radiance cache targets, the production shader.
+ * Regional targets append the bottom-first raster origin and full dimensions.
  */
 export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Array {
   try {
@@ -294,7 +289,9 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       frameFeatures.photonDirectSubset=frameFeatures.photonMapping&&!frameFeatures.lightTracing;
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
-    const variant=!!raster||radianceOutputs||centerMaterialAov||radianceCache||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
+    const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
+      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && !frameInputs && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov && !radianceCache);
+    const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||radianceCache||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,frameFeatures,configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,frameFeatures,true,
         shaderId===RESOURCE.HWRT_SHADER?nativeIntersections(frameFeatures,state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'',false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
@@ -308,11 +305,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       new Uint32Array(output.buffer,0,8).set([VERSION.TARGET_PACKET,shader.byteLength,camera.byteLength,rt.buffer.byteLength,meta.byteLength,caustics.distribution.byteLength,caustics.lighting.byteLength,caustics.uniform.byteLength]);
       let offset=32;for(const part of parts){output.set(part,offset);offset+=part.byteLength;}return output;
     }
-    const result = new Uint8Array(4 * WORD_BYTES + camera.byteLength + rt.buffer.byteLength + shader.byteLength);
-    new Uint32Array(result.buffer, 0, 4).set([1, shader.byteLength, camera.byteLength, rt.buffer.byteLength]);
-    result.set(camera, 4 * WORD_BYTES); result.set(new Uint8Array(rt.buffer), 4 * WORD_BYTES + camera.byteLength);
-    result.set(shader, 4 * WORD_BYTES + camera.byteLength + rt.buffer.byteLength);
-    return result;
+    return targetPacket(camera, rt.buffer, shader, volume);
   } catch (error) { return sceneErrorPacket(ERROR_CODE.CONFIGURE, error); }
 }
 export function retainedSceneParameters(bytes: Uint8Array, token: number): Uint8Array {
@@ -775,7 +768,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   function shader(id: number, source: () => string) {
     add(id, KIND.WGSL, nativeShaderVariant(id, constants, features, variantFlags, source,graphPlan.key), 0, 0, 0, 0);
   }
-  const sceneShader: SceneShader = {graphs:graphPlan,constants, features, variantFlags, isEmpty: capacity === 0, hardware: !!hardware, opaqueClosest};
+  const sceneShader: SceneShader = {singleBox:rt.singleBox, graphs:graphPlan,constants, features, variantFlags, isEmpty: capacity === 0, hardware: !!hardware, opaqueClosest};
   if (configuration.variants & 1) add(RESOURCE.SOFTWARE_SHADER, KIND.WGSL, productionShader(RESOURCE.SOFTWARE_SHADER, sceneShader), 0, 0, 0, 0);
   if (configuration.variants & 2) add(RESOURCE.HWRT_SHADER, KIND.WGSL, productionShader(RESOURCE.HWRT_SHADER, sceneShader), 0, 0, 0, 0);
   if (configuration.variants & 4) {

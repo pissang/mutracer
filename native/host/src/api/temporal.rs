@@ -108,6 +108,7 @@ impl State {
             false,
             false,
             request.window,
+            0,
         )?;
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
         if self.producer.is_none() || self.source != source {

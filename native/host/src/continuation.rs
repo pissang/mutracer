@@ -1,0 +1,556 @@
+//! Internal opt-in for a guarded Metal beauty target. AOT confirms eligibility
+//! from the packed volume, sampler and baked shader features.
+use super::*;
+use layout::continuation as wire;
+
+mod adaptive;
+mod policy;
+use adaptive::History;
+use policy::TIERS;
+
+const MIB: usize = 1024 * 1024;
+
+#[derive(Default, Debug, PartialEq, Clone, Copy)]
+struct Config {
+    mode: usize,
+    budget: usize,
+}
+
+impl Config {
+    fn read() -> Self {
+        let Some(name) = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION") else {
+            return Self::default();
+        };
+        let budget = std::env::var_os("MUTRACER_NATIVE_CONTINUATION_MIB");
+        Self::parse(
+            Some(&name.to_string_lossy()),
+            budget.as_ref().map(|s| s.to_string_lossy()).as_deref(),
+        )
+    }
+    fn parse(name: Option<&str>, budget: Option<&str>) -> Self {
+        Self::checked(name, budget).unwrap_or_else(|reason| {
+            native_log!("MUTRACER_NATIVE_VOLUME_CONTINUATION rejected ({name:?}): {reason}; MUTRACER_NATIVE_CONTINUATION_MIB={budget:?}");
+            Self::default()
+        })
+    }
+    fn checked(
+        name: Option<&str>,
+        budget: Option<&str>,
+    ) -> std::result::Result<Self, &'static str> {
+        let mode = match name {
+            None | Some("off") => return Ok(Self::default()),
+            Some("box") => wire::BOX,
+            Some("surface") => wire::SURFACE,
+            Some("compact") => wire::COMPACT,
+            Some("count") => wire::COUNT,
+            Some("auto") => wire::PROBE,
+            Some("on" | "fixed") => wire::ON,
+            _ => return Err("unknown mode"),
+        };
+        let budget = match budget {
+            Some(s) => s
+                .parse::<usize>()
+                .map_err(|_| "expected a nonnegative integer MiB budget")?,
+            None if mode == wire::PROBE => TIERS[TIERS.len() - 1],
+            None if name == Some("fixed") => return Err("fixed requires an explicit MiB tier"),
+            None => wire::DEFAULT_MIB,
+        };
+        if mode != wire::PROBE && mode != wire::BOX && !TIERS.contains(&budget) {
+            return Err("unsupported MiB tier");
+        }
+        Ok(Self { mode, budget })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Request {
+    mode: usize,
+    history: Option<History>,
+    reserve: Option<Reservation>,
+}
+// The two control pipelines are independent of capacity. Never cache
+// bindings or path buffers across concurrent targets.
+#[derive(Default)]
+pub(super) struct Cache {
+    views: adaptive::Views,
+    controls: Option<Controls>,
+}
+
+impl Cache {
+    pub(super) fn invalidate(&mut self, steps: &[commit_plan::Step]) {
+        use commit_plan::Step;
+        // Parameter animation can change the potential saving but never the
+        // eligibility contract (AOT rechecks it). Re-probe after structural edits.
+        if !self.views.is_empty()
+            && !steps.iter().all(|step| {
+                matches!(
+                    step,
+                    Step::Camera(_)
+                        | Step::Transform(_)
+                        | Step::Light(_)
+                        | Step::Material(_)
+                        | Step::InstanceColors(_)
+                )
+            })
+        {
+            self.views.clear();
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Controls {
+    reset: wgpu::ComputePipeline,
+    prepare: wgpu::ComputePipeline,
+}
+
+struct Reservation {
+    controls: Option<Controls>,
+    device: wgpu::Device,
+    size: usize,
+    reuse: Option<Queue>,
+}
+
+impl Request {
+    // Only reserve after AOT has accepted the exact specialization. On a
+    // rejected allocation regenerate the ordinary packet before publication.
+    pub(super) fn packet(
+        &self,
+        build: impl Fn(usize) -> Result<scene::TargetPacket>,
+    ) -> Result<scene::TargetPacket> {
+        self.try_packet(build, |plan, mode| {
+            if let Some(queue) = &plan.reuse {
+                return Ok(queue.clone());
+            }
+            let device = &plan.device;
+            with_error_scopes(
+                device,
+                || {
+                    if mode == wire::PROBE {
+                        return Ok(Queue::probe(device, self.history.as_ref().unwrap()));
+                    }
+                    Ok(Queue::new(device, mode, plan.size, plan.controls.as_ref()))
+                },
+                |error| error.to_string().into(),
+            )
+        })
+    }
+
+    fn try_packet(
+        &self,
+        build: impl Fn(usize) -> Result<scene::TargetPacket>,
+        allocate: impl FnOnce(&Reservation, usize) -> Result<Queue>,
+    ) -> Result<scene::TargetPacket> {
+        let mut packet = build(self.mode)?;
+        if let Some(plan) = &self.reserve
+            && packet.volume != 0
+        {
+            match allocate(plan, packet.volume) {
+                Ok(queue) => packet.scratch = Some(queue),
+                Err(error) => {
+                    native_log!("Continuation allocation failed, using ordinary target: {error}");
+                    return build(0);
+                }
+            }
+        }
+        Ok(packet)
+    }
+
+    pub(super) fn publish(self, scene: &mut GpuScene, target: &Target) {
+        if scene.continuation.controls.is_none()
+            && let Some(d) = target.continuation.as_ref().and_then(Queue::dispatch)
+        {
+            scene.continuation.controls = Some(Controls {
+                reset: d.reset.pipeline.clone(),
+                prepare: d.prepare.pipeline.clone(),
+            });
+        }
+        if let Some(history) = self.history
+            && (self.mode == wire::BOX || target.continuation.is_some())
+        {
+            scene.continuation.views.publish(history);
+        }
+    }
+}
+
+pub(super) fn request(
+    scene: &GpuScene,
+    options: &context::TargetOptions<'_>,
+    reflected: bool,
+    previous: Option<&Target>,
+    size: [u32; 2],
+    camera: &[u8; 128],
+) -> Request {
+    plan(
+        Config::read(),
+        scene,
+        options,
+        reflected,
+        previous,
+        size,
+        camera,
+    )
+}
+
+// Use the current Metal working set, including still-live previous targets.
+// Leave space for other target and checkpoint resources. This is an admission
+// heuristic; allocations still run in an OOM scope.
+#[cfg(target_os = "macos")]
+fn headroom(device: &wgpu::Device) -> usize {
+    use objc2_metal::MTLDevice;
+    let Some(hal) = (unsafe { device.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return 0;
+    };
+    let raw = hal.raw_device();
+    let recommended = raw.recommendedMaxWorkingSetSize() as usize;
+    (recommended - recommended / 8).saturating_sub(raw.currentAllocatedSize())
+}
+#[cfg(not(target_os = "macos"))]
+fn headroom(_: &wgpu::Device) -> usize {
+    0
+}
+
+fn plan(
+    config: Config,
+    scene: &GpuScene,
+    options: &context::TargetOptions<'_>,
+    reflected: bool,
+    previous: Option<&Target>,
+    size: [u32; 2],
+    camera: &[u8; 128],
+) -> Request {
+    if config.mode == 0 || !eligible(scene, options, reflected) {
+        return Request::default();
+    }
+    if config.mode == wire::BOX {
+        return Request {
+            mode: wire::BOX,
+            ..Default::default()
+        };
+    }
+    let device = &scene.gpu.device;
+    let limit = config.budget.min(crate::memory_budget::bytes() / MIB);
+    let available = headroom(device);
+    let limits = device.limits();
+    let previous = previous.and_then(|t| t.continuation.as_ref());
+    let reuse = |mode, bytes: usize| {
+        previous.filter(|q| mode != wire::PROBE && q.mode == mode && q.paths.size() == bytes as u64)
+    };
+    let queued_mode = if config.mode == wire::PROBE {
+        wire::ON
+    } else {
+        config.mode
+    };
+    let mut tiers = vec![];
+    for mib in TIERS {
+        if mib > limit {
+            break;
+        }
+        if let Some(bytes) = allocation(&limits, mib) {
+            if bytes + wire::ARGS > available && reuse(queued_mode, bytes).is_none() {
+                continue;
+            }
+            let slots = (bytes - wire::HEADER) / wire::STRIDE;
+            if tiers.last().is_none_or(|&(_, n)| n != slots) {
+                tiers.push((mib, slots));
+            }
+        }
+    }
+    if tiers.is_empty() {
+        return Request::default();
+    }
+    let (mode, mib, history) = if config.mode == wire::PROBE {
+        if options.sample_tiles.is_some() {
+            return Request::default();
+        }
+        let (mode, h) = scene
+            .continuation
+            .views
+            .select(adaptive::View::new(size, camera), &tiers);
+        (mode, h.budget(), Some(h))
+    } else {
+        if config.budget > limit {
+            return Request::default();
+        }
+        (config.mode, config.budget, None)
+    };
+    // Reconfiguration before sample zero transfers the original unsubmitted
+    // survey within this context. Other contexts wait on its receipt.
+    let transfer = previous.filter(|q| {
+        mode == wire::BOX
+            && matches!((&q.operation, &history),
+            (Operation::Survey(p), Some(h)) if p.unstarted(h))
+    });
+    let mode = if transfer.is_some() {
+        wire::PROBE
+    } else {
+        mode
+    };
+    if mode == wire::BOX {
+        return Request {
+            mode,
+            history,
+            reserve: None,
+        };
+    }
+    let bytes = if mode == wire::PROBE {
+        adaptive::BYTES as usize
+    } else {
+        let Some(bytes) = allocation(&limits, mib) else {
+            return Request::default();
+        };
+        bytes
+    };
+    let reuse = transfer.or_else(|| reuse(mode, bytes)).cloned();
+    let required = if mode == wire::PROBE {
+        2 * bytes
+    } else {
+        bytes + wire::ARGS
+    };
+    if reuse.is_none() && required > available {
+        return Request::default();
+    }
+    Request {
+        mode,
+        history,
+        reserve: Some(Reservation {
+            controls: scene.continuation.controls.clone(),
+            device: device.clone(),
+            size: bytes,
+            reuse,
+        }),
+    }
+}
+
+// The same binding is used by the producer and prepare. Both read the actual
+// array length, including on devices with a smaller indirect X dimension.
+fn allocation(limits: &wgpu::Limits, mib: usize) -> Option<usize> {
+    let bound = (limits.max_storage_buffer_binding_size as usize)
+        .min(usize::try_from(limits.max_buffer_size).unwrap_or(usize::MAX))
+        .min(mib.checked_mul(MIB)?.checked_sub(wire::ARGS)?);
+    let slots = (bound.checked_sub(wire::HEADER)? / wire::STRIDE).min(
+        (limits.max_compute_workgroups_per_dimension as usize)
+            .saturating_mul(wire::EDGE * wire::EDGE),
+    );
+    (slots >= wire::CAPACITY).then_some(wire::HEADER + slots * wire::STRIDE)
+}
+
+fn fits(limits: &wgpu::Limits, storage: usize) -> bool {
+    storage < limits.max_storage_buffers_per_shader_stage as usize
+        && wire::BINDING < limits.max_bindings_per_bind_group as usize
+        && allocation(limits, wire::DEFAULT_MIB) == Some(wire::BYTES)
+}
+
+fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: bool) -> bool {
+    scene.hwrt_shader
+        && scene.hardware.is_some()
+        && scene.gpu.info.backend == wgpu::Backend::Metal
+        && scene.query_guard.is_some()
+        && !reflected
+        && options.window.is_none()
+        && !options.pixel_list
+        && !options.center_material
+        && options.radiance_cache.samples == 0
+        && fits(
+            &scene.gpu.device.limits(),
+            scene.storage_count(false, false),
+        )
+}
+
+pub(super) fn extend(scene: &mut Scene, volume: usize) {
+    let queued = matches!(
+        volume,
+        wire::COMPACT | wire::COUNT | wire::SURFACE | wire::PROBE | wire::ON
+    );
+    if queued {
+        scene.bind_groups[layout::group::OUTPUT]
+            .layout
+            .push(storage_layout(wire::BINDING as u32, false));
+    }
+}
+
+#[derive(Clone)]
+struct Stage {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+}
+impl Stage {
+    fn run(&self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Queue {
+    paths: wgpu::Buffer,
+    mode: usize,
+    operation: Operation,
+}
+
+#[derive(Clone)]
+enum Operation {
+    Paths(Dispatch),
+    Survey(Arc<adaptive::Probe>),
+}
+
+#[derive(Clone)]
+pub(super) struct Dispatch {
+    pub(super) args: wgpu::Buffer,
+    reset: Stage,
+    prepare: Stage,
+}
+
+impl Queue {
+    fn probe(device: &wgpu::Device, history: &History) -> Self {
+        let paths = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("Continuation survey masks"),
+            size: adaptive::BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        Self {
+            paths,
+            mode: wire::PROBE,
+            operation: Operation::Survey(Arc::new(history.probe(device))),
+        }
+    }
+    pub(super) fn dispatch(&self) -> Option<&Dispatch> {
+        match &self.operation {
+            Operation::Paths(d) => Some(d),
+            _ => None,
+        }
+    }
+    pub(super) fn readback(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Operation::Survey(p) = &self.operation {
+            p.encode(encoder, &self.paths);
+        }
+    }
+    pub(super) fn credit(&self, repaired: bool) {
+        if let Operation::Survey(p) = &self.operation {
+            p.credit(repaired);
+        }
+    }
+    fn new(device: &wgpu::Device, mode: usize, size: usize, controls: Option<&Controls>) -> Self {
+        let buffer = |label, bytes, extra| {
+            let mut usage = wgpu::BufferUsages::STORAGE | extra;
+            if mode == wire::COUNT || (cfg!(test) && mode == wire::SURFACE) {
+                usage |= wgpu::BufferUsages::COPY_SRC;
+            }
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes as u64,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let paths = buffer("Volume continuation", size, wgpu::BufferUsages::empty());
+        let args = buffer(
+            "Volume continuation arguments",
+            wire::ARGS,
+            wgpu::BufferUsages::INDIRECT,
+        );
+        let controls = controls.cloned().unwrap_or_else(|| Controls::new(device));
+        let stage = |pipeline: wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]| {
+            let entries = buffers
+                .iter()
+                .enumerate()
+                .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                    binding: binding as u32,
+                    resource: buffer.as_entire_binding(),
+                })
+                .collect::<Vec<_>>();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Continuation dispatch"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            Stage { pipeline, group }
+        };
+        let reset = stage(controls.reset, &[&paths]);
+        let prepare = stage(controls.prepare, &[&paths, &args]);
+        Self {
+            paths,
+            mode,
+            operation: Operation::Paths(Dispatch {
+                args,
+                reset,
+                prepare,
+            }),
+        }
+    }
+}
+impl Controls {
+    fn new(device: &wgpu::Device) -> Self {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Volume queue dispatch"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("continuation.wgsl").into()),
+        });
+        let pipeline = |name| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: None,
+                module: &module,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        Self {
+            reset: pipeline("reset"),
+            prepare: pipeline("prepare"),
+        }
+    }
+}
+impl Dispatch {
+    pub(super) fn reset(&self, pass: &mut wgpu::ComputePass<'_>) {
+        self.reset.run(pass);
+    }
+    pub(super) fn prepare(&self, pass: &mut wgpu::ComputePass<'_>) {
+        self.prepare.run(pass);
+    }
+}
+
+pub(super) fn prepare(
+    volume: usize,
+    guard: Option<&query_guard::Guard>,
+    scratch: Option<Queue>,
+) -> Result<Option<Queue>> {
+    if volume != 0 && guard.is_none() {
+        return Err("Continuation requires a guarded Metal pipeline".into());
+    }
+    if scratch.as_ref().map_or(0, |q| q.mode) != (if volume == wire::BOX { 0 } else { volume }) {
+        return Err("Mismatched continuation resources".into());
+    }
+    Ok(scratch)
+}
+
+// Both the ordinary output group and the checkpoint rebind these same resources.
+// Queue contents are sample-local scratch, never part of the saved prefix.
+pub(super) fn append_outputs<'a>(
+    entries: &mut Vec<wgpu::BindGroupEntry<'a>>,
+    queue: &'a Option<Queue>,
+    cache: &'a Option<radiance_cache::TargetCache>,
+    reflected: &'a Option<wgpu::Buffer>,
+    pixels: &'a Option<wgpu::Buffer>,
+) {
+    if let Some(cache) = cache {
+        entries.extend(cache.entries());
+    }
+    for (binding, buffer) in [
+        (REFLECTED_RADIANCE_BINDING, reflected.as_ref()),
+        (PIXEL_LIST_BINDING, pixels.as_ref()),
+        (wire::BINDING as u32, queue.as_ref().map(|q| &q.paths)),
+    ] {
+        if let Some(buffer) = buffer {
+            entries.push(wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

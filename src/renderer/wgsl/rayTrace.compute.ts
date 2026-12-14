@@ -1,3 +1,4 @@
+import * as tail from './chunks/continuation.wgsl.js';
 import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
 import {previewJitterWGSL} from '../previewJitter.js';
 import {RADIANCE_CACHE_BINDING, radianceCacheWgsl} from './radianceCache.wgsl.js';
@@ -30,7 +31,7 @@ import randWgsl from './chunks/rand.wgsl.js';
 import { createSampleMaterialWgsl } from './chunks/sampleMaterial.wgsl.js';
 import {createSampleLightWgsl} from './chunks/sampleLight.wgsl.js';
 import { createOpenPbrBsdfWgsl } from './chunks/openPbrBsdf.wgsl.js';
-import samplingWgsl, {cameraJitterWgsl, haltonWgsl} from './chunks/sampling.wgsl.js';
+import samplingWgsl, {lensSamplingWgsl, cameraJitterWgsl, haltonWgsl} from './chunks/sampling.wgsl.js';
 import {spectrumWgsl} from '../spectrum.js';
 import {createQueryPointsWgsl, pendingSceneQueryRef} from './chunks/queryPoints.wgsl.js';
 import {createSampleShadowCatcherWgsl, SHADOW_CATCHER_LIGHT_SAMPLES} from './chunks/sampleShadowCatcher.wgsl.js';
@@ -49,6 +50,7 @@ export interface RayTraceInputHooks {
 }
 
 export interface RayTraceShaderOptions {
+  continuation?: import('../continuationLayout.js').PathContinuation;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
   materialHooks?: MaterialShaderHooks;
@@ -116,6 +118,8 @@ export interface RayTraceShaderOptions {
 
 /** Generates the WebGPU megakernel path tracing compute shader. */
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
+  const continuation = !pathDiagnostic && !inputHooks && (options.hasVolumes ? options.volumeMode === 'singleBox' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
+    ? tail.forIntegrator(options.continuation, !!options.hasVolumes) : undefined;
   const cache = options.radianceCache;
   const cacheTailParameter = cache ? ', atBounceLimit: bool' : '';
   const cacheTailArgument = cache ? ', atBounceLimit' : '';
@@ -304,7 +308,7 @@ const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
-@group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
+${continuation ? tail.declarations(continuation) + '\n' : ''}@group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
 @group(3) @binding(1) var<storage, read_write> outNormal: array<vec4f>;
 @group(3) @binding(2) var<storage, read_write> outAlbedo: array<vec4f>;
 ${radianceOutputs ? '@group(3) @binding(14) var<storage, read_write> outRadiance: array<vec4f>;\n' : ''}
@@ -801,7 +805,7 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = mix(backAux.spec
 
 // Path tracing integrator as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Path_Tracing.html#
-${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
   var primaryMa: OpenPbrResolvedMaterial;
@@ -890,7 +894,7 @@ ${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}${cacheBeginRgb}  l
   // The extra iteration completes the last ray query, as the legacy bounce
   // did before testing the event budget. Queries consume the preceding bounce's
   // random stream; shading advances samplingBounce only after hit completion.
-  for (var event = 0; event <= eventLimit; event++) {
+${continuation ? tail.restore(continuation) : '  for (var event = 0; event <= eventLimit; event++) {'}
 ${queryPoints ? /* wgsl */ `
     ${pendingQuery}.ray = ${mainPath}.ray;
     ${pendingQuery}.maximum = RAY_MAX_DISTANCE;
@@ -924,7 +928,7 @@ ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
 ${queryPoints ? '      }' : ''}
     shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored, isNotTransparent && depth > bounceLimit${queryPoints ? ', queryStage != 0u' : ''}${cacheTailLimit});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}
-    if (${mainPath}.abort) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+${continuation ? tail.enqueue(continuation) + '\n' : ''}    if (${mainPath}.abort) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? `      break;
     }` : ''}
   }
@@ -1149,16 +1153,7 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = accumulatedSpecu
 }
 `}
 
-fn sampleCircle(ip: vec2f) -> vec2f {
-  let p = 2.0 * ip - 1.0;
-  let greater = abs(p.x) > abs(p.y);
-  let r = select(p.y, p.x, greater);
-  let theta = select(PI * (0.5 - 0.25 * p.x / p.y), 0.25 * PI * p.y / p.x, greater);
-  return r * vec2f(cos(theta), sin(theta));
-}
-
-
-${options.previewJitter ? previewJitterWGSL : ''}@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
+${lensSamplingWgsl}${options.previewJitter ? previewJitterWGSL : ''}@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
 fn main(@builtin(global_invocation_id) globalId: vec3u) {
   let outputSize = rtUniform.outputSize;
   let scaleOffset = rtUniform.scaleOffset;
@@ -1166,7 +1161,7 @@ fn main(@builtin(global_invocation_id) globalId: vec3u) {
   // TODO if outputSize is not multiple of 8?
 ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   let pathId = vec2u(globalId.x, globalId.y + mtPathParameters.x);
-` : ''}  let coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
+` : ''}${continuation ? tail.coordinates(workgroupSize, continuation) : `  let coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);`}
   if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
     return;
   }
@@ -1204,7 +1199,7 @@ ${options.previewJitter ? `  if (hasPreviewJitter()) {
     // Thin lens: the focus plane is perpendicular to the view direction.
     let eye = cameraUniform.viewInv[3].xyz;
     let forward = -normalize(cameraUniform.viewInv[2].xyz);
-    let focusPoint = eye + cam.d * (cameraUniform.focusDistance / dot(cam.d, forward));
+    let focusPoint = ${continuation ? 'fma(cam.d, vec3f(cameraUniform.focusDistance / dot(cam.d, forward)), eye)' : 'eye + cam.d * (cameraUniform.focusDistance / dot(cam.d, forward))'};
     let lensPoint = cameraUniform.apertureRadius * sampleCircle(sample2D(CAMERA_LENS));
     let origin = (cameraUniform.viewInv * vec4f(lensPoint, 0.0, 1.0)).xyz;
     let dir = normalize(focusPoint - origin);
@@ -1219,7 +1214,7 @@ ${options.previewJitter ? `  if (hasPreviewJitter()) {
   resetMetalGuide(&outAux);
 ${radianceInstrumentation ? `  outAux.specularRadiance = vec3f(0.0);
 ` : ''}${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}  var liAndAlpha = integrator(uv + jitter, cam, &outAux);
-${inputHooks?.unclampedColor ?? ''}
+${continuation !== undefined && !tail.probing(continuation) ? '  if (suspended) { return; }\n' : ''}${inputHooks?.unclampedColor ?? ''}
 ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAndAlpha=${debugGroup>=50?`vec4f(photonQueryStats,1.0)`:debugGroup>=30?`vec4f(causticHot[${debugGroup-30}],1.0)`:research?.debugOutput ?? 'liAndAlpha'};
 ` : ''}  // Clamp at Integration Level to reduce fireflies.
   // TODO Path level configuration?

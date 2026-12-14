@@ -21,6 +21,7 @@ function fixture(shaderPrefetch: 'off' | 'editing', runtimeVertexLayout = false,
   const compile = vi.fn(() => new Promise<GPUComputePipeline>((resolve, reject) =>
     completions.push(() => failing ? reject(new Error('Compilation failed')) : resolve(pipeline()))));
   const device = {createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}),
     createComputePipelineAsync: compile, pushErrorScope() {}, popErrorScope: async () => null} as unknown as GPUDevice;
   const pass = Object.create(WGPURayTracePass.prototype) as any;
   Object.assign(pass, {_device: device, _shaderCache: new WGPUShaderCache(device), _rtUniform: makeRayTraceUniform(runtimeVertexLayout), _lobeVariantFirst: lobeVariantFirst, shaderPrefetch,
@@ -28,7 +29,7 @@ function fixture(shaderPrefetch: 'off' | 'editing', runtimeVertexLayout = false,
     _constants: {NUM_MAPS: 20, TLAS_STACK_SIZE: 8, BLAS_STACK_SIZE: 32, NUM_UNIFORM_LIGHTS: 64, SAMPLING_PATTERN: 0},
     _blasLayoutMask: 1, _causticKey: '', _lightTracing: false, _photonMapping: false, _alphaBlendStrategy: 'stochastic', _bakePipelineConstants: true,
     _shaderCapabilities: new WGPUShaderCapabilities(), _bevelSamples: 8, _hasDisplacement: false,
-    _createPipelineLayout: () => ({}), _updateBindGroups: () => {pass._rayTraceBindGroups = [];},
+    _updateBindGroups: () => {pass._rayTraceBindGroups = [];},
     _meshes: [new Mesh(createPlaneGeometry(), new OpenPBRMaterial())], _analyticLights: [], _emissiveTriangles: [], _targetOutputs: new Map(), _width: 16, _height: 16});
   const target = {};
   const trace = () => {

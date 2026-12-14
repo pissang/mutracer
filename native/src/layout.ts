@@ -379,6 +379,30 @@ export const RADIANCE_CACHE = {
   "CELL_BYTES": 48,
   "UPDATE_WORKGROUP_SIZE": 64
 } as const;
+export const CONTINUATION = {
+  "TARGET_PACKET": 5,
+  "BOX": 64,
+  "COMPACT": 128,
+  "COUNT": 256,
+  "SURFACE": 512,
+  "PROBE": 1024,
+  "ON": 2048,
+  "PROBE_GROUPS": 2048,
+  "PROBE_WORDS": 4,
+  "LIVE": 0,
+  "ELIGIBLE": 1,
+  "MEDIUM": 2,
+  "TAIL": 3,
+  "BINDING": 15,
+  "BYTES": 67108768,
+  "ARGS": 12,
+  "STRIDE": 128,
+  "HEADER": 32,
+  "DEFAULT_MIB": 64,
+  "CAPACITY": 524287,
+  "EDGE": 8,
+  "GUARDED_HEIGHT": 4
+} as const;
 export const GROUP = {
   "SCENE": 0,
   "TEXTURES": 1,

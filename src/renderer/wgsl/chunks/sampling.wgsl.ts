@@ -214,3 +214,14 @@ export function cameraJitterWgsl(size: string, indexedRandom: boolean, uniformJi
     jitter = (vec2f(halton(pixelSampleIndex, 2u), halton(pixelSampleIndex, 3u)) - 0.5) / ${size};
   }` : ''}`;
 }
+
+export const lensSamplingWgsl = /* wgsl */ `fn sampleCircle(ip: vec2f) -> vec2f {
+  let p = 2.0 * ip - 1.0;
+  let greater = abs(p.x) > abs(p.y);
+  let r = select(p.y, p.x, greater);
+  let theta = select(PI * (0.5 - 0.25 * p.x / p.y), 0.25 * PI * p.y / p.x, greater);
+  return r * vec2f(cos(theta), sin(theta));
+}
+
+
+`;

@@ -1,6 +1,6 @@
 import {loadCausticsRuntime} from '../../src/renderer/lazyCaustics';
 await loadCausticsRuntime();
-import {describe, expect, it, vi} from 'vitest';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {lightShaderCapabilities, LIGHT_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES,
   updateSceneShaderCapabilities, retainedShaderCapabilities} from '../../src/renderer/shaderCapabilities';
 import {WGPU_SCENE_FEATURE_BITS, wgpuSceneFeatureFlags} from '../../src/renderer/WGPUSceneFeatures';
@@ -86,15 +86,18 @@ async function prepared(pass: any) {
   pass.updatePipeline();
 }
 
+afterEach(() => { vi.unstubAllGlobals(); });
 function pipelinePass() {
+  vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
   const compile = vi.fn(async (_descriptor: GPUComputePipelineDescriptor) => ({} as GPUComputePipeline));
   const device = {createShaderModule: () => ({getCompilationInfo: async () => ({messages: []})}),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}),
     createComputePipelineAsync: compile, pushErrorScope() {}, popErrorScope: async () => null} as unknown as GPUDevice;
   const pass = Object.create(WGPURayTracePass.prototype) as any;
   Object.assign(pass, {_device: device, _shaderCache: new WGPUShaderCache(device), _rtUniform: makeRayTraceUniform(),
     _pendingGeometryUpdates: new Set(), _dirtyColorMeshes: new Set(), _activeTarget: {}, _traceVariants: new Map(), _queuedCompiles: [], _activeCompiles: 0, _failedPrefetch: new Set(), _traceModules: new Map(), _targetTransport: new WeakMap(),
     _constants: {NUM_MAPS: 20, TLAS_STACK_SIZE: 8, BLAS_STACK_SIZE: 32, NUM_UNIFORM_LIGHTS: 64},
-    _createPipelineLayout: vi.fn(() => ({})), _blasLayoutMask: 1, _shaderCapabilities: new WGPUShaderCapabilities(),
+    _blasLayoutMask: 1, _shaderCapabilities: new WGPUShaderCapabilities(),
     _bevelSamples: 8, _hasDisplacement: false,
     _updateBindGroups: vi.fn(() => {pass._rayTraceBindGroups = [];})});
   return {pass, compile, device};

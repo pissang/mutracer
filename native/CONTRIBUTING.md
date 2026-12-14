@@ -623,6 +623,41 @@ retains its vertex order. `MUTRACER_NATIVE_GEOMETRY_SCANS=serial` selects the se
 path for same-binary performance comparisons.
 
 
+### Metal HWRT path continuation
+
+Set `MUTRACER_NATIVE_VOLUME_CONTINUATION` before starting the process.
+The host defaults to `off`. Only the CLI [multi-frame render](cli/guide.md#cost-progress-and-resume)
+worker defaults to `auto`. Retries and resumed runs use the requested output
+count, excluding temporal warm-up and look-ahead. An explicit mode overrides
+the default. These controls apply to guarded RGB Sobol beauty targets.
+The automatic and forced modes require six bounces and either one eligible
+fog box or a surface scene without alpha coverage or unified editing queries.
+
+- `auto` measures the first sample of a new view without queuing paths. A
+  subsequent target can compact paths once after depth 2. The survey uses
+  two 32 KiB buffers. The first survey and the first compact frame can each
+  incur pipeline compilation. A single still cannot benefit from a cold survey.
+- `on` requests compaction immediately, with a 64 MiB default. `fixed` requires
+  an explicit tier. Set `MUTRACER_NATIVE_CONTINUATION_MIB` to 64, 128, 256 or
+  512 for a fixed tier, or use it as the queue ceiling for `auto` (default 512).
+  The ceiling applies per target. A replacement may briefly coexist with
+  the old allocation. Device and memory limits can reduce capacity or prevent
+  compaction. Overflow paths continue in place. Rejected modes and invalid
+  budgets are reported through the native log callback.
+- For comparisons, `box` specializes the single fog box without compaction,
+  `compact` and `surface` request only their respective integrators, and
+  `count` enables fog queue diagnostics. Compare equal seeds, cameras and
+  sample ranges in one process and include the survey and switch in sequence
+  timings.
+
+A scene remembers up to four recent views, each for up to 15 subsequent
+targets. A new size or distant camera needs its own survey. Structural edits
+clear all observations. While a survey is pending, up to 15 matching targets
+render without compaction before another target can retry the survey.
+Animated parameters can make a prediction stale until the next survey.
+Eligibility is checked for every target. A poor estimate can cost time and
+memory.
+
 ### glTF import profiling
 
 `MUTRACER_NATIVE_PROFILE=1` reports attribute reads, local/world bounds, index

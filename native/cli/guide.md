@@ -82,6 +82,14 @@ timeout. The CLI automatically retries GPU failures. Use `--keep-frames` or
 change the output path to start a separate render after editing the shot,
 assets or settings.
 
+On eligible Metal hardware, `mutracer render` can automatically compact
+paths when you request multiple output frames. This can speed up long
+renders, but the first frames can take longer and each active target can
+use up to 512 MiB of extra queue memory. Set
+`MUTRACER_NATIVE_CONTINUATION_MIB=64` to limit the queue to 64 MiB or
+`MUTRACER_NATIVE_VOLUME_CONTINUATION=off` to disable compaction.
+Single-frame requests, `still` and `preview` keep it off by default.
+
 Use `--tracer software` when repeatable frames matter. Apple hardware ray
 queries occasionally miss a complete sample, especially while other work
 uses the GPU. Software traversal can be slower on large scenes. Changing
