@@ -12,9 +12,11 @@ import {loaders} from './load.mjs';
 import {strictConversion} from './strict.mjs';
 import {NativeError, Worker, nativeCommand} from './worker.mjs';
 import {planSampling} from './offline-sampling.mjs';
+import {Report} from './report.mjs';
 import {offlineSampleCap} from '../../src/temporal/offlineSamplePlan.ts';
 
-const emit = record => process.stdout.write(JSON.stringify(record) + '\n');
+const report = new Report(record => process.stdout.write(JSON.stringify(record) + '\n'));
+const emit = record => report.emit(record);
 const emittedWarnings = new Set();
 const warn = warning => {
   const key = JSON.stringify(warning);
@@ -26,6 +28,7 @@ const warn = warning => {
 const openWorker = async () => {
   const worker = await Worker.open();
   worker.onPlan = emit;
+  worker.onReport = emit;
   worker.onWarning = warning => emit({event:'warning', ...warning});
   return worker;
 };
@@ -135,7 +138,7 @@ function args() {
   if (values.help) return {};
   const [command, file] = positionals;
   if (positionals.length !== 2 || !['validate','still','preview','render','capture'].includes(command)) {
-    throw new Error('Usage: mutracer-js validate|still|preview|render|capture SHOT.mjs [-o FILE]');
+    throw new Error('Usage: mutracer-node validate|still|preview|render|capture SHOT.mjs [-o FILE]');
   }
   if (command !== 'validate' && !values.output) throw new Error('Specify -o FILE.');
   return {command, file: resolve(file), values};
@@ -565,17 +568,19 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
 async function main() {
   const {command,file,values} = args();
   if (!command) {
-    console.log('Usage: mutracer-js validate|still|preview|render|capture SHOT.mjs [-o FILE] [--size WxH] [--spp N] [--frames N|A-B]\n' +
+    console.log('Usage: mutracer-node validate|still|preview|render|capture SHOT.mjs [-o FILE] [--size WxH] [--spp N] [--frames N|A-B]\n' +
       'Frame indices are zero-based. Ranges are inclusive. By default, use the whole shot.\n' +
       'capture --region x,y,width,height selects a top-left rectangle within --size.');
     return;
   }
   const url = pathToFileURL(file);
+  if (['still','preview','render'].includes(command)) report.start(command,file,resolve(values.output));
   // Keep authored diagnostics away from the CLI's JSON lines.
   console.log = console.error.bind(console);
   console.info = console.log;
   const module = await import(url.href);
   const opts = options(module.output,command,values);
+  if (command !== 'still') report.frames(Math.floor((opts.last - opts.first) / opts.stride) + 1);
   const extension = command === 'still' ? (opts.settings.format ?? 'png') : 'mp4';
   if (command !== 'capture' && values.output && !values.output.toLowerCase().endsWith('.' + extension)) {
     throw new Error(`Output must end in .${extension}.`);
@@ -771,7 +776,8 @@ async function main() {
   }
 }
 
-main().catch(error => {
+main().then(() => report.finish(), error => {
   console.error(error.message);
   process.exitCode = error instanceof NativeError ? error.code : 2;
+  report.finish({code:process.exitCode, message:error.message});
 });

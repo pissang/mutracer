@@ -51,10 +51,14 @@ def request(path: str, body: dict | None = None) -> dict:
 
 def job_input(args: argparse.Namespace) -> dict:
     job = {"command": args.command, "args": args.cli}
-    sources = [s for s in (args.shot, args.shot_url, args.example) if s]
+    sources = [s for s in (args.shot, args.shot_url, args.example, args.module, args.module_url) if s]
     if len(sources) != 1:
-        sys.exit("Give exactly one of --shot, --shot-url or --example.")
-    if args.shot:
+        sys.exit("Give exactly one of --shot, --shot-url, --example, --module or --module-url.")
+    if args.module:
+        job["module"] = Path(args.module).read_text()
+    elif args.module_url:
+        job["moduleUrl"] = args.module_url
+    elif args.shot:
         job["shot"] = json.loads(Path(args.shot).read_text())
     elif args.shot_url:
         job["shotUrl"] = args.shot_url
@@ -75,8 +79,10 @@ def main() -> None:
     parser.add_argument("--shot", help="Local shot JSON file, sent inline.")
     parser.add_argument("--shot-url", help="Public URL of a shot JSON file.")
     parser.add_argument("--example", help="Bundled example shot, such as turntable.")
+    parser.add_argument("--module", help="Local shot module, sent inline and rendered with mutracer-node.")
+    parser.add_argument("--module-url", help="Public URL of a shot module.")
     parser.add_argument("--file", action="append", metavar="PATH=URL",
-                        help="Asset to download beside the shot. Repeat for each file.")
+                        help="Asset to download beside the shot or module. Repeat for each file.")
     parser.add_argument("--output-name", help="Output file name, such as shot.exr.")
     parser.add_argument("--contact-sheet", action="store_true", help="For preview, also return a contact sheet.")
     parser.add_argument("-o", "--out", default=".", help="Directory for returned files. Default: current directory.")

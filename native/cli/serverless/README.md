@@ -1,7 +1,7 @@
 # MuTracer on RunPod Serverless
 
 `ghcr.io/pissang/mutracer-serverless` runs the [MuTracer CLI](../README.md)
-as a RunPod Serverless worker. Workers start for queued jobs and stop when
+and [`mutracer-node`](../../../cli/README.md) as a RunPod Serverless worker. Workers start for queued jobs and stop when
 idle, so you pay only while they start, render and wait for the idle
 timeout.
 
@@ -33,13 +33,29 @@ wraps submitting, polling and saving files in one script.
 | Input | Meaning |
 | --- | --- |
 | `command` | `validate`, `still` (default), `preview` or `render`. |
-| `shot` | Shot JSON object. Give exactly one of `shot`, `shotUrl` and `example`. |
+| `shot` | Shot JSON object. Give exactly one of `shot`, `shotUrl`, `example`, `module` and `moduleUrl`. |
 | `shotUrl` | URL of a shot JSON file. |
 | `example` | A bundled sample shot: `gltf-animation`, `material-sweep`, `materialx-growth`, `temporal-orbit` or `turntable`. |
-| `files` | Object mapping relative paths to URLs. Each file is downloaded beside the shot before rendering, so the shot can reference glTF, textures and MaterialX by those paths. |
-| `args` | CLI options as a list of strings, such as `["--spp", "32"]`. See `mutracer <command> --help`. Output paths are set by the worker. |
+| `module` | Source text of a shot module, rendered with `mutracer-node`. |
+| `moduleUrl` | URL of a shot module. |
+| `files` | Object mapping relative paths to URLs. Each file is downloaded beside the shot or module before rendering, so it can reference glTF, textures and MaterialX by those paths. |
+| `args` | CLI options as a list of strings, such as `["--spp", "32"]`. See `mutracer <command> --help` or `mutracer-node --help`. Output paths are set by the worker. |
 | `output` | Output file name. Defaults to `still.png`, `preview.mp4` or `render.mp4`. Use an `.exr` name with `--format exr`. |
 | `contactSheet` | For `preview`, also return `contact-sheet.png`. |
+
+A [shot module](../../../cli/README.md) builds the scene and its animation
+in code, so a procedural scene needs no uploaded model, and a job sends only
+a few kilobytes of JavaScript. The module runs in Node on the worker. It
+cannot import packages, only modules passed in `files`: use the `THREE`,
+`load` and `mutracer` objects that `setup()` receives, and load models and
+textures from `files`.
+
+```sh
+jq -n --rawfile module shot.mjs \
+  '{input: {command: "still", module: $module, args: ["--size", "640x360"]}}' > job.json
+curl -X POST https://api.runpod.ai/v2/ENDPOINT_ID/run \
+  -H "Authorization: Bearer $RUNPOD_API_KEY" -H "Content-Type: application/json" -d @job.json
+```
 
 `validate` returns the CLI's `validated` event. The other commands return
 `files`, each with `name` and either `url` (a bucket link valid for 7 days)

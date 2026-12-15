@@ -77,7 +77,7 @@ jobs:
             for shot in /opt/mutracer/examples/*.json; do
               mutracer validate "$shot" || { echo "failed: $shot"; failed=1; }
             done
-            mutracer-js --help >/dev/null
+            mutracer-node --help >/dev/null
             exit $failed
           '
           # Start the worker through its entrypoint on a read-only root, as NVIDIA
@@ -91,6 +91,12 @@ jobs:
             mutracer-serverless:test /opt/venv/bin/python -u /opt/mutracer/handler.py \
             --test_input '{"input":{"command":"validate","example":"turntable"}}' 2>&1 | tee worker.log
           grep -q "'event': 'validated'" worker.log
+          # A module job runs mutracer-node from the job directory.
+          python3 -c 'import json; print(json.dumps({"input": {"command": "validate", "module": open("cli/examples/indoor.js").read()}}))' > module-job.json
+          docker run --rm --read-only --tmpfs /tmp -v "$PWD/ldconfig:/usr/local/sbin/ldconfig:ro" \
+            -v "$PWD/module-job.json:/job.json:ro" mutracer-serverless:test \
+            sh -c '/opt/venv/bin/python -u /opt/mutracer/handler.py --test_input "$(cat /job.json)"' 2>&1 | tee module.log
+          grep -q "'event': 'validated'" module.log
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io

@@ -978,15 +978,7 @@ impl Session {
                         None,
                     );
                 }
-                if self.renderer.as_ref().is_none_or(|(old, _)| {
-                    old.size != settings.size
-                        || old.spp != settings.spp
-                        || old.denoise != settings.denoise
-                        || old.tracer != settings.tracer
-                        || old.render != settings.render
-                }) {
-                    self.renderer = Some((settings, Renderer::new(settings)?));
-                }
+                let device = crate::report::served(&mut self.renderer, settings)?;
                 let renderer = &mut self.renderer.as_mut().unwrap().1;
                 config.configure_capture(&renderer.render, settings.denoise)?;
                 if overrides.experimental_capture {
@@ -1007,7 +999,7 @@ impl Session {
                 }
                 reply(
                     writer,
-                    json!({"type":"progress","id":id,"frame":frame,"samples":0,"targetSamples":settings.spp}),
+                    json!({"type":"progress","id":id,"frame":frame,"samples":0,"targetSamples":settings.spp,"device":device}),
                     None,
                 )?;
                 let prepare_started = Instant::now();
@@ -1130,6 +1122,13 @@ impl Session {
                 } else {
                     Some(renderer.capture(settings, frame)?)
                 };
+                if let Some(traversal) =
+                    crate::report::traversal(device.is_some(), &renderer.render, &settings)
+                {
+                    let header =
+                        json!({"type":"progress","id":id,"frame":frame,"traversal":traversal});
+                    reply(writer, header, None)?;
+                }
                 self.capture_ready = overrides.experimental_capture;
                 self.scan_ready = overrides.experimental_scan;
                 let render_warnings = renderer.graph_warnings(&graph_targets);

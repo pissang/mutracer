@@ -1,8 +1,10 @@
-# MuTracer CLI for Node
+# mutracer-node
 
-Run Three.js shot modules with Node 22 or newer and render through the
-[native MuTracer CLI](../native/cli/README.md). For a source checkout, build the
-Node package and set `MUTRACER_BIN` to the native executable.
+`mutracer-node` runs a shot module in Node 22 or newer and renders it through
+the [native MuTracer CLI](../native/cli/README.md). The module builds the scene
+and its animation in code, with Three.js or MuTracer scene objects, instead of a
+JSON shot. For a source checkout, build the Node package and set `MUTRACER_BIN`
+to the native executable; `node cli/dist/main.mjs` is then `mutracer-node`.
 
 ```sh
 npm --prefix cli run build
@@ -11,6 +13,9 @@ node cli/dist/main.mjs validate cli/examples/gltf-animation.js
 node cli/dist/main.mjs preview cli/examples/material-sweep.js -o preview.mp4 --contact-sheet review.png
 node cli/dist/main.mjs render cli/examples/gltf-animation.js -o final.mp4
 ```
+
+Events and run reports are JSON lines on stdout, as for the
+[native CLI](../native/cli/guide.md).
 
 A shot module exports `output` with a positive `duration` in seconds,
 `setup({THREE, load, mutracer, rng})` returning a Three.js `{scene, camera}`,

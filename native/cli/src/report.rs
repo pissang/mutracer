@@ -1,6 +1,7 @@
 //! Run reports for still, preview and render. The supervisor emits `start` and
 //! `summary`; the render worker emits `device`, `traversal` and `progress`.
-//! Each report is a JSON line on stdout and a readable line on stderr.
+//! Each report is a JSON line on stdout and a readable line on stderr. A stdio
+//! session sends its `device` and `traversal` records in protocol replies.
 use crate::{
     error::Error,
     progress,
@@ -209,13 +210,63 @@ pub fn finish(result: &Result<(), Error>) {
 /// A renderer that reports its device and the progress of `tracker`.
 pub fn renderer(settings: Settings, tracker: Tracker) -> crate::error::Result<Renderer> {
     let mut renderer = Renderer::new(settings)?;
-    device(&renderer.engine, &settings);
+    let (record, text) = device(&renderer.engine, &settings);
+    emit(record, &text);
     renderer.tracker = Some(tracker);
     Ok(renderer)
 }
 
-/// Reports the adapter, hardware ray-query support and the resolved settings.
-fn device(engine: &api::Engine, settings: &Settings) {
+/// Keeps the stdio session's renderer when its GPU settings match `settings`
+/// and otherwise replaces it. Returns the new renderer's device record, which
+/// the session sends in a protocol reply because stdout carries the protocol.
+pub fn served(
+    slot: &mut Option<(Settings, Renderer)>,
+    settings: Settings,
+) -> crate::error::Result<Option<Value>> {
+    if slot.as_ref().is_some_and(|(old, _)| {
+        (old.size, old.spp, old.denoise, old.tracer, &old.render)
+            == (
+                settings.size,
+                settings.spp,
+                settings.denoise,
+                settings.tracer,
+                &settings.render,
+            )
+    }) {
+        return Ok(None);
+    }
+    let renderer = Renderer::new(settings)?;
+    let (record, text) = device(&renderer.engine, &settings);
+    eprintln!("mutracer: {text}");
+    *slot = Some((settings, renderer));
+    Ok(Some(record))
+}
+
+/// The stdio session's traversal record for a new renderer's committed scene.
+pub fn traversal(new: bool, render: &api::Render, settings: &Settings) -> Option<Value> {
+    let (record, text) = traversal_record(render, settings).filter(|_| new)?;
+    eprintln!("mutracer: {text}");
+    Some(record)
+}
+
+/// The traversal the committed scene uses, with the reason for a fallback.
+fn traversal_record(render: &api::Render, settings: &Settings) -> Option<(Value, String)> {
+    let (backend, reason) = render.backend().ok()?;
+    let traversal = match backend {
+        api::Backend::Hardware => "hardware",
+        api::Backend::Software => "software",
+    };
+    let mut text = format!("traversal {traversal}");
+    if backend == api::Backend::Software && !reason.is_empty() {
+        text += &format!(" ({reason})");
+    }
+    let record =
+        json!({"event":"traversal","traversal":traversal,"tracer":settings.tracer,"reason":reason});
+    Some((record, text))
+}
+
+/// The device record: the adapter, hardware ray-query support and the resolved settings.
+fn device(engine: &api::Engine, settings: &Settings) -> (Value, String) {
     let info = engine.info();
     let adapter = &info.adapter;
     let adapters: Vec<Value> = api::Engine::adapters()
@@ -238,12 +289,12 @@ fn device(engine: &api::Engine, settings: &Settings) {
         "no hardware ray queries"
     };
     let [width, height] = settings.size;
-    emit(
+    (
         json!({"event":"device","pid":std::process::id(),
             "adapter":{"name":adapter.name,"api":api,"type":kind,"vendor":format!("{:#06x}",adapter.vendor),
                 "device":format!("{:#06x}",adapter.device),"driver":adapter.driver,"driverInfo":adapter.driver_info},
             "hardwareRayQuery":info.hardware_ray_query,"tracer":settings.tracer,"adapters":adapters,"settings":settings}),
-        &format!(
+        format!(
             "GPU {} ({api}, {kind}{}), {rt}; tracer {}, {width}x{height}, {} spp, denoise {}",
             adapter.name,
             if driver.is_empty() {
@@ -255,7 +306,7 @@ fn device(engine: &api::Engine, settings: &Settings) {
             settings.spp,
             name(settings.denoise),
         ),
-    );
+    )
 }
 
 struct Progress {
@@ -306,19 +357,8 @@ impl Tracker {
             state.done += 1;
             !std::mem::replace(&mut state.traversal, true)
         };
-        if first && let Ok((backend, reason)) = render.backend() {
-            let traversal = match backend {
-                api::Backend::Hardware => "hardware",
-                api::Backend::Software => "software",
-            };
-            let mut text = format!("traversal {traversal}");
-            if backend == api::Backend::Software && !reason.is_empty() {
-                text += &format!(" ({reason})");
-            }
-            emit(
-                json!({"event":"traversal","traversal":traversal,"tracer":settings.tracer,"reason":reason}),
-                &text,
-            );
+        if first && let Some((record, text)) = traversal_record(render, settings) {
+            emit(record, &text);
         }
         self.report(None);
     }

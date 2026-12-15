@@ -37,10 +37,10 @@ RUN apt-get update \
     ca-certificates ffmpeg libvulkan1 libegl1 libx11-6 libxext6 vulkan-tools openssh-server \
  && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
 COPY --from=build /out/mutracer /usr/local/bin/mutracer
-COPY --from=build /out/js /opt/mutracer-js
+COPY --from=build /out/js /opt/mutracer-node
 COPY --from=build /out/examples /opt/mutracer/examples
-RUN cd /opt/mutracer-js && npm install --omit=dev --no-save --no-package-lock three@~0.185.0 \
- && ln -s /opt/mutracer-js/dist/main.mjs /usr/local/bin/mutracer-js
+RUN cd /opt/mutracer-node && npm install --omit=dev --no-save --no-package-lock three@~0.185.0 \
+ && ln -s /opt/mutracer-node/dist/main.mjs /usr/local/bin/mutracer-node
 ENV MUTRACER_BIN=/usr/local/bin/mutracer
 COPY native/cli/docker-entrypoint.sh /usr/local/bin/mutracer-entrypoint
 WORKDIR /workspace

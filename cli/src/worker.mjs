@@ -158,6 +158,7 @@ export class Worker {
         const response = JSON.parse((await this.reader.line()).toString());
         if (response.id !== id) throw new NativeError('Worker response ID differs from the request.');
         if (response.type === 'progress') {
+          for (const record of [response.device, response.traversal]) if (record) this.onReport?.(record);
           if (response.warning && typeof response.warning === 'object') {
             const key = JSON.stringify(response.warning);
             if (!this.#warnings.has(key)) {

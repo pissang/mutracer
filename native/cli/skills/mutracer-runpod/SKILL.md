@@ -1,6 +1,6 @@
 ---
 name: mutracer-runpod
-description: Render MuTracer shots on a remote GPU through a RunPod Serverless endpoint. Use when there is no local GPU, or to render stills, previews and videos on RunPod with RUNPOD_ENDPOINT_ID and RUNPOD_API_KEY.
+description: Render MuTracer shots or scene modules on a remote GPU through a RunPod Serverless endpoint. Use when there is no local GPU, or to render stills, previews and videos on RunPod with RUNPOD_ENDPOINT_ID and RUNPOD_API_KEY.
 ---
 
 The endpoint runs the [MuTracer serverless worker](../../serverless/README.md).
@@ -17,6 +17,7 @@ without file data.
 python3 scripts/runpod_job.py validate --shot shot.json
 python3 scripts/runpod_job.py still --shot shot.json -o out/ -- --size 1280x720 --t 1.5
 python3 scripts/runpod_job.py render --shot shot.json --file assets/chair.glb=https://example.com/chair.glb -o out/ -- --spp 128
+python3 scripts/runpod_job.py preview --module shot.mjs -o out/
 ```
 
 1. Validate the shot first. Validation uses no GPU time and reports the frame
@@ -32,6 +33,14 @@ python3 scripts/runpod_job.py render --shot shot.json --file assets/chair.glb=ht
 The shot comes from `--shot FILE`, `--shot-url URL` or `--example NAME`.
 Assets the shot references by relative path must be public URLs passed as
 `--file PATH=URL`; the worker downloads them beside the shot.
+
+A [shot module](../../../../cli/README.md) (`--module FILE` or
+`--module-url URL`) builds the scene and animation in JavaScript and renders
+with `mutracer-node`. Prefer it for procedural scenes: the request carries only
+the code, with no model to upload. The module cannot import packages, only
+modules passed with `--file`; use the `THREE`, `load` and `mutracer` objects
+that `setup()` receives. Check it locally with `node --check shot.mjs`, then
+validate it on the endpoint.
 
 Limits:
 

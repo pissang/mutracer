@@ -45,7 +45,7 @@ settings as [shot JSON](schema/shot.md#output-and-animation).
 ### Capture a region of a procedural shot
 
 ```sh
-mutracer-js capture shot.mjs --size 1280x720 --frames 110-131 \
+mutracer-node capture shot.mjs --size 1280x720 --frames 110-131 \
   --region 570,510,140,110 -o sphere-frames
 ```
 
@@ -118,6 +118,8 @@ use, `hardware` or `software`, and the reason for a software fallback.
 every 5 seconds, so short runs report none. `summary` ends every started run
 with `ok`, timing, frame counts, GPU, traversal, retries, warnings and the
 error of a failed run. Each also prints a readable `mutracer:` line on stderr.
+`mutracer-node` reports the same events. Its `start` names the module as
+`shot` and adds the Node version, and its `progress` counts finished frames.
 Exit codes are 0 for success, 2 for invalid input, 3 for asset or output
 failure, 4 for a budget limit and 5 for a resumable GPU or worker failure.
 

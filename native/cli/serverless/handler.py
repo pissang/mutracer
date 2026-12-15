@@ -1,4 +1,5 @@
-"""RunPod Serverless worker that renders MuTracer shots with the native CLI."""
+"""RunPod Serverless worker that renders MuTracer shots with the native CLI,
+or shot modules with mutracer-node."""
 from __future__ import annotations
 
 import base64
@@ -65,12 +66,22 @@ def download(url: str, target: Path) -> None:
     raise JobError(f"Download failed for {target.name}: {reason}")
 
 
-def prepare(job_input: dict, directory: Path) -> Path:
+def prepare(job_input: dict, directory: Path) -> tuple[str, Path]:
+    """Downloads the job's files and returns the CLI and the shot or module to run."""
     for name, url in (job_input.get("files") or {}).items():
         download(url, directory / relative(name))
-    sources = [key for key in ("shot", "shotUrl", "example") if key in job_input]
+    sources = [key for key in ("shot", "shotUrl", "example", "module", "moduleUrl") if key in job_input]
     if len(sources) != 1:
-        raise JobError("Give exactly one of shot, shotUrl or example.")
+        raise JobError("Give exactly one of shot, shotUrl, example, module or moduleUrl.")
+    # Modules sit beside the files, so relative asset paths resolve in the job directory.
+    if "module" in job_input:
+        module = directory / "shot.mjs"
+        module.write_text(job_input["module"])
+        return "mutracer-node", module
+    if "moduleUrl" in job_input:
+        module = directory / "shot.mjs"
+        download(job_input["moduleUrl"], module)
+        return "mutracer-node", module
     shot = directory / "shot.json"
     if "shot" in job_input:
         shot.write_text(json.dumps(job_input["shot"]))
@@ -81,8 +92,8 @@ def prepare(job_input: dict, directory: Path) -> Path:
         if not example.is_file():
             names = sorted(p.stem for p in EXAMPLES.glob("*.json"))
             raise JobError(f"Unknown example. Available: {', '.join(names)}.")
-        return example
-    return shot
+        return "mutracer", example
+    return "mutracer", shot
 
 
 def status(event: dict) -> str | None:
@@ -119,7 +130,9 @@ def run(job, command: list[str]) -> tuple[list[dict], list[str]]:
     stderr.seek(0)
     log = stderr.read().splitlines()
     if code != 0:
-        detail = next((e for e in reversed(events) if "code" in e and "message" in e), None)
+        # A native error event adds the pointer and hint to the summary's error.
+        detail = next((e for e in reversed(events) if "code" in e and "message" in e), None) or next(
+            (e["error"] for e in events if e.get("event") == "summary" and e.get("error")), None)
         raise JobError(json.dumps(detail) if detail else "\n".join(log)[-4000:] or "mutracer failed")
     return events, [line for line in log if line.startswith("mutracer: ")]
 
@@ -144,9 +157,9 @@ def handler(job):
             raise JobError("Set outputs with output and contactSheet, not args.")
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
-            shot = prepare(job_input, directory)
+            cli, shot = prepare(job_input, directory)
             if command == "validate":
-                events, _ = run(job, ["mutracer", "validate", str(shot)])
+                events, _ = run(job, [cli, "validate", str(shot)])
                 return next(e for e in events if e.get("event") == "validated")
             outputs = [directory / relative(job_input.get("output", DEFAULT_OUTPUT[command]))]
             outputs[0].parent.mkdir(parents=True, exist_ok=True)
@@ -154,7 +167,7 @@ def handler(job):
             if command == "preview" and job_input.get("contactSheet"):
                 outputs.append(directory / "contact-sheet.png")
                 extra += ["--contact-sheet", str(outputs[1])]
-            events, log = run(job, ["mutracer", command, str(shot), *extra, *args])
+            events, log = run(job, [cli, command, str(shot), *extra, *args])
             return {
                 "files": [deliver(job["id"], path) for path in outputs],
                 "summary": next((e for e in events if e.get("event") == "summary"), None),

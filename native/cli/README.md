@@ -26,7 +26,7 @@ H.264 encoding to produce MP4 or use the PNG sequence.
 ## Run in a Linux GPU container
 
 The public image `ghcr.io/pissang/mutracer-cli` is a Linux x64 build with
-`mutracer`, `mutracer-js`, ffmpeg and the sample shots in
+`mutracer`, `mutracer-node`, ffmpeg and the sample shots in
 `/opt/mutracer/examples`. Releases are tagged with the native SDK version,
 such as `0.1.0`, and never change. `0.1` follows that minor version's patch
 releases, `latest` the newest release, and `dev` the development branch. Pin
@@ -65,7 +65,7 @@ To render jobs on RunPod without keeping a pod running, use the
 
 Install a platform wheel with `python -m pip install PATH.whl` to get the
 `mutracer` executable and Python API. Install both the Node wrapper tarball
-and its matching platform tarball with npm to use `mutracer-js`. The
+and its matching platform tarball with npm to use `mutracer-node`. The
 standalone archive contains the executable and sample shots. Use the archive
 that matches your system.
 
