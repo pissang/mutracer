@@ -56,6 +56,8 @@ mod aov;
 mod aov_scheduled;
 pub mod api;
 mod caustics;
+mod pipeline_cache;
+use pipeline_cache::{CachedPipeline, PipelineKey};
 mod commit_plan;
 mod compilation;
 pub mod context;
@@ -401,28 +403,6 @@ fn read_average(
     Ok(values)
 }
 
-// Device-local keys compare the full source/layout as well as hashing them, so
-// collisions cannot reuse an incompatible shader. Keep retained variants bounded.
-#[derive(Hash, PartialEq, Eq)]
-struct PipelineKey {
-    source: String,
-    entry: String,
-    layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
-    hardware: bool,
-    guard_sampling: bool,
-    #[cfg(test)]
-    query_window: bool,
-}
-#[derive(Clone)]
-struct CachedPipeline {
-    // Specializations share the beauty source and layout. A checkpoint can expire
-    // without discarding the PSOs already compiled for its target.
-    guard_pipelines: Option<query_guard::Pipelines>,
-    aov_pipelines: aov::PipelineCache,
-    _shader: wgpu::ShaderModule,
-    layouts: Vec<wgpu::BindGroupLayout>,
-    pipeline: wgpu::ComputePipeline,
-}
 #[derive(Clone)]
 struct GpuDevice {
     /// Clones share this identity; a recreated device never accepts old frames.
@@ -439,6 +419,7 @@ struct GpuDevice {
     adapter: wgpu::Adapter,
     pipelines: Arc<Mutex<HashMap<PipelineKey, CachedPipeline>>>,
     pipeline_cache: Option<wgpu::PipelineCache>,
+    caustic_pipelines: pipeline_cache::CausticCache,
     compilation: Arc<compilation::Compilation>,
 }
 const INDEPENDENT_TEXTURE_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BINDING_ARRAY
@@ -509,6 +490,7 @@ impl GpuDevice {
                 .features()
                 .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
             pipelines: Arc::new(Mutex::new(HashMap::new())),
+            caustic_pipelines: Default::default(),
             compilation: Default::default(),
             pipeline_cache: None,
         }
@@ -628,6 +610,7 @@ impl GpuDevice {
             custom_snapshot_pipeline: Default::default(),
             loss,
             pipelines: Arc::new(Mutex::new(HashMap::new())),
+            caustic_pipelines: Default::default(),
             compilation: Default::default(),
             pipeline_cache,
             adapter: adapter.clone(),

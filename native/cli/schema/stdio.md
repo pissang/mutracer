@@ -27,7 +27,7 @@ there is no length prefix or payload. Read from one buffered stream throughout.
 | `check` | Same fields as `render` | `ok` with `denoiserWeights` hashes for external weights. Validates without GPU work |
 | `cut` | No additional fields | `ok`. Starts a new history segment before the next frame. |
 | `flush` | No additional fields | `frames`. Repeat until `done` is true. |
-| `render` | `frame` (zero-based), optional `t` (seconds), optional `settings` | `frame` with `frame`, `format`, `width`, `height`, `elapsedMs` and image `bytes`, or a temporal `frames` batch |
+| `render` | `frame` (zero-based), optional `t` (seconds), optional `settings` | `frame` with `frame`, `format`, `width`, `height`, `elapsedMs`, `timing` (`prepareMs`, `convergeMs`, `encodeMs`; null for temporal renders) and image `bytes`, or a temporal `frames` batch |
 
 `decode` returns row-major RGBA8 for `image` and little-endian RGBA float32
 for `hdr` and `exr`.

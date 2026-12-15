@@ -1,4 +1,5 @@
 use super::*;
+use crate::pipeline_cache::{CausticPipeline, caustic_pipeline as pipeline};
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Metadata {
@@ -201,25 +202,6 @@ fn texture(
     }
     texture
 }
-fn pipeline(
-    device: &wgpu::Device,
-    source: &str,
-    entry: &str,
-    layout: Option<&wgpu::PipelineLayout>,
-) -> wgpu::ComputePipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Shared caustic WGSL"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("Caustic pass"),
-        layout,
-        module: &module,
-        entry_point: Some(entry),
-        compilation_options: Default::default(),
-        cache: None,
-    })
-}
 fn buffer_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -304,20 +286,6 @@ fn emitter(
             false,
         ));
     }
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("Caustic emission"),
-        entries: &layout_entries,
-    });
-    let full = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("Caustic emission"),
-        bind_group_layouts: &[
-            Some(&layouts[0]),
-            Some(&layouts[1]),
-            Some(&layouts[2]),
-            Some(&layout),
-        ],
-        ..Default::default()
-    });
     let guarded;
     let source = if guard.is_some() {
         guarded = query_guard::instrument_caustic(source, true)?;
@@ -325,7 +293,15 @@ fn emitter(
     } else {
         source
     };
-    let pipeline = pipeline(device, source, "main", Some(&full));
+    let CausticPipeline { pipeline, layout } = pipeline(
+        gpu,
+        source,
+        "main",
+        &[&layouts[0], &layouts[1], &layouts[2]],
+        Some(&layout_entries),
+        "Caustic emission",
+    );
+    let layout = layout.expect("explicit caustic emission layout");
     let uniform = buffer(device, 112, true);
     let photon_view = photon_texture.map(|t| t.create_view(&Default::default()));
     let direction_view = photon_directions.map(|t| t.create_view(&Default::default()));
@@ -571,19 +547,25 @@ impl State {
                     count: None,
                 },
             ];
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("Photon grid"),
-                entries: &entries,
-            });
-            let full = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Photon grid"),
-                bind_group_layouts: &[Some(&layout)],
-                ..Default::default()
-            });
-            let pipelines = ["count", "scanBlocks", "scanSums", "scatter"]
-                .iter()
-                .map(|entry| pipeline(device, &m.grid_shader, entry, Some(&full)))
+            let compiled: Vec<_> = ["count", "scanBlocks", "scanSums", "scatter"]
+                .into_iter()
+                .map(|entry| {
+                    pipeline(
+                        gpu,
+                        &m.grid_shader,
+                        entry,
+                        &[],
+                        Some(&entries),
+                        "Photon grid",
+                    )
+                })
                 .collect();
+            // Identical layout descriptors are interchangeable across the passes.
+            let layout = compiled[0]
+                .layout
+                .clone()
+                .expect("explicit photon grid layout");
+            let pipelines = compiled.into_iter().map(|c| c.pipeline).collect();
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Photon grid"),
                 layout: &layout,
@@ -730,13 +712,22 @@ impl State {
         let light = if let Some(pt) = &pt_color {
             let splats = buffer(device, u64::from(pixels) * 12, false);
             let accumulation = accumulation_buffer(device, pixels);
-            let resolve = pipeline(device, &m.accumulate_shader, "main", None);
+            let resolve = pipeline(
+                gpu,
+                &m.accumulate_shader,
+                "main",
+                &[],
+                None,
+                "Caustic resolve",
+            )
+            .pipeline;
             let resolve_group = buffer_group(
                 device,
                 &resolve.get_bind_group_layout(0),
                 &[&splats, &accumulation],
             );
-            let compose = pipeline(device, &m.compose_shader, "main", None);
+            let compose =
+                pipeline(gpu, &m.compose_shader, "main", &[], None, "Caustic compose").pipeline;
             let compose_group = buffer_group(
                 device,
                 &compose.get_bind_group_layout(0),

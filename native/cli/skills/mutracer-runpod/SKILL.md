@@ -27,7 +27,7 @@ python3 scripts/runpod_job.py preview --module shot.mjs -o out/
    paths, so do not pass `-o`, `--keep-frames` or `--contact-sheet`.
 3. Read `summary`: `ok`, `elapsedMs`, frame counts, `adapter` and `traversal`.
    `device` gives the GPU, driver and resolved settings, and `log` the readable
-   report. A failed job exits with status 1 and prints the error, which ends
+   report. For shot modules, `frames` lists each frame's `timing`. A failed job exits with status 1 and prints the error, which ends
    with a JSON line holding `code`, `pointer`, `message` and `hint`.
 
 The shot comes from `--shot FILE`, `--shot-url URL` or `--example NAME`.

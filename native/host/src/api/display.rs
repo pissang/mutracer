@@ -765,11 +765,12 @@ impl Display {
             Ok((image.width(), image.height(), bytes))
         })
     }
-    /// [`Display::read_rgba8`] encoded as PNG.
+    /// [`Display::read_rgba8`] as PNG, with fast DEFLATE favoring speed over size.
     pub fn encode_png(&self, render: &Render) -> Result<Vec<u8>> {
         let (width, height, rgba) = self.read_rgba8(render)?;
         let mut bytes = Vec::new();
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        encoder.set_compression(png::Compression::Fast);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder

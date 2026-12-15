@@ -746,7 +746,9 @@ async function main() {
       });
     } else for (let index=first;index<=last;index+=stride) {
       const t = index / fps;
+      const frameStarted = performance.now();
       const descriptor = await frame(t,index);
+      const sceneMs = performance.now() - frameStarted;
       const source = digest(descriptor);
       const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
       const sidecar = path + '.json';
@@ -760,10 +762,13 @@ async function main() {
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
       }
+      const requestStarted = performance.now();
       const {header,bytes} = await render(descriptor,index,t);
+      const requestMs = performance.now() - requestStarted;
       await atomic(path,bytes);
       await atomic(sidecar,JSON.stringify({source,png:digest(bytes)}));
-      emit({event:'frame',frame:index,t,path,elapsedMs:header.elapsedMs,samples:settings.spp});
+      const timing = {...header.timing, sceneMs, requestMs, totalMs:performance.now() - frameStarted};
+      emit({event:'frame',frame:index,t,path,elapsedMs:header.elapsedMs,samples:settings.spp,timing});
     }
     const encode = ['encode',directory,'--fps',String(fps),'-o',output];
     if (stride !== 1) encode.push('--stride',String(stride));

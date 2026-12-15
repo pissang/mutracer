@@ -477,7 +477,8 @@ impl Renderer {
         display: Option<api::DisplaySettings>,
     ) -> Result<Vec<u8>> {
         self.prepare_shot(input, settings, t, display)?;
-        self.capture(settings, frame)
+        self.converge(settings, frame)?;
+        self.encode(settings)
     }
     pub fn prepare_shot(
         &mut self,
@@ -506,8 +507,7 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn capture(&self, settings: Settings, frame: u32) -> Result<Vec<u8>> {
-        self.converge(settings, frame)?;
+    pub fn encode(&self, settings: Settings) -> Result<Vec<u8>> {
         match settings.format {
             Format::Exr => quality::hdr(&self.render),
             Format::Png => self.png(),

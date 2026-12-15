@@ -120,6 +120,9 @@ with `ok`, timing, frame counts, GPU, traversal, retries, warnings and the
 error of a failed run. Each also prints a readable `mutracer:` line on stderr.
 `mutracer-node` reports the same events. Its `start` names the module as
 `shot` and adds the Node version, and its `progress` counts finished frames.
+Its `frame` events add `timing` in milliseconds: `sceneMs` for the module's
+`frame()`, `prepareMs`, `convergeMs` (tracing and denoising) and `encodeMs` in
+the native worker, `requestMs` for the whole render request and `totalMs`.
 Exit codes are 0 for success, 2 for invalid input, 3 for asset or output
 failure, 4 for a budget limit and 5 for a resumable GPU or worker failure.
 

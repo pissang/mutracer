@@ -1,6 +1,7 @@
 mod assets;
 mod encode;
 mod error;
+mod frame_timing;
 mod lifetime;
 mod material;
 mod materialx;

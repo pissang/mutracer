@@ -1120,7 +1120,7 @@ impl Session {
                     stream.last_time = t;
                     None
                 } else {
-                    Some(renderer.capture(settings, frame)?)
+                    Some(renderer.timed_capture(settings, frame, prepare_ms)?)
                 };
                 if let Some(traversal) =
                     crate::report::traversal(device.is_some(), &renderer.render, &settings)
@@ -1138,7 +1138,7 @@ impl Session {
                         request_warnings.push(warning);
                     }
                 }
-                let Some(image) = image else {
+                let Some((image, timing)) = image else {
                     let stream = self.temporal.as_mut().unwrap();
                     return temporal_reply(
                         writer,
@@ -1158,7 +1158,7 @@ impl Session {
                     writer,
                     json!({"type":"frame","id":id,"frame":frame,"format":settings.format,
                     "width":settings.size[0],"height":settings.size[1],"bytes":image.len(),
-                    "elapsedMs":tick.elapsed().as_secs_f64()*1000.}),
+                    "elapsedMs":tick.elapsed().as_secs_f64()*1000.,"timing":timing}),
                     Some(&image),
                 )
             }

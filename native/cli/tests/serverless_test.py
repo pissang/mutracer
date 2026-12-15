@@ -4,6 +4,7 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
@@ -73,3 +74,29 @@ class DownloadTest(unittest.TestCase):
             handler.download(self.url, self.root / "asset")
         self.assertEqual(len(self.requests), 3)
         self.assertEqual(sleep.call_count, 2)
+
+
+class RunTest(unittest.TestCase):
+    def script(self, body: str) -> list[str]:
+        return [sys.executable, "-c", "import json, sys, time\n" + body]
+
+    def test_stops_a_run_that_does_not_exit_after_encoding(self):
+        started = time.monotonic()
+        events, log = handler.run({"id": "job"}, self.script(
+            'print(json.dumps({"event": "frame", "frame": 0, "timing": {"convergeMs": 1}}), flush=True)\n'
+            'print(json.dumps({"event": "encoded", "path": "out.mp4"}), flush=True)\n'
+            'time.sleep(60)\n'), finish_timeout=0.5)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertEqual([e["event"] for e in events], ["frame", "encoded"])
+        self.assertIn("did not exit", log[-1])
+
+    def test_failed_run_reports_error(self):
+        with self.assertRaisesRegex(handler.JobError, "bad pointer"):
+            handler.run({"id": "job"}, self.script(
+                'print(json.dumps({"code": 2, "message": "bad pointer"}), flush=True)\n'
+                'sys.exit(2)\n'))
+
+    def test_normal_exit_keeps_events(self):
+        events, _ = handler.run({"id": "job"}, self.script(
+            'print(json.dumps({"event": "summary", "ok": True}), flush=True)\n'))
+        self.assertEqual(events, [{"event": "summary", "ok": True}])
