@@ -6,6 +6,7 @@ use layout::continuation as wire;
 mod adaptive;
 mod policy;
 use adaptive::History;
+pub(super) use adaptive::Usage;
 use policy::TIERS;
 
 const MIB: usize = 1024 * 1024;
@@ -168,6 +169,9 @@ impl Request {
         if let Some(history) = self.history
             && (self.mode == wire::BOX || target.continuation.is_some())
         {
+            if let Some(state) = &target.sampling_batch {
+                state.lock().unwrap().continuation = history.usage(self.mode);
+            }
             scene.continuation.views.publish(history);
         }
     }

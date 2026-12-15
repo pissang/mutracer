@@ -70,6 +70,7 @@ pub(super) fn for_target(
 }
 
 pub(super) struct State {
+    pub(super) continuation: Option<crate::continuation::Usage>,
     trace: Vec<u8>,
     bindings: Option<Bindings>,
     standby: Option<Bindings>,
@@ -85,6 +86,7 @@ pub(super) struct State {
 impl State {
     fn new(trace: &[u8]) -> Self {
         Self {
+            continuation: None,
             trace: trace.to_vec(),
             bindings: None,
             standby: None,
@@ -96,6 +98,14 @@ impl State {
             verified: 0,
             mirror_pending: false,
             continuous: false,
+        }
+    }
+    pub(super) fn verify(&mut self, end: u32) {
+        self.verified = end;
+        if end > 0
+            && let Some(usage) = self.continuation.take()
+        {
+            usage.finish();
         }
     }
     pub(super) fn continuous(&mut self, enabled: bool) {
@@ -248,7 +258,7 @@ pub(super) fn completed(
     if let Some(state) = &target.sampling_batch {
         let mut state = state.lock().unwrap();
         if batch.health.is_some() {
-            state.verified = target.samples + samples;
+            state.verify(target.samples + samples);
         }
         state.observe(
             samples,

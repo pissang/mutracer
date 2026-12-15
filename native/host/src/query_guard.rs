@@ -744,7 +744,7 @@ impl GpuScene {
             self.repair_target(target, checkpoint.start, end, &batch, error)?;
         }
         let state = target.sampling_batch.as_ref().unwrap();
-        state.lock().unwrap().verified = end;
+        state.lock().unwrap().verify(end);
         if checkpoint.start == 0
             && let Some(queue) = &target.continuation
         {
@@ -890,7 +890,7 @@ pub fn repair(
     })();
     if result.is_ok() {
         let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
-        state.verified = end;
+        state.verify(end);
         state.reset_adaptation();
     }
     native_log!(

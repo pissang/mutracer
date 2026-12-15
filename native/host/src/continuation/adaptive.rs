@@ -3,7 +3,7 @@ use super::{policy::Survey, wire};
 use crate::layout::camera as cam;
 use std::sync::{
     Arc, OnceLock,
-    atomic::{AtomicBool, AtomicU8, Ordering},
+    atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
 };
 
 pub(super) const REFRESH: usize = 16;
@@ -63,6 +63,7 @@ pub(super) struct Receipt {
     survey: OnceLock<Option<Survey>>,
     status: AtomicU8,
     encoded: AtomicBool,
+    uses: AtomicUsize,
 }
 
 impl Receipt {
@@ -119,7 +120,6 @@ impl Views {
 pub(super) struct History {
     view: View,
     receipt: Arc<Receipt>,
-    age: usize,
     waits: usize,
     mib: usize,
 }
@@ -131,7 +131,7 @@ impl History {
     ) -> (usize, Self) {
         let previous = previous.filter(|h| h.view.nearby(&view));
         if let Some(h) = previous
-            && h.age + 1 < REFRESH
+            && h.receipt.uses.load(Ordering::Acquire) + 1 < REFRESH
         {
             let status = h.receipt.status.load(Ordering::Acquire);
             match (status, h.receipt.survey.get()) {
@@ -140,7 +140,6 @@ impl History {
                     return (
                         if mib == 0 { wire::BOX } else { wire::ON },
                         Self {
-                            age: h.age + 1,
                             waits: 0,
                             mib,
                             ..h.clone()
@@ -167,12 +166,17 @@ impl History {
             Self {
                 view,
                 receipt: Arc::default(),
-                age: 0,
                 waits: 0,
                 mib: previous.map_or(0, |h| h.mib),
             },
         )
     }
+    // Only targets using a verified decision (including a decision to stay
+    // off) consume its lifetime. The survey itself is input zero.
+    pub(super) fn usage(&self, mode: usize) -> Option<Usage> {
+        (mode != wire::PROBE && self.waits == 0).then(|| Usage(self.receipt.clone()))
+    }
+
     pub(super) fn budget(&self) -> usize {
         self.mib
     }
@@ -189,6 +193,15 @@ impl History {
             size: self.view.size,
             receipt: self.receipt.clone(),
         }
+    }
+}
+
+// Owned by the sampling state of one target, never by reusable scratch.
+pub(crate) struct Usage(Arc<Receipt>);
+
+impl Usage {
+    pub(crate) fn finish(self) {
+        self.0.uses.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -291,7 +304,7 @@ mod tests {
             }
             let (mode, next) = select(&pending);
             assert_eq!(mode, wire::BOX);
-            assert_eq!(next.age, h.age);
+            assert!(next.usage(mode).is_none());
             assert!(Arc::ptr_eq(&h.receipt, &next.receipt));
             if map_first {
                 h.receipt.credit(false);
@@ -317,7 +330,7 @@ mod tests {
         views.publish(idle.clone());
         for i in 1..REFRESH {
             let (mode, pending) = views.select(v.clone(), &tiers);
-            assert_eq!((mode, pending.age, pending.waits), (wire::BOX, 0, i));
+            assert_eq!((mode, pending.waits), (wire::BOX, i));
             assert!(Arc::ptr_eq(&idle.receipt, &pending.receipt));
             views.publish(pending);
         }
@@ -331,7 +344,7 @@ mod tests {
         replacement.receipt.credit(false);
         replacement.receipt.survey.set(Some(measured())).unwrap();
         let (mode, next) = views.select(v, &tiers);
-        assert_eq!((mode, next.age, next.waits), (wire::ON, 1, 0));
+        assert_eq!((mode, next.waits), (wire::ON, 0));
         assert!(Arc::ptr_eq(&next.receipt, &replacement.receipt));
     }
 
@@ -372,6 +385,26 @@ mod tests {
         for v in inputs {
             assert_eq!(views.select(v, &tiers).0, wire::PROBE);
         }
+    }
+
+    #[test]
+    fn disabled_views_can_recover_after_rendering() {
+        let v = view([960, 540]);
+        let tiers = [(64, wire::CAPACITY)];
+        let (_, mut h) = History::select(None, v.clone(), &tiers);
+        h.receipt.survey.set(Some(Survey::default())).unwrap();
+        h.receipt.credit(false);
+        for _ in 1..REFRESH {
+            let (mode, next) = History::select(Some(&h), v.clone(), &tiers);
+            assert_eq!(mode, wire::BOX);
+            next.usage(mode).unwrap().finish();
+            h = next;
+        }
+        let (mode, fresh) = History::select(Some(&h), v.clone(), &tiers);
+        assert_eq!(mode, wire::PROBE);
+        fresh.receipt.survey.set(Some(measured())).unwrap();
+        fresh.receipt.credit(false);
+        assert_eq!(History::select(Some(&fresh), v, &tiers).0, wire::ON);
     }
 
     #[test]
@@ -418,10 +451,14 @@ mod tests {
             let (mode, next) = select(Some(&h), &moved);
             assert_eq!(mode, wire::ON);
             assert_eq!(next.budget(), 64);
-            h = next;
+            // A target prepared and replaced before sampling has no effect.
+            let (mode, rendered) = select(Some(&next), &moved);
+            assert_eq!(mode, wire::ON);
+            rendered.usage(mode).unwrap().finish();
+            h = rendered;
         }
         assert_eq!(select(Some(&h), &view).0, wire::PROBE);
-        h.age = 0;
+        h.receipt.uses.store(0, Ordering::Relaxed);
         moved.camera[cam::TRANSFORM + 12] = 1.4;
         assert_eq!(select(Some(&h), &moved).1.budget(), 0);
         moved = view.clone();
