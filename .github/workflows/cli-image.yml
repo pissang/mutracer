@@ -1,12 +1,12 @@
 name: CLI image
 
 # Builds the Linux CLI container (native/cli/Dockerfile) and publishes it to GHCR.
-# Run it from the Actions tab once this file is on the default branch, or push a
-# `cli-image-*` tag to build that commit from any branch.
+# A native-vX.Y.Z tag publishes X.Y.Z, X.Y and latest (prereleases only X.Y.Z-pre).
+# A manual run publishes the branch name (dev, main) and sha-<commit>.
 on:
   workflow_dispatch:
   push:
-    tags: ['cli-image-*']
+    tags: ['native-v*']
 
 permissions:
   contents: read
@@ -28,11 +28,13 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE }}
+          flavor: latest=false
           tags: |
-            type=raw,value=latest
-            type=sha
+            type=match,pattern=native-v(\d+\.\d+\.\d+.*),group=1
+            type=match,pattern=native-v(\d+\.\d+)\.\d+$,group=1
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/native-v') && !contains(github.ref_name, '-') }}
             type=ref,event=branch
-            type=ref,event=tag
+            type=sha
       - name: Build
         uses: docker/build-push-action@v6
         with:

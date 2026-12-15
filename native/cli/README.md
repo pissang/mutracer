@@ -25,13 +25,19 @@ H.264 encoding to produce MP4 or use the PNG sequence.
 
 ## Run in a Linux GPU container
 
-The public image `ghcr.io/pissang/mutracer-cli:latest` is a Linux x64 build
-with `mutracer`, `mutracer-js`, ffmpeg and the sample shots in
-`/opt/mutracer/examples`. On a host with the NVIDIA Container Toolkit, mount
-the shot directory at `/workspace`:
+The public image `ghcr.io/pissang/mutracer-cli` is a Linux x64 build with
+`mutracer`, `mutracer-js`, ffmpeg and the sample shots in
+`/opt/mutracer/examples`. Releases are tagged with the native SDK version,
+such as `0.1.0`, and never change. `0.1` follows that minor version's patch
+releases, `latest` the newest release, and `dev` the development branch. Pin
+an exact version, or a `@sha256:` digest, for reproducible renders and in
+RunPod templates, where hosts may keep a cached image for a moving tag.
+
+On a host with the NVIDIA Container Toolkit, mount the shot directory at
+`/workspace`:
 
 ```sh
-docker run --rm --gpus all -v "$PWD:/workspace" ghcr.io/pissang/mutracer-cli \
+docker run --rm --gpus all -v "$PWD:/workspace" ghcr.io/pissang/mutracer-cli:VERSION \
   mutracer render shot.json -o shot.mp4
 ```
 
