@@ -58,6 +58,9 @@ to check that the GPU is listed. On a host that withholds it, the container
 reports that the driver is not mounted and rendering fails. Use `--gpu` to pick
 an adapter when the host has several.
 
+To render jobs on RunPod without keeping a pod running, use the
+[Serverless worker](serverless/README.md).
+
 ## Install a local package
 
 Install a platform wheel with `python -m pip install PATH.whl` to get the

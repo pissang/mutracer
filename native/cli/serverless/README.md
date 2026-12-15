@@ -1,0 +1,56 @@
+# MuTracer on RunPod Serverless
+
+`ghcr.io/pissang/mutracer-serverless` runs the [MuTracer CLI](../README.md)
+as a RunPod Serverless worker. Workers start for queued jobs and stop when
+idle, so you pay only while they start, render and wait for the idle
+timeout.
+
+## Create an endpoint
+
+1. In RunPod, create a Serverless endpoint from a Docker image and enter
+   `ghcr.io/pissang/mutracer-serverless:VERSION`. Pin an exact version or
+   digest, as for the [CLI image](../README.md#run-in-a-linux-gpu-container).
+2. Choose a 24 GB GPU class that includes the RTX 4090.
+3. Raise the execution timeout above the longest render you plan to run.
+   The default is 600 seconds.
+4. To get outputs larger than about 7 MB, such as most videos, set
+   `BUCKET_ENDPOINT_URL`, `BUCKET_ACCESS_KEY_ID` and
+   `BUCKET_SECRET_ACCESS_KEY` for an S3-compatible bucket.
+
+## Send a job
+
+```sh
+curl -X POST https://api.runpod.ai/v2/ENDPOINT_ID/run \
+  -H "Authorization: Bearer $RUNPOD_API_KEY" -H "Content-Type: application/json" \
+  -d '{"input": {"command": "still", "example": "turntable", "args": ["--size", "640x360", "--t", "0.5"]}}'
+```
+
+Poll `https://api.runpod.ai/v2/ENDPOINT_ID/status/JOB_ID` with the same
+header. While the job runs, its status reports rendered frames, such as
+`frame 12/24`.
+
+| Input | Meaning |
+| --- | --- |
+| `command` | `validate`, `still` (default), `preview` or `render`. |
+| `shot` | Shot JSON object. Give exactly one of `shot`, `shotUrl` and `example`. |
+| `shotUrl` | URL of a shot JSON file. |
+| `example` | A bundled sample shot: `gltf-animation`, `material-sweep`, `materialx-growth`, `temporal-orbit` or `turntable`. |
+| `files` | Object mapping relative paths to URLs. Each file is downloaded beside the shot before rendering, so the shot can reference glTF, textures and MaterialX by those paths. |
+| `args` | CLI options as a list of strings, such as `["--spp", "32"]`. See `mutracer <command> --help`. Output paths are set by the worker. |
+| `output` | Output file name. Defaults to `still.png`, `preview.mp4` or `render.mp4`. Use an `.exr` name with `--format exr`. |
+| `contactSheet` | For `preview`, also return `contact-sheet.png`. |
+
+`validate` returns the CLI's `validated` event. The other commands return
+`files`, each with `name` and either `url` (a bucket link valid for 7 days)
+or `base64`, and `events`, the CLI progress events other than frames. A
+failed job returns `error`.
+
+## Limits
+
+- Requests to `/run` are limited to 10 MB. Put large shots and assets
+  behind `shotUrl` and `files`.
+- Without a bucket, outputs over about 7 MB fail with an error.
+- Each job renders in a temporary directory. Frames are not kept between
+  jobs, so an interrupted render starts over.
+- A cold worker downloads the image and compiles GPU pipelines before its
+  first frame, which adds time to the first job.

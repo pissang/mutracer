@@ -1,6 +1,7 @@
 name: CLI image
 
-# Builds the Linux CLI container (native/cli/Dockerfile) and publishes it to GHCR.
+# Builds the Linux CLI containers (native/cli/Dockerfile) and publishes them to GHCR:
+# mutracer-cli (runtime target) and mutracer-serverless (RunPod Serverless worker).
 # A native-vX.Y.Z tag publishes X.Y.Z, X.Y and latest (prereleases only X.Y.Z-pre).
 # A manual run publishes the branch name (dev, main) and sha-<commit>.
 on:
@@ -19,15 +20,24 @@ jobs:
   image:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    env:
-      IMAGE: ghcr.io/${{ github.repository_owner }}/mutracer-cli
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.IMAGE }}
+          images: ghcr.io/${{ github.repository_owner }}/mutracer-cli
+          flavor: latest=false
+          tags: |
+            type=match,pattern=native-v(\d+\.\d+\.\d+.*),group=1
+            type=match,pattern=native-v(\d+\.\d+)\.\d+$,group=1
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/native-v') && !contains(github.ref_name, '-') }}
+            type=ref,event=branch
+            type=sha
+      - id: serverless-meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/mutracer-serverless
           flavor: latest=false
           tags: |
             type=match,pattern=native-v(\d+\.\d+\.\d+.*),group=1
@@ -40,11 +50,22 @@ jobs:
         with:
           context: .
           file: native/cli/Dockerfile
+          target: runtime
           platforms: linux/amd64
           load: true
           tags: mutracer-cli:test
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Build serverless worker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: native/cli/Dockerfile
+          target: serverless
+          platforms: linux/amd64
+          load: true
+          tags: mutracer-serverless:test
+          cache-from: type=gha
       - name: Smoke test without a GPU
         run: |
           docker run --rm --entrypoint sh mutracer-cli:test -c '
@@ -59,6 +80,11 @@ jobs:
             mutracer-js --help >/dev/null
             exit $failed
           '
+          docker run --rm --entrypoint /opt/venv/bin/python -w /opt/mutracer mutracer-serverless:test -c '
+          import handler
+          result = handler.handler({"id": "smoke", "input": {"command": "validate", "example": "turntable"}})
+          assert result.get("event") == "validated", result
+          '
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -69,8 +95,20 @@ jobs:
         with:
           context: .
           file: native/cli/Dockerfile
+          target: runtime
           platforms: linux/amd64
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+      - name: Push serverless worker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: native/cli/Dockerfile
+          target: serverless
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.serverless-meta.outputs.tags }}
+          labels: ${{ steps.serverless-meta.outputs.labels }}
           cache-from: type=gha

@@ -29,7 +29,7 @@ RUN npm ci \
  && sed -i 's#\.\./\.\./\.\./examples/assets/#./assets/#' /out/examples/turntable.json \
  && sed -i 's#\.\./\.\./examples/assets/#./assets/#' /out/js/examples/turntable.js
 
-FROM ${NODE_IMAGE}-slim
+FROM ${NODE_IMAGE}-slim AS base
 # The NVIDIA container runtime mounts the Vulkan driver only with the graphics capability.
 ENV NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=all
 RUN apt-get update \
@@ -45,4 +45,17 @@ ENV MUTRACER_BIN=/usr/local/bin/mutracer
 COPY native/cli/docker-entrypoint.sh /usr/local/bin/mutracer-entrypoint
 WORKDIR /workspace
 ENTRYPOINT ["mutracer-entrypoint"]
+
+# RunPod Serverless worker: docker build --target serverless ...
+FROM base AS serverless
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir runpod==2.5.0
+COPY native/cli/serverless/handler.py /opt/mutracer/handler.py
+CMD ["/opt/venv/bin/python", "-u", "/opt/mutracer/handler.py"]
+
+# Default target: an interactive container for pods and docker run.
+FROM base AS runtime
 CMD ["serve"]
