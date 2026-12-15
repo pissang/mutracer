@@ -7,6 +7,9 @@ use std::sync::{
 };
 
 pub(super) const REFRESH: usize = 16;
+// Equal counts can hide changes in workgroup occupancy or path length.
+// Bound reuse of the full survey even when every header agrees.
+const HEADER_CHECKS: usize = 3;
 const VIEWS: usize = 4;
 pub(super) const BYTES: u64 = (wire::PROBE_GROUPS * wire::PROBE_WORDS * size_of::<u32>()) as u64;
 
@@ -122,6 +125,7 @@ pub(super) struct History {
     receipt: Arc<Receipt>,
     waits: usize,
     mib: usize,
+    pub(super) check: Option<Survey>,
 }
 impl History {
     pub(super) fn select(
@@ -130,21 +134,39 @@ impl History {
         tiers: &[(usize, usize)],
     ) -> (usize, Self) {
         let previous = previous.filter(|h| h.view.nearby(&view));
-        if let Some(h) = previous
-            && h.receipt.uses.load(Ordering::Acquire) + 1 < REFRESH
-        {
+        if let Some(h) = previous {
             let status = h.receipt.status.load(Ordering::Acquire);
             match (status, h.receipt.survey.get()) {
                 (Receipt::VERIFIED, Some(Some(s))) => {
-                    let mib = s.choose(h.mib, tiers);
-                    return (
-                        if mib == 0 { wire::BOX } else { wire::ON },
-                        Self {
-                            waits: 0,
-                            mib,
-                            ..h.clone()
-                        },
-                    );
+                    let previous = if tiers.iter().any(|&(m, _)| m == h.mib) {
+                        h.mib
+                    } else {
+                        0
+                    };
+                    let mib = s.choose(previous, tiers);
+                    if h.receipt.uses.load(Ordering::Acquire) + 1 < REFRESH {
+                        return (
+                            if mib == 0 { wire::BOX } else { wire::ON },
+                            Self {
+                                waits: 0,
+                                mib,
+                                check: None,
+                                ..h.clone()
+                            },
+                        );
+                    }
+                    if mib != 0 && s.checks < HEADER_CHECKS {
+                        return (
+                            wire::ON,
+                            Self {
+                                view: h.view.clone(),
+                                receipt: Arc::default(),
+                                waits: 0,
+                                mib,
+                                check: Some(*s),
+                            },
+                        );
+                    }
                 }
                 (Receipt::REPAIRED | Receipt::ABANDONED, _) | (_, Some(None)) => {}
                 // Keep the pending receipt through either completion order, but
@@ -168,13 +190,15 @@ impl History {
                 receipt: Arc::default(),
                 waits: 0,
                 mib: previous.map_or(0, |h| h.mib),
+                check: None,
             },
         )
     }
     // Only targets using a verified decision (including a decision to stay
     // off) consume its lifetime. The survey itself is input zero.
     pub(super) fn usage(&self, mode: usize) -> Option<Usage> {
-        (mode != wire::PROBE && self.waits == 0).then(|| Usage(self.receipt.clone()))
+        (mode != wire::PROBE && self.waits == 0 && self.check.is_none())
+            .then(|| Usage(self.receipt.clone()))
     }
 
     pub(super) fn budget(&self) -> usize {
@@ -184,12 +208,17 @@ impl History {
     pub(super) fn probe(&self, device: &wgpu::Device) -> Probe {
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Continuation survey readback"),
-            size: BYTES,
+            size: if self.check.is_some() {
+                wire::HEADER as u64
+            } else {
+                BYTES
+            },
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         Probe {
             staging,
+            check: self.check,
             size: self.view.size,
             receipt: self.receipt.clone(),
         }
@@ -207,6 +236,7 @@ impl Usage {
 
 pub(super) struct Probe {
     staging: wgpu::Buffer,
+    check: Option<Survey>,
     size: [u32; 2],
     receipt: Arc<Receipt>,
 }
@@ -248,18 +278,22 @@ impl Probe {
         if self.receipt.encoded.swap(true, Ordering::Relaxed) {
             return;
         }
-        encoder.copy_buffer_to_buffer(paths, 0, &self.staging, 0, BYTES);
+        encoder.copy_buffer_to_buffer(paths, 0, &self.staging, 0, self.staging.size());
+        let check = self.check;
+        let capacity = (paths.size() as usize - wire::HEADER) / wire::STRIDE;
         let buffer = self.staging.clone();
         let size = self.size;
         let mapping = Mapping(self.receipt.clone());
         encoder.map_buffer_on_submit(&self.staging, wgpu::MapMode::Read, .., move |result| {
             let receipt = &mapping.0;
             let survey = result.ok().and_then(|_| {
-                let survey = buffer
-                    .slice(..)
-                    .get_mapped_range()
-                    .ok()
-                    .and_then(|data| Survey::read(size, bytemuck::cast_slice(&data)));
+                let survey = buffer.slice(..).get_mapped_range().ok().and_then(|data| {
+                    let words = bytemuck::cast_slice(&data);
+                    match check {
+                        Some(s) => s.update(words, capacity, size),
+                        None => Survey::read(size, words),
+                    }
+                });
                 buffer.unmap();
                 survey
             });
@@ -408,6 +442,64 @@ mod tests {
     }
 
     #[test]
+    fn header_renewals_are_bounded_and_failed_observations_are_discarded() {
+        let v = view([960, 540]);
+        let select = |h: Option<&History>| History::select(h, v.clone(), &[(64, wire::CAPACITY)]);
+        let (_, mut h) = select(None);
+        for round in 0..=HEADER_CHECKS {
+            let data = match h.check {
+                None => measured(),
+                Some(s) => s
+                    .update(&[96000, 1, 96000], wire::CAPACITY, v.size)
+                    .unwrap(),
+            };
+            h.receipt.survey.set(Some(data)).unwrap();
+            h.receipt.credit(false);
+            if round > 0 {
+                let broken = History {
+                    receipt: Arc::default(),
+                    ..h.clone()
+                };
+                broken.receipt.survey.set(Some(data)).unwrap();
+                broken.receipt.credit(true);
+                assert_eq!(select(Some(&broken)).0, wire::PROBE);
+            }
+            for _ in 1..REFRESH {
+                let (mode, next) = select(Some(&h));
+                assert_eq!(mode, wire::ON);
+                next.usage(mode).unwrap().finish();
+                h = next;
+            }
+            let (mode, next) = select(Some(&h));
+            assert_eq!(
+                mode,
+                if round == HEADER_CHECKS {
+                    wire::PROBE
+                } else {
+                    wire::ON
+                }
+            );
+            h = next;
+        }
+    }
+
+    #[test]
+    fn losing_the_previous_tier_requires_the_entry_threshold_again() {
+        let v = view([960, 540]);
+        let (_, mut h) = History::select(None, v.clone(), &[]);
+        let marginal = Survey {
+            tail: 360,
+            ..measured()
+        };
+        h.receipt.survey.set(Some(marginal)).unwrap();
+        h.receipt.credit(false);
+        h.mib = 128;
+        let tiers = [(64, wire::CAPACITY), (128, 2 * wire::CAPACITY)];
+        assert_eq!(History::select(Some(&h), v.clone(), &tiers).0, wire::ON);
+        assert_eq!(History::select(Some(&h), v, &tiers[..1]).0, wire::BOX);
+    }
+
+    #[test]
     fn no_focus_uses_scene_units_for_translation() {
         for focus in [0., -1.] {
             let mut v = view([960, 540]);
@@ -457,8 +549,10 @@ mod tests {
             rendered.usage(mode).unwrap().finish();
             h = rendered;
         }
-        assert_eq!(select(Some(&h), &view).0, wire::PROBE);
-        h.receipt.uses.store(0, Ordering::Relaxed);
+        let (mode, watch) = select(Some(&h), &view);
+        assert_eq!(mode, wire::ON);
+        assert!(watch.check.is_some());
+        assert!(watch.usage(mode).is_none());
         moved.camera[cam::TRANSFORM + 12] = 1.4;
         assert_eq!(select(Some(&h), &moved).1.budget(), 0);
         moved = view.clone();

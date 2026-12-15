@@ -188,3 +188,81 @@ fn automatic_survey_selects_reuses_and_falls_back() {
         compare_surface(kind as usize, &read(&probe), &read(&ordinary), 1);
     }
 }
+
+#[test]
+#[ignore = "requires a Metal ray query device"]
+fn refresh_keeps_dispatch_and_counts_each_verified_target_once() {
+    let _test = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    let gpu = GpuDevice::with_backend(1).unwrap();
+    if gpu.info.backend != wgpu::Backend::Metal {
+        return;
+    }
+    let (mut renderer, retained, camera) = make_renderer(&gpu, room());
+    let size = [641, 363];
+    let view = camera.as_slice().try_into().unwrap();
+    let build = |mode| Ok(target(&retained, &camera, size, mode, 0));
+    let auto = Config::parse(Some("auto"), None);
+    let mut previous = None;
+    let mut scratch = None;
+    let mut reference: Option<Vec<Vec<u8>>> = None;
+    for i in 0..=adaptive::REFRESH + 1 {
+        for _ in 0..2 {
+            let request = plan(
+                auto,
+                &renderer,
+                &Default::default(),
+                false,
+                previous.as_ref(),
+                size,
+                view,
+            );
+            assert_eq!(request.mode, if i == 0 { wire::PROBE } else { wire::ON });
+            let frame = renderer
+                .target(request.packet(build).unwrap(), size, previous.take())
+                .unwrap();
+            request.publish(&mut renderer, &frame);
+            let queue = frame.continuation.as_ref().unwrap();
+            assert_eq!(queue.dispatch().is_some(), i != 0);
+            assert_eq!(queue.probe.is_some(), i == 0 || i == adaptive::REFRESH);
+            if i != 0 {
+                assert_eq!(
+                    scratch.get_or_insert_with(|| queue.paths.clone()),
+                    &queue.paths
+                );
+            }
+            previous = Some(frame);
+        }
+        let frame = previous.as_mut().unwrap();
+        renderer.add_samples(frame, 4).unwrap();
+        renderer.add_samples(frame, 4).unwrap();
+        if i <= 1 || i >= adaptive::REFRESH {
+            let data: Vec<_> = (0..4)
+                .map(|kind| {
+                    gpu.queue
+                        .read_buffer(&gpu.device, frame.output(kind).unwrap().slice(..))
+                        .unwrap()
+                })
+                .collect();
+            assert!(
+                data[1]
+                    .chunks_exact(16)
+                    .all(|p| p[12..] == 8f32.to_le_bytes())
+            );
+            // Survey and compact kernels can round the shadow second moment
+            // differently. Check beauty and guides across that switch. For the
+            // header readback itself require all planes to match ordinary
+            // compaction byte for byte, including every shadow moment.
+            if let Some(expected) = &reference {
+                for (kind, (a, b)) in data.iter().zip(expected).enumerate() {
+                    if i != 1 || kind != 3 {
+                        assert!(a == b, "input {i} changed plane {kind}");
+                    }
+                }
+            }
+            if i <= 1 {
+                reference = Some(data);
+            }
+        }
+    }
+}

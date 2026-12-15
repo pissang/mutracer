@@ -15,6 +15,8 @@ pub(super) struct Survey {
     pub tail: usize,
     pub medium: usize,
     pub other: usize,
+    pub attempts: Option<usize>,
+    pub checks: usize,
 }
 
 impl Survey {
@@ -44,13 +46,40 @@ impl Survey {
         Some(result)
     }
 
+    fn projected(&self) -> f64 {
+        self.eligible as f64 * self.groups as f64 / self.sampled as f64
+    }
+
+    // The header counts eligible paths only. It cannot tell us which
+    // workgroups emptied or how far the paths travelled. Keep the original
+    // masks as the cost anchor and reject drift relative to that survey.
+    pub fn update(self, words: &[u32], capacity: usize, size: [u32; 2]) -> Option<Self> {
+        let &[queued, 1, attempted, ..] = words else {
+            return None;
+        };
+        let n = attempted as usize;
+        let estimate = self.projected();
+        if n == 0
+            || n > size[0] as usize * size[1] as usize
+            || queued as usize != n.min(capacity)
+            || (n as f64 - estimate).abs() > estimate * 0.20
+        {
+            return None;
+        }
+        Some(Self {
+            attempts: Some(n),
+            checks: self.checks + 1,
+            ..self
+        })
+    }
+
     // Keep the smaller tier near a boundary, and require more headroom
     // before shrinking. A reduced budget always wins over hysteresis.
     pub fn choose(&self, previous: usize, tiers: &[(usize, usize)]) -> usize {
         if self.eligible == 0 || self.sampled == 0 {
             return 0;
         }
-        let estimated = self.eligible as f64 * self.groups as f64 / self.sampled as f64;
+        let estimated = self.attempts.map_or_else(|| self.projected(), |n| n as f64);
         let mut choice = None;
         for &(mib, slots) in tiers {
             choice = Some((mib, slots));
@@ -99,6 +128,30 @@ mod tests {
         masks[wire::MEDIUM] = 2;
         assert!(Survey::read([9, 3], &masks).is_none());
         assert!(Survey::read([9, 3], &[]).is_none());
+    }
+
+    #[test]
+    fn header_validates_demand_against_the_original_survey() {
+        let s = Survey {
+            eligible: 10,
+            groups: 100,
+            sampled: 10,
+            ..Default::default()
+        };
+        let update = |s: Survey, words: &[u32]| s.update(words, 80, [10, 12]);
+        let observed = update(s, &[80, 1, 110]).unwrap();
+        assert_eq!(observed.attempts, Some(110));
+        assert_eq!(observed.choose(64, &[(64, 80)]), 0);
+        for invalid in [
+            &[79, 1, 110][..],
+            &[80, 0, 110],
+            &[80, 1, 121],
+            &[75, 1, 75],
+            &[0, 1, 0],
+            &[],
+        ] {
+            assert!(update(observed, invalid).is_none());
+        }
     }
 
     #[test]

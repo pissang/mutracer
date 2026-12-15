@@ -120,7 +120,11 @@ impl Request {
         build: impl Fn(usize) -> Result<scene::TargetPacket>,
     ) -> Result<scene::TargetPacket> {
         self.try_packet(build, |plan, mode| {
-            if let Some(queue) = &plan.reuse {
+            let history = self.history.as_ref();
+            let check = history.filter(|h| h.check.is_some());
+            if let Some(queue) = &plan.reuse
+                && (queue.probe.is_some() || check.is_none())
+            {
                 return Ok(queue.clone());
             }
             let device = &plan.device;
@@ -128,9 +132,13 @@ impl Request {
                 device,
                 || {
                     if mode == wire::PROBE {
-                        return Ok(Queue::probe(device, self.history.as_ref().unwrap()));
+                        return Ok(Queue::probe(device, history.unwrap()));
                     }
-                    Ok(Queue::new(device, mode, plan.size, plan.controls.as_ref()))
+                    let mut queue = plan.reuse.clone().unwrap_or_else(|| {
+                        Queue::new(device, mode, plan.size, plan.controls.as_ref())
+                    });
+                    queue.probe = check.map(|h| Arc::new(h.probe(device)));
+                    Ok(queue)
                 },
                 |error| error.to_string().into(),
             )
@@ -282,14 +290,15 @@ fn plan(
     // survey within this context. Other contexts wait on its receipt.
     let transfer = previous.filter(|q| {
         mode == wire::BOX
-            && matches!((&q.operation, &history),
-            (Operation::Survey(p), Some(h)) if p.unstarted(h))
+            && q.probe
+                .as_ref()
+                .zip(history.as_ref())
+                .is_some_and(|(p, h)| {
+                    p.unstarted(h)
+                        && (q.mode == wire::PROBE || tiers.iter().any(|&(m, _)| m == h.budget()))
+                })
     });
-    let mode = if transfer.is_some() {
-        wire::PROBE
-    } else {
-        mode
-    };
+    let mode = transfer.map_or(mode, |q| q.mode);
     if mode == wire::BOX {
         return Request {
             mode,
@@ -305,13 +314,27 @@ fn plan(
         };
         bytes
     };
-    let reuse = transfer.or_else(|| reuse(mode, bytes)).cloned();
-    let required = if mode == wire::PROBE {
+    // A fresh target reuses only scratch. The receipt belongs to the
+    // original observation unless ownership explicitly transfers above.
+    let reuse = transfer.cloned().or_else(|| {
+        reuse(mode, bytes).map(|q| Queue {
+            probe: None,
+            ..q.clone()
+        })
+    });
+    let required = if reuse.is_some() {
+        0
+    } else if mode == wire::PROBE {
         2 * bytes
     } else {
         bytes + wire::ARGS
     };
-    if reuse.is_none() && required > available {
+    let extra = if transfer.is_none() && history.as_ref().is_some_and(|h| h.check.is_some()) {
+        wire::HEADER
+    } else {
+        0
+    };
+    if required + extra > available {
         return Request::default();
     }
     Request {
@@ -390,13 +413,8 @@ impl Stage {
 pub(super) struct Queue {
     paths: wgpu::Buffer,
     mode: usize,
-    operation: Operation,
-}
-
-#[derive(Clone)]
-enum Operation {
-    Paths(Dispatch),
-    Survey(Arc<adaptive::Probe>),
+    dispatch: Option<Dispatch>,
+    probe: Option<Arc<adaptive::Probe>>,
 }
 
 #[derive(Clone)]
@@ -417,22 +435,20 @@ impl Queue {
         Self {
             paths,
             mode: wire::PROBE,
-            operation: Operation::Survey(Arc::new(history.probe(device))),
+            dispatch: None,
+            probe: Some(Arc::new(history.probe(device))),
         }
     }
     pub(super) fn dispatch(&self) -> Option<&Dispatch> {
-        match &self.operation {
-            Operation::Paths(d) => Some(d),
-            _ => None,
-        }
+        self.dispatch.as_ref()
     }
     pub(super) fn readback(&self, encoder: &mut wgpu::CommandEncoder) {
-        if let Operation::Survey(p) = &self.operation {
+        if let Some(p) = &self.probe {
             p.encode(encoder, &self.paths);
         }
     }
     pub(super) fn credit(&self, repaired: bool) {
-        if let Operation::Survey(p) = &self.operation {
+        if let Some(p) = &self.probe {
             p.credit(repaired);
         }
     }
@@ -449,7 +465,12 @@ impl Queue {
                 mapped_at_creation: false,
             })
         };
-        let paths = buffer("Volume continuation", size, wgpu::BufferUsages::empty());
+        let usage = if mode == wire::ON {
+            wgpu::BufferUsages::COPY_SRC
+        } else {
+            wgpu::BufferUsages::empty()
+        };
+        let paths = buffer("Volume continuation", size, usage);
         let args = buffer(
             "Volume continuation arguments",
             wire::ARGS,
@@ -477,7 +498,8 @@ impl Queue {
         Self {
             paths,
             mode,
-            operation: Operation::Paths(Dispatch {
+            probe: None,
+            dispatch: Some(Dispatch {
                 args,
                 reset,
                 prepare,
