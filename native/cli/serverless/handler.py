@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 import runpod
@@ -18,6 +21,7 @@ OUTPUT_FLAGS = {"-o", "--output", "--keep-frames", "--contact-sheet"}
 # /run accepts 10 MB per job; base64 adds a third.
 INLINE_LIMIT = 7 * 1024 * 1024
 BUCKET_VARS = ("BUCKET_ENDPOINT_URL", "BUCKET_ACCESS_KEY_ID", "BUCKET_SECRET_ACCESS_KEY")
+USER_AGENT = "MuTracer-Serverless/1.0 (+https://github.com/pissang/mutracer)"
 
 
 class JobError(Exception):
@@ -33,9 +37,32 @@ def relative(name: str) -> str:
 
 def download(url: str, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
-    with urllib.request.urlopen(url, timeout=120) as response, open(target, "wb") as out:
-        while chunk := response.read(1 << 20):
-            out.write(chunk)
+    # Some asset hosts reject urllib's generic user agent. Identify the worker
+    # consistently for shot JSON, binary buffers and textures.
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response, target.open("wb") as out:
+                length = response.headers.get("Content-Length", "")
+                while chunk := response.read(1 << 20):
+                    out.write(chunk)
+                if not length.isdecimal() or out.tell() == int(length):
+                    return
+                reason = "incomplete response"
+        except urllib.error.HTTPError as exc:
+            exc.close()
+            reason = f"HTTP {exc.code}"
+            if exc.code not in (500, 502, 503, 504):
+                break
+        except (ConnectionError, http.client.IncompleteRead):
+            reason = "interrupted connection"
+        except (urllib.error.URLError, TimeoutError) as exc:
+            reason = type(getattr(exc, "reason", exc)).__name__
+            break
+        if attempt < 2:
+            time.sleep(2 ** attempt)
+    # The URL may carry a signed query or a private path.
+    raise JobError(f"Download failed for {target.name}: {reason}")
 
 
 def prepare(job_input: dict, directory: Path) -> Path:
