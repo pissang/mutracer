@@ -8,29 +8,79 @@ pipeline, what did not, and why. The mechanisms are described in
 
 ## Quality target
 
-- At low sample counts, temporal stability comes first. A stable blur is
-  acceptable; frame-to-frame jitter is not.
+- At low sample counts, prefer a stable blur to flickering detail.
 - Any bias must shrink as the sample count rises. A fixed-strength bias that
   never converges is rejected.
 - Reflections may lag slightly behind a moving reflected object. Ghosting
   outside reflections is not acceptable.
 
+## Low-sample path tracing
+
+Keep ordinary path tracing (PT) as the baseline for offline animation. These
+changes were compared at 2 spp in two 320×180 indoor sequences rendered with
+native Metal hardware ray tracing.
+
+- **Stationary-surface stabilization.** S8 means
+  [`stabilizationRadius: 8`](./temporal-stability.md). It gathers up to eight
+  frames on each side after OIDN and short post stabilization, and gave the
+  largest gain. On ordinary PT it reduced the seed-specific RMS of
+  reprojected frame differences by 69–72% across four seeds.
+  Reference-corrected total RMS fell by 16–22%.
+- **Dip correction.** An experimental, biased pass lifted an isolated dark
+  dip in the center frame when earlier and later frames agreed. It reduced
+  some dips with either sampler but can brighten a real brief shadow. It was
+  not merged.
+- **Smooth metals excluded from S8.** This removed the trails S8 added to
+  moving reflections but also lost its noise reduction there.
+- **[Conditional ReSTIR PT](./restir-pt-findings.md).** Reusing path suffixes
+  reduced low-frequency blotches with S8. Ordinary PT produced steadier
+  frames at similar export times. Reservoir history alone could not replace
+  the temporal denoising window.
+
+These comparisons used a fixed `historyRadius` of 8 and `postRadius: 3`,
+with `accumulateGuides` and `reflectionMotion` disabled. The timings apply
+only to the tested resolution. S8 increases
+[latency and GPU memory use](./temporal-stability.md#memory-and-latency)
+and can leave trails when a reflection moves across a stationary mirror.
+
 ## Where the remaining flicker comes from
 
 Split the frame-to-frame error into a part shared by independent seeds and a
-seed-specific part, and measure it at each stage: window output (OIDN input),
-OIDN output and final image.
+seed-specific part. Measure both at the window output, after the
+[OIDN input guard](./temporal-denoising.md#pipeline), after OIDN and in the
+final image, at more than one sample count.
 
-- Seed-specific error is sampling noise. History reuse, extra samples and
-  window weights act on this part.
+- Seed-specific error is sampling noise and the pipeline's response to it.
+  History reuse, extra samples and window weights act on this part.
 - Shared error is a deterministic response to the image content and camera
-  pose. On curved mirrors and in contact zones, most of the remaining error
-  was shared, and most of it was added by OIDN rather than present in its
-  input. History weights cannot remove it.
+  pose, plus any bias, which must shrink as the sample count rises. On curved
+  mirrors and in contact zones, most of the remaining error was shared, and
+  most of it was added by OIDN rather than present in its input. History
+  weights cannot remove it.
 
 Diagnose this split before tuning weights. Several rounds of curved-reflector
 weight changes removed only the seed-specific part. They broke convergence,
 while the visible flicker stayed.
+
+For a flickering highlight, first identify the light path. Bright regions
+can also contain emission, background or newly visible surfaces. Count
+isolated dips as well as bright spikes. For a confirmed reflection, check
+three possible causes.
+
+1. **Check usable history.** A wide window can still leave the current frame
+   as the only contributor at a reflected edge. With `reflectionMotion` enabled,
+   compare the reflected and surface weight sums and inspect
+   [rejected virtual samples](./temporal-reflection-motion.md#allocation-and-diagnosis).
+   The surface can have ample history while the reflection has none. S8
+   follows the stationary surface and cannot restore missing HDR history.
+2. **Check highlight motion.** A real glint can move away from the surface
+   projection and lose the neighboring support that protects it from the
+   sparkle filter. Check the virtual landing before classifying it as a
+   firefly. The sparkle filter only lowers bright peaks, so a real glint it
+   suppresses shows up as a dip. Compare with `stabilizeSparkle: false`.
+3. **Check denoiser response.** Flicker that is shared across seeds and
+   first appears after OIDN does not respond to history weights. See
+   [OIDN's own response](#open-problems).
 
 ## What helped
 
@@ -96,6 +146,16 @@ while the visible flicker stayed.
 
 ## Open problems
 
+- **Dark dips in highlights.** With S8 at 2 spp, isolated dark dips in
+  bright regions outnumbered bright spikes in one sequence, but both were
+  rare. The count used surface motion, which does not follow moving
+  reflections, and `reflectionMotion` was disabled. Repeat it with
+  `reflectionMotion` enabled and with `stabilizeSparkle: false`, then
+  attribute each dip to a stage and to shared or seed-specific error before
+  choosing a fix. Recovering a faded highlight along its virtual trajectory
+  is a candidate only if dips remain after that. It must reject visibility
+  and lighting changes, preserve real short shadows and fade with the sample
+  count.
 - **Trailing highlights on curved mirrors.** Reflected light sources on a chrome
   ball leave a short trail at 64 spp with the default weights. Raising virtual
   weights makes it worse. No metric currently isolates it. A highlight-trail
@@ -116,9 +176,13 @@ while the visible flicker stayed.
 These add to the [evaluation lessons](./temporal-denoising.md#lessons-for-evaluation)
 of the window design.
 
-- Measure shared and seed-specific error with at least two seeds, at each
-  pipeline stage. A change that only lowers the seed-specific part will not
-  remove visible flicker.
+- Use at least two independent seeds and independent reference sequences.
+  Reusing one noisy reference across seeds inflates the shared error estimate.
+  Report total error alongside the seed-specific reduction.
+- Compare samplers at equal spp and at matched end-to-end export time with
+  the same denoising stages. Record GPU memory and lookahead separately.
+  Check moving reflections and newly visible regions for trails even when
+  whole-frame flicker falls.
 - Calibrate ghosting tolerances with a dose. Inject a known fraction of the
   previous feature into the baseline, and compare the candidate's increase
   with the 1% dose on the same event, stage and stratum. When the 1% dose is
