@@ -80,11 +80,17 @@ jobs:
             mutracer-js --help >/dev/null
             exit $failed
           '
-          docker run --rm --entrypoint /opt/venv/bin/python -w /opt/mutracer mutracer-serverless:test -c '
-          import handler
-          result = handler.handler({"id": "smoke", "input": {"command": "validate", "example": "turntable"}})
-          assert result.get("event") == "validated", result
-          '
+          # Start the worker through its entrypoint on a read-only root, as NVIDIA
+          # runtimes can mount system paths. A stub ldconfig reports the NVIDIA
+          # Vulkan library, so the entrypoint must add its driver manifest under /tmp.
+          printf '#!/bin/sh\necho "libGLX_nvidia.so.0 (libc6,x86-64) => /usr/lib/libGLX_nvidia.so.0"\n' > ldconfig
+          chmod +x ldconfig
+          docker run --rm --read-only --tmpfs /tmp -v "$PWD/ldconfig:/usr/local/sbin/ldconfig:ro" \
+            mutracer-serverless:test sh -c 'test "$VK_ADD_DRIVER_FILES" = /tmp/mutracer-nvidia-icd.json'
+          docker run --rm --read-only --tmpfs /tmp -v "$PWD/ldconfig:/usr/local/sbin/ldconfig:ro" \
+            mutracer-serverless:test /opt/venv/bin/python -u /opt/mutracer/handler.py \
+            --test_input '{"input":{"command":"validate","example":"turntable"}}' 2>&1 | tee worker.log
+          grep -q "'event': 'validated'" worker.log
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
