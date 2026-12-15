@@ -6,6 +6,7 @@ use crate::{
     error::{Error, Result},
     lifetime, progress, quality,
     render_settings::{self, RenderOptions, SampleSequence},
+    report,
     scene::{MaterialGraphTarget, Prepared},
     shot::{self, Denoise, Seed, Shot, Tracer},
     warnings::{self, Warning},
@@ -389,6 +390,7 @@ pub struct Renderer {
     pub engine: api::Engine,
     pub render: api::Render,
     camera: Option<api::Camera>,
+    pub(crate) tracker: Option<report::Tracker>,
 }
 impl Renderer {
     pub fn new(settings: Settings) -> Result<Self> {
@@ -452,6 +454,7 @@ impl Renderer {
             engine,
             render,
             camera: None,
+            tracker: None,
         })
     }
 
@@ -533,6 +536,7 @@ impl Renderer {
         }
         let mut converge = api::ConvergeOptions::new(settings.spp);
         converge.sample_sequence_offset = settings.offset(frame, "/output")?;
+        converge.on_progress = self.tracker.as_ref().map(|t| t.begin(frame));
         match (temporal, tiles) {
             (Some(filter), Some(tiles)) => {
                 filter.experimental_converge_tiles(&self.render, converge, tiles)
@@ -542,6 +546,9 @@ impl Renderer {
             (None, None) => self.render.converge(converge),
         }
         .map_err(|e| Error::gpu(e.to_string()))?;
+        if let Some(tracker) = &self.tracker {
+            tracker.converged(&self.render, &settings);
+        }
         if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
             match self.render.denoise_report() {
                 Some(report) if report.samples == settings.spp && report.error.is_none() => {}
@@ -693,7 +700,7 @@ pub fn still(args: Still, worker: bool) -> Result<()> {
             &mut seen_warnings,
         );
     }
-    let mut renderer = Renderer::new(settings)?;
+    let mut renderer = report::renderer(settings, report::Tracker::new(1))?;
     let image = if settings.denoise == Denoise::Temporal {
         warnings::emit_file(
             crate::temporal::fallback(settings.denoise, "/output/denoise"),
@@ -845,8 +852,7 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
             return temporal_sequence(&mut input, settings, &directory, first, last, count);
         }
         let mut renderer = None;
-        let mut seen = 0u32;
-        let mut render_ms = 0.;
+        let tracker = report::Tracker::new(indices.len() as u32);
         for (&frame, path) in indices.iter().zip(&files) {
             let t = f64::from(frame) / f64::from(settings.fps);
             let exr = path.with_extension("exr");
@@ -856,11 +862,12 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
                 && (!settings.aovs || quality::guide_valid(&guide, settings.size))
             {
                 progress(json!({"event":"reused","frame":frame,"t":t,"path":path}));
+                tracker.skip();
                 continue;
             }
             if renderer.is_none() {
                 progress(json!({"event":"worker","pid":std::process::id()}));
-                renderer = Some(Renderer::new(settings)?);
+                renderer = Some(report::renderer(settings, tracker.clone())?);
             }
             let tick = Instant::now();
             let renderer = renderer.as_mut().unwrap();
@@ -886,18 +893,9 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
                 })
                 .map_err(|e| encode::failure(e.to_string()))
             })?;
-            let elapsed = ms(tick);
-            seen += 1;
-            render_ms += elapsed;
             progress(
-                json!({"event":"frame","frame":frame,"t":t,"path":path,"samples":settings.spp,"elapsedMs":elapsed}),
+                json!({"event":"frame","frame":frame,"t":t,"path":path,"samples":settings.spp,"elapsedMs":ms(tick)}),
             );
-            if seen == 2 {
-                progress(
-                    json!({"event":"calibrated","steadyMsPerFrame":elapsed,"observedMeanMs":render_ms/2.,
-                    "estimatedRemainingMs": elapsed * f64::from((last-frame)/settings.stride)}),
-                );
-            }
         }
         return Ok(());
     }
@@ -971,7 +969,8 @@ fn temporal_sequence(
         return Ok(());
     };
     progress(json!({"event":"worker","pid":std::process::id()}));
-    let mut renderer = Renderer::new(settings)?;
+    let tracker = report::Tracker::new(0);
+    let mut renderer = report::renderer(settings, tracker.clone())?;
     let config = input.shot.output.temporal.clone();
     config.configure_capture(&renderer.render, settings.denoise)?;
     let mut stream = config.start(&renderer.engine)?;
@@ -1007,6 +1006,7 @@ fn temporal_sequence(
     };
     // One preceding camera primes the motion field at the edge of the history window.
     let begin = start.saturating_sub(latency + 1);
+    tracker.set_total(end - begin + 1);
     for i in begin..=end {
         renderer.prepare_shot(
             input,

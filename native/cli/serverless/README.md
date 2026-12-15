@@ -42,8 +42,11 @@ header. While the job runs, its status reports rendered frames, such as
 
 `validate` returns the CLI's `validated` event. The other commands return
 `files`, each with `name` and either `url` (a bucket link valid for 7 days)
-or `base64`, and `events`, the CLI progress events other than frames. A
-failed job returns `error`.
+or `base64`; `summary`, with timing, frame counts, GPU and traversal;
+`device`, with the GPU, its driver and the resolved settings; `log`, the
+readable report lines; and `events`, the other CLI events. While a job runs,
+its status shows the GPU and then the progress with the time left. A failed
+job returns `error`.
 
 ## Limits
 

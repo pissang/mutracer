@@ -126,9 +126,28 @@ fn frame_selection_accepts_one_index_and_inclusive_ranges() {
             Some(4),
             "{action} --frames {selection}"
         );
-        let plan: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(plan["event"], "plan");
-        assert_eq!(plan["cost"]["frames"], count);
+        let events = String::from_utf8(result.stdout).unwrap();
+        let events: Vec<Value> = events
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let kinds: Vec<_> = events
+            .iter()
+            .map(|e| e["event"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["start", "plan", "summary"]);
+        assert_eq!(events[0]["command"], action);
+        assert_eq!(events[1]["cost"]["frames"], count);
+        let summary = &events[2];
+        assert_eq!(summary["ok"], false);
+        assert_eq!(summary["error"]["code"], 4);
+        assert_eq!(summary["frames"]["total"], count);
+        assert_eq!(summary["frames"]["rendered"], 0);
+        let log = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            log.contains(&format!("mutracer: {action} failed after")),
+            "{log}"
+        );
     }
 
     for selection in ["10-", "12-10", "24"] {
@@ -140,8 +159,50 @@ fn frame_selection_accepts_one_index_and_inclusive_ranges() {
             .output()
             .unwrap();
         assert_eq!(result.status.code(), Some(2), "--frames {selection}");
-        assert!(result.stdout.is_empty());
+        let kinds: Vec<Value> = String::from_utf8(result.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["event"].clone())
+            .collect();
+        assert!(
+            !kinds.contains(&Value::from("plan")),
+            "--frames {selection}"
+        );
     }
+}
+
+#[test]
+#[ignore = "requires a native GPU"]
+fn a_still_reports_its_device_traversal_and_summary() {
+    let temp = tempfile::tempdir().unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_mutracer"))
+        .arg("still")
+        .arg(fixture("examples/turntable.json"))
+        .args(["--size", "64x36", "--spp", "1", "-o"])
+        .arg(temp.path().join("still.png"))
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let events: Vec<Value> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let find = |kind: &str| events.iter().find(|e| e["event"] == kind).unwrap();
+    let device = find("device");
+    assert!(!device["adapter"]["name"].as_str().unwrap().is_empty());
+    assert_eq!(device["settings"]["size"], serde_json::json!([64, 36]));
+    let traversal = find("traversal")["traversal"].as_str().unwrap();
+    assert!(["hardware", "software"].contains(&traversal));
+    let summary = events.last().unwrap();
+    assert_eq!(summary["event"], "summary");
+    assert_eq!(summary["ok"], true);
+    assert_eq!(summary["frames"]["rendered"], 1);
+    assert_eq!(summary["adapter"], device["adapter"]["name"]);
+    assert_eq!(summary["traversal"], traversal);
+    let log = String::from_utf8(result.stderr).unwrap();
+    assert!(log.contains("mutracer: GPU "), "{log}");
+    assert!(log.contains("mutracer: still finished in"), "{log}");
 }
 
 #[test]

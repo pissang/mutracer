@@ -6,6 +6,7 @@ mod material;
 mod materialx;
 mod quality;
 mod render_settings;
+mod report;
 mod run;
 mod scene;
 mod shot;
@@ -116,6 +117,7 @@ enum Action {
 }
 
 pub(crate) fn progress(record: Value) {
+    report::observe(&record);
     let mut out = io::stdout().lock();
     let _ = writeln!(out, "{record}");
     let _ = out.flush();
@@ -236,7 +238,23 @@ fn main() -> ExitCode {
             };
         }
     };
-    match run(cli) {
+    let reported = match &cli.command {
+        _ if cli.worker => None,
+        Action::Still(a) => Some(("still", &a.file, &a.output)),
+        Action::Preview(a) => Some(("preview", &a.file, &a.output)),
+        Action::Render(a) => Some(("render", &a.file, &a.output)),
+        _ => None,
+    };
+    if let Some((command, shot, output)) = reported {
+        report::start(command, shot, output);
+    }
+    let worker = cli.worker;
+    let result = run(cli);
+    match &result {
+        Err(error) if worker => report::worker_error(error),
+        _ => report::finish(&result),
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!(

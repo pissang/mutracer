@@ -108,6 +108,16 @@ Progress and warning events are JSON lines on stdout. Warnings include a code,
 JSON pointer when available, message and hint; they do not change the exit code.
 Some warnings also appear as readable text on stderr.
 Errors go to stderr.
+
+`still`, `preview` and `render` report each run. `start` gives the command,
+version, host and `MUTRACER_*`/`NVIDIA_*` environment. `device` gives the GPU,
+graphics API, driver, hardware ray-query support, the other adapters and the
+resolved settings. `traversal` follows the first frame with the traversal in
+use, `hardware` or `software`, and the reason for a software fallback.
+`progress` reports percent, frames done and the estimated time left at most
+every 5 seconds, so short runs report none. `summary` ends every started run
+with `ok`, timing, frame counts, GPU, traversal, retries, warnings and the
+error of a failed run. Each also prints a readable `mutracer:` line on stderr.
 Exit codes are 0 for success, 2 for invalid input, 3 for asset or output
 failure, 4 for a budget limit and 5 for a resumable GPU or worker failure.
 

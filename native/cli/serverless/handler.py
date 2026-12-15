@@ -58,9 +58,26 @@ def prepare(job_input: dict, directory: Path) -> Path:
     return shot
 
 
-def run(job, command: list[str]) -> list[dict]:
-    events, total = [], None
-    # Warnings go to stderr; a file keeps a full pipe from blocking the renderer.
+def status(event: dict) -> str | None:
+    """A short job status for the RunPod console, or None to keep the last one."""
+    kind = event.get("event")
+    if kind == "device":
+        adapter = event["adapter"]
+        return f"rendering on {adapter['name']} ({adapter['api']})"
+    if kind == "progress":
+        text = f"{event['percent']}%: {event['framesDone']}/{event['framesTotal']} frames"
+        if event.get("etaMs") is not None:
+            text += f", about {round(event['etaMs'] / 1000)} s left"
+        return text
+    if kind == "encoded":
+        return "encoded"
+    return None
+
+
+def run(job, command: list[str]) -> tuple[list[dict], list[str]]:
+    """Runs mutracer and returns its JSON events and readable log lines."""
+    events = []
+    # The readable log goes to stderr; a file keeps a full pipe from blocking the renderer.
     stderr = tempfile.TemporaryFile("w+")
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=stderr, text=True)
     for line in process.stdout:
@@ -69,16 +86,15 @@ def run(job, command: list[str]) -> list[dict]:
         except ValueError:
             continue
         events.append(event)
-        if event.get("event") == "plan":
-            total = event.get("cost", {}).get("frames")
-        elif event.get("event") == "frame":
-            done = sum(e.get("event") == "frame" for e in events)
-            runpod.serverless.progress_update(job, f"frame {done}/{total}" if total else f"frame {done}")
-    if process.wait() != 0:
-        stderr.seek(0)
+        if message := status(event):
+            runpod.serverless.progress_update(job, message)
+    code = process.wait()
+    stderr.seek(0)
+    log = stderr.read().splitlines()
+    if code != 0:
         detail = next((e for e in reversed(events) if "code" in e and "message" in e), None)
-        raise JobError(json.dumps(detail) if detail else stderr.read().strip()[-4000:] or "mutracer failed")
-    return events
+        raise JobError(json.dumps(detail) if detail else "\n".join(log)[-4000:] or "mutracer failed")
+    return events, [line for line in log if line.startswith("mutracer: ")]
 
 
 def deliver(job_id: str, path: Path) -> dict:
@@ -103,7 +119,7 @@ def handler(job):
             directory = Path(temp)
             shot = prepare(job_input, directory)
             if command == "validate":
-                events = run(job, ["mutracer", "validate", str(shot)])
+                events, _ = run(job, ["mutracer", "validate", str(shot)])
                 return next(e for e in events if e.get("event") == "validated")
             outputs = [directory / relative(job_input.get("output", DEFAULT_OUTPUT[command]))]
             outputs[0].parent.mkdir(parents=True, exist_ok=True)
@@ -111,10 +127,13 @@ def handler(job):
             if command == "preview" and job_input.get("contactSheet"):
                 outputs.append(directory / "contact-sheet.png")
                 extra += ["--contact-sheet", str(outputs[1])]
-            events = run(job, ["mutracer", command, str(shot), *extra, *args])
+            events, log = run(job, ["mutracer", command, str(shot), *extra, *args])
             return {
                 "files": [deliver(job["id"], path) for path in outputs],
-                "events": [e for e in events if e.get("event") != "frame"],
+                "summary": next((e for e in events if e.get("event") == "summary"), None),
+                "device": next((e for e in events if e.get("event") == "device"), None),
+                "log": log,
+                "events": [e for e in events if e.get("event") not in ("frame", "progress")],
             }
     except (JobError, OSError) as error:
         return {"error": str(error)}

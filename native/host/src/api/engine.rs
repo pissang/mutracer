@@ -41,6 +41,8 @@ pub struct EngineInfo {
     pub backend: Backend,
     /// Whether the device has hardware ray queries enabled.
     pub hardware_ray_query: bool,
+    /// Graphics API, device type, vendor and driver of the adapter.
+    pub adapter: wgpu::AdapterInfo,
 }
 /// Located material graph fallback or validation error. Empty node/port means a
 /// graph-wide error. Locations are authored IDs when supplied, otherwise node indices.
@@ -117,7 +119,6 @@ pub enum EngineEvent {
         recovering: bool,
     },
 }
-
 /// Camera record, identical to `mt_camera_v4` (128 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -230,10 +231,8 @@ impl Camera {
         })
     }
 }
-
 pub(super) const QUALITY_BEVEL: u32 = 1;
 pub(super) const QUALITY_DISPERSION: u32 = 2;
-
 /// Byte offset of the camera record after checking the header fields the engine overrides.
 /// Full validation happens when a render commits the descriptor.
 pub(super) fn camera_offset(scene: &[u8]) -> Result<usize> {
@@ -730,12 +729,13 @@ impl Engine {
                 .collect(),
         }
     }
-    /// Adapter name, requested backend and hardware ray-query support.
+    /// Adapter details, requested backend and hardware ray-query support.
     pub fn info(&self) -> EngineInfo {
         EngineInfo {
             adapter_name: self.inner.gpu.info.name.clone(),
             backend: self.inner.backend,
             hardware_ray_query: self.inner.gpu.hardware_ray_query,
+            adapter: self.inner.gpu.info.clone(),
         }
     }
     /// The engine's display; every call returns a handle to the same display.

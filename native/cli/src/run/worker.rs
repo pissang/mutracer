@@ -33,7 +33,11 @@ pub(super) fn run(deadline: Option<Instant>, job: Job) -> Result<()> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Reuse the same child configuration for every attempt, including resume.
     let mut command = Command::new(exe);
-    command.arg("--worker").args(args).stdin(Stdio::piped());
+    command
+        .arg("--worker")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
     job.configure(&mut command, std::env::var_os(CONTINUATION).is_some());
     let configured = std::env::var("MUTRACER_GPU_RETRIES")
         .ok()
@@ -48,6 +52,8 @@ pub(super) fn run(deadline: Option<Instant>, job: Job) -> Result<()> {
             .spawn()
             .map_err(|e| Error::gpu(format!("Cannot start render worker: {e}")))?;
         let parent_pipe = child.stdin.take();
+        let stdout = child.stdout.take().expect("piped worker stdout");
+        let forward = thread::spawn(move || crate::report::forward(stdout));
         let status = loop {
             if let Some(status) = child.try_wait().map_err(|e| Error::gpu(e.to_string()))? {
                 break status;
@@ -55,12 +61,14 @@ pub(super) fn run(deadline: Option<Instant>, job: Job) -> Result<()> {
             if deadline.is_some_and(|d| Instant::now() >= d) {
                 drop(parent_pipe);
                 let _ = child.wait();
+                let _ = forward.join();
                 return Err(Error::budget(
                     "Render time budget reached. Completed frames were saved.",
                 ));
             }
             thread::sleep(Duration::from_millis(20));
         };
+        let _ = forward.join();
         match status.code() {
             Some(0) => return Ok(()),
             Some(code @ 2..=4) => {
