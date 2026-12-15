@@ -3,7 +3,7 @@ use crate::{
     error::{Error, Result},
     shot::{self, Rotation, at},
 };
-use glam::{Mat4, Vec3};
+use glam::{Affine3A, Mat4, Vec3};
 use mutracer_native::{api, scene_api as sdk};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -107,7 +107,9 @@ fn look_at(eye: Vec3, target: Vec3, at: &str) -> Result<Mat4> {
     } else {
         Vec3::Y
     };
-    Ok(Mat4::look_to_rh(eye, direction, up).inverse())
+    // Invert as an affine transform: a general 4x4 inverse can leave the last row
+    // one ulp away from [0, 0, 0, 1] on x86_64, which the scene descriptor rejects.
+    Ok(Affine3A::look_to_rh(eye, direction, up).inverse().into())
 }
 
 impl Prepared {

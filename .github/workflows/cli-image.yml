@@ -50,8 +50,12 @@ jobs:
             ldd /usr/local/bin/mutracer
             ! ldd /usr/local/bin/mutracer | grep "not found"
             mutracer --version || mutracer --help
-            for shot in /opt/mutracer/examples/*.json; do mutracer validate "$shot"; done
+            failed=0
+            for shot in /opt/mutracer/examples/*.json; do
+              mutracer validate "$shot" || { echo "failed: $shot"; failed=1; }
+            done
             mutracer-js --help >/dev/null
+            exit $failed
           '
       - uses: docker/login-action@v3
         with:

@@ -114,3 +114,15 @@ fn fog_boxes_load_with_defaults_and_reject_invalid_fields() {
         assert!(load(json!([invalid])).is_err(), "{field}");
     }
 }
+
+#[test]
+fn look_at_keeps_an_exact_affine_last_row() {
+    let target = Vec3::new(0., 0.62, 0.);
+    for i in 0..20_000u32 {
+        let azimuth = i as f32 * 0.0137;
+        let height = (i % 97) as f32 * 0.011 - 0.5;
+        let eye = Vec3::new(azimuth.cos() * 1.13, 0.4 + height, azimuth.sin() * 1.13);
+        let m = look_at(eye, target, "/camera").unwrap().to_cols_array();
+        assert_eq!([m[3], m[7], m[11], m[15]], [0., 0., 0., 1.], "{eye}");
+    }
+}
