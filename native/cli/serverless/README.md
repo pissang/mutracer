@@ -10,7 +10,8 @@ timeout.
 1. In RunPod, create a Serverless endpoint from a Docker image and enter
    `ghcr.io/pissang/mutracer-serverless:VERSION`. Pin an exact version or
    digest, as for the [CLI image](../README.md#run-in-a-linux-gpu-container).
-2. Choose a 24 GB GPU class that includes the RTX 4090.
+2. Choose GPU classes with at least 24 GB, in order of preference. Selecting
+   several classes keeps jobs from waiting when one class has no free GPUs.
 3. Raise the execution timeout above the longest render you plan to run.
    The default is 600 seconds.
 4. To get outputs larger than about 7 MB, such as most videos, set
@@ -26,8 +27,8 @@ curl -X POST https://api.runpod.ai/v2/ENDPOINT_ID/run \
 ```
 
 Poll `https://api.runpod.ai/v2/ENDPOINT_ID/status/JOB_ID` with the same
-header. While the job runs, its status reports rendered frames, such as
-`frame 12/24`.
+header. For coding agents, the [RunPod skill](../skills/mutracer-runpod/SKILL.md)
+wraps submitting, polling and saving files in one script.
 
 | Input | Meaning |
 | --- | --- |

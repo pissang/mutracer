@@ -70,4 +70,6 @@ standalone archive contains the executable and sample shots. Use the archive
 that matches your system.
 
 For editors with agent skills, use [the MuTracer video skill](skills/mutracer-video/SKILL.md)
-to follow the validate, still, preview and render workflow.
+to follow the validate, still, preview and render workflow, and
+[the RunPod skill](skills/mutracer-runpod/SKILL.md) to render on a RunPod
+Serverless endpoint.
