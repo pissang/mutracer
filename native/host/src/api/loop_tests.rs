@@ -1350,6 +1350,23 @@ fn temporal_preview_reprojects_motion_and_hands_off_to_final() {
         .set_viewer_temporal_preview(Some(weights), 0, 1)
         .unwrap();
     crate::display::effects_tests::take_order();
+    #[cfg(feature = "viewer-support")]
+    {
+        let gpu = &engine.inner.gpu;
+        if let Some(mut capture) = crate::profiling::viewer::Capture::new(&gpu.device) {
+            capture.during(|| finish_preview(&mut loop_));
+            let pending = capture.resolve(&gpu.device, &gpu.queue).unwrap();
+            crate::GpuDevice::wait(&gpu.device).unwrap();
+            let times = pending.read().unwrap().unwrap();
+            assert!(
+                times.temporal > 0. && times.denoise > 0. && times.present > 0.,
+                "{times:?}"
+            );
+        } else {
+            finish_preview(&mut loop_);
+        }
+    }
+    #[cfg(not(feature = "viewer-support"))]
     finish_preview(&mut loop_);
     let table: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../tests/fixtures/display-order.json"

@@ -12,6 +12,7 @@ import { NativeSceneEncoder, cameraWords } from './nativeScene';
 import { nativeSceneBrowserPixels } from './nativeSceneBrowserPixels';
 import { NativeTransport, type NativeReply, pointerPacket } from './nativeTransport';
 import type { PixelKind } from './ViewerEngine';
+import type { ViewerFrame, ViewerFrameTiming } from './frameTiming';
 import { Events } from '../../../src/util/events';
 import { useViewer } from '../store';
 declare global {
@@ -48,6 +49,8 @@ function matchesNativeCamera(words: number[], native: Uint32Array) {
 }
 /** Viewer-private remote Engine. The inherited data/settings objects allocate no GPU. */
 export class NativeRenderHost extends Engine {
+    frameTiming?: ViewerFrameTiming;
+    readonly frames = new Events<{frame: ViewerFrame}>();
     readonly transport: NativeTransport;
     readonly targets = new Map<number, NativeRender>();
     capabilities?: NativeCapabilities;
@@ -194,6 +197,8 @@ export class NativeRenderHost extends Engine {
             if (state.diagnostics)
                 this.nativeDiagnostics = state.diagnostics;
         }
+        else if (name === 'frame') this.frames.emit('frame', value as ViewerFrame);
+        else if (name === 'timing') this.frameTiming = value as ViewerFrameTiming;
         else if(name==='openModel') this.onOpenModel?.((value as {path:string}).path);
         else if (name === 'camera') {
             const camera = value as {
@@ -399,7 +404,7 @@ export class NativeRenderHost extends Engine {
             encoded = await this.encoder.prepare(this.scene, this.camera, [this.display.canvas.width, this.display.canvas.height], changes);
             blob = await this.upload(encoded.parts);
         }
-        const settings = { targets: [...this.targets.values()].map(t => t.configuration()), display: Object.fromEntries(displayKeys.map(k => [k, this.display[k]])), size: [this.display.canvas.width, this.display.canvas.height], upscale: this.upscale, aspect: useViewer.getState().settings?.outputAspect, bvhBuilder: this.bvhBuilder, preview: this.previewId, final: this.finalId, selection: this.requestedSelection, coalesce: this.coalesce, changing: this.changing };
+        const settings = { debug: useViewer.getState().ui.debug, targets: [...this.targets.values()].map(t => t.configuration()), display: Object.fromEntries(displayKeys.map(k => [k, this.display[k]])), size: [this.display.canvas.width, this.display.canvas.height], upscale: this.upscale, aspect: useViewer.getState().settings?.outputAspect, bvhBuilder: this.bvhBuilder, preview: this.previewId, final: this.finalId, selection: this.requestedSelection, coalesce: this.coalesce, changing: this.changing };
         const key = JSON.stringify(settings);
         if (blob || sceneChanged || camera.words || key !== this.lastSettings) {
             await this.transport.request('commit', {
@@ -442,7 +447,7 @@ export class NativeRenderHost extends Engine {
     override async readDepthSamples(area?: DepthSampleArea) { await this.flush(); const values = await this.transport.request<number[] | null>('depth', area); return values ? new Float32Array(values) : undefined; }
     override async _pick(x: number, y: number) { await this.flush(); const result = await this.transport.request<Awaited<ReturnType<Engine['_pick']>> | 'unavailable'>('pick', { x, y }); return result === 'unavailable' ? undefined : result; }
     override dispose() { if (this.stopped)
-        return; this.stopped = true; this.off.forEach(off => off()); this.transport.dispose(); super.dispose(); }
+        return; this.stopped = true; this.frames.clear(); this.off.forEach(off => off()); this.transport.dispose(); super.dispose(); }
 }
 export class NativeRender extends Render {
     readonly id: number;

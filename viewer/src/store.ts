@@ -341,7 +341,7 @@ export interface ViewerState {
     examplesPinned: boolean; examplesOpen: boolean; examplesCollection: 'models' | 'research' | null;
     mobileTab: InspectorTab | 'scene';
   };
-  export: { stage: 'pilot' | 'final' | 'denoising'; samples: number; target: number } | null;
+  export: { stage: 'pilot' | 'final' | 'denoising' | 'filtering' | 'encoder' | 'finishing'; samples: number; target: number; frame?: number; frames?: number; filtered?: number; firstOutput?: number } | null;
 }
 
 const UI_KEY = 'mutracer-viewer:ui';

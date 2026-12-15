@@ -31,7 +31,9 @@ describe('raw material atlas uploads', () => {
     const uploaded = vi.mocked(gl.texSubImage3D).mock.calls[0];
     expect(uploaded.slice(2, 10)).toEqual([0, 0, 0, 1, 2, 1, gl.RGBA, gl.UNSIGNED_BYTE]);
     expect(uploaded[10]).toBe(table.texture!.source[0].data);
-    expect(Array.from(uploaded[10] as Uint8Array)).toEqual(Array.from(input));
+    const pixels = uploaded[10];
+    if (!(pixels instanceof Uint8Array || pixels instanceof Uint8ClampedArray)) throw new Error('Expected RGBA8 pixels');
+    expect(Array.from(pixels)).toEqual(Array.from(input));
   });
 
   it('keeps HDR, linear colors and data channels in filterable RGBA16F storage', () => {

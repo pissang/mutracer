@@ -399,7 +399,10 @@ impl Denoiser {
                 label: Some("MuTracer OIDN denoising"),
             });
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::pass(
+                &mut encoder,
+                crate::profiling::viewer::Stage::Denoise,
+            );
             pass.set_pipeline(&self.normalize);
             pass.set_bind_group(0, &normalize, &[]);
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
@@ -478,7 +481,10 @@ impl Denoiser {
         }
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::pass(
+                &mut encoder,
+                crate::profiling::viewer::Stage::Denoise,
+            );
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
@@ -507,7 +513,8 @@ impl Denoiser {
         let dispatch = |encoder: &mut wgpu::CommandEncoder,
                         pipeline: &wgpu::ComputePipeline,
                         group: &wgpu::BindGroup| {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass =
+                crate::profiling::viewer::pass(encoder, crate::profiling::viewer::Stage::Denoise);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
@@ -545,12 +552,16 @@ impl Denoiser {
             );
             dispatch(&mut encoder, &aux.encode, &encode);
             for filter in &mut aux.prepared {
-                filter.encode(&mut encoder, DenoiseParams::default())?;
+                crate::profiling::viewer::inference(&gpu.device, &mut encoder, |encoder| {
+                    filter.encode(encoder, DenoiseParams::default())
+                })?;
             }
             dispatch(&mut encoder, &aux.decode, &decode);
         }
-        self.prepared
-            .encode(&mut encoder, DenoiseParams::default().with_input_scale(1.0))?;
+        crate::profiling::viewer::inference(&gpu.device, &mut encoder, |encoder| {
+            self.prepared
+                .encode(encoder, DenoiseParams::default().with_input_scale(1.0))
+        })?;
 
         let preview = if let Some(sources) = restore_sources {
             let preview = retained("OIDN display color");

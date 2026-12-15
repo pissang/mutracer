@@ -300,7 +300,7 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
             let model = match v["model"].as_str().unwrap_or("standard") {
                 "small" => "rt_hdr_alb_nrm_small.tza",
                 "standard" => "rt_hdr_alb_nrm.tza",
-                "cleanAuxLarge" => "rt_hdr_calb_cnrm_large.tza",
+                "cleanAuxLarge" => CLEAN_AUX_LARGE,
                 _ => bail!("Unknown OIDN model"),
             };
             let library = weight_path(model);
@@ -391,6 +391,8 @@ mod tests {
 }
 
 /// Packaged app resources take precedence; source paths serve direct Cargo runs.
+pub const CLEAN_AUX_LARGE: &str = "rt_hdr_calb_cnrm_large.tza";
+
 pub fn weight_path(name: &str) -> std::path::PathBuf {
     if let Some(root) = std::env::var_os("MUTRACER_OIDN_WEIGHTS") {
         return std::path::PathBuf::from(root).join(name);

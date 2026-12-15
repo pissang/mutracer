@@ -663,10 +663,8 @@ impl Output {
         let dispatch_with = |encoder: &mut wgpu::CommandEncoder,
                              pipeline: &wgpu::ComputePipeline,
                              outputs: &wgpu::BindGroup| {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("MuTracer AOV trace"),
-                ..Default::default()
-            });
+            let mut pass =
+                crate::profiling::viewer::pass(encoder, crate::profiling::viewer::Stage::Auxiliary);
             pass.set_pipeline(pipeline);
             for (i, group) in query.groups.iter().enumerate() {
                 pass.set_bind_group(i as u32, group, &[]);

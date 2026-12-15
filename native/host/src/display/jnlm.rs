@@ -235,7 +235,10 @@ impl Jnlm {
                         })
                         .collect::<Vec<_>>(),
                 });
-                let mut pass = encoder.begin_compute_pass(&Default::default());
+                let mut pass = crate::profiling::viewer::pass(
+                    encoder,
+                    crate::profiling::viewer::Stage::Denoise,
+                );
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(

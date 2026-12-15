@@ -94,6 +94,12 @@ impl Host {
         let temporal = preview_id
             .and_then(|id| self.target_configs.get(&id))
             .is_some_and(|c| c["denoiser"]["type"] == "temporal");
+        let debug = v["debug"] == true;
+        if self.timing.enabled != debug || self.timing.temporal != temporal {
+            self.timing.reset();
+            self.timing.enabled = debug;
+            self.timing.temporal = temporal;
+        }
         let coalesce = temporal || v["coalesce"].as_bool().unwrap_or(false);
         if let Some(final_target) = final_id.and_then(|id| self.targets.get(&id)) {
             if self.render_loop.is_none() {
@@ -271,7 +277,7 @@ impl Host {
                     };
                     let _ = proxy.send_event(Message {
                         body: format!(
-                            "@import-reply:{}",
+                            "@worker-reply:{}",
                             json!({"session": session, "reply": reply})
                         ),
                     });
@@ -407,7 +413,7 @@ impl Host {
                 );
                 let kind = args["kind"].as_str().context("Artifact type")?;
                 ensure!(
-                    ["png", "f32", "json"].contains(&kind),
+                    ["png", "f32", "json", "mp4"].contains(&kind),
                     "Invalid artifact type"
                 );
                 let bytes = self
@@ -606,8 +612,22 @@ impl Host {
                     }
                 })));
             }
+            "temporalExport" => {
+                self.temporal_request(request)?;
+                return Ok(None);
+            }
+            "cancelTemporal" => {
+                if let Some(session) = &self.temporal {
+                    if Some(session.target) == args["target"].as_u64() {
+                        session.cancel.cancel();
+                    }
+                }
+            }
             "converge" => {
-                ensure!(self.export.is_none(), "Export already running");
+                ensure!(
+                    self.export.is_none() && self.temporal.is_none(),
+                    "Export already running"
+                );
                 let target = self.target(args)?;
                 let mut settings = target.settings()?;
                 settings.max_samples = args["samples"].as_u64().context("Samples")? as u32;
@@ -635,6 +655,9 @@ impl Host {
             }
             "dropTarget" => {
                 if let Some(id) = args["target"].as_u64() {
+                    if self.temporal.as_ref().is_some_and(|s| s.target == id) {
+                        self.temporal = None;
+                    }
                     if self.export.as_ref().is_some_and(|job| job.target == id) {
                         let job = self.export.take().unwrap();
                         self.engine.set_camera(Some(job.camera))?;
@@ -658,7 +681,7 @@ impl Host {
                 json!({"path": serde_json::from_str::<String>(path)?}),
             );
         }
-        if let Some(reply) = message.body.strip_prefix("@import-reply:") {
+        if let Some(reply) = message.body.strip_prefix("@worker-reply:") {
             let reply: Value = serde_json::from_str(reply)?;
             if reply["session"].as_u64() == Some(self.import_session) {
                 return self.send(reply["reply"].clone());
@@ -676,6 +699,8 @@ impl Host {
             self.orbit = input::Orbit::default();
             self.phase = "preparing".into();
             self.render_loop = None;
+            self.timing = Default::default();
+            self.temporal = None;
             self.export = None;
             self.sample_subscriptions.clear();
             self.targets.clear();
@@ -694,7 +719,7 @@ impl Host {
             return Ok(());
         }
         if message.body.starts_with('~') {
-            if self.export.is_some() {
+            if self.export.is_some() || self.temporal.is_some() {
                 return Ok(());
             }
             if self.orbit.packet(&message.body, self.logical_height)? {

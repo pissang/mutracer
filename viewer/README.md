@@ -3,8 +3,8 @@
 A browser app for trying MuTracer: drop a glTF/GLB (or a folder with a .gltf,
 its .bin and textures) or a Radiance .hdr, browse the scene tree, edit OpenPBR
 materials, lighting, camera and render settings, play glTF animations and
-export PNG or OpenEXR images. If a glTF image fails to load, the model still
-opens with a warning in the Lighting panel.
+export images, frame sequences or videos. If a glTF image fails to load,
+the model still opens with a warning in the Lighting panel.
 
 PBRT scenes can be opened from a `.pbrt` URL, by dropping a folder, or by
 selecting the scene together with its assets. Relative paths follow the main
@@ -48,7 +48,9 @@ flip an axis; zero samples a constant coordinate. Edits support undo/redo and
 are restored with the cached model.
 Uploaded images keep the UV transform and wrapping of the texture they replace.
 
-In the Export dialog, choose PNG to save the displayed image or EXR for
+## Export
+
+In **Export → Still**, choose PNG to save the displayed image or EXR for
 scene-linear HDR. **Download viewport** saves the current render at its
 existing resolution and sample count. For viewport EXR, select the Final
 output first. **Render** makes a new image at the selected size and sample
@@ -60,16 +62,59 @@ per pixel. It preserves HDR values and uses premultiplied alpha for transparent
 backgrounds. Denoising, tone mapping, display effects and diagnostic outputs
 apply to PNG export.
 
-The Code button next to Export shows the least `@meimu/mutracer` + Three.js
-code that renders the current view: model, lighting, background, ground,
-camera, and the render, denoiser and display settings that differ from the
-library defaults. Material edits and hidden objects are not included. A header
-comment states the library version, backend, omissions and placeholders, so
-the code can be handed to a coding agent as is. Scripts and agents driving the
-viewer in a browser can read the same code with `window.mutracerViewer.code()`.
+### Animation
+
+Choose **Turntable** to orbit the camera once around its target with the scene
+held at its current pose. Set the time for one revolution. For an animated
+glTF, select a clip in the playback bar first, then choose **Scene clip** to
+render it once from the start at its original speed.
+
+Set the frame rate, size and samples per frame. Choose **MP4** (H.264) or
+**WebM** (VP9 or VP8), then **Render video**. Preview the result and select
+**Save MP4** or **Save WebM** before leaving the preview. Saving uses the
+preview file without rendering again. Videos are silent and opaque. Odd
+dimensions get one extra pixel on the right or bottom.
+
+Available codecs and sizes depend on the browser or native WebView. On the
+web, video encoding requires HTTPS or localhost. For transparency or a device
+without a supported encoder, choose **PNG ZIP** or **EXR ZIP**. Use EXR
+for HDR. Select **Render ZIP**, then import the numbered files at the
+frame rate in the ZIP filename.
+
+The output must fit in memory. Animations can contain up to 65,534 frames
+and ZIP files must stay below 2 GiB. Cancelling discards the partial output.
+
+For videos and opaque PNG sequences on WebGPU or Native, choose **Final**
+and enable **Temporal denoising** to combine neighboring frames with offline
+OIDN. Start with **Balanced** or choose **Quick preview** for an earlier first
+frame. Try **Fast motion** to limit trails, **Glossy surfaces** for moving
+reflections or **Fine detail** for flicker on stationary lines.
+
+Open **Advanced denoising** to adjust a preset. Min and max history count
+frames on each side. Set **Post radius** to zero to disable stationary
+stabilization and sparkle suppression. **Accumulate guides** averages albedo
+and normals. Switching presets keeps your history budget.
+
+The 4 GiB history budget can shorten the selected windows. It excludes
+other rendering memory and the output file. Set it to zero to request the
+full windows. Larger windows use more GPU memory and delay the first output.
+The first frame also loads the denoising model. Once it is ready, the progress
+panel shows how many frames are needed before the first output.
+See [temporal denoising](../docs/temporal-denoising.md) for trade-offs.
+
+### Code
+
+**Code** generates a `@meimu/mutracer` and Three.js example for the
+current view, including the model, lighting, background, ground, camera and
+non-default render settings. It includes the current clip if it is playing.
+Material edits and visibility changes are omitted.
+Check the header for placeholders before running the example. Browser scripts
+can read it with `window.mutracerViewer.code()`.
 Copy for agent (or `window.mutracerViewer.agentMarkdown()`) wraps the code in
 Markdown with the model, a viewer link, the changed viewer settings and links
 to the usage guide.
+
+## Development
 
 ```bash
 npm run viewer          # http://localhost:3012

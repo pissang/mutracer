@@ -70,6 +70,7 @@ impl Host {
         // and commits mark the host dirty or revoke the RenderLoop refill lease.
         if self.render_failure.is_none()
             && !self.paused
+            && self.temporal.is_none()
             && self.export.is_none()
             && !self.dirty
             && self.last_loop_frame.elapsed() < Duration::from_millis(16)
@@ -78,7 +79,11 @@ impl Host {
                 .as_ref()
                 .is_some_and(api::RenderLoop::needs_refill)
         {
-            self.render_loop.as_mut().unwrap().refill()?;
+            self.timing.run(
+                &self.gpu,
+                self.render_loop.as_mut().unwrap(),
+                api::RenderLoop::refill,
+            )?;
             if self.render_loop.as_ref().unwrap().status() == api::RenderLoopStatus::Error {
                 if let Some(message) = self.execution_failure() {
                     self.fail_render(message)?;
@@ -92,10 +97,11 @@ impl Host {
     }
 
     pub(crate) fn frame(&mut self) -> Result<()> {
-        if self.render_failure.is_some() {
+        if self.temporal.is_some() || self.render_failure.is_some() {
             return Ok(());
         }
         self.last_loop_frame = Instant::now();
+        let mut presented = false;
         if let Some(job) = self.export.as_ref().filter(|job| !job.completed) {
             let target = &self.targets[&job.target];
             let status = target.refine()?;
@@ -128,7 +134,12 @@ impl Host {
             }
         } else if self.export.is_none() && !self.paused {
             if let Some(render_loop) = &mut self.render_loop {
-                self.phase = format!("{:?}", render_loop.tick()?).to_lowercase();
+                let before = render_loop.presentations();
+                let status = self
+                    .timing
+                    .run(&self.gpu, render_loop, api::RenderLoop::tick)?;
+                presented = render_loop.presentations() != before;
+                self.phase = format!("{status:?}").to_lowercase();
             }
         }
         if self.phase == "error" {
@@ -176,6 +187,7 @@ impl Host {
                 .present(&self.window, image, self.rect)?
                 .then_some(surface_key);
         }
+        self.publish_timing(presented)?;
         let first_sample = self.publish_first_sample
             && self.render_loop.as_ref().is_some_and(|l| {
                 l.final_render().samples() > 0
@@ -338,10 +350,11 @@ impl Host {
     }
 
     pub(crate) fn needs_tick(&self) -> bool {
-        if self.render_failure.is_some() {
+        if self.temporal.is_some() || self.render_failure.is_some() {
             return false;
         }
         self.dirty
+            || self.timing.pending()
             || self.last_surface.is_none()
             || self.export.as_ref().is_some_and(|job| !job.completed)
             || !self.paused

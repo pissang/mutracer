@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { ViewerOrbitControls } from './orbitControls';
 import {
   Engine, Render, RenderLoop, Sync, ProceduralSky, OpenPBRMaterial, createEasuPass,
-  type DisplaySettings, type MaterialGraph,
+  type DisplaySettings, type MaterialGraph, type ConvergeOptions,
 } from '@meimu/mutracer';
 import { THREESync, fromTHREECamera } from '@meimu/mutracer/three';
 import { VIEWER_AOVS, DEFAULT_SETTINGS, autoGroundedSkybox, renderResolutionScale, resetSettings, setSettings, setUi, useViewer, showToast, writeHash, type RenderPhase, type Settings, type TreeNode } from '../store';
@@ -47,6 +47,8 @@ import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from '
 import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
 import { TemporalPreview, type TemporalPreviewConfig } from './temporalPreview';
+import { temporalFrames, temporalUnavailable } from './temporalExport';
+import { checkedFrames, orbitMatrix, renderSequence, type Motion, type VideoFormat, type VideoResult } from './animationExport';
 import { FrameTiming } from './frameTiming';
 import { TemporalHandoff } from './temporalHandoff';
 import { PREVIEW_MIN_SCALE, PREVIEW_TARGET_FRAME_MS, TemporalPreviewResolution, temporalMotion,
@@ -271,10 +273,19 @@ export class WebEngine implements ViewerEngine {
     this.raf = requestAnimationFrame(this.frame);
   }
 
+  get previewResolution() {
+    if (!this.settings.previewEnabled) return undefined;
+    const {width, height} = this.temporalActive && this.temporal ? this.temporal.size : this.preview;
+    const viewport = this.viewportSize;
+    if (!width || !height || !viewport.width || !viewport.height) return undefined;
+    // Measure the longer edge to minimize rounding error at small preview sizes.
+    const scale = viewport.width >= viewport.height ? width / viewport.width : height / viewport.height;
+    return {width, height, scale};
+  }
   get viewportSize() { const {width, height} = this.engine.display.canvas; return {width, height}; }
   get maxImageDimension() { return this.engine.info?.limits.maxTextureDimension2D ?? 8192; }
   getDiagnostics() { return this.engine.getDiagnostics(); }
-  getFrameTiming() { return this.frameTiming?.timing; }
+  getFrameTiming() { return this.host.frameTiming?.() ?? this.frameTiming?.timing; }
   waitForMaterialGraphs(options?: import('@meimu/mutracer').WaitForMaterialGraphsOptions) {
     return this.engine.waitForMaterialGraphs(options);
   }
@@ -282,7 +293,7 @@ export class WebEngine implements ViewerEngine {
   on<K extends keyof ViewerEngineEvents>(event: K, listener: (value: ViewerEngineEvents[K]) => void): () => void {
     if (event === 'frame') {
       const push = listener as (value: ViewerEngineEvents['frame']) => void;
-      const nativeFrame = this.host.subscribeFrame((cb) => this.on('sample', cb), push);
+      const nativeFrame = this.host.subscribeFrame(push);
       if (nativeFrame) return nativeFrame;
       const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
       timing.listeners.add(push);
@@ -307,6 +318,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   dispose() {
+    this.cancelExport();
     this.modelController?.abort();
     this.disposed = true;
     this.frameTiming?.dispose();
@@ -713,7 +725,7 @@ export class WebEngine implements ViewerEngine {
     const sync = new THREESync(this.engine, {
       scene: this.scene, get camera() {return owner.activeCamera();}, controls: this.controls,
       get environment() { return owner.settings.lighting !== 'studio' && owner.settings.envId === 'sky' ? owner.sky : undefined; },
-      get updateControls() {return owner.settings.cameraIndex < 0;},
+      get updateControls() {return !owner.exporting && owner.settings.cameraIndex < 0;},
       convertMaterial: source => hostMaterials.get(source),
       onMeshConverted: (mesh, source, group) => {
         const retained=hostThreeGeometries.get(source.geometry);
@@ -1775,7 +1787,7 @@ export class WebEngine implements ViewerEngine {
 
   // ----------------------------------------------------------------- export
 
-  private exportFileName(samples: number, extension: 'png' | 'exr', suffix?: string) {
+  private exportFileName(samples: number, extension: ExportFormat | VideoFormat | 'zip', suffix?: string) {
     const base = (get().model?.name ?? 'mutracer').replace(/\.[^.]+$/, '');
     return `mutracer-${base}${suffix ? `-${suffix}` : ''}-${samples}spp.${extension}`;
   }
@@ -1802,9 +1814,15 @@ export class WebEngine implements ViewerEngine {
     }
   }
 
-  async exportImage(options: ExportOptions) {
+  async exportImage(options: ExportOptions, motion?: Motion) {
     if (this.exporting) return;
     try {
+      if (motion) {
+        const format = options.format ?? 'png';
+        const blob = await this.renderAnimation(options, motion);
+        this.downloadImage(blob, options.samples, `${motion.kind}-${motion.fps}fps-${format}`);
+        return;
+      }
       if (options.format !== 'exr' && this.host.isNative) {
         const name = this.exportFileName(options.samples, 'png');
         const saved = await this.withExportRender(options, false, (image) => this.host.saveTargetPng(image, name)!);
@@ -1818,9 +1836,56 @@ export class WebEngine implements ViewerEngine {
     }
   }
 
+  renderAnimation(options: ExportOptions, motion: Motion): Promise<Blob> {
+    const format = options.format ?? 'png';
+    const exr = format === 'exr';
+    return this.withExportSession(options, signal =>
+      renderSequence(motion, format, signal, count => this.animationFrames(options, motion, count, exr, signal)));
+  }
+
+  async renderVideo(options: ExportOptions, motion: Motion, format: VideoFormat): Promise<VideoResult> {
+    if (options.transparent || options.format === 'exr') throw new Error('Video requires opaque PNG frames.');
+    const name = this.exportFileName(options.samples, format, `${motion.kind}-${motion.fps}fps`);
+    const blob = await this.withExportSession(options, async signal => {
+      set({export: {...get().export!, stage: 'encoder'}});
+      const {encodeVideo} = await import('./videoExport');
+      const frames = checkedFrames(motion, signal, count => this.animationFrames(options, motion, count, false, signal));
+      return encodeVideo(format, options.width, options.height, motion.fps, frames, signal,
+        () => set({export: {...get().export!, stage: 'finishing'}}));
+    });
+    return {name, blob, save: () => this.saveExport(blob, name)};
+  }
+
+  private async *animationFrames(options: ExportOptions, motion: Motion, count: number, exr: boolean, signal: AbortSignal) {
+    if (motion.temporal) {
+      const reason = temporalUnavailable(this.host.isNative ? 'Native' : get().backend.name, this.settings.output, options.transparent);
+      if (exr || reason) throw new Error(reason ?? 'Temporal denoising requires PNG.');
+      const image = this.exportTarget(options, false, true);
+      try {
+        yield* temporalFrames(image, {
+          count, settings: motion.temporal, signal,
+          pose: index => this.exportPose(options, {motion, index, count}),
+          firstOutput: firstOutput => set({export: {...get().export!, firstOutput}}),
+          filtering: filtered => set({export: {...get().export!, stage: 'filtering', filtered}}),
+          encoded: filtered => set({export: {...get().export!, filtered}})
+        }, OIDN_WEIGHTS);
+      } finally { image.dispose(); }
+      return;
+    }
+    for (let index = 0; index < count; ++index) {
+      signal.throwIfAborted();
+      yield await this.renderFrame(options, exr, image => exr ? exportExr(image, options.transparent)
+        : this.engine.display.toBlob(image, {type: 'image/png'}), {motion, index, count});
+    }
+  }
+
   private downloadImage(blob: Blob, samples: number, suffix?: string) {
-    const extension = blob.type === EXR_MIME ? 'exr' : 'png';
+    const extension = blob.type === 'application/zip' ? 'zip' : blob.type === EXR_MIME ? 'exr' : 'png';
     const name = this.exportFileName(samples, extension, suffix);
+    this.saveExport(blob, name);
+  }
+
+  private saveExport(blob: Blob, name: string) {
     this.host.saveBlob(
       blob,
       name,
@@ -1836,6 +1901,10 @@ export class WebEngine implements ViewerEngine {
   }
 
   private async withExportRender<T>(options: ExportOptions, exr: boolean, consume: (image: Render) => Promise<T>): Promise<T> {
+    return this.withExportSession(options, () => this.renderFrame(options, exr, consume));
+  }
+
+  private async withExportSession<T>(options: ExportOptions, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.exporting) throw new Error('A render is already running');
     this.frameTiming?.suspend();
     this.handoff.cancel();
@@ -1843,35 +1912,79 @@ export class WebEngine implements ViewerEngine {
     this.exporting = true; this.removeUpscale?.(); this.removeUpscale = undefined; this.exportAbort = new AbortController();
     const background = this.settings.background;
     const exportBackground = options.transparent ? 'transparent' : background === 'transparent' ? 'environment' : background;
+    const action = this.action;
+    const time = action?.time;
+    set({export: {stage: 'final', samples: 0, target: options.samples}});
+    try {
+      if (exportBackground !== background) { this.settings = {...this.settings, background: exportBackground}; this.applyBackground(); }
+      return await run(this.exportAbort.signal);
+    } finally {
+      try {
+        if (action && action === this.action && time !== undefined && action.time !== time) {
+          action.time = time;
+          this.mixer?.update(0);
+        }
+        if (!this.disposed) {
+          this.settings = get().settings; this.applyBackground();
+          this.sync.update(); this.viewSync.update(); this.engine.update();
+        }
+      } finally {
+        this.exporting = false; this.exportAbort = null; set({export: null});
+        if (!this.disposed) this.configureUpscale();
+      }
+    }
+  }
+
+  private async renderFrame<T>(options: ExportOptions, exr: boolean, consume: (image: Render) => Promise<T>,
+    sequence?: {motion: Motion; index: number; count: number}): Promise<T> {
+    const pose = this.exportPose(options, sequence);
+    const image = this.exportTarget(options, exr);
+    try {
+      await image.converge(pose);
+      pose.signal?.throwIfAborted();
+      return await consume(image);
+    } finally { image.dispose(); }
+  }
+
+  private exportPose(options: ExportOptions, sequence?: {motion: Motion; index: number; count: number}): ConvergeOptions {
+    const signal = this.exportAbort!.signal;
+    const progress = sequence && {frame: sequence.index + 1, frames: sequence.count,
+      ...(sequence.motion.temporal && {filtered: get().export?.filtered ?? 0, firstOutput: get().export?.firstOutput})};
+    if (sequence) {
+      set({export: {stage: 'final', samples: 0, target: options.samples, ...progress}});
+      if (sequence.motion.kind === 'clip') {
+        if (!this.action || !this.mixer) throw new Error('Select an animation clip first.');
+        this.action.time = sequence.index / sequence.motion.fps;
+        this.mixer.update(0);
+      }
+    }
     const source = this.activeCamera();
     source.updateWorldMatrix(true, false);
     const camera = source.clone();
     // A detached clone must retain the model camera's full parent transform.
     camera.matrixAutoUpdate = false;
-    camera.matrix.copy(source.matrixWorld);
+    if (sequence?.motion.kind === 'turntable') {
+      const pivot = source === this.camera ? this.controls.target :
+        modelCameraPivot(source, this.modelBounds().getCenter(new THREE.Vector3()));
+      camera.matrix.copy(orbitMatrix(source.matrixWorld, pivot, sequence.index / sequence.count));
+    } else camera.matrix.copy(source.matrixWorld);
+    camera.matrixWorldNeedsUpdate = true;
     setAspect(camera, options.width / options.height);
-    let image: Render | undefined;
-    set({export: {stage: 'final', samples: 0, target: options.samples}});
-    try {
-      if (exportBackground !== background) { this.settings = {...this.settings, background: exportBackground}; this.applyBackground(); }
-      this.sync.update(); this.viewSync.update(); this.engine.update();
-      image = createRender(this.engine, {width: options.width, height: options.height,
-        aovs: exr ? [] : VIEWER_AOVS.filter(kind => kind === this.settings.output), aovSamples: this.final.aovSamples,
-        maxSamples: options.samples, bounces: this.final.bounces, clamping: this.final.clamping, caustics: this.final.caustics,
-        radianceCache: false,
-        samplingPattern: this.final.samplingPattern, bevel: this.final.bevel, bevelSamples: this.final.bevelSamples,
-        dispersionWavelengths: this.final.dispersionWavelengths, directLightCandidates: this.final.directLightCandidates,
-        alphaBlendStrategy: this.final.alphaBlendStrategy, transmissiveOutputAlphaMin: this.final.transmissiveOutputAlphaMin,
-        denoiser: !exr && this.final.denoiser ? {...this.final.denoiser, schedule: 'converged'} : null});
-      const clayCamera = this.lensCamera(camera, this.pull?.to ?? this.settings.focusDistance);
-      await image.converge({samples: options.samples, camera: clayCamera, signal: this.exportAbort.signal, previewIntervalMs: 250,
-        onProgress: ({stage, samples, targetSamples}) => set({export: {stage, samples, target: targetSamples}})});
-      return await consume(image);
-    } finally {
-      image?.dispose(); this.settings = get().settings; this.applyBackground();
-      this.sync.update(); this.viewSync.update(); this.engine.update();
-      this.exporting = false; this.configureUpscale(); this.exportAbort = null; set({export: null});
-    }
+    this.sync.update(); this.viewSync.update(); this.engine.update();
+    return {samples: options.samples, camera: this.lensCamera(camera, this.pull?.to ?? this.settings.focusDistance),
+      signal, previewIntervalMs: 250,
+      onProgress: ({stage, samples, targetSamples}) => set({export: {stage, samples, target: targetSamples, ...progress}})};
+  }
+
+  private exportTarget(options: ExportOptions, exr: boolean, temporal = false) {
+    return createRender(this.engine, {width: options.width, height: options.height,
+      aovs: exr ? [] : VIEWER_AOVS.filter(kind => kind === this.settings.output), aovSamples: this.final.aovSamples,
+      maxSamples: options.samples, bounces: this.final.bounces, clamping: this.final.clamping, caustics: this.final.caustics,
+      radianceCache: false,
+      samplingPattern: this.final.samplingPattern, bevel: this.final.bevel, bevelSamples: this.final.bevelSamples,
+      dispersionWavelengths: this.final.dispersionWavelengths, directLightCandidates: this.final.directLightCandidates,
+      alphaBlendStrategy: this.final.alphaBlendStrategy, transmissiveOutputAlphaMin: this.final.transmissiveOutputAlphaMin,
+      denoiser: !temporal && !exr && this.final.denoiser ? {...this.final.denoiser, schedule: 'converged'} : null});
   }
 
   /** Renders an independent fixed-size image without resizing the viewport. */

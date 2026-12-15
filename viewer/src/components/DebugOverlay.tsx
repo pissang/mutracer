@@ -34,7 +34,6 @@ const GRAPH_BAR_WIDTH = 1.5;
 
 /** Time between successive canvas submissions. */
 function FrameGraph() {
-  const native = useViewer((s) => s.backend.name === 'Native');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const valueRef = useRef<HTMLSpanElement>(null);
   useEffect(() => {
@@ -93,7 +92,7 @@ function FrameGraph() {
     };
   }, []);
   return (
-    <span className="frame-graph" title={native ? 'Sample time' : 'Presented frame interval'}>
+    <span className="frame-graph" title="Presented frame interval">
       <span ref={valueRef} className="mono">– ms</span>
       <canvas ref={canvasRef} aria-hidden="true" />
     </span>
@@ -132,7 +131,6 @@ function DebugControls() {
 
 function Diagnostics() {
   const [diagnostics, setDiagnostics] = useState<EngineDiagnostics | undefined>();
-  const native = useViewer((s) => s.backend.name === 'Native');
   useEffect(() => {
     const read = () => setDiagnostics(getEngine()?.getDiagnostics());
     read();
@@ -152,9 +150,7 @@ function Diagnostics() {
   ];
   return (
     <dl className="diagnostics">
-      {native
-        ? <div><dt>Trace time</dt><dd className="mono">{diagnostics.gpuTraceTiming ? `${diagnostics.gpuTraceTiming.estimatedFullFrameTimeMs.toFixed(1)} ms / frame` : '–'}</dd></div>
-        : <TimingDiagnostics />}
+      <TimingDiagnostics />
       {rows.map(([k, v]) => (<div key={k}><dt>{k}</dt><dd className="mono">{v}</dd></div>))}
     </dl>
   );
@@ -162,8 +158,15 @@ function Diagnostics() {
 
 function TimingDiagnostics() {
   const [timing, setTiming] = useState<ViewerFrameTiming>();
+  const enabled = useViewer(s => s.settings.previewEnabled);
+  const [preview, setPreview] = useState('–');
   useEffect(() => {
-    const read = () => setTiming(getEngine()?.getFrameTiming());
+    const read = () => {
+      const engine = getEngine();
+      setTiming(engine?.getFrameTiming());
+      const size = engine?.previewResolution;
+      setPreview(size ? `${Math.round(size.scale * 1000) / 10}% · ${size.width} × ${size.height}` : '–');
+    };
     read();
     const timer = setInterval(read, 200);
     return () => clearInterval(timer);
@@ -177,5 +180,9 @@ function TimingDiagnostics() {
   if (temporal) rows.push(['GPU temporal window', gpu?.temporalMs], ['GPU denoiser', gpu?.denoiseMs], ['GPU presentation', gpu?.presentMs]);
   return <>{rows.map(([label, ms]) => (
     <div key={label}><dt>{label}</dt><dd className="mono">{ms === undefined ? '–' : `${ms.toFixed(1)} ms`}</dd></div>
-  ))}</>;
+  ))}
+    <div title="Preview resolution relative to the full drawing buffer">
+      <dt>Preview downscale</dt><dd className="mono">{enabled ? preview : 'Off'}</dd>
+    </div>
+  </>;
 }

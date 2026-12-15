@@ -1,3 +1,4 @@
+import { unzipSync } from 'fflate';
 import * as THREE from 'three';
 import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -118,5 +119,59 @@ describe('EXR export', () => {
       expect([canvas.width, canvas.height]).toEqual([800, 600]);
       expect(useViewer.getState().export).toBeNull();
     } finally { engine.dispose(); }
+  });
+});
+
+describe('animation export', () => {
+  it.each(['clip', 'turntable', 'cancel'] as const)('renders independent frames and restores the pose for %s', async mode => {
+    const {engine, operations} = renderFixture();
+    const final = new Render(engine);
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(1, 0, 4);
+    const parent = new THREE.Group();
+    parent.add(camera);
+    const mixer = new THREE.AnimationMixer(parent);
+    const action = mixer.clipAction(new THREE.AnimationClip('Move', 1, [
+      new THREE.NumberKeyframeTrack('.position[x]', [0, 1], [0, 4])
+    ])).play();
+    mixer.setTime(0.75);
+    const viewer = Object.create(WebEngine.prototype) as WebEngine;
+    const saveBlob = vi.fn();
+    const frames: number[] = [];
+    vi.spyOn(engine.display, 'toBlob').mockImplementation(async () => {
+      const progress = useViewer.getState().export!;
+      frames.push(progress.frame!);
+      if (mode === 'cancel') viewer.cancelExport();
+      return new Blob([String(progress.frame)]);
+    });
+    Object.assign(viewer, {
+      handoff: {cancel: vi.fn(), settingsChanged: vi.fn()},
+      engine, final, perspectiveCamera: camera, mixer, action, modelCameras: [], hostAdapter: {saveBlob},
+      controls: {target: new THREE.Vector3(4,0,0)},
+      settings: useViewer.getState().settings,
+      sync: {update: vi.fn()}, viewSync: {update: vi.fn()}, applyBackground: vi.fn()
+    });
+    try {
+      await viewer.exportImage({width: 32, height: 24, samples: 1, transparent: false},
+        {kind: mode === 'turntable' ? mode : 'clip', fps: 4, duration: 1});
+      expect(action.time).toBe(0.75);
+      expect(parent.position.x).toBe(3);
+      expect(useViewer.getState().export).toBeNull();
+      if (mode === 'cancel') {
+        expect(frames).toEqual([1]);
+        expect(saveBlob).not.toHaveBeenCalled();
+        return;
+      }
+      expect(frames).toEqual([1,2,3,4]);
+      const draws = operations.filter(op => op.kind === 'draw');
+      expect(draws.map(op => Math.round(op.camera!.transform[12]))).toEqual(
+        mode === 'clip' ? [1,2,3,4] : [4,8,4,0]);
+      expect(saveBlob).toHaveBeenCalledOnce();
+      const [zip, name] = saveBlob.mock.calls[0];
+      expect(name).toContain(`${mode}-4fps-png-1spp.zip`);
+      const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+      expect(Object.keys(files)).toEqual(frames.map(i => `frame-0000${i}.png`));
+      expect(Object.values(files).map(data => Number(new TextDecoder().decode(data)))).toEqual(frames);
+    } finally {engine.dispose();}
   });
 });

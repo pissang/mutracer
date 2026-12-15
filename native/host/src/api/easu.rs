@@ -537,11 +537,14 @@ fn draw(
             })
         })
         .collect();
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &attachments,
-        ..Default::default()
-    });
+    let mut pass = crate::profiling::viewer::draw(
+        encoder,
+        wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &attachments,
+            ..Default::default()
+        },
+    );
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
     pass.draw(0..3, 0..1);

@@ -285,7 +285,7 @@ impl Effects {
                     ],
                 });
                 {
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    let mut pass = crate::profiling::viewer::present(&mut encoder);
                     pass.set_pipeline(&self.normalize);
                     pass.set_bind_group(0, &group, &[]);
                     pass.dispatch_workgroups(
@@ -384,7 +384,7 @@ impl Effects {
             ],
         });
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::present(&mut encoder);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(display.size[0].div_ceil(8), display.size[1].div_ceil(8), 1);

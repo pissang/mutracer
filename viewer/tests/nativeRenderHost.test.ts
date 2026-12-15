@@ -9,7 +9,7 @@ import { cameraWords,NativeSceneEncoder } from '../src/engine/nativeScene';
 import { NativeRenderHost, NativeRender } from '../src/engine/NativeRenderHost';
 import { createCameraTargetReader } from '../src/engine/modelCamera';
 import { changeNativeDevice, nativeWindowAction, notifyNativeViewportLayout } from '../src/engine/nativeCapabilities';
-vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { }, getState: () => ({ nativeRayReconstruction: false }) } }));
+vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { }, getState: () => ({ ui: {debug: true}, nativeRayReconstruction: false }) } }));
 const hosts: NativeRenderHost[] = [];
 afterEach(() => { hosts.splice(0).forEach(h => h.dispose()); vi.unstubAllGlobals(); });
 function setup(responses:Record<string,unknown>={}) {
@@ -43,6 +43,19 @@ function setup(responses:Record<string,unknown>={}) {
     return { host, canvas, commands, uploads, gpu, setFailure: (fail: boolean) => { failCommit = fail; } };
 }
 describe('native Engine boundary', () => {
+    it('reports native presentations separately from samples and keeps GPU stages', async () => {
+        const {host, commands} = setup();
+        await host.flush();
+        expect(commands.find(c => c.command === 'commit')?.args.settings).toMatchObject({debug: true});
+        const listener = vi.fn();
+        host.frames.on('frame', listener);
+        const timing = {source: 'temporal', gpu: {totalMs: 10, pathTraceMs: 6, temporalMs: 1, denoiseMs: 2, presentMs: 1}};
+        window.mutracerNativeReceive?.({event: 'timing', value: timing});
+        expect(host.frameTiming).toEqual(timing);
+        expect(listener).not.toHaveBeenCalled();
+        window.mutracerNativeReceive?.({event: 'frame', value: {source: 'temporal', intervalMs: 17}});
+        expect(listener).toHaveBeenCalledWith({source: 'temporal', intervalMs: 17});
+    });
     it('suppresses the WebView context menu on the live native canvas', () => {
         const { host, canvas } = setup();
         const menu = () => new Event('contextmenu', { cancelable: true });

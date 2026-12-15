@@ -16,6 +16,8 @@ mod model_import;
 mod reference_tests;
 mod sky;
 mod smoke;
+mod temporal_export;
+mod timing;
 mod window;
 mod wire;
 use anyhow::{Context, Result, bail, ensure};
@@ -89,6 +91,7 @@ pub(crate) struct Host {
     pub(crate) render_failure: Option<String>,
     pub(crate) last_publish: Instant,
     pub(crate) publish_first_sample: bool,
+    pub(crate) timing: timing::Timing,
     pub(crate) last_loop_frame: Instant,
     pub(crate) profile: bool,
     pub(crate) commit_started: Option<Instant>,
@@ -97,6 +100,7 @@ pub(crate) struct Host {
     pub(crate) sample_started: Option<Instant>,
     pub(crate) sample_milestones: std::collections::BTreeSet<u32>,
     pub(crate) upscale: Option<api::PostProcessSubscription>,
+    pub(crate) temporal: Option<temporal_export::Session>,
     pub(crate) export: Option<frame::Export>,
     pub(crate) evidence: Option<PathBuf>,
     pub(crate) started: Instant,
@@ -418,6 +422,7 @@ impl Host {
             render_failure: None,
             last_publish: Instant::now(),
             publish_first_sample: false,
+            timing: Default::default(),
             last_loop_frame: Instant::now(),
             profile: std::env::var("MUTRACER_NATIVE_PROFILE").as_deref() == Ok("1"),
             commit_started: None,
@@ -426,6 +431,7 @@ impl Host {
             sample_started: None,
             sample_milestones: Default::default(),
             upscale: None,
+            temporal: None,
             export: None,
             evidence,
             started: Instant::now(),

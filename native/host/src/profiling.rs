@@ -1,4 +1,5 @@
-//! Optional GPU timings for the blocking benchmark path. No shader instrumentation.
+//! Optional GPU timings for benchmarks and interactive rendering.
+pub(crate) mod viewer;
 use super::{Duration, Result, mpsc};
 pub(super) fn enabled() -> bool {
     std::env::var_os("MUTRACER_NATIVE_PROFILE").is_some_and(|v| v == "1")

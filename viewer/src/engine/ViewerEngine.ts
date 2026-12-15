@@ -1,3 +1,4 @@
+import type { Motion, VideoFormat, VideoResult } from './animationExport';
 import type { Vector3 } from 'three';
 import type { AovKind, EngineDiagnostics, MaterialGraph, MaterialGraphWaitResult, SampleEvent, WaitForMaterialGraphsOptions } from '@meimu/mutracer';
 import type { LoadingState, Stats } from '../store';
@@ -23,6 +24,7 @@ export interface ViewerEngineEvents {
 
 /** UI boundary. Settings and selection snapshots are published through useViewer. */
 export interface ViewerEngine {
+  readonly previewResolution: {width: number; height: number; scale: number} | undefined;
   readonly viewportSize: {width: number; height: number};
   readonly maxImageDimension: number;
   dispose(): void;
@@ -59,7 +61,8 @@ export interface ViewerEngine {
   selectClip(index: number): void;
   setAnimation(patch: Partial<{playing: boolean; time: number; speed: number; loop: boolean}>): void;
   downloadViewportImage(format?: ExportFormat): Promise<void>;
-  exportImage(options: ExportOptions): Promise<void>;
+  exportImage(options: ExportOptions, motion?: Motion): Promise<void>;
+  renderVideo(options: ExportOptions, motion: Motion, format: VideoFormat): Promise<VideoResult>;
   captureImage(type?: string, quality?: number): Promise<Blob>;
   renderImage(options: ExportOptions, type?: string, quality?: number): Promise<Blob>;
   cancelExport(): void;

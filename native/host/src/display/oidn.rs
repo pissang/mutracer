@@ -95,7 +95,10 @@ impl Filter {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::pass(
+                &mut encoder,
+                crate::profiling::viewer::Stage::Denoise,
+            );
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(display.size[0].div_ceil(8), display.size[1].div_ceil(8), 1);
@@ -168,7 +171,10 @@ impl Display {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::pass(
+                &mut encoder,
+                crate::profiling::viewer::Stage::Denoise,
+            );
             pass.set_pipeline(&filter.collect);
             pass.set_bind_group(0, &inputs, &[]);
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);

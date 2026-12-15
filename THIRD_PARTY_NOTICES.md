@@ -4,6 +4,13 @@ MuTracer is released under the MIT License (see [`LICENSE`](./LICENSE)). It
 includes or adapts the following third-party work. License texts are in
 [`LICENSES/`](./LICENSES) unless noted otherwise.
 
+## Viewer video export
+
+The web and native viewers bundle [Mediabunny 1.66.7](https://www.npmjs.com/package/mediabunny/v/1.66.7)
+by Vanilagy under the [Mozilla Public License 2.0](LICENSES/Mediabunny-MPL-2.0.txt).
+The [source package](https://registry.npmjs.org/mediabunny/-/mediabunny-1.66.7.tgz)
+includes the original TypeScript files.
+
 ## gl-matrix numeric functions
 
 The internal vector and matrix functions in `src/math/` are adapted from

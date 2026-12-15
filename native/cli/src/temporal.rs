@@ -8,7 +8,7 @@ use crate::{
 use mutracer_native::api;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io::Cursor, sync::mpsc, thread, time::Duration};
+use std::{sync::mpsc, thread, time::Duration};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -263,25 +263,7 @@ pub fn encode(frame: &api::OfflineFrame, format: Format) -> Result<Vec<u8>> {
     if format == Format::Exr {
         return crate::quality::encode_hdr(image);
     }
-    let mut bytes = Vec::with_capacity(image.data.len());
-    for p in image.data.chunks_exact(4) {
-        for &v in &p[..3] {
-            let s = if v <= 0.0031308 {
-                12.92 * v
-            } else {
-                1.055 * v.powf(1. / 2.4) - 0.055
-            };
-            bytes.push((s.clamp(0., 1.) * 255.).round() as u8);
-        }
-        bytes.push((p[3].clamp(0., 1.) * 255.).round() as u8);
-    }
-    let pixels = image::RgbaImage::from_raw(image.width, image.height, bytes)
-        .ok_or_else(|| gpu("Incomplete temporal readback"))?;
-    let mut out = Cursor::new(Vec::new());
-    pixels
-        .write_to(&mut out, image::ImageFormat::Png)
-        .map_err(gpu)?;
-    Ok(out.into_inner())
+    mutracer_native::scene_api::viewer_support::encode_temporal_png(image).map_err(gpu)
 }
 
 #[cfg(test)]

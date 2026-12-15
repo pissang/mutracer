@@ -28,6 +28,19 @@ describe('viewer engine boundary', () => {
     await viewer.readPixels('normal');
     expect(readPixels).toHaveBeenCalledWith('normal');
   });
+  it('measures the adaptive preview against the drawing buffer, independently of final resolution', () => {
+    const fields = {
+      engine: {display: {canvas: {width: 800, height: 1200}}},
+      settings: {previewEnabled: true, previewMaxResolutionScale: 0.5},
+      preview: {width: 200, height: 300}, final: {width: 400, height: 600},
+      temporal: {size: {width: 320, height: 480}}
+    };
+    const viewer = adapter(fields);
+    expect(viewer.previewResolution).toEqual({width: 200, height: 300, scale: 0.25});
+    expect(adapter({...fields, temporalActive: true}).previewResolution).toEqual({width: 320, height: 480, scale: 0.4});
+    fields.settings.previewEnabled = false;
+    expect(viewer.previewResolution).toBeUndefined();
+  });
   it('publishes progress and stats changes, then unsubscribes', () => {
     const viewer = adapter({}), progress = vi.fn(), stats = vi.fn();
     const stop = [viewer.on('progress', progress), viewer.on('stats', stats)];

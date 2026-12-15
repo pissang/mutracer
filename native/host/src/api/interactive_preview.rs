@@ -363,7 +363,8 @@ impl History {
         let encode = |encoder: &mut wgpu::CommandEncoder,
                       pipeline: &wgpu::ComputePipeline,
                       group: &wgpu::BindGroup| {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass =
+                crate::profiling::viewer::pass(encoder, crate::profiling::viewer::Stage::Temporal);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.dispatch_workgroups(w.div_ceil(8), h.div_ceil(8), 1);

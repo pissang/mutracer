@@ -1,5 +1,5 @@
 import type * as THREE from 'three';
-import type { Engine, EngineInfo, Render, SampleEvent } from '@meimu/mutracer';
+import type { Engine, EngineInfo, Render } from '@meimu/mutracer';
 import { NativeRenderHost, type NativeModelFiles, type NativeRender } from './NativeRenderHost';
 import type { LoadedModel, LoadProgress, ModelSource } from './loadModel';
 import type { ViewerOrbitControls } from './orbitControls';
@@ -34,8 +34,8 @@ export interface ViewerHostAdapter {
   bindViewport(controls: ViewerOrbitControls, callbacks: HostViewportCallbacks): void;
   nativeSize(): [number, number] | undefined;
   viewAspect(canvas: HTMLCanvasElement): number;
+  frameTiming?(): import('./frameTiming').ViewerFrameTiming | undefined;
   subscribeFrame(
-    onSample: (listener: (sample: SampleEvent) => void) => () => void,
     listener: (value: ViewerEngineEvents['frame']) => void
   ): (() => void) | null;
   openFiles(handlers: HostOpenFileHandlers): void;
@@ -96,8 +96,8 @@ function createNativeHostAdapter(host: NativeRenderHost): ViewerHostAdapter {
       host.nativeSize
         ? host.nativeSize[0] / Math.max(1, host.nativeSize[1])
         : canvas.clientWidth / Math.max(1, canvas.clientHeight),
-    subscribeFrame: (onSample, listener) =>
-      onSample((sample) => listener({ source: 'native', intervalMs: sample.frameTimeMs })),
+    frameTiming: () => host.frameTiming,
+    subscribeFrame: listener => host.frames.on('frame', listener),
     openFiles: ({ onHostModel, onFiles, onError }) => {
       void host.transport
         .request<string[]>('openFiles')

@@ -61,7 +61,10 @@ impl Output {
             });
             let mut encoder = device.create_command_encoder(&Default::default());
             {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
+                let mut pass = crate::profiling::viewer::pass(
+                    &mut encoder,
+                    crate::profiling::viewer::Stage::Auxiliary,
+                );
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
@@ -158,7 +161,10 @@ impl Output {
         });
         let mut encoder = device.create_command_encoder(&Default::default());
         {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
+            let mut pass = crate::profiling::viewer::pass(
+                &mut encoder,
+                crate::profiling::viewer::Stage::Auxiliary,
+            );
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
@@ -285,7 +291,10 @@ impl Output {
                     layout: &compute.get_bind_group_layout(0),
                     entries: &entries,
                 });
-                let mut pass = encoder.begin_compute_pass(&Default::default());
+                let mut pass = crate::profiling::viewer::pass(
+                    &mut encoder,
+                    crate::profiling::viewer::Stage::Auxiliary,
+                );
                 pass.set_pipeline(compute);
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(self.size[0].div_ceil(8), self.size[1].div_ceil(8), 1);
@@ -295,19 +304,22 @@ impl Output {
                     layout: &render.get_bind_group_layout(0),
                     entries: &entries,
                 });
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("Resolve borrowed AOV"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    ..Default::default()
-                });
+                let mut pass = crate::profiling::viewer::draw(
+                    &mut encoder,
+                    wgpu::RenderPassDescriptor {
+                        label: Some("Resolve borrowed AOV"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    },
+                );
                 pass.set_pipeline(render);
                 pass.set_bind_group(0, &group, &[]);
                 pass.draw(0..3, 0..1);

@@ -1,8 +1,10 @@
 // Opt-in real-window evidence driver. Uses the same public viewer actions as UI.
 import {Vector3} from 'three';
+import {DEFAULT_TEMPORAL_EXPORT} from '../engine/temporalExport';
+import {unzipSync} from 'fflate';
 import type {WebEngine} from '../engine/WebEngine';
 import {NativeRenderHost} from '../engine/NativeRenderHost';
-import {setSettings,useViewer} from '../store';
+import {setSettings,setUi,useViewer} from '../store';
 import type {TreeNode} from '../store';
 import {undo,redo} from '../history';
 import {NativeSceneEncoder} from '../engine/nativeScene';
@@ -14,7 +16,7 @@ export async function run(engine:WebEngine){
  const host=engine.engine,results:string[]=[],started=performance.now(),metrics:{materialEditFirstSampleMs?:number}={};
  let benchmark: {target?:number;editOnly?:boolean;captureScene?:boolean;size:[number,number];camera:{matrix:number[];target:[number,number,number];groundOffset:[number,number,number];fov:number}}|undefined;
  const settled=async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);await host.flush();for(let i=0;i<1200;i++){if(await host.transport.request<boolean>('settled'))return;await pause(50);}throw Error('Scene did not settle');};
- const artifact=async(label:string,kind:'png'|'f32'|'json',data:Uint8Array)=>host.transport.request('artifact',{label,kind,blob:await host.upload(data)});
+ const artifact=async(label:string,kind:'png'|'f32'|'json'|'mp4',data:Uint8Array)=>host.transport.request('artifact',{label,kind,blob:await host.upload(data)});
  const capture=async(label:string)=>{await settled();const image=await engine.readPixels('hdr');if(benchmark&&!image.data.some((value,index)=>index%4!==3&&value>0))throw Error('Benchmark image is black');await artifact(label,'f32',new Uint8Array(image.data.buffer));await artifact(label,'png',new Uint8Array(await(await engine.captureImage()).arrayBuffer()));await artifact(label,'json',new TextEncoder().encode(JSON.stringify({width:image.width,height:image.height,samples:useViewer.getState().stats.samples,seed:0})));results.push(label);};
  try{
   for(let i=0;i<1200&&!useViewer.getState().model;i++)await pause(50);
@@ -49,6 +51,44 @@ export async function run(engine:WebEngine){
   await capture('gltf');
   if((window as Window & {mutracerImportOnly?:boolean}).mutracerImportOnly) {
    await host.transport.request('workflowDone',{passed:true,cases:results,importAndRenderMs:performance.now()-started,model:useViewer.getState().model,stats:useViewer.getState().stats});return;
+  }
+  const clip = useViewer.getState().animation;
+  if (clip && clip.duration > 0) {
+    setUi({debug:true});
+    for (const label of ['clip', 'turntable', 'temporal'] as const) {
+      const kind = label === 'temporal' ? 'clip' : label;
+      const temporal = label === 'temporal' ? {...DEFAULT_TEMPORAL_EXPORT,
+        historyRadius:{min:1,max:1}, postRadius:1, accumulateGuides:true, reflectionMotion:true} : undefined;
+      const animation = await engine.renderAnimation(
+        {width:96,height:64,samples:2,transparent:!temporal},
+        {kind,temporal,fps:3,duration:kind === 'clip' ? Math.min(1, clip.duration) : 1});
+      const files = unzipSync(new Uint8Array(await animation.arrayBuffer()));
+      for (const [name, bytes] of Object.entries(files)) await artifact(label + '-' + name.slice(0,-4), 'png', bytes);
+      results.push(label);
+    }
+    if (typeof VideoEncoder !== 'undefined' && await VideoEncoder.isConfigSupported({
+      codec:'avc1.42001f', width:96, height:64, bitrate:1000000, framerate:3
+    }).then(c => c.supported)) {
+      const video = await engine.renderVideo({width:96,height:64,samples:2,transparent:false},
+        {kind:'turntable',fps:3,duration:1,temporal:DEFAULT_TEMPORAL_EXPORT}, 'mp4');
+      await artifact('turntable','mp4',new Uint8Array(await video.blob.arrayBuffer()));
+      const player = document.createElement('video');
+      const url = URL.createObjectURL(video.blob);
+      try {
+        await new Promise<void>((resolve,reject) => {
+          player.onloadeddata = () => resolve();
+          player.onerror = () => reject(Error(player.error?.message || 'MP4 playback failed'));
+          player.muted = true;
+          player.preload = 'auto';
+          player.src = url;
+        });
+        if (player.videoWidth !== 96 || Math.abs(player.duration - 1) > 0.01) throw Error('Incorrect video size or duration');
+        results.push('mp4');
+      } finally { URL.revokeObjectURL(url); }
+    }
+    await settled();
+    await artifact('timing','json',new TextEncoder().encode(JSON.stringify(engine.getFrameTiming() ?? {})));
+    setUi({debug:false});
   }
   const first=(nodes:TreeNode[]):string|undefined=>{for(const node of nodes){if(node.materials[0])return node.materials[0].id;const nested=first(node.children);if(nested)return nested;}};
   const id=first(useViewer.getState().tree);if(!id)throw Error('No material in workflow scene');

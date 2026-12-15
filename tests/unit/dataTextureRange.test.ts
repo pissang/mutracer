@@ -24,7 +24,8 @@ it('copies just the edited bytes and uploads complete covering rows, including p
   expect(calls[0].slice(2, 6)).toEqual([0, first, columns, end - first]);
   expect(calls[0][8]).toEqual(texture.source.data.subarray(first * columns * 4, end * columns * 4));
   texture.updateDataRange(gl, data, 75 * 4, 4);
-  const last = calls[1][8] as Float32Array;
+  const last = calls[1][8];
+  if (!(last instanceof Float32Array)) throw new Error('Expected a float texture upload');
   expect(last.at(-1)).toBe(0); // final padded texel survives
   expect(vi.mocked(gl.texImage2D).mock.calls).toHaveLength(1);
   expect(() => texture.updateDataRange(gl, data, 1, 4)).toThrow(RangeError);

@@ -17,9 +17,14 @@ server's CORS permission.
 The controls match the [web viewer](../../viewer/README.md): model and MaterialX
 imports, editable material graphs and textures, Poly Haven and GPUOpen catalogs,
 HDR environments, studio lighting, animation, authored cameras, picking,
-undo/redo, denoising, AOVs and independent image export. Drag to orbit,
+undo/redo, denoising, AOVs and [image and animation export](../../viewer/README.md#export). Drag to orbit,
 right-drag to pan, scroll to zoom and press **F** to fit. Exports use an OS save
 dialog. Code export produces a JavaScript scene setup.
+
+Open **Debug** to see GPU pass and per-sample times. During temporal preview,
+the panel breaks out path tracing, the temporal window, denoising and
+presentation. The graph shows the interval between displayed frames.
+Unavailable GPU measurements appear as a dash.
 
 ## Options
 

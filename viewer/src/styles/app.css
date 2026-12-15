@@ -840,6 +840,9 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   max-height: calc(100dvh - 32px); overflow: auto; box-shadow: var(--cv-shadow-overlay); outline: none; }
 .dialog [role='dialog'], .dialog form { display: grid; gap: 12px; outline: none; }
 .dialog__title { margin: 0; font-size: 13px; font-weight: 650; display: flex; justify-content: space-between; align-items: center; }
+.dialog .section { --insp-pad: 0px; }
+.dialog--video { width: min(900px, 100%); }
+.export-video { width: 100%; max-height: 68dvh; background: black; border-radius: 7px; }
 .dialog .preview { height: 170px; border-radius: 7px; overflow: hidden; background: #222; }
 .dialog .preview canvas { width: 100%; height: 100%; object-fit: contain; display: block; }
 .dialog .actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 4px; }

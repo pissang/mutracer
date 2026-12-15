@@ -73,6 +73,7 @@ export class TemporalPreview {
       dispersionWavelengths: 1, directLightCandidates: 2});
   }
 
+  get size() { return {width: this.render.width, height: this.render.height}; }
   get state(): TemporalPreviewState { return this.current; }
 
   /**

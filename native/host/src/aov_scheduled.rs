@@ -9,10 +9,8 @@ pub(crate) struct ScheduledPass {
 
 impl ScheduledPass {
     pub(crate) fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
-        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("MuTracer AOV trace"),
-            ..Default::default()
-        });
+        let mut pass =
+            crate::profiling::viewer::pass(encoder, crate::profiling::viewer::Stage::Auxiliary);
         pass.set_bind_group(0, &self.groups[0], &[]);
         self.encode_shared_scene(&mut pass);
     }
