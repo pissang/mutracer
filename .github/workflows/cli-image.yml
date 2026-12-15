@@ -1,0 +1,70 @@
+name: CLI image
+
+# Builds the Linux CLI container (native/cli/Dockerfile) and publishes it to GHCR.
+# Run it from the Actions tab once this file is on the default branch, or push a
+# `cli-image-*` tag to build that commit from any branch.
+on:
+  workflow_dispatch:
+  push:
+    tags: ['cli-image-*']
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/mutracer-cli
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=sha
+            type=ref,event=branch
+            type=ref,event=tag
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: native/cli/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: mutracer-cli:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test without a GPU
+        run: |
+          docker run --rm --entrypoint sh mutracer-cli:test -c '
+            set -e
+            ldd /usr/local/bin/mutracer
+            ! ldd /usr/local/bin/mutracer | grep "not found"
+            mutracer --version || mutracer --help
+            for shot in /opt/mutracer/examples/*.json; do mutracer validate "$shot"; done
+            mutracer-js --help >/dev/null
+          '
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: native/cli/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha

@@ -23,6 +23,35 @@ bundled Standard OIDN weights. For Large, get the
 macOS and Windows use their system encoders. On Linux, install ffmpeg with
 H.264 encoding to produce MP4 or use the PNG sequence.
 
+## Run in a Linux GPU container
+
+The public image `ghcr.io/pissang/mutracer-cli:latest` is a Linux x64 build
+with `mutracer`, `mutracer-js`, ffmpeg and the sample shots in
+`/opt/mutracer/examples`. On a host with the NVIDIA Container Toolkit, mount
+the shot directory at `/workspace`:
+
+```sh
+docker run --rm --gpus all -v "$PWD:/workspace" ghcr.io/pissang/mutracer-cli \
+  mutracer render shot.json -o shot.mp4
+```
+
+To build the image yourself, run this from the repository root:
+
+```sh
+docker build --platform linux/amd64 -f native/cli/Dockerfile -t mutracer-cli .
+```
+
+Without a command the container stays running. If `PUBLIC_KEY` is set, it
+also accepts SSH logins as root with that key. On RunPod, create a Pod
+template with the image, expose TCP port 22 and keep the network volume at
+`/workspace`; RunPod sets `PUBLIC_KEY` from your account's SSH keys.
+
+Vulkan needs the driver's graphics capability, which the image requests with
+`NVIDIA_DRIVER_CAPABILITIES=all`. Run `vulkaninfo --summary` in the container
+to check that the GPU is listed. On a host that withholds it, the container
+reports that the driver is not mounted and rendering fails. Use `--gpu` to pick
+an adapter when the host has several.
+
 ## Install a local package
 
 Install a platform wheel with `python -m pip install PATH.whl` to get the
