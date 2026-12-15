@@ -650,13 +650,20 @@ fog box or a surface scene without alpha coverage or unified editing queries.
   sample ranges in one process and include the survey and switch in sequence
   timings.
 
-A scene remembers up to four recent views, each for up to 15 subsequent
-targets. A new size or distant camera needs its own survey. Structural edits
-clear all observations. While a survey is pending, up to 15 matching targets
-render without compaction before another target can retry the survey.
-Animated parameters can make a prediction stale until the next survey.
-Eligibility is checked for every target. A poor estimate can cost time and
-memory.
+A scene remembers up to four recent views. A new size or distant camera
+needs its own survey. Structural edits clear all observations. Auto checks
+eligibility and budget on every target. A target counts toward refresh only
+once it has verified samples. Reconfiguration before sampling and additional
+batches do not advance the interval.
+
+Every 16 rendered targets, Auto retries a disabled view or checks queue demand
+asynchronously while continuing to compact. The latter uses a 32-byte readback
+of the first batch's last sample. A failed check or a change of more than 20%
+from the surveyed demand calls for a new survey. Queue counts alone cannot
+measure the benefit of compaction, so Auto repeats the full survey after at
+most three header checks. Animated parameters can make predictions stale in
+the meantime. While a measurement is pending, another context can take over
+after 15 matching target configurations.
 
 ### glTF import profiling
 
