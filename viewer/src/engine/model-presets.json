@@ -22,7 +22,7 @@
     "name": "Clocktower",
     "tag": "Volumes",
     "url": "clocktower/clocktower.mjs",
-    "format": "shot",
+    "format": "sketch",
     "license": "Mixed (see source)",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/clocktower"
@@ -32,7 +32,7 @@
     "name": "Night Desk",
     "tag": "Caustics",
     "url": "night-desk/night-desk.mjs",
-    "format": "shot",
+    "format": "sketch",
     "license": "Mixed (see source)",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/night-desk",
@@ -43,7 +43,7 @@
     "name": "Velocity",
     "tag": "Motion",
     "url": "velocity/velocity.mjs",
-    "format": "shot",
+    "format": "sketch",
     "license": "Mixed (see source)",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/velocity"

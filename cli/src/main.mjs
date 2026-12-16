@@ -1,4 +1,4 @@
-import {shotControlDefaults} from '../../src/util/shotControls.ts';
+import {sketchControlDefaults} from '../../src/util/sketchControls.ts';
 import {applyLens, createMaterialXBinding} from '../../src/util/shot.ts';
 import {createHash} from 'node:crypto';
 import {mkdir, open, readFile, readdir, rename, unlink, writeFile} from 'node:fs/promises';
@@ -313,7 +313,7 @@ async function prepare(module, url, worker, settings) {
   if (typeof module.setup !== 'function' || typeof module.frame !== 'function') {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
-  const {state: defaults} = shotControlDefaults(module.controls);
+  const {state: defaults} = sketchControlDefaults(module.controls);
   const dependencies = new Map();
   const setup = await module.setup({THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};

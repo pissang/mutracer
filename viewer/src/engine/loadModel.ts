@@ -13,7 +13,7 @@ import { createMaterialShapes, createShaderBall } from './shaderBall';
 export { isHDRFile, isModelFile, readDroppedItems, toPathedFiles, type PathedFile } from './droppedFiles';
 
 export interface LoadedModel {
-  shot?: import("./shotModule").ShotRuntime;
+  sketch?: import("./sketchModule").SketchRuntime;
   name: string;
   /** Exact imported world-space grounding offset when vertex data stays native. */
   groundOffset?: [number,number,number];

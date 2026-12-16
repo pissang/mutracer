@@ -1,4 +1,4 @@
-import { ShotControls } from './ShotControls';
+import { SketchControls } from './SketchControls';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Move, Pause, Play, Repeat as Loop, Upload } from 'lucide-react';
 import { MATERIALX_IMPORT, getEngine, setEngine } from '../engine/ViewerEngine';
@@ -89,7 +89,7 @@ export function Viewport() {
           <div className="viewport-bottom">
             <OIDNLoadingStatus />
             <Credit />
-            <ShotControls />
+            <SketchControls />
             <AnimationBar />
             {mobile && <div className="viewport-footer">
               <StatusBar />
@@ -121,7 +121,7 @@ export function Viewport() {
  */
 function FocusFrame() {
   const area = useViewer((s) => s.focusArea);
-  const visible = useViewer((s) => s.animation?.kind !== 'shot' && s.ui.focusFrame && s.settings.fStop > 0 && s.settings.autoFocus &&
+  const visible = useViewer((s) => s.animation?.kind !== 'sketch' && s.ui.focusFrame && s.settings.fStop > 0 && s.settings.autoFocus &&
     !(s.settings.cameraIndex < 0 && s.settings.projection === 'orthographic'));
   const frameRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);

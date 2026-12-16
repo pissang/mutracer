@@ -1,7 +1,7 @@
-import { ShotBehavior, type Behavior } from './shotBehavior';
-import { shotBase } from './publicModelPresets';
-import type { Controls } from '../../../src/util/shotControls';
-import { ShotControls } from './shotControls';
+import { SketchBehavior, type Behavior } from './sketchBehavior';
+import { sketchBase } from './publicModelPresets';
+import type { Controls } from '../../../src/util/sketchControls';
+import { SketchControls } from './sketchControls';
 import type { AnimationState } from '../store';
 import type { PresetRenderSettings } from '../presetSettings';
 import { toneMappingValues } from '../toneMapping';
@@ -14,28 +14,28 @@ import { createLoader, type LoadedModel, type LoadProgress } from './loadModel';
 import { MODEL_PRESETS } from './presets';
 
 const DEFAULT_FPS = 24;
-type ShotScene = { scene: THREE.Scene; camera: THREE.PerspectiveCamera | THREE.OrthographicCamera };
+type SketchScene = { scene: THREE.Scene; camera: THREE.PerspectiveCamera | THREE.OrthographicCamera };
 type Output = Look & { duration: number; fps?: number; seedValue?: number };
-type ShotModule = {
+type SketchModule = {
   output: Output;
   controls?: Controls;
-  behavior?(context: ShotScene & Pick<ShotControls, 'state' | 'set'> & {
+  behavior?(context: SketchScene & Pick<SketchControls, 'state' | 'set'> & {
     THREE: typeof THREE; load: ReturnType<typeof loaders>; rng(): number;
   }): Behavior | Promise<Behavior>;
-  setup(context: { THREE: typeof THREE; mutracer: typeof mutracer; load: ReturnType<typeof loaders>; rng(): number }): Promise<ShotScene> | ShotScene;
-  frame(context: ShotScene & { t: number; frame: number; state: Record<string, number> }): void;
+  setup(context: { THREE: typeof THREE; mutracer: typeof mutracer; load: ReturnType<typeof loaders>; rng(): number }): Promise<SketchScene> | SketchScene;
+  frame(context: SketchScene & { t: number; frame: number; state: Record<string, number> }): void;
 };
 
-export interface ShotRuntime extends ShotScene {
+export interface SketchRuntime extends SketchScene {
   settings: Partial<PresetRenderSettings>;
   duration: number;
-  behavior: ShotBehavior;
-  controls: ShotControls;
+  behavior: SketchBehavior;
+  controls: SketchControls;
   /** Returns true when the module may have changed the camera projection. */
   evaluate(t: number, dt?: number): boolean;
 }
 
-export function validateShot({ setup, frame, output }: ShotModule) {
+export function validateSketch({ setup, frame, output }: SketchModule) {
   if (typeof setup !== 'function' || typeof frame !== 'function') throw new Error('Expected setup and frame functions');
   for (const value of [output?.duration, output?.fps ?? DEFAULT_FPS]) {
     if (!Number.isFinite(value) || value <= 0) throw new Error('Expected positive duration and fps');
@@ -55,7 +55,7 @@ async function withBlob<T>(blob: Blob, read: (url: string) => Promise<T>) {
 }
 
 async function importModule(url: string, signal: AbortSignal) {
-  if (!url.startsWith(shotBase)) throw new Error('Outside shot sources');
+  if (!url.startsWith(sketchBase)) throw new Error('Outside sketch sources');
   const source = await (await asset(url, signal)).text();
   return withBlob(new Blob([source], { type: 'text/javascript' }), id => import(/* @vite-ignore */ id));
 }
@@ -95,18 +95,18 @@ export function loaders(base: string, signal: AbortSignal) {
   };
 }
 
-export async function loadShotModule(url: string, progress: LoadProgress, signal: AbortSignal): Promise<LoadedModel> {
-  const preset = MODEL_PRESETS.find(p => p.format === 'shot' && p.url === url);
-  if (!preset) throw new Error('Expected a catalog shot');
+export async function loadSketchModule(url: string, progress: LoadProgress, signal: AbortSignal): Promise<LoadedModel> {
+  const preset = MODEL_PRESETS.find(p => p.format === 'sketch' && p.url === url);
+  if (!preset) throw new Error('Expected a catalog sketch');
   const module = await importModule(url, signal);
   progress('parse');
-  return setupShot(module, preset.name, loaders(url, signal));
+  return setupSketch(module, preset.name, loaders(url, signal));
 }
 
-export async function setupShot(module: ShotModule, name: string, load: ReturnType<typeof loaders>): Promise<LoadedModel> {
-  validateShot(module);
-  if (module.behavior !== undefined && typeof module.behavior !== 'function') throw new Error('Invalid shot behavior');
-  const controls = new ShotControls(module.controls);
+export async function setupSketch(module: SketchModule, name: string, load: ReturnType<typeof loaders>): Promise<LoadedModel> {
+  validateSketch(module);
+  if (module.behavior !== undefined && typeof module.behavior !== 'function') throw new Error('Invalid sketch behavior');
+  const controls = new SketchControls(module.controls);
   const { output } = module;
   let seed = output.seedValue ?? 12345;
   const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000;
@@ -115,10 +115,10 @@ export async function setupShot(module: ShotModule, name: string, load: ReturnTy
     throw new Error('Expected a Three.js scene and camera');
   const script = await module.behavior?.({ THREE, scene, camera, load, rng, state: controls.state, set: controls.set });
   if (module.behavior && (!script || typeof script !== 'object')) throw new Error('Expected behavior hooks');
-  const behavior = new ShotBehavior(script);
+  const behavior = new SketchBehavior(script);
   let previous = NaN;
-  const shot = {
-    behavior, controls, scene, camera, settings: shotPresetSettings(output), duration: output.duration,
+  const sketch = {
+    behavior, controls, scene, camera, settings: sketchPresetSettings(output), duration: output.duration,
     evaluate(t: number, dt = 0) {
       const dirty = controls.update(dt);
       const changed = dirty || t !== previous || behavior.active;
@@ -128,8 +128,8 @@ export async function setupShot(module: ShotModule, name: string, load: ReturnTy
       return changed;
     }
   };
-  shot.evaluate(0);
-  return { name, root: scene, animations: [], shot, revoke() { controls.notify = undefined; } };
+  sketch.evaluate(0);
+  return { name, root: scene, animations: [], sketch, revoke() { controls.notify = undefined; } };
 }
 
 export function advanceTimeline(anim: AnimationState, dt: number) {
@@ -143,7 +143,7 @@ type Look = {
   display?: { toneMapping?: PresetRenderSettings['toneMapping']; toneMappingExposure?: number; agxContrast?: number };
 };
 
-export function shotPresetSettings({ render = {}, display = {} }: Look) {
+export function sketchPresetSettings({ render = {}, display = {} }: Look) {
   const settings: Partial<PresetRenderSettings> = {};
   if (render.bounces !== undefined && Number.isInteger(render.bounces) && render.bounces > 0) settings.bounces = render.bounces;
   if (render.caustics) {
