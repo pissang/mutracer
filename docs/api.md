@@ -650,7 +650,9 @@ Overlapping media add extinction and scattering. WebGL 2 ignores volumes.
 ```ts
 scene.volumes = [{
   bounds: {min: [-16, -5, -11.5], max: [10, 15, 9]},
-  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25
+  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25,
+  noise: {size: [8, 1.5, 8], coverage: 0.6, warp: 0.5},
+  edgeFade: 0.2
 }];
 engine.update();
 ```
@@ -659,13 +661,25 @@ engine.update();
 | --- | --- |
 | `bounds`, `shape` | Required local `min` and `max` with positive extent on each axis. Default `'box'`, or use `'ellipsoid'` inscribed in the bounds. |
 | `transform` | Invertible affine local-to-world matrix. Default identity. |
-| `density` | Required nonnegative extinction per world unit at the base height. |
+| `density` | Required nonnegative extinction per world unit at the base height before noise and edge fading. |
 | `color` | Linear scattering albedo in [0, 1]. Black absorbs all extinguished light. Default white. |
 | `anisotropy` | Scattering direction in [−0.999, 0.999]. Positive values favor forward scattering. Default 0. |
 | `heightFalloff`, `baseHeight` | Nonnegative exponential decay along world +Y. Default 0 (uniform). The base height defaults to the lowest world Y of the shape. |
+| `edgeFade` | Fade inward from the boundary over a fraction of the radius or half-extent, 0–1. Default 0. Works without noise. |
+| `noise.size` | Largest feature size per world axis. Three positive values required when using `noise`. Omit `noise` for a smooth medium. |
+| `noise.octaves` | Detail layers, integer 1–6. Default 4. |
+| `noise.coverage` | Approximate filled fraction, 0–1. Default 0.5. |
+| `noise.softness` | Transition width, 0–1. Default 0.3. Zero gives a hard cutoff. |
+| `noise.offset` | World-space sampling offset. Default `[0, 0, 0]`. |
+| `noise.warp` | Nonnegative distortion strength in multiples of the feature size. Default 0. |
 
-Procedural noise and edge fading are unavailable. For Three.js, see
-[volume conversion](./threejs.md#volumes).
+Noise stays in world space when you move the boundary. Animate `noise.offset`
+for drift. Each edit restarts accumulation. Noise and edge fading reduce average
+density and can add shadow noise. More octaves and positive warp increase cost.
+Very dense media with small, sparse features can lose detail.
+
+See the [WebGPU fog example](../examples/volumes.html) and
+[Three.js volume conversion](./threejs.md#volumes).
 
 ### ProceduralSky
 

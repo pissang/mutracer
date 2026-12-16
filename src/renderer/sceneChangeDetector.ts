@@ -117,7 +117,6 @@ export class SceneChangeDetector {
   get volumes() { return this.committed; }
   detect(scene: Scene): SceneChanges {
     const next = scene.volumes === undefined ? undefined : packVolumes(scene.volumes);
-    if (next?.hasNoise) throw new RangeError('Analytic volumes cannot represent noise or edge fade.');
     const changes = this._tracker.detect(scene) as SceneChanges;
     const old = this.committed;
     this.pending = next?.count ? next : undefined;

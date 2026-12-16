@@ -3,10 +3,11 @@ import {VOLUME_GUIDE_TR_FLOOR} from '../../volumeTracking.js';
 import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
 import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './spectralPrefix.wgsl.js';
+import {volumeNoiseWgsl} from './volumeNoise.wgsl.js';
 import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
-type VolumeMode = 'analytic' | 'singleBox' | 'tracking';
+export type VolumeMode = 'analytic' | 'singleBox' | 'tracking';
 
 // Both paths clip in centered coordinates, including explicit parallel slabs.
 // Multiplying a zero distance by a reciprocal direction can lose boundary hits.
@@ -107,6 +108,8 @@ fn volumeDistance(ray: Ray, volume: VolumeRecord, interval: vec2f, opticalTarget
   }
   return interval.x + length;
 }
+`;
+const analyticTransmittance = /* wgsl */ `
 fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
   var tau = 0.0;
   for (var i = 0; i < rtUniform.volumeCount; i++) {
@@ -116,11 +119,12 @@ fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
   return exp(-tau);
 }
 `;
-export function volumeExtinctionWgsl(mode: VolumeMode) {
-  return mode === 'singleBox' ? boxExtinction : analyticExtinction;
+export function volumeExtinctionWgsl(mode: VolumeMode, noiseMask = volumeNoiseWgsl) {
+  if (mode === 'singleBox') return boxExtinction;
+  return analyticExtinction + (mode === 'tracking' ? noiseMask + volumeTrackingWgsl : analyticTransmittance);
 }
 
-export function createVolumeMediumWgsl(mode: VolumeMode = 'analytic') {
+export function createVolumeMediumWgsl(mode: VolumeMode = 'analytic', noiseMask = volumeNoiseWgsl) {
   if (mode === 'singleBox') return boxExtinction + /* wgsl */ `
 fn volumeGuides(span: vec2f, tr: f32, outAux: ptr<function, RayTraceAuxiliary>) {
   // A positive segment participates even when exp(-tau) rounds to one.
@@ -132,7 +136,7 @@ fn volumeGuides(span: vec2f, tr: f32, outAux: ptr<function, RayTraceAuxiliary>) 
 }
 `;
   const hasVolumeNoise = mode === 'tracking';
-  return analyticExtinction + /* wgsl */ `${hasVolumeNoise ? volumeTrackingWgsl + '\n' : ''}
+  return volumeExtinctionWgsl(mode, noiseMask) + /* wgsl */ `
 // Sweep the camera segment front to back. Each boundary changes the set
 // of contributors. Within a span, mix overlapping media by optical depth,
 // exact for homogeneous media and approximate for varying density.

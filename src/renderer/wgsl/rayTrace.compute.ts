@@ -6,7 +6,7 @@ import {materialCall, materialQuery, type MaterialShaderHooks} from './materialS
 import {spectralPrefixWgsl, prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './chunks/spectralPrefix.wgsl.js';
 import {photonQuerySource} from './photonMap.compute.js';
 import backgroundWgsl from './chunks/background.wgsl.js';
-import {createVolumeWgsl, createVolumeIntegratorWgsl} from './chunks/volume.wgsl.js';
+import {type VolumeMode, createVolumeWgsl, createVolumeIntegratorWgsl} from './chunks/volume.wgsl.js';
 import {researchTransport} from '../researchTransport.js';
 import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
 import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
@@ -74,7 +74,7 @@ export interface RayTraceShaderOptions {
   radianceCache?: boolean;
   hasDisplacement: boolean;
   hasVolumes?: boolean;
-  volumeMode?: 'analytic' | 'singleBox';
+  volumeMode?: VolumeMode;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
   previewJitter?: boolean;
@@ -227,7 +227,7 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
 
 ${commonWgsl}
 
-${rayTraceCoreWgsl({ hasVolumes, materialHooks, independentTextures: options.independentTextures, compactVertices, runtimeVertexLayout: options.runtimeVertexLayout, cameraProjectionInverse: options.cameraProjectionInverse, rasterWindow, analyticLightStorage: options.analyticLightStorage, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals, lightCapabilities, caustics: enabled || lightTracing || photonMapping, radianceOutputs: radianceInstrumentation })}
+${rayTraceCoreWgsl({ hasVolumes, hasVolumeNoise: options.volumeMode === 'tracking', materialHooks, independentTextures: options.independentTextures, compactVertices, runtimeVertexLayout: options.runtimeVertexLayout, cameraProjectionInverse: options.cameraProjectionInverse, rasterWindow, analyticLightStorage: options.analyticLightStorage, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals, lightCapabilities, caustics: enabled || lightTracing || photonMapping, radianceOutputs: radianceInstrumentation })}
 
 ${uvProjectionWgsl}
 

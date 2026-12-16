@@ -61,7 +61,7 @@ import {
 import {wgpuMaterialConstants} from './wgpuMaterialConstants.js';
 import {shaderSourceFingerprint, shaderSourceLineCount, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
 import {packWgpuVertexLayout} from './wgpuVertexLayout.js';
-import {makeRayTraceUniform, withAnalyticVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
+import {makeRayTraceUniform, withSceneVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
 import {constants} from './textureData.js';
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
 import {normalizeBounces, MAX_PATH_EVENTS_WGPU} from './pathLimits.js';
@@ -2503,9 +2503,9 @@ class WGPURayTracePass {
     return true;
   }
 
-  // Switch uniform layouts when the first volume is added or the last is removed.
-  setAnalyticVolumes(volumes: import('./volumeBox.js').PackedVolumes) {
-    const next = withAnalyticVolumes(this._rtUniform, volumes, this._constants, this._runtimeVertexLayout);
+  // Switch between no volumes, compact analytic records and full tracking records.
+  setSceneVolumes(volumes: import('./volumeBox.js').PackedVolumes) {
+    const next = withSceneVolumes(this._rtUniform, volumes, this._constants, this._runtimeVertexLayout);
     if (next.buffer.byteLength !== this._rtUniform.buffer.byteLength) {
       this._uniforms.rtUniform.destroy();
       this._uniforms.rtUniform = this._uniformBuffer(next.buffer.byteLength);

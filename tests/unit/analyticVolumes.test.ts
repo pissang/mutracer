@@ -2,8 +2,9 @@ import {afterEach, expect, it, vi} from 'vitest';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
 import type {SceneVolume} from '../../src/scene/SceneVolume';
 import {BOX_RECORD_FLOATS} from '../../src/renderer/volumeBox';
-import {packVolumes} from '../../src/renderer/volumeData';
-import {makeRayTraceUniform, makeVolumeTraceUniform, withAnalyticVolumes} from '../../src/renderer/wgpuSceneUniform';
+import {SceneChangeDetector} from '../../src/renderer/sceneChangeDetector';
+import {packVolumes, VOLUME_FLOATS} from '../../src/renderer/volumeData';
+import {makeRayTraceUniform, makeVolumeTraceUniform, withSceneVolumes} from '../../src/renderer/wgpuSceneUniform';
 import {volumeShaderMode, wgpuPipelineConstantKeys, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource';
 import {causticLightCompute} from '../../src/renderer/wgsl/causticLight.compute';
 import fragment from '../../src/renderer/glsl/rayTrace.frag';
@@ -17,7 +18,7 @@ afterEach(() => { vi.unstubAllGlobals(); });
 it('selects the single box only for positive homogeneous diagonal records', () => {
   const flags: Record<string, boolean | number> = {};
   const mode = (...volumes: SceneVolume[]) => {
-    withAnalyticVolumes(makeRayTraceUniform(), packVolumes(volumes), flags, false);
+    withSceneVolumes(makeRayTraceUniform(), packVolumes(volumes), flags, false);
     return flags.HAS_VOLUMES && volumeShaderMode(flags);
   };
   expect(mode(box)).toBe('singleBox');
@@ -29,8 +30,10 @@ it('selects the single box only for positive homogeneous diagonal records', () =
   expect(mode({...box, density: 1e-40})).toBe('analytic');
   expect(mode(box, scaled)).toBe('analytic');
   expect(mode()).toBeUndefined();
-  expect(() => mode({...box, edgeFade: .1})).toThrow();
-  expect(() => mode({...box, noise: {size: [1, 1, 1]}})).toThrow();
+  expect(mode({...box, edgeFade: .1})).toBe('tracking');
+  expect(mode({...box, noise: {size: [1, 1, 1]}})).toBe('tracking');
+  expect(mode(box, {...box, edgeFade: .5})).toBe('tracking');
+  expect(mode()).toBeUndefined();
   expect(flags).toEqual({});
 });
 
@@ -40,7 +43,7 @@ it('preserves the shared uniform prefix and separates module keys across repeate
   uniform.views.backgroundMapRotation[15] = 7;
   const flags = constants();
   const commit = (...volumes: SceneVolume[]) => {
-    uniform = withAnalyticVolumes(uniform, packVolumes(volumes), flags, true);
+    uniform = withSceneVolumes(uniform, packVolumes(volumes), flags, true);
     expect(uniform.views.sequenceSeed[0]).toBe(0xabcdef);
     expect(uniform.views.backgroundMapRotation[15]).toBe(7);
     return wgpuPipelineConstantKeys(flags);
@@ -56,16 +59,25 @@ it('preserves the shared uniform prefix and separates module keys across repeate
   expect(multi).not.toEqual(empty);
   expect(single).not.toEqual(empty);
   expect(commit({...box, heightFalloff: 1})).toEqual(multi);
+  const modulated: SceneVolume = {...scaled, noise: {size:[2,3,4], warp:.25}, edgeFade:.5};
+  const tracking = commit(box, modulated);
+  expect(tracking).not.toEqual(multi);
+  expect(tracking).not.toEqual(single);
+  const full = new Float32Array(uniform.buffer, layout.views.volumeRecords.byteOffset);
+  expect(full).toEqual(packVolumes([box, modulated]).data);
+  expect(Array.from(full.slice(VOLUME_FLOATS + BOX_RECORD_FLOATS, 2 * VOLUME_FLOATS)))
+    .toEqual([2,3,4,4,0,0,0,.5,Math.fround(.3),.5,1,.25]);
+  expect(commit({...box, edgeFade:.2})).toEqual(tracking);
   expect(commit(scaled)).toEqual(single);
   expect(commit()).toEqual(empty);
   expect(uniform.vertexLayout).toHaveLength(8);
   expect(flags).toEqual(constants());
 });
 
-it('keeps the trace and emitter bindings compatible through specialization and build formatting', () => {
+it.each([0, .25])('keeps trace and emitter bindings compatible with edgeFade %s', edgeFade => {
   gpu();
   const flags = constants();
-  const uniform = withAnalyticVolumes(makeRayTraceUniform(), packVolumes([box]), flags, false);
+  const uniform = withSceneVolumes(makeRayTraceUniform(), packVolumes([{...box, edgeFade}]), flags, false);
   const options = {hasVolumes: true, volumeMode: volumeShaderMode(flags), hasDisplacement: false,
     spectral: true, shareSpectralPrefix: true, hasAlpha: true, hasSceneAlpha: true};
   const compact = compactRayTrace(options);
@@ -78,4 +90,43 @@ it('keeps the trace and emitter bindings compatible through specialization and b
     expect(defs.uniforms.rtUniform.size).toBe(uniform.buffer.byteLength);
   }
   expect(fragment(options).main).toBe(fragment({shareSpectralPrefix: true}).main);
+});
+
+it('commits noise edits in place and recovers from invalid fields', () => {
+  const detector = new SceneChangeDetector();
+  const medium: SceneVolume = {...box, noise: {size:[1,2,3], offset:[0,0,0]}};
+  const scene = {meshes:[], lights:[], volumes:[medium]};
+  const update = () => {
+    const changed = detector.detect(scene).volumes;
+    detector.commit();
+    return !!changed;
+  };
+  expect(update()).toBe(true);
+  expect(update()).toBe(false);
+  const noise = medium.noise!;
+  for (const edit of [() => noise.size[0] = 2, () => noise.offset![0] = 1,
+    () => noise.coverage = .8, () => noise.octaves = 6, () => noise.warp = 1,
+    () => noise.softness = .2, () => medium.edgeFade = .3]) {
+    edit();
+    expect(update()).toBe(true);
+    expect(update()).toBe(false);
+  }
+  const committed = detector.volumes;
+  for (const invalid of [{size:[0,1,1]}, {octaves:7}, {octaves:1.5}, {warp:-1}, {warp:Infinity},
+    {offset:[0,NaN,0]}, {coverage:1.1}, {softness:-1}]) {
+    medium.noise = Object.assign({...noise}, invalid);
+    expect(update).toThrow(RangeError);
+    expect(detector.volumes).toBe(committed);
+  }
+  medium.noise = noise;
+  medium.edgeFade = 2;
+  expect(update).toThrow(RangeError);
+  medium.edgeFade = .3;
+  expect(update()).toBe(false);
+  delete medium.noise;
+  expect(update()).toBe(true);
+  expect(detector.volumes?.hasNoise).toBe(true);
+  delete medium.edgeFade;
+  expect(update()).toBe(true);
+  expect(detector.volumes?.hasNoise).toBe(false);
 });

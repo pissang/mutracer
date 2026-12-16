@@ -243,10 +243,13 @@ The two renderers can look different as lighting changes.
 
 For independent extinction, albedo or anisotropy, set
 `material.userData.mutracerVolume = {density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25}`.
-This replaces the node conversion for that mesh. Without an override, missing
-nodes, arbitrary callbacks (including `() => float(1)` and `Fn`), uniforms,
-expressions, unequal channels and volume emission cause a conversion error.
-MuTracer does not run shader callbacks.
+This replaces the node conversion for that mesh. On WebGPU, both this override
+and scene entries accept [density noise and edge fading](./api.md#scenevolume).
+The native CLI supports only uniform, axis-aligned boxes.
+
+MuTracer never runs shader callbacks. Without an override, conversion fails for
+missing nodes, arbitrary callbacks (including `() => float(1)` and `Fn`),
+uniforms, expressions, unequal channels and volume emission.
 
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
 in world coordinates. The fog color becomes the scattering albedo. `Fog`

@@ -79,9 +79,13 @@ export function copyTraceUniform(source: ArrayBuffer) {
   return result;
 }
 
-export function makeVolumeTraceUniform() {
+function volumeStride(tracking: boolean) {
+  return tracking ? VOLUME_FLOATS : BOX_RECORD_FLOATS;
+}
+
+export function makeVolumeTraceUniform(tracking = false) {
   const offset = TRACE_BASE_BYTES + 16; // volumeCount and padding to mat4 alignment
-  const records = MAX_VOLUMES * BOX_RECORD_FLOATS;
+  const records = MAX_VOLUMES * volumeStride(tracking);
   const uniform = makeRayTraceUniformCore(new ArrayBuffer(offset + records * 4));
   return {...uniform, views: {...uniform.views,
     volumeCount: new Int32Array(uniform.buffer, TRACE_BASE_BYTES, 1),
@@ -89,29 +93,29 @@ export function makeVolumeTraceUniform() {
   }};
 }
 
-// The browser's compact analytic table and editing vertex layout both start
+// The browser's volume table and editing vertex layout both start
 // after the common prefix. Only one extension can be bound at a time.
-export function withAnalyticVolumes(previous: ReturnType<typeof makeRayTraceUniform>, volumes: PackedVolumes,
+export function withSceneVolumes(previous: ReturnType<typeof makeRayTraceUniform>, volumes: PackedVolumes,
   constants: Record<string, boolean | number>, runtimeVertexLayout: boolean) {
   const {count, hasNoise, data} = volumes;
-  // The compact table carries only the analytic prefix. Tracking requires
-  // full records, so never silently discard density masks.
-  if (hasNoise) throw new RangeError('Analytic volumes cannot represent noise or edge fade.');
-  const fog = count ? makeVolumeTraceUniform() : undefined;
+  const stride = volumeStride(hasNoise);
+  const fog = count ? makeVolumeTraceUniform(hasNoise) : undefined;
   const next = fog ? {...fog, vertexLayout: undefined} : makeRayTraceUniform(runtimeVertexLayout);
   new Uint8Array(next.buffer, 0, TRACE_BASE_BYTES).set(new Uint8Array(previous.buffer, 0, TRACE_BASE_BYTES));
   // The unbaked module key includes constant names. Omit inactive flags so
-  // all three source variants have distinct keys even without their values.
+  // all source variants have distinct keys even without their values.
   delete constants.HAS_VOLUMES;
   delete constants.SINGLE_VOLUME_BOX;
+  delete constants.HAS_VOLUME_NOISE;
   if (fog) {
     fog.views.volumeCount[0] = count;
     for (let i = 0; i < count; i++) {
       const start = i * VOLUME_FLOATS;
-      fog.views.volumeRecords.set(data.subarray(start, start + BOX_RECORD_FLOATS), i * BOX_RECORD_FLOATS);
+      fog.views.volumeRecords.set(data.subarray(start, start + stride), i * stride);
     }
     constants.HAS_VOLUMES = true;
-    if (isSingleVolumeBox(volumes)) constants.SINGLE_VOLUME_BOX = true;
+    if (hasNoise) constants.HAS_VOLUME_NOISE = true;
+    else if (isSingleVolumeBox(volumes)) constants.SINGLE_VOLUME_BOX = true;
   }
   return next;
 }

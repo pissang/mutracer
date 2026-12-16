@@ -26,7 +26,7 @@ export { DEFAULT_JNLM_OPTIONS } from './renderer/jnlm.js';
 export type { JNLMOptions } from './renderer/jnlm.js';
 
 // Scene description
-export {MAX_VOLUMES, type SceneVolume} from './scene/SceneVolume.js';
+export {MAX_VOLUMES, type SceneVolume, type SceneVolumeNoise} from './scene/SceneVolume.js';
 export type {
   AnalyticLight,
   EquirectBackground,
