@@ -147,6 +147,10 @@ impl Host {
     pub(crate) fn handle_linux_input(&mut self, event: &WindowEvent) {
         use winit::event::{ElementState, MouseButton, MouseScrollDelta};
         let input = match event {
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.alt = modifiers.state().alt_key();
+                None
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = [position.x as f32, position.y as f32];
                 Some([1., self.cursor[0], self.cursor[1], 0., 0.])
@@ -169,6 +173,7 @@ impl Host {
                     let _ = self.event(
                         "viewportClick",
                         json!({
+                            "alt": self.alt,
                             "x": (self.cursor[0] - self.rect[0] as f32) / self.rect[2].max(1) as f32,
                             "y": (self.cursor[1] - self.rect[1] as f32) / self.rect[3].max(1) as f32
                         }),

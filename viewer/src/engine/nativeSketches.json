@@ -1,0 +1,8 @@
+{
+  "revision": "44fe957803309090a74f0fbab6e5dae337cd3bec",
+  "modules": [
+    "clocktower/clocktower.mjs",
+    "night-desk/night-desk.mjs",
+    "velocity/velocity.mjs"
+  ]
+}

@@ -11,18 +11,24 @@ import {NativeSceneEncoder} from '../engine/nativeScene';
 import { nativeSceneBrowserPixels } from '../engine/nativeSceneBrowserPixels';
 import {SceneChangeDetector} from '../../../src/renderer/sceneChangeDetector';
 const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
-export async function run(engine:WebEngine){
+export async function run(engine:WebEngine,sketches:boolean){
  if(!(engine.engine instanceof NativeRenderHost))throw Error('Native workflow needs the native host');
  const host=engine.engine,results:string[]=[],started=performance.now(),metrics:{materialEditFirstSampleMs?:number}={};
  let benchmark: {target?:number;editOnly?:boolean;captureScene?:boolean;size:[number,number];camera:{matrix:number[];target:[number,number,number];groundOffset:[number,number,number];fov:number}}|undefined;
  const settled=async()=>{await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);await host.flush();for(let i=0;i<1200;i++){if(await host.transport.request<boolean>('settled'))return;await pause(50);}throw Error('Scene did not settle');};
  const artifact=async(label:string,kind:'png'|'f32'|'json'|'mp4',data:Uint8Array)=>host.transport.request('artifact',{label,kind,blob:await host.upload(data)});
- const capture=async(label:string)=>{await settled();const image=await engine.readPixels('hdr');if(benchmark&&!image.data.some((value,index)=>index%4!==3&&value>0))throw Error('Benchmark image is black');await artifact(label,'f32',new Uint8Array(image.data.buffer));await artifact(label,'png',new Uint8Array(await(await engine.captureImage()).arrayBuffer()));await artifact(label,'json',new TextEncoder().encode(JSON.stringify({width:image.width,height:image.height,samples:useViewer.getState().stats.samples,seed:0})));results.push(label);};
+ const capture=async(label:string)=>{await settled();const image=await engine.readPixels('hdr');if((benchmark||sketches)&&!image.data.some((value,index)=>index%4!==3&&value>0))throw Error('Workflow image is black');await artifact(label,'f32',new Uint8Array(image.data.buffer));await artifact(label,'png',new Uint8Array(await(await engine.captureImage()).arrayBuffer()));await artifact(label,'json',new TextEncoder().encode(JSON.stringify({width:image.width,height:image.height,samples:useViewer.getState().stats.samples,seed:0})));results.push(label);};
  try{
   for(let i=0;i<1200&&!useViewer.getState().model;i++)await pause(50);
   benchmark=(window as Window&{mutracerBenchmark?:typeof benchmark}).mutracerBenchmark;
   if(!useViewer.getState().model)throw Error('Model did not load');
   setSettings({maxSamples:benchmark?.target??16,previewEnabled:false,denoise:false,autoRotate:false});
+  if(sketches){
+   const {checkSketches}=await import('./nativeSketchWorkflow');
+   await checkSketches(engine,capture);
+   await host.transport.request('workflowDone',{passed:true,cases:results});
+   return;
+  }
   if(benchmark){
    setSettings({bounces:6,clamping:0,fStop:0,autoFocus:false,resolutionScale:benchmark.size[0]/host.display.canvas.width,displayUpscale:false});
    Object.assign(engine.final,{directLightCandidates:2,bevel:false,dispersionWavelengths:1});

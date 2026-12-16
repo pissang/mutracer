@@ -43,6 +43,30 @@ function setup(responses:Record<string,unknown>={}) {
     return { host, canvas, commands, uploads, gpu, setFailure: (fail: boolean) => { failCommit = fail; } };
 }
 describe('native Engine boundary', () => {
+    it('forwards split viewport coordinates and Alt selection to the shared viewer', () => {
+        const { host } = setup();
+        const click = vi.fn();
+        host.onViewportClick = click;
+        for (const alt of [false, true]) {
+            window.mutracerNativeReceive?.({ event: 'viewportClick', value: { x: 0.25, y: 0.8, alt } });
+            expect(click).toHaveBeenLastCalledWith(0.25, 0.8, alt);
+        }
+    });
+    it('suspends the cache only while the uploaded scene has volumes', async () => {
+        const { host, commands, uploads } = setup();
+        const render = new NativeRender(host, { radianceCache: true });
+        host.finalId = render.id;
+        host.scene!.volumes = [{ bounds: { min: [-1,-1,-1], max: [1,1,1] }, density: 0.1 }];
+        await host.flush();
+        expect(new Uint32Array(uploads[0].buffer).subarray(6)[H.VOLUMES]).toBeGreaterThan(0);
+        host.scene!.volumes = [];
+        await host.flush();
+        const commits = commands.filter(c => c.command === 'commit');
+        expect(commits.map(c => c.args.settings)).toMatchObject([
+            { targets: [{ settings: { radianceCache: false } }] },
+            { targets: [{ settings: { radianceCache: true } }] }
+        ]);
+    });
     it('reports native presentations separately from samples and keeps GPU stages', async () => {
         const {host, commands} = setup();
         await host.flush();

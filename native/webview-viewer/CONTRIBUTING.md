@@ -71,6 +71,15 @@ studio, OIDN and independent-export workflow through WebEngine's public actions.
 It writes `workflow.json` and per-stage captures, then exits. It is opt-in and
 uses an ephemeral WebView session; it does not alter the normal app cache.
 
+Omit the model (`--workflow-evidence DIR`) to test catalog sketches, control
+buttons, camera reset, playback, seeking and a scripted viewport hit.
+This workflow needs network access. Check the HDR captures and `workflow.json`.
+
+Sketch code runs in the WebView with IPC access. Review every module and
+behavior library before updating `viewer/src/engine/nativeSketches.json`.
+Pin the full asset commit and list only approved module paths. Keep the
+script policy restricted to the app origin.
+
 The internal `MUTRACER_VIEWER_BENCHMARK` JSON workflow supports `editOnly` for
 material-edit first-sample timing and `captureScene` for compact scene, resource
 reference and camera/settings replay artifacts. Rehydrate native references and

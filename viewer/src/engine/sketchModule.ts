@@ -1,3 +1,4 @@
+import nativeSketches from './nativeSketches.json';
 import { SketchBehavior, type Behavior } from './sketchBehavior';
 import { sketchBase } from './publicModelPresets';
 import type { Controls } from '../../../src/util/sketchControls';
@@ -69,8 +70,23 @@ async function withBlob<T>(blob: Blob, read: (url: string) => Promise<T>) {
   finally { URL.revokeObjectURL(url); }
 }
 
+// A fresh module instance resets module-level state on Reset all.
+let instance = 0;
+export function nativeSketchPath(url: string) {
+  const path = nativeSketches.modules.find(name => sketchBase + name === url);
+  if (!path) throw new Error('Unapproved native sketch module');
+  return `/sketch/${path}?instance=${++instance}`;
+}
+
 async function importModule(url: string, signal: AbortSignal) {
   if (!url.startsWith(sketchBase)) throw new Error('Outside sketch sources');
+  if (import.meta.env.MODE === 'native') {
+    signal.throwIfAborted();
+    const id = new URL(nativeSketchPath(url), document.baseURI).href;
+    const module = await import(/* @vite-ignore */ id);
+    signal.throwIfAborted();
+    return module;
+  }
   const source = await (await asset(url, signal)).text();
   return withBlob(new Blob([source], { type: 'text/javascript' }), id => import(/* @vite-ignore */ id));
 }

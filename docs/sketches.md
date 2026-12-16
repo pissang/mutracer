@@ -1,11 +1,11 @@
-# Sketches in the web viewer
+# Sketches in the web and native viewers
 
 A sketch is an ES module that builds a Three.js scene in code. The viewer
 opens it with view and control overlays, click scripts and, when it is
 animated, a timeline. `mutracer-node` renders the same file as a [shot module](../cli/README.md).
 
-Open a sketch from Examples. Play or scrub the timeline, use the controls
-overlaid on the view, or choose a camera. Drag to orbit. **Reset view** (F) returns
+Open a sketch from **Examples**. Choose a camera, use the sketch controls
+or play and scrub the timeline. Drag to orbit. **Reset view** (F) returns
 to the selected sketch camera. **Reset all** reloads the sketch and restores its
 defaults, including script state.
 
@@ -14,7 +14,12 @@ defaults, including script state.
 Use a self-contained ES module with no imports. Give units and orientation
 in the first comment. Supply the camera, illumination and any background,
 ground or fog the scene needs. The viewer keeps the authored coordinates
-and focus. An unlit scene can appear black. WebGL 2 ignores [volumes](threejs.md#volumes).
+and focus. An unlit scene can appear black.
+
+For fog, use [Three.js volumes](threejs.md#volumes). In either viewer you can
+also assign an array of [SceneVolume descriptors](api.md#scenevolume) to
+`scene.userData.mutracerVolumes`. WebGL 2 ignores volumes. Scenes with
+volumes render without the radiance cache.
 
 ```js
 // Y up, metres
@@ -88,9 +93,12 @@ export function frame({ scene, t, state }) {
 
 ## Limits
 
-The viewer loads catalog sketches from [the asset repository’s main branch](https://github.com/pissang/mutracer-assets/tree/main/sources)
-and runs them with page privileges. Links and drops cannot
-supply custom scripts. Libraries must come from the same source tree.
+Both viewers download sketches from the catalog. Links, local files and drops
+cannot supply custom scripts. The web viewer runs modules from the
+[asset repository’s main branch](https://github.com/pissang/mutracer-assets/tree/main/sources)
+with page privileges. Libraries must come from the same source tree.
+The native viewer loads only the sketches and libraries approved for that
+app version, so its examples can differ from the web viewer’s.
 
 Control values and script state are excluded from links and undo. The viewer
 does not export the sketch timeline as video. The CLI skips `behavior` and `ui`.

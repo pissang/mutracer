@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { advanceTimeline, loaders, loadSketchModule, setupSketch, sketchPresetSettings, sketchUi, validateSketch } from '../src/engine/sketchModule';
+import { advanceTimeline, nativeSketchPath, loaders, loadSketchModule, setupSketch, sketchPresetSettings, sketchUi, validateSketch } from '../src/engine/sketchModule';
 import { SketchControls } from '../src/engine/sketchControls';
 import { sketchControlValues } from '../../src/util/sketchControls';
 import { SketchBehavior } from '../src/engine/sketchBehavior';
-import { sketchBase } from '../src/engine/publicModelPresets';
+import { sketchBase, PUBLIC_MODEL_PRESETS } from '../src/engine/publicModelPresets';
 
 const output = { duration: 2, fps: 4 };
 const setup = () => ({ scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera() });
@@ -15,6 +15,19 @@ const view = { type: 'choice', label: 'View', options: ['A', 'B'], default: 'B',
 const choice = { ...view, options: [...view.options] };
 
 describe('sketch loading', () => {
+  it('opens each catalog sketch as a fresh native module and refuses unlisted code', () => {
+    const entries = PUBLIC_MODEL_PRESETS.filter(p => p.format === 'sketch');
+    expect(entries.length).toBeGreaterThan(0);
+    for (const { url } of entries) {
+      const first = nativeSketchPath(url!);
+      expect(first).toMatch(/^\/sketch\/.*\.mjs\?instance=\d+$/);
+      expect(nativeSketchPath(url!)).not.toBe(first);
+      expect(() => nativeSketchPath(url! + '?code')).toThrow(/Unapproved/);
+    }
+    for (const path of ['other.mjs', 'night-desk/editor.webp', '../velocity/velocity.mjs'])
+      expect(() => nativeSketchPath(sketchBase + path)).toThrow(/Unapproved/);
+  });
+
   it('rejects noncatalog entries and libraries outside the source tree before fetching', async () => {
     const request = vi.spyOn(globalThis, 'fetch');
     try {

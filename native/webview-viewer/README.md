@@ -14,11 +14,15 @@ Models opened with **Open** or a command-line path reopen from their original
 paths after restarting; keep the model and its referenced files unchanged. URLs need the remote
 server's CORS permission.
 
-The controls match the [web viewer](../../viewer/README.md): model and MaterialX
-imports, editable material graphs and textures, Poly Haven and GPUOpen catalogs,
-HDR environments, studio lighting, animation, authored cameras, picking,
-undo/redo, denoising, AOVs and [image and animation export](../../viewer/README.md#export). Drag to orbit,
-right-drag to pan, scroll to zoom and press **F** to fit. Exports use an OS save
+Choose a [sketch](../../docs/sketches.md) in **Examples** to use its custom
+controls and cameras. Animated sketches also have a timeline. Opening a
+sketch or choosing **Reset all** requires an internet connection. **F**
+returns to the selected sketch camera.
+
+Drag to orbit, right-drag to pan, scroll to zoom and press **F** to fit an
+imported model. See the [web viewer guide](../../viewer/README.md) for
+materials, lighting, camera controls, denoising and AOVs.
+[Image and animation exports](../../viewer/README.md#export) use an OS save
 dialog. Code export produces a JavaScript scene setup.
 
 Open **Debug** to see GPU pass and per-sample times. During temporal preview,

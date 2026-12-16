@@ -58,6 +58,8 @@ pub(crate) struct Host {
     pub(crate) cursor: [f32; 2],
     #[cfg(target_os = "linux")]
     pub(crate) down: Option<[f32; 2]>,
+    #[cfg(target_os = "linux")]
+    pub(crate) alt: bool,
     pub(crate) webview: WebView,
     pub(crate) render_loop: Option<api::RenderLoop>,
     pub(crate) targets: BTreeMap<u64, Arc<api::Render>>,
@@ -221,6 +223,11 @@ impl Host {
                         .body(Cow::Owned(error.to_string().into_bytes()))
                         .unwrap(),
                 };
+            }
+            if parts.method == wry::http::Method::GET
+                && let Some(name) = parts.uri.path().strip_prefix("/sketch/")
+            {
+                return catalog::sketch(name);
             }
             assets::response(parts.uri.path())
         });
@@ -389,6 +396,8 @@ impl Host {
             cursor: [0., 0.],
             #[cfg(target_os = "linux")]
             down: None,
+            #[cfg(target_os = "linux")]
+            alt: false,
             webview,
             render_loop: None,
             targets: BTreeMap::new(),

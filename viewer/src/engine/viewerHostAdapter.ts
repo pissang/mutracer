@@ -11,7 +11,7 @@ export interface HostViewportCallbacks {
   getCameraTarget(boundsChanged: boolean): [number, number, number];
   onOpenModel(path: string): void;
   onResize(): void;
-  onViewportClick(x: number, y: number): void;
+  onViewportClick(x: number, y: number, alt: boolean): void;
   onCamera(matrix: number[], target: number[], zoom: number): void;
 }
 

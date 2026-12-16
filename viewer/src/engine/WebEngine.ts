@@ -240,6 +240,9 @@ export class WebEngine implements ViewerEngine {
     const owner = this;
     this.viewSync = new class extends Sync {
       update() {
+        // THREESync has just rebuilt mesh volumes and fog for this frame.
+        const volumes = owner.model?.sketch?.scene.userData.mutracerVolumes;
+        if (volumes && this.engine.scene) this.engine.scene.volumes = [...this.engine.scene.volumes ?? [], ...volumes];
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
       }
       get active() { return !!get().animation?.playing || !!owner.model?.sketch?.behavior.active || owner.pull !== null; }
@@ -624,6 +627,7 @@ export class WebEngine implements ViewerEngine {
     });
 
     if (model.sketch) {
+      setAspect(model.sketch.camera, this.viewAspect());
       const controls = model.sketch.controls;
       controls.notify = cameraIndex => {
         if (cameraIndex !== undefined) setSettings({ cameraIndex, autoRotate: false }, { record: false });
@@ -1029,10 +1033,7 @@ export class WebEngine implements ViewerEngine {
       ),
       onOpenModel: (path) => { void this.loadHostPath(path); },
       onResize: () => { this.needsResize = true; },
-      onViewportClick: (x, y) => {
-        if (get().pickingFocus) { set({ pickingFocus: false }); this.pickFocus(x, y); }
-        else void this.pickAt(x, y, ++this.pickRequest);
-      },
+      onViewportClick: this.viewportClick,
       onCamera: (matrix, target, zoom) => {
         this.beginOrbit(target);
         this.camera.matrix.fromArray(matrix);
@@ -1436,6 +1437,10 @@ export class WebEngine implements ViewerEngine {
     const rect = this.canvas.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
+    this.viewportClick(x, y, event.altKey);
+  };
+
+  private viewportClick = (x: number, y: number, alt: boolean) => {
     if (x < 0 || x > 1 || y < 0 || y > 1) return;
     if (get().pickingFocus) {
       set({ pickingFocus: false });
@@ -1443,7 +1448,7 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const sketch = this.model?.sketch;
-    if (sketch && !event.altKey && sketch.behavior.click(sketch.scene, this.activeCamera(), x, y)) {
+    if (sketch && !alt && sketch.behavior.click(sketch.scene, this.activeCamera(), x, y)) {
       set({ paused: false });
       return;
     }

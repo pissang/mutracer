@@ -93,7 +93,7 @@ export class NativeRenderHost extends Engine {
         number
     ];
     onResize?: () => void;
-    onViewportClick?: (x: number, y: number) => void;
+    onViewportClick?: (x: number, y: number, alt: boolean) => void;
     constructor(canvas: HTMLCanvasElement) {
         super({ canvas });
         if (!window.ipc)
@@ -217,8 +217,9 @@ export class NativeRenderHost extends Engine {
             const point = value as {
                 x: number;
                 y: number;
+                alt?: boolean;
             };
-            this.onViewportClick?.(point.x, point.y);
+            this.onViewportClick?.(point.x, point.y, !!point.alt);
         }
         else if(name==='sample'){const sample=value as SampleEvent&{target:number};this.targets.get(sample.target)?.publishSample(sample);}
         else if(name==='progress'){const progress=value as {stage:'bvh'|'shaders';progress:number};useViewer.setState(state=>state.loading?{loading:{...state.loading,stage:progress.stage}}:{});}
@@ -397,6 +398,8 @@ export class NativeRenderHost extends Engine {
         const changes = this.scene ? this.detector.detect(this.scene) : undefined;
         // A native drag can arrive during upload. Keep the pose, pivot and revision together.
         const camera = this.cameraUpdate(this.camera, changes);
+        // Keep the volume constraint paired with this upload across async commits.
+        const hasVolumes = !!this.scene?.volumes?.length;
         const sceneChanged = changes && (changes.meshes !== 'none' || changes.lights || changes.background || !!changes.volumes);
         let blob: string | undefined;
         let encoded: Awaited<ReturnType<NativeSceneEncoder['prepare']>> | undefined;
@@ -404,7 +407,7 @@ export class NativeRenderHost extends Engine {
             encoded = await this.encoder.prepare(this.scene, this.camera, [this.display.canvas.width, this.display.canvas.height], changes);
             blob = await this.upload(encoded.parts);
         }
-        const settings = { debug: useViewer.getState().ui.debug, targets: [...this.targets.values()].map(t => t.configuration()), display: Object.fromEntries(displayKeys.map(k => [k, this.display[k]])), size: [this.display.canvas.width, this.display.canvas.height], upscale: this.upscale, aspect: useViewer.getState().settings?.outputAspect, bvhBuilder: this.bvhBuilder, preview: this.previewId, final: this.finalId, selection: this.requestedSelection, coalesce: this.coalesce, changing: this.changing };
+        const settings = { debug: useViewer.getState().ui.debug, targets: [...this.targets.values()].map(t => t.configuration(hasVolumes)), display: Object.fromEntries(displayKeys.map(k => [k, this.display[k]])), size: [this.display.canvas.width, this.display.canvas.height], upscale: this.upscale, aspect: useViewer.getState().settings?.outputAspect, bvhBuilder: this.bvhBuilder, preview: this.previewId, final: this.finalId, selection: this.requestedSelection, coalesce: this.coalesce, changing: this.changing };
         const key = JSON.stringify(settings);
         if (blob || sceneChanged || camera.words || key !== this.lastSettings) {
             await this.transport.request('commit', {
@@ -470,7 +473,7 @@ export class NativeRender extends Render {
         if (denoiser)
             this.remoteDenoiser = denoiser;
     }
-    configuration() {
+    configuration(hasVolumes = false) {
         const {settings, nativeRayReconstruction} = useViewer.getState();
         const dlss = this.remoteDenoiser && !this.fixedSize && nativeRayReconstruction && settings.fStop <= 0;
         const temporal = this.id === this.host.previewId && settings.previewEnabled &&
@@ -482,9 +485,11 @@ export class NativeRender extends Render {
             maxTileSize: 0,
             cut: this.host.temporalCut,
         } : this.remoteDenoiser;
+        const target = Object.fromEntries(renderKeys.map(k => [k, this[k]]));
+        if (hasVolumes) target.radianceCache = false;
         return {
             id: this.id,
-            settings: Object.fromEntries(renderKeys.map(k => [k, this[k]])),
+            settings: target,
             fixedSize: this.fixedSize,
             fallback: this.fallback ? (this.fallback as NativeRender).id : null,
             denoiser,
