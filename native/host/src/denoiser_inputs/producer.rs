@@ -48,7 +48,13 @@ impl FrameProducer {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
-        let trace = compile_pipeline(&scene.gpu, &description, source, scene.hwrt_shader, false);
+        let trace = compile_pipeline(
+            &scene.gpu,
+            &description,
+            source,
+            scene.hwrt_shader,
+            crate::Guard::None,
+        );
         let shader = scene
             .gpu
             .device

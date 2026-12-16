@@ -57,7 +57,7 @@ mod aov_scheduled;
 pub mod api;
 mod caustics;
 mod pipeline_cache;
-use pipeline_cache::{CachedPipeline, PipelineKey};
+use pipeline_cache::{CachedPipeline, Guard, PipelineKey, compile_pipeline};
 mod commit_plan;
 mod compilation;
 pub mod context;
@@ -625,81 +625,6 @@ impl GpuDevice {
 #[cfg(test)]
 pub(crate) static FAIL_GRAPH_PIPELINES: std::sync::atomic::AtomicU32 =
     std::sync::atomic::AtomicU32::new(0);
-/// Returns the pipeline and whether the device cache already held it.
-fn compile_pipeline(
-    gpu: &GpuDevice,
-    scene: &Scene,
-    source: String,
-    hardware: bool,
-    guard_sampling: bool,
-) -> Result<(CachedPipeline, bool)> {
-    let protected = guard_sampling && query_guard::enabled(gpu, hardware, scene);
-    let key = PipelineKey {
-        source,
-        entry: scene.entry_point.clone(),
-        layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
-        hardware,
-        guard_sampling: protected,
-        #[cfg(test)]
-        query_window: protected && gpu.recovery_test.lock().unwrap().query_window,
-    };
-    #[cfg(test)]
-    let injected = key.source.contains("fn mx_eval")
-        && FAIL_GRAPH_PIPELINES
-            .fetch_update(
-                std::sync::atomic::Ordering::SeqCst,
-                std::sync::atomic::Ordering::SeqCst,
-                |n| n.checked_sub(1),
-            )
-            .is_ok();
-    #[cfg(not(test))]
-    let injected = false;
-    let mut cache = gpu.pipelines.lock().unwrap();
-    if let Some(cached) = cache.get(&key).filter(|_| !injected) {
-        gpu.compilation
-            .hits
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Ok((cached.clone(), true));
-    }
-    let _compiling = gpu.compilation.begin();
-    #[cfg(test)]
-    let invalid_source = injected.then(|| format!("{}\ninvalid_material_graph_shader", key.source));
-    #[cfg(test)]
-    let source = invalid_source.as_deref().unwrap_or(&key.source);
-    #[cfg(not(test))]
-    let source = key.source.as_str();
-    let (compiled, warning) = if protected {
-        let guarded = query_guard::instrument(source).and_then(|wgsl| {
-            #[cfg(test)]
-            let wgsl = query_guard::inject_misses(wgsl, key.query_window);
-            build_pipeline(gpu, scene, &key, &wgsl, true)
-        });
-        match guarded {
-            Ok(compiled) => (compiled, None),
-            Err(error) => (
-                build_pipeline(gpu, scene, &key, source, false)?,
-                Some(error),
-            ),
-        }
-    } else {
-        (build_pipeline(gpu, scene, &key, source, false)?, None)
-    };
-    if cache.len() >= 32 {
-        cache.clear();
-    }
-    cache.insert(key, compiled.clone());
-    gpu.compilation
-        .cached
-        .store(cache.len(), std::sync::atomic::Ordering::Release);
-    drop(cache);
-    if let Some(error) = warning {
-        native_log!(
-            "Warning: Metal HWRT silent-miss protection is unavailable for this shader; rendering without protection: {error}"
-        );
-    }
-    Ok((compiled, false))
-}
-
 fn build_pipeline(
     gpu: &GpuDevice,
     scene: &Scene,
@@ -1107,14 +1032,8 @@ impl GpuScene {
         let (compiled_result, hardware_result, compile_seconds) = std::thread::scope(|scope| {
             let compile_handle = scope.spawn(|| {
                 let shader_started = Instant::now();
-                let result = compile_pipeline(
-                    &gpu,
-                    &scene,
-                    source,
-                    has_hardware,
-                    scene.entry_point == "main",
-                )
-                .map_err(|e| e.to_string());
+                let result = compile_pipeline(&gpu, &scene, source, has_hardware, Guard::Sampling)
+                    .map_err(|e| e.to_string());
                 (result, shader_started.elapsed().as_secs_f64())
             });
             let upload_result: Result<Option<hardware::Resources>> = (|| {
@@ -1621,15 +1540,17 @@ impl GpuScene {
                 let (compiled, _) = compile_pipeline(
                     &self.gpu,
                     &target_scene,
-                    if caustic_guard.is_some() {
-                        query_guard::instrument_caustic(&source, false)?
-                    } else if compact {
+                    if compact {
                         compact_dispatch_shader(&source, workgroup_size)?
                     } else {
                         source
                     },
                     self.hardware.is_some(),
-                    caustic_packet.is_none(),
+                    match (&caustic_guard, &caustic_packet) {
+                        (Some(_), _) => Guard::Caustics,
+                        (_, Some(_)) => Guard::None,
+                        _ => Guard::Sampling,
+                    },
                 )?;
                 (
                     Some(compiled.pipeline),

@@ -9,7 +9,7 @@ pub(crate) struct PipelineKey {
     pub(crate) entry: String,
     pub(crate) layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
     pub(crate) hardware: bool,
-    pub(crate) guard_sampling: bool,
+    guard: Guard,
     #[cfg(test)]
     pub(crate) query_window: bool,
 }
@@ -99,4 +99,95 @@ pub(crate) fn caustic_pipeline(
     }
     cache.insert(key, cached.clone());
     cached
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+pub(super) enum Guard {
+    None,
+    Sampling,
+    Caustics,
+}
+
+/// Returns the pipeline and whether the device cache already held it.
+pub(super) fn compile_pipeline(
+    gpu: &GpuDevice,
+    scene: &Scene,
+    source: String,
+    hardware: bool,
+    guard: Guard,
+) -> Result<(CachedPipeline, bool)> {
+    let guard = match guard {
+        Guard::Sampling if !query_guard::enabled(gpu, hardware, scene) => Guard::None,
+        other => other,
+    };
+    let protected = guard == Guard::Sampling;
+    let key = PipelineKey {
+        source,
+        entry: scene.entry_point.clone(),
+        layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
+        hardware,
+        guard,
+        #[cfg(test)]
+        query_window: protected && gpu.recovery_test.lock().unwrap().query_window,
+    };
+    #[cfg(test)]
+    let injected = key.source.contains("fn mx_eval")
+        && FAIL_GRAPH_PIPELINES
+            .fetch_update(
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+                |n| n.checked_sub(1),
+            )
+            .is_ok();
+    #[cfg(not(test))]
+    let injected = false;
+    let mut cache = gpu.pipelines.lock().unwrap();
+    if let Some(cached) = cache.get(&key).filter(|_| !injected) {
+        gpu.compilation
+            .hits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        return Ok((cached.clone(), true));
+    }
+    let _compiling = gpu.compilation.begin();
+    #[cfg(test)]
+    let invalid_source = injected.then(|| format!("{}\ninvalid_material_graph_shader", key.source));
+    #[cfg(test)]
+    let source = invalid_source.as_deref().unwrap_or(&key.source);
+    #[cfg(not(test))]
+    let source = key.source.as_str();
+    let (compiled, warning) = if protected {
+        let guarded = query_guard::instrument(source).and_then(|wgsl| {
+            #[cfg(test)]
+            let wgsl = query_guard::inject_misses(wgsl, key.query_window);
+            build_pipeline(gpu, scene, &key, &wgsl, true)
+        });
+        match guarded {
+            Ok(compiled) => (compiled, None),
+            Err(error) => (
+                build_pipeline(gpu, scene, &key, source, false)?,
+                Some(error),
+            ),
+        }
+    } else if guard == Guard::Caustics {
+        // The AOV pipeline needs the original module in the cache key.
+        // Only the beauty dispatch uses the caustic workgroup checks.
+        let wgsl = query_guard::instrument_caustic(source, false)?;
+        (build_pipeline(gpu, scene, &key, &wgsl, false)?, None)
+    } else {
+        (build_pipeline(gpu, scene, &key, source, false)?, None)
+    };
+    if cache.len() >= 32 {
+        cache.clear();
+    }
+    cache.insert(key, compiled.clone());
+    gpu.compilation
+        .cached
+        .store(cache.len(), std::sync::atomic::Ordering::Release);
+    drop(cache);
+    if let Some(error) = warning {
+        native_log!(
+            "Warning: Metal HWRT silent-miss protection is unavailable for this shader; rendering without protection: {error}"
+        );
+    }
+    Ok((compiled, false))
 }
