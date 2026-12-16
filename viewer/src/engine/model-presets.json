@@ -59,6 +59,16 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/solstice"
   },
   {
+    "id": "aperture",
+    "name": "Aperture",
+    "tag": "Lens mechanics",
+    "url": "aperture/aperture.mjs",
+    "format": "sketch",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/aperture"
+  },
+  {
     "id": "material-shapes",
     "name": "Material shapes",
     "tag": "Material test",
