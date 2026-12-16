@@ -643,14 +643,16 @@ and `markUpdated(): this`. `Geometry` also has the read-only `topologyVersion`
 
 ### SceneVolume
 
-On WebGPU, set `scene.volumes` to up to eight bounded media (`MAX_VOLUMES`).
-The default is empty. Edit values in place and call `engine.update()`.
-Overlapping media add extinction and scattering. WebGL 2 ignores volumes.
+On WebGPU, `scene.volumes` holds bounded media such as fog and smoke, separate
+from `scene.meshes`. The list is empty by default. Edit values in place and
+call `engine.update()`.
 
 ```ts
 scene.volumes = [{
   bounds: {min: [-16, -5, -11.5], max: [10, 15, 9]},
-  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25
+  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25,
+  noise: {size: [8, 1.5, 8], coverage: 0.6, warp: 0.5},
+  edgeFade: 0.2
 }];
 engine.update();
 ```
@@ -659,13 +661,33 @@ engine.update();
 | --- | --- |
 | `bounds`, `shape` | Required local `min` and `max` with positive extent on each axis. Default `'box'`, or use `'ellipsoid'` inscribed in the bounds. |
 | `transform` | Invertible affine local-to-world matrix. Default identity. |
-| `density` | Required nonnegative extinction per world unit at the base height. |
+| `density` | Required nonnegative extinction per world unit at the base height before noise and edge fading. |
 | `color` | Linear scattering albedo in [0, 1]. Black absorbs all extinguished light. Default white. |
 | `anisotropy` | Scattering direction in [−0.999, 0.999]. Positive values favor forward scattering. Default 0. |
 | `heightFalloff`, `baseHeight` | Nonnegative exponential decay along world +Y. Default 0 (uniform). The base height defaults to the lowest world Y of the shape. |
+| `edgeFade` | Fade inward from the boundary over a fraction of the radius or half-extent, 0–1. Default 0. Works without noise. |
+| `noise.size` | Largest feature size per world axis. Three positive values required when using `noise`. Omit `noise` for a smooth medium. |
+| `noise.octaves` | Detail layers, integer 1–6. Default 4. |
+| `noise.coverage` | Approximate filled fraction, 0–1. Default 0.5. |
+| `noise.softness` | Transition width, 0–1. Default 0.3. Zero gives a hard cutoff. |
+| `noise.offset` | World-space sampling offset. Default `[0, 0, 0]`. |
+| `noise.warp` | Nonnegative distortion strength in multiples of the feature size. Default 0. |
 
-Procedural noise and edge fading are unavailable. For Three.js, see
-[volume conversion](./threejs.md#volumes).
+Overlapping media add extinction and scattering. Volumes do not fill the
+inside of solids that use transmission or subsurface scattering; for a medium
+inside a surface, use the material's [interior media](./materials.md#inputs).
+
+Noise stays in world space when you move the boundary. Animate `noise.offset`
+for drift; each edit restarts accumulation. Noise and edge fading lower the
+average density. The first volume with `noise` or a positive `edgeFade` can
+pause WebGPU to compile a shader. It also switches shadows through volumes to
+stochastic sampling, which costs render time and adds noise. More octaves and
+positive warp cost more. Very dense media with small, sparse features can lose
+detail.
+
+A scene currently supports up to eight volumes (`MAX_VOLUMES`). WebGL 2 ignores
+volumes. See the [WebGPU fog example](../examples/volumes.html) and
+[Three.js volume conversion](./threejs.md#volumes).
 
 ### ProceduralSky
 
@@ -705,11 +727,12 @@ for environments and backgrounds, not material texture slots.
 
 | Export | Description |
 | --- | --- |
-| `createPlaneGeometry`, `createCubeGeometry`, `createSphereGeometry`, `createCurvePlaneGeometry` | Procedural geometry (plane is 2×2 in XZ, cube and sphere span −1..1) |
+| `createPlaneGeometry`, `createCubeGeometry`, `createSphereGeometry`, `createCurvePlaneGeometry` | The default plane is 2×2 in XZ. The cube spans −0.5 to 0.5 and the unit sphere spans −1 to 1. |
 | `generateVertexNormals`, `generateVertexTangents` | Attribute generation |
 | `computeMeshesBoundingBox(meshes)` | World-space bounds |
 | `loadRGBE(url)`, `parseRGBE(buffer)` | Radiance `.hdr` → float `Texture` |
 | `THREESync` | Keeps a `THREE.Scene` in sync: `new THREESync(engine, {scene?, camera?, controls?, updateControls?})`; RenderLoop calls update; dispose when done; conversion hooks `convertMaterial` / `convertLight`; see [Three.js](./threejs.md#custom-conversion) |
+| `THREEVolumeOverride` | Type for [`material.userData.mutracerVolume`](./threejs.md#volumes) in `@meimu/mutracer/three`. |
 | `fromTHREECamera(camera, options?)` | Converts a Three.js camera; one-shot conversion; THREESync retains and updates cameras. Reads `focus` and the film height; `FromTHREECameraOptions` sets `fStop` (default `0`), `focusDistance` and `metersPerUnit` (default `1`) |
 | `fromTHREEScene` | One-shot Three.js scene conversion with FromTHREESceneOptions conversion hooks; every call reruns hooks and creates fresh default objects |
 | `FromTHREESceneOptions` | Optional `environment` overrides the Three.js environment with a MuTracer `Texture` or `ProceduralSky` (default undefined); optional `onMeshConverted(mesh, source, group, groupIndex)` callback; default: none |

@@ -7,10 +7,19 @@ type Box<M> = {
   min: {toArray(): number[]}; max: {toArray(): number[]};
   clone(): Box<M>; applyMatrix4(matrix: M): Box<M>;
 };
-type Material = {visible: boolean; userData: Record<string, unknown>};
-type BoxMesh<M> = {
-  name: string; uuid: string; matrixWorld: M; material: Material | Material[];
-  geometry: {type: string; computeBoundingBox(): void; boundingBox: Box<M> | null};
+/** Medium settings for material.userData.mutracerVolume. The mesh supplies the shape, bounds and transform. */
+export type THREEVolumeOverride = Omit<SceneVolume, 'bounds' | 'transform' | 'shape'>;
+type Material = {
+  visible: boolean; userData: Record<string, unknown>;
+  isVolumeNodeMaterial?: boolean;
+};
+type VolumeMesh<M> = {
+  name: string; uuid: string; userData: Record<string, unknown>; matrixWorld: M; material: Material | Material[];
+  geometry: {
+    type: string; computeBoundingBox(): void; boundingBox: Box<M> | null;
+    drawRange: {start: number; count: number}; index: {count: number} | null;
+    attributes: {position?: {count: number}};
+  };
 };
 
 function fogBox(fog: Fog, bounds: SceneVolume['bounds']): SceneVolume {
@@ -22,16 +31,40 @@ function fogBox(fog: Fog, bounds: SceneVolume['bounds']): SceneVolume {
   return {bounds, density, color: [fog.color.r, fog.color.g, fog.color.b]};
 }
 
-function materialBox<M extends Matrix>(mesh: BoxMesh<M>, label: string): SceneVolume {
-  const material = mesh.material;
-  if (Array.isArray(material) || 'isInstancedMesh' in mesh || 'isSkinnedMesh' in mesh || 'isBatchedMesh' in mesh ||
-      mesh.geometry?.type !== 'BoxGeometry') {
-    throw new Error(`${label}: VolumeNodeMaterial requires a single material on an ordinary BoxGeometry mesh.`);
+function warnOnce(warned: WeakSet<object>, key: object, source: object, reason: string) {
+  if (warned.has(key)) return;
+  console.warn(`MuTracer: ${reason}`, source);
+  warned.add(key);
+}
+
+function materialMedium(material: Material, label: string): THREEVolumeOverride | undefined {
+  const medium = material.userData.mutracerVolume as THREEVolumeOverride | undefined;
+  if (medium === undefined) return;
+  if (!medium || typeof medium !== 'object' || Array.isArray(medium) ||
+      'bounds' in medium || 'transform' in medium || 'shape' in medium) {
+    throw new Error(`${label}: material.userData.mutracerVolume must be a THREEVolumeOverride. Omit shape, bounds and transform.`);
   }
-  const medium = material.userData.mutracerVolume as Omit<SceneVolume, 'bounds' | 'transform'> | undefined;
-  if (!medium || typeof medium !== 'object' || 'bounds' in medium || 'transform' in medium || (medium.shape && medium.shape !== 'box')) {
-    throw new Error(`${label}: set material.userData.mutracerVolume = {density, color, anisotropy}. MuTracer uses the box bounds and cannot evaluate TSL scattering nodes.`);
-  }
+  return medium;
+}
+
+function unsupportedShape<M>(mesh: VolumeMesh<M>): string | undefined {
+  if ('isInstancedMesh' in mesh || 'isSkinnedMesh' in mesh || 'isBatchedMesh' in mesh)
+    return 'InstancedMesh, SkinnedMesh and BatchedMesh cannot define a volume.';
+  const g = mesh.geometry;
+  if (g?.type === 'BoxGeometry') return;
+  const required = 'Volume meshes require BoxGeometry or a complete SphereGeometry.';
+  if (g?.type !== 'SphereGeometry') return required;
+  const p = 'parameters' in g ? g.parameters as {
+    phiLength: number; thetaStart: number; thetaLength: number;
+  } : undefined;
+  // A different longitude seam still covers the entire sphere.
+  const count = g.index?.count ?? g.attributes.position?.count;
+  if (p?.phiLength !== 2 * Math.PI || p.thetaStart !== 0 || p.thetaLength !== Math.PI ||
+      g.drawRange.start !== 0 || count === undefined || g.drawRange.count < count)
+    return required;
+}
+
+function placedMedium<M extends Matrix>(mesh: VolumeMesh<M>, medium: THREEVolumeOverride): SceneVolume {
   const bounds = (box: Box<M>): SceneVolume['bounds'] => ({
     min: box.min.toArray() as [number, number, number],
     max: box.max.toArray() as [number, number, number]
@@ -39,6 +72,8 @@ function materialBox<M extends Matrix>(mesh: BoxMesh<M>, label: string): SceneVo
   const m = mesh.matrixWorld;
   mesh.geometry.computeBoundingBox();
   const local = mesh.geometry.boundingBox!;
+  if (mesh.geometry.type === 'SphereGeometry')
+    return {...medium, shape: 'ellipsoid', bounds: bounds(local), transform: m.toArray()};
   // Keep rotations and shear in local space. Only bake axis permutations
   // and reflections, which preserve the exact world-space box.
   const axes = new Set();
@@ -49,28 +84,47 @@ function materialBox<M extends Matrix>(mesh: BoxMesh<M>, label: string): SceneVo
       return {...medium, bounds: bounds(local), transform: m.toArray()};
     axes.add(v.indexOf(max));
   }
-  if (axes.size !== 3) throw new Error(`${label}: degenerate volume transform.`);
+  if (axes.size !== 3) throw new Error(`${mesh.name || mesh.uuid}: degenerate volume transform.`);
   const box = local.clone().applyMatrix4(m);
   return {...medium, bounds: bounds(box)};
 }
 
-export function threeVolumes(scene: {fog: Fog | null; userData: Record<string, unknown>}): SceneVolume[] {
-  const authored = scene.userData.mutracerVolumes;
-  if (authored !== undefined && !Array.isArray(authored))
-    throw new Error('scene.userData.mutracerVolumes must be an array.');
-  const volumes = authored ? authored.slice() : [];
-  if (scene.fog && scene.userData.mutracerFogBounds)
-    volumes.push(fogBox(scene.fog, scene.userData.mutracerFogBounds as SceneVolume['bounds']));
-  return volumes;
+export function threeVolumes(scene: {fog: Fog | null; fogNode?: unknown; userData: Record<string, unknown>},
+    warned: WeakSet<object>): SceneVolume[] {
+  if (scene.fogNode != null) warnOnce(warned, scene, scene, 'Skipping unsupported scene.fogNode.');
+  const bounds = scene.userData.mutracerFogBounds;
+  return scene.fog && bounds ? [fogBox(scene.fog, bounds as SceneVolume['bounds'])] : [];
 }
 
-function isVolume(m: Material) {
-  return m && 'isVolumeNodeMaterial' in m && m.isVolumeNodeMaterial;
+function checkVolumeMaterial(m: Material) {
+  if (m?.userData?.mutracerVolume === undefined) return m?.isVolumeNodeMaterial === true;
+  if (m.userData.mutracerShadowCatcher === true)
+    throw new Error('A material cannot set both mutracerVolume and mutracerShadowCatcher.');
+  return true;
 }
 
-export function collectVolume<M extends Matrix>(mesh: BoxMesh<M>, volumes: SceneVolume[]) {
+export function collectVolume<M extends Matrix>(mesh: VolumeMesh<M>, volumes: SceneVolume[], warned: WeakSet<object>) {
+  if (mesh.userData.mutracerVolume !== undefined)
+    throw new Error('Move mesh.userData.mutracerVolume to material.userData.mutracerVolume.');
   const m = mesh.material;
-  if (!(Array.isArray(m) ? m.some(isVolume) : isVolume(m))) return false;
-  if (Array.isArray(m) || m.visible) volumes.push(materialBox(mesh, mesh.name || mesh.uuid));
+  if (Array.isArray(m)) {
+    const materials = m.filter(checkVolumeMaterial);
+    const first = materials.find(material => !warned.has(material));
+    if (first) {
+      warnOnce(warned, first, mesh, 'Skipping volume mesh with multiple materials.');
+      for (const material of materials) warned.add(material);
+    }
+    return materials.length > 0;
+  }
+  if (!checkVolumeMaterial(m)) return false;
+  if (!m.visible) return true;
+  const medium = materialMedium(m, mesh.name || mesh.uuid);
+  if (!medium) {
+    warnOnce(warned, m, mesh, 'Skipping VolumeNodeMaterial without material.userData.mutracerVolume (THREEVolumeOverride).');
+    return true;
+  }
+  const reason = unsupportedShape(mesh);
+  if (reason) warnOnce(warned, m, mesh, `Skipping volume: ${reason}`);
+  else volumes.push(placedMedium(mesh, medium));
   return true;
 }

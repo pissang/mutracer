@@ -37,6 +37,51 @@ test('capture rejects malformed and out-of-frame regions', async () => {
   await assert.rejects(run(process.execPath,[...args,'60,6,5,4']), /capture region must fit/);
 });
 
+test('Three.js volume warnings fail strict conversion before native volume validation', {skip: !native}, async () => {
+  const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
+  try {
+    const file = join(dir,'volume.mjs');
+    const shot = (edit = '') => writeFile(file,`
+      import {VolumeNodeMaterial} from '${import.meta.resolve('three/webgpu')}';
+      import {float} from '${import.meta.resolve('three/tsl')}';
+      export const output = {duration:1, size:[64,48], spp:1};
+      export function setup({THREE}) {
+        const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
+        camera.position.z = 3;
+        scene.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial()));
+        const node = float(1);
+        const material = new THREE.MeshBasicMaterial();
+        material.userData.mutracerVolume = {density:0.2};
+        const fog = new THREE.Mesh(new THREE.BoxGeometry(), material);
+        fog.name = 'Mist';
+        ${edit}
+        scene.add(fog);
+        return {scene, camera};
+      }
+      export function frame() {}
+    `);
+    await shot();
+    assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
+    await shot('fog.material = new VolumeNodeMaterial({scatteringNode: () => node}); fog.material.userData.mutracerVolume = {density:0.2};');
+    assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
+    for (const [edit, error] of [
+      ['fog.material = new VolumeNodeMaterial();', /Mist.*MuTracer: .*mutracerVolume.*THREEVolumeOverride/],
+      ['fog.material = [material];', /Mist.*MuTracer: .*multiple materials/],
+      ['fog.geometry = new THREE.PlaneGeometry();', /Mist.*MuTracer: .*BoxGeometry/],
+      ['fog.geometry = new THREE.SphereGeometry(1, 8, 4, 0, Math.PI);', /Mist.*MuTracer: .*complete SphereGeometry/],
+      ['scene.fogNode = node;', /Scene.*MuTracer: .*fogNode/],
+      ['fog.geometry = new THREE.SphereGeometry();', /Unsupported native volume field volumes\[0\].shape/]
+    ]) {
+      await shot(edit);
+      await assert.rejects(validate(file), error);
+    }
+    await shot('fog.rotation.y = .5;');
+    await assert.rejects(validate(file), /Unsupported native volume field volumes\[0\].transform/);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
 test('unsupported materials report the originating object', {skip: !native}, async () => {
   const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
   try {

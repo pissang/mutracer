@@ -79,6 +79,7 @@ export function wgpuShaderPreamble(constants: Record<string, boolean | number>, 
   return `\n${defineCode}\n${constantsCode}\n`;
 }
 export function volumeShaderMode(constants: Record<string, boolean | number>) {
+  if (constants.HAS_VOLUME_NOISE) return 'tracking';
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
 }
 export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {

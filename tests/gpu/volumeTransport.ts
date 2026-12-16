@@ -34,9 +34,6 @@ fn hashedSample(tag: u32) -> f32 {
   draws = draws * 10u + select(9u, 1u, tag == 0xf091u);
   return 0.5;
 }
-fn volumeNoiseMask(p: vec3f, size: vec4f, offset: vec4f, softness: f32, warp: f32) -> f32 {
-  return select(0.0, 1.0, p.z < offset.z);
-}
 struct SurfaceInteraction {
   hit: bool, position: vec3f, triangleIndex: i32, instanceIndex: i32,
   materialIndex: i32, uv: vec2f, uv1: vec2f, vertexColor: vec4f,
@@ -79,8 +76,13 @@ ${analyticHitsWgsl(false)}
 fn makeRay(o: vec3f, d: vec3f) -> Ray { return Ray(o, d, 0.0); }
 @group(0) @binding(0) var<storage, read_write> output: array<vec4f>;`;
 
+const halfSpaceMask = /* wgsl */ `
+fn volumeNoiseMask(p: vec3f, size: vec4f, offset: vec4f, softness: f32, warp: f32) -> f32 {
+  return select(0.0, 1.0, p.z < offset.z);
+}
+`;
 const wgsl = prelude + /* wgsl */ `
-${createVolumeMediumWgsl('tracking')}
+${createVolumeMediumWgsl('tracking', halfSpaceMask)}
 ${causticFogWgsl}
 ${createVolumeFlightWgsl('tracking')}
 ${createVolumePrimaryWgsl(4)}
@@ -157,7 +159,11 @@ ${createVolumePrimaryWgsl(4)}
     rtUniform.volumeCount = 1;
     rtUniform.volumeRecords[0] = v;
     let t = volumeDeltaDistance(ray, v, volumeInterval(ray, v, 10.0), 0.5, 0u);
-    output[id.x] = vec4f(min(t, 10.0), volumeShadowTransmittance(ray, 10.0), 0, 0);
+    // Proposal attenuation underflows even for the empty mask and uses no random draws.
+    draws = 0u;
+    let proposal = volumeMajorantTransmittance(ray, 10.0);
+    let proposalDraws = draws;
+    output[id.x] = vec4f(min(t, 10.0), volumeTransmittance(ray, 10.0), proposal, f32(proposalDraws));
     return;
   }
   rtUniform.volumeCount = 2;

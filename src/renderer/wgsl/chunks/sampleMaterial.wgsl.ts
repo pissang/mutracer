@@ -1,8 +1,11 @@
+import type {VolumeMode} from './volume.wgsl.js';
 import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, hasVolumes=false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode) {
+  const hasVolumes = volumeMode !== undefined;
+  const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
@@ -21,7 +24,7 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
 struct ShadowRayWork {
   ray: Ray,
   maxDistance: f32,
-  triangleIndex: i32,
+  triangleIndex: i32,${tracking ? '\n  volumeSuppressed: bool,' : ''}
   contribution: vec3f,
 ${radianceOutputs ? `  radianceSpecular: vec3f,
 ` : ''}  // RIS target of the candidate. The discrete light-selection PMF is excluded
@@ -136,9 +139,9 @@ ${hasCoatNormals ? /* wgsl */ `    if (ma.coatNormalEnabled) { normalLight = dot
   if (misWeight > 0.0) {
 ${hasVolumes ? /* wgsl */ `    let exitsMedium = isSurface && !ma.thinWalled &&
       (ma.transmissionWeight > 0.0 || ma.subsurfaceWeight > 0.0) && dot((*si).faceNormal, lightDir) > 0.0;
-    if (!(*si).volumeSuppressed || exitsMedium) {
+${tracking ? '    (*shadowWork).volumeSuppressed = (*si).volumeSuppressed && !exitsMedium;' : `    if (!(*si).volumeSuppressed || exitsMedium) {
       Li *= volumeTransmittance(lightRay, visibilityDistance);
-    }
+    }`}
 ` : ''}    let unweightedContribution = Li * f / lightPdf * (*path).beta;
     (*shadowWork).risTarget = max(
       dot(max(unweightedContribution * lightSelectionPmf, vec3f(0.0)), ${channelIndependentRis ? 'select(luminance, vec3f(1.0 / 3.0), SPECTRAL && rtUniform.dispersionWavelengths != 1)' : 'luminance'}),
@@ -224,7 +227,11 @@ ${earlyScattering ? '' : `      if (resume && !${pendingQuery}.occluded) { (*pat
         if ((*path).fromEye) { primarySpecularDirect += ${pendingQuery}.radianceSpecular * ${pendingQuery}.weight; }
       ` : ''} }`}
 ` : /* wgsl */ `      if (valid && !intersectSceneShadow(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex)) {
-${caustics?`        var connection=*path;
+${tracking ? /* wgsl */ `        if (!selected.volumeSuppressed) {
+          let tr = volumeTransmittance(selected.ray, selected.maxDistance);
+          selected.contribution *= tr;
+${radianceOutputs ? '          selected.radianceSpecular *= tr;\n' : ''}        }
+` : ''}${caustics?`        var connection=*path;
         if(isSurface&&isCausticSpecular(ma)){causticAdvance(&connection,ma,dot(ffnormal,selected.ray.d)<0.0,true);}
         connection.beta=vec3f(1.0);causticHotRecord(connection,selected.contribution*candidateUCW,0u);
 `:''}        (*path).li += selected.contribution * candidateUCW;
@@ -291,7 +298,11 @@ ${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / ma
       selected = candidate;
       continue;
     }
-    let scalarWeight = candidate.risTarget / max(candidate.lightSelectionPmf, 1e-20);
+${tracking ? /* wgsl */ `    // Keep proposal support even when a dense majorant hides mostly empty space.
+    if (!candidate.volumeSuppressed) {
+      candidate.risTarget *= max(volumeMajorantTransmittance(candidate.ray, candidate.maxDistance), 1e-6);
+    }
+` : ''}    let scalarWeight = candidate.risTarget / max(candidate.lightSelectionPmf, 1e-20);
     if (!(scalarWeight > 0.0) | (scalarWeight != scalarWeight)) { continue; }
     scalarWeightSum += scalarWeight;
     if (!selected.valid ||

@@ -56,7 +56,7 @@ ${Object.keys(WGPU_SCENE_FEATURE_BITS)
   .map((name) => `const ${name} = ${!!constants[name]};`)
   .join('\n')}
 ${common}
-${core({hasVolumes, materialHooks, independentTextures, compactVertices, analyticLightStorage, hasAnisotropyDirections: frames, hasCoatNormals: coat, caustics: true})}
+${core({hasVolumes, hasVolumeNoise: volumeShaderMode(constants) === 'tracking', materialHooks, independentTextures, compactVertices, analyticLightStorage, hasAnisotropyDirections: frames, hasCoatNormals: coat, caustics: true})}
 ${uv}
 ${createMaterialBufferWgsl({materialHooks, independentTextures, hasAnisotropyDirections: frames, hasCoatNormals: coat, caustics: true})}
 ${intersect({

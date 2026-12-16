@@ -326,7 +326,7 @@ export default class Engine {
     if (this._pendingLights) pipeline.setLights(scene.lights);
     if (this._pendingBackground) pipeline.setBackground(scene.background);
     const volumes = this._committedScene ? this._sceneChangeDetector.volumes : undefined;
-    if (volumes !== this._uploadedVolumes) pipeline.setAnalyticVolumes?.(volumes ?? packVolumes());
+    if (volumes !== this._uploadedVolumes) pipeline.setSceneVolumes?.(volumes ?? packVolumes());
     this._uploadedVolumes = volumes;
     pipeline.invalidateRadianceCache?.();
     this._pendingMeshes = 'none'; this._pendingLights = false; this._pendingBackground = false;

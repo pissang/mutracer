@@ -66,7 +66,7 @@ fn volumeRecordTransmittance(ray: Ray, volume: VolumeRecord, interval: vec2f, ta
   }
   return tr * exp(-volumeTail(ray, volume, vec2f(t, interval.y), tag, -1.0).y);
 }
-fn volumeShadowTransmittance(ray: Ray, maximum: f32) -> f32 {
+fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
   var tr = 1.0;
   for (var i = 0; i < rtUniform.volumeCount; i++) {
     let volume = rtUniform.volumeRecords[i];

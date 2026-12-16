@@ -5,3 +5,4 @@ export type {
   THREESyncOptions, THREEControls,
   FromTHREECameraOptions
 } from './util/fromTHREE.js';
+export type { THREEVolumeOverride } from './util/threeVolumes.js';

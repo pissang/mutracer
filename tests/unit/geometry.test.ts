@@ -62,6 +62,12 @@ describe('geometry utilities', () => {
     const cube = createCubeGeometry();
     const plane = createPlaneGeometry(2, 3);
     expect(cube.vertexCount).toBe(24);
+    for (let axis = 0; axis < 3; axis++) {
+      const coords = Array.from(cube.position.array).filter((_, i) => i % 3 === axis);
+      expect([Math.min(...coords), Math.max(...coords)]).toEqual([-.5, .5]);
+      expect(cube.boundingBox.min[axis]).toBe(Math.min(...coords));
+      expect(cube.boundingBox.max[axis]).toBe(Math.max(...coords));
+    }
     expect(cube.indices.array).toHaveLength(36);
     expect(plane.vertexCount).toBe(12);
     expect(plane.indices.array).toHaveLength(36);
@@ -86,8 +92,8 @@ describe('geometry utilities', () => {
     mat4.translate(right.transform, right.transform, [2, 4, 0]);
 
     const bounds = computeMeshesBoundingBox([left, right]);
-    expect(Array.from(bounds.min)).toEqual([-4, -1, -1]);
-    expect(Array.from(bounds.max)).toEqual([3, 5, 1]);
+    expect(Array.from(bounds.min)).toEqual([-3.5, -.5, -.5]);
+    expect(Array.from(bounds.max)).toEqual([2.5, 4.5, .5]);
     expect(vec3.dist(bounds.min, bounds.max)).toBeGreaterThan(0);
   });
 });

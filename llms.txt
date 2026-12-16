@@ -39,6 +39,7 @@
 - AOVs: `Render.aovs` + `aovSamples` (16); jittered surface outputs plus pixel-center `centerNormal`/`centerDepth`/`centerPosition`, IDs and motion; [formats and costs](docs/api.md#surface-outputs). Custom filters request `aovs` separately. `Display.channel` visualizes explicitly enabled kinds with [display-only mappings](docs/api.md#aov-visualization).
 - Depth: `await engine.readDepthSamples({x,y,size})` uses the committed engine camera; [depth sampling](docs/api.md#depth-sampling).
 - Procedural sky: `new ProceduralSky({resolution:[2048,1024],time:15})` for `EnvironmentLight.map` or backgrounds; Three.js uses the sync's `environment` option. [Options and limits](docs/api.md#proceduralsky).
+- Volumes (WebGPU): `scene.volumes` holds up to eight box or ellipsoid media with optional noise; Three.js meshes become volumes through `material.userData.mutracerVolume`. [SceneVolume](docs/api.md#scenevolume), [Three.js](docs/threejs.md#volumes).
 - Materials, lights, geometry: OpenPBR parameters, rigid transforms, UsdLux-shaped disk/cylinder lights and itemSize=1 raw materialIndex; [materials](docs/materials.md), [lights](docs/getting-started.md#lights).
 - Release resources with `render.dispose()` or `engine.dispose()` for everything; `sync.dispose()` releases adapter caches.
 
@@ -46,7 +47,7 @@
 
 - Texture pixel and geometry array edits need a notification; material parameters do not. See [updates](./docs/updates.md#what-to-do-after-a-change).
 - Use `geometry.markVerticesUpdated()`, not `markUpdated()`, for vertex animation; neither recomputes normals.
-- `createPlaneGeometry()` is 2×2 in XZ; `createSphereGeometry()` and `createCubeGeometry()` span -1..1. Scale with `transform`.
+- `createPlaneGeometry()` defaults to 2×2 in XZ. `createCubeGeometry()` spans −0.5 to 0.5 and `createSphereGeometry()` spans −1 to 1. Scale with `transform`.
 - Rect lights are one-sided; rotate them to face the scene.
 - Custom denoisers: `{type:'custom',denoiser}` on WebGPU; caller owns disposal; tightly packed native HDR RGBA32F input/output before display composition, linear albedo and 0–1 normal guides; [lifecycle and buffers](docs/denoising.md#custom-denoisers).
 - OIDN (WebGPU): choose packaged `model` or custom `weightsUrl` with `render.setDenoiser()` or `createOIDNFilter(engine, options)` from `@meimu/mutracer/oidn` for [caller-owned GPU buffers](docs/denoising.md#oidn-on-gpu-buffers).

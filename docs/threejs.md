@@ -204,27 +204,54 @@ without Three.js.
 
 ## Volumes
 
-Both `fromTHREEScene` and `THREESync` read [SceneVolume](./api.md#scenevolume)
-entries from `scene.userData.mutracerVolumes`. Use world coordinates for an
-untransformed box.
+Set `material.userData.mutracerVolume` on any material to turn a visible mesh
+into a medium. `fromTHREEScene` and `THREESync` add the mesh to `scene.volumes`
+and do not render its surface. The material only previews the bounds in
+Three.js, so a translucent box works with both `WebGLRenderer` and
+`WebGPURenderer`.
 
-```js
-scene.userData.mutracerVolumes = [{
-  bounds: {min: [-5, 0, -5], max: [5, 8, 5]},
-  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25
-}];
+```ts
+import type { THREEVolumeOverride } from '@meimu/mutracer/three';
+
+const material = new THREE.MeshBasicMaterial({
+  color: 0xffddbb, transparent: true, opacity: 0.15, depthWrite: false
+});
+const medium: THREEVolumeOverride = {
+  density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25
+};
+material.userData.mutracerVolume = medium;
+scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
 ```
 
-To move fog with a visible `BoxGeometry` mesh, use a single `VolumeNodeMaterial`
-and set `material.userData.mutracerVolume = {density: 0.01}`. The mesh supplies
-the bounds and transform. MuTracer renders the medium without the box surface
-and does not evaluate TSL nodes.
+The mesh supplies the shape and world transform. `BoxGeometry` gives a box and
+a complete `SphereGeometry` gives an ellipsoid inscribed in its bounding box.
+Meshes that share a material share its medium.
+
+`THREEVolumeOverride` accepts the [SceneVolume fields](./api.md#scenevolume)
+except `shape`, `bounds` and `transform`. MuTracer reads only these settings,
+not the material's color, opacity or shader nodes. A `VolumeNodeMaterial` can
+serve as a WebGPU preview but still needs `mutracerVolume`. Noise stays in world
+space when the mesh moves.
+
+`THREESync` replaces `engine.scene.volumes` on every update, so describe each
+medium with a volume mesh or bounded fog. Without a Three.js scene, set
+`engine.scene.volumes` directly.
 
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
 in world coordinates. The fog color becomes the scattering albedo. `Fog`
 matches half transmission at the midpoint of near and far. `FogExp2` uses
 its density directly. Without bounds, browser conversion ignores `scene.fog`.
-These inputs add together, so describe each volume only once.
+
+Volume meshes and bounded fog add together, so describe each medium once.
+
+Conversion throws for `shape`, `bounds` or `transform` in the settings, for
+`mutracerVolume` on `mesh.userData`, and for a material that also sets
+`mutracerShadowCatcher`. `engine.update()` rejects out-of-range values.
+Conversion warns once and skips a `VolumeNodeMaterial` without
+`mutracerVolume`, a volume mesh with a material array, instancing, skinning,
+batching, other geometry or a partial sphere, and `scene.fogNode`. MuTracer's
+WebGL 2 backend ignores volumes. The [native CLI](../cli/README.md) supports
+fewer volume shapes and treats these warnings as errors.
 
 ## `userData` keys
 
@@ -232,6 +259,7 @@ Renderer-specific settings without a Three.js equivalent:
 
 | Key | On | Description |
 | --- | --- | --- |
+| `mutracerVolume` | material | Turns the mesh into a volume. See [`THREEVolumeOverride`](#volumes) for fields. |
 | `mutracerShadowCatcher: true` | material | Shadow-catcher ground |
 | `mutracerOpenPBR: { ... }` | material | OpenPBR inputs without a Three.js equivalent: `baseWeight`, `baseDiffuseRoughness`, `specularWeight`, `specularColor`, `coat*`, `fuzz*`, `thinFilm*`, `thinWalled`, `subsurface*`, `transmissionScatter*`, `transmissionDispersion*` |
 | `mutracerBevelSize` | material | Shader bevel radius |
