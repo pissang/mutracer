@@ -1,7 +1,7 @@
 import {expect, it, vi} from 'vitest';
 import * as THREE from 'three';
 import {VolumeNodeMaterial} from 'three/webgpu';
-import {color, float, Fn, uniform, vec3} from 'three/tsl';
+import {color, float, Fn, int, uniform, vec3} from 'three/tsl';
 import {Engine, type SceneVolume} from '../../src/main';
 import {THREESync, fromTHREEScene, constantScattering, type THREEVolumeOverride} from '../../src/three';
 import {SceneChangeDetector} from '../../src/renderer/sceneChangeDetector';
@@ -75,7 +75,8 @@ it('accepts only the callable float literal or an unset scattering node', () => 
   const {scene, material} = volumeBox();
   const literal = float(2);
   const callback = constantScattering(literal);
-  expect(callback()).toBe(literal);
+  const result: typeof literal = callback();
+  expect(result).toBe(literal);
   material.scatteringNode = callback;
   expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.02}]);
   Object.assign(material, {scatteringNode: undefined});
@@ -135,7 +136,9 @@ it('refuses opaque callbacks, graphs, emission and invalid coefficients without 
   const callback = vi.fn(() => float(1));
   const convert = () => fromTHREEScene(scene);
   for (const input of [callback, Fn(callback), float(1), vec3(1), color(1,1,1),
-      // @ts-expect-error Only float literals are supported, including in untyped JS.
+      // @ts-expect-error Integer literals also wrap a number but are not floats.
+      constantScattering(int(1)),
+      // @ts-expect-error A vector is not a scalar float.
       constantScattering(vec3(1)),
       // @ts-expect-error A neutral color is still a color node.
       constantScattering(color(1,1,1)),

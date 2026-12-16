@@ -1,4 +1,3 @@
-import type {THREEFloatLiteral} from './fromTHREE.js';
 import type {SceneVolume} from '../scene/SceneVolume.js';
 
 type Fog = {color: {r: number; g: number; b: number}} &
@@ -36,7 +35,13 @@ const scatteringConstant = Symbol.for('@meimu/mutracer/constantScattering');
  * float literal. Under unit white light, a value of 1
  * gives MuTracer extinction 0.01 per world unit with white, isotropic scattering.
  */
-export function constantScattering(node: THREEFloatLiteral): () => THREEFloatLiteral {
+export function constantScattering<T extends {
+  readonly isVarNode: true;
+  readonly intent: boolean;
+  readonly node: {readonly isConstNode: true; readonly value: number};
+  // r185 types distinguish float from int with this type-only tag.
+  readonly __TypeScript_NODE_TYPE__?: 'float';
+}>(node: T): () => T {
   return Object.defineProperty(() => node, scatteringConstant, {value: node});
 }
 
