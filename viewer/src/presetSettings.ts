@@ -4,7 +4,7 @@ export const STAGE_FIELDS=['lighting','envId','envRotation','background'] as con
 export type PresetStage=Pick<Settings,typeof STAGE_FIELDS[number]>;
 type PresetFields=Pick<Settings,'groundShadow'|'caustics'|'causticLightTracing'|'causticPhotonMapping'|'bounces'>;
 /** Display settings stay the viewer's own unless an example stores a look. */
-const DISPLAY_FIELDS=['toneMapping','exposure','bloomIntensity','bloomThreshold','bloomRadius'] as const;
+const DISPLAY_FIELDS=['toneMapping','agxContrast','exposure','bloomIntensity','bloomThreshold','bloomRadius'] as const;
 export type PresetRenderSettings=PresetFields&Pick<Settings,typeof DISPLAY_FIELDS[number]>;
 /**
  * Settings applied when a scene loads.

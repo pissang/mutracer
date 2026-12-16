@@ -13,6 +13,7 @@ import { createMaterialShapes, createShaderBall } from './shaderBall';
 export { isHDRFile, isModelFile, readDroppedItems, toPathedFiles, type PathedFile } from './droppedFiles';
 
 export interface LoadedModel {
+  shot?: import("./shotModule").ShotRuntime;
   name: string;
   /** Exact imported world-space grounding offset when vertex data stays native. */
   groundOffset?: [number,number,number];
@@ -42,7 +43,7 @@ export type ModelBackend = 'webgpu' | 'webgl' | (() => Promise<'webgpu' | 'webgl
 export type LoadProgress = (stage: 'download' | 'parse', loaded?: number, total?: number) => void;
 
 let draco: DRACOLoader | undefined;
-function createLoader(manager?: THREE.LoadingManager) {
+export function createLoader(manager?: THREE.LoadingManager) {
   const loader = new GLTFLoader(manager);
   // three's DRACOLoader defaults to its bundled decoder, fetched only for Draco files.
   draco ??= new DRACOLoader();

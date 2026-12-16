@@ -119,7 +119,7 @@ export function Viewport() {
  */
 function FocusFrame() {
   const area = useViewer((s) => s.focusArea);
-  const visible = useViewer((s) => s.ui.focusFrame && s.settings.fStop > 0 && s.settings.autoFocus &&
+  const visible = useViewer((s) => s.animation?.kind !== 'shot' && s.ui.focusFrame && s.settings.fStop > 0 && s.settings.autoFocus &&
     !(s.settings.cameraIndex < 0 && s.settings.projection === 'orthographic'));
   const frameRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointerId: number; offsetX: number; offsetY: number } | null>(null);

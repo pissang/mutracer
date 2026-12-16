@@ -5,6 +5,7 @@ import { Hint, Scrub, Section, Segmented, Select, Switch } from '../ui/controls'
 
 export function CameraPanel() {
   const s = useViewer((state) => state.settings);
+  const shot = useViewer(s => s.animation?.kind === 'shot');
   const orbit = s.cameraIndex < 0;
   const orthographic = orbit && s.projection === 'orthographic';
   return (
@@ -25,19 +26,19 @@ export function CameraPanel() {
           <span className="field-label">Auto-rotate</span>
         </Switch>
         <button className="btn btn--wide" onClick={() => getEngine()?.fit()}>
-          <Maximize size={15} />Fit to model<kbd>F</kbd>
+          <Maximize size={15} />{shot ? "Reset view" : "Fit to model"}<kbd>F</kbd>
         </button>
         {!orbit && <Hint>Drag, pan or zoom to continue from this camera in Orbit.</Hint>}
       </Section>
 
-      <Section
+      {!shot && <Section
         title="Depth of field"
         icon={<Crosshair size={14} />}
         actions={<Switch label="Depth of field" checked={s.fStop > 0} disabled={orthographic} onChange={(on) => setSettings({ fStop: on ? DEFAULT_F_STOP : 0 })} />}
       >
         {orthographic && <Hint>Orthographic views have no depth of field.</Hint>}
         {s.fStop > 0 && !orthographic && <DepthOfField />}
-      </Section>
+      </Section>}
     </>
   );
 }

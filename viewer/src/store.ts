@@ -245,6 +245,7 @@ export interface LoadingState {
 }
 
 export interface AnimationState {
+  kind: "clip" | "shot";
   clips: string[];
   clip: number;
   playing: boolean;
