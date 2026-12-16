@@ -45,3 +45,21 @@ it('compacts active boxes and preserves their parameters across target edits', (
     expect(Array.from(records.subarray(start, start + 8))).toEqual([.5,.75,1,Math.fround(g), density,0,-4,0]);
   }
 });
+
+it('rejects unknown shapes, nonzero reserved words and truncated tables before skipping disabled media', () => {
+  const words = new Uint32Array(HEADER.WORDS + VOLUME_TABLE.WORDS);
+  words[HEADER.VOLUMES] = HEADER.WORDS;
+  words[HEADER.WORDS + VOLUME_TABLE.COUNT] = 2;
+  const second = HEADER.WORDS + VOLUME_TABLE.DATA + VOLUME.WORDS;
+  const values = new Float32Array(words.buffer);
+  expect(readVolumes(words, values)).toEqual([]);
+  expect(() => readVolumes(words.subarray(0, -1), values)).toThrow(/table/);
+  words[second + VOLUME.SHAPE] = 2;
+  expect(() => readVolumes(words, values)).toThrow(/shape/);
+  words[second + VOLUME.SHAPE] = 0;
+  for (let j = VOLUME.RESERVED; j < VOLUME.WORDS; j++) {
+    words[second + j] = 1;
+    expect(() => readVolumes(words, values)).toThrow(/reserved/i);
+    words[second + j] = 0;
+  }
+});

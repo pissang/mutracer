@@ -1,5 +1,5 @@
 use super::{Result, Scene, h, invalid};
-use crate::layout::{volume as v, volume_table as table};
+use crate::layout::{volume as v, volume_shape as shape, volume_table as table};
 
 const LIMIT: usize = (table::WORDS - table::DATA) / v::WORDS;
 
@@ -20,12 +20,13 @@ fn white() -> [f32; 3] {
 /// The shape inside the local bounds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[repr(u32)]
 pub enum VolumeShape {
     /// Fill the bounds (default).
     #[default]
-    Box,
+    Box = shape::BOX as u32,
     /// Ellipsoid inscribed in the bounds.
-    Ellipsoid,
+    Ellipsoid = shape::ELLIPSOID as u32,
 }
 
 /// World-space density modulation. Use `new` for default values.
@@ -229,7 +230,7 @@ impl Scene {
             }
             words[base + v::DENSITY] = b.density.to_bits();
             words[base + v::ANISOTROPY] = b.anisotropy.to_bits();
-            words[base + v::ELLIPSOID] = (b.shape == VolumeShape::Ellipsoid) as u32;
+            words[base + v::SHAPE] = b.shape as u32;
             words[base + v::HEIGHT_FALLOFF] = b.height_falloff.to_bits();
             words[base + v::EDGE_FADE] = b.edge_fade.to_bits();
             if let Some(m) = b.transform {
@@ -278,10 +279,13 @@ pub(crate) fn validate_table(words: &[u8]) -> Result<()> {
             1 => Ok(true),
             _ => Err(invalid("Invalid volume flag or nonzero disabled field")),
         };
+        if (v::RESERVED..v::WORDS).any(|j| read(base + j) != 0) {
+            return Err(invalid("Reserved volume words must be zero"));
+        }
         SceneVolume {
-            shape: match read(base + v::ELLIPSOID) {
-                0 => VolumeShape::Box,
-                1 => VolumeShape::Ellipsoid,
+            shape: match read(base + v::SHAPE) as usize {
+                shape::BOX => VolumeShape::Box,
+                shape::ELLIPSOID => VolumeShape::Ellipsoid,
                 _ => return Err(invalid("Invalid volume shape")),
             },
             transform: enabled(v::HAS_TRANSFORM, v::TRANSFORM, v::HEIGHT_FALLOFF)?
@@ -290,7 +294,7 @@ pub(crate) fn validate_table(words: &[u8]) -> Result<()> {
             base_height: enabled(v::HAS_BASE_HEIGHT, v::BASE_HEIGHT, v::EDGE_FADE)?
                 .then(|| value(v::BASE_HEIGHT)),
             edge_fade: value(v::EDGE_FADE),
-            noise: enabled(v::HAS_NOISE, v::SIZE, v::WORDS)?.then(|| SceneVolumeNoise {
+            noise: enabled(v::HAS_NOISE, v::SIZE, v::RESERVED)?.then(|| SceneVolumeNoise {
                 size: vec(v::SIZE),
                 octaves: read(base + v::OCTAVES),
                 coverage: value(v::COVERAGE),
@@ -374,7 +378,7 @@ mod tests {
             (h::VOLUMES, u32::MAX),
             (at, 0),
             (at, LIMIT as u32 + 1),
-            (at + table::DATA + v::ELLIPSOID, 2),
+            (at + table::DATA + v::SHAPE, 2),
             (at + table::DATA + v::HAS_TRANSFORM, 1),
             (at + table::DATA + v::HAS_BASE_HEIGHT, 2),
             (at + table::DATA + v::EDGE_FADE, 1.1f32.to_bits()),
@@ -386,6 +390,25 @@ mod tests {
             let mut invalid = bytes.to_vec();
             invalid[word * 4..word * 4 + 4].copy_from_slice(&bits.to_le_bytes());
             assert!(Scene::validate_descriptor(&invalid).is_err());
+        }
+        let mut volumes = [fog(0.2); LIMIT];
+        let last = &mut volumes[LIMIT - 1];
+        last.shape = VolumeShape::Ellipsoid;
+        last.noise = Some(SceneVolumeNoise::new([2.; 3]));
+        s.set_volumes(&volumes).unwrap();
+        let encoded = s.descriptor().unwrap();
+        Scene::validate_descriptor(&encoded).unwrap();
+        let words: Vec<u32> = bytemuck::pod_collect_to_vec(&encoded);
+        let first = words[h::VOLUMES] as usize + table::DATA;
+        let last = first + (LIMIT - 1) * v::WORDS;
+        assert_eq!(words[first + v::SHAPE], shape::BOX as u32);
+        assert_eq!(words[last + v::SHAPE], shape::ELLIPSOID as u32);
+        for base in [first, last] {
+            for j in v::RESERVED..v::WORDS {
+                let mut dirty = words.clone();
+                dirty[base + j] = 1;
+                assert!(Scene::validate_descriptor(bytemuck::cast_slice(&dirty)).is_err());
+            }
         }
         let mut legacy = bytes.to_vec();
         legacy[0..4].copy_from_slice(&8u32.to_le_bytes());

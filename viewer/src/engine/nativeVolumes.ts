@@ -1,4 +1,4 @@
-import {VOLUME as V, VOLUME_TABLE as T} from '../../../native/src/layout';
+import {VOLUME as V, VOLUME_SHAPE as Shape, VOLUME_TABLE as T} from '../../../native/src/layout';
 import type {SceneVolume} from '../../../src/scene/SceneVolume';
 import {normalizeVolumeNoise, packVolumes} from '../../../src/renderer/volumeData';
 
@@ -16,7 +16,7 @@ export function encodeNativeVolumes(volumes?: readonly SceneVolume[]) {
         floats.set(volume.color ?? [1, 1, 1], at + V.COLOR);
         floats[at + V.DENSITY] = volume.density;
         floats[at + V.ANISOTROPY] = volume.anisotropy ?? 0;
-        words[at + V.ELLIPSOID] = Number(volume.shape === 'ellipsoid');
+        words[at + V.SHAPE] = volume.shape === 'ellipsoid' ? Shape.ELLIPSOID : Shape.BOX;
         if (volume.transform) {
             words[at + V.HAS_TRANSFORM] = 1;
             floats.set(volume.transform, at + V.TRANSFORM);

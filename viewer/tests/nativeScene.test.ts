@@ -217,7 +217,7 @@ describe('native scene descriptor boundary', () => {
 it('round trips analytic and modulated media through the native descriptor', async () => {
     const {readVolumes, sceneTraceUniform} = await import('../../native/src/volumes');
     const {packVolumes} = await import('../../src/renderer/volumeData');
-    const {RAY_UNIFORM} = await import('../../native/src/layout');
+    const {RAY_UNIFORM, VOLUME, VOLUME_TABLE, VOLUME_SHAPE} = await import('../../native/src/layout');
     const volume: import('../../src/main').SceneVolume = {
         bounds: {min: [-2,0,-1], max: [2,3,1]}, density: .125, color: [1,.5,0], anisotropy: -.999
     };
@@ -231,6 +231,13 @@ it('round trips analytic and modulated media through the native descriptor', asy
     const scene = {meshes: [], lights: [], volumes};
     const words = await encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8]);
     expect(words[H.VERSION]).toBe(9);
+    const first = words[H.VOLUMES] + VOLUME_TABLE.DATA;
+    expect(words[first + VOLUME.SHAPE]).toBe(VOLUME_SHAPE.BOX);
+    expect(words[first + VOLUME.WORDS + VOLUME.SHAPE]).toBe(VOLUME_SHAPE.ELLIPSOID);
+    for (let i = 0; i < volumes.length; i++) {
+        const at = first + i * VOLUME.WORDS;
+        expect([...words.subarray(at + VOLUME.RESERVED, at + VOLUME.WORDS)]).toEqual([0, 0, 0, 0]);
+    }
     const decoded = readVolumes(words, new Float32Array(words.buffer));
     const flags = {};
     const rt = sceneTraceUniform(decoded, flags);

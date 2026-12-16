@@ -50,27 +50,28 @@ typedef struct mt_scene_header_v4 {
   uint32_t reserved_end[3];
 } mt_scene_header_v4;
 
-/* All values finite. Overlapping volumes add extinction. Fog attenuates
+/* All values finite. Set has_* flags to 0 or 1 and zero the fields of disabled options.
+ * Overlapping volumes add extinction. Fog attenuates
  * surface caustics and requires zero radiance cache samples. */
 typedef struct mt_volume {
   float min[3], max[3]; /* Local bounds, min < max on each axis. */
   float color[3]; /* Single-scattering albedo in [0,1]. */
   float density; /* Extinction per world unit, nonnegative. Zero disables the volume. */
   float anisotropy; /* Henyey–Greenstein g in [-0.999,0.999], 0 for isotropic. */
-  uint32_t ellipsoid; /* 0 box, 1 inscribed ellipsoid. All has_* flags must be 0 or 1.
-   * Zero the fields of each disabled option. */
+  uint32_t shape; /* MT_VOLUME_SHAPE_BOX or MT_VOLUME_SHAPE_ELLIPSOID (inscribed in bounds). */
   uint32_t has_transform;
   float transform[16]; /* Invertible affine column-major local-to-world matrix. Omitted means identity. */
   float height_falloff; /* Nonnegative exponential decay per unit along world +Y. */
   uint32_t has_base_height;
   float base_height; /* World Y at the specified density. Omitted means the shape's lowest world Y. */
   float edge_fade; /* Inward fraction of radius or half-extent in [0,1]. */
-  uint32_t has_noise; /* 1 requires all noise fields below. */
+  uint32_t has_noise; /* 1 requires all noise fields from size through warp. */
   float size[3]; /* Positive largest feature sizes in world units. */
   uint32_t octaves; /* 1..6 layers. */
   float coverage, softness; /* Filled fraction and transition width, both in [0,1]. */
   float offset[3]; /* World-space noise offset. */
   float warp; /* Nonnegative distortion in multiples of size. */
+  uint32_t reserved[MT_VOLUME_WORDS - MT_VOLUME_RESERVED]; /* Must be zero. */
 } mt_volume;
 #define MT_MAX_VOLUMES ((MT_VOLUME_TABLE_WORDS - MT_VOLUME_TABLE_DATA) / MT_VOLUME_WORDS)
 typedef struct mt_volume_table {
@@ -168,7 +169,12 @@ MT_SCENE_ASSERT(header_size, sizeof(mt_scene_header_v4) == MT_HEADER_WORDS * MT_
 MT_SCENE_ASSERT(header_background, MT_SCENE_FIELD(mt_scene_header_v4, background_color, MT_HEADER_BACKGROUND_COLOR));
 MT_SCENE_ASSERT(header_volumes, MT_SCENE_FIELD(mt_scene_header_v4, volumes_offset, MT_HEADER_VOLUMES));
 MT_SCENE_ASSERT(volume_size, sizeof(mt_volume) == MT_VOLUME_WORDS * MT_WORD_BYTES);
-MT_SCENE_ASSERT(volume_ellipsoid, MT_SCENE_FIELD(mt_volume, ellipsoid, MT_VOLUME_ELLIPSOID));
+MT_SCENE_ASSERT(volume_min, MT_SCENE_FIELD(mt_volume, min, MT_VOLUME_MIN));
+MT_SCENE_ASSERT(volume_max, MT_SCENE_FIELD(mt_volume, max, MT_VOLUME_MAX));
+MT_SCENE_ASSERT(volume_color, MT_SCENE_FIELD(mt_volume, color, MT_VOLUME_COLOR));
+MT_SCENE_ASSERT(volume_density, MT_SCENE_FIELD(mt_volume, density, MT_VOLUME_DENSITY));
+MT_SCENE_ASSERT(volume_anisotropy, MT_SCENE_FIELD(mt_volume, anisotropy, MT_VOLUME_ANISOTROPY));
+MT_SCENE_ASSERT(volume_shape, MT_SCENE_FIELD(mt_volume, shape, MT_VOLUME_SHAPE));
 MT_SCENE_ASSERT(volume_has_transform, MT_SCENE_FIELD(mt_volume, has_transform, MT_VOLUME_HAS_TRANSFORM));
 MT_SCENE_ASSERT(volume_transform, MT_SCENE_FIELD(mt_volume, transform, MT_VOLUME_TRANSFORM));
 MT_SCENE_ASSERT(volume_height_falloff, MT_SCENE_FIELD(mt_volume, height_falloff, MT_VOLUME_HEIGHT_FALLOFF));
@@ -182,6 +188,9 @@ MT_SCENE_ASSERT(volume_coverage, MT_SCENE_FIELD(mt_volume, coverage, MT_VOLUME_C
 MT_SCENE_ASSERT(volume_softness, MT_SCENE_FIELD(mt_volume, softness, MT_VOLUME_SOFTNESS));
 MT_SCENE_ASSERT(volume_offset, MT_SCENE_FIELD(mt_volume, offset, MT_VOLUME_OFFSET));
 MT_SCENE_ASSERT(volume_warp, MT_SCENE_FIELD(mt_volume, warp, MT_VOLUME_WARP));
+MT_SCENE_ASSERT(volume_reserved, MT_SCENE_FIELD(mt_volume, reserved, MT_VOLUME_RESERVED));
+MT_SCENE_ASSERT(volume_table_count, MT_SCENE_FIELD(mt_volume_table, count, MT_VOLUME_TABLE_COUNT));
+MT_SCENE_ASSERT(volume_table_data, MT_SCENE_FIELD(mt_volume_table, boxes, MT_VOLUME_TABLE_DATA));
 MT_SCENE_ASSERT(volume_table_size, sizeof(mt_volume_table) == MT_VOLUME_TABLE_WORDS * MT_WORD_BYTES);
 MT_SCENE_ASSERT(header_batch, MT_SCENE_FIELD(mt_scene_header_v4, batch_offset, MT_HEADER_BATCH_OFFSET));
 MT_SCENE_ASSERT(geometry_size, sizeof(mt_geometry_v4) == MT_GEOMETRY_WORDS * MT_WORD_BYTES);

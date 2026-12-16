@@ -101,9 +101,11 @@ the rules the validator enforces.
   All values are finite, height is positive and radius exceeds height. Projection
   changes camera-ray backgrounds without changing the environment lighting.
 - `volumes_offset` is 0 for clear air or points to an `mt_volume_table`
-  with a count from 1 to 8 followed by eight 44-word `mt_volume` records.
-  Zero unused records and the payload of each disabled option.
-  Use 0 or 1 for `ellipsoid`, `has_transform`, `has_base_height` and `has_noise`.
+  with a count from 1 to 8 followed by eight 48-word `mt_volume` records.
+  Set `shape` to `MT_VOLUME_SHAPE_BOX` (0) or `MT_VOLUME_SHAPE_ELLIPSOID` (1).
+  Use 0 or 1 for `has_transform`, `has_base_height` and `has_noise`.
+  Zero the last four words of each record, all unused records and the
+  payload of each disabled option.
   Local bounds must have positive extent on each axis. The transformed
   center, inverse half-extent map and base height must fit float32.
   See [the C fields and ranges](../include/mutracer-scene.h) and

@@ -59,7 +59,7 @@ pub mod volume {
     pub const COLOR: usize = 6;
     pub const DENSITY: usize = 9;
     pub const ANISOTROPY: usize = 10;
-    pub const ELLIPSOID: usize = 11;
+    pub const SHAPE: usize = 11;
     pub const HAS_TRANSFORM: usize = 12;
     pub const TRANSFORM: usize = 13;
     pub const HEIGHT_FALLOFF: usize = 29;
@@ -73,12 +73,13 @@ pub mod volume {
     pub const SOFTNESS: usize = 39;
     pub const OFFSET: usize = 40;
     pub const WARP: usize = 43;
-    pub const WORDS: usize = 44;
+    pub const RESERVED: usize = 44;
+    pub const WORDS: usize = 48;
 }
 pub mod volume_table {
     pub const COUNT: usize = 0;
     pub const DATA: usize = 1;
-    pub const WORDS: usize = 353;
+    pub const WORDS: usize = 385;
 }
 pub mod geometry {
     pub const VERTEX_COUNT: usize = 0;
@@ -268,6 +269,10 @@ pub mod packet_entry {
     pub const FORMAT: usize = 6;
     pub const BYTE_OFFSET: usize = 7;
     pub const WORDS: usize = 8;
+}
+pub mod volume_shape {
+    pub const BOX: usize = 0;
+    pub const ELLIPSOID: usize = 1;
 }
 pub mod version {
     pub const SCENE: usize = 9;

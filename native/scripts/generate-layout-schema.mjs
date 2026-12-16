@@ -18,7 +18,7 @@ const continuation={TARGET_PACKET:5, BOX:64, COMPACT:128, COUNT:256, SURFACE:512
   STRIDE:queue.CONTINUATION_BYTES, HEADER:queue.CONTINUATION_HEADER_BYTES, DEFAULT_MIB:queue.defaultMiB,
   CAPACITY:queue.continuationCapacity, EDGE:Number(dimensions[1]), GUARDED_HEIGHT:Number(dimensions[2])};
 const errors=JSON.parse(readFileSync(resolve(root,'native/schemas/scene-error-schema.json'),'utf8'));
-const groups={ERROR_PACKET:errors.packet,ERROR_CODE:errors.codes,...schema.sceneRecords(), VERSION:schema.protocolVersions, RESOURCE:schema.resourceIds, SAMPLER:schema.samplerIds, KIND:schema.packetKinds, FORMAT:schema.textureFormats,
+const groups={ERROR_PACKET:errors.packet,ERROR_CODE:errors.codes,...schema.sceneRecords(), VOLUME_SHAPE:schema.volumeShapes, VERSION:schema.protocolVersions, RESOURCE:schema.resourceIds, SAMPLER:schema.samplerIds, KIND:schema.packetKinds, FORMAT:schema.textureFormats,
   RAY_UNIFORM:schema.rayTraceUniformOffsets(), UNIFORM_SIZE:schema.uniformSizes, HWRT_BINDING:schema.hwrtBindings, RADIANCE_CACHE:schema.radianceCacheLayout,
   CONTINUATION:continuation, GROUP:Object.fromEntries(schema.bindGroups.map((g,i)=>[g.name,i]))};
 for(const group of schema.bindGroups)groups[group.name+'_BINDING']=Object.fromEntries(group.bindings.map(b=>[b.name,b.layout.binding]));
@@ -76,7 +76,7 @@ save('native/host/src/layout.rs',`// ${banner}\npub const WORD_BYTES: usize = ${
 // resource IDs and shader layouts stay in the internal header.
 const records=schema.sceneRecords();
 const publicGroups={...Object.fromEntries(['HEADER','VOLUME','VOLUME_TABLE','GEOMETRY','MESH','MATERIAL','TEXTURE','LIGHT','CAMERA','BATCH','EXTENSION','GRAPH'].map(n=>[n,records[n]])),
-  VERSION:{SCENE:schema.protocolVersions.SCENE}};
+  VOLUME_SHAPE:schema.volumeShapes, VERSION:{SCENE:schema.protocolVersions.SCENE}};
 const defines=g=>Object.entries(g).map(([name,fields])=>Object.entries(fields).map(([field,value])=>`#define MT_${name}_${field} ${value}u`).join('\n')).join('\n');
 const internalGroups=Object.fromEntries(Object.entries(groups).map(([name,fields])=>[name,Object.fromEntries(Object.entries(fields)
   .filter(([field])=>!(publicGroups[name]&&field in publicGroups[name])))]).filter(([,fields])=>Object.keys(fields).length));

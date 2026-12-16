@@ -59,7 +59,7 @@ export const VOLUME = {
   "COLOR": 6,
   "DENSITY": 9,
   "ANISOTROPY": 10,
-  "ELLIPSOID": 11,
+  "SHAPE": 11,
   "HAS_TRANSFORM": 12,
   "TRANSFORM": 13,
   "HEIGHT_FALLOFF": 29,
@@ -73,12 +73,13 @@ export const VOLUME = {
   "SOFTNESS": 39,
   "OFFSET": 40,
   "WARP": 43,
-  "WORDS": 44
+  "RESERVED": 44,
+  "WORDS": 48
 } as const;
 export const VOLUME_TABLE = {
   "COUNT": 0,
   "DATA": 1,
-  "WORDS": 353
+  "WORDS": 385
 } as const;
 export const GEOMETRY = {
   "VERTEX_COUNT": 0,
@@ -268,6 +269,10 @@ export const PACKET_ENTRY = {
   "FORMAT": 6,
   "BYTE_OFFSET": 7,
   "WORDS": 8
+} as const;
+export const VOLUME_SHAPE = {
+  "BOX": 0,
+  "ELLIPSOID": 1
 } as const;
 export const VERSION = {
   "SCENE": 9,
