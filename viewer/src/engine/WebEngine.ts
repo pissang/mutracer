@@ -240,9 +240,6 @@ export class WebEngine implements ViewerEngine {
     const owner = this;
     this.viewSync = new class extends Sync {
       update() {
-        // THREESync has just rebuilt mesh volumes and fog for this frame.
-        const volumes = owner.model?.sketch?.scene.userData.mutracerVolumes;
-        if (volumes && this.engine.scene) this.engine.scene.volumes = [...this.engine.scene.volumes ?? [], ...volumes];
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
       }
       get active() { return !!get().animation?.playing || !!owner.model?.sketch?.behavior.active || owner.pull !== null; }

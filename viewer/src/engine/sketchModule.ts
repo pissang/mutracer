@@ -1,6 +1,7 @@
 import nativeSketches from './nativeSketches.json';
 import { SketchBehavior, type Behavior } from './sketchBehavior';
 import { sketchBase } from './publicModelPresets';
+import { validateSketchVolumes } from '../../../src/util/threeVolumes';
 import type { Controls } from '../../../src/util/sketchControls';
 import { SketchControls } from './sketchControls';
 import type { AnimationState } from '../store';
@@ -161,6 +162,7 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
     }
   };
   sketch.evaluate(0);
+  validateSketchVolumes(scene);
   return { name, root: scene, animations: [], sketch, revoke() { controls.notify = undefined; } };
 }
 

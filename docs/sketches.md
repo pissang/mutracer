@@ -16,10 +16,9 @@ in the first comment. Supply the camera, illumination and any background,
 ground or fog the scene needs. The viewer keeps the authored coordinates
 and focus. An unlit scene can appear black.
 
-For fog, use [Three.js volumes](threejs.md#volumes). In either viewer you can
-also assign an array of [SceneVolume descriptors](api.md#scenevolume) to
-`scene.userData.mutracerVolumes`. WebGL 2 ignores volumes. Scenes with
-volumes render without the radiance cache.
+Both viewers and the CLI accept [Three.js volumes](threejs.md#volumes),
+including `scene.userData.mutracerVolumes`. Invalid descriptors stop the sketch
+from loading. WebGL 2 ignores volumes. Active fog disables the radiance cache.
 
 ```js
 // Y up, metres

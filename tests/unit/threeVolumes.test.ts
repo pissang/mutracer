@@ -256,3 +256,27 @@ it('fits ellipsoids to local sphere bounds and retains the full world transform'
   expect(result.volumes).toEqual([{shape:'ellipsoid', density:.3, transform:mesh.matrixWorld.toArray(),
     bounds:{min:local.min.toArray(), max:local.max.toArray()}}]);
 });
+
+it('combines scene volumes with fog and meshes on each sync without modifying the source list', () => {
+  const {scene, material} = volumeBox();
+  material.userData.mutracerVolume = {density:.4};
+  scene.fog = new THREE.FogExp2(0, .25);
+  scene.userData.mutracerFogBounds = bounds;
+  const authored = Object.freeze([{bounds, density:.1}]);
+  scene.userData.mutracerVolumes = authored;
+  const expected = [authored[0], {bounds, density:.4}, {bounds, density:.25, color:[0,0,0]}];
+  expect(fromTHREEScene(scene).volumes).toEqual(expect.arrayContaining(expected));
+  const engine = new Engine({canvas: {width:1, height:1} as HTMLCanvasElement});
+  const sync = new THREESync(engine, {scene});
+  for (let i = 0; i < 2; i++) {
+    sync.update();
+    expect(engine.scene!.volumes).toHaveLength(3);
+    expect(engine.scene!.volumes).toEqual(expect.arrayContaining(expected));
+  }
+  scene.userData.mutracerVolumes = [{bounds, density:.9}];
+  sync.update();
+  expect(engine.scene!.volumes).toContainEqual({bounds, density:.9});
+  delete scene.userData.mutracerVolumes;
+  sync.update();
+  expect(engine.scene!.volumes).toHaveLength(2);
+});

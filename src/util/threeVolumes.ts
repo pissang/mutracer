@@ -1,3 +1,4 @@
+import {packVolumes} from '../renderer/volumeData.js';
 import type {SceneVolume} from '../scene/SceneVolume.js';
 
 type Fog = {color: {r: number; g: number; b: number}} &
@@ -89,11 +90,30 @@ function placedMedium<M extends Matrix>(mesh: VolumeMesh<M>, medium: THREEVolume
   return {...medium, bounds: bounds(box)};
 }
 
+function authoredVolumes(scene: {userData: Record<string, unknown>}): SceneVolume[] | undefined {
+  const volumes = scene.userData.mutracerVolumes;
+  if (volumes !== undefined && !Array.isArray(volumes))
+    throw new TypeError('scene.userData.mutracerVolumes must be an array of SceneVolume objects.');
+  return volumes;
+}
+
+export function validateSketchVolumes(scene: {userData: Record<string, unknown>}) {
+  const volumes = authoredVolumes(scene);
+  if (!volumes) return;
+  try {
+    packVolumes(volumes);
+  } catch (error) {
+    throw new Error(`scene.userData.mutracerVolumes: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
 export function threeVolumes(scene: {fog: Fog | null; fogNode?: unknown; userData: Record<string, unknown>},
     warned: WeakSet<object>): SceneVolume[] {
   if (scene.fogNode != null) warnOnce(warned, scene, scene, 'Skipping unsupported scene.fogNode.');
   const bounds = scene.userData.mutracerFogBounds;
-  return scene.fog && bounds ? [fogBox(scene.fog, bounds as SceneVolume['bounds'])] : [];
+  const volumes = authoredVolumes(scene)?.slice() ?? [];
+  if (scene.fog && bounds) volumes.push(fogBox(scene.fog, bounds as SceneVolume['bounds']));
+  return volumes;
 }
 
 function checkVolumeMaterial(m: Material) {

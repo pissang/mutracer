@@ -7,6 +7,7 @@ import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import * as THREE from 'three';
 import * as mutracer from '../../src/main.ts';
+import {validateSketchVolumes} from '../../src/util/threeVolumes.ts';
 import {THREESync, fromTHREECamera} from '../../src/three.ts';
 import {CAMERA as C, HEADER as H, WORD_BYTES} from '../../native/src/layout.ts';
 import {NativeSceneEncoder} from '../../viewer/src/engine/nativeScene.ts';
@@ -327,6 +328,7 @@ async function prepare(module, url, worker, settings, defaults) {
   if (!(threeScene && threeCamera || nativeScene && (threeCamera || camera instanceof mutracer.Camera))) {
     throw new Error('setup must return a Three.js Scene and camera, or a MuTracer scene with a Three.js or MuTracer camera.');
   }
+  if (threeScene) validateSketchVolumes(scene);
   const sink = {};
   const legacy = new WeakMap();
   const applyMaterialX = createMaterialXBinding();

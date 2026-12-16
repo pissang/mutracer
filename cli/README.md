@@ -30,9 +30,9 @@ same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`
 with a MuTracer or Three.js camera.
 
-For [Three.js fog](../docs/threejs.md#volumes), set
-`material.userData.mutracerVolume` on a box or complete sphere. The mesh
-supplies the shape and world transform. A Three.js `scene.fog` requires
+For [Three.js fog](../docs/threejs.md#volumes), assign volume descriptors to
+`scene.userData.mutracerVolumes` or set `material.userData.mutracerVolume`
+on a box or complete sphere. A Three.js `scene.fog` requires
 `scene.userData.mutracerFogBounds`. The CLI treats conversion warnings as
 errors, including a `VolumeNodeMaterial` without `mutracerVolume` or a
 `scene.fogNode`.

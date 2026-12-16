@@ -233,18 +233,20 @@ not the material's color, opacity or shader nodes. A `VolumeNodeMaterial` can
 serve as a WebGPU preview but still needs `mutracerVolume`. Noise stays in world
 space when the mesh moves.
 
-`THREESync` replaces `engine.scene.volumes` on every update, so describe each
-medium with a volume mesh or bounded fog. Without a Three.js scene, set
-`engine.scene.volumes` directly.
+To define volumes without meshes, assign an array of
+[SceneVolume descriptors](api.md#scenevolume) to `scene.userData.mutracerVolumes`.
+`THREESync` replaces `engine.scene.volumes` on every update. Without a Three.js
+scene, set `engine.scene.volumes` directly.
 
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
 in world coordinates. The fog color becomes the scattering albedo. `Fog`
 matches half transmission at the midpoint of near and far. `FogExp2` uses
 its density directly. Without bounds, browser conversion ignores `scene.fog`.
 
-Volume meshes and bounded fog add together, so describe each medium once.
+Scene descriptors, volume meshes and bounded fog share a limit of eight
+volumes. Overlapping volumes add together, so describe each medium once.
 
-Conversion throws for `shape`, `bounds` or `transform` in the settings, for
+Conversion throws for `shape`, `bounds` or `transform` in a material override, for
 `mutracerVolume` on `mesh.userData`, and for a material that also sets
 `mutracerShadowCatcher`. `engine.update()` rejects out-of-range values.
 Conversion warns once and skips a `VolumeNodeMaterial` without
@@ -259,6 +261,8 @@ Renderer-specific settings without a Three.js equivalent:
 
 | Key | On | Description |
 | --- | --- | --- |
+| `mutracerVolumes` | scene | [Volumes](#volumes) defined without meshes |
+| `mutracerFogBounds` | scene | World-space bounds for [Three.js fog](#volumes) |
 | `mutracerVolume` | material | Turns the mesh into a volume. See [`THREEVolumeOverride`](#volumes) for fields. |
 | `mutracerShadowCatcher: true` | material | Shadow-catcher ground |
 | `mutracerOpenPBR: { ... }` | material | OpenPBR inputs without a Three.js equivalent: `baseWeight`, `baseDiffuseRoughness`, `specularWeight`, `specularColor`, `coat*`, `fuzz*`, `thinFilm*`, `thinWalled`, `subsurface*`, `transmissionScatter*`, `transmissionDispersion*` |

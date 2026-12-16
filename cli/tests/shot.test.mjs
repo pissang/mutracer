@@ -87,11 +87,23 @@ test('Three.js volumes render through the worker and conversion warnings remain 
       ['fog.material = [material];', /Mist.*MuTracer: .*multiple materials/],
       ['fog.geometry = new THREE.PlaneGeometry();', /Mist.*MuTracer: .*BoxGeometry/],
       ['fog.geometry = new THREE.SphereGeometry(1, 8, 4, 0, Math.PI);', /Mist.*MuTracer: .*complete SphereGeometry/],
+      ['scene.userData.mutracerVolumes = [{density:-1}];', /mutracerVolumes.*density/],
       ['scene.fogNode = node;', /Scene.*MuTracer: .*fogNode/],
     ]) {
       await shot(edit);
       await assert.rejects(validate(file), error);
     }
+    const renderFog = async edit => {
+      await shot(edit + 'scene.background = new THREE.Color(.5,.6,.7);');
+      const output = join(dir, 'fog.png');
+      await run(process.execPath, [binary, 'still', file, '-o', output]);
+      return readFile(output);
+    };
+    const mesh = await renderFog('');
+    const clear = await renderFog('fog.visible = false;');
+    const direct = await renderFog('fog.visible = false; scene.userData.mutracerVolumes = [{density:.2,bounds:{min:[-.5,-.5,-.5],max:[.5,.5,.5]}}];');
+    assert.notDeepEqual(direct, clear);
+    assert.deepEqual(direct, mesh);
     for (const [name, edit] of [
       ['rotated', 'fog.rotation.y = .5;'],
       ['sphere', 'fog.geometry = new THREE.SphereGeometry();'],
@@ -301,7 +313,7 @@ test('every CLI frame gets fresh numeric control defaults without running behavi
     await shot('B');
     assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
     await shot('C');
-    await assert.rejects(validate(file), /Invalid shot control: view/);
+    await assert.rejects(validate(file), /Invalid sketch control: view/);
   } finally {
     await rm(dir,{recursive:true,force:true});
   }

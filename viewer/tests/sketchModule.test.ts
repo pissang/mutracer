@@ -15,6 +15,19 @@ const view = { type: 'choice', label: 'View', options: ['A', 'B'], default: 'B',
 const choice = { ...view, options: [...view.options] };
 
 describe('sketch loading', () => {
+  it('validates authored volumes after the initial frame, before returning a sketch', async () => {
+    const bounds = { min: [-1,-1,-1], max: [1,1,1] };
+    const open = (volumes: unknown) => setupSketch({ output, setup, frame({ scene }) {
+      scene.userData.mutracerVolumes = volumes;
+    } }, 'fog', load);
+    await expect(open(null)).rejects.toThrow(/mutracerVolumes.*array/);
+    await expect(open({})).rejects.toThrow(/mutracerVolumes.*array/);
+    await expect(open([{ density: -1, bounds }])).rejects.toThrow(/mutracerVolumes.*density/);
+    await expect(open([{ density: 1 }])).rejects.toThrow(/mutracerVolumes.*bounds/);
+    await expect(open(Array(9).fill({ density: 1, bounds }))).rejects.toThrow(/mutracerVolumes.*at most/);
+    await expect(open([{ density: 1, bounds }])).resolves.toHaveProperty('sketch');
+  });
+
   it('opens each catalog sketch as a fresh native module and refuses unlisted code', () => {
     const entries = PUBLIC_MODEL_PRESETS.filter(p => p.format === 'sketch');
     expect(entries.length).toBeGreaterThan(0);
