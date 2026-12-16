@@ -52,7 +52,7 @@ describe('native Engine boundary', () => {
             expect(click).toHaveBeenLastCalledWith(0.25, 0.8, alt);
         }
     });
-    it('suspends the cache only while the uploaded scene has volumes', async () => {
+    it('preserves the requested cache setting across volume uploads', async () => {
         const { host, commands, uploads } = setup();
         const render = new NativeRender(host, { radianceCache: true });
         host.finalId = render.id;
@@ -62,10 +62,8 @@ describe('native Engine boundary', () => {
         host.scene!.volumes = [];
         await host.flush();
         const commits = commands.filter(c => c.command === 'commit');
-        expect(commits.map(c => c.args.settings)).toMatchObject([
-            { targets: [{ settings: { radianceCache: false } }] },
-            { targets: [{ settings: { radianceCache: true } }] }
-        ]);
+        expect(commits[0].args.settings).toMatchObject({ targets: [{ settings: { radianceCache: true } }] });
+        expect(commits[1].args.settings).toBeUndefined();
     });
     it('reports native presentations separately from samples and keeps GPU stages', async () => {
         const {host, commands} = setup();

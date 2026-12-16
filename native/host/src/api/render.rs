@@ -248,8 +248,8 @@ pub struct RenderSettings {
     pub adaptive_resolution: Option<AdaptiveResolution>,
     /// Cached samples per accumulation. Default 0 (off). Set to
     /// [`DEFAULT_RADIANCE_CACHE_SAMPLES`] to opt in, or choose 1–16384.
-    /// Later samples trace full paths. Both traversal backends support this
-    /// option when the device provides the required storage bindings.
+    /// Later samples trace full paths. Both backends skip the cache for active
+    /// volumes or insufficient storage bindings. The setting is preserved.
     pub radiance_cache_samples: u32,
     /// Share with compatible renders on the same engine. Default true.
     pub radiance_cache_share_across_renders: bool,

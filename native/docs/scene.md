@@ -45,8 +45,9 @@ rotations together when the visible background should follow the lighting.
 
 In Rust, start with `SceneVolume::new(bounds, density)`, set the shape and
 optional `SceneVolumeNoise`, then pass the complete list to `Scene::set_volumes`.
-In C, use the [binary volume table](scene-format.md#header). Set
-`radiance_cache_samples` to zero when fog is active.
+In C, use the [binary volume table](scene-format.md#header). Fog temporarily
+disables the radiance cache. Removing all volumes or setting every density
+to zero restores the requested cache setting.
 
 Scaling a volume changes its boundary while noise stays in world space.
 Move the noise offset to make the pattern drift. Noise and edge fading can

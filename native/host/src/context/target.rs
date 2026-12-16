@@ -23,7 +23,7 @@ pub(crate) fn set_target(
     alpha_blend_strategy: u32,
     camera: &[u8; 128],
     capture_reflections: bool,
-    options: TargetOptions<'_>,
+    mut options: TargetOptions<'_>,
 ) -> Result<()> {
     let snapshot = with_registry(|registry| {
         let (current, source) = target_contexts(registry, handle, owner)?;
@@ -31,6 +31,12 @@ pub(crate) fn set_target(
         let loss = source.gpu.loss.clone();
         loss.check()?;
         let scene = ready(source)?;
+        // Only the base native trace layout has no active volumes. Resolve
+        // both the cache and continuation against the committed scene, leaving
+        // the requested cutoff intact for the next scene.
+        if scene.display_trace.len() != layout::ray_uniform::BYTES {
+            options.radiance_cache.samples = 0;
+        }
         let cache = options.radiance_cache.samples != 0
             && scene.supports_radiance_cache(capture_reflections, options.pixel_list);
         let bevel_samples = scene.bevel_samples(quality, settings);

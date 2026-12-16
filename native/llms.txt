@@ -11,7 +11,7 @@
 - API reference: options, defaults, errors and lifetimes live on each C declaration in `include/*.h` and on the Rust items in `host/src/api/` and `host/src/scene_api/`; the guides cover workflows and behavior across calls.
 - C conventions: check every `mt_status`, initialize records with `*_default()`, query sizes with NULL/0, compare `mt_abi_version()`; engine images are top row first, context images bottom row first; [conventions](README.md#c-api-conventions).
 
-- For fog, use Rust `Scene::set_volumes`, [volume descriptors](docs/scene-format.md#header) or [shot volumes](cli/schema/shot.md#volume-fog). Set radiance cache samples to zero.
+- For fog, use Rust `Scene::set_volumes`, [volume descriptors](docs/scene-format.md#header) or [shot volumes](cli/schema/shot.md#volume-fog). Active fog suspends the radiance cache.
 - Video CLI: resumable MP4 and EXR shots with OpenPBR, MaterialX, camera lens and render settings. [Usage](cli/guide.md), [Node](../cli/README.md), [Python and USD](python/README.md).
 
 ## Scenes

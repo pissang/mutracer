@@ -446,7 +446,7 @@ typedef struct mt_render_options {
   float photon_map_radius;
   /* 0 disables the cache (default). Set to 8 to opt in, or select 1..16384
    * cached samples per accumulation. Later samples trace full paths. Applies to
-   * both backends when device storage limits permit it. */
+   * both backends when device storage limits permit it and no volume has positive density. */
   uint32_t radiance_cache_samples;
   /* 0 shares with compatible renders on this engine (default), 1 isolates. */
   uint32_t radiance_cache_isolated;
