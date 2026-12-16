@@ -215,16 +215,45 @@ scene.userData.mutracerVolumes = [{
 }];
 ```
 
-To move fog with a visible `BoxGeometry` mesh, use a single `VolumeNodeMaterial`
-and set `material.userData.mutracerVolume = {density: 0.01}`. The mesh supplies
-the bounds and transform. MuTracer renders the medium without the box surface
-and does not evaluate TSL nodes.
+For uniform fog that moves with a box, use one `VolumeNodeMaterial` on a visible
+`BoxGeometry` mesh. MuTracer uses the mesh bounds and transform and omits the
+box surface. WebGL 2 ignores the medium.
+
+```js
+import { VolumeNodeMaterial } from 'three/webgpu';
+import { float } from 'three/tsl';
+import { constantScattering } from '@meimu/mutracer/three';
+
+const material = new VolumeNodeMaterial({
+  scatteringNode: constantScattering(float(1))
+});
+scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
+```
+
+MuTracer also accepts a literal node directly in `scatteringNode`. Use
+`constantScattering` for Three.js r185, which requires a callback. To change
+the fog, assign `material.scatteringNode = constantScattering(float(k))`
+before syncing. For a Three.js preview, also set `material.needsUpdate = true`.
+
+Use a finite, nonnegative multiplier `k` as a `float`, or repeat it across
+all channels of a `vec3` or `color`. Three.js scales both scattering and
+extinction with local lighting. MuTracer assumes unit white light and uses
+`density = 0.01 * k` per world unit with white albedo and isotropic scattering.
+The two renderers can look different as lighting changes.
+
+For independent extinction, albedo or anisotropy, set
+`material.userData.mutracerVolume = {density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25}`.
+This replaces the node conversion for that mesh. Without an override, missing
+nodes, arbitrary callbacks (including `() => float(1)` and `Fn`), uniforms,
+expressions, unequal channels and volume emission cause a conversion error.
+MuTracer does not run shader callbacks.
 
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
 in world coordinates. The fog color becomes the scattering albedo. `Fog`
 matches half transmission at the midpoint of near and far. `FogExp2` uses
 its density directly. Without bounds, browser conversion ignores `scene.fog`.
-These inputs add together, so describe each volume only once.
+Scene entries, volume meshes and bounded fog add together. Describe each
+medium only once.
 
 ## `userData` keys
 

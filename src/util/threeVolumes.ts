@@ -7,7 +7,11 @@ type Box<M> = {
   min: {toArray(): number[]}; max: {toArray(): number[]};
   clone(): Box<M>; applyMatrix4(matrix: M): Box<M>;
 };
-type Material = {visible: boolean; userData: Record<string, unknown>};
+type BoxMedium = Omit<SceneVolume, 'bounds' | 'transform'>;
+type Material = {
+  visible: boolean; userData: Record<string, unknown>;
+  scatteringNode?: unknown; scatteringEmissiveNode?: unknown;
+};
 type BoxMesh<M> = {
   name: string; uuid: string; matrixWorld: M; material: Material | Material[];
   geometry: {type: string; computeBoundingBox(): void; boundingBox: Box<M> | null};
@@ -22,16 +26,69 @@ function fogBox(fog: Fog, bounds: SceneVolume['bounds']): SceneVolume {
   return {bounds, density, color: [fog.color.r, fog.color.g, fog.color.b]};
 }
 
+// The CLI and the shot may load separate copies of the adapter.
+const scatteringConstant = Symbol.for('@meimu/mutracer/constantScattering');
+
+/**
+ * Create a Three.js VolumeNodeMaterial.scatteringNode callback from a TSL
+ * float or neutral vec3/color constant. Under unit white light, a value of 1
+ * gives MuTracer extinction 0.01 per world unit with white, isotropic scattering.
+ */
+export function constantScattering<T extends {readonly isNode: boolean}>(node: T): () => T {
+  return Object.defineProperty(() => node, scatteringConstant, {value: node});
+}
+
+// Read data properties only. Never invoke a shader callback or evaluate a graph.
+function field(input: unknown, key: PropertyKey): unknown {
+  if (input === null || (typeof input !== 'object' && typeof input !== 'function')) return;
+  return Object.getOwnPropertyDescriptor(input, key)?.value;
+}
+
+function neutralConstant(input: unknown): number | undefined {
+  // r185 literal constructors wrap the ConstNode in a variable intent.
+  const node = field(input, 'isVarNode') === true && field(input, 'intent') === true
+    ? field(input, 'node') : input;
+  if (field(node, 'isNode') !== true || field(node, 'isConstNode') !== true) return;
+  const type = field(node, 'nodeType');
+  const value = field(node, 'value');
+  if (typeof value === 'number' && (type === 'float' || type === null)) return value;
+  if (type !== 'vec3' && type !== 'color') return;
+  const [r, g, b] = (type === 'vec3' ? ['x', 'y', 'z'] : ['r', 'g', 'b']).map(key => field(value, key));
+  if (typeof r === 'number' && r === g && g === b) return r;
+}
+
+function boxMedium(material: Material, label: string): BoxMedium {
+  const medium = material.userData.mutracerVolume as BoxMedium | undefined;
+  if (medium !== undefined) {
+    if (!medium || typeof medium !== 'object' || 'bounds' in medium || 'transform' in medium || (medium.shape && medium.shape !== 'box')) {
+      throw new Error(`${label}: set material.userData.mutracerVolume = {density, color, anisotropy}. The mesh supplies the box bounds and transform.`);
+    }
+    return medium;
+  }
+
+  const override = 'Set material.userData.mutracerVolume = {density, color, anisotropy} to override.';
+  if (material.scatteringEmissiveNode != null)
+    throw new Error(`${label}: volume emission is unsupported. ${override}`);
+  const input = field(material, 'scatteringNode');
+  const scale = neutralConstant(typeof input === 'function' ? field(input, scatteringConstant) : input);
+  if (scale === undefined)
+    throw new Error(`${label}: use constantScattering(float(k)) for neutral scattering. MuTracer cannot evaluate scatteringNode callbacks or TSL graphs. ${override}`);
+
+  // Three r185 VolumetricLightingModel uses light * scale * 0.01 for both
+  // the source and Beer falloff. Assume unit white light, no absorption.
+  const density = scale * 0.01;
+  if (scale < 0 || !Number.isFinite(Math.fround(density)))
+    throw new Error(`${label}: constantScattering requires a finite, nonnegative multiplier with float32 extinction. ${override}`);
+  return {density};
+}
+
 function materialBox<M extends Matrix>(mesh: BoxMesh<M>, label: string): SceneVolume {
   const material = mesh.material;
   if (Array.isArray(material) || 'isInstancedMesh' in mesh || 'isSkinnedMesh' in mesh || 'isBatchedMesh' in mesh ||
       mesh.geometry?.type !== 'BoxGeometry') {
     throw new Error(`${label}: VolumeNodeMaterial requires a single material on an ordinary BoxGeometry mesh.`);
   }
-  const medium = material.userData.mutracerVolume as Omit<SceneVolume, 'bounds' | 'transform'> | undefined;
-  if (!medium || typeof medium !== 'object' || 'bounds' in medium || 'transform' in medium || (medium.shape && medium.shape !== 'box')) {
-    throw new Error(`${label}: set material.userData.mutracerVolume = {density, color, anisotropy}. MuTracer uses the box bounds and cannot evaluate TSL scattering nodes.`);
-  }
+  const medium = boxMedium(material, label);
   const bounds = (box: Box<M>): SceneVolume['bounds'] => ({
     min: box.min.toArray() as [number, number, number],
     max: box.max.toArray() as [number, number, number]

@@ -37,6 +37,35 @@ test('capture rejects malformed and out-of-frame regions', async () => {
   await assert.rejects(run(process.execPath,[...args,'60,6,5,4']), /capture region must fit/);
 });
 
+test('a constant Three.js scattering node reaches native volume validation', {skip: !native}, async () => {
+  const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
+  try {
+    const file = join(dir,'volume.mjs');
+    const shot = angle => writeFile(file,`
+      import {VolumeNodeMaterial} from '${import.meta.resolve('three/webgpu')}';
+      import {float} from '${import.meta.resolve('three/tsl')}';
+      export const output = {duration:1, size:[64,48], spp:1};
+      export function setup({THREE, constantScattering}) {
+        const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
+        camera.position.z = 3;
+        scene.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial()));
+        const material = new VolumeNodeMaterial({scatteringNode:constantScattering(float(1))});
+        const fog = new THREE.Mesh(new THREE.BoxGeometry(), material);
+        fog.rotation.y = ${angle};
+        scene.add(fog);
+        return {scene, camera};
+      }
+      export function frame() {}
+    `);
+    await shot(0);
+    assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
+    await shot(.5);
+    await assert.rejects(validate(file), /Unsupported native volume field volumes\[0\].transform/);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
 test('unsupported materials report the originating object', {skip: !native}, async () => {
   const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
   try {

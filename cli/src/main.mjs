@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import * as THREE from 'three';
 import * as mutracer from '../../src/main.ts';
-import {THREESync, fromTHREECamera} from '../../src/three.ts';
+import {THREESync, fromTHREECamera, constantScattering} from '../../src/three.ts';
 import {CAMERA as C, HEADER as H, WORD_BYTES} from '../../native/src/layout.ts';
 import {NativeSceneEncoder} from '../../viewer/src/engine/nativeScene.ts';
 import {loaders} from './load.mjs';
@@ -340,7 +340,7 @@ async function prepare(module, url, worker, settings) {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
   const dependencies = new Map();
-  const setup = await module.setup({THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
+  const setup = await module.setup({THREE, constantScattering, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
   const threeScene = scene?.isScene;
   const threeCamera = camera?.isPerspectiveCamera || camera?.isOrthographicCamera;

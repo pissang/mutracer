@@ -26,9 +26,11 @@ For a directly authored MuTracer scene, return `scene: {meshes, lights}`
 with a MuTracer or Three.js camera.
 
 For fog, use [Three.js volume conversion](../docs/threejs.md#volumes) or supply
-`scene.volumes` directly. Native rendering accepts up to eight uniform,
-axis-aligned world-space boxes with `bounds`, `density`, optional `color` and
-`anisotropy`. A Three.js `scene.fog` requires `scene.userData.mutracerFogBounds`.
+`scene.volumes` directly. In the Three.js example, take `constantScattering`
+from `setup({THREE, constantScattering})` instead of importing the adapter.
+Native rendering accepts up to eight uniform, axis-aligned world-space boxes
+with `bounds`, `density`, optional `color` and `anisotropy`. A Three.js
+`scene.fog` requires `scene.userData.mutracerFogBounds`.
 
 Set `output.render`, `output.display`, `output.denoise` and
 `output.sampleSequence` using the
