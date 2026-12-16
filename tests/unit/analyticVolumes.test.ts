@@ -130,3 +130,37 @@ it('commits noise edits in place and recovers from invalid fields', () => {
   expect(update()).toBe(true);
   expect(detector.volumes?.hasNoise).toBe(false);
 });
+
+it('packs omitted and explicit defaults identically without editing the scene', () => {
+  const noise = Object.freeze({size: new Float32Array([1, 2, 3])});
+  const implicit = Object.freeze({...box, noise});
+  const explicit: SceneVolume = {
+    ...box, shape:'box', color:[1,1,1], anisotropy:0, heightFalloff:0, baseHeight:box.bounds.min[1],
+    edgeFade:0, noise:{...noise, octaves:4, coverage:.5, softness:.3, offset:[0,0,0], warp:0}
+  };
+  expect(packVolumes([implicit])).toEqual(packVolumes([explicit]));
+  expect(packVolumes([{...box, noise:{...noise, coverage:0, softness:0}}]).data.slice(31, 33))
+    .toEqual(new Float32Array([0, 0]));
+  expect(packVolumes([{...box, edgeFade:0}]).hasNoise).toBe(false);
+  expect(packVolumes([{...box, edgeFade:.1}]).data[34]).toBe(0);
+});
+
+it('does not treat null noise fields as omitted defaults', () => {
+  for (const key of ['size', 'octaves', 'coverage', 'softness', 'offset', 'warp']) {
+    const noise = {size:new Float32Array([1,2,3]), [key]:null};
+    expect(() => packVolumes([{...box, noise}])).toThrow(RangeError);
+  }
+  for (const key of ['edgeFade', 'noise', 'color', 'anisotropy', 'heightFalloff', 'baseHeight', 'shape', 'transform']) {
+    expect(() => packVolumes([{...box, [key]:null}])).toThrow(RangeError);
+  }
+});
+
+it('defaults base height to the world-space bottom for transformed media', () => {
+  for (const shape of ['box', 'ellipsoid'] as const) {
+    const medium = {...box, shape, transform:[1,3,0,0, 0,1,0,0, 0,0,1,0, 0,10,0,1]};
+    // The Y half-extents are 6 and 4, and the transformed center is at Y = 13.
+    const baseHeight = 13 - (shape === 'box' ? 10 : Math.hypot(6,4));
+    expect(packVolumes([medium])).toEqual(packVolumes([{...medium, baseHeight}]));
+    expect(packVolumes([{...medium, baseHeight:0}]).data[22]).toBe(0);
+  }
+});
