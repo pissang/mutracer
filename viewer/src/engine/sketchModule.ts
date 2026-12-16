@@ -38,7 +38,8 @@ export function sketchUi({ layout = 'card', theme = 'light', accent = '#e08a34' 
 
 export interface SketchRuntime extends SketchScene {
   settings: Partial<PresetRenderSettings>;
-  ui: SketchUi;
+  /** The declared look, validated; undefined when the sketch exports no `ui`. */
+  ui?: SketchUi;
   /** Timeline length in seconds; 0 for a still sketch, which has no timeline. */
   duration: number;
   behavior: SketchBehavior;
@@ -120,7 +121,7 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
   validateSketch(module);
   if (module.behavior !== undefined && typeof module.behavior !== 'function') throw new Error('Invalid sketch behavior');
   const controls = new SketchControls(module.controls);
-  const ui = sketchUi(module.ui);
+  const ui = module.ui === undefined ? undefined : sketchUi(module.ui);
   const { output } = module;
   let seed = output.seedValue ?? 12345;
   const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000;

@@ -1,7 +1,6 @@
 import { Crosshair, Focus, Maximize } from 'lucide-react';
-import { setSettings, setUi, useViewer } from '../store';
+import { setUi, useViewer } from '../store';
 import { getEngine } from '../engine/ViewerEngine';
-import { Select } from './ui/controls';
 
 export function ViewControls() {
   const picking = useViewer((s) => s.pickingFocus);
@@ -24,20 +23,13 @@ export function ViewControls() {
   );
 }
 
-/** Focus tools, authored views and fit: top right on desktop, beside the render dock on mobile. */
-export function CameraControls({ placement = 'bottom' }: { placement?: 'top' | 'bottom' }) {
+/** Focus tools and fit: top right on desktop, beside the render dock on mobile. Cameras are in the playback bar. */
+export function CameraControls() {
   const sketch = useViewer(s => s.animation?.kind === 'sketch');
   const fit = sketch ? 'Reset view' : 'Fit to model';
-  const cameras = useViewer((s) => s.cameras);
-  const cameraIndex = useViewer((s) => s.settings.cameraIndex);
   return (
     <div className="float camera-controls" role="group" aria-label="Camera controls">
       {!sketch && <ViewControls />}
-      {cameras.length > 0 && <div className="viewport-camera">
-        <Select label="Camera" prefix="Camera" value={String(cameraIndex)} placement={placement}
-          options={[{ value: '-1', label: 'Orbit' }, ...cameras.map((name, i) => ({ value: String(i), label: name }))]}
-          onChange={(v) => sketch && v === '-1' ? getEngine()?.beginOrbit() : setSettings({ cameraIndex: Number(v) })} />
-      </div>}
       <button className="icon-btn icon-btn--bare" title={fit + " (F)"} aria-label={fit}
         onClick={() => getEngine()?.fit()}><Maximize size={16} /></button>
     </div>

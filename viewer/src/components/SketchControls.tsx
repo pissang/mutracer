@@ -4,7 +4,7 @@ import {
   Monitor, Moon, Music, Play, Power, Sparkles, Sun, Wind, type LucideIcon
 } from 'lucide-react';
 import { setUi, useViewer } from '../store';
-import type { SketchControls as Controls } from '../engine/sketchControls';
+import { sketchUi } from '../engine/sketchModule';
 
 /** Icons a sketch control may name; unknown names show the label alone. */
 const ICONS: Record<string, LucideIcon> = {
@@ -14,7 +14,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 /** Dark text on light accents, white on dark ones. */
-function onAccent(hex: string) {
+export function onAccent(hex: string) {
   const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55 ? '#1c1a17' : '#ffffff';
 }
@@ -25,8 +25,8 @@ export function SketchControls() {
   const collapsed = useViewer(s => s.ui.sketchCollapsed);
   // Controls replace `targets` on each change; selecting it re-renders.
   const targets = useViewer(s => s.animation?.controls?.targets);
-  const controls = anim?.controls, ui = anim?.ui;
-  if (!controls || !ui || !targets) return null;
+  const controls = anim?.controls, ui = anim?.ui ?? sketchUi();
+  if (!controls || !targets) return null;
   const entries = Object.entries(controls.fields).filter(([key]) => key !== controls.camera);
   if (!entries.length && !controls.camera) return null;
   const bar = ui.layout === 'bar';
@@ -38,14 +38,15 @@ export function SketchControls() {
   return <div className="sketch-controls" data-layout={ui.layout} data-theme={ui.theme} data-collapsed={collapsed || undefined} style={style}>
     {!bar && <div className="sk-head"><span>{name}</span>{toggle}</div>}
     {!collapsed && <>
-      {controls.camera && <ViewStepper controls={controls} value={targets[controls.camera]} />}
+      {controls.camera && <ViewStepper views={controls.cameras} value={targets[controls.camera]}
+        onChange={v => controls.set(controls.camera!, v)} />}
       {bar && controls.camera && entries.length > 0 && <span className="sk-sep" />}
       {entries.map(([key, c]) => {
         const value = targets[key], set = (v: number) => controls.set(key, v);
         const Icon = c.icon ? ICONS[c.icon] : undefined;
         if (c.type === 'toggle') return bar && Icon
           ? <button key={key} className="sk-round" role="switch" aria-checked={!!value} aria-label={c.label} title={c.label}
-            onClick={() => set(Number(!value))}><Icon size={20} /></button>
+            onClick={() => set(Number(!value))}><Icon size={17} /></button>
           : <button key={key} className="sk-toggle" role="switch" aria-checked={!!value} onClick={() => set(Number(!value))}>
             {Icon && <Icon size={16} />}<span>{c.label}</span><i /></button>;
         if (c.type === 'number') return <label key={key} className="sk-number">
@@ -69,12 +70,14 @@ export function SketchControls() {
   </div>;
 }
 
-function ViewStepper({ controls, value }: { controls: Controls; value: number }) {
-  const views = controls.cameras, step = (d: number) => controls.set(controls.camera!, (value + d + views.length) % views.length);
-  return <div className="sk-view" role="group" aria-label="View">
+/** Previous and next buttons around a menu of views; `value` indexes `views`. */
+export function ViewStepper({ views, value, onChange, label = 'View' }:
+  { views: string[]; value: number; onChange(index: number): void; label?: string }) {
+  const step = (d: number) => onChange((value + d + views.length) % views.length);
+  return <div className="sk-view" role="group" aria-label={label}>
     <button aria-label="Previous view" onClick={() => step(-1)}><ChevronLeft size={16} /></button>
     <label>
-      <select aria-label="View" value={value} onChange={e => controls.set(controls.camera!, Number(e.target.value))}>
+      <select aria-label={label} value={value} onChange={e => onChange(Number(e.target.value))}>
         {views.map((x, i) => <option key={x} value={i}>{x}</option>)}
       </select>
       <span aria-hidden="true">{value + 1}/{views.length}</span>

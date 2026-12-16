@@ -1,6 +1,7 @@
 import { SketchControls } from './SketchControls';
+import { PlaybackBar } from './PlaybackBar';
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Move, Pause, Play, Repeat as Loop, Upload } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Move, Upload } from 'lucide-react';
 import { MATERIALX_IMPORT, getEngine, setEngine } from '../engine/ViewerEngine';
 import { createEngine } from '#viewer-engine';
 import { HANDOFF_HASH, readDroppedItems, takeStashedFiles } from '../engine/droppedFiles';
@@ -11,7 +12,6 @@ import { DebugOverlay } from './DebugOverlay';
 import { StatusBar } from './StatusBar';
 import { OIDNLoadingStatus } from './OIDNLoadingStatus';
 import { CameraControls } from './ViewControls';
-import { Select } from './ui/controls';
 import { useMobile } from '../useMobile';
 
 export function Viewport() {
@@ -90,10 +90,10 @@ export function Viewport() {
             <OIDNLoadingStatus />
             <Credit />
             <SketchControls />
-            <AnimationBar />
+            <PlaybackBar />
             {mobile && <div className="viewport-footer">
               <StatusBar />
-              <CameraControls placement="top" />
+              <CameraControls />
               <button className="btn panel-toggle" aria-label={inspectorOpen ? 'Hide inspector' : 'Show inspector'} aria-expanded={inspectorOpen}
                 onClick={() => setUi({ right: !inspectorOpen })}>
                 {inspectorOpen ? <ChevronDown size={16} /> : <ChevronUp size={16} />}
@@ -101,7 +101,7 @@ export function Viewport() {
               </button>
             </div>}
           </div>
-          {!mobile && <CameraControls placement="bottom" />}
+          {!mobile && <CameraControls />}
         </>
       )}
       <LoadingCard />
@@ -231,43 +231,6 @@ function Credit() {
   );
 }
 
-function AnimationBar() {
-  const anim = useViewer((s) => s.animation);
-  // A still sketch keeps its controls but has no timeline.
-  if (!anim || (anim.kind === 'sketch' && !anim.duration)) return null;
-  const engine = getEngine();
-  const progress = anim.duration ? anim.time / anim.duration : 0;
-  return (
-    <div className="float anim">
-      <button className="icon-btn play" aria-label={anim.playing ? 'Pause animation' : 'Play animation'} title="Play / pause (Space)"
-        onClick={() => engine?.setAnimation({ playing: !anim.playing })}>
-        {anim.playing ? <Pause size={15} /> : <Play size={15} />}
-      </button>
-      <input
-        className="timeline"
-        type="range"
-        aria-label="Animation time"
-        min={0}
-        max={anim.duration}
-        step={0.001}
-        value={anim.time}
-        style={{ '--p': `${progress * 100}%` } as React.CSSProperties}
-        onChange={(e) => engine?.setAnimation({ time: Number(e.currentTarget.value), playing: false })}
-      />
-      <span className="time mono">{anim.time.toFixed(2)} / {anim.duration.toFixed(2)} s</span>
-      <span className="sep" />
-      {anim.clips.length > 1 && (
-        <Select label="Animation clip" value={String(anim.clip)} options={anim.clips.map((name, i) => ({ value: String(i), label: name }))}
-          onChange={(v) => engine?.selectClip(Number(v))} />
-      )}
-      <Select label="Playback speed" value={String(anim.speed)}
-        options={['0.25', '0.5', '1', '2'].map((v) => ({ value: v, label: `${v}×` }))}
-        onChange={(v) => engine?.setAnimation({ speed: Number(v) })} />
-      <button className="icon-btn icon-btn--bare" aria-label="Loop" aria-pressed={anim.loop} data-active={anim.loop || undefined}
-        title="Loop" onClick={() => engine?.setAnimation({ loop: !anim.loop })}><Loop size={14} /></button>
-    </div>
-  );
-}
 
 const STAGES = [
   ['download', 'Download'],

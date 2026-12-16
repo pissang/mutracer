@@ -51,7 +51,7 @@
 html, body, #root { height: 100%; margin: 0; }
 #root { height: 100dvh; }
 [hidden] { display: none !important; }
-.backend-pill .dot, .tree-row.material .swatch, .step .dot, .ring, .timeline, .switch, .switch i,
+.backend-pill .dot, .tree-row.material .swatch, .step .dot, .ring, .switch, .switch i,
 .progress, .progress i, .sheet-tabs button, .mat-ball { corner-shape: round; }
 body {
   background: var(--cv-bg);
@@ -278,13 +278,7 @@ kbd { font: 10px var(--cv-mono); color: var(--cv-text-4); }
 .camera-controls { padding: 6px 8px; min-width: 0; max-width: 100%; }
 /* Desktop: a corner toolbar opposite the debug overlay, matching its height. */
 .viewport > .camera-controls { z-index: 5; top: 12px; right: 12px; max-width: calc(100% - 24px); padding: 3px; }
-.viewport > .camera-controls .viewport-camera { max-width: calc(100cqw - 300px); }
-.viewport > .camera-controls :is(.icon-btn, .select) { width: 26px; height: 26px; }
-.viewport > .camera-controls .select { width: 100%; }
-.viewport-camera { min-width: 0; width: max-content; max-width: calc(100cqw - 80px); }
-.camera-controls .select { width: 100%; font-family: var(--cv-mono); }
-.camera-controls .select .muted { font-family: system-ui, sans-serif; }
-.viewport-camera .select > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.viewport > .camera-controls .icon-btn { width: 26px; height: 26px; }
 /* Preserve keyboard focus when the button component resets its native outline. */
 button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-focus); outline-offset: 2px; }
 
@@ -413,17 +407,6 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .ring[data-spinning] .ring__arc { transition: none; }
 @keyframes ring-spin { from { rotate: -90deg; } to { rotate: 270deg; } }
 
-.anim { left: 50%; bottom: 64px; translate: -50% 0; width: min(580px, calc(100% - 24px)); height: 40px; padding: 0 6px; gap: 8px; }
-.anim .icon-btn.play { width: 30px; height: 30px; background: var(--cv-surface-raised); color: var(--cv-text); }
-.timeline { --p: 0%; flex: 1; min-width: 60px; height: 22px; margin: 0; appearance: none; background: transparent; outline: none; }
-.timeline::-webkit-slider-runnable-track { height: 4px; border-radius: 99px;
-  background: linear-gradient(90deg, var(--cv-text-2) var(--p), rgb(255 255 255 / 0.09) var(--p)); }
-.timeline::-webkit-slider-thumb { appearance: none; width: 12px; height: 12px; margin-top: -4px; border-radius: 50%;
-  background: #d9dce2; box-shadow: none; }
-.timeline::-moz-range-track { height: 4px; border-radius: 99px; background: rgb(255 255 255 / 0.09); }
-.timeline::-moz-range-progress { height: 4px; border-radius: 99px; background: var(--cv-text-2); }
-.timeline::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #e4e4e7; }
-.anim .time { color: var(--cv-text-2); font-size: 10.5px; white-space: nowrap; }
 
 /* Debug card: a small render-time pill that expands into the debug controls. */
 .debug-overlay { --insp-pad: 12px; z-index: 5; top: 12px; left: 12px; flex-direction: column; align-items: stretch; gap: 0; padding: 3px;
@@ -999,8 +982,6 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   .dock { flex-wrap: nowrap; justify-content: flex-start; width: fit-content; max-width: 100%;
     padding: 5px 7px; gap: 4px; border: 1px solid rgb(255 255 255 / 0.08); border-radius: var(--cv-radius-floating); background: rgb(29 31 36 / 0.96); }
   .camera-controls { order: 3; }
-  .camera-controls .select { font-size: 11px; }
-  .camera-controls .select .muted { display: none; }
   .dock__summary { display: flex; align-items: center; gap: 3px; flex: none; }
   .dock .dock__settings { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0;
     overflow: visible; }
@@ -1024,10 +1005,6 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   .dock__toggle[data-selected] { background: var(--cv-active-surface); }
   .dock__toggle input { width: 12px; height: 12px; }
   .dock .select, .dock__toggle { min-height: 28px; }
-  .anim { flex-wrap: wrap; width: 100%; height: auto; padding: 4px; gap: 4px; }
-  .anim .select-field { max-width: 120px; }
-  .anim .select { min-width: 0; min-height: 28px; }
-  .anim .select > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .credit { max-width: 100%; font-size: 9px; text-align: center; overflow-wrap: anywhere; }
   .center-card { width: min(340px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; }
   .popover { max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
@@ -1139,11 +1116,11 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .sk-number > span { display: flex; align-items: center; gap: 10px; }
 .sk-number > span > svg { color: var(--sk-accent); }
 .sk-number output { margin-left: auto; color: var(--sk-muted); font-variant-numeric: tabular-nums; }
-.sk-number input { width: 100%; height: 16px; margin: 0; appearance: none; background: transparent; }
-.sk-number input::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--sk-accent) var(--sk-fill), var(--sk-fill-hover) var(--sk-fill)); }
-.sk-number input::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--sk-accent) var(--sk-fill), var(--sk-fill-hover) var(--sk-fill)); }
-.sk-number input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5px; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
-.sk-number input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
+:is(.sk-number input, .sk-timeline) { width: 100%; height: 16px; margin: 0; appearance: none; background: transparent; }
+:is(.sk-number input, .sk-timeline)::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--sk-accent) var(--sk-fill), var(--sk-fill-hover) var(--sk-fill)); }
+:is(.sk-number input, .sk-timeline)::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--sk-accent) var(--sk-fill), var(--sk-fill-hover) var(--sk-fill)); }
+:is(.sk-number input, .sk-timeline)::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5px; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
+:is(.sk-number input, .sk-timeline)::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
 .sk-choice { display: flex; flex-direction: column; gap: 6px; }
 .sk-choice select { height: 32px; padding: 0 10px; border-radius: 10px; background: var(--sk-field); }
 .sk-segments { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--sk-fill); }
@@ -1163,8 +1140,21 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .sketch-controls[data-layout=bar] .sk-choice { flex-direction: row; }
 .sk-sep { width: 1px; height: 26px; margin: 0 4px; background: var(--sk-line); }
 .sk-name { padding: 0 6px 0 10px; font-weight: 600; }
-.sk-round { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 22px; background: var(--sk-fill); color: var(--sk-muted); transition: background 160ms ease, box-shadow 160ms ease; }
+.sk-round { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 18px; background: var(--sk-fill); color: var(--sk-muted); transition: background 160ms ease, box-shadow 160ms ease; }
 .sk-round[aria-checked=true], .sk-round[aria-checked=true]:hover {
   background: var(--sk-accent); color: var(--sk-on-accent);
   box-shadow: 0 0 20px color-mix(in srgb, var(--sk-accent) 55%, transparent);
 }
+/* Cameras and the timeline share the bar's look when the sketch declares no camera control. */
+.sketch-controls.playback { width: min(640px, 100%); flex-wrap: wrap; justify-content: center; row-gap: 6px; border-radius: 24px; overflow: visible; }
+.sketch-controls.playback:not(:has(.sk-track)) { width: auto; }
+.sk-track { flex: 1 1 300px; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.sketch-controls[data-layout=bar].playback .sk-view { flex: 0 1 220px; min-width: 170px; }
+.sk-play { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 17px; background: var(--sk-accent); color: var(--sk-on-accent); }
+.sk-track > .sk-timeline { flex: 1 1 auto; min-width: 60px; }
+.sk-time { color: var(--sk-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.sk-select { height: 30px; max-width: 130px; padding: 0 8px; border-radius: 15px; background: var(--sk-fill); text-overflow: ellipsis; }
+.sk-select option { color: #1c1a17; }
+.sk-loop { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 15px; background: none; color: var(--sk-muted); }
+.sk-loop[aria-pressed=true] { color: var(--sk-accent); background: var(--sk-fill); }
+.sk-select:hover, .sk-loop:hover { background: var(--sk-fill-hover); }

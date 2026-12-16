@@ -1,8 +1,8 @@
 # Sketches in the web viewer
 
 A sketch is an ES module that builds a Three.js scene in code. The viewer
-opens it with a camera menu, controls, click scripts and, when it is animated,
-a timeline. `mutracer-node` renders the same file as a [shot module](../cli/README.md).
+opens it with view and control overlays, click scripts and, when it is
+animated, a timeline. `mutracer-node` renders the same file as a [shot module](../cli/README.md).
 
 Open a sketch from Examples. Play or scrub the timeline, use the controls
 overlaid on the view, or choose a camera. Drag to orbit. **Reset view** (F) returns
@@ -60,8 +60,9 @@ export function frame({ scene, t, state }) {
   and a default. A `toggle` takes a boolean and yields 0 to 1. A `number`
   requires `min` and `max` and accepts `step`. A `choice` takes string
   `options` and a matching default string, and yields a zero-based index.
-  Mark at most one choice with `camera: true` to put it in the camera menu
-  and the overlay's view stepper. A control may name an `icon`: `car`, `clock`,
+  Mark at most one choice with `camera: true` to make its options the views of
+  the controls overlay. Without one, the bottom bar offers the sketch camera
+  and orbiting. A control may name an `icon`: `car`, `clock`,
   `door`, `droplet`, `fan`, `flame`, `lamp`, `laptop`, `lightbulb`, `monitor`,
   `moon`, `music`, `play`, `power`, `sparkles`, `sun` or `wind`. Unknown names
   show the label alone.

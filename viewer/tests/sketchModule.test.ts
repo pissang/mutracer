@@ -63,6 +63,7 @@ describe('sketch loading', () => {
   it('treats a sketch without a duration as a still', async () => {
     const model = await setupSketch({ output: {}, setup, frame: vi.fn() }, 'example', load);
     expect(model.sketch!.duration).toBe(0);
+    expect(model.sketch!.ui).toBeUndefined();
   });
 
   it('applies control assignments by option name and rejects bad ones', () => {
