@@ -46,7 +46,7 @@
 
 - Texture pixel and geometry array edits need a notification; material parameters do not. See [updates](./docs/updates.md#what-to-do-after-a-change).
 - Use `geometry.markVerticesUpdated()`, not `markUpdated()`, for vertex animation; neither recomputes normals.
-- `createPlaneGeometry()` is 2×2 in XZ; `createSphereGeometry()` and `createCubeGeometry()` span -1..1. Scale with `transform`.
+- `createPlaneGeometry()` defaults to 2×2 in XZ. `createCubeGeometry()` spans −0.5 to 0.5 and `createSphereGeometry()` spans −1 to 1. Scale with `transform`.
 - Rect lights are one-sided; rotate them to face the scene.
 - Custom denoisers: `{type:'custom',denoiser}` on WebGPU; caller owns disposal; tightly packed native HDR RGBA32F input/output before display composition, linear albedo and 0–1 normal guides; [lifecycle and buffers](docs/denoising.md#custom-denoisers).
 - OIDN (WebGPU): choose packaged `model` or custom `weightsUrl` with `render.setDenoiser()` or `createOIDNFilter(engine, options)` from `@meimu/mutracer/oidn` for [caller-owned GPU buffers](docs/denoising.md#oidn-on-gpu-buffers).
