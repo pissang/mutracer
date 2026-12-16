@@ -129,7 +129,7 @@ map backgrounds. Rotation affects environment maps.
 ## Volume fog
 
 Add `volumes` at the top level of a shot. Both tracers support up to eight
-static, axis-aligned boxes of uniform fog. Omit the array for clear air.
+static boxes or ellipsoids. Omit the array for clear air.
 
 ```json
 {
@@ -137,20 +137,24 @@ static, axis-aligned boxes of uniform fog. Omit the array for clear air.
     "bounds": {"min": [-16, -5, -11.5], "max": [10, 15, 9]},
     "density": 0.01,
     "color": [0.91, 0.87, 0.79],
-    "anisotropy": 0.25
+    "anisotropy": 0.25,
+    "heightFalloff": 0.12,
+    "noise": {"size": [8, 1.5, 8], "warp": 0.5},
+    "edgeFade": 0.2
   }]
 }
 ```
 
-Each world-space minimum must be below its maximum. `density` is nonnegative
-extinction per metre. At 0.01, about 90% of direct light passes through
-10 metres. Overlapping boxes add extinction. Set density to 0 to disable a box.
+Use local `bounds` and set `shape` to `"box"` (default) or `"ellipsoid"`.
+`transform` accepts 16 column-major values for an invertible affine
+local-to-world matrix. Scaling changes the shape. Density stays in world
+units. With `heightFalloff`, density decays along world +Y from `baseHeight`,
+which defaults to the shape's lowest world Y.
 
-`color` is the fraction of light scattered in each linear RGB channel, from
-0 to 1 (default white). Black only absorbs light. `anisotropy` ranges from
-−0.999 to 0.999 and defaults to 0 for equal scattering in all directions.
-Positive values favor forward scattering, making shafts brighter when
-looking toward a light.
+The [SceneVolume fields](../../../docs/api.md#scenevolume) give ranges and
+defaults. Noise stays in world space. Noise and edge fading can increase
+render time and the number of samples needed for clean shadows. Overlapping
+volumes add extinction. Set `density` to 0 to disable a volume.
 
 Fog works with temporal denoising. For surface caustics, set `lightTracing`,
 `photonMapping` or both to `true` under `output.render.caustics`. Both default

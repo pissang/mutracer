@@ -1,4 +1,4 @@
-# Native scene descriptor format (v8)
+# Native scene descriptor format (v9)
 
 `mt_context_commit` and `mt_engine_set_scene` take a scene as one byte buffer:
 the raw scene descriptor. This page is the reference for its layout, values and
@@ -81,11 +81,12 @@ the rules the validator enforces.
 
 ### Header
 
-- The encoder writes `MT_VERSION_SCENE` (8); the validator accepts versions 5
-  to 8. Version 5 uses 28-word analytic-light records; versions 6–8 use
-  32-word records. Versions 5 and 6 use 12-word texture records; version 7 adds
-  the texture `udim` word; versions 7 and 8 use 13-word records. `total_words` is the descriptor
-  length. `quality_flags` accepts only the `MT_QUALITY_*` bits.
+- Write `MT_VERSION_SCENE` (9). Versions 5–8 are accepted only with
+  `volumes_offset = 0`. Re-encode v8 fog scenes before loading them.
+  Analytic light records use 28 words in v5 and 32 words in v6–v9.
+  Texture records use 12 words in v5–v6 and 13 words including `udim`
+  in v7–v9. `total_words` is the descriptor length. `quality_flags`
+  accepts only the `MT_QUALITY_*` bits.
 - Environment and background maps (`*_texture_plus_one`, 0 for none) must be
   linear RGBA32F equirectangular textures; their flip, wrap and UV transform
   fields are ignored. Lighting and the visible background are independent, but
@@ -99,13 +100,14 @@ the rules the validator enforces.
   to six floats: capture height, dome radius, floor Y, capture center X/Z and 0.
   All values are finite, height is positive and radius exceeds height. Projection
   changes camera-ray backgrounds without changing the environment lighting.
-- `volumes_offset` (v8) is 0 for clear air or points to an `mt_volume_table`.
-  Supply a count from 1 to 8 followed by eight `mt_volume` records. Zero any
-  unused records. Each record holds world-space min, max and linear RGB
-  triples, then density and anisotropy. Each minimum must be below its
-  maximum with a finite float32 reciprocal half-extent. Color channels are
-  in [0, 1], density is nonnegative, and anisotropy is in [−0.999, 0.999].
-  See [volume fog](../cli/schema/shot.md#volume-fog) for lighting behavior.
+- `volumes_offset` is 0 for clear air or points to an `mt_volume_table`
+  with a count from 1 to 8 followed by eight 44-word `mt_volume` records.
+  Zero unused records and the payload of each disabled option.
+  Use 0 or 1 for `ellipsoid`, `has_transform`, `has_base_height` and `has_noise`.
+  Local bounds must have positive extent on each axis. The transformed
+  center, inverse half-extent map and base height must fit float32.
+  See [the C fields and ranges](../include/mutracer-scene.h) and
+  [volume fog](../cli/schema/shot.md#volume-fog).
 - `mesh_aov_ids_offset` and `material_aov_ids_offset` optionally point to one
   uint32 ID per mesh or material. IDs in each table must be unique and must
   exclude `UINT32_MAX` (the background ID). Omitted tables use descriptor indices.

@@ -27,17 +27,17 @@ same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`
 with a MuTracer or Three.js camera.
 
-For fog in a Three.js scene, set `material.userData.mutracerVolume` on a box
-mesh's material; see [Three.js volumes](../docs/threejs.md#volumes). A Three.js
-`scene.fog` requires `scene.userData.mutracerFogBounds`. For a MuTracer scene,
-supply `scene.volumes` directly.
+For [Three.js fog](../docs/threejs.md#volumes), set
+`material.userData.mutracerVolume` on a box or complete sphere. The mesh
+supplies the shape and world transform. A Three.js `scene.fog` requires
+`scene.userData.mutracerFogBounds`. The CLI treats conversion warnings as
+errors, including a `VolumeNodeMaterial` without `mutracerVolume` or a
+`scene.fogNode`.
 
-Native rendering accepts up to eight uniform, axis-aligned world-space boxes
-with `bounds`, `density`, optional `color` and `anisotropy`. Any other field
-fails validation, including the `transform` of a rotated box or sphere,
-`heightFalloff`, `noise` and `edgeFade`. The CLI treats Three.js
-conversion warnings as errors, such as a `VolumeNodeMaterial` without
-`mutracerVolume` or a `scene.fogNode`.
+For a MuTracer scene, supply up to eight [SceneVolume](../docs/api.md#scenevolume)
+entries in `scene.volumes`. Boxes and ellipsoids support affine transforms,
+height falloff, procedural noise and edge fading. Use a matching native worker
+with `descriptor-v9` support.
 
 Set `output.render`, `output.display`, `output.denoise` and
 `output.sampleSequence` using the

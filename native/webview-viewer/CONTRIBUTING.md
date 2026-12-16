@@ -3,7 +3,7 @@
 The app shares WebEngine and the React UI with the web viewer. The
 private NativeRenderHost subclasses the library data/settings containers but
 replaces device initialization, commits, target execution, readback and display
-export. No browser GPU is created. NativeSceneEncoder uses the generated v8
+export. No browser GPU is created. NativeSceneEncoder uses the generated SDK
 layout, material IDs and existing graph normalization. SceneChangeDetector
 accepts its pending state only after host acknowledgement. Custom-protocol POST
 and one-shot GET mailboxes carry scene deltas, pixels and large glTF manifests;

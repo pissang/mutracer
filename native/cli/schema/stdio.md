@@ -19,7 +19,7 @@ there is no length prefix or payload. Read from one buffered stream throughout.
 | Type | Fields | Final reply |
 | --- | --- | --- |
 | `hello` | `protocol: 1` | `ok` with `protocol`, `shotVersion`, `descriptorVersions`, `capabilities`, `maxHeaderBytes` and `maxPayloadBytes` |
-| `scene` | `format: "shot-json" \| "descriptor-v8"`, `bytes`; optional `baseDir` for shot JSON | `ok`; with `sceneHash`; replaces the current scene and clears prior edits |
+| `scene` | `format: "shot-json" \| "descriptor-v9"`, `bytes`, optional `baseDir` for shot JSON | `ok` with `sceneHash`. Replaces the scene and clears prior edits. |
 | `camera` | `bytes`, a 128-byte `mt_camera_v4` record | `ok`; replaces the current descriptor's camera until the next `scene`. Send it instead of the whole descriptor when only the camera moves |
 | `asset` | `name`, `format: "gltf" \| "image" \| "hdr" \| "exr"`, and either `path` or `bytes` | `ok`; registers a resource for later scene input |
 | `decode` | `format: "image" \| "hdr" \| "exr"`, `bytes` | `ok` with dimensions and an image payload |

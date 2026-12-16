@@ -83,8 +83,9 @@ change the output path to start a separate render after editing the shot,
 assets or settings.
 
 On eligible Metal hardware, `mutracer render` can automatically compact
-paths when you request multiple output frames. This can speed up long
-renders, but the first frames can take longer and each active target can
+paths when you request multiple output frames. With fog, this requires a
+single uniform, axis-aligned box. Compaction can speed up long renders,
+but the first frames can take longer and each active target can
 use up to 512 MiB of extra queue memory. Set
 `MUTRACER_NATIVE_CONTINUATION_MIB=64` to limit the queue to 64 MiB or
 `MUTRACER_NATIVE_VOLUME_CONTINUATION=off` to disable compaction.

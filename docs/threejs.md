@@ -250,8 +250,8 @@ Conversion throws for `shape`, `bounds` or `transform` in the settings, for
 Conversion warns once and skips a `VolumeNodeMaterial` without
 `mutracerVolume`, a volume mesh with a material array, instancing, skinning,
 batching, other geometry or a partial sphere, and `scene.fogNode`. MuTracer's
-WebGL 2 backend ignores volumes. The [native CLI](../cli/README.md) supports
-fewer volume shapes and treats these warnings as errors.
+WebGL 2 backend ignores volumes. The [native CLI](../cli/README.md) treats
+these warnings as errors.
 
 ## `userData` keys
 

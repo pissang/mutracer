@@ -4,8 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "mutracer-scene.h"
-/* Header-only helper that assembles a v4 scene descriptor in a growable,
- * word-aligned buffer. It adds no library symbols. See
+/* Assembles a scene descriptor in a growable, word-aligned buffer. See
  * native/docs/scene-format.md and native/examples/minimal-host.c.
  *
  *   mt_scene_builder b; mt_scene_builder_init(&b);

@@ -41,6 +41,18 @@ Updating these controls can process the full environment image, so larger HDRIs
 cost more to update. The background rotation is independent: change both
 rotations together when the visible background should follow the lighting.
 
+## Fog and smoke
+
+In Rust, start with `SceneVolume::new(bounds, density)`, set the shape and
+optional `SceneVolumeNoise`, then pass the complete list to `Scene::set_volumes`.
+In C, use the [binary volume table](scene-format.md#header). Set
+`radiance_cache_samples` to zero when fog is active.
+
+Scaling a volume changes its boundary while noise stays in world space.
+Move the noise offset to make the pattern drift. Noise and edge fading can
+require more samples for clean shadows. Fog stops inside transmissive and
+subsurface solids.
+
 ## Edit a scene
 
 Edit the scene through its `*_mut` accessors (Rust) or `mt_scene_set_*` and
@@ -79,6 +91,7 @@ These edits commit incrementally:
 These edits need full preparation, which runs on a library thread while the
 previous image stays visible ([engine updates](engine.md#updates)):
 
+- Adding, changing or removing [fog volumes](#fog-and-smoke).
 - Growing past 64 analytic lights, which reallocates the light array.
 - Texture-reference changes that need an atlas resize or new shader support,
   including the first use of a previously unused scene texture; UV projection
