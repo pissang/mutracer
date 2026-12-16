@@ -96,8 +96,11 @@ export function makeVolumeTraceUniform(tracking = false) {
 // The browser's volume table and editing vertex layout both start
 // after the common prefix. Only one extension can be bound at a time.
 export function withSceneVolumes(previous: ReturnType<typeof makeRayTraceUniform>, volumes: PackedVolumes,
-  constants: Record<string, boolean | number>, runtimeVertexLayout: boolean) {
+  constants: Record<string, boolean | number>, runtimeVertexLayout: boolean,
+  singleBoxMode: 'scene' | 'target' = 'scene') {
   const {count, hasNoise, data} = volumes;
+  // A target may defer specialization until it selects a continuation variant.
+  const singleBox = isSingleVolumeBox(volumes);
   const stride = volumeStride(hasNoise);
   const fog = count ? makeVolumeTraceUniform(hasNoise) : undefined;
   const next = fog ? {...fog, vertexLayout: undefined} : makeRayTraceUniform(runtimeVertexLayout);
@@ -115,9 +118,9 @@ export function withSceneVolumes(previous: ReturnType<typeof makeRayTraceUniform
     }
     constants.HAS_VOLUMES = true;
     if (hasNoise) constants.HAS_VOLUME_NOISE = true;
-    else if (isSingleVolumeBox(volumes)) constants.SINGLE_VOLUME_BOX = true;
+    else if (singleBox && singleBoxMode === 'scene') constants.SINGLE_VOLUME_BOX = true;
   }
-  return next;
+  return {...next, singleBox};
 }
 
 export function packWgpuAnalyticLights(

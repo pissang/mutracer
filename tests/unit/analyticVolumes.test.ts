@@ -37,6 +37,24 @@ it('selects the single box only for positive homogeneous diagonal records', () =
   expect(flags).toEqual({});
 });
 
+it('defers a single box to target selection without retaining a scene specialization', () => {
+  const flags = {};
+  const packed = packVolumes([box]);
+  const scene = withSceneVolumes(makeRayTraceUniform(), packed, flags, false);
+  expect(flags).toEqual({HAS_VOLUMES: true, SINGLE_VOLUME_BOX: true});
+  const target = withSceneVolumes(scene, packed, flags, false, 'target');
+  expect(target.singleBox).toBe(true);
+  expect(flags).toEqual({HAS_VOLUMES: true});
+  expect(new Uint8Array(target.buffer)).toEqual(new Uint8Array(scene.buffer));
+});
+
+it.each([-1, 1])('accepts the float32 anisotropy endpoint for sign %i and rejects the next value', sign => {
+  const endpoint = sign * Math.fround(.999);
+  const packed = (anisotropy: number) => packVolumes([{...box, anisotropy}]).data;
+  expect(packed(endpoint)).toEqual(packed(sign * .999));
+  expect(() => packed(endpoint + sign * 2 ** -24)).toThrow(RangeError);
+});
+
 it('preserves the shared uniform prefix and separates module keys across repeated edits', () => {
   let uniform = makeRayTraceUniform(true);
   uniform.views.sequenceSeed[0] = 0xabcdef;

@@ -12,11 +12,9 @@ export function readVolumes(u: Uint32Array, f: Float32Array) {
     const density = f[at + V.DENSITY];
     if (density === 0) continue;
     const vec = (j: number): [number, number, number] => [f[at + j], f[at + j + 1], f[at + j + 2]];
-    const g = f[at + V.ANISOTROPY];
     volumes.push({
       bounds: {min: vec(V.MIN), max: vec(V.MAX)}, density, color: vec(V.COLOR),
-      // The nearest binary32 endpoints lie just outside the JS interval.
-      anisotropy: Math.abs(g) === Math.fround(.999) ? Math.sign(g) * .999 : g,
+      anisotropy: f[at + V.ANISOTROPY],
       shape: u[at + V.ELLIPSOID] ? 'ellipsoid' : 'box',
       transform: u[at + V.HAS_TRANSFORM] ? f.slice(at + V.TRANSFORM, at + V.TRANSFORM + 16) : undefined,
       heightFalloff: f[at + V.HEIGHT_FALLOFF],
@@ -34,9 +32,5 @@ export function readVolumes(u: Uint32Array, f: Float32Array) {
 export function sceneTraceUniform(volumes: SceneVolume[], constants: Record<string, boolean | number>): ReturnType<typeof copyTraceUniform> & {singleBox?: boolean} {
   const base = makeRayTraceUniform();
   if (!volumes.length) return base;
-  const rt = withSceneVolumes(base, packVolumes(volumes), constants, false);
-  // Native selects the box specialization per target, including continuation requests.
-  const singleBox = !!constants.SINGLE_VOLUME_BOX;
-  delete constants.SINGLE_VOLUME_BOX;
-  return {...rt, singleBox};
+  return withSceneVolumes(base, packVolumes(volumes), constants, false, 'target');
 }

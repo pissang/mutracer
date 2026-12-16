@@ -237,6 +237,7 @@ it('round trips analytic and modulated media through the native descriptor', asy
     expect(flags).toEqual({HAS_VOLUMES: true, HAS_VOLUME_NOISE: true});
     expect(rt.buffer.byteLength).toBe(RAY_UNIFORM.TRACKING_BYTES);
     expect(new Float32Array(rt.buffer, RAY_UNIFORM.VOLUME_RECORDS)).toEqual(packVolumes(volumes).data);
+    expect(decoded[0].anisotropy).toBe(Math.fround(-.999));
     expect(decoded[1].baseHeight).toBeUndefined();
     expect(decoded[2].baseHeight).toBe(0);
     volume.transform = new Array(16).fill(0);

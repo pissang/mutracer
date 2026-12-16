@@ -65,7 +65,7 @@ function normalizeVolume(volume: SceneVolume) {
     throw new RangeError('Volume bounds require finite min < max on each axis.');
   if (shape !== 'box' && shape !== 'ellipsoid') throw new RangeError('Invalid volumes shape.');
   if (!color || color.length !== 3 || !components(color, 3).every(unit) ||
-      !Number.isFinite(anisotropy) || Math.abs(anisotropy) > .999 ||
+      !Number.isFinite(anisotropy) || Math.abs(anisotropy) > Math.fround(.999) ||
       !Number.isFinite(heightFalloff) || heightFalloff < 0 ||
       baseHeight !== undefined && !Number.isFinite(baseHeight))
     throw new RangeError('Invalid volumes color, anisotropy or height parameters.');

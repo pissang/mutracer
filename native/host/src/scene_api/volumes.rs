@@ -31,6 +31,7 @@ pub enum VolumeShape {
 /// World-space density modulation. Use `new` for default values.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct SceneVolumeNoise {
     /// Required positive, finite largest feature size on each world axis.
     pub size: [f32; 3],
@@ -91,9 +92,11 @@ impl SceneVolumeNoise {
     }
 }
 
-/// A bounded participating medium. Overlapping volumes add extinction.
+/// A bounded participating medium. Create one with [`SceneVolume::new`].
+/// Overlapping volumes add extinction.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct SceneVolume {
     /// Required local bounds.
     pub bounds: VolumeBounds,
