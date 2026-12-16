@@ -22,7 +22,7 @@ export function strictConversion(scene, convert) {
       throw new Error(`${locate(object)} is unsupported by MuTracer.`);
     }
   });
-  // The adapter emits its three conversion warnings synchronously with the source mesh.
+  // The adapter emits conversion warnings synchronously with the source object.
   const warn = console.warn;
   console.warn = (...args) => {
     const [message, object] = args;

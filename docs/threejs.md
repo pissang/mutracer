@@ -204,9 +204,60 @@ without Three.js.
 
 ## Volumes
 
-Both `fromTHREEScene` and `THREESync` read [SceneVolume](./api.md#scenevolume)
-entries from `scene.userData.mutracerVolumes`. Use world coordinates for an
-untransformed box.
+For fog that moves with a mesh, set `material.userData.mutracerVolume` on a
+single `VolumeNodeMaterial`. Both `fromTHREEScene` and `THREESync` convert the
+visible mesh into a medium without a surface. WebGL 2 ignores volumes.
+
+```ts
+import { VolumeNodeMaterial } from 'three/webgpu';
+import type { THREEVolumeOverride } from '@meimu/mutracer/three';
+
+const material = new VolumeNodeMaterial();
+const medium: THREEVolumeOverride = {
+  density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25
+};
+material.userData.mutracerVolume = medium;
+scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
+```
+
+The override takes precedence over scattering and emission nodes. It accepts
+[SceneVolume fields](./api.md#scenevolume) except `shape`, `bounds` and
+`transform`. Supplying those fields or a non-object override throws an error.
+
+- `BoxGeometry` defines a box. A complete `SphereGeometry` defines an ellipsoid
+  inscribed in its local bounding box. Both follow the mesh's world transform.
+  Scale a sphere along individual axes to stretch the fog.
+- Noise stays fixed in world space when the mesh moves. Adjust `noise.offset`
+  to move the pattern.
+
+For a rough Three.js r185 preview, use `constantScattering(float(k))`.
+Without an override, MuTracer approximates this as
+white, isotropic scattering with extinction `0.01 * k` per world unit.
+Three.js scales scattering and extinction with local lighting, so the
+approximation assumes unit white light.
+
+```js
+import { float } from 'three/tsl';
+import { constantScattering } from '@meimu/mutracer/three';
+
+material.scatteringNode = constantScattering(float(1));
+material.needsUpdate = true;
+```
+
+An omitted, `null` or `undefined` scattering node gives `k = 1`. For another
+value, replace the callback before syncing. Negative or nonfinite values
+and extinction outside the float32 range throw during conversion.
+
+Browser conversion skips a volume with a warning if the mesh has multiple
+materials, uses instancing, skinning or batching, or uses geometry other than
+a box or a complete sphere. Partial angular sweeps and clipped draw ranges
+are unsupported. Without an override, emission, custom callbacks, bare nodes
+such as `float(1)` and other TSL graphs also cause the medium to be skipped.
+MuTracer never runs shader callbacks. `THREESync` warns once per material
+across updates.
+
+For a medium independent of a mesh, use `scene.userData.mutracerVolumes`.
+An untransformed box uses world coordinates.
 
 ```js
 scene.userData.mutracerVolumes = [{
@@ -215,58 +266,15 @@ scene.userData.mutracerVolumes = [{
 }];
 ```
 
-For uniform fog that moves with a box, use one `VolumeNodeMaterial` on a visible
-`BoxGeometry` mesh. MuTracer uses the mesh bounds and transform and omits the
-box surface. WebGL 2 ignores the medium.
-
-```js
-import { VolumeNodeMaterial } from 'three/webgpu';
-import { float } from 'three/tsl';
-import { constantScattering } from '@meimu/mutracer/three';
-
-const material = new VolumeNodeMaterial({
-  scatteringNode: constantScattering(float(1))
-});
-scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
-```
-
-Omit `scatteringNode` or set it to `null` or `undefined` for a multiplier of 1.
-For another finite, nonnegative multiplier `k`, assign
-`material.scatteringNode = constantScattering(float(k))` before syncing.
-Three.js r185 requires a callback, so a bare `float(k)` is invalid. For a
-Three.js preview, also set `material.needsUpdate = true` after changes.
-
-Three.js scales scattering and extinction with local lighting. MuTracer assumes
-unit white light and uses `density = 0.01 * k` per world unit with white albedo
-and isotropic scattering. The two renderers can look different as lighting changes.
-
-To specify extinction, albedo or anisotropy independently, override the medium
-for that mesh. The override takes precedence over node conversion.
-
-```ts
-import type { THREEVolumeOverride } from '@meimu/mutracer/three';
-
-const medium: THREEVolumeOverride = {
-  density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25
-};
-material.userData.mutracerVolume = medium;
-```
-
-The override accepts [SceneVolume fields](./api.md#scenevolume) except
-`shape`, `bounds` and `transform`, which the box supplies. On WebGPU, moving
-the box leaves the noise pattern fixed in world space. Adjust `noise.offset`
-to move the pattern. The native CLI supports only uniform, axis-aligned boxes.
-
-MuTracer never runs shader callbacks. Without an override, conversion rejects
-custom callbacks (including `() => float(1)` and `Fn`), uniforms, expressions,
-vectors, colors and volume emission.
-
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
 in world coordinates. The fog color becomes the scattering albedo. `Fog`
 matches half transmission at the midpoint of near and far. `FogExp2` uses
 its density directly. Without bounds, browser conversion ignores `scene.fog`.
+It skips `scene.fogNode` with a warning once per scene.
+
 Scene entries, volume meshes and bounded fog add together. Describe each
-medium only once.
+medium only once. The [native CLI](../cli/README.md) treats conversion
+warnings as errors and supports only uniform, axis-aligned boxes.
 
 ## `userData` keys
 

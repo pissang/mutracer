@@ -751,7 +751,7 @@ interface ConversionStore {
   instanceMeshes: WeakMap<THREE.Mesh, Map<number, InstancedMesh>>;
   // Automatic-projection variants, pruned each update.
   projectionVariants: Map<THREE.Material, Map<string, MaterialVariant>>;
-  warned: WeakSet<THREE.Object3D>;
+  warned: WeakSet<object>;
   background?: Scene['background'];
 }
 function createConversionStore(): ConversionStore {
@@ -926,7 +926,7 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
     return node.type === 'SpotLight';
   }
   scene.updateMatrixWorld(true);
-  const volumes = threeVolumes(scene);
+  const volumes = threeVolumes(scene, store.warned);
   scene.traverseVisible((child) => {
     if ((child as THREE.Light).isLight) {
       const custom = lightHook(child as THREE.Light);
@@ -936,7 +936,7 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
       }
     }
     if (isMesh(child)) {
-      if (collectVolume(child, volumes)) return;
+      if (collectVolume(child, volumes, store.warned)) return;
       if (child.userData.viewerEnvironment) return;
       // Viewer-only proxy geometry is already represented by its source mesh.
       if (child.userData.viewerRealtimeDisplacement) return;
