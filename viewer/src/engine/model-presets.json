@@ -49,38 +49,6 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/velocity"
   },
   {
-    "id": "shader-ball",
-    "name": "Shader ball",
-    "tag": "Material test",
-    "url": null,
-    "license": "CC0",
-    "credit": "Procedural scene by Yi Shen",
-    "sourceUrl": "https://github.com/pissang/mutracer",
-    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "camera": {
-      "position": [2.4, 2.4, 6.1],
-      "target": [0.0, 1.1, 0.0],
-      "fov": 28,
-      "space": "grounded"
-    }
-  },
-  {
-    "id": "material-shapes",
-    "name": "Material shapes",
-    "tag": "Material test",
-    "url": null,
-    "license": "CC0",
-    "credit": "Procedural scene by Yi Shen",
-    "sourceUrl": "https://github.com/pissang/mutracer",
-    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "camera": {
-      "position": [4.555782, 2.441513, 6.561463],
-      "target": [0.688266, 0.460483, 0.0],
-      "fov": 28,
-      "space": "grounded"
-    }
-  },
-  {
     "id": "toycar",
     "name": "Toy Car",
     "tag": "Coat · transmission",
@@ -255,25 +223,6 @@
     "camera": {
       "position": [2.505966, 2.149952, 5.37406],
       "target": [0.0, 1.1044, 0.0],
-      "fov": 28,
-      "space": "grounded"
-    }
-  },
-  {
-    "id": "standard-shader-ball",
-    "name": "Standard Shader Ball",
-    "tag": "Glass / transmission",
-    "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/standard-shader-ball/model.glb",
-    "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/standard-shader-ball/thumbnail.webp",
-    "license": "CC-BY 4.0",
-    "credit": "Chris Rydalch",
-    "sourceUrl": "https://github.com/usd-wg/assets/tree/main/full_assets/StandardShaderBall",
-    "licenseUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "attributionUrl": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/standard-shader-ball/attribution.json",
-    "sizeMB": 0.7,
-    "camera": {
-      "position": [10.859721, 14.132575, 23.288747],
-      "target": [0.0, 3.7506, 0.0],
       "fov": 28,
       "space": "grounded"
     }
