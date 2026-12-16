@@ -204,13 +204,11 @@ without Three.js.
 
 ## Volumes
 
-Set `material.userData.mutracerVolume` on any single material to turn a
-visible mesh into a medium. Both `fromTHREEScene` and `THREESync` add it to
-`scene.volumes` and omit its surface. MuTracer's WebGL 2 backend ignores
-volumes.
-
-Use a translucent box to preview the bounds in Three.js with either
-`WebGLRenderer` or `WebGPURenderer`.
+Set `material.userData.mutracerVolume` on any material to turn a visible mesh
+into a medium. `fromTHREEScene` and `THREESync` add the mesh to `scene.volumes`
+and do not render its surface. The material only previews the bounds in
+Three.js, so a translucent box works with both `WebGLRenderer` and
+`WebGPURenderer`.
 
 ```ts
 import type { THREEVolumeOverride } from '@meimu/mutracer/three';
@@ -225,40 +223,35 @@ material.userData.mutracerVolume = medium;
 scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
 ```
 
-Meshes sharing a material share the same medium settings. MuTracer uses
-only `mutracerVolume` for these settings. Preview color, opacity and shader
-nodes have no effect. For a Three.js WebGPU preview you can also use
-`VolumeNodeMaterial`. Without `mutracerVolume`, MuTracer warns and skips
-that mesh. MuTracer does not support emissive media.
+The mesh supplies the shape and world transform. `BoxGeometry` gives a box and
+a complete `SphereGeometry` gives an ellipsoid inscribed in its bounding box.
+Meshes that share a material share its medium.
 
-Each mesh supplies its shape, bounds and world transform. `BoxGeometry`
-defines a box. A complete `SphereGeometry` defines an ellipsoid inscribed in
-its local bounding box. Noise stays fixed in world space when the mesh moves.
-Adjust `noise.offset` to move the pattern.
+`THREEVolumeOverride` accepts the [SceneVolume fields](./api.md#scenevolume)
+except `shape`, `bounds` and `transform`. MuTracer reads only these settings,
+not the material's color, opacity or shader nodes. A `VolumeNodeMaterial` can
+serve as a WebGPU preview but still needs `mutracerVolume`. Noise stays in world
+space when the mesh moves.
 
-`THREEVolumeOverride` accepts [SceneVolume fields](./api.md#scenevolume)
-except `shape`, `bounds` and `transform`. Invalid settings, placing
-`mutracerVolume` on `mesh.userData`, or combining it with
-`mutracerShadowCatcher: true` on the same material cause errors.
-
-Browser conversion warns and skips the entire volume mesh for material
-arrays, instancing, skinning, batching or unsupported geometry, including
-spheres with partial angular sweeps or clipped draw ranges. `THREESync`
-warns once per material across updates.
-
-For media independent of a mesh, set [`engine.scene.volumes`](./api.md#scenevolume)
-directly and call `engine.update()`. When syncing a Three.js scene,
-`THREESync.update()` replaces this list.
+`THREESync` replaces `engine.scene.volumes` on every update, so describe each
+medium with a volume mesh or bounded fog. Without a Three.js scene, set
+`engine.scene.volumes` directly.
 
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
 in world coordinates. The fog color becomes the scattering albedo. `Fog`
 matches half transmission at the midpoint of near and far. `FogExp2` uses
 its density directly. Without bounds, browser conversion ignores `scene.fog`.
-It skips `scene.fogNode` with a warning once per scene.
 
-Volume meshes and bounded fog add together. Describe each
-medium only once. The [native CLI](../cli/README.md) treats conversion
-warnings as errors and supports only uniform, axis-aligned boxes.
+Volume meshes and bounded fog add together, so describe each medium once.
+
+Conversion throws for `shape`, `bounds` or `transform` in the settings, for
+`mutracerVolume` on `mesh.userData`, and for a material that also sets
+`mutracerShadowCatcher`. `engine.update()` rejects out-of-range values.
+Conversion warns once and skips a `VolumeNodeMaterial` without
+`mutracerVolume`, a volume mesh with a material array, instancing, skinning,
+batching, other geometry or a partial sphere, and `scene.fogNode`. MuTracer's
+WebGL 2 backend ignores volumes. The [native CLI](../cli/README.md) supports
+fewer volume shapes and treats these warnings as errors.
 
 ## `userData` keys
 

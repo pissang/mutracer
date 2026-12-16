@@ -643,13 +643,9 @@ and `markUpdated(): this`. `Geometry` also has the read-only `topologyVersion`
 
 ### SceneVolume
 
-On WebGPU, use `scene.volumes` for bounded media. The list is empty by
-default and currently supports up to eight entries (`MAX_VOLUMES = 8`).
-Edit values in place and call `engine.update()`. WebGL 2 ignores volumes.
-
-Overlapping media add extinction and scattering. When a path enters a solid
-through transmission or subsurface scattering, scene volumes do not apply
-inside that solid.
+On WebGPU, `scene.volumes` holds bounded media such as fog and smoke, separate
+from `scene.meshes`. The list is empty by default. Edit values in place and
+call `engine.update()`.
 
 ```ts
 scene.volumes = [{
@@ -677,15 +673,20 @@ engine.update();
 | `noise.offset` | World-space sampling offset. Default `[0, 0, 0]`. |
 | `noise.warp` | Nonnegative distortion strength in multiples of the feature size. Default 0. |
 
-Noise stays in world space when you move the boundary. Animate `noise.offset`
-for drift. Each edit restarts accumulation. Noise and edge fading reduce average
-density. The first time any volume uses `noise` or a positive `edgeFade`,
-WebGPU may pause to compile a new shader. Even a small fade enables stochastic
-shadow sampling, which can increase render time and visible noise. More
-octaves and positive warp increase cost.
-Very dense media with small, sparse features can lose detail.
+Overlapping media add extinction and scattering. Volumes do not fill the
+inside of solids that use transmission or subsurface scattering; for a medium
+inside a surface, use the material's [interior media](./materials.md#inputs).
 
-See the [WebGPU fog example](../examples/volumes.html) and
+Noise stays in world space when you move the boundary. Animate `noise.offset`
+for drift; each edit restarts accumulation. Noise and edge fading lower the
+average density. The first volume with `noise` or a positive `edgeFade` can
+pause WebGPU to compile a shader. It also switches shadows through volumes to
+stochastic sampling, which costs render time and adds noise. More octaves and
+positive warp cost more. Very dense media with small, sparse features can lose
+detail.
+
+A scene currently supports up to eight volumes (`MAX_VOLUMES`). WebGL 2 ignores
+volumes. See the [WebGPU fog example](../examples/volumes.html) and
 [Three.js volume conversion](./threejs.md#volumes).
 
 ### ProceduralSky
