@@ -30,7 +30,8 @@ export interface ShotRuntime extends ShotScene {
   duration: number;
   behavior: ShotBehavior;
   controls: ShotControls;
-  evaluate(t: number, dt?: number): void;
+  /** Returns true when the module may have changed the camera projection. */
+  evaluate(t: number, dt?: number): boolean;
 }
 
 export function validateShot({ setup, frame, output }: ShotModule) {
@@ -119,9 +120,11 @@ export async function setupShot(module: ShotModule, name: string, load: ReturnTy
     behavior, controls, scene, camera, settings: shotPresetSettings(output), duration: output.duration,
     evaluate(t: number, dt = 0) {
       const dirty = controls.update(dt);
-      if (dirty || t !== previous || behavior.active) module.frame({ scene, camera, t, state: controls.state, frame: Math.floor(t * (output.fps ?? DEFAULT_FPS)) });
+      const changed = dirty || t !== previous || behavior.active;
+      if (changed) module.frame({ scene, camera, t, state: controls.state, frame: Math.floor(t * (output.fps ?? DEFAULT_FPS)) });
       previous = t;
       behavior.advance(dt, dirty);
+      return changed;
     }
   };
   shot.evaluate(0);

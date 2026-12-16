@@ -1,5 +1,5 @@
 import { applyLens, createMaterialXBinding } from '../../../src/util/shot';
-import { loadShotModule, advanceTimeline } from './shotModule';
+import { loadShotModule, advanceTimeline, type ShotRuntime } from './shotModule';
 import {createRenderEngine,createRender,createRenderLoop} from './renderRuntime';
 import {createViewerHostAdapter, type ViewerHostAdapter} from './viewerHostAdapter';
 import {ViewerBvhCache} from './bvhCache';
@@ -1822,13 +1822,18 @@ export class WebEngine implements ViewerEngine {
     });
   }
 
+  private evaluateShot(shot: ShotRuntime, time: number, dt = 0) {
+    // A shot may reset its projection even when only a light changes.
+    if (shot.evaluate(time, dt)) setAspect(shot.camera, this.viewAspect());
+  }
+
   setAnimation(patch: Partial<{ playing: boolean; time: number; speed: number; loop: boolean }>) {
     const anim = get().animation;
     if (anim && this.model?.shot) {
       const next = { ...anim, ...patch };
       if (patch.playing && next.time >= next.duration) next.time = 0;
       next.time = THREE.MathUtils.clamp(next.time, 0, next.duration);
-      this.model.shot.evaluate(next.time);
+      this.evaluateShot(this.model.shot, next.time);
       set({ animation: next });
       return;
     }
@@ -2173,7 +2178,7 @@ export class WebEngine implements ViewerEngine {
     const anim = get().animation;
     if (anim && this.model?.shot) {
       const next = anim.playing ? advanceTimeline(anim, dt) : anim;
-      this.model.shot.evaluate(next.time, dt);
+      this.evaluateShot(this.model.shot, next.time, dt);
       if (next !== anim) set({ animation: next });
     }
     if (anim?.playing && this.mixer && this.action) {
