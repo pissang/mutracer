@@ -1,10 +1,12 @@
 use super::{Result, Scene, h, invalid};
 use crate::layout::{volume as v, volume_shape as shape, volume_table as table};
+use glam::Mat4;
+use serde::Deserialize;
 
 const LIMIT: usize = (table::WORDS - table::DATA) / v::WORDS;
 
 /// Local bounds of a participating medium.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeBounds {
     /// Required finite lower corner, strictly below max on each axis.
@@ -18,7 +20,7 @@ fn white() -> [f32; 3] {
 }
 
 /// The shape inside the local bounds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[repr(u32)]
 pub enum VolumeShape {
@@ -30,7 +32,7 @@ pub enum VolumeShape {
 }
 
 /// World-space density modulation. Use `new` for default values.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct SceneVolumeNoise {
@@ -95,7 +97,7 @@ impl SceneVolumeNoise {
 
 /// A bounded participating medium. Create one with [`SceneVolume::new`].
 /// Overlapping volumes add extinction.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SceneVolume {
@@ -113,7 +115,8 @@ pub struct SceneVolume {
     #[serde(default)]
     pub shape: VolumeShape,
     /// Finite, invertible affine local-to-world matrix in column-major order. Default identity.
-    pub transform: Option<[f32; 16]>,
+    #[serde(default, deserialize_with = "deserialize_transform")]
+    pub transform: Mat4,
     /// Nonnegative finite exponential decay per world unit along +Y. Default 0.
     #[serde(default)]
     pub height_falloff: f32,
@@ -126,6 +129,15 @@ pub struct SceneVolume {
     pub noise: Option<SceneVolumeNoise>,
 }
 
+fn deserialize_transform<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Mat4, D::Error> {
+    let columns = Option::<[f32; 16]>::deserialize(deserializer)?;
+    Ok(columns
+        .as_ref()
+        .map_or(Mat4::IDENTITY, Mat4::from_cols_array))
+}
+
 impl SceneVolume {
     /// Creates a uniform white box. `Scene::set_volumes` validates all fields.
     pub fn new(bounds: VolumeBounds, density: f32) -> Self {
@@ -135,7 +147,7 @@ impl SceneVolume {
             color: white(),
             anisotropy: 0.,
             shape: VolumeShape::Box,
-            transform: None,
+            transform: Mat4::IDENTITY,
             height_falloff: 0.,
             base_height: None,
             edge_fade: 0.,
@@ -148,10 +160,7 @@ impl SceneVolume {
         if !(0..3).all(|i| min[i].is_finite() && max[i].is_finite() && min[i] < max[i]) {
             return Err(invalid("Volume bounds require finite min < max"));
         }
-        let transform = self
-            .transform
-            .map(|m| glam::Mat4::from_cols_array(&m).as_dmat4())
-            .unwrap_or(glam::DMat4::IDENTITY);
+        let transform = self.transform.as_dmat4();
         let half =
             (glam::DVec3::from(max.map(f64::from)) - glam::DVec3::from(min.map(f64::from))) * 0.5;
         let linear = glam::DMat3::from_mat4(transform) * glam::DMat3::from_diagonal(half);
@@ -233,7 +242,8 @@ impl Scene {
             words[base + v::SHAPE] = b.shape as u32;
             words[base + v::HEIGHT_FALLOFF] = b.height_falloff.to_bits();
             words[base + v::EDGE_FADE] = b.edge_fade.to_bits();
-            if let Some(m) = b.transform {
+            if b.transform != Mat4::IDENTITY {
+                let m = b.transform.to_cols_array();
                 words[base + v::HAS_TRANSFORM] = 1;
                 words[base + v::TRANSFORM..base + v::TRANSFORM + m.len()]
                     .copy_from_slice(&m.map(f32::to_bits));
@@ -288,8 +298,11 @@ pub(crate) fn validate_table(words: &[u8]) -> Result<()> {
                 shape::ELLIPSOID => VolumeShape::Ellipsoid,
                 _ => return Err(invalid("Invalid volume shape")),
             },
-            transform: enabled(v::HAS_TRANSFORM, v::TRANSFORM, v::HEIGHT_FALLOFF)?
-                .then(|| std::array::from_fn(|j| value(v::TRANSFORM + j))),
+            transform: if enabled(v::HAS_TRANSFORM, v::TRANSFORM, v::HEIGHT_FALLOFF)? {
+                Mat4::from_cols_array(&std::array::from_fn(|j| value(v::TRANSFORM + j)))
+            } else {
+                Mat4::IDENTITY
+            },
             height_falloff: value(v::HEIGHT_FALLOFF),
             base_height: enabled(v::HAS_BASE_HEIGHT, v::BASE_HEIGHT, v::EDGE_FADE)?
                 .then(|| value(v::BASE_HEIGHT)),
@@ -434,7 +447,7 @@ mod tests {
         let mut scene = fixture();
         let mut volume = fog(0.25);
         volume.shape = VolumeShape::Ellipsoid;
-        volume.transform = Some([
+        volume.transform = Mat4::from_cols_array(&[
             1., 1.5, 0., 0., 0., 2., 0., 0., 0., 0., 1., 0., 1., 6., -1., 1.,
         ]);
         volume.height_falloff = 0.5;

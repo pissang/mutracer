@@ -100,6 +100,7 @@ fn volumes_load_with_defaults_and_reject_invalid_fields() {
     let fog = input.shot.volumes[0];
     assert_eq!(fog.color, [1.; 3]);
     assert_eq!(fog.anisotropy, 0.);
+    assert_eq!(fog.transform, Mat4::IDENTITY);
     sdk::Scene::validate_descriptor(&input.prepared.scene.descriptor().unwrap()).unwrap();
     assert!(load(json!(vec![b.clone(); 9])).is_err());
     let mut medium = b.clone();
@@ -112,6 +113,10 @@ fn volumes_load_with_defaults_and_reject_invalid_fields() {
     let input = load(json!([medium])).unwrap();
     let fog = input.shot.volumes[0];
     assert_eq!(fog.shape, sdk::VolumeShape::Ellipsoid);
+    assert_eq!(
+        fog.transform.transform_point3(Vec3::X),
+        Vec3::new(0., 3., 0.)
+    );
     assert_eq!(fog.base_height, Some(0.));
     let noise = fog.noise.unwrap();
     assert_eq!(
@@ -120,6 +125,8 @@ fn volumes_load_with_defaults_and_reject_invalid_fields() {
     );
     sdk::Scene::validate_descriptor(&input.prepared.scene.descriptor().unwrap()).unwrap();
     for (field, value) in [
+        ("transform", json!(null)),
+        ("transform", json!(vec![0; 15])),
         ("transform", json!(vec![0; 16])),
         ("heightFalloff", json!(-1)),
         ("edgeFade", json!(1.01)),
