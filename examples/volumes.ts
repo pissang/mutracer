@@ -10,11 +10,12 @@ const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 
 const floor = new Mesh(createPlaneGeometry(), new OpenPBRMaterial({baseColor: [.18, .2, .24], specularRoughness: .65}));
 floor.transform[0] = floor.transform[10] = 12;
 const meshes = [floor];
+const pillarHeight = 2.5;
 const stone = new OpenPBRMaterial({baseColor: [.35, .38, .43], specularRoughness: .5});
 for (const x of [-2.4, 0, 2.4]) {
   const pillar = new Mesh(createCubeGeometry(), stone);
-  pillar.transform[0] = pillar.transform[10] = .3; pillar.transform[5] = 2.5;
-  pillar.position = [x, 1.25, -1.5]; meshes.push(pillar);
+  pillar.transform[0] = pillar.transform[10] = .3; pillar.transform[5] = pillarHeight;
+  pillar.position = [x, pillarHeight / 2, -1.5]; meshes.push(pillar);
 }
 const sphere = new Mesh(createSphereGeometry(48, 24), new OpenPBRMaterial({baseColor: [.25, .4, .55], baseMetalness: .75, specularRoughness: .2}));
 sphere.position = [0, .7, .8]; sphere.transform[0] = sphere.transform[5] = sphere.transform[10] = .7;

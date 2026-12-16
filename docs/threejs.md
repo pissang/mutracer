@@ -230,6 +230,7 @@ const material = new VolumeNodeMaterial({
 scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
 ```
 
+The default `scatteringNode = null` gives the same multiplier of 1.
 MuTracer also accepts a literal node directly in `scatteringNode`. Use
 `constantScattering` for Three.js r185, which requires a callback. To change
 the fog, assign `material.scatteringNode = constantScattering(float(k))`
@@ -248,7 +249,7 @@ and scene entries accept [density noise and edge fading](./api.md#scenevolume).
 The native CLI supports only uniform, axis-aligned boxes.
 
 MuTracer never runs shader callbacks. Without an override, conversion fails for
-missing nodes, arbitrary callbacks (including `() => float(1)` and `Fn`),
+arbitrary callbacks (including `() => float(1)` and `Fn`),
 uniforms, expressions, unequal channels and volume emission.
 
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`

@@ -49,7 +49,7 @@ it('converts a visible volume box without a surface and preserves its world tran
   const material = new VolumeNodeMaterial();
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(2,2,2), material);
   source.add(mesh);
-  expect(() => fromTHREEScene(source)).toThrow(/mutracerVolume/);
+  expect(fromTHREEScene(source).volumes).toEqual([{bounds, density:.01}]);
   material.userData.mutracerVolume = {density: .2};
   mesh.position.x = 2;
   mesh.scale.x = -2;
@@ -116,7 +116,7 @@ it('refuses opaque callbacks, graphs, emission and invalid coefficients without 
   const {scene, material} = volumeBox();
   const callback = vi.fn(() => float(1));
   const convert = () => fromTHREEScene(scene);
-  for (const input of [null, callback, Fn(callback), uniform(1), float(2).mul(3),
+  for (const input of [callback, Fn(callback), uniform(1), float(2).mul(3),
       vec3(1,2,3), color(1,0,0), float(-1), float(NaN), float(Infinity)]) {
     Object.assign(material, {scatteringNode: input});
     expect(convert).toThrow(/Mist.*constantScattering.*mutracerVolume/);

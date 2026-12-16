@@ -70,7 +70,7 @@ function boxMedium(material: Material, label: string): BoxMedium {
   if (material.scatteringEmissiveNode != null)
     throw new Error(`${label}: volume emission is unsupported. ${override}`);
   const input = field(material, 'scatteringNode');
-  const scale = neutralConstant(typeof input === 'function' ? field(input, scatteringConstant) : input);
+  const scale = input === null ? 1 : neutralConstant(typeof input === 'function' ? field(input, scatteringConstant) : input);
   if (scale === undefined)
     throw new Error(`${label}: use constantScattering(float(k)) for neutral scattering. MuTracer cannot evaluate scatteringNode callbacks or TSL graphs. ${override}`);
 
