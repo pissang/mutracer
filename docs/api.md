@@ -583,7 +583,7 @@ Public spatial values use `Vec2` (`[number, number] | Float32Array`), `Vec3` (`[
 
 | Export | Description |
 | --- | --- |
-| `Scene` | `{ meshes: (Mesh \| InstancedMesh)[], lights, background? }`; see below |
+| `Scene` | `{ meshes: (Mesh \| InstancedMesh)[], lights, background?, volumes? }` |
 | `Mesh` | `new Mesh(geometry, material \| material[])`, `transform`; `visible` (default `true`) hides the mesh as if removed while keeping it resident; see [visibility](./updates.md#visibility) |
 | `InstancedMesh`, `InstancedMeshOptions` | `new InstancedMesh(geometry, material \| material[], {count, transforms?, colors?})`; local Float32 column-major matrices default to identity, multiplied by inherited transform; count selects the active prefix; `colors` defaults to undefined (white linear RGB); `markUpdated(): this` notifies both matrices and colors; `markTransformsUpdated(start = 0, count = this.count - start): this` and `markColorsUpdated(start = 0, count = this.count - start): this` notify each separately. Each advances version once, initially 0. See [updates and costs](./updates.md#instanced-meshes) |
 | `Geometry`, `GeometryAttribute` | Triangle data: required `position`; optional `normal` and `indices` are generated at construction; `vertexCount` / `triangleCount` getters; optional `uv`, `uv1`, `tangent`, `color`, `materialIndex` (raw per-vertex indices, itemSize 1; all three corners of each triangle must match; invalid indices fall back to material 0 with one warning); `dynamic` (default `false`) for [deforming geometry](./updates.md#dynamic-geometry) |
@@ -640,6 +640,32 @@ different precision.
 and `markUpdated(): this`. `Geometry` also has the read-only `topologyVersion`
 (initially `0`) and `markVerticesUpdated(): this`, which advances only
 `version`. See [scene updates](./updates.md) for when to call each.
+
+### SceneVolume
+
+On WebGPU, set `scene.volumes` to up to eight bounded media (`MAX_VOLUMES`).
+The default is empty. Edit values in place and call `engine.update()`.
+Overlapping media add extinction and scattering. WebGL 2 ignores volumes.
+
+```ts
+scene.volumes = [{
+  bounds: {min: [-16, -5, -11.5], max: [10, 15, 9]},
+  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25
+}];
+engine.update();
+```
+
+| Field | Meaning |
+| --- | --- |
+| `bounds`, `shape` | Required local `min` and `max` with positive extent on each axis. Default `'box'`, or use `'ellipsoid'` inscribed in the bounds. |
+| `transform` | Invertible affine local-to-world matrix. Default identity. |
+| `density` | Required nonnegative extinction per world unit at the base height. |
+| `color` | Linear scattering albedo in [0, 1]. Black absorbs all extinguished light. Default white. |
+| `anisotropy` | Scattering direction in [−0.999, 0.999]. Positive values favor forward scattering. Default 0. |
+| `heightFalloff`, `baseHeight` | Nonnegative exponential decay along world +Y. Default 0 (uniform). The base height defaults to the lowest world Y of the shape. |
+
+Procedural noise and edge fading are unavailable. For Three.js, see
+[volume conversion](./threejs.md#volumes).
 
 ### ProceduralSky
 

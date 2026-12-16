@@ -1,5 +1,6 @@
 // Private viewer adapter. Wire offsets and property IDs are the SDK's frozen contracts.
 import { HEADER as H, GEOMETRY as G, MATERIAL as M, MESH, TEXTURE as T, LIGHT as L, GRAPH, VERSION } from '../../../native/src/layout';
+import {encodeNativeVolumes} from './nativeVolumes';
 import properties from '../../../native/schemas/material-properties.json';
 import type { SceneChanges } from '../../../src/renderer/sceneChangeDetector';
 import type { Scene } from '../../../src/scene/Scene';
@@ -409,6 +410,8 @@ export class NativeSceneEncoder {
         h[H.ENVIRONMENT_SETTINGS] = w.append([1, yaw, background === undefined ? 1 : described?.intensity ?? 1, bgYaw], true);
         if (described?.type === 'GroundedSkybox')
             h[H.GROUNDED_BACKGROUND] = w.append([described.height, described.radius, described.groundHeight ?? 0, ...described.center ?? [0, 0], 0], true);
+        const volumes = encodeNativeVolumes(scene.volumes);
+        h[H.VOLUMES] = volumes ? w.append(volumes) : 0;
         h[H.LENGTH] = w.length;
         return w;
     }

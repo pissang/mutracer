@@ -206,6 +206,7 @@ export interface SceneResources {
   /** Changes the software memory guard used when packing material textures. */
   setTextureAtlasBudget(maxBytes: number): boolean;
   setLights(lights: SceneLight[]): void;
+  setAnalyticVolumes?(volumes: import('./volumeBox.js').PackedVolumes): void;
   setBackground(background?: SceneBackground): void;
   getDiagnostics(): RenderingDiagnostics;
   dispose(): void;

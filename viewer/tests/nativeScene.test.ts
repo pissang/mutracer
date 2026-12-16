@@ -213,3 +213,15 @@ describe('native scene v8 boundary', () => {
         expect(apply(b, descriptorDelta(b, shorter))).toEqual(shorter);
     });
 });
+
+it('round trips bounded scattering media and rejects unsupported native shapes', async () => {
+    const {readVolumes} = await import('../../native/src/volumes');
+    const volume: import('../../src/main').SceneVolume = {
+        bounds: {min: [-2,0,-1], max: [2,3,1]}, density: .125, color: [1,.5,0], anisotropy: -.25
+    };
+    const scene = {meshes: [], lights: [], volumes: [volume]};
+    const words = await encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8]);
+    expect(readVolumes(words, new Float32Array(words.buffer))).toEqual([[-2,0,-1,2,3,1,1,.5,0,.125,-.25]]);
+    volume.shape = 'ellipsoid';
+    await expect(encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8])).rejects.toThrow(/shape/);
+});

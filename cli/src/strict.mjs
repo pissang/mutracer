@@ -8,7 +8,7 @@ function locate(object) {
 }
 
 export function strictConversion(scene, convert) {
-  if (scene.fog) throw new Error(`${locate(scene)}: ${scene.fog.type ?? scene.fog.constructor.name} is unsupported.`);
+  if (scene.fog && !scene.userData.mutracerFogBounds) throw new Error(`${locate(scene)}: ${scene.fog.type ?? scene.fog.constructor.name} is unsupported without scene.userData.mutracerFogBounds.`);
   if (scene.environment && !scene.environment.isDataTexture) {
     throw new Error(`${locate(scene)}: environment must be an equirectangular HDR DataTexture.`);
   }

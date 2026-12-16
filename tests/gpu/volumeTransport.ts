@@ -11,7 +11,7 @@ function volumeTransform(z: number, end: number) {
   return `mat4x4f(${Array.from(data.subarray(0, 16), x => x.toPrecision(12)).join(',')})`;
 }
 
-// Exercise the retained shader chunks independently of the disabled scene API.
+// Exercise the shader chunks independently of the scene API.
 // A fixed stream exhausts tracking in the empty first half of a dense box.
 // The back half is either solid or empty. The two guide records have optical
 // depths log(2) and log(4), and are deliberately stored back to front. Two

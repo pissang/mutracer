@@ -37,6 +37,7 @@ export interface RenderPipeline {
   releaseTarget(target: RenderTarget): void;
   setMeshes: SceneResources['setMeshes'];
   setLights: SceneResources['setLights'];
+  setAnalyticVolumes?: SceneResources['setAnalyticVolumes'];
   setBackground: SceneResources['setBackground'];
   setTextureAtlasBudget: SceneResources['setTextureAtlasBudget'];
   invalidateRadianceCache?(): void;
@@ -48,7 +49,7 @@ export interface RenderPipeline {
 
 /** Shared scene ownership; every image operation explicitly selects its target. */
 export function makeRenderPipeline(
-  scene: Pick<RenderPipeline, 'setMeshes' | 'setLights' | 'setBackground' | 'setTextureAtlasBudget' | 'getDiagnostics' | 'dispose'> & {
+  scene: Pick<RenderPipeline, 'setMeshes' | 'setLights' | 'setAnalyticVolumes' | 'setBackground' | 'setTextureAtlasBudget' | 'getDiagnostics' | 'dispose'> & {
     setCamera(camera: Camera): void;
     readDepthSamples(area: Parameters<SceneResources['readDepthSamples']>[0], aspect?: number): ReturnType<SceneResources['readDepthSamples']>;
     pickSurface?: SceneResources['pickSurface'];
@@ -85,6 +86,7 @@ export function makeRenderPipeline(
     releaseTarget(target) { if (targets.delete(target)) { settings.delete(target); target.dispose(); } },
     setMeshes: (meshes, update) => scene.setMeshes(meshes, update),
     setLights: lights => scene.setLights(lights),
+    setAnalyticVolumes: scene.setAnalyticVolumes?.bind(scene),
     setBackground(value) {
       background = value; scene.setBackground(value);
       for (const target of targets) target.synchronizeBackground(value);

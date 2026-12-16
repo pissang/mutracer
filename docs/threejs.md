@@ -202,6 +202,30 @@ Unsupported instanced deformation keeps the ordinary-mesh fallback described
 above. [Native instancing](./updates.md#instanced-meshes) uses the same primitive
 without Three.js.
 
+## Volumes
+
+Both `fromTHREEScene` and `THREESync` read [SceneVolume](./api.md#scenevolume)
+entries from `scene.userData.mutracerVolumes`. Use world coordinates for an
+untransformed box.
+
+```js
+scene.userData.mutracerVolumes = [{
+  bounds: {min: [-5, 0, -5], max: [5, 8, 5]},
+  density: 0.01, color: [0.91, 0.87, 0.79], anisotropy: 0.25
+}];
+```
+
+To move fog with a visible `BoxGeometry` mesh, use a single `VolumeNodeMaterial`
+and set `material.userData.mutracerVolume = {density: 0.01}`. The mesh supplies
+the bounds and transform. MuTracer renders the medium without the box surface
+and does not evaluate TSL nodes.
+
+To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
+in world coordinates. The fog color becomes the scattering albedo. `Fog`
+matches half transmission at the midpoint of near and far. `FogExp2` uses
+its density directly. Without bounds, browser conversion ignores `scene.fog`.
+These inputs add together, so describe each volume only once.
+
 ## `userData` keys
 
 Renderer-specific settings without a Three.js equivalent:

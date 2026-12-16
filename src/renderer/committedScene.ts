@@ -95,7 +95,7 @@ export class CommittedScene {
       this.copies.set(scene.meshes, mirrors);
       this.value.meshes = mirrors;
       this.applyIncremental(scene, changes);
-    } else if (!this.value || changes.meshes === 'full') this.value = { meshes: this.copy(scene.meshes), lights: this.copy(scene.lights), background: this.copy(scene.background) };
+    } else if (!this.value || changes.meshes === 'full') this.value = { meshes: this.copy(scene.meshes), lights: this.copy(scene.lights), background: this.copy(scene.background), volumes: this.copy(scene.volumes) };
     else this.applyIncremental(scene, changes);
     return this.value;
   }
@@ -111,6 +111,7 @@ export class CommittedScene {
     for (const geometry of changes.geometries) this.copy(geometry, true);
     for (const material of changes.materials) this.copy(material);
     if (changes.lights) value.lights = this.copy(scene.lights);
+    if (changes.volumes) value.volumes = this.copy(scene.volumes);
     if (changes.background) value.background = this.copy(scene.background);
   }
 }

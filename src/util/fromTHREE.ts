@@ -6,6 +6,7 @@ import InstancedMesh from '../scene/InstancedMesh.js';
 import Sync from '../Sync.js';
 import type Engine from '../Engine.js';
 import { markDeformedGeometry } from '../scene/geometryChanges.js';
+import {threeVolumes, collectVolume} from './threeVolumes.js';
 import type * as THREE from 'three';
 import Mesh from '../scene/Mesh.js';
 import OpenPBRMaterial, { getMaterialHashKey, materialKeys } from '../scene/OpenPBRMaterial.js';
@@ -925,6 +926,7 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
     return node.type === 'SpotLight';
   }
   scene.updateMatrixWorld(true);
+  const volumes = threeVolumes(scene);
   scene.traverseVisible((child) => {
     if ((child as THREE.Light).isLight) {
       const custom = lightHook(child as THREE.Light);
@@ -934,6 +936,7 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
       }
     }
     if (isMesh(child)) {
+      if (collectVolume(child, volumes)) return;
       if (child.userData.viewerEnvironment) return;
       // Viewer-only proxy geometry is already represented by its source mesh.
       if (child.userData.viewerRealtimeDisplacement) return;
@@ -1249,11 +1252,7 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
     for (const [key, variant] of variants) if (!usedMaterials.has(variant.material)) variants.delete(key);
     if (!variants.size) store.projectionVariants.delete(source);
   }
-  return {
-    background,
-    meshes,
-    lights
-  };
+  return {background, meshes, lights, ...(volumes.length ? {volumes} : {})};
 }
 
 /** Structural control interface; no Three.js imports are needed in core APIs. */
@@ -1372,6 +1371,7 @@ export class THREESync extends Sync {
       if (!snapshotsEqual(this.scene.meshes, next.meshes)) this.scene.meshes = next.meshes;
       if (!snapshotsEqual(this.scene.lights, next.lights)) this.scene.lights = next.lights;
       this.scene.background = next.background;
+      this.scene.volumes = next.volumes;
       this.engine.scene = this.scene;
     }
     let cameraChanged = false;

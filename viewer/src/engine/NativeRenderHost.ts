@@ -397,7 +397,7 @@ export class NativeRenderHost extends Engine {
         const changes = this.scene ? this.detector.detect(this.scene) : undefined;
         // A native drag can arrive during upload. Keep the pose, pivot and revision together.
         const camera = this.cameraUpdate(this.camera, changes);
-        const sceneChanged = changes && (changes.meshes !== 'none' || changes.lights || changes.background);
+        const sceneChanged = changes && (changes.meshes !== 'none' || changes.lights || changes.background || !!changes.volumes);
         let blob: string | undefined;
         let encoded: Awaited<ReturnType<NativeSceneEncoder['prepare']>> | undefined;
         if (sceneChanged && this.scene?.meshes.length) {

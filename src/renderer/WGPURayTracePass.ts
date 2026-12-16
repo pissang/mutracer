@@ -2503,7 +2503,7 @@ class WGPURayTracePass {
     return true;
   }
 
-  // Internal web transport entry point. Scene volumes remain disconnected from the public API.
+  // Switch uniform layouts when the first volume is added or the last is removed.
   setAnalyticVolumes(volumes: import('./volumeBox.js').PackedVolumes) {
     const next = withAnalyticVolumes(this._rtUniform, volumes, this._constants, this._runtimeVertexLayout);
     if (next.buffer.byteLength !== this._rtUniform.buffer.byteLength) {

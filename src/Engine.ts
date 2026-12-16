@@ -13,8 +13,9 @@ import type Mesh from './scene/Mesh.js';
 import type Geometry from './scene/Geometry.js';
 import type OpenPBRMaterial from './scene/OpenPBRMaterial.js';
 import Display from './Display.js';
-import type Render from './Render.js';
+import type {default as Render, Denoiser} from './Render.js';
 import { Events } from './util/events.js';
+import {packVolumes, type PackedVolumes} from './renderer/volumeData.js';
 import { SceneChangeDetector, snapshotFields, snapshotsEqual } from './renderer/sceneChangeDetector.js';
 import { CommittedScene } from './renderer/committedScene.js';
 import { validateSceneLights } from './renderer/lightsUtil.js';
@@ -30,7 +31,6 @@ import type { RenderPipeline, RenderTarget } from './renderer/renderPipeline.js'
 import type { RenderingDiagnostics } from './renderer/RenderingPipeline.js';
 import type { TinyBvhLayout } from './tinybvh/TinyBvhBuilder.js';
 import type {OwnedDenoiser} from './renderer/ownedDenoiser.js';
-import type {Denoiser} from './Render.js';
 export type { DepthSampleArea } from './renderer/depthQuery.js';
 
 /** BLAS implementation; default builtin. */
@@ -185,6 +185,7 @@ export default class Engine {
   private _pendingColors = new Set<InstancedMesh>();
   private _pendingGeometries = new Set<Geometry>();
   private _pendingMaterials = new Set<import('./scene/OpenPBRMaterial.js').default>();
+  private _uploadedVolumes?: PackedVolumes;
   private _pendingLights = true;
   private _pendingBackground = true;
   private _disposed = false;
@@ -261,7 +262,7 @@ export default class Engine {
       const membershipChanged=this._temporalMembershipScene!==this.scene || this._temporalMeshOrder.length!==this.scene.meshes.length ||
         this._temporalMeshOrder.some((mesh,index)=>mesh!==this.scene!.meshes[index]);
       if (changes.lights) this._temporalLightRevision++;
-      if (changes.background || changes.visibility.length || membershipChanged) this._temporalGlobalRevision++;
+      if (changes.volumes || changes.background || changes.visibility.length || membershipChanged) this._temporalGlobalRevision++;
       if (changes.materials.length) {
         this._temporalMaterialRevisionVersion++;
         for (const material of changes.materials) {
@@ -272,7 +273,7 @@ export default class Engine {
       const appendOnly = changes.membershipOnly && changes.added.length > 0 && changes.geometries.length === 0 && changes.materials.length === 0 &&
         changes.added.every(mesh => mesh.materials.length === 1 && !mesh.geometry.materialIndex && !mesh.materials[0].displacementMap);
       resetTiming = changes.meshes === 'full' || this.scene !== this._sourceScene || force;
-      if (changes.meshes !== 'none' || changes.lights || changes.background || this.scene !== this._sourceScene || force) {
+      if (changes.meshes !== 'none' || changes.lights || changes.volumes || changes.background || this.scene !== this._sourceScene || force) {
         this._committedScene = this._snapshot.capture(this.scene, changes);
         // Preparing meshes the next upload replaces would only delay that upload.
         if ((changes.meshes === 'full' && !appendOnly) || force || this.scene !== this._sourceScene) { this._pendingMeshes = 'full'; this._bvhPreparationController?.abort(); }
@@ -324,6 +325,9 @@ export default class Engine {
     });
     if (this._pendingLights) pipeline.setLights(scene.lights);
     if (this._pendingBackground) pipeline.setBackground(scene.background);
+    const volumes = this._committedScene ? this._sceneChangeDetector.volumes : undefined;
+    if (volumes !== this._uploadedVolumes) pipeline.setAnalyticVolumes?.(volumes ?? packVolumes());
+    this._uploadedVolumes = volumes;
     pipeline.invalidateRadianceCache?.();
     this._pendingMeshes = 'none'; this._pendingLights = false; this._pendingBackground = false;
     this._pendingTransforms.clear(); this._pendingVisibility.clear(); this._pendingAdded.clear(); this._pendingColors.clear(); this._pendingGeometries.clear(); this._pendingMaterials.clear();
@@ -503,7 +507,6 @@ export default class Engine {
           parallelShaderCompile: true,
           powerPreference: 'high-performance'
         });
-
         // Query before compiling programs: getParameter may flush pending driver work.
         this._webglAdapterName = undefined;
         this._adapterName();
@@ -515,14 +518,11 @@ export default class Engine {
         }
         this._recoverWebGL = false;
       }
-
-
     } catch (error) {
       this._pipelineInitError = error instanceof Error ? error : new Error(String(error));
       this._lastError = this._pipelineInitError;
       this._notifyError(this._pipelineInitError);
     } finally {
-
       this._events.emit('progress', {stage: 'device', progress: 1});
     }
   }
@@ -564,7 +564,7 @@ export default class Engine {
     this._info = undefined; this._initPromise = undefined;
     this._pipelineInitError = recovering ? undefined : error; this._lastError = error;
     this._presented = undefined; this._shaderProgress = '';
-    this._uploadedRevision = -1; this._pendingMeshes = 'full'; this._pendingLights = true; this._pendingBackground = true;
+    this._uploadedRevision = -1; this._uploadedVolumes = undefined; this._pendingMeshes = 'full'; this._pendingLights = true; this._pendingBackground = true;
     this._sceneRevision++;
     this._customPrepared = new WeakMap();
     for (const filter of [...this._denoisers]) {

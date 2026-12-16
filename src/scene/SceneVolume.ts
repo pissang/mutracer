@@ -23,9 +23,9 @@ export interface SceneVolumeNoise {
 export interface SceneVolume {
   /** Required finite, nonnegative density multiplier: extinction per world unit at baseHeight, before any density field. */
   density: number;
-  /** Multiplies density by world-space procedural noise. Default none. */
+  /** Reserved. Omit this field. Procedural noise is unsupported. */
   noise?: SceneVolumeNoise;
-  /** Boundary fade as a fraction of local half extent, 0–1. Default 0. */
+  /** Reserved. Only the default 0 is supported. */
   edgeFade?: number;
   /** Required local bounds, each min strictly below max. Volume is absent outside its shape. */
   bounds: {min: Vec3; max: Vec3};
