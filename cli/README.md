@@ -25,15 +25,15 @@ same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`
 with a MuTracer or Three.js camera.
 
-For a Three.js fog box, set `material.userData.mutracerVolume` on a
-`VolumeNodeMaterial`. See [Three.js volume conversion](../docs/threejs.md#volumes).
+For a Three.js fog box, set `material.userData.mutracerVolume` on any
+single material. See [Three.js volume conversion](../docs/threejs.md#volumes).
 For a MuTracer scene, supply `scene.volumes` directly.
 
 Native rendering accepts up to eight uniform, axis-aligned world-space boxes
 with `bounds`, `density`, optional `color` and `anisotropy`. Ellipsoids are
-unsupported. The CLI treats conversion warnings as errors, including
-`scene.fogNode` and volume materials with scattering or emission nodes but
-no override. A Three.js `scene.fog` requires `scene.userData.mutracerFogBounds`.
+unsupported. Strict conversion rejects `scene.fogNode` and any
+`VolumeNodeMaterial` without `material.userData.mutracerVolume`.
+A Three.js `scene.fog` requires `scene.userData.mutracerFogBounds`.
 
 Set `output.render`, `output.display`, `output.denoise` and
 `output.sampleSequence` using the

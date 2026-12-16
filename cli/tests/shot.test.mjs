@@ -50,7 +50,8 @@ test('Three.js volume warnings fail strict conversion before native volume valid
         camera.position.z = 3;
         scene.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial()));
         const node = float(1);
-        const material = new VolumeNodeMaterial();
+        const material = new THREE.MeshBasicMaterial();
+        material.userData.mutracerVolume = {density:0.2};
         const fog = new THREE.Mesh(new THREE.BoxGeometry(), material);
         fog.name = 'Mist';
         ${edit}
@@ -61,12 +62,10 @@ test('Three.js volume warnings fail strict conversion before native volume valid
     `);
     await shot();
     assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
-    await shot('material.scatteringNode = () => node; material.scatteringEmissiveNode = node; material.userData.mutracerVolume = {density:0.2};');
+    await shot('fog.material = new VolumeNodeMaterial({scatteringNode: () => node}); fog.material.userData.mutracerVolume = {density:0.2};');
     assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
     for (const [edit, error] of [
-      ['material.scatteringNode = node;', /Mist.*MuTracer: .*mutracerVolume.*THREEVolumeOverride/],
-      ['material.scatteringNode = () => node;', /Mist.*MuTracer: .*scatteringNode/],
-      ['material.scatteringEmissiveNode = node;', /Mist.*MuTracer: .*scatteringEmissiveNode/],
+      ['fog.material = new VolumeNodeMaterial();', /Mist.*MuTracer: .*mutracerVolume.*THREEVolumeOverride/],
       ['fog.material = [material];', /Mist.*MuTracer: .*multiple materials/],
       ['fog.geometry = new THREE.PlaneGeometry();', /Mist.*MuTracer: .*BoxGeometry/],
       ['fog.geometry = new THREE.SphereGeometry(1, 8, 4, 0, Math.PI);', /Mist.*MuTracer: .*complete SphereGeometry/],

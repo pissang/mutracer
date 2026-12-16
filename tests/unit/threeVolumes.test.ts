@@ -2,9 +2,9 @@ import {afterEach, expect, it, vi} from 'vitest';
 import * as THREE from 'three';
 import {VolumeNodeMaterial} from 'three/webgpu';
 import {float} from 'three/tsl';
+import {SceneChangeDetector} from '../../src/renderer/sceneChangeDetector';
 import {Engine, type SceneVolume} from '../../src/main';
 import {THREESync, fromTHREEScene, type THREEVolumeOverride} from '../../src/three';
-import {SceneChangeDetector} from '../../src/renderer/sceneChangeDetector';
 
 afterEach(() => { vi.restoreAllMocks(); });
 
@@ -13,32 +13,6 @@ function captureWarnings() {
 }
 
 const bounds: SceneVolume['bounds'] = {min: [-1,-1,-1], max: [1,1,1]};
-
-it('tracks edits, rejected updates and removal of authored volumes', () => {
-  const source = new THREE.Scene();
-  const medium = {bounds, density: .1};
-  source.userData.mutracerVolumes = [medium];
-  const engine = new Engine({canvas: {width: 1, height: 1} as HTMLCanvasElement});
-  const sync = new THREESync(engine, {scene: source});
-  const detector = new SceneChangeDetector();
-  const update = () => {
-    sync.update();
-    const changed = detector.detect(engine.scene!).volumes;
-    detector.commit();
-    return !!changed;
-  };
-  expect(update()).toBe(true);
-  expect(update()).toBe(false);
-  medium.density = -1;
-  expect(update).toThrow(/density/);
-  medium.density = .2;
-  expect(update()).toBe(true);
-  delete source.userData.mutracerVolumes;
-  expect(update()).toBe(true);
-  expect(engine.scene!.volumes).toBeUndefined();
-  expect(update()).toBe(false);
-  sync.dispose();
-});
 
 it('only approximates Three fog with explicit bounds', () => {
   const scene = new THREE.Scene();
@@ -55,7 +29,6 @@ it('converts a visible volume box without a surface and preserves its world tran
   const material = new VolumeNodeMaterial();
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(2,2,2), material);
   source.add(mesh);
-  expect(fromTHREEScene(source).volumes).toEqual([{bounds, density:.01}]);
   material.userData.mutracerVolume = {density: .2};
   mesh.position.x = 2;
   mesh.scale.x = -2;
@@ -76,19 +49,6 @@ function volumeBox() {
   scene.add(box);
   return {scene, material, box};
 }
-
-it('uses the default density for null, undefined and absent nodes', () => {
-  const {scene, material} = volumeBox();
-  const warn = captureWarnings();
-  for (const value of [null, undefined]) {
-    Object.assign(material, {scatteringNode:value, scatteringEmissiveNode:value});
-    expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
-  }
-  Reflect.deleteProperty(material, 'scatteringNode');
-  Reflect.deleteProperty(material, 'scatteringEmissiveNode');
-  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
-  expect(warn).not.toHaveBeenCalled();
-});
 
 it('allows density fields on a volume override but takes all shape data from the mesh', () => {
   const {scene, material, box} = volumeBox();
@@ -117,13 +77,19 @@ it('syncs explicit overrides, visibility and removal without a surface', () => {
     expect(engine.scene!.meshes).toHaveLength(0);
     return engine.scene!.volumes;
   };
-  expect(update()).toEqual([{bounds, density:.01}]);
+  const warn = captureWarnings();
+  expect(update()).toBeUndefined();
+  expect(update()).toBeUndefined();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: .*material\.userData\.mutracerVolume/), box);
   material.userData.mutracerVolume = {density:.4, anisotropy:.2};
   expect(update()).toEqual([{bounds, density:.4, anisotropy:.2}]);
   material.userData.mutracerVolume = null;
   expect(update).toThrow(/mutracerVolume/);
   delete material.userData.mutracerVolume;
-  expect(update()).toEqual([{bounds, density:.01}]);
+  expect(update()).toBeUndefined();
+  expect(warn).toHaveBeenCalledOnce();
+  material.userData.mutracerVolume = {density:.2};
   material.visible = false;
   expect(update()).toBeUndefined();
   material.visible = true;
@@ -157,21 +123,57 @@ it('uses the whole shared override without reading either preview node', () => {
   expect(getter).not.toHaveBeenCalled();
 });
 
-it('rejects a volume override on a surface material, including in a material array', () => {
-  const surface = new THREE.MeshStandardMaterial();
-  surface.userData.mutracerVolume = {density:.2};
-  for (const material of [surface, [new VolumeNodeMaterial(), surface]]) {
-    const scene = new THREE.Scene().add(new THREE.Mesh(new THREE.BoxGeometry(), material));
-    expect(() => fromTHREEScene(scene)).toThrow(/mutracerVolume.*VolumeNodeMaterial/);
-  }
+it('switches a basic material between a preview surface and a volume', () => {
+  const material = new THREE.MeshBasicMaterial({transparent:true, opacity:.1, color:0xff0000});
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(2,2,2), material);
+  const scene = new THREE.Scene().add(mesh);
+  const engine = new Engine({canvas: {width:1, height:1} as HTMLCanvasElement});
+  const sync = new THREESync(engine, {scene});
+  const warn = captureWarnings();
+  sync.update();
+  expect(engine.scene!.meshes).toHaveLength(1);
+  material.userData.mutracerVolume = {density:.2};
+  sync.update();
+  expect(engine.scene!.meshes).toHaveLength(0);
+  expect(engine.scene!.volumes).toEqual([{bounds, density:.2}]);
+  const detector = new SceneChangeDetector();
+  detector.detect(engine.scene!);
+  detector.commit();
+  material.userData.mutracerVolume.density = -1;
+  sync.update();
+  expect(() => detector.detect(engine.scene!)).toThrow(/density/);
+  material.userData.mutracerVolume.density = .3;
+  sync.update();
+  expect(detector.detect(engine.scene!).volumes).toBeTruthy();
+  expect(engine.scene!.volumes).toEqual([{bounds, density:.3}]);
+  delete material.userData.mutracerVolume;
+  sync.update();
+  expect(engine.scene!.volumes).toBeUndefined();
+  expect(engine.scene!.meshes).toHaveLength(1);
+  expect(warn).not.toHaveBeenCalled();
+  sync.dispose();
+});
+
+it('rejects misplaced and conflicting volume settings', () => {
+  const material = new THREE.MeshBasicMaterial();
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(), material);
+  const scene = new THREE.Scene().add(mesh);
+  mesh.userData.mutracerVolume = {density:.2};
+  expect(() => fromTHREEScene(scene)).toThrow(/mesh\.userData\.mutracerVolume.*material\.userData\.mutracerVolume/);
+  delete mesh.userData.mutracerVolume;
+  material.userData.mutracerVolume = {density:.2};
+  material.userData.mutracerShadowCatcher = true;
+  expect(() => fromTHREEScene(scene)).toThrow(/mutracerVolume.*mutracerShadowCatcher/);
 });
 
 it.each(['scatteringNode', 'scatteringEmissiveNode'])('keeps other meshes, lights and media when skipping %s', key => {
   const {scene, material, box} = volumeBox();
   const callback = vi.fn(() => float(1));
   Object.assign(material, {[key]:callback});
+  const other = new THREE.MeshBasicMaterial();
+  other.userData.mutracerVolume = {density:.01};
   scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
-    new THREE.PointLight(), new THREE.Mesh(new THREE.BoxGeometry(2,2,2), new VolumeNodeMaterial()));
+    new THREE.PointLight(), new THREE.Mesh(new THREE.BoxGeometry(2,2,2), other));
   const warn = captureWarnings();
   const result = fromTHREEScene(scene);
   expect(result.meshes).toHaveLength(1);
@@ -195,7 +197,7 @@ it('warns once per shared material and scene across updates, and recovers after 
   expect(engine.scene!.volumes).toBeUndefined();
   expect(warn).toHaveBeenCalledTimes(2);
   expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: .*fogNode/), scene);
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: .*scatteringNode/), box);
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: .*mutracerVolume/), box);
   material.userData.mutracerVolume = {density:.1};
   sync.update();
   expect(engine.scene!.volumes).toHaveLength(2);
@@ -207,13 +209,15 @@ it('warns once per shared material and scene across updates, and recovers after 
 });
 
 it('warns and omits unsupported volume meshes including partial spheres', () => {
-  const material = new VolumeNodeMaterial();
+  const material = new THREE.MeshBasicMaterial();
+  material.userData.mutracerVolume = {density:.1};
   const geometry = new THREE.BoxGeometry();
   const clipped = new THREE.SphereGeometry();
   clipped.setDrawRange(0, 6);
   const warn = captureWarnings();
   for (const mesh of [
     new THREE.Mesh(geometry, [material, new THREE.MeshStandardMaterial(), material]),
+    new THREE.Mesh(geometry, [material, new VolumeNodeMaterial()]),
     new THREE.InstancedMesh(geometry, material, 1),
     new THREE.SkinnedMesh(geometry, material),
     new THREE.BatchedMesh(1, 24, 36, material),
@@ -234,6 +238,7 @@ it('warns and omits unsupported volume meshes including partial spheres', () => 
 it('fits ellipsoids to local sphere bounds and retains the full world transform', () => {
   const scene = new THREE.Scene();
   const material = new VolumeNodeMaterial();
+  material.userData.mutracerVolume = {density:.01};
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(), material);
   const parent = new THREE.Group().add(mesh);
   scene.add(parent);

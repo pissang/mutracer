@@ -643,9 +643,13 @@ and `markUpdated(): this`. `Geometry` also has the read-only `topologyVersion`
 
 ### SceneVolume
 
-On WebGPU, set `scene.volumes` to up to eight bounded media (`MAX_VOLUMES`).
-The default is empty. Edit values in place and call `engine.update()`.
-Overlapping media add extinction and scattering. WebGL 2 ignores volumes.
+On WebGPU, use `scene.volumes` for bounded media. The list is empty by
+default and currently supports up to eight entries (`MAX_VOLUMES = 8`).
+Edit values in place and call `engine.update()`. WebGL 2 ignores volumes.
+
+Overlapping media add extinction and scattering. When a path enters a solid
+through transmission or subsurface scattering, scene volumes do not apply
+inside that solid.
 
 ```ts
 scene.volumes = [{
@@ -727,7 +731,7 @@ for environments and backgrounds, not material texture slots.
 | `computeMeshesBoundingBox(meshes)` | World-space bounds |
 | `loadRGBE(url)`, `parseRGBE(buffer)` | Radiance `.hdr` → float `Texture` |
 | `THREESync` | Keeps a `THREE.Scene` in sync: `new THREESync(engine, {scene?, camera?, controls?, updateControls?})`; RenderLoop calls update; dispose when done; conversion hooks `convertMaterial` / `convertLight`; see [Three.js](./threejs.md#custom-conversion) |
-| `THREEVolumeOverride` | Type for [material volume settings](./threejs.md#volumes) in `@meimu/mutracer/three`. |
+| `THREEVolumeOverride` | Type for [`material.userData.mutracerVolume`](./threejs.md#volumes) in `@meimu/mutracer/three`. |
 | `fromTHREECamera(camera, options?)` | Converts a Three.js camera; one-shot conversion; THREESync retains and updates cameras. Reads `focus` and the film height; `FromTHREECameraOptions` sets `fStop` (default `0`), `focusDistance` and `metersPerUnit` (default `1`) |
 | `fromTHREEScene` | One-shot Three.js scene conversion with FromTHREESceneOptions conversion hooks; every call reruns hooks and creates fresh default objects |
 | `FromTHREESceneOptions` | Optional `environment` overrides the Three.js environment with a MuTracer `Texture` or `ProceduralSky` (default undefined); optional `onMeshConverted(mesh, source, group, groupIndex)` callback; default: none |
