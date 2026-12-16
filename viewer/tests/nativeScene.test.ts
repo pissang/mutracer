@@ -25,7 +25,7 @@ function save(name: string, words: Uint32Array) { const dir = process.env.MUTRAC
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, name + '.bin'), new Uint8Array(words.buffer));
 } }
-describe('native scene v8 boundary', () => {
+describe('native scene descriptor boundary', () => {
     it('omits absent and zero-contribution environments while preserving independent backgrounds', async () => {
         const camera = new Camera({ projection: 'perspective' });
         const noEnvironment = { meshes: [], lights: [] };
@@ -230,6 +230,7 @@ it('round trips analytic and modulated media through the native descriptor', asy
     ];
     const scene = {meshes: [], lights: [], volumes};
     const words = await encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8]);
+    expect(words[H.VERSION]).toBe(9);
     const decoded = readVolumes(words, new Float32Array(words.buffer));
     const flags = {};
     const rt = sceneTraceUniform(decoded, flags);
@@ -240,4 +241,29 @@ it('round trips analytic and modulated media through the native descriptor', asy
     expect(decoded[2].baseHeight).toBe(0);
     volume.transform = new Array(16).fill(0);
     await expect(encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8])).rejects.toThrow(/affine/);
+});
+
+it('switches from the single box path to tracking for edge fade alone', async () => {
+    const {readVolumes, sceneTraceUniform} = await import('../../native/src/volumes');
+    const {RAY_UNIFORM} = await import('../../native/src/layout');
+    const volume: import('../../src/main').SceneVolume = {
+        bounds: {min: [-1,-1,-1], max: [1,1,1]}, density: .25
+    };
+    const camera = new Camera({projection: 'perspective'});
+    const encode = encoder();
+    const flags = {};
+    async function trace(edgeFade: number) {
+        const scene = {meshes: [], lights: [], volumes: [{...volume, edgeFade}]};
+        const words = await encode.encode(scene, camera, [8,8]);
+        return sceneTraceUniform(readVolumes(words, new Float32Array(words.buffer)), flags);
+    }
+    const box = await trace(0);
+    expect(box.singleBox).toBe(true);
+    expect(box.buffer.byteLength).toBe(RAY_UNIFORM.VOLUME_BYTES);
+    const faded = await trace(.125);
+    expect(faded.singleBox).toBe(false);
+    expect(faded.buffer.byteLength).toBe(RAY_UNIFORM.TRACKING_BYTES);
+    expect(flags).toEqual({HAS_VOLUMES: true, HAS_VOLUME_NOISE: true});
+    expect((await trace(0)).singleBox).toBe(true);
+    expect(flags).toEqual({HAS_VOLUMES: true});
 });
