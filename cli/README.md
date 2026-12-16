@@ -20,7 +20,7 @@ Events and run reports are JSON lines on stdout, as for the
 A shot module exports `output` with a positive `duration` in seconds,
 `setup({THREE, load, mutracer, rng})` returning a Three.js `{scene, camera}`,
 and `frame({t, frame, scene, camera, state})`. The CLI validates optional
-[`controls`](../docs/shot-modules.md#options) and passes their defaults in
+[`controls`](../docs/sketches.md#options) and passes their defaults in
 `state` on every frame. It skips `behavior`. Assign properties from time,
 frame index or control values. The CLI checks that revisiting a time produces the
 same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.

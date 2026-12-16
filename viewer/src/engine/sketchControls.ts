@@ -1,8 +1,8 @@
-import { easing, shotControlDefaults, type Controls, type Values } from '../../../src/util/shotControls';
+import { easing, sketchControlDefaults, type Controls, type Values } from '../../../src/util/sketchControls';
 
 type Tween = { from: number; elapsed: number; duration: number; ease: keyof typeof easing };
 
-export class ShotControls {
+export class SketchControls {
   readonly state: Values;
   targets: Values;
   readonly camera?: string;
@@ -12,10 +12,10 @@ export class ShotControls {
   notify?: (camera?: number) => void;
 
   constructor(readonly fields: Controls = {}) {
-    const { state, camera, cameras } = shotControlDefaults(fields);
+    const { state, camera, cameras } = sketchControlDefaults(fields);
     this.state = state;
     this.camera = camera;
-    this.cameras = cameras ?? ['Shot'];
+    this.cameras = cameras ?? ['Sketch'];
     this.targets = { ...this.state };
   }
 

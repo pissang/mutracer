@@ -54,9 +54,9 @@ describe('viewer engine boundary', () => {
   });
 });
 
-it('keeps render and pick projections at the viewport aspect after a shot rewrites its lens', async () => {
-  const { setupShot, loaders } = await import('../src/engine/shotModule');
-  const model = await setupShot({
+it('keeps render and pick projections at the viewport aspect after a sketch rewrites its lens', async () => {
+  const { setupSketch, loaders } = await import('../src/engine/sketchModule');
+  const model = await setupSketch({
     output: { duration: 2 },
     setup: ({ THREE }) => ({ scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera(90) }),
     frame({ camera }) {
@@ -67,9 +67,9 @@ it('keeps render and pick projections at the viewport aspect after a shot rewrit
   const viewer = adapter({ model, canvas: { clientWidth: 900, clientHeight: 300 } });
   const { animation } = useViewer.getState();
   try {
-    useViewer.setState({ animation: { kind: 'shot', clips: [], clip: 0, time: 0, duration: 2, speed: 1, loop: true, playing: false } });
+    useViewer.setState({ animation: { kind: 'sketch', clips: [], clip: 0, time: 0, duration: 2, speed: 1, loop: true, playing: false } });
     viewer.setAnimation({ time: 1 });
-    const { camera } = model.shot!;
+    const { camera } = model.sketch!;
     expect(camera).toMatchObject({ aspect: 3 });
     expect(camera.projectionMatrixInverse.elements[0]).toBeCloseTo(3);
   } finally { useViewer.setState({ animation }); }

@@ -14,12 +14,12 @@ type Control = { label: string } & (
 export type Controls = Record<string, Control>;
 export type Values = Record<string, number>;
 
-export function shotControlDefaults(fields: Controls = {}) {
+export function sketchControlDefaults(fields: Controls = {}) {
   const state: Values = Object.create(null);
   let camera: string | undefined, cameras: string[] | undefined;
   if (!fields || typeof fields !== 'object' || Array.isArray(fields)) throw new Error('Expected named controls');
   for (const [name, c] of Object.entries(fields)) {
-    const invalid = () => { throw new Error(`Invalid shot control: ${name}`); };
+    const invalid = () => { throw new Error(`Invalid sketch control: ${name}`); };
     if (!/^[a-z][A-Za-z0-9]*$/.test(name) || typeof c.label !== 'string' || !c.label.trim()) invalid();
     if (c.type === 'choice') {
       if (c.camera !== undefined && typeof c.camera !== 'boolean') invalid();

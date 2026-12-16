@@ -1,14 +1,14 @@
 import { setUi, useViewer } from '../store';
 
-export function ShotControls() {
+export function SketchControls() {
   const controls = useViewer(s => s.animation?.controls);
-  const collapsed = useViewer(s => s.ui.shotCollapsed);
+  const collapsed = useViewer(s => s.ui.sketchCollapsed);
   const targets = useViewer(s => s.animation?.controls?.targets);
   if (!controls || !targets) return null;
   const entries = Object.entries(controls.fields).filter(([name]) => name !== controls.camera);
   if (!entries.length) return null;
-  return <div className="float shot-controls">
-    <button className="btn" aria-label="Shot controls" aria-expanded={!collapsed} onClick={() => setUi({ shotCollapsed: !collapsed })}>
+  return <div className="float sketch-controls">
+    <button className="btn" aria-label="Sketch controls" aria-expanded={!collapsed} onClick={() => setUi({ sketchCollapsed: !collapsed })}>
       {collapsed ? 'Controls' : '−'}
     </button>
     {!collapsed && entries.map(([name, c]) => {

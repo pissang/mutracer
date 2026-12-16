@@ -1,11 +1,15 @@
-# Shot modules in the web viewer
+# Sketches in the web viewer
 
-Open a shot from Examples. Play or scrub the timeline, use the controls at
+A sketch is an ES module that builds a Three.js scene in code. The viewer
+opens it with a timeline, a camera menu, controls and click scripts, and
+`mutracer-node` renders the same file as a [shot module](../cli/README.md).
+
+Open a sketch from Examples. Play or scrub the timeline, use the controls at
 the lower left, or choose a camera. Drag to orbit. **Reset view** (F) returns
-to the selected shot camera. **Reset all** reloads the shot and restores its
+to the selected sketch camera. **Reset all** reloads the sketch and restores its
 defaults, including script state.
 
-## Write a shot
+## Write a sketch
 
 Use a self-contained ES module with no imports. Give units and orientation
 in the first comment. Supply the camera, illumination and any background,
@@ -71,12 +75,12 @@ export function frame({ scene, t, state }) {
 
 ## Limits
 
-The viewer loads catalog shots from [the asset repository’s main branch](https://github.com/pissang/mutracer-assets/tree/main/sources)
+The viewer loads catalog sketches from [the asset repository’s main branch](https://github.com/pissang/mutracer-assets/tree/main/sources)
 and runs them with page privileges. Links and drops cannot
 supply custom scripts. Libraries must come from the same source tree.
 
 Control values and script state are excluded from links and undo. The viewer
-does not export the shot timeline as video. The CLI skips `behavior`.
+does not export the sketch timeline as video. The CLI skips `behavior`.
 Motion restarts sampling.
 Let scripts sleep to allow convergence and prefer transforms over changing
 mesh vertices every frame.

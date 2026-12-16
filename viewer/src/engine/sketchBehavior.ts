@@ -4,7 +4,7 @@ type Hit = { object: THREE.Mesh; point: THREE.Vector3; normal: THREE.Vector3 };
 export type Behavior = { click?(hit: Hit): void; advance?(dt: number): boolean };
 const STEP = 1 / 60;
 
-export class ShotBehavior {
+export class SketchBehavior {
   private elapsed = 0;
   private awake = true;
   constructor(private script: Behavior = {}) {

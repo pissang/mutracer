@@ -26,17 +26,17 @@ export function ViewControls() {
 
 /** Focus tools, authored views and fit: top right on desktop, beside the render dock on mobile. */
 export function CameraControls({ placement = 'bottom' }: { placement?: 'top' | 'bottom' }) {
-  const shot = useViewer(s => s.animation?.kind === 'shot');
-  const fit = shot ? 'Reset view' : 'Fit to model';
+  const sketch = useViewer(s => s.animation?.kind === 'sketch');
+  const fit = sketch ? 'Reset view' : 'Fit to model';
   const cameras = useViewer((s) => s.cameras);
   const cameraIndex = useViewer((s) => s.settings.cameraIndex);
   return (
     <div className="float camera-controls" role="group" aria-label="Camera controls">
-      {!shot && <ViewControls />}
+      {!sketch && <ViewControls />}
       {cameras.length > 0 && <div className="viewport-camera">
         <Select label="Camera" prefix="Camera" value={String(cameraIndex)} placement={placement}
           options={[{ value: '-1', label: 'Orbit' }, ...cameras.map((name, i) => ({ value: String(i), label: name }))]}
-          onChange={(v) => shot && v === '-1' ? getEngine()?.beginOrbit() : setSettings({ cameraIndex: Number(v) })} />
+          onChange={(v) => sketch && v === '-1' ? getEngine()?.beginOrbit() : setSettings({ cameraIndex: Number(v) })} />
       </div>}
       <button className="icon-btn icon-btn--bare" title={fit + " (F)"} aria-label={fit}
         onClick={() => getEngine()?.fit()}><Maximize size={16} /></button>

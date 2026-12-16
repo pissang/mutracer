@@ -10,7 +10,7 @@ const THUMBNAILS = import.meta.glob<string>(['../assets/thumbnails/material-*.we
 export const thumbnailUrl = (name: string): string | undefined => THUMBNAILS[`../assets/thumbnails/${name}.webp`];
 
 export interface ModelPreset {
-  format?: 'shot';
+  format?: 'sketch';
   id: string;
   name: string;
   /** What the model is good for showing. */
