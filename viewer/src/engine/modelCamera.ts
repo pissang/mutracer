@@ -8,18 +8,29 @@ export interface ModelCamera {
   space: 'grounded';
 }
 
+function vector(value: unknown): value is [number, number, number] {
+  return Array.isArray(value) && value.length === 3 &&
+    Number.isFinite(value[0]) && Number.isFinite(value[1]) && Number.isFinite(value[2]);
+}
+
 export function readModelCamera(value: unknown): ModelCamera | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as Partial<ModelCamera>;
-  const vector = (v: unknown): v is [number, number, number] => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
   if (candidate.space !== 'grounded' || !vector(candidate.position) || !vector(candidate.target) ||
     typeof candidate.fov !== 'number' || !Number.isFinite(candidate.fov) || candidate.fov <= 0 || candidate.fov >= 180 ||
     candidate.position.every((v, i) => v === candidate.target![i])) return null;
   return candidate as ModelCamera;
 }
 
-/** Orbit about the point on the view axis at the visible model's depth. */
+// A sketch can frame a detail independently of its floor and lighting rig.
+function authoredTarget(camera: Camera): [number, number, number] | undefined {
+  const value = camera.userData.mutracerOrbitTarget;
+  if (vector(value)) return [...value];
+}
+
 export function modelCameraPivot(camera: Camera, center: Vector3) {
+  const target = authoredTarget(camera);
+  if (target) return new Vector3(...target);
   const position = camera.getWorldPosition(new Vector3());
   const direction = camera.getWorldDirection(new Vector3());
   const offset = center.clone().sub(position);
@@ -39,6 +50,8 @@ export function createCameraTargetReader(
     if (boundsChanged) center = undefined;
     const camera = modelCamera();
     if (!camera) return controlsTarget.toArray();
+    const target = authoredTarget(camera);
+    if (target) return target;
     camera.updateWorldMatrix(true, false);
     if (!center || !pose.equals(camera.matrixWorld)) {
       center ??= modelBounds().getCenter(new Vector3());

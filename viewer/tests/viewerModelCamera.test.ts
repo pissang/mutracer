@@ -1,6 +1,6 @@
 import { Box3, Group, OrthographicCamera, PerspectiveCamera, Vector3 } from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { createCameraTargetReader, readModelCamera } from '../src/engine/modelCamera';
+import { createCameraTargetReader, modelCameraPivot, readModelCamera } from '../src/engine/modelCamera';
 
 describe('asset default camera', () => {
   const camera = { position: [3, 1, 4], target: [0, 1, 0], fov: 45, space: 'grounded' };
@@ -16,6 +16,21 @@ describe('asset default camera', () => {
 });
 
 describe('model camera orbit target', () => {
+  it('uses the authored subject even when a studio rig dominates the bounds', () => {
+    const camera = new PerspectiveCamera();
+    camera.position.z = 500;
+    const bounds = vi.fn(() => new Box3().setFromCenterAndSize(new Vector3(0, 2000, -500), new Vector3(8000, 4000, 6000)));
+    const read = createCameraTargetReader(() => camera, new Vector3(), bounds);
+    camera.userData.mutracerOrbitTarget = [0, 0, 45];
+    expect(modelCameraPivot(camera, new Vector3(0, 2000, -500)).toArray()).toEqual([0, 0, 45]);
+    expect(read(true)).toEqual([0, 0, 45]);
+    camera.userData.mutracerOrbitTarget[2] = 114;
+    expect(read(false)).toEqual([0, 0, 114]);
+    expect(bounds).not.toHaveBeenCalled();
+    camera.userData.mutracerOrbitTarget = [0, NaN, 1];
+    expect(read(false)).toEqual([0, 0, -500]);
+  });
+
   it.each([new PerspectiveCamera(), new OrthographicCamera()])('tracks the world pose of a $type without rescanning a static model', camera => {
     const parent = new Group();
     parent.add(camera);
