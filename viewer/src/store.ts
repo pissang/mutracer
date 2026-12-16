@@ -245,7 +245,8 @@ export interface LoadingState {
 }
 
 export interface AnimationState {
-  kind: "clip" | "shot";
+  kind: 'clip' | 'shot';
+  controls?: import('./engine/shotControls').ShotControls;
   clips: string[];
   clip: number;
   playing: boolean;
@@ -333,7 +334,7 @@ export interface ViewerState {
   lens: LensInfo;
   paused: boolean;
   ui: {
-    tab: InspectorTab; left: boolean; right: boolean; hidden: boolean; focusFrame: boolean;
+    tab: InspectorTab; left: boolean; right: boolean; hidden: boolean; shotCollapsed: boolean; focusFrame: boolean;
     /** Viewport debug overlay expanded. */
     debug: boolean;
     exportOpen: boolean; codeOpen: boolean; helpOpen: boolean; textureBrowser: boolean; materialBrowser: boolean;
@@ -474,6 +475,7 @@ export const useViewer = create<ViewerState>(() => ({
     left: storedUi.left ?? true,
     right: storedUi.right ?? true,
     hidden: false,
+    shotCollapsed: !!storedUi.shotCollapsed,
     focusFrame: storedUi.focusFrame !== false,
     debug: storedUi.debug === true,
     exportOpen: false,
@@ -583,8 +585,8 @@ export function showToast(message: string, tone: ToastTone = 'info', actions?: N
 
 useViewer.subscribe((state, prev) => {
   if (state.ui !== prev.ui) {
-    const { tab, left, right, focusFrame, debug, examplesPinned } = state.ui;
-    writeStorage(UI_KEY, { tab, left, right, focusFrame, debug, examplesPinned });
+    const { tab, left, right, shotCollapsed, focusFrame, debug, examplesPinned } = state.ui;
+    writeStorage(UI_KEY, { tab, left, right, shotCollapsed, focusFrame, debug, examplesPinned });
   }
   if (state.settings !== prev.settings) {
     writeStorage(RENDER_KEY, Object.fromEntries(RENDER_FIELDS.map((key) => [key, state.settings[key]])));

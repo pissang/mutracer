@@ -1,3 +1,4 @@
+import { ShotControls } from './ShotControls';
 import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, ChevronUp, Move, Pause, Play, Repeat as Loop, Upload } from 'lucide-react';
 import { MATERIALX_IMPORT, getEngine, setEngine } from '../engine/ViewerEngine';
@@ -88,6 +89,7 @@ export function Viewport() {
           <div className="viewport-bottom">
             <OIDNLoadingStatus />
             <Credit />
+            <ShotControls />
             <AnimationBar />
             {mobile && <div className="viewport-footer">
               <StatusBar />

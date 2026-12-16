@@ -36,7 +36,7 @@ export function CameraControls({ placement = 'bottom' }: { placement?: 'top' | '
       {cameras.length > 0 && <div className="viewport-camera">
         <Select label="Camera" prefix="Camera" value={String(cameraIndex)} placement={placement}
           options={[{ value: '-1', label: 'Orbit' }, ...cameras.map((name, i) => ({ value: String(i), label: name }))]}
-          onChange={(v) => setSettings({ cameraIndex: Number(v) })} />
+          onChange={(v) => shot && v === '-1' ? getEngine()?.beginOrbit() : setSettings({ cameraIndex: Number(v) })} />
       </div>}
       <button className="icon-btn icon-btn--bare" title={fit + " (F)"} aria-label={fit}
         onClick={() => getEngine()?.fit()}><Maximize size={16} /></button>

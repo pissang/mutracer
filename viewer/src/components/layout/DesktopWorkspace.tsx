@@ -181,7 +181,7 @@ export function DesktopWorkspace() {
       onModelChanged={onModelChanged}
       disableDrop={({ model, target }) => blocksDrop(model, target)}
       hiddenTabBehavior={hiddenTabBehavior}
-      renderTab={(tab, props) => shot && tab.id === 'environment' ? <div {...props} style={{ display: "none" }} /> : renderTab(tab, props)}
+      renderTab={(tab, props) => shot && tab.id === 'environment' ? <div {...props} style={{ ...props.style, display: "none" }} /> : renderTab(tab, props)}
       renderTabContent={content}
       renderSeparator={renderSeparator}
       tabsetMinWidth="160px"

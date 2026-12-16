@@ -4,7 +4,8 @@ import presets from './model-presets.json';
 // Shared with the standalone viewer; collection assets are downloaded on demand.
 const catalog = presets.filter((preset) => !('category' in preset)) as ModelPreset[];
 
-export const shotBase = import.meta.env.DEV && import.meta.env.VITE_SHOT_ASSETS_BASE ||
+const local = import.meta.env.DEV && import.meta.env.VITE_SHOT_ASSETS_BASE;
+export const shotBase = local ? new URL(local.endsWith('/') ? local : local + '/', location.href).href :
   'https://raw.githubusercontent.com/pissang/mutracer-assets/main/sources/';
 
 function readPreset(preset: ModelPreset): ModelPreset {

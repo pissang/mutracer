@@ -226,7 +226,7 @@ export class WebEngine implements ViewerEngine {
     this.controls.dampingFactor = 0.2;
     this.controls.addEventListener('start', () => {
       this.dragging = true;
-      this.beginOrbit();
+      if (!this.model?.shot || !this.pointerDown) this.beginOrbit();
     });
     this.controls.addEventListener('change', () => {
       if (get().paused) set({ paused: false });
@@ -242,7 +242,7 @@ export class WebEngine implements ViewerEngine {
       update() {
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
       }
-      get active() { return !!get().animation?.playing || owner.pull !== null; }
+      get active() { return !!get().animation?.playing || !!owner.model?.shot?.behavior.active || owner.pull !== null; }
     }(this.engine);
     this.loop = createRenderLoop(this.engine, {preview: this.preview, final: this.final, sync: [this.sync, this.viewSync]});
     this.handoff = this.createHandoff();
@@ -267,7 +267,8 @@ export class WebEngine implements ViewerEngine {
 
     this.resizeObserver = new ResizeObserver(() => { this.needsResize = true; });
     this.resizeObserver.observe(canvas.parentElement ?? canvas);
-    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointerdown', this.onPointerDown, true);
+    canvas.addEventListener('pointermove', this.onOrbitMove, true);
     canvas.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pagehide', this.saveCamera);
     window.addEventListener('pagehide', this.flushMaterials);
@@ -342,7 +343,8 @@ export class WebEngine implements ViewerEngine {
     this.temporal?.dispose();
     this.unsubscribe();
     this.resizeObserver.disconnect();
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown, true);
+    this.canvas.removeEventListener('pointermove', this.onOrbitMove, true);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
     this.controls.dispose();
     this.clearModel();
@@ -614,13 +616,19 @@ export class WebEngine implements ViewerEngine {
       this.applyBackground();
     }
 
-    this.modelCameras = model.shot ? [model.shot.camera] : [];
+    const shot = model.shot;
+    this.modelCameras = shot ? shot.controls.cameras.map(() => shot.camera) : [];
     if (!model.shot) root.traverse((object) => {
       if ((object as THREE.PerspectiveCamera).isPerspectiveCamera || isOrthographic(object)) this.modelCameras.push(object as ViewCamera);
     });
 
     if (model.shot) {
-      set({ animation: { kind: 'shot', clips: [model.name], clip: 0, playing: false, time: 0,
+      const controls = model.shot.controls;
+      controls.notify = cameraIndex => {
+        if (cameraIndex !== undefined) setSettings({ cameraIndex, autoRotate: false }, { record: false });
+        set({ paused: false });
+      };
+      set({ animation: { kind: 'shot', controls, clips: [model.name], clip: 0, playing: false, time: 0,
         duration: model.shot.duration, speed: 1, loop: true }, pickingFocus: false });
     } else if (model.animations.length) {
       this.mixer = new THREE.AnimationMixer(root);
@@ -647,7 +655,7 @@ export class WebEngine implements ViewerEngine {
     set({
       tree,
       sceneInfo: { meshes, triangles, materials: materialIds.size },
-      cameras: this.modelCameras.map((c, i) => c.name || `Camera ${i + 1}`),
+      cameras: model.shot?.controls.cameras ?? this.modelCameras.map((c, i) => c.name || `Camera ${i + 1}`),
       modelLighting: model.lighting ? { available: model.lighting.available, warnings: model.lighting.warnings } : null,
       selection: { objectId: null, materialId: null },
       material: null,
@@ -657,7 +665,7 @@ export class WebEngine implements ViewerEngine {
 
   /** Uses the curated view, the first authored camera, or an automatic frame. */
   private resetView() {
-    if (this.model?.shot) return setSettings({ cameraIndex: 0, autoRotate: false }, { record: false });
+    if (this.model?.shot) return setSettings({ cameraIndex: this.model.shot.controls.view, autoRotate: false }, { record: false });
     this.fit();
     const defaultCamera = this.model && readModelCamera(this.model.root.userData.mutracerCamera);
     if (defaultCamera) {
@@ -679,7 +687,7 @@ export class WebEngine implements ViewerEngine {
     materialXImports.get(this)?.forEach(request => request.abort());
     materialXImports.get(this)?.clear();
     if (this.model?.shot) {
-      resetSettings();
+      setSettings(DEFAULT_SETTINGS, { record: false });
       void this.loadPreset(get().model!.presetId!);
       return;
     }
@@ -934,6 +942,9 @@ export class WebEngine implements ViewerEngine {
     if (changed('lighting') || changed('envId') || changed('background') || changed('backgroundColor') || changed('groundedHeight') ||
       changed('groundedRadius') || changed('envIntensity') || changed('envRotation') ||
       changed('studioAmbient') || changed('studioAmbientColor')) this.applyBackground();
+    const shotControls = this.model?.shot?.controls;
+    if (shotControls?.camera && changed('cameraIndex') && s.cameraIndex >= 0 && s.cameraIndex !== shotControls.view)
+      shotControls.set(shotControls.camera, s.cameraIndex);
     if (prev && changed('cameraIndex')) this.cutTemporalPreview();
     if (changed('cameraIndex') || changed('outputAspect')) this.needsResize = true;
     // A focus distance set elsewhere (the slider, fitting) ends a running pull.
@@ -1138,7 +1149,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   /** Starts an orbit gesture at the authored camera's current world-space view. */
-  private beginOrbit(nativeTarget?: number[]) {
+  beginOrbit(nativeTarget?: number[]) {
     const source = this.modelCameras[this.settings.cameraIndex];
     if (!source) return;
     source.updateWorldMatrix(true, false);
@@ -1409,6 +1420,14 @@ export class WebEngine implements ViewerEngine {
     this.pointerDown = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
   };
 
+  private onOrbitMove = (event: PointerEvent) => {
+    const down = this.pointerDown;
+    if (this.model?.shot && this.dragging && down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) {
+      this.pointerDown = null;
+      this.beginOrbit();
+    }
+  };
+
   private onPointerUp = (event: PointerEvent) => {
     const down = this.pointerDown;
     this.pointerDown = null;
@@ -1420,6 +1439,11 @@ export class WebEngine implements ViewerEngine {
     if (get().pickingFocus) {
       set({ pickingFocus: false });
       this.pickFocus(x, y);
+      return;
+    }
+    const shot = this.model?.shot;
+    if (shot && !event.altKey && shot.behavior.click(shot.scene, this.activeCamera(), x, y)) {
+      set({ paused: false });
       return;
     }
     void this.pickAt(x, y, ++this.pickRequest);
@@ -2147,10 +2171,10 @@ export class WebEngine implements ViewerEngine {
     if (this.needsResize) this.resize();
 
     const anim = get().animation;
-    if (anim?.playing && this.model?.shot) {
-      const next = advanceTimeline(anim, dt);
-      this.model.shot.evaluate(next.time);
-      set({ animation: next });
+    if (anim && this.model?.shot) {
+      const next = anim.playing ? advanceTimeline(anim, dt) : anim;
+      this.model.shot.evaluate(next.time, dt);
+      if (next !== anim) set({ animation: next });
     }
     if (anim?.playing && this.mixer && this.action) {
       this.mixer.update(dt * anim.speed);

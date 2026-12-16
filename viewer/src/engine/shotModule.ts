@@ -1,3 +1,10 @@
+import { ShotBehavior, type Behavior } from './shotBehavior';
+import { shotBase } from './publicModelPresets';
+import { ShotControls, type Controls } from './shotControls';
+import type { AnimationState } from '../store';
+import type { PresetRenderSettings } from '../presetSettings';
+import { toneMappingValues } from '../toneMapping';
+
 import * as THREE from 'three';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import * as mutracer from '@meimu/mutracer';
@@ -5,23 +12,30 @@ import { parseMaterialX } from '@meimu/mutracer/materialx';
 import { createLoader, type LoadedModel, type LoadProgress } from './loadModel';
 import { MODEL_PRESETS } from './presets';
 
+const DEFAULT_FPS = 24;
 type ShotScene = { scene: THREE.Scene; camera: THREE.PerspectiveCamera | THREE.OrthographicCamera };
 type Output = Look & { duration: number; fps?: number; seedValue?: number };
 type ShotModule = {
   output: Output;
+  controls?: Controls;
+  behavior?(context: ShotScene & Pick<ShotControls, 'state' | 'set'> & {
+    THREE: typeof THREE; load: ReturnType<typeof loaders>; rng(): number;
+  }): Behavior | Promise<Behavior>;
   setup(context: { THREE: typeof THREE; mutracer: typeof mutracer; load: ReturnType<typeof loaders>; rng(): number }): Promise<ShotScene> | ShotScene;
-  frame(context: ShotScene & { t: number; frame: number }): void;
+  frame(context: ShotScene & { t: number; frame: number; state: Record<string, number> }): void;
 };
 
 export interface ShotRuntime extends ShotScene {
   settings: Partial<PresetRenderSettings>;
   duration: number;
-  evaluate(t: number): void;
+  behavior: ShotBehavior;
+  controls: ShotControls;
+  evaluate(t: number, dt?: number): void;
 }
 
 export function validateShot({ setup, frame, output }: ShotModule) {
   if (typeof setup !== 'function' || typeof frame !== 'function') throw new Error('Expected setup and frame functions');
-  for (const value of [output?.duration, output?.fps ?? 30]) {
+  for (const value of [output?.duration, output?.fps ?? DEFAULT_FPS]) {
     if (!Number.isFinite(value) || value <= 0) throw new Error('Expected positive duration and fps');
   }
 }
@@ -39,19 +53,25 @@ async function withBlob<T>(blob: Blob, read: (url: string) => Promise<T>) {
 }
 
 async function importModule(url: string, signal: AbortSignal) {
+  if (!url.startsWith(shotBase)) throw new Error('Outside shot sources');
   const source = await (await asset(url, signal)).text();
   return withBlob(new Blob([source], { type: 'text/javascript' }), id => import(/* @vite-ignore */ id));
 }
 
-function loaders(base: string, signal: AbortSignal) {
+export function loaders(base: string, signal: AbortSignal) {
   const resolve = (path: string) => new URL(path, base).href;
   async function texture(path: string, loader: THREE.Loader<THREE.Texture> = new THREE.TextureLoader()) {
     const blob = await (await asset(resolve(path), signal)).blob();
     return withBlob(blob, url => loader.loadAsync(url));
   }
   return {
+    module: (path: string) => importModule(resolve(path), signal),
     texture,
-    hdr: (path: string) => texture(path, new HDRLoader().setDataType(THREE.FloatType)),
+    async hdr(path: string) {
+      const image = await texture(path, new HDRLoader().setDataType(THREE.FloatType));
+      image.mapping = THREE.EquirectangularReflectionMapping;
+      return image;
+    },
     async gltf(path: string) {
       const url = resolve(path);
       return createLoader().parseAsync(await (await asset(url, signal)).arrayBuffer(), new URL('.', url).href);
@@ -76,27 +96,37 @@ function loaders(base: string, signal: AbortSignal) {
 export async function loadShotModule(url: string, progress: LoadProgress, signal: AbortSignal): Promise<LoadedModel> {
   const preset = MODEL_PRESETS.find(p => p.format === 'shot' && p.url === url);
   if (!preset) throw new Error('Expected a catalog shot');
-  const module: ShotModule = await importModule(url, signal);
-  validateShot(module);
+  const module = await importModule(url, signal);
   progress('parse');
+  return setupShot(module, preset.name, loaders(url, signal));
+}
+
+export async function setupShot(module: ShotModule, name: string, load: ReturnType<typeof loaders>): Promise<LoadedModel> {
+  validateShot(module);
+  if (module.behavior !== undefined && typeof module.behavior !== 'function') throw new Error('Invalid shot behavior');
+  const controls = new ShotControls(module.controls);
   const { output } = module;
   let seed = output.seedValue ?? 12345;
   const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000;
-  const load = loaders(url, signal);
-  const { scene, camera } = await module.setup({ THREE, mutracer, load, rng });
+  const { scene, camera } = await module.setup({ THREE, mutracer, load, rng }) ?? {};
   if (!(scene instanceof THREE.Scene) || !(camera instanceof THREE.PerspectiveCamera || camera instanceof THREE.OrthographicCamera))
     throw new Error('Expected a Three.js scene and camera');
+  const script = await module.behavior?.({ THREE, scene, camera, load, rng, state: controls.state, set: controls.set });
+  if (module.behavior && (!script || typeof script !== 'object')) throw new Error('Expected behavior hooks');
+  const behavior = new ShotBehavior(script);
+  let previous = NaN;
   const shot = {
-    scene, camera, settings: shotPresetSettings(output), duration: output.duration,
-    evaluate(t: number) { module.frame({ scene, camera, t, frame: Math.floor(t * (output.fps ?? 30)) }); }
+    behavior, controls, scene, camera, settings: shotPresetSettings(output), duration: output.duration,
+    evaluate(t: number, dt = 0) {
+      const dirty = controls.update(dt);
+      if (dirty || t !== previous || behavior.active) module.frame({ scene, camera, t, state: controls.state, frame: Math.floor(t * (output.fps ?? DEFAULT_FPS)) });
+      previous = t;
+      behavior.advance(dt, dirty);
+    }
   };
   shot.evaluate(0);
-  return { name: preset.name, root: scene, animations: [], shot, revoke() {} };
+  return { name, root: scene, animations: [], shot, revoke() { controls.notify = undefined; } };
 }
-
-import type { AnimationState } from '../store';
-import type { PresetRenderSettings } from '../presetSettings';
-import { toneMappingValues } from '../toneMapping';
 
 export function advanceTimeline(anim: AnimationState, dt: number) {
   const time = anim.time + dt * anim.speed;
@@ -111,7 +141,7 @@ type Look = {
 
 export function shotPresetSettings({ render = {}, display = {} }: Look) {
   const settings: Partial<PresetRenderSettings> = {};
-  if (Number.isInteger(render.bounces) && render.bounces! >= 0) settings.bounces = render.bounces;
+  if (render.bounces !== undefined && Number.isInteger(render.bounces) && render.bounces > 0) settings.bounces = render.bounces;
   if (render.caustics) {
     settings.causticLightTracing = !!render.caustics.lightTracing;
     settings.causticPhotonMapping = !!render.caustics.photonMapping;

@@ -1,0 +1,80 @@
+# Shot modules in the web viewer
+
+Open a shot from Examples. Play or scrub the timeline, use the controls at
+the lower left, or choose a camera. Drag to orbit. **Reset view** (F) returns
+to the selected shot camera. **Reset all** reloads the shot and restores its
+defaults, including script state.
+
+## Write a shot
+
+Use a self-contained ES module with no imports. Give units and orientation
+in the first comment. Supply the camera, illumination and any background,
+ground or fog the scene needs. The viewer keeps the authored coordinates
+and focus. An unlit scene can appear black. WebGL 2 ignores [volumes](threejs.md#volumes).
+
+```js
+// Y up, metres
+export const output = { duration: 4, fps: 24, render: { bounces: 6 } }
+export const controls = {
+  lamp: { type: 'toggle', label: 'Lamp', default: true, transition: { duration: 0.3 } }
+}
+export function setup({ THREE }) {
+  const scene = new THREE.Scene()
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 20)
+  camera.position.z = 3
+  const box = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial())
+  const light = new THREE.PointLight(0xffffff, 16)
+  light.position.set(1, 2, 2)
+  scene.add(box, light)
+  return { scene, camera }
+}
+export function frame({ scene, t, state }) {
+  scene.children[0].rotation.y = t * Math.PI / 2
+  scene.children[1].intensity = 16 * (state?.lamp ?? 1)
+}
+```
+
+## Options
+
+- Set a positive `output.duration` in seconds. The viewer defaults to 24 fps.
+  It uses `render.bounces`, `render.caustics.lightTracing` and `photonMapping`,
+  plus `display.toneMapping`, `toneMappingExposure` and `agxContrast` as
+  initial settings. Explicit link settings take precedence.
+- `setup({ THREE, load, mutracer, rng })` may be async. Return a Three.js scene
+  and perspective or orthographic camera. Use `rng()` for repeatable randomness.
+  Await `load.texture(path)`, `load.hdr(path)`, `load.gltf(path)` or
+  `load.materialX(pathOrSource)` with module-relative paths or inline MaterialX
+  `{ source: xml }`. See the [CLI guide](../cli/README.md) for lens and material assignments.
+- Assign absolute values in `frame({ t, frame, scene, camera, state })`.
+  Time is in seconds and the frame index is `Math.floor(t * fps)`.
+- Each optional control needs a name matching `[a-z][A-Za-z0-9]*`, a label
+  and a default. A `toggle` takes a boolean and yields 0 to 1. A `number`
+  requires `min` and `max` and accepts `step`. A `choice` takes string
+  `options` and a matching default string, and yields a zero-based index.
+  Mark at most one choice with `camera: true` to put it in the camera menu.
+- Changes are immediate unless a toggle or number specifies
+  `transition: { duration, ease }`. Duration is seconds across the full range.
+  Reversals start at the current value. Ease defaults to `linear` and also
+  accepts `step`, `inOutSine`, `inOutQuad` and `inOutCubic`.
+- Optional `behavior({ THREE, scene, camera, state, set, rng, load })` runs
+  once after setup and may asynchronously return `{ click, advance }`.
+  Both hooks are optional. Use `set(name, value)` with numeric choice indices.
+  With `click({ object, point, normal })`, mesh clicks go to the script with
+  world-space hit coordinates. Select with Alt-click or the scene tree.
+- After `frame`, the viewer calls `advance(dt)` zero or more times in 1/60 s
+  steps. Return true to keep running, false to sleep until a hit or control
+  change. Keep script-owned properties separate from those assigned by `frame`.
+  For physics, supply your own simulation or await `load.module('./lib.mjs')`
+  in behavior. The library must also be a single file without imports.
+
+## Limits
+
+The viewer loads catalog shots from [the asset repository’s main branch](https://github.com/pissang/mutracer-assets/tree/main/sources)
+and runs them with page privileges. Links and drops cannot
+supply custom scripts. Libraries must come from the same source tree.
+
+Control values and script state are excluded from links and undo. The viewer
+does not export the shot timeline as video. The CLI ignores controls and
+behavior, so supply defaults when `state` is absent. Motion restarts sampling.
+Let scripts sleep to allow convergence and prefer transforms over changing
+mesh vertices every frame.

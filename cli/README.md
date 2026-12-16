@@ -24,6 +24,7 @@ from time or frame index. The CLI checks that revisiting a time produces the
 same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`
 with a MuTracer or Three.js camera.
+See [web viewer shot modules](../docs/shot-modules.md) for browser-compatible scenes and interactive controls.
 
 For fog in a Three.js scene, set `material.userData.mutracerVolume` on a box
 mesh's material; see [Three.js volumes](../docs/threejs.md#volumes). A Three.js
