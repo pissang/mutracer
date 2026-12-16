@@ -236,8 +236,8 @@ pub(crate) fn invertible_affine(matrix: &[f32; 16]) -> bool {
         && glam::Mat4::from_cols_array(matrix).inverse().is_finite()
 }
 pub(crate) fn valid_trace_size(size: usize) -> bool {
-    use crate::layout::ray_uniform::{BYTES, VOLUME_BYTES};
-    matches!(size, BYTES | VOLUME_BYTES)
+    use crate::layout::ray_uniform::{BYTES, TRACKING_BYTES, VOLUME_BYTES};
+    matches!(size, BYTES | TRACKING_BYTES | VOLUME_BYTES)
 }
 struct Words<'a>(&'a [u8]);
 impl Words<'_> {
@@ -349,8 +349,8 @@ pub(super) fn validate_changed(bytes: &[u8], unchanged: &[u8]) -> Result<()> {
 
     let volumes = w.u(h::VOLUMES);
     if volumes != 0 {
-        if version < 8 {
-            return Err("Volumes require descriptor v8".into());
+        if version < 9 {
+            return Err("Volumes require descriptor v9. Re-encode the scene.".into());
         }
         let count = crate::layout::volume_table::WORDS;
         w.span(volumes, count)?;

@@ -35,7 +35,7 @@ const openWorker = async () => {
   return worker;
 };
 const digest = data => createHash('sha256').update(data).digest('hex');
-// The [start, end) bytes of a v8 descriptor's camera record.
+// The [start, end) bytes of a v9 descriptor's camera record.
 const cameraRange = descriptor => {
   const start = new DataView(descriptor.buffer, descriptor.byteOffset, descriptor.byteLength)
     .getUint32(H.CAMERA_OFFSET * WORD_BYTES, true) * WORD_BYTES;

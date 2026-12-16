@@ -16,9 +16,12 @@ function record(fields: Field[]): Record<string, number> {
 // One source for native wire records, resource identities and shared WebGPU
 // bindings. Descriptor offsets are u32 words; uniform offsets are bytes.
 export const WORD_BYTES = 4;
-export const protocolVersions = {SCENE: 8, RESOURCE_PACKET: 1, RESOURCE_WRITES: 3,TARGET_PACKET:4, GEOMETRY_KERNELS: 1};
+export const protocolVersions = {SCENE: 9, RESOURCE_PACKET: 1, RESOURCE_WRITES: 3,TARGET_PACKET:4, GEOMETRY_KERNELS: 1};
 export function sceneRecords() {
-  const volumeFields = record([field('MIN', 3), field('MAX', 3), field('COLOR', 3), field('DENSITY'), field('ANISOTROPY')]);
+  const volumeFields = record([field('MIN', 3), field('MAX', 3), field('COLOR', 3), field('DENSITY'), field('ANISOTROPY'),
+    field('ELLIPSOID'), field('HAS_TRANSFORM'), field('TRANSFORM', 16),
+    field('HEIGHT_FALLOFF'), field('HAS_BASE_HEIGHT'), field('BASE_HEIGHT'), field('EDGE_FADE'),
+    field('HAS_NOISE'), field('SIZE', 3), field('OCTAVES'), field('COVERAGE'), field('SOFTNESS'), field('OFFSET', 3), field('WARP')]);
   return {
   HEADER: record([field('VERSION'), field('LENGTH'), field('WIDTH'), field('HEIGHT'),
     field('GEOMETRY_COUNT'), field('MESH_COUNT'), field('MATERIAL_COUNT'), field('LIGHT_COUNT'), field('TEXTURE_COUNT'),
@@ -108,6 +111,7 @@ const rayTraceUniform = Object.fromEntries(Object.entries(uniform.views).map(([n
   [name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').toUpperCase(), view.byteOffset]));
 rayTraceUniform.BYTES = makeRayTraceUniform().buffer.byteLength;
 rayTraceUniform.VOLUME_BYTES = uniform.buffer.byteLength;
+rayTraceUniform.TRACKING_BYTES = makeVolumeTraceUniform(true).buffer.byteLength;
 return rayTraceUniform;
 }
 export const uniformSizes = {CAMERA_BYTES: 144, LIGHT_BYTES: 0};

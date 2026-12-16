@@ -496,15 +496,15 @@ fn repeated_caustic_flights_preserve_hdr() {
 }
 
 fn absorbing_slab(left: f32, right: f32, bottom: f32, top: f32) -> SceneVolume {
-    SceneVolume {
-        bounds: VolumeBounds {
+    let mut slab = SceneVolume::new(
+        VolumeBounds {
             min: [left, bottom, -3.],
             max: [right, top, 3.],
         },
-        density: std::f32::consts::LN_2 / (top - bottom),
-        color: [0.; 3],
-        anisotropy: 0.,
-    }
+        std::f32::consts::LN_2 / (top - bottom),
+    );
+    slab.color = [0.; 3];
+    slab
 }
 
 // A vertical sun crosses an index-matched solid. The orthographic lens

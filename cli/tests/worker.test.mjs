@@ -27,7 +27,7 @@ input.on('line', line => {
   const request = JSON.parse(line);
   const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
   if (request.type === 'hello') {
-    send({type: 'ok', id: request.id, protocol: 1, capabilities: ['descriptor-v8', 'image-decode']});
+    send({type: 'ok', id: request.id, protocol: 1, capabilities: ['descriptor-v9', 'image-decode']});
   } else {
     const warning = ${JSON.stringify(warning)};
     send({type: 'progress', id: request.id, warning});
@@ -75,7 +75,7 @@ process.stdin.on('data', chunk => {
     if (pending.length < size) return;
     pending = pending.subarray(size);
     appendFileSync(${JSON.stringify(log)}, JSON.stringify(header) + '\\n');
-    const capabilities = ['descriptor-v8', 'image-decode', 'descriptor-camera'];
+    const capabilities = ['descriptor-v9', 'image-decode', 'descriptor-camera'];
     process.stdout.write(JSON.stringify({type: 'ok', id: header.id, protocol: 1, capabilities}) + '\\n');
     header = undefined;
   }
@@ -95,7 +95,7 @@ process.stdin.on('data', chunk => {
     await nativeWorker.scene(moved, camera);
     await nativeWorker.scene(moved, camera);
     await nativeWorker.scene(edited, camera);
-    await nativeWorker.request('scene', {format: 'descriptor-v8'}, edited);
+    await nativeWorker.request('scene', {format: 'descriptor-v9'}, edited);
     await nativeWorker.scene(edited, camera);
     const {readFile} = await import('node:fs/promises');
     const requests = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line)).slice(1);

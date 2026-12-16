@@ -17,6 +17,7 @@ use std::{
     time::Instant,
 };
 
+const SCENE_ABI: u32 = mutracer_native::layout::version::SCENE as u32;
 const MAX_HEADER: usize = 1024 * 1024;
 const MAX_PAYLOAD: usize = 512 * 1024 * 1024;
 
@@ -28,7 +29,7 @@ fn invalid(pointer: &str, message: impl Into<String>) -> Error {
 #[serde(rename_all = "kebab-case")]
 enum SceneFormat {
     ShotJson,
-    DescriptorV8,
+    DescriptorV9,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -490,8 +491,8 @@ impl Session {
                 self.hello = true;
                 reply(
                     writer,
-                    json!({"type":"ok","id":id,"protocol":1,"shotVersion":1,"descriptorVersions":[8],
-                    "capabilities":["shot-json","descriptor-v8","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","descriptor-camera","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
+                    json!({"type":"ok","id":id,"protocol":1,"shotVersion":1,"descriptorVersions":[SCENE_ABI],
+                    "capabilities":["shot-json","descriptor-v9","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","descriptor-camera","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
                     "maxHeaderBytes":MAX_HEADER,"maxPayloadBytes":MAX_PAYLOAD,"build":env!("MUTRACER_CLI_BUILD_ID")}),
                     None,
                 )
@@ -545,12 +546,9 @@ impl Session {
                             raw,
                         }
                     }
-                    SceneFormat::DescriptorV8 => {
-                        if base_dir.is_some() || payload.get(..4) != Some(&8u32.to_le_bytes()) {
-                            return Err(invalid(
-                                "/format",
-                                "Expected a v8 descriptor without baseDir",
-                            ));
+                    SceneFormat::DescriptorV9 => {
+                        if base_dir.is_some() || !payload.starts_with(&SCENE_ABI.to_le_bytes()) {
+                            return Err(invalid("/format", "Expected v9 bytes without baseDir"));
                         }
                         mutracer_native::scene_api::Scene::validate_descriptor(&payload)
                             .map_err(|e| invalid("/format", e.to_string()))?;
@@ -1366,7 +1364,7 @@ mod tests {
         let descriptor = input.prepared.scene.descriptor().unwrap();
         let scene = |id| Request::Scene {
             id,
-            format: SceneFormat::DescriptorV8,
+            format: SceneFormat::DescriptorV9,
             bytes: descriptor.len() as u32,
             base_dir: None,
         };

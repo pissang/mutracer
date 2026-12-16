@@ -1,5 +1,5 @@
-//! Viewer-private retained glTF resources. The SDK descriptor format stays v8;
-//! compact UI descriptors are hydrated before the SDK sees them.
+//! Viewer-private retained glTF resources. Compact
+//! UI descriptors are hydrated before the SDK sees them.
 use super::*;
 use mutracer_native::{
     layout::{geometry as g, header as h, texture as t},

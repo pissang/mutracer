@@ -37,7 +37,7 @@ test('capture rejects malformed and out-of-frame regions', async () => {
   await assert.rejects(run(process.execPath,[...args,'60,6,5,4']), /capture region must fit/);
 });
 
-test('Three.js volume warnings fail strict conversion before native volume validation', {skip: !native}, async () => {
+test('Three.js volumes render through the worker and conversion warnings remain fatal', {skip: !native}, async () => {
   const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
   try {
     const file = join(dir,'volume.mjs');
@@ -70,13 +70,20 @@ test('Three.js volume warnings fail strict conversion before native volume valid
       ['fog.geometry = new THREE.PlaneGeometry();', /Mist.*MuTracer: .*BoxGeometry/],
       ['fog.geometry = new THREE.SphereGeometry(1, 8, 4, 0, Math.PI);', /Mist.*MuTracer: .*complete SphereGeometry/],
       ['scene.fogNode = node;', /Scene.*MuTracer: .*fogNode/],
-      ['fog.geometry = new THREE.SphereGeometry();', /Unsupported native volume field volumes\[0\].shape/]
     ]) {
       await shot(edit);
       await assert.rejects(validate(file), error);
     }
-    await shot('fog.rotation.y = .5;');
-    await assert.rejects(validate(file), /Unsupported native volume field volumes\[0\].transform/);
+    for (const [name, edit] of [
+      ['rotated', 'fog.rotation.y = .5;'],
+      ['sphere', 'fog.geometry = new THREE.SphereGeometry();'],
+      ['noise', 'material.userData.mutracerVolume = {density:.4, heightFalloff:.2, edgeFade:.25, noise:{size:[1,2,1],warp:.75}};']
+    ]) {
+      await shot(edit + 'scene.background = new THREE.Color(.5,.6,.7);');
+      const output = join(dir, name + '.png');
+      await run(process.execPath, [binary, 'still', file, '-o', output]);
+      assert.deepEqual((await readFile(output)).subarray(1,4).toString(), 'PNG');
+    }
   } finally {
     await rm(dir,{recursive:true,force:true});
   }

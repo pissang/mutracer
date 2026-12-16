@@ -198,7 +198,7 @@ export class NativeSceneEncoder {
                 return old;
             const raw = hostTextures.has(texture) ? EMPTY_PIXELS : this.readPixels(texture);
             let pixels = raw;
-            // v8 has implicit sRGB bytes / linear floats for color slots. Canonicalize
+            // The descriptor has implicit sRGB bytes / linear floats for color slots. Canonicalize
             // each use separately so a shared color+data image preserves both meanings.
             const linear = texture.colorSpace ? texture.colorSpace === 'linear' : pixels instanceof Float32Array;
             let cache = this.canonicalPixels.get(texture);

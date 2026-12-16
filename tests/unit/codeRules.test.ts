@@ -182,7 +182,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/scene_api/gltf/model.rs': 1449,
     'src/util/fromTHREE.ts': 1442,
     'src/renderer/wgsl/rayTrace.compute.ts': 1296,
-    'native/cli/src/stdio.rs': 1396,
+    'native/cli/src/stdio.rs': 1394,
     'src/renderer/WebGLRayTracePass.ts': 1305,
     'native/cli/src/run.rs': 1099,
     'src/renderer/glsl/chunks/intersect.glsl.ts': 1213,

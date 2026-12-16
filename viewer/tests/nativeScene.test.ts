@@ -214,14 +214,30 @@ describe('native scene v8 boundary', () => {
     });
 });
 
-it('round trips bounded scattering media and rejects unsupported native shapes', async () => {
-    const {readVolumes} = await import('../../native/src/volumes');
+it('round trips analytic and modulated media through the native descriptor', async () => {
+    const {readVolumes, sceneTraceUniform} = await import('../../native/src/volumes');
+    const {packVolumes} = await import('../../src/renderer/volumeData');
+    const {RAY_UNIFORM} = await import('../../native/src/layout');
     const volume: import('../../src/main').SceneVolume = {
-        bounds: {min: [-2,0,-1], max: [2,3,1]}, density: .125, color: [1,.5,0], anisotropy: -.25
+        bounds: {min: [-2,0,-1], max: [2,3,1]}, density: .125, color: [1,.5,0], anisotropy: -.999
     };
-    const scene = {meshes: [], lights: [], volumes: [volume]};
+    const volumes: import('../../src/main').SceneVolume[] = [
+        volume,
+        {...volume, shape: 'ellipsoid', transform: [0,1,0,0, -2,0,0,0, 0,0,1,0, 0,4,0,1],
+            heightFalloff: .25, noise: {size: [2,3,4]}, edgeFade: .5},
+        {...volume, heightFalloff: 2, baseHeight: 0, noise: {size: [3,1,2], octaves: 6,
+            coverage: .25, softness: 0, offset: [5,-2,1], warp: .75}}
+    ];
+    const scene = {meshes: [], lights: [], volumes};
     const words = await encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8]);
-    expect(readVolumes(words, new Float32Array(words.buffer))).toEqual([[-2,0,-1,2,3,1,1,.5,0,.125,-.25]]);
-    volume.shape = 'ellipsoid';
-    await expect(encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8])).rejects.toThrow(/shape/);
+    const decoded = readVolumes(words, new Float32Array(words.buffer));
+    const flags = {};
+    const rt = sceneTraceUniform(decoded, flags);
+    expect(flags).toEqual({HAS_VOLUMES: true, HAS_VOLUME_NOISE: true});
+    expect(rt.buffer.byteLength).toBe(RAY_UNIFORM.TRACKING_BYTES);
+    expect(new Float32Array(rt.buffer, RAY_UNIFORM.VOLUME_RECORDS)).toEqual(packVolumes(volumes).data);
+    expect(decoded[1].baseHeight).toBeUndefined();
+    expect(decoded[2].baseHeight).toBe(0);
+    volume.transform = new Array(16).fill(0);
+    await expect(encoder().encode(scene, new Camera({projection: 'perspective'}), [8,8])).rejects.toThrow(/affine/);
 });

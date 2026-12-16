@@ -3,7 +3,7 @@ use crate::layout::{volume as v, volume_table as table};
 
 const LIMIT: usize = (table::WORDS - table::DATA) / v::WORDS;
 
-/// World-space bounds of a homogeneous fog box.
+/// Local bounds of a participating medium.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VolumeBounds {
@@ -17,34 +17,157 @@ fn white() -> [f32; 3] {
     [1.; 3]
 }
 
-/// A static, homogeneous participating medium. Overlapping boxes add extinction.
+/// The shape inside the local bounds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VolumeShape {
+    /// Fill the bounds (default).
+    #[default]
+    Box,
+    /// Ellipsoid inscribed in the bounds.
+    Ellipsoid,
+}
+
+/// World-space density modulation. Use `new` for default values.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct SceneVolumeNoise {
+    /// Required positive, finite largest feature size on each world axis.
+    pub size: [f32; 3],
+    /// Fractal layers, 1–6. Default 4.
+    #[serde(default = "octaves")]
+    pub octaves: u32,
+    /// Approximate filled fraction in [0, 1]. Default 0.5.
+    #[serde(default = "coverage")]
+    pub coverage: f32,
+    /// Transition width in [0, 1]. Zero gives a hard threshold. Default 0.3.
+    #[serde(default = "softness")]
+    pub softness: f32,
+    /// Finite world-space offset. Default zero.
+    #[serde(default)]
+    pub offset: [f32; 3],
+    /// Nonnegative, finite distortion in multiples of size. Default zero.
+    #[serde(default)]
+    pub warp: f32,
+}
+
+fn octaves() -> u32 {
+    4
+}
+fn coverage() -> f32 {
+    0.5
+}
+fn softness() -> f32 {
+    0.3
+}
+
+impl SceneVolumeNoise {
+    /// Sets the largest feature size and defaults all other fields.
+    pub fn new(size: [f32; 3]) -> Self {
+        Self {
+            size,
+            octaves: octaves(),
+            coverage: coverage(),
+            softness: softness(),
+            offset: [0.; 3],
+            warp: 0.,
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        if !self.size.iter().all(|x| x.is_finite() && *x > 0.)
+            || !(1..=6).contains(&self.octaves)
+            || !(0.0..=1.0).contains(&self.coverage)
+            || !(0.0..=1.0).contains(&self.softness)
+            || !self.offset.iter().all(|x| x.is_finite())
+            || !self.warp.is_finite()
+            || self.warp < 0.
+        {
+            return Err(invalid(
+                "Invalid volume noise size, octaves, coverage, softness, offset or warp",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A bounded participating medium. Overlapping volumes add extinction.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SceneVolume {
-    /// Required world-space box.
+    /// Required local bounds.
     pub bounds: VolumeBounds,
-    /// Required finite, nonnegative extinction per world unit. Zero disables this box.
+    /// Nonnegative finite extinction per world unit at base height before modulation. Zero disables the volume.
     pub density: f32,
-    /// Single-scattering albedo in [0, 1]. JSON defaults to white.
+    /// Single-scattering albedo in [0, 1]. Default white.
     #[serde(default = "white")]
     pub color: [f32; 3],
-    /// Henyey–Greenstein anisotropy in [-0.999, 0.999]. JSON defaults to 0.
+    /// Henyey–Greenstein anisotropy in [-0.999, 0.999]. Default 0.
     #[serde(default)]
     pub anisotropy: f32,
+    /// Default box.
+    #[serde(default)]
+    pub shape: VolumeShape,
+    /// Finite, invertible affine local-to-world matrix in column-major order. Default identity.
+    pub transform: Option<[f32; 16]>,
+    /// Nonnegative finite exponential decay per world unit along +Y. Default 0.
+    #[serde(default)]
+    pub height_falloff: f32,
+    /// Finite world Y for the specified density. Defaults to the shape's lowest world Y.
+    pub base_height: Option<f32>,
+    /// Inward fade as a fraction of radius or half-extent in [0, 1]. Default 0.
+    #[serde(default)]
+    pub edge_fade: f32,
+    /// Density modulation. Default none.
+    pub noise: Option<SceneVolumeNoise>,
 }
 
 impl SceneVolume {
+    /// Creates a uniform white box. `Scene::set_volumes` validates all fields.
+    pub fn new(bounds: VolumeBounds, density: f32) -> Self {
+        Self {
+            bounds,
+            density,
+            color: white(),
+            anisotropy: 0.,
+            shape: VolumeShape::Box,
+            transform: None,
+            height_falloff: 0.,
+            base_height: None,
+            edge_fade: 0.,
+            noise: None,
+        }
+    }
+
     fn validate(&self) -> Result<()> {
         let VolumeBounds { min, max } = self.bounds;
-        if !(0..3).all(|i| {
-            min[i].is_finite()
-                && max[i].is_finite()
-                && min[i] < max[i]
-                && ((2.0 / (max[i] as f64 - min[i] as f64)) as f32).is_finite()
-        }) {
+        if !(0..3).all(|i| min[i].is_finite() && max[i].is_finite() && min[i] < max[i]) {
+            return Err(invalid("Volume bounds require finite min < max"));
+        }
+        let transform = self
+            .transform
+            .map(|m| glam::Mat4::from_cols_array(&m).as_dmat4())
+            .unwrap_or(glam::DMat4::IDENTITY);
+        let half =
+            (glam::DVec3::from(max.map(f64::from)) - glam::DVec3::from(min.map(f64::from))) * 0.5;
+        let linear = glam::DMat3::from_mat4(transform) * glam::DMat3::from_diagonal(half);
+        if !transform.is_finite()
+            || transform.row(3) != glam::DVec4::W
+            || !linear.inverse().as_mat3().is_finite()
+        {
             return Err(invalid(
-                "Volume bounds require finite min < max and representable inverse extents",
+                "Volume transform must be finite, affine and invertible with representable inverse extents",
             ));
+        }
+        if !self.height_falloff.is_finite()
+            || self.height_falloff < 0.
+            || self.base_height.is_some_and(|h| !h.is_finite())
+            || !(0.0..=1.0).contains(&self.edge_fade)
+        {
+            return Err(invalid("Invalid volume height or edge fade"));
+        }
+        if let Some(noise) = self.noise {
+            noise.validate()?;
         }
         if !self.density.is_finite()
             || self.density < 0.
@@ -60,19 +183,19 @@ impl SceneVolume {
 }
 
 impl Scene {
-    /// Replaces all fog boxes (default empty). Accepts up to eight. Invalid values
+    /// Replaces all volumes (default empty). Accepts up to eight. Invalid values
     /// leave the scene unchanged. Changes require a full scene update.
     /// Fog attenuates surface caustics from light tracing and photon mapping.
     /// Active fog requires `radiance_cache_samples` to be zero.
-    pub fn set_volumes(&mut self, boxes: &[SceneVolume]) -> Result<()> {
-        if boxes.len() > LIMIT {
+    pub fn set_volumes(&mut self, volumes: &[SceneVolume]) -> Result<()> {
+        if volumes.len() > LIMIT {
             return Err(invalid("Too many scene volumes"));
         }
-        for b in boxes {
+        for b in volumes {
             b.validate()?;
         }
-        if self.volumes != boxes {
-            self.volumes = boxes.to_vec();
+        if self.volumes != volumes {
+            self.volumes = volumes.to_vec();
             self.dirty.get_mut().unwrap().structure = true;
             self.changed();
         }
@@ -103,6 +226,29 @@ impl Scene {
             }
             words[base + v::DENSITY] = b.density.to_bits();
             words[base + v::ANISOTROPY] = b.anisotropy.to_bits();
+            words[base + v::ELLIPSOID] = (b.shape == VolumeShape::Ellipsoid) as u32;
+            words[base + v::HEIGHT_FALLOFF] = b.height_falloff.to_bits();
+            words[base + v::EDGE_FADE] = b.edge_fade.to_bits();
+            if let Some(m) = b.transform {
+                words[base + v::HAS_TRANSFORM] = 1;
+                words[base + v::TRANSFORM..base + v::TRANSFORM + m.len()]
+                    .copy_from_slice(&m.map(f32::to_bits));
+            }
+            if let Some(height) = b.base_height {
+                words[base + v::HAS_BASE_HEIGHT] = 1;
+                words[base + v::BASE_HEIGHT] = height.to_bits();
+            }
+            if let Some(n) = b.noise {
+                words[base + v::HAS_NOISE] = 1;
+                words[base + v::SIZE..base + v::SIZE + 3]
+                    .copy_from_slice(&n.size.map(f32::to_bits));
+                words[base + v::OCTAVES] = n.octaves;
+                words[base + v::COVERAGE] = n.coverage.to_bits();
+                words[base + v::SOFTNESS] = n.softness.to_bits();
+                words[base + v::OFFSET..base + v::OFFSET + 3]
+                    .copy_from_slice(&n.offset.map(f32::to_bits));
+                words[base + v::WARP] = n.warp.to_bits();
+            }
         }
         words[h::LENGTH] = words.len() as u32;
     }
@@ -124,7 +270,31 @@ pub(crate) fn validate_table(words: &[u8]) -> Result<()> {
         let base = table::DATA + i * v::WORDS;
         let value = |j| f32::from_bits(read(base + j));
         let vec = |j| [value(j), value(j + 1), value(j + 2)];
+        let enabled = |flag, start, end| match read(base + flag) {
+            0 if (start..end).all(|j| read(base + j) == 0) => Ok(false),
+            1 => Ok(true),
+            _ => Err(invalid("Invalid volume flag or nonzero disabled field")),
+        };
         SceneVolume {
+            shape: match read(base + v::ELLIPSOID) {
+                0 => VolumeShape::Box,
+                1 => VolumeShape::Ellipsoid,
+                _ => return Err(invalid("Invalid volume shape")),
+            },
+            transform: enabled(v::HAS_TRANSFORM, v::TRANSFORM, v::HEIGHT_FALLOFF)?
+                .then(|| std::array::from_fn(|j| value(v::TRANSFORM + j))),
+            height_falloff: value(v::HEIGHT_FALLOFF),
+            base_height: enabled(v::HAS_BASE_HEIGHT, v::BASE_HEIGHT, v::EDGE_FADE)?
+                .then(|| value(v::BASE_HEIGHT)),
+            edge_fade: value(v::EDGE_FADE),
+            noise: enabled(v::HAS_NOISE, v::SIZE, v::WORDS)?.then(|| SceneVolumeNoise {
+                size: vec(v::SIZE),
+                octaves: read(base + v::OCTAVES),
+                coverage: value(v::COVERAGE),
+                softness: value(v::SOFTNESS),
+                offset: vec(v::OFFSET),
+                warp: value(v::WARP),
+            }),
             bounds: VolumeBounds {
                 min: vec(v::MIN),
                 max: vec(v::MAX),
@@ -148,15 +318,15 @@ mod tests {
     use crate::scene_api::{Geometry, Mesh, OpenPbrMaterial};
 
     fn fog(density: f32) -> SceneVolume {
-        SceneVolume {
-            bounds: VolumeBounds {
+        let mut fog = SceneVolume::new(
+            VolumeBounds {
                 min: [-2., -2., 1.],
                 max: [2., 2., 2.],
             },
             density,
-            color: [0.; 3],
-            anisotropy: 0.,
-        }
+        );
+        fog.color = [0.; 3];
+        fog
     }
 
     fn camera(scene: &mut Scene) {
@@ -201,6 +371,12 @@ mod tests {
             (h::VOLUMES, u32::MAX),
             (at, 0),
             (at, LIMIT as u32 + 1),
+            (at + table::DATA + v::ELLIPSOID, 2),
+            (at + table::DATA + v::HAS_TRANSFORM, 1),
+            (at + table::DATA + v::HAS_BASE_HEIGHT, 2),
+            (at + table::DATA + v::EDGE_FADE, 1.1f32.to_bits()),
+            (at + table::DATA + v::HAS_NOISE, 1),
+            (at + table::DATA + v::WARP, 1),
             (at + table::DATA + v::COLOR, (-1f32).to_bits()),
             (at + table::DATA + v::DENSITY, f32::NAN.to_bits()),
         ] {
@@ -208,9 +384,86 @@ mod tests {
             invalid[word * 4..word * 4 + 4].copy_from_slice(&bits.to_le_bytes());
             assert!(Scene::validate_descriptor(&invalid).is_err());
         }
+        let mut legacy = bytes.to_vec();
+        legacy[0..4].copy_from_slice(&8u32.to_le_bytes());
+        assert!(
+            Scene::validate_descriptor(&legacy)
+                .unwrap_err()
+                .to_string()
+                .contains("v9")
+        );
+        legacy[h::VOLUMES * 4..h::VOLUMES * 4 + 4].fill(0);
+        Scene::validate_descriptor(&legacy).unwrap();
         s.set_volumes(&[]).unwrap();
         let clear = s.descriptor().unwrap();
         assert_eq!(clear[h::VOLUMES * 4..h::VOLUMES * 4 + 4], [0; 4]);
+    }
+
+    #[test]
+    fn aot_preserves_transformed_height_and_noise_across_target_requests() {
+        use crate::layout::{continuation as mode, ray_uniform as rt};
+        let _test = crate::abi_test_lock();
+        let _entry = crate::entry_lock();
+        crate::runtime::init();
+        let mut scene = fixture();
+        let mut volume = fog(0.25);
+        volume.shape = VolumeShape::Ellipsoid;
+        volume.transform = Some([
+            1., 1.5, 0., 0., 0., 2., 0., 0., 0., 0., 1., 0., 1., 6., -1., 1.,
+        ]);
+        volume.height_falloff = 0.5;
+        volume.edge_fade = 0.25;
+        volume.anisotropy = -0.999;
+        volume.noise = Some(SceneVolumeNoise {
+            octaves: 6,
+            warp: 1.25,
+            offset: [-1., 2., 0.5],
+            softness: 0.,
+            coverage: 0.75,
+            ..SceneVolumeNoise::new([2., 3., 4.])
+        });
+        scene.set_volumes(&[volume]).unwrap();
+        let bytes = scene.descriptor().unwrap();
+        let (_, _, retained) = crate::scene::prepare_retained(&bytes, true).unwrap();
+        let camera = u32::from_le_bytes(
+            bytes[h::CAMERA_OFFSET * 4..h::CAMERA_OFFSET * 4 + 4]
+                .try_into()
+                .unwrap(),
+        ) as usize
+            * 4;
+        for request in [mode::BOX, mode::COMPACT, mode::COUNT, mode::PROBE, mode::ON] {
+            let packet = retained
+                .target_with_reflections(
+                    &crate::settings::RenderSettings {
+                        bounces: 6,
+                        ..Default::default()
+                    },
+                    [16, 16],
+                    0,
+                    0,
+                    true,
+                    &bytes[camera..camera + 128],
+                    &Default::default(),
+                    false,
+                    false,
+                    false,
+                    false,
+                    None,
+                    request,
+                )
+                .unwrap();
+            assert_eq!(packet.volume, 0);
+            assert_eq!(packet.trace.len(), rt::TRACKING_BYTES);
+            let record: Vec<f32> =
+                bytemuck::pod_collect_to_vec(&packet.trace[rt::VOLUME_RECORDS..]);
+            // World Y spans 6 ± hypot(3,4), so the default base is 1.
+            assert_eq!(&record[12..16], &[1., 6., 0.5, 1.]);
+            assert_eq!(&record[19..24], &[-0.999, 0.25, 0.5, 1., 1.]);
+            assert_eq!(
+                &record[24..36],
+                &[2., 3., 4., 6., -1., 2., 0.5, 0.75, 0., 0.25, 1., 1.25]
+            );
+        }
     }
 
     fn check_sun_shadow(engine: &Engine, render: &Render) {
@@ -271,8 +524,8 @@ mod tests {
             )
             .unwrap();
             let mut scene = fixture();
-            let mut measure = |boxes: &[SceneVolume]| {
-                scene.set_volumes(boxes).unwrap();
+            let mut measure = |volumes: &[SceneVolume]| {
+                scene.set_volumes(volumes).unwrap();
                 engine.set_scene_object(&scene).unwrap();
                 engine.update().unwrap();
                 super::super::gpu_tests::wait_for_commit(&render);
@@ -290,6 +543,15 @@ mod tests {
                 eprintln!("{backend:?} {n} layers transmittance {ratio}");
                 assert!((ratio - 0.5f32.powi(n as i32)).abs() < 0.03);
             }
+            let mut modulated = fog(std::f32::consts::LN_2);
+            let mut noise = SceneVolumeNoise::new([1.; 3]);
+            noise.softness = 0.;
+            noise.coverage = 0.;
+            modulated.noise = Some(noise);
+            assert!((measure(&[modulated]) / clear - 1.).abs() < 0.03);
+            noise.coverage = 1.;
+            modulated.noise = Some(noise);
+            assert!((measure(&[modulated]) / clear - 0.5).abs() < 0.03);
             assert_eq!(measure(&[]), clear);
             check_sun_shadow(&engine, &render);
         }

@@ -87,7 +87,7 @@ fn native_gltf_clip_updates_transforms_and_can_revisit_time() {
 }
 
 #[test]
-fn fog_boxes_load_with_defaults_and_reject_invalid_fields() {
+fn volumes_load_with_defaults_and_reject_invalid_fields() {
     use serde_json::json;
     let load = |volumes| {
         let mut value: serde_json::Value =
@@ -102,7 +102,30 @@ fn fog_boxes_load_with_defaults_and_reject_invalid_fields() {
     assert_eq!(fog.anisotropy, 0.);
     sdk::Scene::validate_descriptor(&input.prepared.scene.descriptor().unwrap()).unwrap();
     assert!(load(json!(vec![b.clone(); 9])).is_err());
+    let mut medium = b.clone();
+    medium["shape"] = json!("ellipsoid");
+    medium["transform"] = json!([0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 2, 0, 1]);
+    medium["heightFalloff"] = json!(0.75);
+    medium["baseHeight"] = json!(0.);
+    medium["edgeFade"] = json!(0.25);
+    medium["noise"] = json!({"size":[1,2,3],"warp":0.5});
+    let input = load(json!([medium])).unwrap();
+    let fog = input.shot.volumes[0];
+    assert_eq!(fog.shape, sdk::VolumeShape::Ellipsoid);
+    assert_eq!(fog.base_height, Some(0.));
+    let noise = fog.noise.unwrap();
+    assert_eq!(
+        (noise.octaves, noise.coverage, noise.softness, noise.warp),
+        (4, 0.5, 0.3, 0.5)
+    );
+    sdk::Scene::validate_descriptor(&input.prepared.scene.descriptor().unwrap()).unwrap();
     for (field, value) in [
+        ("transform", json!(vec![0; 16])),
+        ("heightFalloff", json!(-1)),
+        ("edgeFade", json!(1.01)),
+        ("noise", json!({"size":[1,0,2]})),
+        ("noise", json!({"size":[1,1,2],"octaves":7})),
+        ("noise", json!({"size":[1,1,2],"warp":-1})),
         ("bounds", json!({"min":[0,0,0],"max":[1,1,0]})),
         ("density", json!(-1)),
         ("anisotropy", json!(1)),

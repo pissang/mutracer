@@ -54,7 +54,25 @@
           "required": ["min", "max"],
           "additionalProperties": false
         },
+        "shape": {"enum": ["box", "ellipsoid"], "default": "box"},
+        "transform": {"type": "array", "minItems": 16, "maxItems": 16, "items": {"type": "number"}},
         "density": {"type": "number", "minimum": 0},
+        "heightFalloff": {"type": "number", "minimum": 0, "default": 0},
+        "baseHeight": {"type": "number"},
+        "edgeFade": {"type": "number", "minimum": 0, "maximum": 1, "default": 0},
+        "noise": {
+          "type": "object",
+          "properties": {
+            "size": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "exclusiveMinimum": 0}},
+            "octaves": {"type": "integer", "minimum": 1, "maximum": 6, "default": 4},
+            "coverage": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
+            "softness": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.3},
+            "offset": {"$ref": "#/$defs/point", "default": [0, 0, 0]},
+            "warp": {"type": "number", "minimum": 0, "default": 0}
+          },
+          "required": ["size"],
+          "additionalProperties": false
+        },
         "color": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "number", "minimum": 0, "maximum": 1}, "default": [1, 1, 1]},
         "anisotropy": {"type": "number", "minimum": -0.999, "maximum": 0.999, "default": 0}
       },

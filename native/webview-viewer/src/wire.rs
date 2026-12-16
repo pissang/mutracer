@@ -1,4 +1,4 @@
-//! Private Engine boundary. Scene bytes remain SDK v8; delta framing is viewer-only.
+//! Private Engine boundary. Delta framing is viewer-only.
 use anyhow::{Context, Result, bail, ensure};
 use mutracer_native::api;
 use serde_json::Value;

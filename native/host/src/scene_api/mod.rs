@@ -2,7 +2,7 @@
 //! take effect when the scene is passed to `Engine::set_scene_object` and updated.
 mod encoder;
 pub(crate) mod volumes;
-pub use volumes::{SceneVolume, VolumeBounds};
+pub use volumes::{SceneVolume, SceneVolumeNoise, VolumeBounds, VolumeShape};
 mod material_graph;
 pub use material_graph::schema as graph_schema;
 pub use material_graph::{GraphInput, GraphNode, GraphTerminal, MaterialGraph};

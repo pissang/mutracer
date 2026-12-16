@@ -108,7 +108,7 @@ pub fn descriptor_material_graph_targets(bytes: &[u8]) -> Vec<MaterialGraphTarge
         .map(|word| u32::from_le_bytes(word.try_into().unwrap()) as usize)
         .collect::<Vec<_>>();
     let word = |index: usize| words.get(index).copied();
-    if words.len() < HEADER_WORDS || word(0) != Some(8) {
+    if words.len() < HEADER_WORDS || word(0) != Some(mutracer_native::layout::version::SCENE) {
         return Vec::new();
     }
     let (
@@ -260,7 +260,7 @@ mod tests {
     fn extracts_graph_material_ids_and_mesh_indices_from_descriptors() {
         const MATERIAL_GRAPH: usize = 21;
         let mut words = vec![0; 220];
-        words[0] = 8;
+        words[0] = mutracer_native::layout::version::SCENE as u32;
         words[5] = 1;
         words[6] = 1;
         words[10] = 32;

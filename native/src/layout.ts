@@ -59,12 +59,26 @@ export const VOLUME = {
   "COLOR": 6,
   "DENSITY": 9,
   "ANISOTROPY": 10,
-  "WORDS": 11
+  "ELLIPSOID": 11,
+  "HAS_TRANSFORM": 12,
+  "TRANSFORM": 13,
+  "HEIGHT_FALLOFF": 29,
+  "HAS_BASE_HEIGHT": 30,
+  "BASE_HEIGHT": 31,
+  "EDGE_FADE": 32,
+  "HAS_NOISE": 33,
+  "SIZE": 34,
+  "OCTAVES": 37,
+  "COVERAGE": 38,
+  "SOFTNESS": 39,
+  "OFFSET": 40,
+  "WARP": 43,
+  "WORDS": 44
 } as const;
 export const VOLUME_TABLE = {
   "COUNT": 0,
   "DATA": 1,
-  "WORDS": 89
+  "WORDS": 353
 } as const;
 export const GEOMETRY = {
   "VERTEX_COUNT": 0,
@@ -256,7 +270,7 @@ export const PACKET_ENTRY = {
   "WORDS": 8
 } as const;
 export const VERSION = {
-  "SCENE": 8,
+  "SCENE": 9,
   "RESOURCE_PACKET": 1,
   "RESOURCE_WRITES": 3,
   "TARGET_PACKET": 4,
@@ -357,7 +371,8 @@ export const RAY_UNIFORM = {
   "VOLUME_COUNT": 320,
   "VOLUME_RECORDS": 336,
   "BYTES": 320,
-  "VOLUME_BYTES": 1104
+  "VOLUME_BYTES": 1104,
+  "TRACKING_BYTES": 1488
 } as const;
 export const UNIFORM_SIZE = {
   "CAMERA_BYTES": 144,

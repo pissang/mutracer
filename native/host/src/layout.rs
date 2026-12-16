@@ -59,12 +59,26 @@ pub mod volume {
     pub const COLOR: usize = 6;
     pub const DENSITY: usize = 9;
     pub const ANISOTROPY: usize = 10;
-    pub const WORDS: usize = 11;
+    pub const ELLIPSOID: usize = 11;
+    pub const HAS_TRANSFORM: usize = 12;
+    pub const TRANSFORM: usize = 13;
+    pub const HEIGHT_FALLOFF: usize = 29;
+    pub const HAS_BASE_HEIGHT: usize = 30;
+    pub const BASE_HEIGHT: usize = 31;
+    pub const EDGE_FADE: usize = 32;
+    pub const HAS_NOISE: usize = 33;
+    pub const SIZE: usize = 34;
+    pub const OCTAVES: usize = 37;
+    pub const COVERAGE: usize = 38;
+    pub const SOFTNESS: usize = 39;
+    pub const OFFSET: usize = 40;
+    pub const WARP: usize = 43;
+    pub const WORDS: usize = 44;
 }
 pub mod volume_table {
     pub const COUNT: usize = 0;
     pub const DATA: usize = 1;
-    pub const WORDS: usize = 89;
+    pub const WORDS: usize = 353;
 }
 pub mod geometry {
     pub const VERTEX_COUNT: usize = 0;
@@ -256,7 +270,7 @@ pub mod packet_entry {
     pub const WORDS: usize = 8;
 }
 pub mod version {
-    pub const SCENE: usize = 8;
+    pub const SCENE: usize = 9;
     pub const RESOURCE_PACKET: usize = 1;
     pub const RESOURCE_WRITES: usize = 3;
     pub const TARGET_PACKET: usize = 4;
@@ -358,6 +372,7 @@ pub mod ray_uniform {
     pub const VOLUME_RECORDS: usize = 336;
     pub const BYTES: usize = 320;
     pub const VOLUME_BYTES: usize = 1104;
+    pub const TRACKING_BYTES: usize = 1488;
 }
 pub mod uniform_size {
     pub const CAMERA_BYTES: usize = 144;

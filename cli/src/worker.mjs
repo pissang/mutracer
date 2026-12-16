@@ -79,7 +79,7 @@ export class Worker {
     const worker = new Worker();
     try {
       const {header} = await worker.request('hello', {protocol: 1});
-      if (header.protocol !== 1 || !header.capabilities.includes('descriptor-v8') ||
+      if (header.protocol !== 1 || !header.capabilities.includes('descriptor-v9') ||
           !header.capabilities.includes('image-decode')) {
         throw new NativeError('The native executable lacks a required protocol 1 capability.', 2);
       }
@@ -106,7 +106,7 @@ export class Worker {
   }
 
   /**
-   * Send a v8 descriptor, or only its camera record when nothing else changed.
+   * Send a v9 descriptor, or only its camera record when nothing else changed.
    * `camera` is the record's [start, end) byte range in this descriptor.
    */
   async scene(input, [start, end]) {
@@ -123,7 +123,7 @@ export class Worker {
       return;
     }
     const copy = Buffer.from(descriptor);
-    await this.request('scene', {format: 'descriptor-v8'}, descriptor);
+    await this.request('scene', {format: 'descriptor-v9'}, descriptor);
     this.#descriptor = copy;
   }
 
