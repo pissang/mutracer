@@ -230,27 +230,36 @@ const material = new VolumeNodeMaterial({
 scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
 ```
 
-The default `scatteringNode = null` gives the same multiplier of 1.
-MuTracer also accepts a literal node directly in `scatteringNode`. Use
-`constantScattering` for Three.js r185, which requires a callback. To change
-the fog, assign `material.scatteringNode = constantScattering(float(k))`
-before syncing. For a Three.js preview, also set `material.needsUpdate = true`.
+Omit `scatteringNode` or set it to `null` or `undefined` for a multiplier of 1.
+For another finite, nonnegative multiplier `k`, assign
+`material.scatteringNode = constantScattering(float(k))` before syncing.
+Three.js r185 requires a callback, so a bare `float(k)` is invalid. For a
+Three.js preview, also set `material.needsUpdate = true` after changes.
 
-Use a finite, nonnegative multiplier `k` as a `float`, or repeat it across
-all channels of a `vec3` or `color`. Three.js scales both scattering and
-extinction with local lighting. MuTracer assumes unit white light and uses
-`density = 0.01 * k` per world unit with white albedo and isotropic scattering.
-The two renderers can look different as lighting changes.
+Three.js scales scattering and extinction with local lighting. MuTracer assumes
+unit white light and uses `density = 0.01 * k` per world unit with white albedo
+and isotropic scattering. The two renderers can look different as lighting changes.
 
-For independent extinction, albedo or anisotropy, set
-`material.userData.mutracerVolume = {density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25}`.
-This replaces the node conversion for that mesh. On WebGPU, both this override
-and scene entries accept [density noise and edge fading](./api.md#scenevolume).
-The native CLI supports only uniform, axis-aligned boxes.
+To specify extinction, albedo or anisotropy independently, override the medium
+for that mesh. The override takes precedence over node conversion.
 
-MuTracer never runs shader callbacks. Without an override, conversion fails for
-arbitrary callbacks (including `() => float(1)` and `Fn`),
-uniforms, expressions, unequal channels and volume emission.
+```ts
+import type { THREEVolumeOverride } from '@meimu/mutracer/three';
+
+const medium: THREEVolumeOverride = {
+  density: 0.01, color: [0.9, 0.8, 0.7], anisotropy: 0.25
+};
+material.userData.mutracerVolume = medium;
+```
+
+The override accepts [SceneVolume fields](./api.md#scenevolume) except
+`shape`, `bounds` and `transform`, which the box supplies. On WebGPU, moving
+the box leaves the noise pattern fixed in world space. Adjust `noise.offset`
+to move the pattern. The native CLI supports only uniform, axis-aligned boxes.
+
+MuTracer never runs shader callbacks. Without an override, conversion rejects
+custom callbacks (including `() => float(1)` and `Fn`), uniforms, expressions,
+vectors, colors and volume emission.
 
 To approximate `scene.fog`, set `scene.userData.mutracerFogBounds = {min, max}`
 in world coordinates. The fog color becomes the scattering albedo. `Fog`

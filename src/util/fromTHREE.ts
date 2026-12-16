@@ -1,13 +1,14 @@
 import { specularAnisotropyModelIndex } from '../scene/anisotropyParameters.js';
 import { normalizeMaterialParams } from '../scene/openPbrSchema.js';
 import { thinFilmMapChannelIndex } from '../scene/thinFilmParameters.js';
-import { snapshotMaterialParameters, materialParametersEqual } from '../renderer/sceneChangeDetector.js';
+import { snapshotMaterialParameters, materialParametersEqual, snapshotsEqual, snapshotFields } from '../renderer/sceneChangeDetector.js';
 import InstancedMesh from '../scene/InstancedMesh.js';
 import Sync from '../Sync.js';
 import type Engine from '../Engine.js';
 import { markDeformedGeometry } from '../scene/geometryChanges.js';
 import {threeVolumes, collectVolume} from './threeVolumes.js';
 import type * as THREE from 'three';
+import type {ConstNode, VarNode} from 'three/webgpu';
 import Mesh from '../scene/Mesh.js';
 import OpenPBRMaterial, { getMaterialHashKey, materialKeys } from '../scene/OpenPBRMaterial.js';
 import Geometry, { Attribute } from '../scene/Geometry.js';
@@ -25,7 +26,8 @@ import type { Scene, SceneLight } from '../scene/Scene.js';
 import { mat4 } from '../math.js';
 import { generateVertexNormals, updateBoundingBox, updateDynamicTangents } from './geometry.js';
 import { THREEDeformation, isDeformingMesh } from './threeDeformation.js';
-import { snapshotsEqual, snapshotFields } from '../renderer/sceneChangeDetector.js';
+
+export type THREEFloatLiteral = VarNode<'float', ConstNode<'float', number>>;
 
 interface TextureRecord {
   texture: Texture;
@@ -908,9 +910,7 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
   function isMesh(node: THREE.Object3D): node is THREE.Mesh {
     return (node as THREE.Mesh).isMesh;
   }
-  function isDirectionalLight(
-    node: THREE.Object3D
-  ): node is THREE.DirectionalLight {
+  function isDirectionalLight(node: THREE.Object3D): node is THREE.DirectionalLight {
     return (node as THREE.DirectionalLight).isDirectionalLight;
   }
   function isAmbientLight(node: THREE.Object3D): node is THREE.AmbientLight {

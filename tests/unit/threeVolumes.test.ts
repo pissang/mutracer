@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import {VolumeNodeMaterial} from 'three/webgpu';
 import {color, float, Fn, uniform, vec3} from 'three/tsl';
 import {Engine, type SceneVolume} from '../../src/main';
-import {THREESync, fromTHREEScene, constantScattering} from '../../src/three';
+import {THREESync, fromTHREEScene, constantScattering, type THREEVolumeOverride} from '../../src/three';
 import {SceneChangeDetector} from '../../src/renderer/sceneChangeDetector';
 
 const bounds: SceneVolume['bounds'] = {min: [-1,-1,-1], max: [1,1,1]};
@@ -71,16 +71,34 @@ function volumeBox() {
   return {scene, material, box};
 }
 
-it('reads neutral TSL literals and provides a callable Three.js scattering node', () => {
+it('accepts only the callable float literal or an unset scattering node', () => {
   const {scene, material} = volumeBox();
-  for (const literal of [float(2), vec3(2), color(2,2,2)]) {
-    const callback = constantScattering(literal);
-    expect(callback()).toBe(literal);
-    material.scatteringNode = callback;
-    expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.02}]);
-    // Import-only scenes can carry the literal directly.
-    Object.assign(material, {scatteringNode: literal});
-    expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.02}]);
+  const literal = float(2);
+  const callback = constantScattering(literal);
+  expect(callback()).toBe(literal);
+  material.scatteringNode = callback;
+  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.02}]);
+  Object.assign(material, {scatteringNode: undefined});
+  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
+  Reflect.deleteProperty(material, 'scatteringNode');
+  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
+  const getter = vi.fn(() => callback);
+  Object.defineProperty(material, 'scatteringNode', {get:getter});
+  expect(() => fromTHREEScene(scene)).toThrow(/constantScattering/);
+  expect(getter).not.toHaveBeenCalled();
+});
+
+it('allows density fields on a volume override but takes all shape data from the mesh', () => {
+  const {scene, material, box} = volumeBox();
+  const medium: THREEVolumeOverride = {
+    density:.2, noise:{size:[1,2,3], offset:[1,0,0]}, edgeFade:.3, heightFalloff:.1, baseHeight:0
+  };
+  material.userData.mutracerVolume = medium;
+  box.position.x = 1;
+  expect(fromTHREEScene(scene).volumes).toEqual([{...medium, bounds:{min:[0,-1,-1], max:[2,1,1]}}]);
+  for (const patch of [{shape:'box'}, {shape:'ellipsoid'}, {bounds}, {transform:box.matrixWorld.toArray()}]) {
+    material.userData.mutracerVolume = {...medium, ...patch};
+    expect(() => fromTHREEScene(scene)).toThrow(/Mist.*THREEVolumeOverride/);
   }
 });
 
@@ -116,11 +134,18 @@ it('refuses opaque callbacks, graphs, emission and invalid coefficients without 
   const {scene, material} = volumeBox();
   const callback = vi.fn(() => float(1));
   const convert = () => fromTHREEScene(scene);
-  for (const input of [callback, Fn(callback), uniform(1), float(2).mul(3),
-      vec3(1,2,3), color(1,0,0), float(-1), float(NaN), float(Infinity)]) {
+  for (const input of [callback, Fn(callback), float(1), vec3(1), color(1,1,1),
+      // @ts-expect-error Only float literals are supported, including in untyped JS.
+      constantScattering(vec3(1)),
+      // @ts-expect-error A neutral color is still a color node.
+      constantScattering(color(1,1,1)),
+      // @ts-expect-error A float-valued graph is not a literal.
+      constantScattering(float(2).mul(3)),
+      constantScattering(float(-1)), constantScattering(float(NaN)), constantScattering(float(Infinity))]) {
     Object.assign(material, {scatteringNode: input});
     expect(convert).toThrow(/Mist.*constantScattering.*mutracerVolume/);
   }
+  // @ts-expect-error A uniform is not a literal.
   material.scatteringNode = constantScattering(uniform(1));
   expect(convert).toThrow(/mutracerVolume/);
   material.scatteringNode = constantScattering(float(1));

@@ -41,15 +41,16 @@ test('a constant Three.js scattering node reaches native volume validation', {sk
   const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
   try {
     const file = join(dir,'volume.mjs');
-    const shot = angle => writeFile(file,`
+    const shot = (angle, bare = false) => writeFile(file,`
       import {VolumeNodeMaterial} from '${import.meta.resolve('three/webgpu')}';
       import {float} from '${import.meta.resolve('three/tsl')}';
       export const output = {duration:1, size:[64,48], spp:1};
-      export function setup({THREE, constantScattering}) {
+      export function setup({THREE, mutracerThree}) {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
         camera.position.z = 3;
         scene.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial()));
-        const material = new VolumeNodeMaterial({scatteringNode:constantScattering(float(1))});
+        const node = float(1);
+        const material = new VolumeNodeMaterial({scatteringNode:${bare} ? node : mutracerThree.constantScattering(node)});
         const fog = new THREE.Mesh(new THREE.BoxGeometry(), material);
         fog.rotation.y = ${angle};
         scene.add(fog);
@@ -59,6 +60,8 @@ test('a constant Three.js scattering node reaches native volume validation', {sk
     `);
     await shot(0);
     assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
+    await shot(0, true);
+    await assert.rejects(validate(file), /constantScattering.*THREEVolumeOverride/);
     await shot(.5);
     await assert.rejects(validate(file), /Unsupported native volume field volumes\[0\].transform/);
   } finally {

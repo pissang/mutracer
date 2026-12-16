@@ -5,4 +5,4 @@ export type {
   THREESyncOptions, THREEControls,
   FromTHREECameraOptions
 } from './util/fromTHREE.js';
-export { constantScattering } from './util/threeVolumes.js';
+export { constantScattering, type THREEVolumeOverride } from './util/threeVolumes.js';

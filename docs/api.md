@@ -675,7 +675,10 @@ engine.update();
 
 Noise stays in world space when you move the boundary. Animate `noise.offset`
 for drift. Each edit restarts accumulation. Noise and edge fading reduce average
-density and can add shadow noise. More octaves and positive warp increase cost.
+density. The first time any volume uses `noise` or a positive `edgeFade`,
+WebGPU may pause to compile a new shader. Even a small fade enables stochastic
+shadow sampling, which can increase render time and visible noise. More
+octaves and positive warp increase cost.
 Very dense media with small, sparse features can lose detail.
 
 See the [WebGPU fog example](../examples/volumes.html) and
@@ -724,7 +727,8 @@ for environments and backgrounds, not material texture slots.
 | `computeMeshesBoundingBox(meshes)` | World-space bounds |
 | `loadRGBE(url)`, `parseRGBE(buffer)` | Radiance `.hdr` → float `Texture` |
 | `THREESync` | Keeps a `THREE.Scene` in sync: `new THREESync(engine, {scene?, camera?, controls?, updateControls?})`; RenderLoop calls update; dispose when done; conversion hooks `convertMaterial` / `convertLight`; see [Three.js](./threejs.md#custom-conversion) |
-| `constantScattering(node)` | Creates a [Three.js volume scattering callback](./threejs.md#volumes) from a neutral TSL constant. Import from `@meimu/mutracer/three`. |
+| `constantScattering(node)` | Creates a [Three.js volume scattering callback](./threejs.md#volumes) from a TSL `float(k)` literal. Import from `@meimu/mutracer/three`. |
+| `THREEVolumeOverride` | Type for [material volume settings](./threejs.md#volumes) in `@meimu/mutracer/three`. |
 | `fromTHREECamera(camera, options?)` | Converts a Three.js camera; one-shot conversion; THREESync retains and updates cameras. Reads `focus` and the film height; `FromTHREECameraOptions` sets `fStop` (default `0`), `focusDistance` and `metersPerUnit` (default `1`) |
 | `fromTHREEScene` | One-shot Three.js scene conversion with FromTHREESceneOptions conversion hooks; every call reruns hooks and creates fresh default objects |
 | `FromTHREESceneOptions` | Optional `environment` overrides the Three.js environment with a MuTracer `Texture` or `ProceduralSky` (default undefined); optional `onMeshConverted(mesh, source, group, groupIndex)` callback; default: none |

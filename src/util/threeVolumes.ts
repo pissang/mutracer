@@ -1,3 +1,4 @@
+import type {THREEFloatLiteral} from './fromTHREE.js';
 import type {SceneVolume} from '../scene/SceneVolume.js';
 
 type Fog = {color: {r: number; g: number; b: number}} &
@@ -7,7 +8,8 @@ type Box<M> = {
   min: {toArray(): number[]}; max: {toArray(): number[]};
   clone(): Box<M>; applyMatrix4(matrix: M): Box<M>;
 };
-type BoxMedium = Omit<SceneVolume, 'bounds' | 'transform'>;
+/** Medium settings for material.userData.mutracerVolume. The mesh supplies the box shape, bounds and transform. */
+export type THREEVolumeOverride = Omit<SceneVolume, 'bounds' | 'transform' | 'shape'>;
 type Material = {
   visible: boolean; userData: Record<string, unknown>;
   scatteringNode?: unknown; scatteringEmissiveNode?: unknown;
@@ -26,15 +28,15 @@ function fogBox(fog: Fog, bounds: SceneVolume['bounds']): SceneVolume {
   return {bounds, density, color: [fog.color.r, fog.color.g, fog.color.b]};
 }
 
-// The CLI and the shot may load separate copies of the adapter.
+// A scene and its converter can load separate copies of the adapter.
 const scatteringConstant = Symbol.for('@meimu/mutracer/constantScattering');
 
 /**
  * Create a Three.js VolumeNodeMaterial.scatteringNode callback from a TSL
- * float or neutral vec3/color constant. Under unit white light, a value of 1
+ * float literal. Under unit white light, a value of 1
  * gives MuTracer extinction 0.01 per world unit with white, isotropic scattering.
  */
-export function constantScattering<T extends {readonly isNode: boolean}>(node: T): () => T {
+export function constantScattering(node: THREEFloatLiteral): () => THREEFloatLiteral {
   return Object.defineProperty(() => node, scatteringConstant, {value: node});
 }
 
@@ -44,35 +46,38 @@ function field(input: unknown, key: PropertyKey): unknown {
   return Object.getOwnPropertyDescriptor(input, key)?.value;
 }
 
-function neutralConstant(input: unknown): number | undefined {
-  // r185 literal constructors wrap the ConstNode in a variable intent.
-  const node = field(input, 'isVarNode') === true && field(input, 'intent') === true
-    ? field(input, 'node') : input;
-  if (field(node, 'isNode') !== true || field(node, 'isConstNode') !== true) return;
-  const type = field(node, 'nodeType');
+function scatteringScale(material: Material): number | undefined {
+  const descriptor = Object.getOwnPropertyDescriptor(material, 'scatteringNode');
+  if (!descriptor) return 'scatteringNode' in material ? undefined : 1;
+  if (!('value' in descriptor)) return;
+  const input = descriptor.value;
+  if (input == null) return 1;
+  if (typeof input !== 'function') return;
+
+  // r185 wraps float(k) in a variable intent. Do not unwrap arbitrary variables.
+  const literal = field(input, scatteringConstant);
+  if (field(literal, 'isVarNode') !== true || field(literal, 'intent') !== true) return;
+  const node = field(literal, 'node');
+  if (field(node, 'isConstNode') !== true || field(node, 'nodeType') !== 'float') return;
   const value = field(node, 'value');
-  if (typeof value === 'number' && (type === 'float' || type === null)) return value;
-  if (type !== 'vec3' && type !== 'color') return;
-  const [r, g, b] = (type === 'vec3' ? ['x', 'y', 'z'] : ['r', 'g', 'b']).map(key => field(value, key));
-  if (typeof r === 'number' && r === g && g === b) return r;
+  if (typeof value === 'number') return value;
 }
 
-function boxMedium(material: Material, label: string): BoxMedium {
-  const medium = material.userData.mutracerVolume as BoxMedium | undefined;
+function boxMedium(material: Material, label: string): THREEVolumeOverride {
+  const medium = material.userData.mutracerVolume as THREEVolumeOverride | undefined;
   if (medium !== undefined) {
-    if (!medium || typeof medium !== 'object' || 'bounds' in medium || 'transform' in medium || (medium.shape && medium.shape !== 'box')) {
-      throw new Error(`${label}: set material.userData.mutracerVolume = {density, color, anisotropy}. The mesh supplies the box bounds and transform.`);
+    if (!medium || typeof medium !== 'object' || 'bounds' in medium || 'transform' in medium || 'shape' in medium) {
+      throw new Error(`${label}: material.userData.mutracerVolume must be a THREEVolumeOverride. Omit shape, bounds and transform.`);
     }
     return medium;
   }
 
-  const override = 'Set material.userData.mutracerVolume = {density, color, anisotropy} to override.';
+  const override = 'Alternatively, set material.userData.mutracerVolume (THREEVolumeOverride).';
   if (material.scatteringEmissiveNode != null)
     throw new Error(`${label}: volume emission is unsupported. ${override}`);
-  const input = field(material, 'scatteringNode');
-  const scale = input === null ? 1 : neutralConstant(typeof input === 'function' ? field(input, scatteringConstant) : input);
+  const scale = scatteringScale(material);
   if (scale === undefined)
-    throw new Error(`${label}: use constantScattering(float(k)) for neutral scattering. MuTracer cannot evaluate scatteringNode callbacks or TSL graphs. ${override}`);
+    throw new Error(`${label}: omit scatteringNode or use constantScattering(float(k)) with a numeric literal. ${override}`);
 
   // Three r185 VolumetricLightingModel uses light * scale * 0.01 for both
   // the source and Beer falloff. Assume unit white light, no absorption.
