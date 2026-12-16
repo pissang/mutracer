@@ -49,6 +49,22 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/velocity"
   },
   {
+    "id": "material-shapes",
+    "name": "Material shapes",
+    "tag": "Material test",
+    "url": null,
+    "license": "CC0",
+    "credit": "Procedural scene by Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+    "camera": {
+      "position": [4.555782, 2.441513, 6.561463],
+      "target": [0.688266, 0.460483, 0.0],
+      "fov": 28,
+      "space": "grounded"
+    }
+  },
+  {
     "id": "toycar",
     "name": "Toy Car",
     "tag": "Coat · transmission",
@@ -66,26 +82,6 @@
       "fov": 26,
       "space": "grounded"
     }
-  },
-  {
-    "id": "sheenchair",
-    "name": "Sheen Chair",
-    "tag": "Fuzz",
-    "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/SheenChair/glTF-Binary/SheenChair.glb",
-    "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/sheenchair/thumbnail.webp",
-    "license": "CC0",
-    "credit": "Khronos glTF Sample Assets",
-    "sourceUrl": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/SheenChair",
-    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "attributionUrl": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/sheenchair/attribution.json",
-    "sizeMB": 3.93,
-    "camera": {
-      "position": [1.03714, 0.717848, 1.659771],
-      "target": [0.0, 0.30184, 0.0],
-      "fov": 26,
-      "space": "grounded"
-    },
-    "stage": {"lighting": "environment", "envId": "studio_small_09", "envRotation": 0, "background": "grounded"}
   },
   {
     "id": "yamaha-mt-09",
@@ -147,25 +143,6 @@
       "space": "grounded"
     },
     "stage": {"lighting": "environment", "envId": "nature_reserve_forest", "envRotation": 0, "background": "grounded"}
-  },
-  {
-    "id": "blender-cover-remix",
-    "name": "Blender Cover Remix",
-    "tag": "Characters / scene",
-    "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/blender-cover-remix/model.glb",
-    "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/blender-cover-remix/thumbnail.webp",
-    "license": "CC-BY 4.0",
-    "credit": "bandinopla",
-    "sourceUrl": "https://sketchfab.com/3d-models/blender-cover-remix-a38f11890ff141c88fcdac6b637fdaf8",
-    "licenseUrl": "http://creativecommons.org/licenses/by/4.0/",
-    "attributionUrl": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/blender-cover-remix/attribution.json",
-    "sizeMB": 26.77,
-    "camera": {
-      "position": [-9.502711, 7.809639, 15.342533],
-      "target": [0.05, 1.9524, 0.055],
-      "fov": 28,
-      "space": "grounded"
-    }
   },
   {
     "id": "bugatti-chiron",

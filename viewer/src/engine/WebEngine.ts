@@ -400,7 +400,7 @@ export class WebEngine implements ViewerEngine {
       if (MODEL_PRESETS.some(p => p.id === meta.presetId && p.format === 'sketch')) return this.loadPreset(meta.presetId!, true);
       const loaded = await this.load(meta.name, (progress, signal) => cached.source
         ? this.loadSource(cached.source, progress, signal)
-        : Promise.resolve(createProceduralModel()), meta, cached, false);
+        : Promise.resolve(createProceduralModel(meta.presetId)), meta, cached, false);
       if (loaded || token + 1 !== this.loadToken) return;
       await clearModelCache();
       if (token + 1 !== this.loadToken) return;
@@ -426,7 +426,7 @@ export class WebEngine implements ViewerEngine {
     const restored = restoreCamera ? { id: `preset:${preset.id}`, meta: { name: preset.name, ...meta } } : undefined;
     return this.load(preset.name, async (progress, signal) => {
       if (preset.format === 'sketch') return loadSketchModule(preset.url!, progress, signal);
-      const model = preset.url ? await loadModelFromURL(preset.url, progress, signal, this.modelBackend) : createProceduralModel();
+      const model = preset.url ? await loadModelFromURL(preset.url, progress, signal, this.modelBackend) : createProceduralModel(preset.id);
       if (preset.category === 'research' && model.lighting) model.lighting.useByDefault = true;
       if (preset.camera) model.root.userData.mutracerCamera = preset.camera;
       return model;
