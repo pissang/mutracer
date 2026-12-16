@@ -1,4 +1,5 @@
 {
+  "sourceTemplate": "https://raw.githubusercontent.com/pissang/mutracer-assets/{revision}/sources/",
   "revision": "44fe957803309090a74f0fbab6e5dae337cd3bec",
   "modules": [
     "clocktower/clocktower.mjs",

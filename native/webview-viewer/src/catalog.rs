@@ -50,9 +50,11 @@ fn module_url(name: &str) -> Result<String> {
         "Unknown sketch module"
     );
     let revision = manifest["revision"].as_str().unwrap();
-    Ok(format!(
-        "https://raw.githubusercontent.com/pissang/mutracer-assets/{revision}/sources/{name}"
-    ))
+    let (prefix, suffix) = manifest["sourceTemplate"]
+        .as_str()
+        .and_then(|template| template.split_once("{revision}"))
+        .context("Invalid sketch source template")?;
+    Ok(format!("{prefix}{revision}{suffix}{name}"))
 }
 
 pub fn sketch(name: &str) -> wry::http::Response<Cow<'static, [u8]>> {
@@ -88,7 +90,11 @@ pub fn sketch(name: &str) -> wry::http::Response<Cow<'static, [u8]>> {
 #[test]
 fn only_pinned_sketch_modules_are_executable() {
     let url = module_url("night-desk/night-desk.mjs").unwrap();
-    assert!(!url.contains("/main/"));
+    let base = url
+        .strip_suffix("/sources/night-desk/night-desk.mjs")
+        .unwrap();
+    let revision = base.rsplit('/').next().unwrap();
+    assert!(revision.len() == 40 && revision.bytes().all(|b| b.is_ascii_hexdigit()));
     for path in [
         "../night-desk/night-desk.mjs",
         "https://example.org/a.mjs",

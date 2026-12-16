@@ -8,7 +8,7 @@ const catalog = presets.filter((preset) => !('category' in preset)) as ModelPres
 const native = import.meta.env.MODE === 'native';
 const local = !native && import.meta.env.DEV && import.meta.env.VITE_SKETCH_ASSETS_BASE;
 export const sketchBase = local ? new URL(local.endsWith('/') ? local : local + '/', location.href).href :
-  `https://raw.githubusercontent.com/pissang/mutracer-assets/${native ? nativeSketches.revision : 'main'}/sources/`;
+  nativeSketches.sourceTemplate.replace('{revision}', native ? nativeSketches.revision : 'main');
 
 function readPreset(preset: ModelPreset): ModelPreset {
   if (preset.format !== 'sketch' && !preset.url?.endsWith('.mjs')) return preset;
