@@ -299,6 +299,32 @@ fn guarded_queue_replays_a_nonzero_prefix_and_reuses_scratch() {
 
 #[test]
 #[ignore = "requires a Metal ray query device"]
+fn tracked_queue_replays_camera_guides_and_scattering() {
+    let _test = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    let gpu = GpuDevice::with_backend(1).unwrap();
+    if gpu.info.backend != wgpu::Backend::Metal {
+        return;
+    }
+    replay(&gpu, tracked_fog(), 0, wire::COUNT);
+}
+
+fn tracked_fog() -> (Vec<u8>, usize) {
+    let (input, camera) = fog(&[1.0, 0.1]);
+    let mut words: Vec<u32> = bytemuck::pod_collect_to_vec(&input);
+    let base = words[h::VOLUMES] as usize + table::DATA;
+    words[base + v::HAS_NOISE] = 1;
+    words[base + v::SIZE..base + v::SIZE + 3].fill(2f32.to_bits());
+    words[base + v::OCTAVES] = 3;
+    words[base + v::COVERAGE] = 0.75f32.to_bits();
+    words[base + v::SOFTNESS] = 0.4f32.to_bits();
+    words[base + v::WARP] = 0.5f32.to_bits();
+    words[base + v::EDGE_FADE] = 0.2f32.to_bits();
+    (bytemuck::cast_slice(&words).to_vec(), camera)
+}
+
+#[test]
+#[ignore = "requires a Metal ray query device"]
 fn surface_replays_a_nonzero_prefix_and_reuses_scratch() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();

@@ -5,7 +5,11 @@ fn generic_requests_use_the_right_integrator_and_preserve_the_frame() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     runtime::init();
-    for ((input, offset), queued) in [(room(), wire::SURFACE), (fog(&[0.3]), wire::COMPACT)] {
+    for ((input, offset), queued) in [
+        (room(), wire::SURFACE),
+        (fog(&[0.3]), wire::COMPACT),
+        (tracked_fog(), wire::COMPACT),
+    ] {
         let (_, _, retained) = scene::prepare_retained(&input, true).unwrap();
         let get = |mode, pattern| {
             target(

@@ -455,7 +455,10 @@ mod tests {
                     request,
                 )
                 .unwrap();
-            assert_eq!(packet.volume, 0);
+            assert_eq!(
+                packet.volume,
+                if request == mode::BOX { 0 } else { request }
+            );
             assert_eq!(packet.trace.len(), rt::TRACKING_BYTES);
             let record: Vec<f32> =
                 bytemuck::pod_collect_to_vec(&packet.trace[rt::VOLUME_RECORDS..]);

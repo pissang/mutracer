@@ -630,8 +630,9 @@ The host defaults to `off`. Only the CLI [multi-frame render](cli/guide.md#cost-
 worker defaults to `auto`. Retries and resumed runs use the requested output
 count, excluding temporal warm-up and look-ahead. An explicit mode overrides
 the default. These controls apply to guarded RGB Sobol beauty targets.
-The automatic and forced modes require six bounces and either one eligible
-fog box or a surface scene without alpha coverage or unified editing queries.
+The automatic and forced modes require six bounces. Eligible scenes have
+one uniform axis-aligned fog box, any active volume with noise or positive
+edge fade, or no volumes and no alpha coverage or unified editing queries.
 
 - `auto` measures the first sample of a new view without queuing paths. A
   subsequent target can compact paths once after depth 2. The survey uses

@@ -17,9 +17,9 @@ export function volumeTarget(variants: number, constants: Record<string, boolean
     if (constants.HAS_VOLUMES || features.hasAlpha || features.unifiedEditingQueries || bounces !== 6) return 0;
     features.continuation = probe ? 'probeSurface' : 'surface';
   } else {
-    if (!singleBox || !constants.HAS_VOLUMES ||
-        (mode !== V.BOX && mode !== V.COMPACT && mode !== V.COUNT)) return 0;
-    constants.SINGLE_VOLUME_BOX = true;
+    if (!constants.HAS_VOLUMES || (mode !== V.BOX && mode !== V.COMPACT && mode !== V.COUNT)) return 0;
+    if (singleBox) constants.SINGLE_VOLUME_BOX = true;
+    else if (mode === V.BOX || !constants.HAS_VOLUME_NOISE) return 0;
     if (mode !== V.BOX) features.continuation = probe ? 'probeBox' : mode === V.COMPACT ? 'compact' : 'count';
   }
   return request;

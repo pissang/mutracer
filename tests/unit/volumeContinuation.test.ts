@@ -117,6 +117,10 @@ it('preserves queue bindings through build formatting and omits them for ordinar
     const shader = compactRayTrace(enabled);
     expect(tokens(shader)).toEqual(tokens(rayTrace(enabled)));
     expect(makeShaderDataDefinitions(shader).storages.queue.binding).toBe(CONTINUATION_BINDING);
+    const tracked = {...enabled, volumeMode: 'tracking' as const};
+    const trackedSource = compactRayTrace(tracked);
+    expect(tokens(trackedSource)).toEqual(tokens(rayTrace(tracked)));
+    expect(makeShaderDataDefinitions(trackedSource).storages.queue.binding).toBe(CONTINUATION_BINDING);
     expect(rayTrace({...enabled, volumeMode: 'analytic'})).toBe(rayTrace({...options, volumeMode: 'analytic'}));
   }
 });

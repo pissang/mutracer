@@ -82,14 +82,18 @@ timeout. The CLI automatically retries GPU failures. Use `--keep-frames` or
 change the output path to start a separate render after editing the shot,
 assets or settings.
 
-On eligible Metal hardware, `mutracer render` can automatically compact
-paths when you request multiple output frames. With fog, this requires a
-single uniform, axis-aligned box. Compaction can speed up long renders,
-but the first frames can take longer and each active target can
-use up to 512 MiB of extra queue memory. Set
-`MUTRACER_NATIVE_CONTINUATION_MIB=64` to limit the queue to 64 MiB or
-`MUTRACER_NATIVE_VOLUME_CONTINUATION=off` to disable compaction.
-Single-frame requests, `still` and `preview` keep it off by default.
+On Metal hardware with ray tracing, multi-frame `mutracer render` can
+automatically compact paths for six-bounce RGB renders with Sobol sampling.
+Fog qualifies when any active volume uses `noise` or positive `edgeFade`,
+or when the only active volume is a uniform, axis-aligned box.
+
+Compaction can speed up long renders, but small images and the first frames
+can take longer. Each active target can use up to 512 MiB of extra queue
+memory in automatic mode. Set `MUTRACER_NATIVE_CONTINUATION_MIB=64` to
+limit the queue to 64 MiB or `MUTRACER_NATIVE_VOLUME_CONTINUATION=off` to
+disable compaction. Single-frame requests, `still` and `preview` keep it
+off by default. To try it on a long still render, set
+`MUTRACER_NATIVE_VOLUME_CONTINUATION=on` (64 MiB by default).
 
 Use `--tracer software` when repeatable frames matter. Apple hardware ray
 queries occasionally miss a complete sample, especially while other work

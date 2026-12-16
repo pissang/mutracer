@@ -118,7 +118,7 @@ export interface RayTraceShaderOptions {
 
 /** Generates the WebGPU megakernel path tracing compute shader. */
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
-  const continuation = !pathDiagnostic && !inputHooks && (options.hasVolumes ? options.volumeMode === 'singleBox' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
+  const continuation = !pathDiagnostic && !inputHooks && (options.hasVolumes ? options.volumeMode === 'singleBox' || options.volumeMode === 'tracking' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
     ? tail.forIntegrator(options.continuation, !!options.hasVolumes) : undefined;
   const cache = options.radianceCache;
   const cacheTailParameter = cache ? ', atBounceLimit: bool' : '';

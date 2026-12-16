@@ -70,10 +70,10 @@ function surveyCoordinates(edge: number) {
   }`;
 }
 
-export function enqueue(mode: PathContinuation) {
+export function enqueue(mode: PathContinuation, tracking = false) {
   const surface = mode === 'surface' || mode === 'probeSurface';
   const flags = pathFlags(surface);
-  if (!surface) flags.push('cameraSpan.y > cameraSpan.x');
+  if (!surface) flags.push(tracking ? 'primaryTr < 1.0' : 'cameraSpan.y > cameraSpan.x');
   const packed = flags.map((v,i) => `select(0u, ${1 << i}u, ${v})`);
   // Surface depth advances after the following query, unlike volume depth.
   const live = `${surface ? 'depth + 1' : 'depth'} == ${nextDepth} && !path.abort`;
@@ -113,7 +113,7 @@ export function enqueue(mode: PathContinuation) {
       let flags = ${packed.join(' | ')};
       queue.paths[index] = Continuation(path.ray.o, path.ray.tMin, path.ray.d, path.ray.minOrder,
         path.li, path.alpha, path.beta, path.scatteringPdf, s0,
-        ${surface ? '(*outAux).albedo, 1.0, (*outAux).normal' : `select((*outAux).albedo, primaryAlbedo, primaryTr < 1.0), primaryTr,
+        ${surface ? '(*outAux).albedo, 1.0, (*outAux).normal' : `select((*outAux).albedo, primaryAlbedo, primaryTr < 1.0), ${tracking ? 'primaryMaximum' : 'primaryTr'},
         select((*outAux).normal, primaryNormal, primaryTr < 1.0)`}, pixel,
         flags | (u32(${surface ? 'event + 1' : 'event'}) << 16u), hashedCounter, si.triangleIndex, si.instanceIndex);
       suspended = true;
@@ -143,13 +143,18 @@ export function restore(mode: PathContinuation) {
   }`}`;
 }
 
-// Only the nonempty-span predicate and original transmittance survive the camera segment.
-export const primary = /* wgsl */ `  var cameraSpan: vec2f; var guideTr: f32;
+// A tracked guide needs the original segment end for its stochastic walk.
+// Its binary coverage fits in the span bit, leaving the tr word for that end.
+export function primary(tracking: boolean) {
+  return /* wgsl */ `  ${tracking ? '' : 'var cameraSpan: vec2f; '}var guideTr: f32;
   if (queue.resume != 0u) {
     let p = queue.paths[slot];
-    cameraSpan.y = select(0.0, 1.0, (p.flags & ${positiveSpan}u) != 0u);
-    guideTr = p.tr; (*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
+    ${tracking ? `maximum = p.tr;
+    guideTr = select(1.0, 0.0, (p.flags & ${positiveSpan}u) != 0u);` : `cameraSpan.y = select(0.0, 1.0, (p.flags & ${positiveSpan}u) != 0u);
+    guideTr = p.tr;`}
+    (*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
   } else {`;
+}
 
 export function coordinates(edge: number, mode: PathContinuation) {
   if (probing(mode)) return surveyCoordinates(edge);

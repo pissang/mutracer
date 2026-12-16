@@ -283,7 +283,11 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation) {
   const resume = continuation !== undefined && !tail.probing(continuation);
   const singleBox = mode === 'singleBox';
-  const spanArgument = singleBox ? ', cameraSpan' : '';
+  const tracking = mode === 'tracking';
+  const spanArgument = singleBox ? ', cameraSpan' : resume ? ', maximum' : '';
+  const spanParameter = singleBox ? ', cameraSpan: vec2f' : resume ? ', primaryMaximum: f32' : '';
+  const guide = singleBox ? 'exp(-volumeBoxDepth(cameraSpan))' :
+    tracking ? 'select(1.0, 0.0, volumeHasDensity(ray, maximum))' : 'volumeTransmittance(ray, maximum)';
   const bindings: PrefixBindings = {
     path: ['Path', 'path'], si: ['SurfaceInteraction', 'si'], ma: ['OpenPbrResolvedMaterial', 'ma'],
     aux: ['RayTraceAuxiliary', '*outAux'], depth: ['i32', 'depth'], event: ['i32', 'event'],
@@ -298,7 +302,7 @@ export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, m
     primarySi.spectralChannel = spChannel; primarySi.wavelength = spWavelength;
     back = vec4f(sampling_spectral_rgb_filter(back.rgb, spChannel), back.a);`;
   return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + /* wgsl */ `
-${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePath(uv: vec2f, ray: Ray, initialSi: SurfaceInteraction, initialMa: OpenPbrResolvedMaterial, traceVolume: bool${singleBox ? ', cameraSpan: vec2f' : ''}, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePath(uv: vec2f, ray: Ray, initialSi: SurfaceInteraction, initialMa: OpenPbrResolvedMaterial, traceVolume: bool${spanParameter}, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si = initialSi; var ma = initialMa;${sharePrefix ? /* wgsl */ `
   if (spEnabled) { si.spectralChannel = select(spChannel, 0, spActive); si.wavelength = spWavelength; }` : ''}
   var path: Path; path.ray = ray; path.beta = vec3f(1.0); path.fromEye = true;
@@ -392,7 +396,7 @@ ${sharePrefix ? /* wgsl */ `        if (spActive && event > 0 && ma.transmission
       }
       event++;
     }
-${sharePrefix ? '    spResume = false;\n' : ''}${continuation ? tail.enqueue(continuation) + '\n' : ''}    if (path.abort) {
+${sharePrefix ? '    spResume = false;\n' : ''}${continuation ? tail.enqueue(continuation, tracking) + '\n' : ''}    if (path.abort) {
 ${radianceOutputs ? '      finalizeRadianceSplit(&path, outAux);\n' : ''}      let result = vec4f(path.li, path.alpha);
       if (!split || coverage <= 0.0) { return ${sharePrefix ? 'spFinish(spSlot, result, *outAux)' : 'result'}; }
       if (front) {
@@ -414,7 +418,8 @@ ${radianceOutputs ? '      resetRadianceSplit();\n' : ''}      *outAux = origina
 }
 fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si: SurfaceInteraction; var ma: OpenPbrResolvedMaterial;
-${resume ? tail.primary + '\n' : ''}  volumePrimary(ray, &si, &ma);
+  var maximum = INF;
+${resume ? tail.primary(tracking) + '\n' : ''}  volumePrimary(ray, &si, &ma);
   if (si.hit && HAS_BEVEL && rtUniform.bevel != 0 && ma.bevel > 0.0) { si.normal = getBevelNormal(si, ma.bevel); }
 ${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType == UNLIT)) {
     (*outAux).albedo = select(ma.baseColor, vec3f(1.0), ma.transmissionWeight > 0.5);
@@ -427,14 +432,9 @@ ${primaryInput}  if (si.hit && (ma.materialType == STANDARD || ma.materialType =
     (*outAux).normal = select(si.normal, -si.normal, dot(si.normal, ray.d) > 0.0);
     si.albedoSampled = true;
   }
-  var maximum = INF;
   if (si.hit) { maximum = si.rayT; }
-${resume ? `  cameraSpan = volumeBoxInterval(ray, maximum);
-  guideTr = exp(-volumeBoxDepth(cameraSpan));
-  }
-` : ''}  let originalAux = *outAux;
-${resume ? '' : singleBox ? /* wgsl */ `  let cameraSpan = volumeBoxInterval(ray, maximum);
-  let guideTr = exp(-volumeBoxDepth(cameraSpan));` : `  let guideTr = ${mode === 'tracking' ? 'select(1.0, 0.0, volumeHasDensity(ray, maximum))' : 'volumeTransmittance(ray, maximum)'};`}
+${singleBox ? `  ${resume ? '' : 'let '}cameraSpan = volumeBoxInterval(ray, maximum);\n` : ''}  ${resume ? '' : 'let '}guideTr = ${guide};
+${resume ? '  }\n' : ''}  let originalAux = *outAux;
   // Rough surfaces/glass already have a stable fallback. Coverage paths and
   // metals that blend in their reflected guide need their ordinary
   // continuation even when volumes scatters before it; the replay without
@@ -466,7 +466,7 @@ ${sharePrefix ? /* wgsl */ `      spBegin(wavelengthSi.spectralChannel, waveleng
 ` : ''}      wavelengthMa.specularIor = sampling_cauchy_ior(wavelengthSi.wavelength, ma.specularIor, ma.transmissionDispersionScale, ma.dispersionAbbeNumber);
     }
     let result = integrateVolumePath(uv, ray, wavelengthSi, wavelengthMa, true${spanArgument}, &aux);
-${radianceOutputs ? '    (*outAux).specularRadiance += aux.specularRadiance * select(1.0, 3.0, SPECTRAL && single && dispersive);\n' : ''}    if (guideTr < 1.0) {
+${resume && tracking ? '    if (suspended) { return vec4f(0.0); }\n' : ''}${radianceOutputs ? '    (*outAux).specularRadiance += aux.specularRadiance * select(1.0, 3.0, SPECTRAL && single && dispersive);\n' : ''}    if (guideTr < 1.0) {
       if (replayGuides) {
         let endRng = s0; let endCounter = hashedCounter;
         s0 = rng; hashedCounter = counter; samplingBounce = 0u;
