@@ -49,6 +49,16 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/velocity"
   },
   {
+    "id": "solstice",
+    "name": "Solstice",
+    "tag": "Global illumination",
+    "url": "solstice/solstice.mjs",
+    "format": "sketch",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/solstice"
+  },
+  {
     "id": "material-shapes",
     "name": "Material shapes",
     "tag": "Material test",
