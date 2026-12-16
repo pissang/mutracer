@@ -629,7 +629,7 @@ export class WebEngine implements ViewerEngine {
         if (cameraIndex !== undefined) setSettings({ cameraIndex, autoRotate: false }, { record: false });
         set({ paused: false });
       };
-      set({ animation: { kind: 'sketch', controls, clips: [model.name], clip: 0, playing: false, time: 0,
+      set({ animation: { kind: 'sketch', controls, ui: model.sketch.ui, clips: [model.name], clip: 0, playing: false, time: 0,
         duration: model.sketch.duration, speed: 1, loop: true }, pickingFocus: false });
     } else if (model.animations.length) {
       this.mixer = new THREE.AnimationMixer(root);
@@ -1832,6 +1832,7 @@ export class WebEngine implements ViewerEngine {
     const anim = get().animation;
     if (anim && this.model?.sketch) {
       const next = { ...anim, ...patch };
+      if (!next.duration) next.playing = false;
       if (patch.playing && next.time >= next.duration) next.time = 0;
       next.time = THREE.MathUtils.clamp(next.time, 0, next.duration);
       this.evaluateSketch(this.model.sketch, next.time);

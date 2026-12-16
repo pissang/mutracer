@@ -233,7 +233,8 @@ function Credit() {
 
 function AnimationBar() {
   const anim = useViewer((s) => s.animation);
-  if (!anim) return null;
+  // A still sketch keeps its controls but has no timeline.
+  if (!anim || (anim.kind === 'sketch' && !anim.duration)) return null;
   const engine = getEngine();
   const progress = anim.duration ? anim.time / anim.duration : 0;
   return (

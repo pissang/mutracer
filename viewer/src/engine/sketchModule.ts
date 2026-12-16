@@ -15,10 +15,11 @@ import { MODEL_PRESETS } from './presets';
 
 const DEFAULT_FPS = 24;
 type SketchScene = { scene: THREE.Scene; camera: THREE.PerspectiveCamera | THREE.OrthographicCamera };
-type Output = Look & { duration: number; fps?: number; seedValue?: number };
+type Output = Look & { duration?: number; fps?: number; seedValue?: number };
 type SketchModule = {
   output: Output;
   controls?: Controls;
+  ui?: Partial<SketchUi>;
   behavior?(context: SketchScene & Pick<SketchControls, 'state' | 'set'> & {
     THREE: typeof THREE; load: ReturnType<typeof loaders>; rng(): number;
   }): Behavior | Promise<Behavior>;
@@ -26,8 +27,19 @@ type SketchModule = {
   frame(context: SketchScene & { t: number; frame: number; state: Record<string, number> }): void;
 };
 
+/** Look of the sketch controls overlay. */
+export type SketchUi = { layout: 'card' | 'bar'; theme: 'light' | 'dark'; accent: string };
+
+export function sketchUi({ layout = 'card', theme = 'light', accent = '#e08a34' }: Partial<SketchUi> = {}): SketchUi {
+  if (!['card', 'bar'].includes(layout) || !['light', 'dark'].includes(theme) || !/^#[0-9a-f]{6}$/i.test(accent))
+    throw new Error('Invalid sketch ui');
+  return { layout, theme, accent };
+}
+
 export interface SketchRuntime extends SketchScene {
   settings: Partial<PresetRenderSettings>;
+  ui: SketchUi;
+  /** Timeline length in seconds; 0 for a still sketch, which has no timeline. */
   duration: number;
   behavior: SketchBehavior;
   controls: SketchControls;
@@ -37,7 +49,8 @@ export interface SketchRuntime extends SketchScene {
 
 export function validateSketch({ setup, frame, output }: SketchModule) {
   if (typeof setup !== 'function' || typeof frame !== 'function') throw new Error('Expected setup and frame functions');
-  for (const value of [output?.duration, output?.fps ?? DEFAULT_FPS]) {
+  if (!output || typeof output !== 'object') throw new Error('Expected an output object');
+  for (const value of [output.duration ?? 1, output.fps ?? DEFAULT_FPS]) {
     if (!Number.isFinite(value) || value <= 0) throw new Error('Expected positive duration and fps');
   }
 }
@@ -107,6 +120,7 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
   validateSketch(module);
   if (module.behavior !== undefined && typeof module.behavior !== 'function') throw new Error('Invalid sketch behavior');
   const controls = new SketchControls(module.controls);
+  const ui = sketchUi(module.ui);
   const { output } = module;
   let seed = output.seedValue ?? 12345;
   const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000;
@@ -118,7 +132,7 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
   const behavior = new SketchBehavior(script);
   let previous = NaN;
   const sketch = {
-    behavior, controls, scene, camera, settings: sketchPresetSettings(output), duration: output.duration,
+    behavior, controls, ui, scene, camera, settings: sketchPresetSettings(output), duration: output.duration ?? 0,
     evaluate(t: number, dt = 0) {
       const dirty = controls.update(dt);
       const changed = dirty || t !== previous || behavior.active;

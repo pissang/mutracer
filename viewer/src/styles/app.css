@@ -1096,7 +1096,75 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .gpuopen-package-controls .seg button { padding-inline: 4px; }
 .gpuopen-package-controls .seg button[data-disabled] { opacity: 0.35; }
 
-.sketch-controls { align-self: flex-start; max-width: 100%; display: flex; gap: 6px; padding: 5px; overflow-x: auto; white-space: nowrap; }
-.sketch-controls > * { flex: none; display: flex; align-items: center; gap: 5px; }
-.sketch-controls input { width: 90px; }
-.sketch-controls .btn:is([aria-checked=true], [aria-pressed=true]) { color: var(--cv-bg); background: var(--cv-active); }
+/* Sketch controls belong to the example, not the editor: their own glass surface, accent and type. */
+.sketch-controls {
+  --sk-bg: rgb(250 246 240 / 0.6); --sk-edge: rgb(255 255 255 / 0.55); --sk-text: #1c1a17; --sk-muted: #6b645b; --sk-fill: rgb(28 26 23 / 0.08);
+  --sk-fill-hover: rgb(28 26 23 / 0.14); --sk-field: #fff; --sk-line: rgb(28 26 23 / 0.1);
+  max-width: 100%; box-sizing: border-box; color: var(--sk-text); background: var(--sk-bg);
+  backdrop-filter: blur(40px) saturate(1.8) brightness(1.05);
+  box-shadow: inset 0 0 0 1px var(--sk-edge), 0 18px 50px rgb(0 0 0 / 0.35);
+  font-size: 13px; font-weight: 500;
+}
+.sketch-controls[data-theme=dark] {
+  --sk-bg: rgb(24 22 20 / 0.5); --sk-edge: rgb(255 255 255 / 0.12); --sk-text: #f4efe8; --sk-muted: #a69d92; --sk-fill: rgb(255 255 255 / 0.08);
+  --sk-fill-hover: rgb(255 255 255 / 0.14); --sk-field: rgb(255 255 255 / 0.1); --sk-line: rgb(255 255 255 / 0.14);
+}
+.sketch-controls, .sketch-controls *, .sketch-controls *::after { corner-shape: round; }
+:where(.sketch-controls) :where(button, select) { font: inherit; color: inherit; border: 0; outline: none; }
+.sketch-controls :is(button, select):focus-visible { outline: 2px solid var(--sk-accent); outline-offset: 2px; }
+.sketch-controls svg { flex: none; }
+.sketch-controls[data-layout=card] {
+  align-self: flex-start; width: 272px; max-height: 60cqh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 10px; padding: 14px; border-radius: 18px;
+}
+.sketch-controls[data-layout=card][data-collapsed] { width: auto; padding: 6px 6px 6px 14px; border-radius: 22px; }
+.sk-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 15px; font-weight: 600; }
+.sk-collapse { width: 28px; height: 28px; flex: none; display: grid; place-items: center; border-radius: 14px; background: var(--sk-fill); }
+.sk-collapse:hover, .sk-view button:hover, .sk-round:hover { background: var(--sk-fill-hover); }
+.sk-view { display: flex; align-items: center; gap: 6px; }
+.sk-view > button { width: 34px; height: 34px; flex: none; display: grid; place-items: center; border-radius: 11px; background: var(--sk-fill); }
+.sk-view label { position: relative; flex: 1; min-width: 0; }
+.sk-view select { width: 100%; height: 34px; padding: 0 48px 0 12px; border-radius: 11px; background: var(--sk-field); appearance: none; text-overflow: ellipsis; }
+.sk-view select option { color: #1c1a17; }
+.sk-view label span { position: absolute; right: 12px; top: 50%; translate: 0 -50%; font-size: 11px; color: var(--sk-muted); pointer-events: none; font-variant-numeric: tabular-nums; }
+.sk-toggle { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0; background: none; text-align: left; }
+.sk-toggle span { flex: 1; }
+.sk-toggle > svg { color: var(--sk-muted); }
+.sk-toggle[aria-checked=true] > svg { color: var(--sk-accent); }
+.sk-toggle i { width: 36px; height: 20px; flex: none; border-radius: 10px; background: var(--sk-fill-hover); position: relative; transition: background 140ms ease; }
+.sk-toggle i::after { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 8px; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 0.25); transition: translate 140ms ease; }
+.sk-toggle[aria-checked=true] i { background: var(--sk-accent); }
+.sk-toggle[aria-checked=true] i::after { translate: 16px 0; }
+.sk-number { display: flex; flex-direction: column; gap: 6px; }
+.sk-number > span { display: flex; align-items: center; gap: 10px; }
+.sk-number > span > svg { color: var(--sk-accent); }
+.sk-number output { margin-left: auto; color: var(--sk-muted); font-variant-numeric: tabular-nums; }
+.sk-number input { width: 100%; height: 16px; margin: 0; appearance: none; background: transparent; }
+.sk-number input::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--sk-accent) var(--sk-fill), var(--sk-fill-hover) var(--sk-fill)); }
+.sk-number input::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--sk-accent) var(--sk-fill), var(--sk-fill-hover) var(--sk-fill)); }
+.sk-number input::-webkit-slider-thumb { appearance: none; width: 16px; height: 16px; margin-top: -5px; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
+.sk-number input::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
+.sk-choice { display: flex; flex-direction: column; gap: 6px; }
+.sk-choice select { height: 32px; padding: 0 10px; border-radius: 10px; background: var(--sk-field); }
+.sk-segments { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--sk-fill); }
+.sk-segments button { flex: 1; height: 28px; padding: 0 10px; border-radius: 8px; background: none; white-space: nowrap; }
+.sk-segments button[aria-pressed=true] { background: var(--sk-accent); color: var(--sk-on-accent); }
+.sketch-controls[data-layout=bar] {
+  align-self: center; display: flex; align-items: center; gap: 6px; padding: 6px; border-radius: 32px;
+  overflow-x: auto; white-space: nowrap; scrollbar-width: none;
+}
+.sketch-controls[data-layout=bar] > * { flex: none; }
+.sketch-controls[data-layout=bar] .sk-view { flex: 0 1 280px; min-width: 150px; }
+.sketch-controls[data-layout=bar] .sk-view > button { border-radius: 17px; background: none; }
+.sketch-controls[data-layout=bar] .sk-view select { border-radius: 17px; }
+.sketch-controls[data-layout=bar] .sk-toggle { padding: 0 12px; border-radius: 17px; background: var(--sk-fill); }
+.sketch-controls[data-layout=bar] .sk-number { flex-direction: row; align-items: center; gap: 8px; padding: 0 8px; }
+.sketch-controls[data-layout=bar] .sk-number input { width: 96px; }
+.sketch-controls[data-layout=bar] .sk-choice { flex-direction: row; }
+.sk-sep { width: 1px; height: 26px; margin: 0 4px; background: var(--sk-line); }
+.sk-name { padding: 0 6px 0 10px; font-weight: 600; }
+.sk-round { width: 44px; height: 44px; display: grid; place-items: center; border-radius: 22px; background: var(--sk-fill); color: var(--sk-muted); transition: background 160ms ease, box-shadow 160ms ease; }
+.sk-round[aria-checked=true], .sk-round[aria-checked=true]:hover {
+  background: var(--sk-accent); color: var(--sk-on-accent);
+  box-shadow: 0 0 20px color-mix(in srgb, var(--sk-accent) 55%, transparent);
+}

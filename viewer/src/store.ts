@@ -247,6 +247,7 @@ export interface LoadingState {
 export interface AnimationState {
   kind: 'clip' | 'sketch';
   controls?: import('./engine/sketchControls').SketchControls;
+  ui?: import('./engine/sketchModule').SketchUi;
   clips: string[];
   clip: number;
   playing: boolean;

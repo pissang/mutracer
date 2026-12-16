@@ -1,4 +1,4 @@
-import {sketchControlDefaults} from '../../src/util/sketchControls.ts';
+import {sketchControlValues} from '../../src/util/sketchControls.ts';
 import {applyLens, createMaterialXBinding} from '../../src/util/shot.ts';
 import {createHash} from 'node:crypto';
 import {mkdir, open, readFile, readdir, rename, unlink, writeFile} from 'node:fs/promises';
@@ -121,7 +121,7 @@ function args() {
     options: {
       output: {type: 'string', short: 'o'}, help: {type: 'boolean', short: 'h'},
       size: {type: 'string'}, spp: {type: 'string'}, fps: {type: 'string'}, frames: {type: 'string'},
-      t: {type: 'string'}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
+      t: {type: 'string'}, set: {type: 'string', multiple: true}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
       bounces: {type: 'string'}, format: {type: 'string'}, 'sample-sequence': {type: 'string'},
       'keep-frames': {type: 'string'}, 'contact-sheet': {type: 'string'},
       'seed-value': {type: 'string'}, 'sample-stride': {type: 'string'},
@@ -169,11 +169,16 @@ function canonicalDisplay(input, warnDeprecated) {
 }
 
 function options(input, command, values) {
-  if (!input || !Number.isFinite(input.duration) || input.duration <= 0) throw new Error('Export output.duration as a positive number of seconds.');
+  if (!input || typeof input !== 'object') throw new Error('Export output from the shot module.');
+  const duration = input.duration ?? 0;
+  if (input.duration !== undefined && !(Number.isFinite(duration) && duration > 0)) {
+    throw new Error('Export output.duration as a positive number of seconds, or omit it for a still.');
+  }
+  if (!duration && !['still','validate'].includes(command)) throw new Error('Export output.duration to render video.');
   const preview = command === 'preview';
   const fps = number(values.fps ?? input.fps ?? 24, 'fps', 1, 240);
-  const duration = input.duration;
-  const count = Math.ceil(fps * duration);
+  // A shot without a duration is one still frame at t = 0.
+  const count = Math.max(1, Math.ceil(fps * duration));
   if (count > 100000) throw new Error('A shot can contain at most 100000 frames.');
   const size = values.size ? values.size.split(/[xX]/) : preview ? [384,216] : input.size ?? [1280,720];
   if (!Array.isArray(size) || size.length !== 2) throw new Error('Expected a frame size WxH.');
@@ -309,11 +314,10 @@ function normalizeAovIds(bytes) {
   return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 }
 
-async function prepare(module, url, worker, settings) {
+async function prepare(module, url, worker, settings, defaults) {
   if (typeof module.setup !== 'function' || typeof module.frame !== 'function') {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
-  const {state: defaults} = sketchControlDefaults(module.controls);
   const dependencies = new Map();
   const setup = await module.setup({THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
@@ -532,7 +536,7 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
 async function main() {
   const {command,file,values} = args();
   if (!command) {
-    console.log('Usage: mutracer-node validate|still|preview|render|capture SHOT.mjs [-o FILE] [--size WxH] [--spp N] [--frames N|A-B]\n' +
+    console.log('Usage: mutracer-node validate|still|preview|render|capture SHOT.mjs [-o FILE] [--size WxH] [--spp N] [--frames N|A-B] [--set NAME=VALUE]\n' +
       'Frame indices are zero-based. Ranges are inclusive. By default, use the whole shot.\n' +
       'capture --region x,y,width,height selects a top-left rectangle within --size.');
     return;
@@ -544,6 +548,7 @@ async function main() {
   console.info = console.log;
   const module = await import(url.href);
   const opts = options(module.output,command,values);
+  const state = sketchControlValues(module.controls,values.set);
   if (command !== 'still') report.frames(Math.floor((opts.last - opts.first) / opts.stride) + 1);
   const extension = command === 'still' ? (opts.settings.format ?? 'png') : 'mp4';
   if (command !== 'capture' && values.output && !values.output.toLowerCase().endsWith('.' + extension)) {
@@ -559,7 +564,7 @@ async function main() {
   try {
     async function setupShot() {
       shot?.dispose();
-      shot = await prepare(module,url,worker,opts.settings);
+      shot = await prepare(module,url,worker,opts.settings,state);
     }
     await setupShot();
     const {settings,fps,duration,first,last,time,stride} = opts;

@@ -6,7 +6,7 @@ export const easing = {
   inOutCubic: (x: number) => x < .5 ? 4*x**3 : 1 - 4*(1-x)**3
 };
 type Transition = { duration: number; ease?: keyof typeof easing };
-type Control = { label: string } & (
+type Control = { label: string; icon?: string } & (
   | { type: 'toggle'; default: boolean; transition?: Transition }
   | { type: 'number'; default: number; min: number; max: number; step?: number; transition?: Transition }
   | { type: 'choice'; default: string; options: string[]; camera?: boolean }
@@ -44,4 +44,24 @@ export function sketchControlDefaults(fields: Controls = {}) {
     }
   }
   return { state, camera, cameras };
+}
+
+/**
+ * Control values with `name=value` assignments applied over the defaults:
+ * `true` or `false` for a toggle, a number within range, or a choice's option.
+ */
+export function sketchControlValues(fields: Controls = {}, assignments: string[] = []) {
+  const { state } = sketchControlDefaults(fields);
+  for (const assignment of assignments) {
+    const at = assignment.indexOf('='), name = assignment.slice(0, at), text = assignment.slice(at + 1);
+    const c = at > 0 && Object.hasOwn(fields, name) ? fields[name] : undefined;
+    let value = NaN;
+    if (c?.type === 'toggle') value = text === 'true' ? 1 : text === 'false' ? 0 : NaN;
+    else if (c?.type === 'choice') value = c.options.includes(text) ? c.options.indexOf(text) : NaN;
+    else if (c?.type === 'number' && text.trim()) value = Number(text);
+    if (!Number.isFinite(value) || c?.type === 'number' && (value < c.min || value > c.max))
+      throw new Error(`Invalid control assignment: ${assignment}`);
+    state[name] = value;
+  }
+  return state;
 }

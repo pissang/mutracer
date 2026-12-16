@@ -37,6 +37,24 @@ test('capture rejects malformed and out-of-frame regions', async () => {
   await assert.rejects(run(process.execPath,[...args,'60,6,5,4']), /capture region must fit/);
 });
 
+test('a shot without a duration renders only stills and checks control assignments', async () => {
+  const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
+  try {
+    const file = join(dir,'still.mjs');
+    await writeFile(file,`
+      export const output = {};
+      export const controls = {view: {type: 'choice', label: 'View', options: ['A', 'B'], default: 'A'}};
+      export function setup({THREE}) { return {scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera()}; }
+      export function frame() {}
+    `);
+    await assert.rejects(run(process.execPath,[binary,'render',file,'-o',join(dir,'x.mp4')]), /duration to render video/);
+    await assert.rejects(run(process.execPath,[binary,'still',file,'-o',join(dir,'x.png'),'--t','1']), /Still time/);
+    await assert.rejects(run(process.execPath,[binary,'validate',file,'--set','view=C']), /Invalid control assignment: view=C/);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
 test('Three.js volumes render through the worker and conversion warnings remain fatal', {skip: !native}, async () => {
   const dir = await mkdtemp(join(tmpdir(),'mutracer-node-'));
   try {

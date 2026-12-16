@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
-import { advanceTimeline, loaders, loadSketchModule, setupSketch, sketchPresetSettings, validateSketch } from '../src/engine/sketchModule';
+import { advanceTimeline, loaders, loadSketchModule, setupSketch, sketchPresetSettings, sketchUi, validateSketch } from '../src/engine/sketchModule';
 import { SketchControls } from '../src/engine/sketchControls';
+import { sketchControlValues } from '../../src/util/sketchControls';
 import { SketchBehavior } from '../src/engine/sketchBehavior';
 import { sketchBase } from '../src/engine/publicModelPresets';
 
@@ -48,6 +49,27 @@ describe('sketch loading', () => {
     expect((await open()).root.position.toArray()).toEqual([0, 1, 1]);
     expect(init).toHaveBeenCalledTimes(2);
     expect(behavior).toHaveBeenCalledTimes(2);
+  });
+
+  it('defaults the controls overlay to a light card and rejects unknown looks', async () => {
+    expect(sketchUi()).toEqual({ layout: 'card', theme: 'light', accent: '#e08a34' });
+    expect(sketchUi({ layout: 'bar', theme: 'dark', accent: '#3366FF' })).toEqual({ layout: 'bar', theme: 'dark', accent: '#3366FF' });
+    for (const ui of [{ layout: 'side' }, { theme: 'blue' }, { accent: 'red' }, { accent: '#fff' }])
+      expect(() => sketchUi(ui as never)).toThrow(/ui/);
+    const model = await setupSketch({ output, setup, frame: vi.fn(), ui: { layout: 'bar' } }, 'example', load);
+    expect(model.sketch!.ui).toEqual({ layout: 'bar', theme: 'light', accent: '#e08a34' });
+  });
+
+  it('treats a sketch without a duration as a still', async () => {
+    const model = await setupSketch({ output: {}, setup, frame: vi.fn() }, 'example', load);
+    expect(model.sketch!.duration).toBe(0);
+  });
+
+  it('applies control assignments by option name and rejects bad ones', () => {
+    const fields = { view, lamp, dim: { type: 'number', label: 'Dim', min: 0, max: 2, default: 1 } } as const;
+    expect(sketchControlValues(fields as never, ['view=A', 'lamp=false', 'dim=1.5'])).toEqual({ view: 0, lamp: 0, dim: 1.5 });
+    for (const bad of ['view=C', 'lamp=0', 'dim=3', 'dim=', 'other=1', 'lamp'])
+      expect(() => sketchControlValues(fields as never, [bad])).toThrow(/assignment/);
   });
 
   it('maps render and display overrides and leaves omitted settings alone', () => {

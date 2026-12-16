@@ -17,11 +17,14 @@ node cli/dist/main.mjs render cli/examples/gltf-animation.js -o final.mp4
 Events and run reports are JSON lines on stdout, as for the
 [native CLI](../native/cli/guide.md).
 
-A shot module exports `output` with a positive `duration` in seconds,
-`setup({THREE, load, mutracer, rng})` returning a Three.js `{scene, camera}`,
-and `frame({t, frame, scene, camera, state})`. The CLI validates optional
+A shot module exports `output`, `setup({THREE, load, mutracer, rng})`
+returning a Three.js `{scene, camera}`, and `frame({t, frame, scene, camera, state})`.
+Set `output.duration` in seconds to render video; without it the shot is a
+still at `t = 0`. The CLI validates optional
 [`controls`](../docs/sketches.md#options) and passes their defaults in
-`state` on every frame. It skips `behavior`. Assign properties from time,
+`state` on every frame. Override them with `--set NAME=VALUE`, repeated as
+needed: `true` or `false` for a toggle, a number, or a choice's option, as in
+`--set view=Panorama`. It skips `behavior`. Assign properties from time,
 frame index or control values. The CLI checks that revisiting a time produces the
 same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`

@@ -1,11 +1,11 @@
 # Sketches in the web viewer
 
 A sketch is an ES module that builds a Three.js scene in code. The viewer
-opens it with a timeline, a camera menu, controls and click scripts, and
-`mutracer-node` renders the same file as a [shot module](../cli/README.md).
+opens it with a camera menu, controls, click scripts and, when it is animated,
+a timeline. `mutracer-node` renders the same file as a [shot module](../cli/README.md).
 
-Open a sketch from Examples. Play or scrub the timeline, use the controls at
-the lower left, or choose a camera. Drag to orbit. **Reset view** (F) returns
+Open a sketch from Examples. Play or scrub the timeline, use the controls
+overlaid on the view, or choose a camera. Drag to orbit. **Reset view** (F) returns
 to the selected sketch camera. **Reset all** reloads the sketch and restores its
 defaults, including script state.
 
@@ -19,8 +19,9 @@ and focus. An unlit scene can appear black. WebGL 2 ignores [volumes](threejs.md
 ```js
 // Y up, metres
 export const output = { duration: 4, fps: 24, render: { bounces: 6 } }
+export const ui = { layout: 'bar', theme: 'dark', accent: '#e8913a' }
 export const controls = {
-  lamp: { type: 'toggle', label: 'Lamp', default: true, transition: { duration: 0.3 } }
+  lamp: { type: 'toggle', label: 'Lamp', icon: 'lamp', default: true, transition: { duration: 0.3 } }
 }
 export function setup({ THREE }) {
   const scene = new THREE.Scene()
@@ -40,7 +41,9 @@ export function frame({ scene, t, state }) {
 
 ## Options
 
-- Set a positive `output.duration` in seconds. The viewer defaults to 24 fps.
+- Set a positive `output.duration` in seconds for an animated sketch. The
+  viewer defaults to 24 fps. Omit it for a still sketch: the viewer shows no
+  timeline and `frame` receives `t = 0`.
   It uses `render.bounces`, `render.caustics.lightTracing` and `photonMapping`,
   plus `display.toneMapping`, `toneMappingExposure` and `agxContrast` as
   initial settings. Explicit link settings take precedence.
@@ -57,7 +60,16 @@ export function frame({ scene, t, state }) {
   and a default. A `toggle` takes a boolean and yields 0 to 1. A `number`
   requires `min` and `max` and accepts `step`. A `choice` takes string
   `options` and a matching default string, and yields a zero-based index.
-  Mark at most one choice with `camera: true` to put it in the camera menu.
+  Mark at most one choice with `camera: true` to put it in the camera menu
+  and the overlay's view stepper. A control may name an `icon`: `car`, `clock`,
+  `door`, `droplet`, `fan`, `flame`, `lamp`, `laptop`, `lightbulb`, `monitor`,
+  `moon`, `music`, `play`, `power`, `sparkles`, `sun` or `wind`. Unknown names
+  show the label alone.
+- Optional `ui = { layout, theme, accent }` styles the controls overlay.
+  `layout` is `card` (default, a panel at the lower left) or `bar` (a strip
+  along the bottom, where toggles with an icon become round buttons). `theme`
+  is `light` (default) or `dark`, and `accent` is a `#rrggbb` color for
+  switches, sliders and pressed buttons.
 - Changes are immediate unless a toggle or number specifies
   `transition: { duration, ease }`. Duration is seconds across the full range.
   Reversals start at the current value. Ease defaults to `linear` and also
@@ -80,7 +92,7 @@ and runs them with page privileges. Links and drops cannot
 supply custom scripts. Libraries must come from the same source tree.
 
 Control values and script state are excluded from links and undo. The viewer
-does not export the sketch timeline as video. The CLI skips `behavior`.
+does not export the sketch timeline as video. The CLI skips `behavior` and `ui`.
 Motion restarts sampling.
 Let scripts sleep to allow convergence and prefer transforms over changing
 mesh vertices every frame.
