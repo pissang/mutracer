@@ -109,8 +109,9 @@ fn volumeDistance(ray: Ray, volume: VolumeRecord, interval: vec2f, opticalTarget
   return interval.x + length;
 }
 `;
-const analyticTransmittance = /* wgsl */ `
-fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
+function analyticTransmittance(tracking: boolean) {
+  return /* wgsl */ `
+fn ${tracking ? 'volumeMajorantTransmittance' : 'volumeTransmittance'}(ray: Ray, maximum: f32) -> f32 {
   var tau = 0.0;
   for (var i = 0; i < rtUniform.volumeCount; i++) {
     let volume = rtUniform.volumeRecords[i];
@@ -119,9 +120,11 @@ fn volumeTransmittance(ray: Ray, maximum: f32) -> f32 {
   return exp(-tau);
 }
 `;
+}
 export function volumeExtinctionWgsl(mode: VolumeMode, noiseMask = volumeNoiseWgsl) {
   if (mode === 'singleBox') return boxExtinction;
-  return analyticExtinction + (mode === 'tracking' ? noiseMask + volumeTrackingWgsl : analyticTransmittance);
+  const tracking = mode === 'tracking';
+  return analyticExtinction + analyticTransmittance(tracking) + (tracking ? noiseMask + volumeTrackingWgsl : '');
 }
 
 export function createVolumeMediumWgsl(mode: VolumeMode = 'analytic', noiseMask = volumeNoiseWgsl) {

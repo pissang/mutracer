@@ -159,7 +159,11 @@ ${createVolumePrimaryWgsl(4)}
     rtUniform.volumeCount = 1;
     rtUniform.volumeRecords[0] = v;
     let t = volumeDeltaDistance(ray, v, volumeInterval(ray, v, 10.0), 0.5, 0u);
-    output[id.x] = vec4f(min(t, 10.0), volumeTransmittance(ray, 10.0), 0, 0);
+    // Proposal attenuation underflows even for the empty mask and uses no random draws.
+    draws = 0u;
+    let proposal = volumeMajorantTransmittance(ray, 10.0);
+    let proposalDraws = draws;
+    output[id.x] = vec4f(min(t, 10.0), volumeTransmittance(ray, 10.0), proposal, f32(proposalDraws));
     return;
   }
   rtUniform.volumeCount = 2;
