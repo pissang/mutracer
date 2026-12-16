@@ -110,10 +110,10 @@ const GALLERY: { id: string; feature: string; size?: 'wide' | 'big' }[] = [
   { id: 'gelatinous-cube', feature: 'Transmission and volume', size: 'wide' },
   { id: 'bugatti-chiron', feature: '4.6 M triangles, interactive' },
   { id: 'yamaha-mt-09', feature: 'Metals and coat' },
-  { id: 'blender-cover-remix', feature: 'Full scene, characters', size: 'wide' },
+  { id: 'clocktower', feature: 'Volumes, scripted scene', size: 'wide' },
   { id: 'meet-mat', feature: 'Layered materials' },
   { id: 'fluted-crystal', feature: 'Volume absorption' },
-  { id: 'sheenchair', feature: 'Fuzz' },
+  { id: 'velocity', feature: 'Animated scene' },
   { id: 'toycar', feature: 'Coat and transmission' }
 ];
 const bento = document.getElementById('bento')!;

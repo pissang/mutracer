@@ -819,7 +819,10 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   background: rgb(255 255 255 / 0.02); text-align: left; }
 
 .ex:hover { background: rgb(255 255 255 / 0.06); }
-.ex .thumb { display: block; overflow: hidden; aspect-ratio: 16 / 9; background: #2a2c31; }
+.ex .thumb { position: relative; display: block; overflow: hidden; aspect-ratio: 16 / 9; background: #2a2c31; }
+.ex .kind { position: absolute; top: 5px; left: 5px; padding: 1px 5px; border-radius: 4px; background: rgb(0 0 0 / 0.6);
+  color: rgb(255 255 255 / 0.85); font-size: 9px; font-weight: 600; letter-spacing: 0.03em; }
+.ex .kind[data-kind=sketch] { background: var(--cv-active); color: var(--cv-bg); }
 .ex .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform 0.4s cubic-bezier(0.2, 0.8, 0.2, 1); }
 @media (hover: hover) and (prefers-reduced-motion: no-preference) {
   .ex:hover .thumb img { transform: scale(1.08); }

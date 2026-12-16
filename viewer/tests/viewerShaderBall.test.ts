@@ -1,11 +1,11 @@
 import {describe,it,expect} from 'vitest';
 import * as THREE from 'three';
-import {buildProfile,createMaterialShapes,createShaderBall} from '../src/engine/shaderBall';
+import {buildProfile,createMaterialShapes} from '../src/engine/shaderBall';
 import {MATERIALX_SAMPLES} from '../src/engine/materialxSamples';
 import type {LoadedModel} from '../src/engine/loadModel';
 
-const models={'shader ball':createShaderBall,'material shapes':createMaterialShapes};
-const meshes=(create:()=>LoadedModel=createShaderBall)=>{
+const models={'material shapes':createMaterialShapes};
+const meshes=(create:()=>LoadedModel)=>{
   const list:THREE.Mesh[]=[];
   create().root.traverse(o=>{if((o as THREE.Mesh).isMesh)list.push(o as THREE.Mesh);});
   return list;
@@ -26,20 +26,12 @@ describe('shader ball',()=>{
     expect(()=>buildProfile([{r:0,y:0},{r:0.1,y:0,fillet:0.2},{r:0.1,y:1}])).toThrow('Fillet');
   });
 
-  it('assigns the test material to the shell and cradle only',()=>{
-    const byName=Object.fromEntries(meshes().map(m=>[m.name,m]));
-    expect(Object.keys(byName).sort()).toEqual(['Base','Core','Cradle','Shell']);
-    expect(byName.Shell.material).toBe(byName.Cradle.material);
-    expect(new Set(Object.values(byName).map(m=>(m.material as THREE.Material).name))).toEqual(new Set(['Material','Core','Base']));
-  });
-
   it('gives each shape of the set its own material and a bundled sample to open with',()=>{
     const model=createMaterialShapes(),byName=Object.fromEntries(meshes(()=>model).map(m=>[m.name,m.material as THREE.Material]));
     expect(new Set(Object.values(byName).map(m=>m.name))).toEqual(new Set(['Cube','Ball','Drape','Knot','Core','Base']));
     expect(byName['Ball cradle']).toBe(byName.Ball);
     expect(Object.keys(model.materialX!).sort()).toEqual(['Ball','Cube','Drape','Knot']);
     for(const id of Object.values(model.materialX!))expect(MATERIALX_SAMPLES.some(sample=>sample.id===id),id).toBe(true);
-    expect(createShaderBall().materialX).toBeUndefined();
   });
 
   describe.each(Object.entries(models))('%s',(_,create)=>{

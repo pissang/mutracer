@@ -4,7 +4,7 @@ import { ChevronDown, ExternalLink, Pin, PinOff, Sparkles } from 'lucide-react';
 import { setUi, useViewer } from '../store';
 import { getEngine } from '../engine/ViewerEngine';
 import { revealPanel } from './layout/panels';
-import { MODEL_PRESETS } from '../engine/presets';
+import { MODEL_PRESETS, type ModelPreset } from '../engine/presets';
 import { RESEARCH_SCENES_SOURCE } from '../engine/researchModelPresets';
 
 export function ExamplesMenu({ mobile }: { mobile: boolean }) {
@@ -81,7 +81,8 @@ function ExamplesBrowser({ onChoose }: { onChoose?: () => void }) {
               <div key={preset.id} className="ex-entry">
                 <button className="ex" data-on={current === preset.id || undefined} aria-pressed={current === preset.id}
                   onClick={() => { void getEngine()?.loadPreset(preset.id); onChoose?.(); }}>
-                  <span className="thumb"><img src={preset.thumbnail} alt="" loading="lazy" /></span>
+                  <span className="thumb"><img src={preset.thumbnail} alt="" loading="lazy" />
+                    {formatLabel(preset) && <span className="kind" data-kind={preset.format}>{formatLabel(preset)}</span>}</span>
                   <div>
                     <b>{preset.name}</b>
                     <small><span className="tag">{preset.tag}</span><span>{preset.license}{preset.sizeMB ? ` · ${preset.sizeMB} MB` : ''}</span></small>
@@ -99,6 +100,11 @@ function ExamplesBrowser({ onChoose }: { onChoose?: () => void }) {
       ))}
     </Tabs>
   );
+}
+
+function formatLabel({ format, url }: ModelPreset) {
+  if (format === 'sketch') return 'Sketch';
+  if (url) return /\.gltf(\?|$)/.test(url) ? 'glTF' : 'GLB';
 }
 
 function ExamplesGrid({ children }: { children: ReactNode }) {

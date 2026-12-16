@@ -8,7 +8,7 @@ import * as meshopt from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { fetchWithProgress } from './fetchWithProgress';
 import type { PathedFile } from './droppedFiles';
 import { loadModelLighting, modelEnvironmentPaths, type ModelLighting } from './modelLighting';
-import { createMaterialShapes, createShaderBall } from './shaderBall';
+import { createMaterialShapes } from './shaderBall';
 
 export { isHDRFile, isModelFile, readDroppedItems, toPathedFiles, type PathedFile } from './droppedFiles';
 
@@ -245,4 +245,4 @@ export function createMaterialSpheres(): LoadedModel {
 
 /** Scenes built in code: the presets without a URL. */
 export const createProceduralModel = (presetId: string | null): LoadedModel =>
-  presetId === 'shader-ball' ? createShaderBall() : presetId === 'material-shapes' ? createMaterialShapes() : createMaterialSpheres();
+  presetId === 'material-shapes' ? createMaterialShapes() : createMaterialSpheres();

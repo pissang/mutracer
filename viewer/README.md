@@ -224,8 +224,8 @@ user view takes precedence. Invalid camera metadata falls back to automatic fit.
 
 Example models are loaded on demand. Downloads retry temporary network or server
 failures up to twice; samples hosted on jsDelivr use GitHub as the final fallback.
-Material spheres, the shader ball and the material shapes are procedural; Toy Car
-and Sheen Chair come from [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
+Material spheres and the material shapes are procedural; Toy Car comes from
+[Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets)
 (CC0). Additional model previews and credits are available in
 [mutracer-assets](https://github.com/pissang/mutracer-assets).
 

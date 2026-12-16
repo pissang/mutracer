@@ -394,7 +394,8 @@ export class WebEngine implements ViewerEngine {
     if (token !== this.loadToken) return;
     this.bareLink = !!presetId && !Object.keys(this.initialURLSettings ?? {}).length;
     this.cachedPresetId = cached?.meta.presetId ?? null;
-    if (cached && (!presetId || cached.meta.presetId === presetId)) {
+    // A scene built in code has no cached source; skip one whose example was removed.
+    if (cached && (!presetId || cached.meta.presetId === presetId) && (cached.source || MODEL_PRESETS.some(p => p.id === cached.meta.presetId))) {
       const { meta } = cached;
       if (MODEL_PRESETS.some(p => p.id === meta.presetId && p.format === 'sketch')) return this.loadPreset(meta.presetId!, true);
       const loaded = await this.load(meta.name, (progress, signal) => cached.source
