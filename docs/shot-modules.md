@@ -30,7 +30,7 @@ export function setup({ THREE }) {
 }
 export function frame({ scene, t, state }) {
   scene.children[0].rotation.y = t * Math.PI / 2
-  scene.children[1].intensity = 16 * (state?.lamp ?? 1)
+  scene.children[1].intensity = 16 * state.lamp
 }
 ```
 
@@ -47,6 +47,8 @@ export function frame({ scene, t, state }) {
   `{ source: xml }`. See the [CLI guide](../cli/README.md) for lens and material assignments.
 - Assign absolute values in `frame({ t, frame, scene, camera, state })`.
   Time is in seconds and the frame index is `Math.floor(t * fps)`.
+  The viewer supplies current control values in `state`. The CLI supplies
+  the declared defaults on every frame. Without controls, `state` is empty.
 - Each optional control needs a name matching `[a-z][A-Za-z0-9]*`, a label
   and a default. A `toggle` takes a boolean and yields 0 to 1. A `number`
   requires `min` and `max` and accepts `step`. A `choice` takes string
@@ -74,7 +76,7 @@ and runs them with page privileges. Links and drops cannot
 supply custom scripts. Libraries must come from the same source tree.
 
 Control values and script state are excluded from links and undo. The viewer
-does not export the shot timeline as video. The CLI ignores controls and
-behavior, so supply defaults when `state` is absent. Motion restarts sampling.
+does not export the shot timeline as video. The CLI skips `behavior`.
+Motion restarts sampling.
 Let scripts sleep to allow convergence and prefer transforms over changing
 mesh vertices every frame.

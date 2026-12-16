@@ -1,3 +1,4 @@
+import {shotControlDefaults} from '../../src/util/shotControls.ts';
 import {applyLens, createMaterialXBinding} from '../../src/util/shot.ts';
 import {createHash} from 'node:crypto';
 import {mkdir, open, readFile, readdir, rename, unlink, writeFile} from 'node:fs/promises';
@@ -312,6 +313,7 @@ async function prepare(module, url, worker, settings) {
   if (typeof module.setup !== 'function' || typeof module.frame !== 'function') {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
+  const {state: defaults} = shotControlDefaults(module.controls);
   const dependencies = new Map();
   const setup = await module.setup({THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
@@ -353,7 +355,7 @@ async function prepare(module, url, worker, settings) {
     },
     get assets() { return [...dependencies.entries()].sort(([a],[b]) => a.localeCompare(b)); },
     async frame(t, index) {
-      await module.frame({t,frame:index,scene,camera});
+      await module.frame({t,frame:index,scene,camera,state:{...defaults}});
       if (threeCamera) {
         camera.aspect = settings.size[0] / settings.size[1];
         camera.updateProjectionMatrix();

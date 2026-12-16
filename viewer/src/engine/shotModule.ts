@@ -1,6 +1,7 @@
 import { ShotBehavior, type Behavior } from './shotBehavior';
 import { shotBase } from './publicModelPresets';
-import { ShotControls, type Controls } from './shotControls';
+import type { Controls } from '../../../src/util/shotControls';
+import { ShotControls } from './shotControls';
 import type { AnimationState } from '../store';
 import type { PresetRenderSettings } from '../presetSettings';
 import { toneMappingValues } from '../toneMapping';
