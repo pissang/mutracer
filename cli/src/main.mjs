@@ -5,7 +5,7 @@ import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import * as THREE from 'three';
 import * as mutracer from '../../src/main.ts';
-import * as mutracerThree from '../../src/three.ts';
+import {THREESync, fromTHREECamera} from '../../src/three.ts';
 import {CAMERA as C, HEADER as H, WORD_BYTES} from '../../native/src/layout.ts';
 import {NativeSceneEncoder} from '../../viewer/src/engine/nativeScene.ts';
 import {loaders} from './load.mjs';
@@ -340,7 +340,7 @@ async function prepare(module, url, worker, settings) {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
   const dependencies = new Map();
-  const setup = await module.setup({THREE, mutracerThree, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
+  const setup = await module.setup({THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
   const threeScene = scene?.isScene;
   const threeCamera = camera?.isPerspectiveCamera || camera?.isOrthographicCamera;
@@ -352,7 +352,7 @@ async function prepare(module, url, worker, settings) {
   const legacy = new WeakMap();
   const graphMaterials = new WeakMap();
   const materialNames = new WeakMap();
-  const sync = threeScene ? new mutracerThree.THREESync(sink, {
+  const sync = threeScene ? new THREESync(sink, {
     scene, camera, convertMaterial:approximateLegacy,
     onMeshConverted(mesh, source, group) {
       const original = Array.isArray(source.material) ? source.material[group.materialIndex ?? 0] : source.material;
@@ -397,7 +397,7 @@ async function prepare(module, url, worker, settings) {
         camera.updateProjectionMatrix();
       }
       if (!sync) {
-        const lens = threeCamera ? applyLens(mutracerThree.fromTHREECamera(camera),camera,undefined) : camera;
+        const lens = threeCamera ? applyLens(fromTHREECamera(camera),camera,undefined) : camera;
         return normalizeAovIds(await encoder.encode(scene,lens,settings.size));
       }
       scene.traverseVisible(node => {
@@ -411,7 +411,7 @@ async function prepare(module, url, worker, settings) {
         }
       });
       strictConversion(scene,()=>sync.update());
-      const nativeCamera = sink.camera ?? mutracerThree.fromTHREECamera(camera);
+      const nativeCamera = sink.camera ?? fromTHREECamera(camera);
       nativeCamera.fStop = 0;
       nativeCamera.focusDistance = 10;
       nativeCamera.sensorHeight = 24;

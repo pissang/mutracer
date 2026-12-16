@@ -45,12 +45,12 @@ test('Three.js volume warnings fail strict conversion before native volume valid
       import {VolumeNodeMaterial} from '${import.meta.resolve('three/webgpu')}';
       import {float} from '${import.meta.resolve('three/tsl')}';
       export const output = {duration:1, size:[64,48], spp:1};
-      export function setup({THREE, mutracerThree}) {
+      export function setup({THREE}) {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
         camera.position.z = 3;
         scene.add(new THREE.Mesh(new THREE.PlaneGeometry(), new THREE.MeshStandardMaterial()));
         const node = float(1);
-        const material = new VolumeNodeMaterial({scatteringNode:mutracerThree.constantScattering(node)});
+        const material = new VolumeNodeMaterial();
         const fog = new THREE.Mesh(new THREE.BoxGeometry(), material);
         fog.name = 'Mist';
         ${edit}
@@ -61,10 +61,12 @@ test('Three.js volume warnings fail strict conversion before native volume valid
     `);
     await shot();
     assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
+    await shot('material.scatteringNode = () => node; material.scatteringEmissiveNode = node; material.userData.mutracerVolume = {density:0.2};');
+    assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
     for (const [edit, error] of [
-      ['material.scatteringNode = node;', /Mist.*MuTracer: .*constantScattering.*THREEVolumeOverride/],
+      ['material.scatteringNode = node;', /Mist.*MuTracer: .*mutracerVolume.*THREEVolumeOverride/],
       ['material.scatteringNode = () => node;', /Mist.*MuTracer: .*scatteringNode/],
-      ['material.scatteringEmissiveNode = node;', /Mist.*MuTracer: .*emission/],
+      ['material.scatteringEmissiveNode = node;', /Mist.*MuTracer: .*scatteringEmissiveNode/],
       ['fog.material = [material];', /Mist.*MuTracer: .*multiple materials/],
       ['fog.geometry = new THREE.PlaneGeometry();', /Mist.*MuTracer: .*BoxGeometry/],
       ['fog.geometry = new THREE.SphereGeometry(1, 8, 4, 0, Math.PI);', /Mist.*MuTracer: .*complete SphereGeometry/],

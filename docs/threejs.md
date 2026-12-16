@@ -220,41 +220,31 @@ material.userData.mutracerVolume = medium;
 scene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 8, 10), material));
 ```
 
-The override takes precedence over scattering and emission nodes. It accepts
-[SceneVolume fields](./api.md#scenevolume) except `shape`, `bounds` and
-`transform`. Supplying those fields or a non-object override throws an error.
+Meshes that share a material share its medium settings. Each mesh supplies
+its own shape, bounds and world transform. `BoxGeometry` defines a box.
+A complete `SphereGeometry` defines an ellipsoid inscribed in its local
+bounding box. Noise stays fixed in world space when the mesh moves.
+Adjust `noise.offset` to move the pattern.
 
-- `BoxGeometry` defines a box. A complete `SphereGeometry` defines an ellipsoid
-  inscribed in its local bounding box. Both follow the mesh's world transform.
-  Scale a sphere along individual axes to stretch the fog.
-- Noise stays fixed in world space when the mesh moves. Adjust `noise.offset`
-  to move the pattern.
+`THREEVolumeOverride` accepts [SceneVolume fields](./api.md#scenevolume)
+except `shape`, `bounds` and `transform`. Conversion throws if you supply
+those fields, pass an invalid override or put `mutracerVolume` on a material
+other than `VolumeNodeMaterial`.
 
-For a rough Three.js r185 preview, use `constantScattering(float(k))`.
-Without an override, MuTracer approximates this as
-white, isotropic scattering with extinction `0.01 * k` per world unit.
-Three.js scales scattering and extinction with local lighting, so the
-approximation assumes unit white light.
+MuTracer never evaluates `scatteringNode` or `scatteringEmissiveNode` and
+does not support emissive media.
 
-```js
-import { float } from 'three/tsl';
-import { constantScattering } from '@meimu/mutracer/three';
+- With an override, MuTracer uses it as the entire medium definition and
+  ignores both nodes without warning. Editing them affects only the Three.js
+  preview.
+- Without an override, MuTracer uses `density: 0.01` when both nodes are
+  absent, `null` or `undefined`. If either node is set, browser conversion
+  warns and skips the medium.
 
-material.scatteringNode = constantScattering(float(1));
-material.needsUpdate = true;
-```
-
-An omitted, `null` or `undefined` scattering node gives `k = 1`. For another
-value, replace the callback before syncing. Negative or nonfinite values
-and extinction outside the float32 range throw during conversion.
-
-Browser conversion skips a volume with a warning if the mesh has multiple
-materials, uses instancing, skinning or batching, or uses geometry other than
-a box or a complete sphere. Partial angular sweeps and clipped draw ranges
-are unsupported. Without an override, emission, custom callbacks, bare nodes
-such as `float(1)` and other TSL graphs also cause the medium to be skipped.
-MuTracer never runs shader callbacks. `THREESync` warns once per material
-across updates.
+Browser conversion also warns and skips volume meshes with multiple
+materials, instancing, skinning, batching or unsupported geometry, including
+spheres with partial angular sweeps or clipped draw ranges. `THREESync`
+warns once per material across updates.
 
 For a medium independent of a mesh, use `scene.userData.mutracerVolumes`.
 An untransformed box uses world coordinates.

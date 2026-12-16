@@ -1,9 +1,9 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import * as THREE from 'three';
 import {VolumeNodeMaterial} from 'three/webgpu';
-import {color, float, Fn, int, uniform, vec3} from 'three/tsl';
+import {float} from 'three/tsl';
 import {Engine, type SceneVolume} from '../../src/main';
-import {THREESync, fromTHREEScene, constantScattering, type THREEVolumeOverride} from '../../src/three';
+import {THREESync, fromTHREEScene, type THREEVolumeOverride} from '../../src/three';
 import {SceneChangeDetector} from '../../src/renderer/sceneChangeDetector';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -77,24 +77,17 @@ function volumeBox() {
   return {scene, material, box};
 }
 
-it('accepts only the callable float literal or an unset scattering node', () => {
+it('uses the default density for null, undefined and absent nodes', () => {
   const {scene, material} = volumeBox();
-  const literal = float(2);
-  const callback = constantScattering(literal);
-  const result: typeof literal = callback();
-  expect(result).toBe(literal);
-  material.scatteringNode = callback;
-  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.02}]);
-  Object.assign(material, {scatteringNode: undefined});
-  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
-  Reflect.deleteProperty(material, 'scatteringNode');
-  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
-  const getter = vi.fn(() => callback);
-  Object.defineProperty(material, 'scatteringNode', {get:getter});
   const warn = captureWarnings();
-  expect(fromTHREEScene(scene).volumes).toBeUndefined();
-  expect(warn).toHaveBeenCalledOnce();
-  expect(getter).not.toHaveBeenCalled();
+  for (const value of [null, undefined]) {
+    Object.assign(material, {scatteringNode:value, scatteringEmissiveNode:value});
+    expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
+  }
+  Reflect.deleteProperty(material, 'scatteringNode');
+  Reflect.deleteProperty(material, 'scatteringEmissiveNode');
+  expect(fromTHREEScene(scene).volumes).toEqual([{bounds, density:.01}]);
+  expect(warn).not.toHaveBeenCalled();
 });
 
 it('allows density fields on a volume override but takes all shape data from the mesh', () => {
@@ -115,7 +108,7 @@ it('allows density fields on a volume override but takes all shape data from the
   }
 });
 
-it('syncs literal changes, explicit overrides, visibility and removal without a surface', () => {
+it('syncs explicit overrides, visibility and removal without a surface', () => {
   const {scene, material, box} = volumeBox();
   const engine = new Engine({canvas: {width:1, height:1} as HTMLCanvasElement});
   const sync = new THREESync(engine, {scene});
@@ -124,16 +117,13 @@ it('syncs literal changes, explicit overrides, visibility and removal without a 
     expect(engine.scene!.meshes).toHaveLength(0);
     return engine.scene!.volumes;
   };
-  material.scatteringNode = constantScattering(float(0));
-  expect(update()).toEqual([{bounds, density:0}]);
-  material.scatteringNode = constantScattering(float(10));
-  expect(update()).toEqual([{bounds, density:.1}]);
+  expect(update()).toEqual([{bounds, density:.01}]);
   material.userData.mutracerVolume = {density:.4, anisotropy:.2};
   expect(update()).toEqual([{bounds, density:.4, anisotropy:.2}]);
   material.userData.mutracerVolume = null;
   expect(update).toThrow(/mutracerVolume/);
   delete material.userData.mutracerVolume;
-  expect(update()).toEqual([{bounds, density:.1}]);
+  expect(update()).toEqual([{bounds, density:.01}]);
   material.visible = false;
   expect(update()).toBeUndefined();
   material.visible = true;
@@ -143,53 +133,43 @@ it('syncs literal changes, explicit overrides, visibility and removal without a 
   sync.dispose();
 });
 
-it('skips unsupported scattering and emission without executing shader callbacks', () => {
+it('uses the whole shared override without reading either preview node', () => {
   const {scene, material, box} = volumeBox();
+  const other = new THREE.Mesh(box.geometry, material);
+  other.position.x = 2;
+  scene.add(other);
   const warn = captureWarnings();
-  const callback = vi.fn(() => float(1));
-  const convert = () => fromTHREEScene(scene);
-  for (const input of [callback, Fn(callback), float(1), vec3(1), color(1,1,1), uniform(1), float(2).mul(3),
-      // @ts-expect-error Integer literals also wrap a number but are not floats.
-      constantScattering(int(1)),
-      // @ts-expect-error A vector is not a scalar float.
-      constantScattering(vec3(1)),
-      // @ts-expect-error A neutral color is still a color node.
-      constantScattering(color(1,1,1)),
-      // @ts-expect-error A float-valued graph is not a literal.
-      constantScattering(float(2).mul(3)),
-      // @ts-expect-error A uniform is not a literal.
-      constantScattering(uniform(1))]) {
-    warn.mockClear();
-    Object.assign(material, {scatteringNode: input});
-    expect(convert().volumes).toBeUndefined();
-    expect(warn).toHaveBeenCalledOnce();
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: .*constantScattering.*THREEVolumeOverride/), box);
-  }
-  warn.mockClear();
-  material.scatteringNode = constantScattering(float(1));
-  Object.assign(material, {scatteringEmissiveNode: callback});
-  expect(convert().volumes).toBeUndefined();
-  expect(warn).toHaveBeenCalledOnce();
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: .*emission/), box);
-  warn.mockClear();
-  material.scatteringNode = callback;
-  material.userData.mutracerVolume = {density:.3};
-  expect(convert().volumes).toEqual([{bounds, density:.3}]);
+  const getter = vi.fn(() => float(1));
+  for (const key of ['scatteringNode', 'scatteringEmissiveNode'])
+    Object.defineProperty(material, key, {get:getter});
+  material.userData.mutracerVolume = {density:.3, anisotropy:.2};
+  expect(fromTHREEScene(scene).volumes).toEqual([
+    {bounds, density:.3, anisotropy:.2},
+    {bounds:{min:[1,-1,-1], max:[3,1,1]}, density:.3, anisotropy:.2}
+  ]);
+  material.userData.mutracerVolume = {density:.2};
+  expect(fromTHREEScene(scene).volumes?.[0]).toEqual({bounds, density:.2});
   expect(warn).not.toHaveBeenCalled();
-  expect(callback).not.toHaveBeenCalled();
+  expect(getter).not.toHaveBeenCalled();
+  delete material.userData.mutracerVolume;
+  expect(fromTHREEScene(scene).volumes).toBeUndefined();
+  expect(warn).toHaveBeenCalledOnce();
+  expect(getter).not.toHaveBeenCalled();
 });
 
-it('rejects invalid MuTracer scattering coefficients', () => {
-  const {scene, material} = volumeBox();
-  for (const k of [-1, NaN, Infinity, 1e41]) {
-    material.scatteringNode = constantScattering(float(k));
-    expect(() => fromTHREEScene(scene)).toThrow(/Mist.*constantScattering.*float32/);
+it('rejects a volume override on a surface material, including in a material array', () => {
+  const surface = new THREE.MeshStandardMaterial();
+  surface.userData.mutracerVolume = {density:.2};
+  for (const material of [surface, [new VolumeNodeMaterial(), surface]]) {
+    const scene = new THREE.Scene().add(new THREE.Mesh(new THREE.BoxGeometry(), material));
+    expect(() => fromTHREEScene(scene)).toThrow(/mutracerVolume.*VolumeNodeMaterial/);
   }
 });
 
-it('keeps other meshes, lights and media when skipping a volume', () => {
+it.each(['scatteringNode', 'scatteringEmissiveNode'])('keeps other meshes, lights and media when skipping %s', key => {
   const {scene, material, box} = volumeBox();
-  material.scatteringNode = () => float(1);
+  const callback = vi.fn(() => float(1));
+  Object.assign(material, {[key]:callback});
   scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()),
     new THREE.PointLight(), new THREE.Mesh(new THREE.BoxGeometry(2,2,2), new VolumeNodeMaterial()));
   const warn = captureWarnings();
@@ -198,7 +178,8 @@ it('keeps other meshes, lights and media when skipping a volume', () => {
   expect(result.lights).toHaveLength(1);
   expect(result.volumes).toEqual([{bounds, density:.01}]);
   expect(warn).toHaveBeenCalledOnce();
-  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: /), box);
+  expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^MuTracer: .*mutracerVolume.*THREEVolumeOverride/), box);
+  expect(callback).not.toHaveBeenCalled();
 });
 
 it('warns once per shared material and scene across updates, and recovers after edits', () => {

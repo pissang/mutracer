@@ -18,23 +18,22 @@ Events and run reports are JSON lines on stdout, as for the
 [native CLI](../native/cli/guide.md).
 
 A shot module exports `output` with a positive `duration` in seconds,
-`setup({THREE, load, mutracer, mutracerThree, rng})` returning a Three.js `{scene, camera}`,
+`setup({THREE, load, mutracer, rng})` returning a Three.js `{scene, camera}`,
 and `frame({t, frame, scene, camera})`. For every frame, assign properties
 from time or frame index. The CLI checks that revisiting a time produces the
 same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`
 with a MuTracer or Three.js camera.
 
-For a Three.js fog box, set `material.userData.mutracerVolume` as described in
-[Three.js volume conversion](../docs/threejs.md#volumes). For a Three.js
-preview, `setup` also provides `mutracerThree.constantScattering`. For a
-MuTracer scene, supply `scene.volumes` directly.
+For a Three.js fog box, set `material.userData.mutracerVolume` on a
+`VolumeNodeMaterial`. See [Three.js volume conversion](../docs/threejs.md#volumes).
+For a MuTracer scene, supply `scene.volumes` directly.
 
 Native rendering accepts up to eight uniform, axis-aligned world-space boxes
 with `bounds`, `density`, optional `color` and `anisotropy`. Ellipsoids are
 unsupported. The CLI treats conversion warnings as errors, including
-unsupported scattering nodes and `scene.fogNode`. A Three.js `scene.fog`
-requires `scene.userData.mutracerFogBounds`.
+`scene.fogNode` and volume materials with scattering or emission nodes but
+no override. A Three.js `scene.fog` requires `scene.userData.mutracerFogBounds`.
 
 Set `output.render`, `output.display`, `output.denoise` and
 `output.sampleSequence` using the

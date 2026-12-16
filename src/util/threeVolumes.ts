@@ -31,45 +31,13 @@ function fogBox(fog: Fog, bounds: SceneVolume['bounds']): SceneVolume {
   return {bounds, density, color: [fog.color.r, fog.color.g, fog.color.b]};
 }
 
-// A scene and its converter can load separate copies of the adapter.
-const scatteringConstant = Symbol.for('@meimu/mutracer/constantScattering');
+// Three.js r185 VolumetricLightingModel uses this coefficient without a scattering node.
+const DEFAULT_VOLUME_DENSITY = 0.01;
 
-/**
- * Create a Three.js VolumeNodeMaterial.scatteringNode callback from a TSL
- * float literal. Under unit white light, a value of 1
- * gives MuTracer extinction 0.01 per world unit with white, isotropic scattering.
- */
-export function constantScattering<T extends {
-  readonly isVarNode: true;
-  readonly intent: boolean;
-  readonly node: {readonly isConstNode: true; readonly value: number};
-  // r185 types distinguish float from int with this type-only tag.
-  readonly __TypeScript_NODE_TYPE__?: 'float';
-}>(node: T): () => T {
-  return Object.defineProperty(() => node, scatteringConstant, {value: node});
-}
-
-// Read data properties only. Never invoke a shader callback or evaluate a graph.
-function field(input: unknown, key: PropertyKey): unknown {
-  if (input === null || (typeof input !== 'object' && typeof input !== 'function')) return;
-  return Object.getOwnPropertyDescriptor(input, key)?.value;
-}
-
-function scatteringScale(material: Material): number | undefined {
-  const descriptor = Object.getOwnPropertyDescriptor(material, 'scatteringNode');
-  if (!descriptor) return 'scatteringNode' in material ? undefined : 1;
-  if (!('value' in descriptor)) return;
-  const input = descriptor.value;
-  if (input == null) return 1;
-  if (typeof input !== 'function') return;
-
-  // r185 wraps float(k) in a variable intent. Do not unwrap arbitrary variables.
-  const literal = field(input, scatteringConstant);
-  if (field(literal, 'isVarNode') !== true || field(literal, 'intent') !== true) return;
-  const node = field(literal, 'node');
-  if (field(node, 'isConstNode') !== true || field(node, 'nodeType') !== 'float') return;
-  const value = field(node, 'value');
-  if (typeof value === 'number') return value;
+// Treat accessors as custom nodes without running user code.
+function hasNode(material: Material, key: 'scatteringNode' | 'scatteringEmissiveNode') {
+  const descriptor = Object.getOwnPropertyDescriptor(material, key);
+  return descriptor ? !('value' in descriptor) || descriptor.value != null : key in material;
 }
 
 function warnOnce(warned: WeakSet<object>, key: object, source: object, reason: string) {
@@ -87,18 +55,9 @@ function materialMedium(material: Material, label: string): THREEVolumeOverride 
     return medium;
   }
 
-  const override = 'Alternatively, set material.userData.mutracerVolume (THREEVolumeOverride).';
-  const scale = scatteringScale(material);
-  if (scale === undefined)
-    return `unsupported scatteringNode. Omit it or use constantScattering(float(k)). ${override}`;
-
-  // Three r185 VolumetricLightingModel uses light * scale * 0.01 for both
-  // the source and Beer falloff. Assume unit white light, no absorption.
-  const density = scale * 0.01;
-  if (scale < 0 || !Number.isFinite(Math.fround(density)))
-    throw new Error(`${label}: constantScattering requires a finite, nonnegative multiplier with float32 extinction. ${override}`);
-  if (material.scatteringEmissiveNode != null) return `volume emission is unsupported. ${override}`;
-  return {density};
+  if (hasNode(material, 'scatteringNode') || hasNode(material, 'scatteringEmissiveNode'))
+    return 'scatteringNode and scatteringEmissiveNode are unsupported. Set material.userData.mutracerVolume (THREEVolumeOverride).';
+  return {density: DEFAULT_VOLUME_DENSITY};
 }
 
 function unsupportedShape<M>(mesh: VolumeMesh<M>): string | undefined {
@@ -155,19 +114,22 @@ export function threeVolumes(scene: {fog: Fog | null; fogNode?: unknown; userDat
   return volumes;
 }
 
-function isVolume(m: Material) {
-  return m && 'isVolumeNodeMaterial' in m && m.isVolumeNodeMaterial;
+function checkVolumeMaterial(m: Material) {
+  if (m && 'isVolumeNodeMaterial' in m && m.isVolumeNodeMaterial) return true;
+  if (m?.userData?.mutracerVolume !== undefined)
+    throw new Error('Set material.userData.mutracerVolume only on a VolumeNodeMaterial.');
+  return false;
 }
 
 export function collectVolume<M extends Matrix>(mesh: VolumeMesh<M>, volumes: SceneVolume[], warned: WeakSet<object>) {
   const m = mesh.material;
   if (Array.isArray(m)) {
-    const materials = m.filter(isVolume);
+    const materials = m.filter(checkVolumeMaterial);
     for (const material of materials)
       warnOnce(warned, material, mesh, 'Skipping volume mesh with multiple materials.');
     return materials.length > 0;
   }
-  if (!isVolume(m)) return false;
+  if (!checkVolumeMaterial(m)) return false;
   if (!m.visible) return true;
   const medium = materialMedium(m, mesh.name || mesh.uuid);
   if (typeof medium === 'string') {
