@@ -52,12 +52,12 @@ describe('sketch loading', () => {
   });
 
   it('defaults the controls overlay to a light card and rejects unknown looks', async () => {
-    expect(sketchUi()).toEqual({ layout: 'card', theme: 'light', accent: '#e08a34' });
+    expect(sketchUi()).toEqual({ layout: 'card', theme: 'light' });
     expect(sketchUi({ layout: 'bar', theme: 'dark', accent: '#3366FF' })).toEqual({ layout: 'bar', theme: 'dark', accent: '#3366FF' });
     for (const ui of [{ layout: 'side' }, { theme: 'blue' }, { accent: 'red' }, { accent: '#fff' }])
       expect(() => sketchUi(ui as never)).toThrow(/ui/);
     const model = await setupSketch({ output, setup, frame: vi.fn(), ui: { layout: 'bar' } }, 'example', load);
-    expect(model.sketch!.ui).toEqual({ layout: 'bar', theme: 'light', accent: '#e08a34' });
+    expect(model.sketch!.ui).toEqual({ layout: 'bar', theme: 'light' });
   });
 
   it('treats a sketch without a duration as a still', async () => {

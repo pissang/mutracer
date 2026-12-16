@@ -13,8 +13,12 @@ const ICONS: Record<string, LucideIcon> = {
   sun: Sun, wind: Wind
 };
 
+/** A sketch's own accent; without one the overlay keeps the editor's. */
+export const accentStyle = (accent?: string) =>
+  (accent ? { '--sk-accent': accent, '--sk-on-accent': onAccent(accent) } : undefined) as CSSProperties | undefined;
+
 /** Dark text on light accents, white on dark ones. */
-export function onAccent(hex: string) {
+function onAccent(hex: string) {
   const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55 ? '#1c1a17' : '#ffffff';
 }
@@ -30,7 +34,7 @@ export function SketchControls() {
   const entries = Object.entries(controls.fields).filter(([key]) => key !== controls.camera);
   if (!entries.length && !controls.camera) return null;
   const bar = ui.layout === 'bar';
-  const style = { '--sk-accent': ui.accent, '--sk-on-accent': onAccent(ui.accent) } as CSSProperties;
+  const style = accentStyle(ui.accent);
   const toggle = <button className="sk-collapse" aria-label={collapsed ? 'Show sketch controls' : 'Hide sketch controls'}
     aria-expanded={!collapsed} onClick={() => setUi({ sketchCollapsed: !collapsed })}>
     {collapsed ? <ChevronUp size={15} /> : <ChevronDown size={15} />}

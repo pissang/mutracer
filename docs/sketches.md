@@ -69,8 +69,8 @@ export function frame({ scene, t, state }) {
 - Optional `ui = { layout, theme, accent }` styles the controls overlay.
   `layout` is `card` (default, a panel at the lower left) or `bar` (a strip
   along the bottom, where toggles with an icon become round buttons). `theme`
-  is `light` (default) or `dark`, and `accent` is a `#rrggbb` color for
-  switches, sliders and pressed buttons.
+  is `light` (default) or `dark`. `accent` is a `#rrggbb` color for switches,
+  sliders and pressed buttons; it defaults to the viewer's accent.
 - Changes are immediate unless a toggle or number specifies
   `transition: { duration, ease }`. Duration is seconds across the full range.
   Reversals start at the current value. Ease defaults to `linear` and also

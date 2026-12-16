@@ -28,12 +28,13 @@ type SketchModule = {
 };
 
 /** Look of the sketch controls overlay. */
-export type SketchUi = { layout: 'card' | 'bar'; theme: 'light' | 'dark'; accent: string };
+/** `accent` is omitted to use the editor's accent. */
+export type SketchUi = { layout: 'card' | 'bar'; theme: 'light' | 'dark'; accent?: string };
 
-export function sketchUi({ layout = 'card', theme = 'light', accent = '#e08a34' }: Partial<SketchUi> = {}): SketchUi {
-  if (!['card', 'bar'].includes(layout) || !['light', 'dark'].includes(theme) || !/^#[0-9a-f]{6}$/i.test(accent))
+export function sketchUi({ layout = 'card', theme = 'light', accent }: Partial<SketchUi> = {}): SketchUi {
+  if (!['card', 'bar'].includes(layout) || !['light', 'dark'].includes(theme) || accent !== undefined && !/^#[0-9a-f]{6}$/i.test(accent))
     throw new Error('Invalid sketch ui');
-  return { layout, theme, accent };
+  return accent === undefined ? { layout, theme } : { layout, theme, accent };
 }
 
 export interface SketchRuntime extends SketchScene {

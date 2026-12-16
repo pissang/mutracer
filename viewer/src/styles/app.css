@@ -1075,6 +1075,7 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 
 /* Sketch controls belong to the example, not the editor: their own glass surface, accent and type. */
 .sketch-controls {
+  --sk-accent: var(--cv-brand); --sk-on-accent: #1c1a17;
   --sk-bg: rgb(250 246 240 / 0.6); --sk-edge: rgb(255 255 255 / 0.55); --sk-text: #1c1a17; --sk-muted: #6b645b; --sk-fill: rgb(28 26 23 / 0.08);
   --sk-fill-hover: rgb(28 26 23 / 0.14); --sk-field: #fff; --sk-line: rgb(28 26 23 / 0.1);
   max-width: 100%; box-sizing: border-box; color: var(--sk-text); background: var(--sk-bg);
@@ -1146,15 +1147,22 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   box-shadow: 0 0 20px color-mix(in srgb, var(--sk-accent) 55%, transparent);
 }
 /* Cameras and the timeline share the bar's look when the sketch declares no camera control. */
-.sketch-controls.playback { width: min(640px, 100%); flex-wrap: wrap; justify-content: center; row-gap: 6px; border-radius: 24px; overflow: visible; }
-.sketch-controls.playback:not(:has(.sk-track)) { width: auto; }
-.sk-track { flex: 1 1 300px; min-width: 0; display: flex; align-items: center; gap: 6px; }
-.sketch-controls[data-layout=bar].playback .sk-view { flex: 0 1 220px; min-width: 170px; }
-.sk-play { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 17px; background: var(--sk-accent); color: var(--sk-on-accent); }
-.sk-track > .sk-timeline { flex: 1 1 auto; min-width: 60px; }
-.sk-time { color: var(--sk-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
-.sk-select { height: 30px; max-width: 130px; padding: 0 8px; border-radius: 15px; background: var(--sk-fill); text-overflow: ellipsis; }
-.sk-select option { color: #1c1a17; }
-.sk-loop { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 15px; background: none; color: var(--sk-muted); }
-.sk-loop[aria-pressed=true] { color: var(--sk-accent); background: var(--sk-fill); }
-.sk-select:hover, .sk-loop:hover { background: var(--sk-fill-hover); }
+.sketch-controls.playback { justify-content: center; gap: 4px 10px; padding: 5px; border-radius: 23px; overflow: visible; }
+@container (max-width: 640px) { .sketch-controls.playback { flex-wrap: wrap; } }
+.sketch-controls[data-layout=bar] > .sk-track { display: flex; align-items: center; gap: 4px; }
+.sk-track > * { flex: none; }
+.sketch-controls[data-layout=bar].playback .sk-view { flex: 0 1 200px; min-width: 170px; }
+.sk-play { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 18px; background: var(--sk-fill); }
+.sk-play:hover, .sk-speed:hover, .sk-select:hover, .sk-loop:hover { background: var(--sk-fill-hover); }
+.sk-track > .sk-timeline { width: 140px; margin: 0 6px; }
+.sk-timeline::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; }
+.sk-timeline::-moz-range-track { height: 4px; border-radius: 2px; }
+.sk-timeline::-webkit-slider-thumb { width: 12px; height: 12px; margin-top: -4px; border-radius: 6px; transition: scale 120ms ease; }
+.sk-timeline::-moz-range-thumb { width: 12px; height: 12px; border-radius: 6px; }
+.sk-timeline:hover::-webkit-slider-thumb { scale: 1.25; }
+.sk-time { min-width: 72px; color: var(--sk-muted); font-size: 12px; font-variant-numeric: tabular-nums; text-align: right; }
+:is(.sk-speed, .sk-select) { field-sizing: content; height: 28px; padding: 0 9px; border-radius: 14px; appearance: none; background: none; color: var(--sk-muted); font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer; }
+.sk-select { max-width: 120px; text-overflow: ellipsis; }
+:is(.sk-speed, .sk-select) option { color: #1c1a17; }
+.sk-loop { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 14px; background: none; color: var(--sk-muted); }
+.sk-loop[aria-pressed=true] { color: var(--sk-accent); }
