@@ -36,6 +36,7 @@ export interface ViewerEngine {
   loadUrl(url: string): Promise<boolean | void>;
   loadFiles(files: PathedFile[], drop?: {clientX: number; clientY: number}): Promise<boolean | void>;
   resetAll(): void;
+  beginOrbit(): void;
   applyModelCamera(objectId: string): void;
   fit(aspect?: number, margin?: number): void;
   lookAt(position: Vector3, target: Vector3): void;

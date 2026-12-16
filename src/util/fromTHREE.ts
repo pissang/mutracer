@@ -26,7 +26,7 @@ import { mat4 } from '../math.js';
 import { generateVertexNormals, updateBoundingBox, updateDynamicTangents } from './geometry.js';
 import { THREEDeformation, isDeformingMesh } from './threeDeformation.js';
 import { snapshotsEqual, snapshotFields } from '../renderer/sceneChangeDetector.js';
-
+export type { THREE };
 interface TextureRecord {
   texture: Texture;
   state: unknown[];

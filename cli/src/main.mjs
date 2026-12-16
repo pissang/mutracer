@@ -1,3 +1,5 @@
+import {shotControlDefaults} from '../../src/util/shotControls.ts';
+import {applyLens, createMaterialXBinding} from '../../src/util/shot.ts';
 import {createHash} from 'node:crypto';
 import {mkdir, open, readFile, readdir, rename, unlink, writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
@@ -307,38 +309,11 @@ function normalizeAovIds(bytes) {
   return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 }
 
-function applyLens(target, camera, scene) {
-  const lens = camera.userData.mutracerLens;
-  if (lens === undefined) return target;
-  if (!lens || typeof lens !== 'object' || Array.isArray(lens)) throw new Error('camera.userData.mutracerLens must be an object.');
-  for (const key of Object.keys(lens)) {
-    if (!['fStop','focusDistance','sensorHeight'].includes(key)) throw new Error(`Unknown mutracerLens field ${key}.`);
-  }
-  const {fStop = 0, sensorHeight = 24} = lens;
-  let {focusDistance = 10} = lens;
-  if (typeof focusDistance === 'string') {
-    if (!scene) throw new Error('A named focusDistance requires a Three.js Scene.');
-    const matches = [];
-    scene.traverseVisible(node => { if (node.name === focusDistance) matches.push(node); });
-    if (matches.length !== 1) throw new Error(`focusDistance must name one visible object. Found ${matches.length} named "${focusDistance}".`);
-    const bounds = new THREE.Box3().setFromObject(matches[0]);
-    if (bounds.isEmpty()) throw new Error(`Focus object "${focusDistance}" has no bounds.`);
-    const offset = bounds.getCenter(new THREE.Vector3()).sub(camera.getWorldPosition(new THREE.Vector3()));
-    focusDistance = offset.dot(camera.getWorldDirection(new THREE.Vector3()));
-  }
-  for (const [key, value, min] of [['fStop',fStop,0], ['focusDistance',focusDistance,Number.MIN_VALUE], ['sensorHeight',sensorHeight,Number.MIN_VALUE]]) {
-    if (typeof value !== 'number' || !Number.isFinite(Math.fround(value)) || Math.fround(value) < min) {
-      throw new Error(`mutracerLens.${key} must be a finite ${min ? 'positive' : 'nonnegative'} number.`);
-    }
-    target[key] = value;
-  }
-  return target;
-}
-
 async function prepare(module, url, worker, settings) {
   if (typeof module.setup !== 'function' || typeof module.frame !== 'function') {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
+  const {state: defaults} = shotControlDefaults(module.controls);
   const dependencies = new Map();
   const setup = await module.setup({THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
@@ -350,26 +325,15 @@ async function prepare(module, url, worker, settings) {
   }
   const sink = {};
   const legacy = new WeakMap();
-  const graphMaterials = new WeakMap();
+  const applyMaterialX = createMaterialXBinding();
   const materialNames = new WeakMap();
   const sync = threeScene ? new THREESync(sink, {
     scene, camera, convertMaterial:approximateLegacy,
     onMeshConverted(mesh, source, group) {
       const original = Array.isArray(source.material) ? source.material[group.materialIndex ?? 0] : source.material;
       if (original?.name) materialNames.set(mesh.materials[0], original.name);
-      const materialX = original?.userData.mutracerMaterialX;
-      if (materialX === undefined) return;
-      if (!materialX || typeof materialX !== 'object' || !materialX.values) {
-        throw new Error(`Material "${original.name}": assign the result of await load.materialX() to mutracerMaterialX.`);
-      }
-      const base = mesh.materials[0];
-      let variants = graphMaterials.get(materialX);
-      if (!variants) graphMaterials.set(materialX, variants = new WeakMap());
-      let converted = variants.get(base);
-      if (!converted) variants.set(base, converted = new mutracer.OpenPBRMaterial());
-      Object.assign(converted, base, materialX.values);
-      converted.graph = materialX.graph;
-      mesh.materials = [converted];
+      const converted = applyMaterialX(mesh, original);
+      if (!converted) return;
       if (original.name) materialNames.set(converted, original.name);
     },
   }) : undefined;
@@ -391,13 +355,13 @@ async function prepare(module, url, worker, settings) {
     },
     get assets() { return [...dependencies.entries()].sort(([a],[b]) => a.localeCompare(b)); },
     async frame(t, index) {
-      await module.frame({t,frame:index,scene,camera});
+      await module.frame({t,frame:index,scene,camera,state:{...defaults}});
       if (threeCamera) {
         camera.aspect = settings.size[0] / settings.size[1];
         camera.updateProjectionMatrix();
       }
       if (!sync) {
-        const lens = threeCamera ? applyLens(fromTHREECamera(camera),camera,undefined) : camera;
+        const lens = threeCamera ? applyLens(THREE, fromTHREECamera(camera),camera,undefined) : camera;
         return normalizeAovIds(await encoder.encode(scene,lens,settings.size));
       }
       scene.traverseVisible(node => {
@@ -415,7 +379,7 @@ async function prepare(module, url, worker, settings) {
       nativeCamera.fStop = 0;
       nativeCamera.focusDistance = 10;
       nativeCamera.sensorHeight = 24;
-      return normalizeAovIds(await encoder.encode(sink.scene, applyLens(nativeCamera,camera,scene),settings.size));
+      return normalizeAovIds(await encoder.encode(sink.scene, applyLens(THREE, nativeCamera,camera,scene),settings.size));
     },
     dispose() {sync?.dispose();},
   };

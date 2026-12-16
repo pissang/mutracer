@@ -1092,3 +1092,8 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .gpuopen-package-controls { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 7px; }
 .gpuopen-package-controls .seg button { padding-inline: 4px; }
 .gpuopen-package-controls .seg button[data-disabled] { opacity: 0.35; }
+
+.shot-controls { align-self: flex-start; max-width: 100%; display: flex; gap: 6px; padding: 5px; overflow-x: auto; white-space: nowrap; }
+.shot-controls > * { flex: none; display: flex; align-items: center; gap: 5px; }
+.shot-controls input { width: 90px; }
+.shot-controls .btn:is([aria-checked=true], [aria-pressed=true]) { color: var(--cv-bg); background: var(--cv-active); }

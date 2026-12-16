@@ -1,3 +1,5 @@
+import { applyLens, createMaterialXBinding } from '../../../src/util/shot';
+import { loadShotModule, advanceTimeline, type ShotRuntime } from './shotModule';
 import {createRenderEngine,createRender,createRenderLoop} from './renderRuntime';
 import {createViewerHostAdapter, type ViewerHostAdapter} from './viewerHostAdapter';
 import {ViewerBvhCache} from './bvhCache';
@@ -224,7 +226,7 @@ export class WebEngine implements ViewerEngine {
     this.controls.dampingFactor = 0.2;
     this.controls.addEventListener('start', () => {
       this.dragging = true;
-      this.beginOrbit();
+      if (!this.model?.shot || !this.pointerDown) this.beginOrbit();
     });
     this.controls.addEventListener('change', () => {
       if (get().paused) set({ paused: false });
@@ -240,7 +242,7 @@ export class WebEngine implements ViewerEngine {
       update() {
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
       }
-      get active() { return !!get().animation?.playing || owner.pull !== null; }
+      get active() { return !!get().animation?.playing || !!owner.model?.shot?.behavior.active || owner.pull !== null; }
     }(this.engine);
     this.loop = createRenderLoop(this.engine, {preview: this.preview, final: this.final, sync: [this.sync, this.viewSync]});
     this.handoff = this.createHandoff();
@@ -265,7 +267,8 @@ export class WebEngine implements ViewerEngine {
 
     this.resizeObserver = new ResizeObserver(() => { this.needsResize = true; });
     this.resizeObserver.observe(canvas.parentElement ?? canvas);
-    canvas.addEventListener('pointerdown', this.onPointerDown);
+    canvas.addEventListener('pointerdown', this.onPointerDown, true);
+    canvas.addEventListener('pointermove', this.onOrbitMove, true);
     canvas.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pagehide', this.saveCamera);
     window.addEventListener('pagehide', this.flushMaterials);
@@ -340,7 +343,8 @@ export class WebEngine implements ViewerEngine {
     this.temporal?.dispose();
     this.unsubscribe();
     this.resizeObserver.disconnect();
-    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown, true);
+    this.canvas.removeEventListener('pointermove', this.onOrbitMove, true);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
     this.controls.dispose();
     this.clearModel();
@@ -392,6 +396,7 @@ export class WebEngine implements ViewerEngine {
     this.cachedPresetId = cached?.meta.presetId ?? null;
     if (cached && (!presetId || cached.meta.presetId === presetId)) {
       const { meta } = cached;
+      if (MODEL_PRESETS.some(p => p.id === meta.presetId && p.format === 'shot')) return this.loadPreset(meta.presetId!, true);
       const loaded = await this.load(meta.name, (progress, signal) => cached.source
         ? this.loadSource(cached.source, progress, signal)
         : Promise.resolve(createProceduralModel(meta.presetId)), meta, cached, false);
@@ -419,6 +424,7 @@ export class WebEngine implements ViewerEngine {
     const meta = { presetId: preset.id, credit: null, sourceUrl: preset.sourceUrl };
     const restored = restoreCamera ? { id: `preset:${preset.id}`, meta: { name: preset.name, ...meta } } : undefined;
     return this.load(preset.name, async (progress, signal) => {
+      if (preset.format === 'shot') return loadShotModule(preset.url!, progress, signal);
       const model = preset.url ? await loadModelFromURL(preset.url, progress, signal, this.modelBackend) : createProceduralModel(preset.id);
       if (preset.category === 'research' && model.lighting) model.lighting.useByDefault = true;
       if (preset.camera) model.root.userData.mutracerCamera = preset.camera;
@@ -512,10 +518,11 @@ export class WebEngine implements ViewerEngine {
     this.saveCamera();
     this.materials.flush();
     this.modelId = null; // Fit must not overwrite the saved view before restoration.
+    const previousLook = this.model?.shot?.settings;
     this.setModel(model, edits);
     // Restored edits already hold the materials the user left.
     this.materialXDefaults = edits ? null : model.materialX ?? null;
-    const cameraRestored = restored ? this.restoreCamera(id) : false;
+    const cameraRestored = restored && !model.shot ? this.restoreCamera(id) : false;
     const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
     // Use current credits when reopening a cached example.
     const modelMeta = preset ? {
@@ -529,9 +536,9 @@ export class WebEngine implements ViewerEngine {
     if (!reopened) {
       const previousId = get().model?.presetId ?? this.cachedPresetId;
       const previous = MODEL_PRESETS.find((preset) => preset.id === previousId);
-      setSettings(leavingDisplaySettings(previous?.renderSettings, preset?.renderSettings, DEFAULT_SETTINGS), { record: false });
+      setSettings(leavingDisplaySettings(previousLook ?? previous?.renderSettings, model.shot?.settings ?? preset?.renderSettings, DEFAULT_SETTINGS), { record: false });
     }
-    const presetPatch = presetSettings(meta.presetId, researchScene, reopened, DEFAULT_SETTINGS, this.initialURLSettings, preset?.renderSettings);
+    const presetPatch = presetSettings(meta.presetId, researchScene, reopened, DEFAULT_SETTINGS, this.initialURLSettings, model.shot?.settings ?? preset?.renderSettings);
     if (presetPatch) setSettings(presetPatch, { record: false });
     // Imports do not inherit a stage that belongs to the example they replace.
     const stage = preset?.stage;
@@ -581,15 +588,18 @@ export class WebEngine implements ViewerEngine {
     this.cutTemporalPreview();
     this.clearModel();
     this.model = model;
+    if (this.outline) this.outline.root = this.modelRoot;
     if (model.lighting?.available) this.modelEnvironment = new Environment(model.lighting.environment ?? {
       width: 1, height: 1, data: new Float32Array([0, 0, 0, 1])
     });
     const root = model.root;
     this.materials.setModel(root, edits);
     // Stand the model on the ground at the origin; keep its units.
-    if(model.groundOffset) root.position.sub(new THREE.Vector3(...model.groundOffset));
-    else groundModel(root);
-    this.modelGroup.add(root);
+    if (!model.shot) {
+      if (model.groundOffset) root.position.sub(new THREE.Vector3(...model.groundOffset));
+      else groundModel(root);
+      this.modelGroup.add(root);
+    }
     root.updateMatrixWorld(true);
     this.hiddenAtLoad.clear();
     root.traverse((object) => { if (!object.visible) this.hiddenAtLoad.add(object.uuid); });
@@ -600,16 +610,27 @@ export class WebEngine implements ViewerEngine {
     const extent = bounds.getSize(new THREE.Vector3());
     set({ modelRadius: radius, lens: { ...get().lens, guessedMetersPerUnit: guessMetersPerUnit(Math.max(extent.x, extent.y, extent.z)) } });
     this.pull = null;
-    this.requestAutofocus();
-    this.applyStudioRig();
-    this.applyBackground();
+    if (!model.shot) {
+      this.requestAutofocus();
+      this.applyStudioRig();
+      this.applyBackground();
+    }
 
-    this.modelCameras = [];
-    root.traverse((object) => {
+    const shot = model.shot;
+    this.modelCameras = shot ? shot.controls.cameras.map(() => shot.camera) : [];
+    if (!model.shot) root.traverse((object) => {
       if ((object as THREE.PerspectiveCamera).isPerspectiveCamera || isOrthographic(object)) this.modelCameras.push(object as ViewCamera);
     });
 
-    if (model.animations.length) {
+    if (model.shot) {
+      const controls = model.shot.controls;
+      controls.notify = cameraIndex => {
+        if (cameraIndex !== undefined) setSettings({ cameraIndex, autoRotate: false }, { record: false });
+        set({ paused: false });
+      };
+      set({ animation: { kind: 'shot', controls, clips: [model.name], clip: 0, playing: false, time: 0,
+        duration: model.shot.duration, speed: 1, loop: true }, pickingFocus: false });
+    } else if (model.animations.length) {
       this.mixer = new THREE.AnimationMixer(root);
       this.selectClip(0);
     } else {
@@ -634,7 +655,7 @@ export class WebEngine implements ViewerEngine {
     set({
       tree,
       sceneInfo: { meshes, triangles, materials: materialIds.size },
-      cameras: this.modelCameras.map((c, i) => c.name || `Camera ${i + 1}`),
+      cameras: model.shot?.controls.cameras ?? this.modelCameras.map((c, i) => c.name || `Camera ${i + 1}`),
       modelLighting: model.lighting ? { available: model.lighting.available, warnings: model.lighting.warnings } : null,
       selection: { objectId: null, materialId: null },
       material: null,
@@ -644,6 +665,7 @@ export class WebEngine implements ViewerEngine {
 
   /** Uses the curated view, the first authored camera, or an automatic frame. */
   private resetView() {
+    if (this.model?.shot) return setSettings({ cameraIndex: this.model.shot.controls.view, autoRotate: false }, { record: false });
     this.fit();
     const defaultCamera = this.model && readModelCamera(this.model.root.userData.mutracerCamera);
     if (defaultCamera) {
@@ -664,6 +686,11 @@ export class WebEngine implements ViewerEngine {
   resetAll() {
     materialXImports.get(this)?.forEach(request => request.abort());
     materialXImports.get(this)?.clear();
+    if (this.model?.shot) {
+      setSettings(DEFAULT_SETTINGS, { record: false });
+      void this.loadPreset(get().model!.presetId!);
+      return;
+    }
     recordGroup('Reset all', () => {
       resetSettings();
       const preset = MODEL_PRESETS.find((preset) => preset.id === get().model?.presetId);
@@ -722,9 +749,11 @@ export class WebEngine implements ViewerEngine {
     this.pickObjects.clear(); this.pickMaterials.clear();
     this.materials.clearConversions();
     const owner = this;
+    const shot = this.model?.shot;
+    const bind = shot && createMaterialXBinding();
     const sync = new THREESync(this.engine, {
-      scene: this.scene, get camera() {return owner.activeCamera();}, controls: this.controls,
-      get environment() { return owner.settings.lighting !== 'studio' && owner.settings.envId === 'sky' ? owner.sky : undefined; },
+      scene: shot?.scene ?? this.scene, get camera() {return owner.activeCamera();}, controls: this.controls,
+      get environment() { return !shot && owner.settings.lighting !== 'studio' && owner.settings.envId === 'sky' ? owner.sky : undefined; },
       get updateControls() {return !owner.exporting && owner.settings.cameraIndex < 0;},
       convertMaterial: source => hostMaterials.get(source),
       onMeshConverted: (mesh, source, group) => {
@@ -732,6 +761,7 @@ export class WebEngine implements ViewerEngine {
         if(retained)mesh.geometry=retained.geometry;
         if (source === this.ground) return;
         const material = toArray(source.material)[group.materialIndex ?? 0];
+        if (material) bind?.(mesh, material);
         this.pickObjects.set(mesh.aovId, source.uuid);
         if (material) this.pickMaterials.set(mesh.materials[0].aovId, material.uuid);
         if (material) this.materials.onConverted(material, mesh.materials[0], source.uuid, !!mesh.geometry.uv);
@@ -912,6 +942,9 @@ export class WebEngine implements ViewerEngine {
     if (changed('lighting') || changed('envId') || changed('background') || changed('backgroundColor') || changed('groundedHeight') ||
       changed('groundedRadius') || changed('envIntensity') || changed('envRotation') ||
       changed('studioAmbient') || changed('studioAmbientColor')) this.applyBackground();
+    const shotControls = this.model?.shot?.controls;
+    if (shotControls?.camera && changed('cameraIndex') && s.cameraIndex >= 0 && s.cameraIndex !== shotControls.view)
+      shotControls.set(shotControls.camera, s.cameraIndex);
     if (prev && changed('cameraIndex')) this.cutTemporalPreview();
     if (changed('cameraIndex') || changed('outputAspect')) this.needsResize = true;
     // A focus distance set elsewhere (the slider, fitting) ends a running pull.
@@ -1066,7 +1099,7 @@ export class WebEngine implements ViewerEngine {
   private saveCamera = () => {
     clearTimeout(this.cameraSaveTimer);
     this.cameraSaveTimer = undefined;
-    if (!this.modelId) return;
+    if (this.model?.shot || !this.modelId) return;
     writeCameraState({
       modelId: this.modelId,
       position: this.camera.position.toArray(), target: this.controls.target.toArray(), up: this.camera.up.toArray(),
@@ -1116,7 +1149,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   /** Starts an orbit gesture at the authored camera's current world-space view. */
-  private beginOrbit(nativeTarget?: number[]) {
+  beginOrbit(nativeTarget?: number[]) {
     const source = this.modelCameras[this.settings.cameraIndex];
     if (!source) return;
     source.updateWorldMatrix(true, false);
@@ -1165,9 +1198,11 @@ export class WebEngine implements ViewerEngine {
     set({ toast: null });
   }
 
+  private get modelRoot() { return this.model?.shot?.scene ?? this.modelGroup; }
+
   private modelBounds() {
     const box = new THREE.Box3();
-    this.modelGroup.traverseVisible((o) => {
+    this.modelRoot.traverseVisible((o) => {
       if ((o as THREE.Mesh).isMesh) box.expandByObject(o, false);
     });
     return box.isEmpty() ? new THREE.Box3(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 1, 1)) : box;
@@ -1180,6 +1215,7 @@ export class WebEngine implements ViewerEngine {
    */
   fit(aspect?: number, margin = 0.85) {
     this.cutTemporalPreview();
+    if (this.model?.shot) return this.resetView();
     // Fitting also leaves the selected model camera. A reload restores the saved
     // camera only after the new model has been fitted.
     setSettings({ cameraIndex: -1 });
@@ -1241,6 +1277,8 @@ export class WebEngine implements ViewerEngine {
 
   /** The MuTracer camera for a view, with the lens settings applied. */
   private lensCamera(camera: ViewCamera, focusDistance: number) {
+    const shot = this.model?.shot;
+    if (shot) return applyLens(THREE, fromTHREECamera(camera), shot.camera, shot.scene);
     return fromTHREECamera(camera, {
       fStop: this.settings.fStop,
       focusDistance,
@@ -1284,7 +1322,7 @@ export class WebEngine implements ViewerEngine {
    */
   private updateAutofocus(now: number) {
     const camera = this.activeCamera();
-    if (this.disposed || this.focusQueryInFlight || !(this.settings.fStop > 0) || isOrthographic(camera)) return;
+    if (this.model?.shot || this.disposed || this.focusQueryInFlight || !(this.settings.fStop > 0) || isOrthographic(camera)) return;
     if (!this.settings.autoFocus) {
       if (this.manualFocus) this.queryFocus(this.manualFocus, now, false, false);
       return;
@@ -1382,6 +1420,14 @@ export class WebEngine implements ViewerEngine {
     this.pointerDown = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
   };
 
+  private onOrbitMove = (event: PointerEvent) => {
+    const down = this.pointerDown;
+    if (this.model?.shot && this.dragging && down && Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) {
+      this.pointerDown = null;
+      this.beginOrbit();
+    }
+  };
+
   private onPointerUp = (event: PointerEvent) => {
     const down = this.pointerDown;
     this.pointerDown = null;
@@ -1393,6 +1439,11 @@ export class WebEngine implements ViewerEngine {
     if (get().pickingFocus) {
       set({ pickingFocus: false });
       this.pickFocus(x, y);
+      return;
+    }
+    const shot = this.model?.shot;
+    if (shot && !event.altKey && shot.behavior.click(shot.scene, this.activeCamera(), x, y)) {
+      set({ paused: false });
       return;
     }
     void this.pickAt(x, y, ++this.pickRequest);
@@ -1424,7 +1475,7 @@ export class WebEngine implements ViewerEngine {
   private clickTarget(meshId: string) {
     const last = this.lastClick, selected = get().selection.objectId;
     if (!last || last.mesh !== meshId || last.selected !== selected || performance.now() - last.time > REPEAT_CLICK_MS) return meshId;
-    const current = this.modelGroup.getObjectByProperty('uuid', selected);
+    const current = this.modelRoot.getObjectByProperty('uuid', selected);
     const parent = current?.parent;
     return parent && parent !== this.modelGroup ? parent.uuid : meshId;
   }
@@ -1448,7 +1499,7 @@ export class WebEngine implements ViewerEngine {
 
   select(objectId: string | null, materialId?: string | null) {
     this.pickRequest++;
-    const object = objectId ? this.modelGroup.getObjectByProperty('uuid', objectId) : null;
+    const object = objectId ? this.modelRoot.getObjectByProperty('uuid', objectId) : null;
     if (objectId && !object) return;
     if (materialId === undefined && object && (object as THREE.Mesh).isMesh) {
       materialId = toArray((object as THREE.Mesh).material)[0]?.uuid ?? null;
@@ -1467,7 +1518,7 @@ export class WebEngine implements ViewerEngine {
   private publishMaterial(materialId: string | null, meshName?: string) {
     const description = materialId ? this.materials.describe(materialId) : null;
     const objectId = get().selection.objectId;
-    const mesh = objectId ? this.modelGroup.getObjectByProperty('uuid', objectId) as THREE.Mesh | undefined : undefined;
+    const mesh = objectId ? this.modelRoot.getObjectByProperty('uuid', objectId) as THREE.Mesh | undefined : undefined;
     set({ material: materialId && description ? {
       id: materialId, meshName: meshName ?? '', ...description,
       displacementRange: displacementHeightRange(mesh?.geometry)
@@ -1673,7 +1724,7 @@ export class WebEngine implements ViewerEngine {
   private flushMaterials = () => this.materials.flush();
 
   setVisible(objectId: string, visible: boolean) {
-    const object = this.modelGroup.getObjectByProperty('uuid', objectId);
+    const object = this.modelRoot.getObjectByProperty('uuid', objectId);
     if (!object) return;
     object.visible = visible;
     const update = (nodes: TreeNode[]): TreeNode[] => nodes.map((node) =>
@@ -1708,7 +1759,7 @@ export class WebEngine implements ViewerEngine {
   private updateSelection(dt: number, restarted: boolean) {
     const state = get();
     const id = state.dropTarget ?? state.selection.objectId;
-    const object = id && !state.ui.hidden ? this.modelGroup.getObjectByProperty('uuid', id) ?? null : null;
+    const object = id && !state.ui.hidden ? this.modelRoot.getObjectByProperty('uuid', id) ?? null : null;
     // Animation, auto-rotation and focus pulls restart every frame without the user editing anything.
     const autonomous = this.viewSync.active || this.settings.autoRotate;
     const editing = !state.dropTarget && (this.dragging || (restarted && !autonomous));
@@ -1764,15 +1815,28 @@ export class WebEngine implements ViewerEngine {
     this.action.clampWhenFinished = true;
     set({
       animation: {
-        clips: this.model.animations.map((c, i) => c.name || `Clip ${i + 1}`),
+        kind: 'clip', clips: this.model.animations.map((c, i) => c.name || `Clip ${i + 1}`),
         clip: index, playing: false, time: 0, duration: clip.duration,
         speed: get().animation?.speed ?? 1, loop
       }
     });
   }
 
+  private evaluateShot(shot: ShotRuntime, time: number, dt = 0) {
+    // A shot may reset its projection even when only a light changes.
+    if (shot.evaluate(time, dt)) setAspect(shot.camera, this.viewAspect());
+  }
+
   setAnimation(patch: Partial<{ playing: boolean; time: number; speed: number; loop: boolean }>) {
     const anim = get().animation;
+    if (anim && this.model?.shot) {
+      const next = { ...anim, ...patch };
+      if (patch.playing && next.time >= next.duration) next.time = 0;
+      next.time = THREE.MathUtils.clamp(next.time, 0, next.duration);
+      this.evaluateShot(this.model.shot, next.time);
+      set({ animation: next });
+      return;
+    }
     if (!anim || !this.action || !this.mixer) return;
     if (patch.time !== undefined) {
       this.action.time = Math.min(Math.max(patch.time, 0), anim.duration);
@@ -2112,6 +2176,11 @@ export class WebEngine implements ViewerEngine {
     if (this.needsResize) this.resize();
 
     const anim = get().animation;
+    if (anim && this.model?.shot) {
+      const next = anim.playing ? advanceTimeline(anim, dt) : anim;
+      this.evaluateShot(this.model.shot, next.time, dt);
+      if (next !== anim) set({ animation: next });
+    }
     if (anim?.playing && this.mixer && this.action) {
       this.mixer.update(dt * anim.speed);
       const finished = !anim.loop && this.action.time >= anim.duration - 1e-3;

@@ -249,3 +249,35 @@ test('temporal retry rebuilds history and publishes each frame once', {
     await rm(dir,{recursive:true,force:true});
   }
 });
+
+test('every CLI frame gets fresh numeric control defaults without running behavior', {skip: !native}, async () => {
+  const dir = await mkdtemp(join(tmpdir(),'mutracer-controls-'));
+  try {
+    const file = join(dir,'controls.mjs');
+    const shot = view => writeFile(file,`
+      export const output = {duration:1, size:[64,48], spp:1};
+      export const controls = {
+        lamp: {type:'toggle', label:'Lamp', default:false},
+        dim: {type:'number', label:'Dim', min:0, max:1, default:0.4},
+        view: {type:'choice', label:'View', options:['A','B'], default:'${view}', camera:true}
+      };
+      export function setup({THREE}) {
+        const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
+        camera.position.z = 3;
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()));
+        return {scene, camera};
+      }
+      export function behavior() { throw Error('Unexpected behavior'); }
+      export function frame({state}) {
+        if (state.lamp !== 0 || state.dim !== 0.4 || state.view !== 1) throw Error('Wrong defaults');
+        state.lamp = 1;
+      }
+    `);
+    await shot('B');
+    assert.equal(JSON.parse((await validate(file)).stdout).event,'validated');
+    await shot('C');
+    await assert.rejects(validate(file), /Invalid shot control: view/);
+  } finally {
+    await rm(dir,{recursive:true,force:true});
+  }
+});

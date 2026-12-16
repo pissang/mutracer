@@ -166,6 +166,7 @@ function MobileActionsMenu() {
 }
 
 function ResetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const shot = useViewer(s => s.animation?.kind === 'shot');
   return (
     <ModalOverlay className="scrim" isOpen={open} onOpenChange={onOpenChange} isDismissable>
       <Modal className="dialog">
@@ -173,7 +174,8 @@ function ResetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (ope
           {({ close }) => (
             <>
               <Heading slot="title" className="dialog__title">Reset all?</Heading>
-              <p className="hint">Lighting, render settings, materials and object visibility return to their defaults, and the camera frames the model again. You can undo this, except for the camera.</p>
+              <p className="hint">{shot ? 'Reload the shot and restore its camera, controls and render settings. Script state will be lost.' :
+                'Lighting, render settings, materials and object visibility return to their defaults, and the camera frames the model again. You can undo this, except for the camera.'}</p>
               <div className="actions">
                 <button type="button" className="btn" autoFocus onClick={close}>Cancel</button>
                 <button type="button" className="btn btn--danger" onClick={() => { getEngine()?.resetAll(); close(); }}>Reset all</button>
@@ -187,6 +189,7 @@ function ResetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (ope
 }
 
 function OpenMenu() {
+  const shot = useViewer(s => s.animation?.kind === 'shot');
   const files = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const hdr = useRef<HTMLInputElement>(null);
@@ -206,8 +209,8 @@ function OpenMenu() {
             <MenuItem id="files" className="menu-item"><FileUp size={15} />Open files…<kbd>⌘O</kbd></MenuItem>
             <MenuItem id="folder" className="menu-item"><Folder size={15} />Open folder…<kbd /></MenuItem>
             <MenuItem id="url" className="menu-item"><Link size={15} />Open from URL…<kbd /></MenuItem>
-            <Separator className="menu-sep" />
-            <MenuItem id="hdr" className="menu-item"><Globe size={15} />Load environment (.hdr)…<kbd /></MenuItem>
+            {!shot && <Separator className="menu-sep" />}
+            {!shot && <MenuItem id="hdr" className="menu-item"><Globe size={15} />Load environment (.hdr)…<kbd /></MenuItem>}
           </Menu>
           <div className="menu-note">Or drop files anywhere on the viewport.</div>
         </Popover>

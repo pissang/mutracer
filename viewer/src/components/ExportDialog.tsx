@@ -23,7 +23,7 @@ export function ExportDialog() {
   const denoise = useViewer((s) => s.settings.denoise);
   const background = useViewer((s) => s.settings.background);
   const clip = useViewer(s => s.animation?.clips[s.animation.clip]);
-  const duration = useViewer(s => s.animation?.duration);
+  const duration = useViewer(s => s.animation?.kind === 'shot' ? undefined : s.animation?.duration);
   const [mode, setMode] = useState<'still' | Motion['kind']>('still');
   const [fps, setFps] = useState(24);
   const [seconds, setSeconds] = useState(5);

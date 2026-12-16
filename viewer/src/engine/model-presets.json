@@ -18,6 +18,37 @@
     }
   },
   {
+    "id": "clocktower",
+    "name": "Clocktower",
+    "tag": "Volumes",
+    "url": "clocktower/clocktower.mjs",
+    "format": "shot",
+    "license": "Mixed (see source)",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/clocktower"
+  },
+  {
+    "id": "night-desk",
+    "name": "Night Desk",
+    "tag": "Caustics",
+    "url": "night-desk/night-desk.mjs",
+    "format": "shot",
+    "license": "Mixed (see source)",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/night-desk",
+    "thumbnail": "night-desk/panorama.webp"
+  },
+  {
+    "id": "velocity",
+    "name": "Velocity",
+    "tag": "Motion",
+    "url": "velocity/velocity.mjs",
+    "format": "shot",
+    "license": "Mixed (see source)",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/velocity"
+  },
+  {
     "id": "shader-ball",
     "name": "Shader ball",
     "tag": "Material test",

@@ -22,12 +22,14 @@ const PANELS: Record<InspectorTab, () => JSX.Element> = {
 
 /** The mobile inspector: a bottom sheet with the scene tree and every panel. */
 export function Inspector() {
-  const tab = useViewer((s) => s.ui.mobileTab);
+  const shot = useViewer(s => s.animation?.kind === 'shot');
+  const selected = useViewer(s => s.ui.mobileTab);
+  const tab = shot && selected === 'environment' ? 'render' : selected;
   const Panel = tab === 'scene' ? null : PANELS[tab];
   return (
     <section className="panel inspector inspector--sheet" aria-label="Inspector">
       <div className="sheet-tabs" role="tablist">
-        {[{ id: 'scene' as const, label: 'Scene' }, ...TABS].map((t) => (
+        {[{ id: 'scene' as const, label: 'Scene' }, ...TABS.filter(t => !shot || t.id !== 'environment')].map((t) => (
           <button key={t.id} role="tab" aria-selected={tab === t.id} data-on={tab === t.id || undefined}
             onClick={() => setUi({ mobileTab: t.id })}>{t.label}</button>
         ))}
@@ -39,6 +41,7 @@ export function Inspector() {
 
 /** One inspector panel, shown as a tab of the desktop workspace. */
 export function InspectorPanel({ tab }: { tab: InspectorTab }) {
-  const Panel = PANELS[tab];
+  const shot = useViewer(s => s.animation?.kind === 'shot');
+  const Panel = PANELS[shot && tab === 'environment' ? 'render' : tab];
   return <section className="panel inspector"><div className="insp-body"><Panel /></div></section>;
 }
