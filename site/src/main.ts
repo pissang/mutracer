@@ -210,7 +210,7 @@ for (const preset of MODEL_PRESETS) {
   const meta = document.createElement('small');
   const tag = document.createElement('span');
   tag.className = 'tag';
-  tag.textContent = preset.tag;
+  tag.textContent = preset.tags.join(' · ');
   meta.append(tag);
   const info = [
     !preset.licenseUrl ? (preset.url ? preset.license : 'Procedural') : '',

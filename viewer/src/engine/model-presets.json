@@ -2,7 +2,8 @@
   {
     "id": "spheres",
     "name": "Material spheres",
-    "tag": "OpenPBR layers",
+    "kind": "test",
+    "tags": ["Subsurface", "Sheen", "Clearcoat"],
     "url": null,
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/spheres/thumbnail.webp",
     "license": "CC0",
@@ -20,7 +21,8 @@
   {
     "id": "clocktower",
     "name": "Clocktower",
-    "tag": "Volumes",
+    "kind": "scene",
+    "tags": ["Volumes", "Animated"],
     "url": "clocktower/clocktower.mjs",
     "format": "sketch",
     "thumbnail": "clocktower/thumbnail.webp",
@@ -31,7 +33,8 @@
   {
     "id": "night-desk",
     "name": "Night Desk",
-    "tag": "Caustics",
+    "kind": "scene",
+    "tags": ["Caustics", "Emissive", "Controls"],
     "url": "night-desk/night-desk.mjs",
     "format": "sketch",
     "license": "Mixed (see source)",
@@ -42,7 +45,8 @@
   {
     "id": "velocity",
     "name": "Velocity",
-    "tag": "Motion",
+    "kind": "vehicle",
+    "tags": ["Metal", "Animated"],
     "url": "velocity/velocity.mjs",
     "format": "sketch",
     "thumbnail": "velocity/thumbnail.webp",
@@ -53,9 +57,11 @@
   {
     "id": "solstice",
     "name": "Solstice",
-    "tag": "Global illumination",
+    "kind": "scene",
+    "tags": ["Indirect light", "Controls"],
     "url": "solstice/solstice.mjs",
     "format": "sketch",
+    "thumbnail": "solstice/thumbnail.webp",
     "license": "CC0",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/solstice"
@@ -63,7 +69,8 @@
   {
     "id": "aperture",
     "name": "Aperture",
-    "tag": "Lens mechanics",
+    "kind": "product",
+    "tags": ["Iridescence", "Glass", "Controls"],
     "url": "aperture/aperture.mjs",
     "format": "sketch",
     "thumbnail": "aperture/thumbnail.webp",
@@ -74,7 +81,8 @@
   {
     "id": "sirocco",
     "name": "Sirocco",
-    "tag": "Volumetric light",
+    "kind": "scene",
+    "tags": ["Volumes"],
     "url": "sirocco/sirocco.mjs",
     "format": "sketch",
     "license": "CC0",
@@ -84,7 +92,8 @@
   {
     "id": "headphones",
     "name": "Headphones",
-    "tag": "Studio finishes",
+    "kind": "product",
+    "tags": ["Controls"],
     "url": "headphones/headphones.mjs",
     "format": "sketch",
     "webOnly": true,
@@ -96,7 +105,8 @@
   {
     "id": "crema",
     "name": "Crema",
-    "tag": "Lever espresso",
+    "kind": "product",
+    "tags": ["Clearcoat", "Subsurface", "Controls"],
     "url": "crema/crema.mjs",
     "format": "sketch",
     "webOnly": true,
@@ -108,7 +118,8 @@
   {
     "id": "material-shapes",
     "name": "Material shapes",
-    "tag": "Material test",
+    "kind": "test",
+    "tags": ["Subsurface", "Sheen", "Clearcoat"],
     "url": null,
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/material-shapes/thumbnail.webp",
     "license": "CC0",
@@ -125,7 +136,8 @@
   {
     "id": "toycar",
     "name": "Toy Car",
-    "tag": "Coat · transmission",
+    "kind": "vehicle",
+    "tags": ["Clearcoat", "Sheen", "Glass"],
     "url": "https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/ToyCar/glTF-Binary/ToyCar.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/toycar/thumbnail.webp",
     "license": "CC0",
@@ -144,7 +156,8 @@
   {
     "id": "yamaha-mt-09",
     "name": "2025 Yamaha MT-09 SP V4",
-    "tag": "Motorcycle / metal",
+    "kind": "vehicle",
+    "tags": ["Metal", "Clearcoat", "Textures"],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/yamaha-mt-09/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/yamaha-mt-09/thumbnail.webp",
     "license": "CC-BY-NC-SA 4.0",
@@ -165,7 +178,8 @@
   {
     "id": "super-human",
     "name": "Super Human",
-    "tag": "Character / skin",
+    "kind": "character",
+    "tags": ["Textures"],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/super-human/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/super-human/thumbnail.webp",
     "license": "CC-BY 4.0",
@@ -184,7 +198,8 @@
   {
     "id": "gelatinous-cube",
     "name": "Gelatinous Cube",
-    "tag": "Glass / transmission",
+    "kind": "character",
+    "tags": ["Glass", "Textures"],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/gelatinous-cube/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/gelatinous-cube/thumbnail.webp",
     "license": "CC-BY-NC 4.0",
@@ -205,7 +220,8 @@
   {
     "id": "bugatti-chiron",
     "name": "LEGO Technic Bugatti Chiron",
-    "tag": "Sports car / Technic",
+    "kind": "vehicle",
+    "tags": ["Metal", "Clearcoat"],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/bugatti-chiron/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/bugatti-chiron/thumbnail.webp",
     "license": "CC-BY-NC-SA 4.0",
@@ -225,7 +241,8 @@
   {
     "id": "porsche-992-gt3-r",
     "name": "2024 Porsche 992 GT3 R",
-    "tag": "Racing car / paint",
+    "kind": "vehicle",
+    "tags": ["Metal", "Textures"],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/porsche-992-gt3-r/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/porsche-992-gt3-r/thumbnail.webp",
     "license": "CC-BY 4.0",
@@ -245,7 +262,8 @@
   {
     "id": "meet-mat",
     "name": "Meet MAT",
-    "tag": "Character / materials",
+    "kind": "character",
+    "tags": [],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/meet-mat/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/meet-mat/thumbnail.webp",
     "license": "CC-BY-NC 4.0",
@@ -265,7 +283,8 @@
   {
     "id": "crystal-lens",
     "name": "Crystal Lens",
-    "tag": "Crystal · dispersion",
+    "kind": "product",
+    "tags": ["Caustics", "Dispersion", "Glass"],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/crystal-lens/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/crystal-lens/thumbnail.webp",
     "license": "CC0",
@@ -299,7 +318,8 @@
   {
     "id": "fluted-crystal",
     "name": "Fluted Crystal",
-    "tag": "Glass · volume absorption",
+    "kind": "product",
+    "tags": ["Caustics", "Volumes", "Glass"],
     "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/fluted-crystal/model.glb",
     "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/fluted-crystal/thumbnail.webp",
     "license": "CC0",
@@ -319,7 +339,8 @@
   {
     "id": "research-breakfast-room",
     "name": "Breakfast Room",
-    "tag": "Textured interior",
+    "kind": "scene",
+    "tags": ["Textures", "Indirect light"],
     "license": "CC-BY 3.0",
     "sizeMB": 15.56,
     "category": "research",
@@ -333,7 +354,8 @@
   {
     "id": "research-bathroom",
     "name": "Bathroom",
-    "tag": "Glass · emissive lighting",
+    "kind": "scene",
+    "tags": ["Glass", "Emissive", "Textures"],
     "license": "CC0",
     "sizeMB": 57.51,
     "category": "research",
@@ -347,7 +369,8 @@
   {
     "id": "research-bathroom2",
     "name": "Bathroom 2",
-    "tag": "Coated wood · rough glass",
+    "kind": "scene",
+    "tags": ["Clearcoat", "Glass", "Textures"],
     "license": "CC-BY 3.0",
     "sizeMB": 43.06,
     "category": "research",
@@ -361,7 +384,8 @@
   {
     "id": "research-bmw-m6",
     "name": "BMW M6",
-    "tag": "Car paint · glass · metal",
+    "kind": "vehicle",
+    "tags": ["Clearcoat", "Glass", "Metal"],
     "license": "CC0",
     "sizeMB": 66.56,
     "category": "research",
@@ -375,7 +399,8 @@
   {
     "id": "research-classroom",
     "name": "Classroom",
-    "tag": "Textured interior",
+    "kind": "scene",
+    "tags": ["Textures", "Indirect light"],
     "license": "CC-BY 3.0",
     "sizeMB": 14.55,
     "category": "research",
@@ -389,7 +414,8 @@
   {
     "id": "research-classroom2",
     "name": "Classroom 2",
-    "tag": "Blender interior",
+    "kind": "scene",
+    "tags": ["Textures"],
     "license": "CC0",
     "sizeMB": 96.12,
     "category": "research",
@@ -403,7 +429,8 @@
   {
     "id": "research-coffee-maker",
     "name": "Coffee Maker",
-    "tag": "Plastic · glass · metal",
+    "kind": "product",
+    "tags": ["Glass", "Metal", "Emissive"],
     "license": "CC-BY 3.0",
     "sizeMB": 5.8,
     "category": "research",
@@ -417,7 +444,8 @@
   {
     "id": "research-cornell-box",
     "name": "Cornell Box",
-    "tag": "Diffuse global illumination",
+    "kind": "test",
+    "tags": ["Indirect light", "Emissive"],
     "license": "CC0",
     "sizeMB": 0.02,
     "category": "research",
@@ -431,7 +459,8 @@
   {
     "id": "research-cornell-caustic",
     "name": "Cornell Caustic",
-    "tag": "Water · caustics",
+    "kind": "test",
+    "tags": ["Caustics", "Glass"],
     "license": "CC0",
     "sizeMB": 2.7,
     "category": "research",
@@ -445,7 +474,8 @@
   {
     "id": "research-dragon",
     "name": "Dragon",
-    "tag": "Dense geometry",
+    "kind": "test",
+    "tags": ["Dense geometry"],
     "license": "CC-BY 3.0",
     "sizeMB": 23.2,
     "category": "research",
@@ -459,7 +489,8 @@
   {
     "id": "research-glass-of-water",
     "name": "Glass of Water",
-    "tag": "Glass · water · ice",
+    "kind": "product",
+    "tags": ["Glass", "Volumes"],
     "license": "CC0",
     "sizeMB": 13.86,
     "category": "research",
@@ -473,7 +504,8 @@
   {
     "id": "research-house",
     "name": "House",
-    "tag": "Large textured scene",
+    "kind": "scene",
+    "tags": ["Textures", "Glass"],
     "license": "CC0",
     "sizeMB": 53.16,
     "category": "research",
@@ -487,7 +519,8 @@
   {
     "id": "research-kitchen",
     "name": "Kitchen",
-    "tag": "Textures · emissive lighting",
+    "kind": "scene",
+    "tags": ["Textures", "Emissive", "Metal"],
     "license": "CC-BY 3.0",
     "sizeMB": 45.9,
     "category": "research",
@@ -501,7 +534,8 @@
   {
     "id": "research-lamp",
     "name": "Lamp",
-    "tag": "Glass · emissive lighting",
+    "kind": "product",
+    "tags": ["Glass", "Emissive"],
     "license": "CC0",
     "sizeMB": 31.13,
     "category": "research",
@@ -515,7 +549,8 @@
   {
     "id": "research-living-room",
     "name": "Living Room",
-    "tag": "Textures · mirrors · glass",
+    "kind": "scene",
+    "tags": ["Textures", "Glass"],
     "license": "CC-BY 3.0",
     "sizeMB": 64.13,
     "category": "research",
@@ -529,7 +564,8 @@
   {
     "id": "research-living-room-2",
     "name": "Living Room 2",
-    "tag": "Textures · clearcoat",
+    "kind": "scene",
+    "tags": ["Textures", "Clearcoat"],
     "license": "CC-BY 3.0",
     "sizeMB": 35.49,
     "category": "research",
@@ -543,7 +579,8 @@
   {
     "id": "research-material-testball",
     "name": "Material Testball",
-    "tag": "Clearcoat",
+    "kind": "test",
+    "tags": ["Clearcoat"],
     "license": "Mixed (see source)",
     "sizeMB": 5.97,
     "category": "research",
@@ -557,7 +594,8 @@
   {
     "id": "research-modern-hall",
     "name": "Modern Hall",
-    "tag": "Glass · emissive lighting",
+    "kind": "scene",
+    "tags": ["Glass", "Emissive"],
     "license": "CC-BY 3.0",
     "sizeMB": 6.31,
     "category": "research",
@@ -571,7 +609,8 @@
   {
     "id": "research-pontiac-gto",
     "name": "Pontiac GTO",
-    "tag": "Car paint · glass · chrome",
+    "kind": "vehicle",
+    "tags": ["Clearcoat", "Glass", "Metal"],
     "license": "CC0",
     "sizeMB": 31.74,
     "category": "research",
@@ -585,7 +624,8 @@
   {
     "id": "research-spaceship",
     "name": "Spaceship",
-    "tag": "Metal · emissive lighting",
+    "kind": "vehicle",
+    "tags": ["Metal", "Emissive"],
     "license": "CC0",
     "sizeMB": 16.48,
     "category": "research",
@@ -599,7 +639,8 @@
   {
     "id": "research-staircase",
     "name": "Staircase",
-    "tag": "Wood · portrait camera",
+    "kind": "scene",
+    "tags": ["Textures"],
     "license": "CC-BY 3.0",
     "sizeMB": 44.05,
     "category": "research",
@@ -613,7 +654,8 @@
   {
     "id": "research-teapot",
     "name": "Teapot",
-    "tag": "Clearcoat",
+    "kind": "test",
+    "tags": ["Clearcoat"],
     "license": "Mixed (see source)",
     "sizeMB": 2.78,
     "category": "research",
@@ -627,7 +669,8 @@
   {
     "id": "research-teapot-full",
     "name": "Teapot Full",
-    "tag": "Glass · liquid",
+    "kind": "product",
+    "tags": ["Glass", "Volumes"],
     "license": "Mixed (see source)",
     "sizeMB": 2.82,
     "category": "research",
@@ -641,7 +684,8 @@
   {
     "id": "research-veach-ajar",
     "name": "Veach Ajar",
-    "tag": "Indirect lighting",
+    "kind": "test",
+    "tags": ["Indirect light"],
     "license": "CC0",
     "sizeMB": 25.99,
     "category": "research",
@@ -655,7 +699,8 @@
   {
     "id": "research-veach-bidir",
     "name": "Veach Bidir",
-    "tag": "Glass · emissive lighting",
+    "kind": "test",
+    "tags": ["Glass", "Emissive"],
     "license": "CC0",
     "sizeMB": 0.32,
     "category": "research",
@@ -669,7 +714,8 @@
   {
     "id": "research-veach-mis",
     "name": "Veach MIS",
-    "tag": "Glossy metal · light sampling",
+    "kind": "test",
+    "tags": ["Metal", "Emissive"],
     "license": "CC0",
     "sizeMB": 0.1,
     "category": "research",
@@ -683,7 +729,8 @@
   {
     "id": "research-vintage-car",
     "name": "Vintage Car",
-    "tag": "Car paint · chrome",
+    "kind": "vehicle",
+    "tags": ["Clearcoat", "Metal"],
     "license": "Mixed (see source)",
     "sizeMB": 26.8,
     "category": "research",

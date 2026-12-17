@@ -4,6 +4,7 @@ import type { ModelCamera } from './modelCamera';
 import type { PresetStage, PresetRenderSettings } from '../presetSettings';
 import { PUBLIC_MODEL_PRESETS } from './publicModelPresets';
 import { RESEARCH_MODEL_PRESETS } from './researchModelPresets';
+import type { ExampleFeature, ExampleKind } from './exampleTags';
 
 // Material swatches are bundled for offline use.
 const THUMBNAILS = import.meta.glob<string>(['../assets/thumbnails/material-*.webp', '../assets/thumbnails/materialx-*.webp'], { eager: true, query: '?url', import: 'default' });
@@ -13,8 +14,10 @@ export interface ModelPreset {
   format?: 'sketch';
   id: string;
   name: string;
-  /** What the model is good for showing. */
-  tag: string;
+  /** What the example shows: its subject. */
+  kind: ExampleKind;
+  /** Rendering features the example is good for showing. */
+  tags: ExampleFeature[];
   /** `null` builds the scene in code. */
   url: string | null;
   thumbnail?: string;
