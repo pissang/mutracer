@@ -69,6 +69,17 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/aperture"
   },
   {
+    "id": "mouse",
+    "name": "Mouse",
+    "tag": "Live modeling",
+    "url": "mouse/mouse.mjs",
+    "format": "sketch",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/mouse",
+    "webOnly": true
+  },
+  {
     "id": "sirocco",
     "name": "Sirocco",
     "tag": "Volumetric light",

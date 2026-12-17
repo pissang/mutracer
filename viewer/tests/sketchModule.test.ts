@@ -29,7 +29,7 @@ describe('sketch loading', () => {
   });
 
   it('opens each catalog sketch as a fresh native module and refuses unlisted code', () => {
-    const entries = PUBLIC_MODEL_PRESETS.filter(p => p.format === 'sketch');
+    const entries = PUBLIC_MODEL_PRESETS.filter(p => p.format === 'sketch' && !p.webOnly);
     expect(entries.length).toBeGreaterThan(0);
     for (const { url } of entries) {
       const first = nativeSketchPath(url!);

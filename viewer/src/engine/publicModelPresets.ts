@@ -3,9 +3,8 @@ import type { ModelPreset } from './presets';
 import presets from './model-presets.json';
 
 // Shared with the standalone viewer; collection assets are downloaded on demand.
-const catalog = presets.filter((preset) => !('category' in preset)) as ModelPreset[];
-
 const native = import.meta.env.MODE === 'native';
+const catalog = (presets as ModelPreset[]).filter((preset) => !preset.category && !(native && preset.webOnly));
 const local = !native && import.meta.env.DEV && import.meta.env.VITE_SKETCH_ASSETS_BASE;
 export const sketchBase = local ? new URL(local.endsWith('/') ? local : local + '/', location.href).href :
   nativeSketches.sourceTemplate.replace('{revision}', native ? nativeSketches.revision : 'main');
