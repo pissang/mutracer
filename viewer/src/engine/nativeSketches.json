@@ -4,7 +4,6 @@
   "modules": [
     "clocktower/clocktower.mjs",
     "night-desk/night-desk.mjs",
-    "velocity/velocity.mjs",
     "aperture/aperture.mjs",
     "solstice/solstice.mjs",
     "keystroke/keystroke.mjs",

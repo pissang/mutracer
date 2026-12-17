@@ -113,7 +113,7 @@ const GALLERY: { id: string; feature: string; size?: 'wide' | 'big' }[] = [
   { id: 'solstice', feature: 'Indirect lighting', size: 'wide' },
   { id: 'dustfall', feature: 'Volumetric fog' },
   { id: 'fluted-crystal', feature: 'Volume absorption' },
-  { id: 'velocity', feature: 'Animated scene' },
+  { id: 'marble-works', feature: 'Animated scene' },
   { id: 'clocktower', feature: 'Animated clockwork' }
 ];
 const bento = document.getElementById('bento')!;

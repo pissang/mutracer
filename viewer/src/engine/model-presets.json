@@ -43,17 +43,18 @@
     "thumbnail": "night-desk/panorama.webp"
   },
   {
-    "id": "velocity",
-    "name": "Velocity",
+    "id": "marble-works",
+    "name": "Marble Works",
     "kind": "vehicle",
     "tags": ["Metal", "Animated"],
-    "url": "velocity/velocity.mjs",
+    "url": "marble-works/marble-works.mjs",
     "renderSettings": { "bloomIntensity": 0.055, "bloomThreshold": 1.4, "bloomRadius": 0.4 },
     "format": "sketch",
-    "thumbnail": "velocity/thumbnail.webp",
+    "webOnly": true,
+    "thumbnail": "marble-works/thumbnail.webp",
     "license": "Mixed (see source)",
     "credit": "Yi Shen",
-    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/velocity"
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/marble-works"
   },
   {
     "id": "solstice",

@@ -464,7 +464,7 @@ describe('initial link and preset precedence',()=>{
    output:{display:{toneMappingExposure:.72}},
    setup:()=>({scene,camera:new THREE.PerspectiveCamera()}),frame(){}
   },'Workshop',loaders('https://viewer.example.com/workshop.mjs',new AbortController().signal))
-  await viewer.load('Workshop',async()=>data,{presetId:'velocity',credit:null,sourceUrl:null})
+  await viewer.load('Workshop',async()=>data,{presetId:'marble-works',credit:null,sourceUrl:null})
   expect(useViewer.getState().settings.bloomIntensity).toBeGreaterThan(0)
   expect(useViewer.getState().settings.exposure).toBe(.72)
   await viewer.loadModel(model(0))

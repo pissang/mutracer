@@ -37,14 +37,14 @@ describe('sketch loading', () => {
       expect(nativeSketchPath(url!)).not.toBe(first);
       expect(() => nativeSketchPath(url! + '?code')).toThrow(/Unapproved/);
     }
-    for (const path of ['other.mjs', 'night-desk/editor.webp', '../velocity/velocity.mjs'])
+    for (const path of ['other.mjs', 'night-desk/editor.webp', '../marble-works/marble-works.mjs'])
       expect(() => nativeSketchPath(sketchBase + path)).toThrow(/Unapproved/);
   });
 
   it('rejects noncatalog entries and libraries outside the source tree before fetching', async () => {
     const request = vi.spyOn(globalThis, 'fetch');
     try {
-      for (const url of ['https://example.org/x.mjs', sketchBase + 'other.mjs', sketchBase + 'velocity/velocity.mjs?foo'])
+      for (const url of ['https://example.org/x.mjs', sketchBase + 'other.mjs', sketchBase + 'marble-works/marble-works.mjs?foo'])
         await expect(loadSketchModule(url, vi.fn(), signal)).rejects.toThrow(/catalog/);
       for (const url of ['../../x.mjs', '//example.org/x.mjs', '../%2e%2e/x.mjs'])
         await expect(load.module(url)).rejects.toThrow(/Outside/);

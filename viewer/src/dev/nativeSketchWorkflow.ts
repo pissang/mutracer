@@ -44,7 +44,7 @@ export async function checkSketches(engine: WebEngine, capture: (label: string) 
   await waitFor(() => state().animation?.controls !== still.controls && state().animation?.controls?.state.lamp === 1);
   quality();
   await capture('reset');
-  for (const id of ['clocktower', 'velocity']) {
+  for (const id of ['clocktower', 'nomad']) {
     await load(id);
     if (id === 'clocktower' && (!engine.engine.scene?.volumes?.length || engine.engine.camera?.fStop !== 9))
       throw Error('Missing authored volume or lens');
