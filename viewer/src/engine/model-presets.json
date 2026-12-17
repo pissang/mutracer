@@ -74,6 +74,18 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/headphones"
   },
   {
+    "id": "crema",
+    "name": "Crema",
+    "tag": "Lever espresso",
+    "url": "crema/crema.mjs",
+    "format": "sketch",
+    "webOnly": true,
+    "thumbnail": "crema/thumbnail.webp",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/crema"
+  },
+  {
     "id": "material-shapes",
     "name": "Material shapes",
     "tag": "Material test",
