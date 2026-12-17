@@ -19,6 +19,7 @@ vi.mock('../src/engine/environment', async (importOriginal) => ({
   ...await importOriginal<typeof import('../src/engine/environment')>(),
   loadHDR: vi.fn()
 }));
+import { loaders, setupSketch } from '../src/engine/sketchModule';
 import { WebEngine } from '../src/engine/WebEngine';
 import type { ViewerHostAdapter } from '../src/engine/viewerHostAdapter';
 import { Environment, loadHDR, type EquirectData } from '../src/engine/environment';
@@ -36,7 +37,7 @@ function engine() {
     canvas: { clientWidth: 800, clientHeight: 600 }, needsResize: false,
     perspectiveCamera: new THREE.PerspectiveCamera(35, 4 / 3),
     orthographicCamera: new THREE.OrthographicCamera(),
-    controls: { target: new THREE.Vector3(), update: vi.fn() },
+    controls: { orbitUp: new THREE.Vector3(0, 1, 0), target: new THREE.Vector3(), update: vi.fn(), dispose: vi.fn() },
     materials: { flush: vi.fn(), setModel: vi.fn() }, lights: { setModel: vi.fn() },
     loop: { removeSync: vi.fn(), addSync: vi.fn() }, sync: { dispose: vi.fn() },
     handoff: { cancel: vi.fn(), settingsChanged: vi.fn() },
@@ -84,6 +85,32 @@ describe('AOV preview settings', () => {
 });
 
 describe('imported camera choice', () => {
+  it('preserves a Z-up sketch pose on orbit handoff and restores Y-up for the next model', async () => {
+    const viewer = engine();
+    const ownerDocument = new EventTarget();
+    const canvas = Object.assign(new EventTarget(), {
+      style: {}, clientWidth: 800, clientHeight: 600, ownerDocument, getRootNode: () => ownerDocument
+    });
+    Object.assign(viewer, { canvas, resize: vi.fn(), scheduleCameraSave: vi.fn(), scene: new THREE.Scene(), studioRig: new THREE.Group() });
+    const camera = new THREE.PerspectiveCamera(45, 4 / 3);
+    camera.position.set(0, -6, 2);
+    camera.up.set(0, 0, 1);
+    camera.lookAt(0, 0, 0);
+    const scene = new THREE.Scene();
+    scene.add(model(0).root);
+    const data = await setupSketch({ output: {}, setup: () => ({ scene, camera }), frame() {} },
+      'Workshop', loaders('https://viewer.example.com/workshop.mjs', new AbortController().signal));
+    await viewer.loadModel(data);
+    const orbit = viewer as unknown as { controls: OrbitControls; beginOrbit(): void };
+    orbit.beginOrbit();
+    expect(orbit.controls.object.quaternion.angleTo(camera.quaternion)).toBeCloseTo(0);
+    orbit.controls.rotateLeft(.2);
+    expect(orbit.controls.object.position.z).toBeCloseTo(2);
+    await viewer.loadModel(model(0));
+    expect(orbit.controls.object.up.toArray()).toEqual([0, 1, 0]);
+    orbit.controls.dispose();
+  });
+
   it.each((['perspective', 'orthographic'] as const).flatMap(projection => (['load', 'fit', 'reset'] as const).map(action => ({projection, action}))))('clears reflected camera state: $projection, $action', async ({projection, action}) => {
     const viewer = engine();
     const data = model(0);
@@ -428,6 +455,22 @@ describe('initial link and preset precedence',()=>{
   await refreshed.load('Cornell',async()=>model(1),meta);
   expect(useViewer.getState().settings).toMatchObject(url);
  });
+ it('combines catalog bloom with sketch exposure and releases both on exit',async()=>{
+  const viewer=engine()
+  Object.assign(viewer,{scene:new THREE.Scene(),studioRig:new THREE.Group()})
+  const scene=new THREE.Scene()
+  scene.add(model(0).root)
+  const data=await setupSketch({
+   output:{display:{toneMappingExposure:.72}},
+   setup:()=>({scene,camera:new THREE.PerspectiveCamera()}),frame(){}
+  },'Workshop',loaders('https://viewer.example.com/workshop.mjs',new AbortController().signal))
+  await viewer.load('Workshop',async()=>data,{presetId:'velocity',credit:null,sourceUrl:null})
+  expect(useViewer.getState().settings.bloomIntensity).toBeGreaterThan(0)
+  expect(useViewer.getState().settings.exposure).toBe(.72)
+  await viewer.loadModel(model(0))
+  for(const key of ['bloomIntensity','bloomThreshold','bloomRadius','exposure'] as const)
+   expect(useViewer.getState().settings[key]).toBe(DEFAULT_SETTINGS[key])
+ })
  it('consumes initial overrides so switching models still resets Cornell caustics',async()=>{
   Object.assign(location,{hash:'#caustics=true&causticLightTracing=false&causticPhotonMapping=true'});
   const viewer=engine();setSettings(readURLSettings());

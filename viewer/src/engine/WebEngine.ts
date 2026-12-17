@@ -114,7 +114,7 @@ export class WebEngine implements ViewerEngine {
   private readonly scene = new THREE.Scene();
   private readonly perspectiveCamera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
   private readonly orthographicCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 1000);
-  private readonly controls: ViewerOrbitControls;
+  private controls: ViewerOrbitControls;
   private readonly ground: THREE.Mesh;
   private readonly modelGroup = new THREE.Group();
   private readonly sky = new ProceduralSky({ time: get().settings.skyTime });
@@ -236,20 +236,8 @@ export class WebEngine implements ViewerEngine {
     this.ground.name = 'Ground';
     this.scene.add(this.ground);
 
-    this.controls = new ViewerOrbitControls(this.camera, canvas);
-    this.controls.enableDamping = true;
+    this.controls = this.createOrbitControls();
     this.bindHostViewport();
-    this.controls.dampingFactor = 0.2;
-    this.controls.addEventListener('start', () => {
-      this.dragging = true;
-      if (!this.model?.sketch || !this.pointerDown) this.beginOrbit();
-    });
-    this.controls.addEventListener('change', () => {
-      if (get().paused) set({ paused: false });
-    });
-    this.controls.addEventListener('end', () => { this.dragging = false; });
-    this.controls.addEventListener('change', this.scheduleCameraSave);
-    this.controls.addEventListener('change', this.requestAutofocus);
     this.camera.position.set(3, 2, 5);
 
     this.sync = this.createSync();
@@ -548,15 +536,17 @@ export class WebEngine implements ViewerEngine {
       credit: preset.license === 'CC0' ? null : `${preset.name} · ${preset.credit}`,
       sourceUrl: preset.originalSceneUrl ?? preset.sourceUrl
     } : meta;
+    // The catalog can supply viewer-only settings alongside the sketch's render defaults.
+    const sceneSettings = { ...preset?.renderSettings, ...model.sketch?.settings };
     const researchScene = preset?.category === 'research';
     // A saved view marks a reopened scene, unless a bare link asks for the example itself.
     const reopened = cameraRestored && !this.bareLink;
     if (!reopened) {
       const previousId = get().model?.presetId ?? this.cachedPresetId;
       const previous = MODEL_PRESETS.find((preset) => preset.id === previousId);
-      setSettings(leavingDisplaySettings(previousLook ?? previous?.renderSettings, model.sketch?.settings ?? preset?.renderSettings, DEFAULT_SETTINGS), { record: false });
+      setSettings(leavingDisplaySettings({ ...previous?.renderSettings, ...previousLook }, sceneSettings, DEFAULT_SETTINGS), { record: false });
     }
-    const presetPatch = presetSettings(meta.presetId, researchScene, reopened, DEFAULT_SETTINGS, this.initialURLSettings, model.sketch?.settings ?? preset?.renderSettings);
+    const presetPatch = presetSettings(meta.presetId, researchScene, reopened, DEFAULT_SETTINGS, this.initialURLSettings, sceneSettings);
     if (presetPatch) setSettings(presetPatch, { record: false });
     // Imports do not inherit a stage that belongs to the example they replace.
     const stage = preset?.stage;
@@ -637,6 +627,17 @@ export class WebEngine implements ViewerEngine {
     this.applyBackground();
 
     const sketch = model.sketch;
+    // Three.js caches the spherical basis at construction. Rebind before
+    // creating the scene sync so gestures and damping use the same controls.
+    const up = sketch?.camera.up.clone().normalize() ?? new THREE.Vector3(0, 1, 0);
+    if (!this.controls.orbitUp.equals(up)) {
+      this.controls.dispose();
+      this.dragging = false;
+      this.perspectiveCamera.up.copy(up);
+      this.orthographicCamera.up.copy(up);
+      this.controls = this.createOrbitControls();
+      this.bindHostViewport();
+    }
     this.modelCameras = sketch ? sketch.controls.cameras.map(() => sketch.camera) : [];
     if (!model.sketch) root.traverse((object) => {
       if ((object as THREE.PerspectiveCamera).isPerspectiveCamera || isOrthographic(object)) this.modelCameras.push(object as ViewCamera);
@@ -1077,6 +1078,23 @@ export class WebEngine implements ViewerEngine {
     return this.settings.projection === 'orthographic' ? this.orthographicCamera : this.perspectiveCamera;
   }
 
+  private createOrbitControls() {
+    const controls = new ViewerOrbitControls(this.camera, this.canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.2;
+    controls.addEventListener('start', () => {
+      this.dragging = true;
+      if (!this.model?.sketch || !this.pointerDown) this.beginOrbit();
+    });
+    controls.addEventListener('change', () => {
+      if (get().paused) set({ paused: false });
+    });
+    controls.addEventListener('end', () => { this.dragging = false; });
+    controls.addEventListener('change', this.scheduleCameraSave);
+    controls.addEventListener('change', this.requestAutofocus);
+    return controls;
+  }
+
   private bindHostViewport() {
     this.host.bindViewport(this.controls, {
       getCameraTarget: createCameraTargetReader(
@@ -1225,9 +1243,8 @@ export class WebEngine implements ViewerEngine {
     camera.position.copy(position);
     camera.quaternion.copy(quaternion);
     source.getWorldScale(camera.scale);
-    // OrbitControls orbits around world +Y; a tilted up would roll every
-    // later frame. The view direction is kept and only authored roll is dropped.
-    camera.up.set(0, 1, 0);
+    // Preserve the scene axis independently of authored camera roll.
+    camera.up.copy(this.controls.orbitUp);
     camera.matrixAutoUpdate = true;
     camera.matrixWorldAutoUpdate = true;
     setAspect(camera, this.viewAspect());

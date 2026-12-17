@@ -48,6 +48,7 @@
     "kind": "vehicle",
     "tags": ["Metal", "Animated"],
     "url": "velocity/velocity.mjs",
+    "renderSettings": { "bloomIntensity": 0.055, "bloomThreshold": 1.4, "bloomRadius": 0.4 },
     "format": "sketch",
     "thumbnail": "velocity/thumbnail.webp",
     "license": "Mixed (see source)",
