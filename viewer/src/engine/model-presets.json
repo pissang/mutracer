@@ -22,7 +22,7 @@
     "id": "clocktower",
     "name": "Clocktower",
     "kind": "scene",
-    "tags": ["Volumes", "Animated"],
+    "tags": ["Fog", "Animated"],
     "url": "clocktower/clocktower.mjs",
     "format": "sketch",
     "thumbnail": "clocktower/thumbnail.webp",
@@ -79,15 +79,17 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/aperture"
   },
   {
-    "id": "sirocco",
-    "name": "Sirocco",
-    "kind": "scene",
-    "tags": ["Volumes"],
-    "url": "sirocco/sirocco.mjs",
+    "id": "essence",
+    "name": "Essence",
+    "kind": "product",
+    "tags": ["Caustics", "Glass", "Controls"],
+    "url": "essence/essence.mjs",
     "format": "sketch",
+    "webOnly": true,
+    "thumbnail": "essence/thumbnail.webp",
     "license": "CC0",
     "credit": "Yi Shen",
-    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/sirocco"
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/essence"
   },
   {
     "id": "headphones",
@@ -114,6 +116,42 @@
     "license": "CC0",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/crema"
+  },
+  {
+    "id": "keystroke",
+    "name": "Keystroke",
+    "kind": "product",
+    "tags": ["Glass", "Controls"],
+    "url": "keystroke/keystroke.mjs",
+    "format": "sketch",
+    "thumbnail": "keystroke/thumbnail.webp",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/keystroke"
+  },
+  {
+    "id": "dustfall",
+    "name": "Dustfall",
+    "kind": "scene",
+    "tags": ["Fog", "Controls"],
+    "url": "dustfall/dustfall.mjs",
+    "format": "sketch",
+    "thumbnail": "dustfall/thumbnail.webp",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/dustfall"
+  },
+  {
+    "id": "nomad",
+    "name": "Nomad",
+    "kind": "vehicle",
+    "tags": ["Fog", "Animated", "Controls"],
+    "url": "nomad/nomad.mjs",
+    "format": "sketch",
+    "thumbnail": "nomad/thumbnail.webp",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/nomad"
   },
   {
     "id": "material-shapes",

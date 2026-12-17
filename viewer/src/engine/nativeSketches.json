@@ -1,12 +1,14 @@
 {
   "sourceTemplate": "https://raw.githubusercontent.com/pissang/mutracer-assets/{revision}/sources/",
-  "revision": "d623875d792b2963d19b3c4d9e06d0c6076e388c",
+  "revision": "ab4d10182101a005cc6b9733a3d6d4c51a83eaf7",
   "modules": [
     "clocktower/clocktower.mjs",
     "night-desk/night-desk.mjs",
     "velocity/velocity.mjs",
     "aperture/aperture.mjs",
     "solstice/solstice.mjs",
-    "sirocco/sirocco.mjs"
+    "keystroke/keystroke.mjs",
+    "dustfall/dustfall.mjs",
+    "nomad/nomad.mjs"
   ]
 }
