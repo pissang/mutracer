@@ -6,6 +6,7 @@
     "night-desk/night-desk.mjs",
     "velocity/velocity.mjs",
     "aperture/aperture.mjs",
-    "solstice/solstice.mjs"
+    "solstice/solstice.mjs",
+    "sirocco/sirocco.mjs"
   ]
 }
