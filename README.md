@@ -226,5 +226,6 @@ and GPU validation.
 
 MuTracer is released under the [MIT License](./LICENSE). It includes third-party
 code and data under MIT, Apache-2.0 and CC0 licenses; see
-[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md). Gallery models keep their
+[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md). The package and its
+dependencies contain no GPL or other copyleft code. Gallery models keep their
 own licenses, linked under each image.
