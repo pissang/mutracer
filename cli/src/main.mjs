@@ -11,6 +11,7 @@ import {validateSketchVolumes} from '../../src/util/threeVolumes.ts';
 import {THREESync, fromTHREECamera} from '../../src/three.ts';
 import {CAMERA as C, HEADER as H, WORD_BYTES} from '../../native/src/layout.ts';
 import {NativeSceneEncoder} from '../../viewer/src/engine/nativeScene.ts';
+import {createSketchLibraries} from '../../viewer/src/engine/sketchLibraries.ts';
 import {loaders} from './load.mjs';
 import {strictConversion} from './strict.mjs';
 import {NativeError, Worker, nativeCommand} from './worker.mjs';
@@ -315,12 +316,16 @@ function normalizeAovIds(bytes) {
   return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 }
 
+const libraries = createSketchLibraries(bytes =>
+  import('data:text/javascript;base64,' + Buffer.from(bytes).toString('base64')));
+
 async function prepare(module, url, worker, settings, defaults) {
   if (typeof module.setup !== 'function' || typeof module.frame !== 'function') {
     throw new Error('Export setup(context) and frame(context) from the shot module.');
   }
   const dependencies = new Map();
-  const setup = await module.setup({THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
+  const shared = await libraries(module.requires, dependencies);
+  const setup = await module.setup({...shared, THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
   const threeScene = scene?.isScene;
   const threeCamera = camera?.isPerspectiveCamera || camera?.isOrthographicCamera;

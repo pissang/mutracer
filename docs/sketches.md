@@ -56,6 +56,10 @@ export function frame({ scene, t, state }) {
   Await `load.texture(path)`, `load.hdr(path)`, `load.gltf(path)` or
   `load.materialX(pathOrSource)` with module-relative paths or inline MaterialX
   `{ source: xml }`. See the [CLI guide](../cli/README.md) for lens and material assignments.
+- For Rapier physics, export `const requires = ['rapier']` and read `RAPIER`
+  from the `setup` context. The web viewer also supplies it to `behavior`.
+  The web viewer and CLI download and initialize Rapier on demand from
+  jsDelivr or UNPKG. The native viewer does not support this declaration.
 - For progressive loading in the web viewer, read `signal`, `changed` and
   `fail` from the setup context. Return the scene and camera with the first
   batch. Call `changed()` after each later batch or texture update so the
@@ -100,15 +104,15 @@ export function frame({ scene, t, state }) {
 - After `frame`, the viewer calls `advance(dt)` zero or more times in 1/60 s
   steps. Return true to keep running, false to sleep until a hit or control
   change. Keep script-owned properties separate from those assigned by `frame`.
-  For physics, supply your own simulation or await `load.module('./lib.mjs')`
-  in behavior. The library must also be a single file without imports.
+  For other viewer-only libraries, await `load.module('./lib.mjs')` in
+  `behavior`. The file must be a single module without imports.
 
 ## Limits
 
 Both viewers download sketches from the catalog. Links, local files and drops
 cannot supply custom scripts. The web viewer runs modules from the
 [asset repository’s main branch](https://github.com/pissang/mutracer-assets/tree/main/sources)
-with page privileges. Libraries must come from the same source tree.
+with page privileges. Files loaded with `load.module` must come from the same source tree.
 The native viewer loads only the sketches and libraries approved for that
 app version, so its examples can differ from the web viewer’s.
 

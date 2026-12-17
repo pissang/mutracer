@@ -1,3 +1,4 @@
+import { createSketchLibraries, type SketchLibraries } from './sketchLibraries';
 import { disposeScene } from './disposeScene';
 import nativeSketches from './nativeSketches.json';
 import { SketchBehavior, type Behavior } from './sketchBehavior';
@@ -23,12 +24,13 @@ type ProgressListener = (error?: Error) => void;
 type SketchUpdates = { signal: AbortSignal; changed(): void; fail(error: Error): void };
 type SketchModule = {
   output: Output;
+  requires?: string[];
   controls?: Controls;
   ui?: Partial<SketchUi>;
-  behavior?(context: SketchScene & Pick<SketchControls, 'state' | 'set'> & {
+  behavior?(context: SketchLibraries & SketchScene & Pick<SketchControls, 'state' | 'set'> & {
     THREE: typeof THREE; load: ReturnType<typeof loaders>; rng(): number;
   }): Behavior | Promise<Behavior>;
-  setup(context: SketchUpdates & { THREE: typeof THREE; mutracer: typeof mutracer; load: ReturnType<typeof loaders>; rng(): number }): Promise<SketchScene> | SketchScene;
+  setup(context: SketchLibraries & SketchUpdates & { THREE: typeof THREE; mutracer: typeof mutracer; load: ReturnType<typeof loaders>; rng(): number }): Promise<SketchScene> | SketchScene;
   frame(context: SketchScene & { t: number; frame: number; state: Record<string, number> }): void;
 };
 
@@ -76,6 +78,9 @@ async function withBlob<T>(blob: Blob, read: (url: string) => Promise<T>) {
   try { return await read(url); }
   finally { URL.revokeObjectURL(url); }
 }
+
+const libraries = createSketchLibraries(bytes =>
+  withBlob(new Blob([bytes], { type: 'text/javascript' }), id => import(/* @vite-ignore */ id)));
 
 // A fresh module instance resets module-level state on Reset all.
 let instance = 0;
@@ -186,12 +191,16 @@ async function initializeSketch(module: SketchModule, load: ReturnType<typeof lo
   const { output } = module;
   let seed = output.seedValue ?? 12345;
   const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000;
-  const { scene, camera } = await module.setup({ ...updates, THREE, mutracer, load, rng }) ?? {};
+  if (import.meta.env.MODE === 'native' && module.requires?.length)
+    throw new Error('CDN libraries are unavailable in the native viewer');
+  const shared = module.requires === undefined ? {} : await libraries(module.requires);
+  updates.signal.throwIfAborted();
+  const { scene, camera } = await module.setup({ ...updates, ...shared, THREE, mutracer, load, rng }) ?? {};
   if (scene instanceof THREE.Scene) own(scene);
   updates.signal.throwIfAborted();
   if (!(scene instanceof THREE.Scene) || !(camera instanceof THREE.PerspectiveCamera || camera instanceof THREE.OrthographicCamera))
     throw new Error('Expected a Three.js scene and camera');
-  const script = await module.behavior?.({ THREE, scene, camera, load, rng, state: controls.state, set: controls.set });
+  const script = await module.behavior?.({ ...shared, THREE, scene, camera, load, rng, state: controls.state, set: controls.set });
   updates.signal.throwIfAborted();
   if (module.behavior && (!script || typeof script !== 'object')) throw new Error('Expected behavior hooks');
   const behavior = new SketchBehavior(script);
