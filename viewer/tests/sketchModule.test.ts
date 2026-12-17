@@ -116,6 +116,19 @@ describe('sketch loading', () => {
 });
 
 describe('sketch interaction', () => {
+  it('shares packed sRGB colors between the picker and shot assignments', () => {
+    const fields = { hue: { type: 'color' as const, label: 'Hue', default: '#00AbCd' } };
+    const controls = new SketchControls(fields);
+    expect(controls.state.hue).toBe(0xabcd);
+    controls.set('hue', 0xff0077);
+    expect(controls.state.hue).toBe(sketchControlValues(fields, ['hue=#ff0077']).hue);
+    for (const value of [-1, 0.5, 0x1000000]) expect(() => controls.set('hue', value)).toThrow();
+    for (const text of ['#abc', 'red', '#ff000000']) {
+      expect(() => new SketchControls({ hue: { ...fields.hue, default: text } })).toThrow();
+      expect(() => sketchControlValues(fields, ['hue=' + text])).toThrow();
+    }
+  });
+
   it('keeps swatches aligned with named choices and their numeric state', () => {
     const finish = { ...choice, camera: false, swatches: ['#ba1234', '#EEEEDD'] };
     const controls = new SketchControls({ finish });

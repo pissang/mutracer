@@ -1124,6 +1124,22 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 :is(.sk-number input, .sk-timeline)::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
 .sk-choice { display: flex; flex-direction: column; gap: 6px; }
 .sk-choice select { height: 32px; padding: 0 10px; border-radius: 10px; background: var(--sk-field); }
+.sk-color { position: relative; display: flex; align-items: center; gap: 8px; min-width: 36px; height: 36px; }
+.sk-color i {
+  display: grid; place-items: center; width: 30px; height: 30px; margin: 3px; border-radius: 50%;
+  background: conic-gradient(#ff5263, #ffcb48, #6be276, #35d8f8, #6273ff, #df64fb, #ff5263);
+}
+.sk-color i span {
+  width: 20px; height: 20px; border-radius: 50%; box-shadow: 0 0 0 2px var(--sk-on-accent);
+}
+.sk-color input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.sk-color:hover i, .sk-color:has(:focus-visible) i { outline: 2px solid var(--sk-text); outline-offset: 1px; }
+.sketch-controls[data-layout=bar] .sk-choice:has(.sk-swatches) + :is(.sk-choice:has(.sk-swatches), .sk-round) {
+  margin-left: 10px; position: relative;
+}
+.sketch-controls[data-layout=bar] .sk-choice:has(.sk-swatches) + :is(.sk-choice:has(.sk-swatches), .sk-round)::before {
+  content: ''; position: absolute; left: -9px; top: 7px; width: 1px; height: 22px; background: var(--sk-line);
+}
 .sk-swatches { display: flex; flex-wrap: wrap; }
 .sk-swatches button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 50%; background: none; }
 .sk-swatches span {
@@ -1151,6 +1167,14 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   .sketch-controls[data-layout=bar]:has(.sk-swatches) { flex-wrap: wrap; justify-content: center; border-radius: 22px; }
   .sketch-controls[data-layout=bar]:has(.sk-swatches) .sk-sep { display: none; }
   .sketch-controls[data-layout=bar] .sk-choice:has(.sk-swatches) { order: 1; flex-basis: 100%; justify-content: center; }
+}
+@container (max-width: 630px) {
+  .sketch-controls[data-layout=bar]:has(.sk-color) {
+    flex-wrap: wrap; justify-content: center; border-radius: 22px;
+    .sk-sep { display: none; }
+    .sk-view { flex: 1 1 calc(100% - 170px); }
+    .sk-choice:has(.sk-swatches), .sk-round, .sk-color { order: 1; flex-basis: auto; }
+  }
 }
 .sk-sep { width: 1px; height: 26px; margin: 0 4px; background: var(--sk-line); }
 .sk-name { padding: 0 6px 0 10px; font-weight: 600; }

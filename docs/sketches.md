@@ -65,12 +65,15 @@ export function frame({ scene, t, state }) {
   For the CLI, finish building the scene before returning from setup.
 - Assign absolute values in `frame({ t, frame, scene, camera, state })`.
   Time is in seconds and the frame index is `Math.floor(t * fps)`.
-  The viewer supplies current control values in `state`. The CLI supplies
-  the declared defaults on every frame. Without controls, `state` is empty.
+  The viewer supplies current control values in `state`. The CLI uses
+  the defaults unless overridden with `--set`. Without controls, `state` is empty.
 - Each optional control needs a name matching `[a-z][A-Za-z0-9]*`, a label
   and a default. A `toggle` takes a boolean and yields 0 to 1. A `number`
-  requires `min` and `max` and accepts `step`. A `choice` takes string
-  `options` and a matching default string, and yields a zero-based index.
+  requires `min` and `max` and accepts `step`. A `color` opens a color picker.
+  Give it a `#rrggbb` default. Its value in `state` is an sRGB integer
+  from `0x000000` to `0xffffff` for use with `THREE.Color.setHex()`.
+  A `choice` takes string `options` and a matching default string. It yields
+  a zero-based index.
   To show color buttons for a non-camera choice, set `swatches` to one
   `#rrggbb` string per option in the same order. Without it, choices use
   text buttons or a menu.

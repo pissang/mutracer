@@ -23,9 +23,10 @@ Set `output.duration` in seconds to render video; without it the shot is a
 still at `t = 0`. The CLI validates optional
 [`controls`](../docs/sketches.md#options) and passes their defaults in
 `state` on every frame. Override them with `--set NAME=VALUE`, repeated as
-needed: `true` or `false` for a toggle, a number, or a choice's option, as in
-`--set view=Panorama`. It skips `behavior`. Assign properties from time,
-frame index or control values. The CLI checks that revisiting a time produces the
+needed. Use `true` or `false` for a toggle, a number for a slider, `#rrggbb`
+for a color, or an option name for a choice such as `--set view=Panorama`.
+The CLI skips `behavior`. Assign properties from time, frame index or
+control values. The CLI checks that revisiting a time produces the
 same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`
 with a MuTracer or Three.js camera.

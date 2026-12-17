@@ -9,10 +9,15 @@ type Transition = { duration: number; ease?: keyof typeof easing };
 type Control = { label: string; icon?: string } & (
   | { type: 'toggle'; default: boolean; transition?: Transition }
   | { type: 'number'; default: number; min: number; max: number; step?: number; transition?: Transition }
+  | { type: 'color'; default: string }
   | { type: 'choice'; default: string; options: string[]; camera?: boolean; swatches?: string[] }
 );
 export type Controls = Record<string, Control>;
 export type Values = Record<string, number>;
+
+export function parseSketchColor(text: string) {
+  return typeof text === 'string' && /^#[0-9a-f]{6}$/i.test(text) ? Number.parseInt(text.slice(1), 16) : NaN;
+}
 
 export function sketchControlDefaults(fields: Controls = {}) {
   const state: Values = Object.create(null);
@@ -26,7 +31,7 @@ export function sketchControlDefaults(fields: Controls = {}) {
       if (!Array.isArray(c.options) || !c.options.every(x => typeof x === 'string' && x.trim()) ||
           !c.options.includes(c.default) || new Set(c.options).size !== c.options.length) invalid();
       if (c.swatches !== undefined && (c.camera || !Array.isArray(c.swatches) ||
-          c.swatches.length !== c.options.length || !c.swatches.every(x => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x)))) invalid();
+          c.swatches.length !== c.options.length || !c.swatches.every(x => Number.isFinite(parseSketchColor(x))))) invalid();
       if (c.camera) {
         if (camera) invalid();
         camera = name;
@@ -35,6 +40,12 @@ export function sketchControlDefaults(fields: Controls = {}) {
       state[name] = c.options.indexOf(c.default);
     } else {
       if ('camera' in c) invalid();
+      if (c.type === 'color') {
+        const color = parseSketchColor(c.default);
+        if (!Number.isFinite(color) || 'transition' in c) invalid();
+        state[name] = color;
+        continue;
+      }
       if (c.type === 'toggle') {
         if (typeof c.default !== 'boolean') invalid();
       } else if (
@@ -50,7 +61,7 @@ export function sketchControlDefaults(fields: Controls = {}) {
 
 /**
  * Control values with `name=value` assignments applied over the defaults:
- * `true` or `false` for a toggle, a number within range, or a choice's option.
+ * `true` or `false` for a toggle, a number within range, a #rrggbb color, or a choice's option.
  */
 export function sketchControlValues(fields: Controls = {}, assignments: string[] = []) {
   const { state } = sketchControlDefaults(fields);
@@ -59,6 +70,7 @@ export function sketchControlValues(fields: Controls = {}, assignments: string[]
     const c = at > 0 && Object.hasOwn(fields, name) ? fields[name] : undefined;
     let value = NaN;
     if (c?.type === 'toggle') value = text === 'true' ? 1 : text === 'false' ? 0 : NaN;
+    else if (c?.type === 'color') value = parseSketchColor(text);
     else if (c?.type === 'choice') value = c.options.includes(text) ? c.options.indexOf(text) : NaN;
     else if (c?.type === 'number' && text.trim()) value = Number(text);
     if (!Number.isFinite(value) || c?.type === 'number' && (value < c.min || value > c.max))

@@ -24,8 +24,9 @@ export class SketchControls {
   set = (name: string, value: number | boolean) => {
     const c = this.fields[name], to = Number(value), from = this.state[name];
     if (from === undefined || !Number.isFinite(to) || (c.type === 'choice' ? !Object.hasOwn(c.options, to) :
+        c.type === 'color' ? !Number.isInteger(to) || to < 0 || to > 0xffffff :
         c.type === 'toggle' ? to !== 0 && to !== 1 : to < c.min || to > c.max)) throw new Error(`Invalid value for ${name}`);
-    const transition = c.type !== 'choice' && c.transition;
+    const transition = 'transition' in c && c.transition;
     this.tweens.delete(name);
     if (transition && transition.duration && from !== to) {
       const fraction = Math.abs(to - from) / (c.type === 'number' ? c.max - c.min : 1);

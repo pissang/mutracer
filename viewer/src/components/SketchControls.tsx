@@ -3,6 +3,7 @@ import {
   Car, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock, DoorOpen, Droplet, Fan, Flame, Lamp, Laptop, Lightbulb,
   Monitor, Moon, Music, Play, Power, Sparkles, Sun, Wind, type LucideIcon
 } from 'lucide-react';
+import { parseSketchColor } from '../../../src/util/sketchControls';
 import { setUi, useViewer } from '../store';
 import { sketchUi } from '../engine/sketchModule';
 
@@ -53,6 +54,15 @@ export function SketchControls() {
             onClick={() => set(Number(!value))}><Icon size={17} /></button>
           : <button key={key} className="sk-toggle" role="switch" aria-checked={!!value} onClick={() => set(Number(!value))}>
             {Icon && <Icon size={16} />}<span>{c.label}</span><i /></button>;
+        if (c.type === 'color') {
+          const color = '#' + value.toString(16).padStart(6, '0');
+          return <label key={key} className="sk-color" title={c.label}>
+            <i><span style={{ backgroundColor: color }} /></i>
+            {!bar && c.label}
+            <input type="color" aria-label={c.label} value={color}
+              onChange={e => set(parseSketchColor(e.currentTarget.value))} />
+          </label>;
+        }
         if (c.type === 'number') return <label key={key} className="sk-number">
           <span>{Icon && <Icon size={16} />}{c.label}{!bar && <output>{formatNumber(value)}</output>}</span>
           <input type="range" min={c.min} max={c.max} step={c.step ?? 'any'} value={value}
