@@ -34,6 +34,8 @@ export interface ModelPreset {
   /** Render choices applied on a fresh load or Reset all. */
   renderSettings?: Partial<PresetRenderSettings>;
   category?: 'research';
+  /** Builds through a browser-only runtime; the native viewer leaves it out. */
+  webOnly?: boolean;
 }
 
 export const MODEL_PRESETS: ModelPreset[] = [...PUBLIC_MODEL_PRESETS, ...RESEARCH_MODEL_PRESETS]
