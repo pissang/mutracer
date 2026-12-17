@@ -9,7 +9,7 @@ type Transition = { duration: number; ease?: keyof typeof easing };
 type Control = { label: string; icon?: string } & (
   | { type: 'toggle'; default: boolean; transition?: Transition }
   | { type: 'number'; default: number; min: number; max: number; step?: number; transition?: Transition }
-  | { type: 'choice'; default: string; options: string[]; camera?: boolean }
+  | { type: 'choice'; default: string; options: string[]; camera?: boolean; swatches?: string[] }
 );
 export type Controls = Record<string, Control>;
 export type Values = Record<string, number>;
@@ -25,6 +25,8 @@ export function sketchControlDefaults(fields: Controls = {}) {
       if (c.camera !== undefined && typeof c.camera !== 'boolean') invalid();
       if (!Array.isArray(c.options) || !c.options.every(x => typeof x === 'string' && x.trim()) ||
           !c.options.includes(c.default) || new Set(c.options).size !== c.options.length) invalid();
+      if (c.swatches !== undefined && (c.camera || !Array.isArray(c.swatches) ||
+          c.swatches.length !== c.options.length || !c.swatches.every(x => typeof x === 'string' && /^#[0-9a-f]{6}$/i.test(x)))) invalid();
       if (c.camera) {
         if (camera) invalid();
         camera = name;

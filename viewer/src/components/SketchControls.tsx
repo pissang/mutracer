@@ -61,7 +61,11 @@ export function SketchControls() {
         </label>;
         return <div key={key} className="sk-choice" role="group" aria-label={c.label}>
           {!bar && <span>{c.label}</span>}
-          {c.options.length <= 4
+          {c.swatches
+            ? <div className="sk-swatches">{c.swatches.map((color, i) =>
+              <button key={c.options[i]} aria-label={c.options[i]} title={c.options[i]} aria-pressed={i === value}
+                onClick={() => set(i)}><span style={{ backgroundColor: color }} /></button>)}</div>
+            : c.options.length <= 4
             ? <div className="sk-segments">{c.options.map((x, i) =>
               <button key={x} aria-pressed={i === value} onClick={() => set(i)}>{x}</button>)}</div>
             : <select aria-label={c.label} value={value} onChange={e => set(Number(e.target.value))}>

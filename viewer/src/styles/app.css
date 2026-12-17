@@ -1124,6 +1124,14 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 :is(.sk-number input, .sk-timeline)::-moz-range-thumb { width: 16px; height: 16px; border: 0; border-radius: 8px; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / 0.3); }
 .sk-choice { display: flex; flex-direction: column; gap: 6px; }
 .sk-choice select { height: 32px; padding: 0 10px; border-radius: 10px; background: var(--sk-field); }
+.sk-swatches { display: flex; flex-wrap: wrap; }
+.sk-swatches button { display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border-radius: 50%; background: none; }
+.sk-swatches span {
+  width: 24px; height: 24px; border-radius: 50%; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.28), 0 1px 3px rgb(0 0 0 / 0.18);
+  outline: 2px solid transparent; outline-offset: 2px; transition: outline-color 120ms ease;
+}
+.sk-swatches button:hover span { outline-color: var(--sk-muted); }
+.sk-swatches button[aria-pressed=true] span { outline-color: var(--sk-text); }
 .sk-segments { display: flex; gap: 2px; padding: 2px; border-radius: 10px; background: var(--sk-fill); }
 .sk-segments button { flex: 1; height: 28px; padding: 0 10px; border-radius: 8px; background: none; white-space: nowrap; }
 .sk-segments button[aria-pressed=true] { background: var(--sk-accent); color: var(--sk-on-accent); }
@@ -1139,6 +1147,11 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .sketch-controls[data-layout=bar] .sk-number { flex-direction: row; align-items: center; gap: 8px; padding: 0 8px; }
 .sketch-controls[data-layout=bar] .sk-number input { width: 96px; }
 .sketch-controls[data-layout=bar] .sk-choice { flex-direction: row; }
+@container (max-width: 460px) {
+  .sketch-controls[data-layout=bar]:has(.sk-swatches) { flex-wrap: wrap; justify-content: center; border-radius: 22px; }
+  .sketch-controls[data-layout=bar]:has(.sk-swatches) .sk-sep { display: none; }
+  .sketch-controls[data-layout=bar] .sk-choice:has(.sk-swatches) { order: 1; flex-basis: 100%; justify-content: center; }
+}
 .sk-sep { width: 1px; height: 26px; margin: 0 4px; background: var(--sk-line); }
 .sk-name { padding: 0 6px 0 10px; font-weight: 600; }
 .sk-round { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 18px; background: var(--sk-fill); color: var(--sk-muted); transition: background 160ms ease, box-shadow 160ms ease; }
