@@ -71,6 +71,9 @@ export function frame({ scene, t, state }) {
   and a default. A `toggle` takes a boolean and yields 0 to 1. A `number`
   requires `min` and `max` and accepts `step`. A `choice` takes string
   `options` and a matching default string, and yields a zero-based index.
+  To show color buttons for a non-camera choice, set `swatches` to one
+  `#rrggbb` string per option in the same order. Without it, choices use
+  text buttons or a menu.
   Mark at most one choice with `camera: true` to make its options the views of
   the controls overlay. Without one, the bottom bar offers the sketch camera
   and orbiting. A control may name an `icon`: `car`, `clock`,

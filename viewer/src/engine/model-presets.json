@@ -62,6 +62,18 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/aperture"
   },
   {
+    "id": "headphones",
+    "name": "Headphones",
+    "tag": "Studio finishes",
+    "url": "headphones/headphones.mjs",
+    "format": "sketch",
+    "webOnly": true,
+    "thumbnail": "headphones/thumbnail.webp",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/headphones"
+  },
+  {
     "id": "material-shapes",
     "name": "Material shapes",
     "tag": "Material test",

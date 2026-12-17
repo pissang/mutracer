@@ -116,6 +116,17 @@ describe('sketch loading', () => {
 });
 
 describe('sketch interaction', () => {
+  it('keeps swatches aligned with named choices and their numeric state', () => {
+    const finish = { ...choice, camera: false, swatches: ['#ba1234', '#EEEEDD'] };
+    const controls = new SketchControls({ finish });
+    expect(controls.state.finish).toBe(1);
+    controls.set('finish', 0);
+    expect(controls.state.finish).toBe(0);
+    for (const swatches of [['#ba1234'], ['#ba1234', 'invalid']])
+      expect(() => new SketchControls({ finish: { ...finish, swatches } })).toThrow();
+    expect(() => new SketchControls({ view: { ...choice, swatches: finish.swatches } })).toThrow();
+  });
+
   it('validates names, ranges and camera choices', () => {
     expect(() => new SketchControls({ 'bad-name': lamp })).toThrow();
     expect(() => new SketchControls({ a: choice, b: choice })).toThrow();
