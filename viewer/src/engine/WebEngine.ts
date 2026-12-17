@@ -125,6 +125,8 @@ export class WebEngine implements ViewerEngine {
   private readonly studioAmbient = new Environment(createStudioAmbient());
   private readonly studioRig = new THREE.Group();
   private readonly nativeKey = new THREE.DirectionalLight();
+  /** Lights the viewer adds; they move into a sketch's own scene while it is loaded. */
+  private get viewerLights(): THREE.Object3D[] { return this.host.isNative ? [this.studioRig, this.nativeKey] : [this.studioRig]; }
   private sync: THREESync;
   private model: LoadedModel | null = null;
   private modelController?: AbortController;
@@ -225,6 +227,7 @@ export class WebEngine implements ViewerEngine {
     this.studioRig.name = 'Studio lights';
     this.studioRig.userData[VIEWER_OWNED] = true;
     this.scene.add(this.studioRig);
+    this.nativeKey.userData[VIEWER_OWNED] = true;
     if (this.host.isNative) { this.nativeKey.name = 'Key light'; this.scene.add(this.nativeKey); }
     this.scene.environment = this.environment.texture;
     const groundMaterial = new THREE.MeshStandardMaterial({ color: 0x808080, roughness: 1 });
@@ -628,7 +631,7 @@ export class WebEngine implements ViewerEngine {
       sketchLens: 'sketch' } });
     this.pull = null;
     // Studio lights join a sketch's own scene, which the renderer reads.
-    if (model.sketch) model.sketch.scene.add(this.studioRig);
+    if (model.sketch) model.sketch.scene.add(...this.viewerLights);
     else this.requestAutofocus();
     this.applyStudioRig();
     this.applyBackground();
@@ -753,7 +756,7 @@ export class WebEngine implements ViewerEngine {
     this.mixer = null;
     this.action = null;
     this.modelGroup.remove(this.model.root);
-    if (this.model.sketch) this.scene.add(this.studioRig);
+    if (this.model.sketch) this.scene.add(...this.viewerLights);
     this.sketchLook = null;
     disposeScene(this.model.root);
     this.model.revoke();

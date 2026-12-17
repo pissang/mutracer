@@ -19,6 +19,8 @@ export function EnvironmentPanel() {
   const envLoading = useViewer((state) => state.envLoading);
   const modelRadius = useViewer((state) => state.modelRadius);
   const modelLighting = useViewer((state) => state.modelLighting);
+  // A sketch has its own ground; the viewer's shadow catcher is not in its scene.
+  const sketch = useViewer((state) => state.animation?.kind === 'sketch');
   const grounded = autoGroundedSkybox(modelRadius, s.groundedHeight);
   const groundedAuto = s.groundedHeight === null && s.groundedRadius === null;
   const loadingFraction = envLoading?.total ? envLoading.loaded / envLoading.total : 0;
@@ -148,7 +150,7 @@ export function EnvironmentPanel() {
         {background === 'transparent' && <Hint>The {studio ? 'studio' : 'environment'} still lights the scene. Exported PNGs keep the alpha channel.</Hint>}
       </Section>
 
-      <Section
+      {!sketch && <Section
         title="Ground shadow"
         icon={<Square size={14} />}
         actions={<Switch label="Ground shadow" checked={s.groundShadow} onChange={(v) => setSettings({ groundShadow: v })} />}
@@ -159,7 +161,7 @@ export function EnvironmentPanel() {
             <Hint>A shadow-catcher plane under the model. Pair it with a transparent background for product shots.</Hint>
           </>
         )}
-      </Section>
+      </Section>}
     </>
   );
 }

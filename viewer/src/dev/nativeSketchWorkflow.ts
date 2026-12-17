@@ -1,6 +1,6 @@
 import { loaders, setupSketch } from '../engine/sketchModule';
 import type { WebEngine } from '../engine/WebEngine';
-import { setSettings, useViewer } from '../store';
+import { setSettings, useViewer, type TreeNode } from '../store';
 
 const state = useViewer.getState;
 
@@ -32,6 +32,7 @@ export async function checkSketches(engine: WebEngine, capture: (label: string) 
   click('Desk lamp');
   await waitFor(() => still.controls!.state.lamp === 0);
   await capture('lamp-off');
+  await checkEdits(engine, capture);
   click('Next view');
   await waitFor(() => state().settings.cameraIndex === 1);
   await capture('right');
@@ -54,6 +55,53 @@ export async function checkSketches(engine: WebEngine, capture: (label: string) 
     await capture(id + '-seek');
   }
   await checkHit(engine, capture);
+}
+
+const findLight = (nodes: TreeNode[]): string | undefined => {
+  for (const node of nodes) {
+    if (node.kind === 'light') return node.id;
+    const found = findLight(node.children);
+    if (found) return found;
+  }
+};
+
+/** Viewer edits stay over the values the script sets; Night Desk's lamp control rewrites every light. */
+async function checkEdits(engine: WebEngine, capture: (label: string) => Promise<void>) {
+  const light = findLight(state().tree);
+  if (!light) throw Error('Night Desk has no light');
+  engine.select(light);
+  const own = state().light?.intensity;
+  if (!own) throw Error('Light not selected');
+  engine.setLightValues(light, { intensity: 0 });
+  const lamp = () => state().animation!.controls!.state.lamp;
+  for (const value of [1, 0]) {
+    click('Desk lamp');
+    await waitFor(() => lamp() === value);
+  }
+  engine.select(light);
+  if (state().light?.intensity !== 0) throw Error('Light edit replaced by the sketch');
+  await capture('light-edit');
+  engine.resetLight(light);
+  if (state().light?.intensity !== own) throw Error('Light reset failed');
+
+  const lights = () => engine.engine.scene?.lights.length ?? 0;
+  const before = lights();
+  setSettings({ lighting: 'studio' });
+  await waitFor(() => lights() > before);
+  await capture('studio');
+  setSettings({ lighting: 'environment', envId: 'model' });
+  await waitFor(() => lights() === before);
+  setSettings({ nativeKeyEnabled: true });
+  await waitFor(() => lights() === before + 1);
+  setSettings({ nativeKeyEnabled: false });
+  await waitFor(() => lights() === before);
+
+  engine.setSketchLens('custom');
+  setSettings({ fStop: 2 });
+  await waitFor(() => engine.engine.camera?.fStop === 2);
+  await capture('custom-lens');
+  engine.setSketchLens('sketch');
+  await waitFor(() => engine.engine.camera?.fStop === 0);
 }
 
 // No catalog example currently exports behavior. Exercise the split-window
