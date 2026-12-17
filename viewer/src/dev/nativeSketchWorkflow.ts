@@ -57,26 +57,26 @@ export async function checkSketches(engine: WebEngine, capture: (label: string) 
   await checkHit(engine, capture);
 }
 
-const findLight = (nodes: TreeNode[]): string | undefined => {
-  for (const node of nodes) {
-    if (node.kind === 'light') return node.id;
-    const found = findLight(node.children);
-    if (found) return found;
-  }
-};
+const lightIds = (nodes: TreeNode[]): string[] =>
+  nodes.flatMap(node => [...node.kind === 'light' ? [node.id] : [], ...lightIds(node.children)]);
 
-/** Viewer edits stay over the values the script sets; Night Desk's lamp control rewrites every light. */
+/** Viewer edits stay over the values the script sets. */
 async function checkEdits(engine: WebEngine, capture: (label: string) => Promise<void>) {
-  const light = findLight(state().tree);
-  if (!light) throw Error('Night Desk has no light');
+  // The lamp is off at this point; edit a light that is on.
+  const light = lightIds(state().tree).find(id => {
+    engine.select(id);
+    if (!state().light) throw Error('Light not selected');
+    return state().light!.intensity > 0;
+  });
+  if (!light) throw Error('Night Desk has no lit light');
   engine.select(light);
-  const own = state().light?.intensity;
-  if (!own) throw Error('Light not selected');
+  const own = state().light!.intensity;
   engine.setLightValues(light, { intensity: 0 });
-  const lamp = () => state().animation!.controls!.state.lamp;
-  for (const value of [1, 0]) {
-    click('Desk lamp');
-    await waitFor(() => lamp() === value);
+  // Room lights rewrites the room lights' intensity on every evaluation.
+  const room = () => state().animation!.controls!.state.roomLights;
+  for (const value of [0, 1]) {
+    click('Room lights');
+    await waitFor(() => room() === value);
   }
   engine.select(light);
   if (state().light?.intensity !== 0) throw Error('Light edit replaced by the sketch');
