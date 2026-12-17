@@ -1,9 +1,10 @@
 {
   "sourceTemplate": "https://raw.githubusercontent.com/pissang/mutracer-assets/{revision}/sources/",
-  "revision": "44fe957803309090a74f0fbab6e5dae337cd3bec",
+  "revision": "d623875d792b2963d19b3c4d9e06d0c6076e388c",
   "modules": [
     "clocktower/clocktower.mjs",
     "night-desk/night-desk.mjs",
-    "velocity/velocity.mjs"
+    "velocity/velocity.mjs",
+    "aperture/aperture.mjs"
   ]
 }
