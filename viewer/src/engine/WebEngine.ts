@@ -1,3 +1,5 @@
+import { describeModel } from './describeModel';
+import { disposeScene } from './disposeScene';
 import { applyLens, createMaterialXBinding } from '../../../src/util/shot';
 import { loadSketchModule, advanceTimeline, type SketchRuntime } from './sketchModule';
 import {createRenderEngine,createRender,createRenderLoop} from './renderRuntime';
@@ -513,6 +515,7 @@ export class WebEngine implements ViewerEngine {
     const edits = restored && token === this.loadToken ? await readPendingEdits(id) : null;
     if (token !== this.loadToken) {
       model.revoke();
+      if (model.sketch) disposeScene(model.root);
       return false;
     }
     model.name = name;
@@ -643,26 +646,34 @@ export class WebEngine implements ViewerEngine {
     this.sync = this.createSync();
     if (!this.temporalActive) { this.loop.addSync(this.sync); this.loop.removeSync(this.viewSync); this.loop.addSync(this.viewSync); }
     this.resetView();
-    const tree = [this.buildTree(root, model.name)];
-    let triangles = 0;
-    let meshes = 0;
-    root.traverse((o) => {
-      if ((o as THREE.Mesh).isMesh) { meshes++; triangles += triangleCount(o as THREE.Mesh); }
-    });
-    const materialIds = new Set<string>();
-    root.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) for (const m of toArray(mesh.material)) materialIds.add(m.uuid);
-    });
     set({
-      tree,
-      sceneInfo: { meshes, triangles, materials: materialIds.size },
+      ...describeModel(model),
       cameras: model.sketch?.controls.cameras ?? this.modelCameras.map((c, i) => c.name || `Camera ${i + 1}`),
       modelLighting: model.lighting ? { available: model.lighting.available, warnings: model.lighting.warnings } : null,
       selection: { objectId: null, materialId: null },
       material: null,
       selectionRect: null
     });
+    sketch?.updates?.(error => {
+      if (this.model !== model) return;
+      if (error) return showToast(`Incomplete sketch: ${error.message}`, 'error');
+      this.refreshSketch(model);
+    });
+  }
+
+  private refreshSketch(model: LoadedModel) {
+    // The next render tick runs THREESync and prepares changed static geometry.
+    // Keep the current sync, accumulation, camera and edits for unchanged objects.
+    const root = model.root;
+    root.updateMatrixWorld(true);
+    this.materials.register(root);
+    set(describeModel(model));
+    const { objectId, materialId } = get().selection;
+    if (!objectId) return;
+    const selected = root.getObjectByProperty('uuid', objectId) as THREE.Mesh | undefined;
+    if (!selected) this.select(null);
+    else if (materialId && selected.isMesh && !toArray(selected.material).some(m => m.uuid === materialId))
+      this.select(objectId, null);
   }
 
   /** Uses the curated view, the first authored camera, or an automatic frame. */
@@ -727,20 +738,7 @@ export class WebEngine implements ViewerEngine {
     this.mixer = null;
     this.action = null;
     this.modelGroup.remove(this.model.root);
-    const disposed = new Set<unknown>();
-    this.model.root.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (!mesh.isMesh) return;
-      mesh.geometry.dispose();
-      for (const material of toArray(mesh.material)) {
-        if (disposed.has(material)) continue;
-        disposed.add(material);
-        for (const value of Object.values(material)) {
-          if ((value as THREE.Texture)?.isTexture) (value as THREE.Texture).dispose();
-        }
-        material.dispose();
-      }
-    });
+    disposeScene(this.model.root);
     this.model.revoke();
     this.model = null;
     this.materials.setModel(null, null);
@@ -1735,25 +1733,6 @@ export class WebEngine implements ViewerEngine {
     set({ tree: update(get().tree) });
   }
 
-  private buildTree(object: THREE.Object3D, name?: string): TreeNode {
-    const mesh = object as THREE.Mesh;
-    const kind: TreeNode['kind'] = mesh.isMesh ? 'mesh' : (object as THREE.Light).isLight ? 'light'
-      : (object as THREE.Camera).isCamera ? 'camera' : 'group';
-    return {
-      id: object.uuid,
-      name: name ?? (object.name || defaultName(kind)),
-      kind,
-      visible: object.visible,
-      triangles: mesh.isMesh ? triangleCount(mesh) : 0,
-      materials: mesh.isMesh ? toArray(mesh.material).map((m) => ({
-        id: m.uuid,
-        name: m.name || 'Material',
-        color: (m as THREE.MeshStandardMaterial).color ? '#' + (m as THREE.MeshStandardMaterial).color.getHexString() : '#888'
-      })) : [],
-      children: object.children.filter((child) => !child.userData.mutracerMetadataLightTarget).map((child) => this.buildTree(child))
-    };
-  }
-
   /**
    * Outlines the material drop target, or else the selection. Any edit that
    * restarts the render hides the outline until edits settle; the box marks
@@ -2430,22 +2409,11 @@ function isVisible(object: THREE.Object3D) {
   return true;
 }
 
-function triangleCount(mesh: THREE.Mesh) {
-  const geometry = mesh.geometry;
-  const retained=hostThreeGeometries.get(geometry);
-  if(retained)return Math.floor(retained.reference.indices/3);
-  return Math.floor((geometry.index ? geometry.index.count : geometry.getAttribute('position')?.count ?? 0) / 3);
-}
-
 /** "ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, …)" -> "Apple M3 Max". */
 function shortAdapterName(name: string) {
   const renderer = /Renderer: ([^,)]+)/.exec(name)?.[1];
   const angle = /^ANGLE \(([^,]+), ([^,(]+)/.exec(name);
   return (renderer ?? angle?.[2] ?? name).trim();
-}
-
-function defaultName(kind: TreeNode['kind']) {
-  return kind === 'mesh' ? 'Mesh' : kind === 'light' ? 'Light' : kind === 'camera' ? 'Camera' : 'Group';
 }
 
 /** Sets the frame aspect, keeping an orthographic camera's height and center. */
