@@ -107,6 +107,10 @@ of stopping for confirmation.
 - Use Three.js `GLTFLoader` with `THREESync` in examples and comparisons.
 - Keep examples small: procedural or CC0 assets only, no large models.
 - Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
+- Keep GPL and other copyleft code out of the library, CLI, native SDK,
+  viewer and examples, and out of package dependencies. Modeling runtimes
+  under the GPL, such as Sculta, live in separate repositories and exchange
+  only data with MuTracer. `tests/unit/codeRules.test.ts` checks this.
 - Code adapted from another project needs a compatible license, a source
   comment, an entry in `THIRD_PARTY_NOTICES.md` and the license text in
   `LICENSES/`. Do not copy code from sources whose license does not allow

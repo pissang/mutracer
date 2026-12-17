@@ -234,4 +234,16 @@ describe('code structure rules (AGENTS.md)', () => {
     expect(count, 'Test through public APIs or an injected seam (AGENTS.md, Code structure rules).').toBeLessThanOrEqual(MAX_PRIVATE_FIELD_ASSIGNMENTS);
     expect(count, `Lower MAX_PRIVATE_FIELD_ASSIGNMENTS to ${count}.`).toBe(MAX_PRIVATE_FIELD_ASSIGNMENTS);
   });
+
+  it('keeps GPL code and modeling runtimes out of the repository and package dependencies', () => {
+    const sources = ['.ts', '.tsx', '.js', '.mjs', '.rs', '.json', '.html', '.toml', '.c', '.h', '.py']
+      .flatMap(extension => ['src', 'viewer', 'native', 'examples'].flatMap(dir => list(dir, extension)));
+    const references = sources.filter(file => /sculta|sketch-runtime/i.test(read(file)));
+    expect(references, 'Load GPL modeling runtimes from separate repositories (AGENTS.md, Rules).').toEqual([]);
+    const manifest = JSON.parse(read('package.json')) as Record<string, Record<string, string> | undefined>;
+    const copyleft = Object.keys({...manifest.dependencies, ...manifest.peerDependencies})
+      .map(name => `${name}: ${(JSON.parse(read(`node_modules/${name}/package.json`)) as {license?: string}).license}`)
+      .filter(entry => /GPL/i.test(entry));
+    expect(copyleft, 'Package dependencies must use permissive licenses.').toEqual([]);
+  });
 });
