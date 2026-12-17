@@ -53,6 +53,8 @@ export interface SketchRuntime extends SketchScene {
   controls: SketchControls;
   /** Returns true when the module may have changed the camera projection. */
   evaluate(t: number, dt?: number): boolean;
+  /** Makes the next evaluation run the module's frame again. */
+  invalidate(): void;
 }
 
 export function validateSketch({ setup, frame, output }: SketchModule) {
@@ -164,7 +166,8 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
       else if (!signal.aborted) listener = notify;
     };
     return {
-      name, root: sketch.scene, animations: [], sketch,
+      // The sketch's own lights and environment are its scene lighting.
+      name, root: sketch.scene, animations: [], sketch, lighting: { available: true, environment: null, warnings: [] },
       revoke() { listener = undefined; controller.abort(); sketch.controls.notify = undefined; }
     };
   } catch (error) {
@@ -202,7 +205,8 @@ async function initializeSketch(module: SketchModule, load: ReturnType<typeof lo
       previous = t;
       behavior.advance(dt, dirty);
       return changed;
-    }
+    },
+    invalidate() { previous = NaN; }
   };
   sketch.evaluate(0);
   validateSketchVolumes(scene);

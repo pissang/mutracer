@@ -64,7 +64,7 @@ it('keeps render and pick projections at the viewport aspect after a sketch rewr
       camera.updateProjectionMatrix();
     }
   }, 'test', loaders('https://example.org/', new AbortController().signal));
-  const viewer = adapter({ model, canvas: { clientWidth: 900, clientHeight: 300 } });
+  const viewer = adapter({ model, canvas: { clientWidth: 900, clientHeight: 300 }, lights: { reapply: () => {} } });
   const { animation } = useViewer.getState();
   try {
     useViewer.setState({ animation: { kind: 'sketch', clips: [], clip: 0, time: 0, duration: 2, speed: 1, loop: true, playing: false } });

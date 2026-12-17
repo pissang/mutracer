@@ -2,6 +2,8 @@ import { describeModel } from './describeModel';
 import { disposeScene } from './disposeScene';
 import { applyLens, createMaterialXBinding } from '../../../src/util/shot';
 import { loadSketchModule, advanceTimeline, type SketchRuntime } from './sketchModule';
+import { SketchLook, VIEWER_OWNED } from './sketchLook';
+import { LightEditor, type LightValues } from './lightEditor';
 import {createRenderEngine,createRender,createRenderLoop} from './renderRuntime';
 import {createViewerHostAdapter, type ViewerHostAdapter} from './viewerHostAdapter';
 import {ViewerBvhCache} from './bvhCache';
@@ -118,6 +120,8 @@ export class WebEngine implements ViewerEngine {
   private readonly sky = new ProceduralSky({ time: get().settings.skyTime });
   private readonly environment = new Environment({ data: new Float32Array([0, 0, 0, 1]), width: 1, height: 1 });
   private modelEnvironment: Environment | null = null;
+  /** The sketch's own environment and background while the viewer's lighting replaces them. */
+  private sketchLook: SketchLook | null = null;
   private readonly studioAmbient = new Environment(createStudioAmbient());
   private readonly studioRig = new THREE.Group();
   private readonly nativeKey = new THREE.DirectionalLight();
@@ -128,6 +132,12 @@ export class WebEngine implements ViewerEngine {
   /** Objects hidden in the loaded file, restored by {@link resetAll}. */
   private hiddenAtLoad = new Set<string>();
   private polyHavenPicks = 0;
+  private readonly lights = new LightEditor((id, restored) => {
+    if (get().light?.id === id) set({ light: this.lights.describe(id) });
+    // A sketch sets the lights it drives again.
+    const sketch = this.model?.sketch;
+    if (restored && sketch) { sketch.invalidate(); this.evaluateSketch(sketch, get().animation?.time ?? 0); }
+  });
   private readonly materials = new MaterialEditor((materialId) => {
     // Show the material an undo or redo changed.
     if (get().selection.materialId === materialId) return;
@@ -213,6 +223,7 @@ export class WebEngine implements ViewerEngine {
 
     this.scene.add(this.modelGroup);
     this.studioRig.name = 'Studio lights';
+    this.studioRig.userData[VIEWER_OWNED] = true;
     this.scene.add(this.studioRig);
     if (this.host.isNative) { this.nativeKey.name = 'Key light'; this.scene.add(this.nativeKey); }
     this.scene.environment = this.environment.texture;
@@ -598,6 +609,7 @@ export class WebEngine implements ViewerEngine {
     });
     const root = model.root;
     this.materials.setModel(root, edits);
+    this.lights.setModel(root);
     // Stand the model on the ground at the origin; keep its units.
     if (!model.sketch) {
       if (model.groundOffset) root.position.sub(new THREE.Vector3(...model.groundOffset));
@@ -612,13 +624,13 @@ export class WebEngine implements ViewerEngine {
     const radius = Math.max(bounds.getBoundingSphere(new THREE.Sphere()).radius, 1e-3);
     this.ground.scale.setScalar(radius * 12);
     const extent = bounds.getSize(new THREE.Vector3());
-    set({ modelRadius: radius, lens: { ...get().lens, guessedMetersPerUnit: guessMetersPerUnit(Math.max(extent.x, extent.y, extent.z)) } });
+    set({ modelRadius: radius, lens: { ...get().lens, guessedMetersPerUnit: guessMetersPerUnit(Math.max(extent.x, extent.y, extent.z)), sketchLens: 'sketch' } });
     this.pull = null;
-    if (!model.sketch) {
-      this.requestAutofocus();
-      this.applyStudioRig();
-      this.applyBackground();
-    }
+    // Studio lights join a sketch's own scene, which the renderer reads.
+    if (model.sketch) model.sketch.scene.add(this.studioRig);
+    else this.requestAutofocus();
+    this.applyStudioRig();
+    this.applyBackground();
 
     const sketch = model.sketch;
     this.modelCameras = sketch ? sketch.controls.cameras.map(() => sketch.camera) : [];
@@ -652,6 +664,7 @@ export class WebEngine implements ViewerEngine {
       modelLighting: model.lighting ? { available: model.lighting.available, warnings: model.lighting.warnings } : null,
       selection: { objectId: null, materialId: null },
       material: null,
+      light: null,
       selectionRect: null
     });
     sketch?.updates?.(error => {
@@ -711,6 +724,7 @@ export class WebEngine implements ViewerEngine {
       const patch = presetSettings(preset?.id ?? null, preset?.category === 'research', false, DEFAULT_SETTINGS, {}, preset?.renderSettings);
       if (patch) setSettings(patch);
       this.materials.resetAll();
+      this.lights.resetAll();
       this.resetVisibility();
     });
     this.resetView();
@@ -738,10 +752,13 @@ export class WebEngine implements ViewerEngine {
     this.mixer = null;
     this.action = null;
     this.modelGroup.remove(this.model.root);
+    if (this.model.sketch) this.scene.add(this.studioRig);
+    this.sketchLook = null;
     disposeScene(this.model.root);
     this.model.revoke();
     this.model = null;
     this.materials.setModel(null, null);
+    this.lights.setModel(null);
   }
 
   private createSync() {
@@ -753,7 +770,7 @@ export class WebEngine implements ViewerEngine {
     const bind = sketch && createMaterialXBinding();
     const sync = new THREESync(this.engine, {
       scene: sketch?.scene ?? this.scene, get camera() {return owner.activeCamera();}, controls: this.controls,
-      get environment() { return !sketch && owner.settings.lighting !== 'studio' && owner.settings.envId === 'sky' ? owner.sky : undefined; },
+      get environment() { return owner.settings.lighting !== 'studio' && owner.settings.envId === 'sky' ? owner.sky : undefined; },
       get updateControls() {return !owner.exporting && owner.settings.cameraIndex < 0;},
       convertMaterial: source => hostMaterials.get(source),
       onMeshConverted: (mesh, source, group) => {
@@ -848,25 +865,53 @@ export class WebEngine implements ViewerEngine {
   private applyBackground() {
     const { background, backgroundColor, groundedHeight, groundedRadius, lighting } = this.settings;
     const studio = lighting === 'studio';
-    const environment = studio ? this.studioAmbient : this.settings.envId === 'model' && this.modelEnvironment ? this.modelEnvironment : this.environment;
-    const intensity = studio ? this.settings.studioAmbient : this.settings.envIntensity;
-    const rotation = studio ? 0 : this.settings.envRotation;
-    environment.apply(this.scene, intensity, rotation);
+    const sketch = this.model?.sketch;
+    const scene = sketch?.scene ?? this.scene;
+    // A sketch's scene lighting is its own environment, kept as authored.
+    const sketchLighting = !!sketch && !studio && this.settings.envId === 'model';
     this.studioRig.visible = studio;
-    this.scene.userData.mutracerHiddenBackground = background === 'transparent';
+    if (sketch) {
+      const { envIntensity, envRotation } = this.settings;
+      const ownBackground = sketchLighting && background === 'environment';
+      if (ownBackground && envIntensity === 1 && envRotation === 0) return this.restoreSketchLook(sketch);
+      this.sketchLook ??= new SketchLook(scene);
+      if (sketchLighting) {
+        // Intensity and rotation adjust the sketch's own environment and background.
+        if (ownBackground) this.sketchLook.restore(); else this.sketchLook.restoreEnvironment();
+        const turn = THREE.MathUtils.degToRad(envRotation);
+        scene.environmentIntensity *= envIntensity;
+        scene.environmentRotation.y += turn;
+        if (ownBackground) { scene.backgroundIntensity *= envIntensity; scene.backgroundRotation.y += turn; return; }
+      }
+    }
+    const environment = studio ? this.studioAmbient : this.settings.envId === 'model' && this.modelEnvironment ? this.modelEnvironment : this.environment;
+    const intensity = sketchLighting ? scene.environmentIntensity : studio ? this.settings.studioAmbient : this.settings.envIntensity;
+    const rotation = studio ? 0 : this.settings.envRotation;
+    if (!sketchLighting) environment.apply(scene, intensity, rotation);
+    scene.userData.mutracerHiddenBackground = background === 'transparent';
     // Projects the environment onto a ground disc and dome around the model.
     // The studio ambient is a plain gradient, so it is shown as a backdrop.
     const grounded = autoGroundedSkybox(get().modelRadius, groundedHeight);
-    this.scene.userData.mutracerGroundedSkybox = background === 'grounded' && !studio ? {
-      texture: this.settings.envId === 'sky' ? this.sky : environment.texture,
+    const texture = this.settings.envId === 'sky' ? this.sky : sketchLighting ? scene.environment : environment.texture;
+    scene.userData.mutracerGroundedSkybox = background === 'grounded' && !studio && texture ? {
+      texture,
       intensity,
-      rotation: this.scene.environmentRotation.y,
+      rotation: scene.environmentRotation.y,
       height: grounded.height,
       radius: groundedRadius ?? grounded.radius,
       groundHeight: 0
     } : undefined;
     // An omitted background follows the environment's intensity and orientation.
-    this.scene.background = background === 'color' ? new THREE.Color(backgroundColor) : null;
+    scene.background = background === 'color' ? new THREE.Color(backgroundColor) : null;
+  }
+
+  /** Removes the viewer's lighting from a sketch and lets the sketch set its own again. */
+  private restoreSketchLook(sketch: SketchRuntime) {
+    if (!this.sketchLook) return;
+    this.sketchLook.restore();
+    this.sketchLook = null;
+    sketch.invalidate();
+    this.evaluateSketch(sketch, get().animation?.time ?? 0);
   }
 
   /** Rebuilds the studio rect lights around the current model. */
@@ -1275,12 +1320,34 @@ export class WebEngine implements ViewerEngine {
   /** The MuTracer camera for a view, with the lens settings applied. */
   private lensCamera(camera: ViewCamera, focusDistance: number) {
     const sketch = this.model?.sketch;
-    if (sketch) return applyLens(THREE, fromTHREECamera(camera), sketch.camera, sketch.scene);
+    if (sketch) {
+      const lens = applyLens(THREE, fromTHREECamera(camera), sketch.camera, sketch.scene);
+      if (!this.customLens) return lens;
+      lens.fStop = this.settings.fStop;
+      lens.focusDistance = focusDistance;
+      lens.metersPerUnit = this.settings.metersPerUnit ?? get().lens.guessedMetersPerUnit;
+      return lens;
+    }
     return fromTHREECamera(camera, {
       fStop: this.settings.fStop,
       focusDistance,
       metersPerUnit: this.settings.metersPerUnit ?? get().lens.guessedMetersPerUnit
     });
+  }
+
+  private get customLens() { return get().lens.sketchLens === 'custom'; }
+
+  /** Renders the sketch's own lens, or the viewer's depth of field starting from it. */
+  setSketchLens(lens: 'sketch' | 'custom') {
+    const sketch = this.model?.sketch;
+    if (!sketch || lens === get().lens.sketchLens) return;
+    if (lens === 'custom') {
+      const authored = applyLens(THREE, fromTHREECamera(sketch.camera), sketch.camera, sketch.scene);
+      setSettings({ fStop: authored.fStop, focusDistance: authored.focusDistance, metersPerUnit: authored.metersPerUnit, autoFocus: false }, { record: false });
+    }
+    set({ lens: { ...get().lens, sketchLens: lens } });
+    ++this.focusQueryVersion;
+    this.requestAutofocus();
   }
 
   private publishLens(camera: ViewCamera) {
@@ -1319,7 +1386,7 @@ export class WebEngine implements ViewerEngine {
    */
   private updateAutofocus(now: number) {
     const camera = this.activeCamera();
-    if (this.model?.sketch || this.disposed || this.focusQueryInFlight || !(this.settings.fStop > 0) || isOrthographic(camera)) return;
+    if ((this.model?.sketch && !this.customLens) || this.disposed || this.focusQueryInFlight || !(this.settings.fStop > 0) || isOrthographic(camera)) return;
     if (!this.settings.autoFocus) {
       if (this.manualFocus) this.queryFocus(this.manualFocus, now, false, false);
       return;
@@ -1505,11 +1572,21 @@ export class WebEngine implements ViewerEngine {
     if (materialId === undefined && object && (object as THREE.Mesh).isMesh) {
       materialId = toArray((object as THREE.Mesh).material)[0]?.uuid ?? null;
     }
-    set({ selection: { objectId, materialId: materialId ?? null } });
+    const light = objectId ? this.lights.describe(objectId) : null;
+    set({ selection: { objectId, materialId: materialId ?? null }, light });
     this.publishMaterial(materialId ?? null, object?.name);
-    if (materialId && window.matchMedia('(max-width: 768px)').matches === false) {
+    if ((materialId || light) && window.matchMedia('(max-width: 768px)').matches === false) {
       useViewer.setState((s) => ({ ui: { ...s.ui, tab: 'material' } }));
     }
+  }
+
+  /** Edits a light; calls with the same `mergeKey` in quick succession collapse into one undo step. */
+  setLightValues(lightId: string, values: Partial<LightValues>, label = 'Edit light', mergeKey?: string) {
+    this.lights.set(lightId, values, label, mergeKey);
+  }
+
+  resetLight(lightId: string) {
+    this.lights.reset(lightId);
   }
 
   selectMaterial(materialId: string, objectId: string) {
@@ -1806,7 +1883,11 @@ export class WebEngine implements ViewerEngine {
 
   private evaluateSketch(sketch: SketchRuntime, time: number, dt = 0) {
     // A sketch may reset its projection even when only a light changes.
-    if (sketch.evaluate(time, dt)) setAspect(sketch.camera, this.viewAspect());
+    if (!sketch.evaluate(time, dt)) return;
+    setAspect(sketch.camera, this.viewAspect());
+    this.lights.reapply();
+    // The script may set its environment again; the viewer's lighting stays.
+    if (this.sketchLook) this.applyBackground();
   }
 
   setAnimation(patch: Partial<{ playing: boolean; time: number; speed: number; loop: boolean }>) {

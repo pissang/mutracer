@@ -106,7 +106,9 @@ with page privileges. Libraries must come from the same source tree.
 The native viewer loads only the sketches and libraries approved for that
 app version, so its examples can differ from the web viewer’s.
 
-Control values and script state are excluded from links and undo. The viewer
+Viewer edits to materials, lights, the environment and the lens stay applied
+when the script sets those values again; resetting an edit returns control to
+the script. Control values and script state are excluded from links and undo. The viewer
 does not export the sketch timeline as video. The CLI skips `behavior` and `ui`.
 Motion restarts sampling.
 Let scripts sleep to allow convergence and prefer transforms over changing

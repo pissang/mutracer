@@ -189,7 +189,6 @@ function ResetDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (ope
 }
 
 function OpenMenu() {
-  const sketch = useViewer(s => s.animation?.kind === 'sketch');
   const files = useRef<HTMLInputElement>(null);
   const folder = useRef<HTMLInputElement>(null);
   const hdr = useRef<HTMLInputElement>(null);
@@ -209,8 +208,8 @@ function OpenMenu() {
             <MenuItem id="files" className="menu-item"><FileUp size={15} />Open files…<kbd>⌘O</kbd></MenuItem>
             <MenuItem id="folder" className="menu-item"><Folder size={15} />Open folder…<kbd /></MenuItem>
             <MenuItem id="url" className="menu-item"><Link size={15} />Open from URL…<kbd /></MenuItem>
-            {!sketch && <Separator className="menu-sep" />}
-            {!sketch && <MenuItem id="hdr" className="menu-item"><Globe size={15} />Load environment (.hdr)…<kbd /></MenuItem>}
+            <Separator className="menu-sep" />
+            <MenuItem id="hdr" className="menu-item"><Globe size={15} />Load environment (.hdr)…<kbd /></MenuItem>
           </Menu>
           <div className="menu-note">Or drop files anywhere on the viewport.</div>
         </Popover>

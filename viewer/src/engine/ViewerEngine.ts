@@ -4,6 +4,7 @@ import type { AovKind, EngineDiagnostics, MaterialGraph, MaterialGraphWaitResult
 import type { LoadingState, Stats } from '../store';
 import type { LoadedModel, PathedFile } from './loadModel';
 import type { MaterialValues, TextureKey } from './materialParams';
+import type { LightValues } from './lightEditor';
 import type { MaterialDropTarget } from './materialDrop';
 import type { TextureSampling } from './modelCache';
 import type { TextureResolution } from './polyHaven';
@@ -37,6 +38,9 @@ export interface ViewerEngine {
   loadFiles(files: PathedFile[], drop?: {clientX: number; clientY: number}): Promise<boolean | void>;
   resetAll(): void;
   beginOrbit(): void;
+  setSketchLens(lens: 'sketch' | 'custom'): void;
+  setLightValues(lightId: string, values: Partial<LightValues>, label?: string, mergeKey?: string): void;
+  resetLight(lightId: string): void;
   applyModelCamera(objectId: string): void;
   fit(aspect?: number, margin?: number): void;
   lookAt(position: Vector3, target: Vector3): void;

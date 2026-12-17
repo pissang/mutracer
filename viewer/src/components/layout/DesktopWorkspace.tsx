@@ -104,10 +104,6 @@ export function DesktopWorkspace() {
   const [handle, setHandle] = useWorkspaceCallbackRef<null, PanelData>();
   const model = useMemo(() => initialModel(useViewer.getState().ui), []);
   const ui = useViewer(s => s.ui);
-  const sketch = useViewer(s => s.animation?.kind === 'sketch');
-  useEffect(() => {
-    if (sketch && ui.tab === 'environment') setUi({ tab: 'render' });
-  }, [sketch, ui.tab]);
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => { setWorkspace(handle); return () => setWorkspace(null); }, [handle]);
@@ -181,7 +177,7 @@ export function DesktopWorkspace() {
       onModelChanged={onModelChanged}
       disableDrop={({ model, target }) => blocksDrop(model, target)}
       hiddenTabBehavior={hiddenTabBehavior}
-      renderTab={(tab, props) => sketch && tab.id === 'environment' ? <div {...props} style={{ ...props.style, display: "none" }} /> : renderTab(tab, props)}
+      renderTab={renderTab}
       renderTabContent={content}
       renderSeparator={renderSeparator}
       tabsetMinWidth="160px"

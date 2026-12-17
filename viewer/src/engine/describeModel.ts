@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 import type { TreeNode } from '../store';
 import type { LoadedModel } from './loadModel';
 import { hostThreeGeometries } from './nativeResources';
+import { VIEWER_OWNED } from './sketchLook';
 
 export function describeModel({ root, name }: Pick<LoadedModel, 'root' | 'name'>) {
   const materialIds = new Set<string>();
@@ -37,7 +38,7 @@ export function describeModel({ root, name }: Pick<LoadedModel, 'root' | 'name'>
           : '#888',
       })),
       children: object.children
-        .filter((child) => !child.userData.mutracerMetadataLightTarget)
+        .filter((child) => !child.userData.mutracerMetadataLightTarget && !child.userData[VIEWER_OWNED])
         .map((child) => buildTree(child)),
     };
   }

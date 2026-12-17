@@ -37,7 +37,7 @@ function engine() {
     perspectiveCamera: new THREE.PerspectiveCamera(35, 4 / 3),
     orthographicCamera: new THREE.OrthographicCamera(),
     controls: { target: new THREE.Vector3(), update: vi.fn() },
-    materials: { flush: vi.fn(), setModel: vi.fn() },
+    materials: { flush: vi.fn(), setModel: vi.fn() }, lights: { setModel: vi.fn() },
     loop: { removeSync: vi.fn(), addSync: vi.fn() }, sync: { dispose: vi.fn() },
     handoff: { cancel: vi.fn(), settingsChanged: vi.fn() },
     createSync: () => ({ dispose: vi.fn() }),
@@ -109,7 +109,7 @@ describe('imported camera choice', () => {
       orbit.perspectiveCamera.scale.x = orbit.orthographicCamera.scale.x = -1;
       if (action === 'fit') viewer.fit();
       else {
-        Object.assign(viewer, { materials: { resetAll: vi.fn() } });
+        Object.assign(viewer, { materials: { resetAll: vi.fn() }, lights: { resetAll: vi.fn() } });
         const unsubscribe = useViewer.subscribe((next, previous) => {
           if (next.settings.projection !== previous.settings.projection) {
             orbit.switchProjection(previous.settings.projection === 'perspective' ? orbit.perspectiveCamera : orbit.orthographicCamera);

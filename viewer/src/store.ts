@@ -298,6 +298,8 @@ export interface LensInfo {
   focalLength: number;
   /** Scene unit guessed from the model size, in metres. */
   guessedMetersPerUnit: number;
+  /** A sketch renders its own lens, or the depth of field set in the viewer. */
+  sketchLens: 'sketch' | 'custom';
 }
 
 export type InspectorTab = 'environment' | 'material' | 'camera' | 'render';
@@ -325,6 +327,7 @@ export interface ViewerState {
   animation: AnimationState | null;
   selection: { objectId: string | null; materialId: string | null };
   material: SelectedMaterial | null;
+  light: import('./engine/lightEditor').SelectedLight | null;
   /** Labels of the material edits that undo and redo would apply. */
   history: { undo: string | null; redo: string | null };
   selectionRect: { x: number; y: number; w: number; h: number; label: string } | null;
@@ -464,12 +467,13 @@ export const useViewer = create<ViewerState>(() => ({
   animation: null,
   selection: { objectId: null, materialId: null },
   material: null,
+  light: null,
   history: { undo: null, redo: null },
   selectionRect: null,
   dropTarget: null,
   pickingFocus: false,
   focusArea: { x: 0.5, y: 0.5, status: 'idle', attempt: 0 },
-  lens: { focalLength: 0, guessedMetersPerUnit: 1 },
+  lens: { focalLength: 0, guessedMetersPerUnit: 1, sketchLens: 'sketch' },
   paused: false,
   ui: {
     tab: storedUi.tab ?? 'material',

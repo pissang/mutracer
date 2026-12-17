@@ -16,6 +16,7 @@ import { isMaterialXDrop, materialDropTarget, TEXTURE_ACCEPT, textureDropError }
 import { MATERIALX_SAMPLES, materialXSampleFiles } from '../../engine/materialxSamples';
 import { graphParameters, type GraphParameterSummary } from '../../engine/materialGraphSummary';
 import { setParameter } from '../../engine/graphEdit';
+import { LightPanel } from './LightPanel';
 
 // Kept across material selections.
 let lastPresetCategory: MaterialPresetCategory = 'basic';
@@ -29,7 +30,9 @@ export function MaterialPanel() {
   const webgl = useViewer((s) => s.backend?.name === 'WebGL 2');
   const [dropping, setDropping] = useState(false);
   const graphState = useGraphDiagnostics();
+  const light = useViewer((s) => s.light);
 
+  if (!material && light) return <LightPanel />;
   if (!material) {
     return (
       <div className="empty-panel">

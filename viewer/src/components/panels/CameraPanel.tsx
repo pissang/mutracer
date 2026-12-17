@@ -6,39 +6,48 @@ import { Hint, Scrub, Section, Segmented, Select, Switch } from '../ui/controls'
 export function CameraPanel() {
   const s = useViewer((state) => state.settings);
   const sketch = useViewer(s => s.animation?.kind === 'sketch');
+  const sketchLens = useViewer(s => s.lens.sketchLens);
   const orbit = s.cameraIndex < 0;
   const orthographic = orbit && s.projection === 'orthographic';
+  const lens = !sketch || sketchLens === 'custom';
+  // An authored view continues in Orbit when its projection changes.
+  const orbitWith = (patch: Partial<typeof s>) => {
+    if (!orbit) getEngine()?.beginOrbit();
+    setSettings(patch);
+  };
   return (
     <>
       <Section title="View" icon={<Camera size={14} />}>
         <Segmented
           label="Projection"
           value={s.projection}
-          disabled={!orbit}
           options={[
             { value: 'perspective', label: 'Perspective' },
             { value: 'orthographic', label: 'Orthographic' }
           ]}
-          onChange={(v) => setSettings({ projection: v })}
+          onChange={(v) => orbitWith({ projection: v })}
         />
-        <Scrub label="Field of view" value={s.fov} min={10} max={100} step={1} unit="°" disabled={!orbit || orthographic} onChange={(v) => setSettings({ fov: v })} />
+        <Scrub label="Field of view" value={s.fov} min={10} max={100} step={1} unit="°" disabled={orthographic} onChange={(v) => orbitWith({ fov: v })} />
         <Switch label="Auto-rotate" checked={s.autoRotate} onChange={(v) => setSettings({ autoRotate: v })}>
           <span className="field-label">Auto-rotate</span>
         </Switch>
         <button className="btn btn--wide" onClick={() => getEngine()?.fit()}>
           <Maximize size={15} />{sketch ? "Reset view" : "Fit to model"}<kbd>F</kbd>
         </button>
-        {!orbit && <Hint>Drag, pan or zoom to continue from this camera in Orbit.</Hint>}
+        {!orbit && <Hint>Drag, pan, zoom or change the view to continue from this camera in Orbit.</Hint>}
       </Section>
 
-      {!sketch && <Section
+      <Section
         title="Depth of field"
         icon={<Crosshair size={14} />}
-        actions={<Switch label="Depth of field" checked={s.fStop > 0} disabled={orthographic} onChange={(on) => setSettings({ fStop: on ? DEFAULT_F_STOP : 0 })} />}
+        actions={lens && <Switch label="Depth of field" checked={s.fStop > 0} disabled={orthographic} onChange={(on) => setSettings({ fStop: on ? DEFAULT_F_STOP : 0 })} />}
       >
-        {orthographic && <Hint>Orthographic views have no depth of field.</Hint>}
-        {s.fStop > 0 && !orthographic && <DepthOfField />}
-      </Section>}
+        {sketch && <Segmented label="Lens" value={sketchLens}
+          options={[{ value: 'sketch', label: 'Sketch' }, { value: 'custom', label: 'Custom' }]}
+          onChange={(v) => getEngine()?.setSketchLens(v)} />}
+        {lens && orthographic && <Hint>Orthographic views have no depth of field.</Hint>}
+        {lens && s.fStop > 0 && !orthographic && <DepthOfField />}
+      </Section>
     </>
   );
 }
