@@ -7,6 +7,7 @@ export function CameraPanel() {
   const s = useViewer((state) => state.settings);
   const sketch = useViewer(s => s.animation?.kind === 'sketch');
   const sketchLens = useViewer(s => s.lens.sketchLens);
+  const activeFov = useViewer(s => s.lens.fov);
   const orbit = s.cameraIndex < 0;
   const orthographic = orbit && s.projection === 'orthographic';
   const lens = !sketch || sketchLens === 'custom';
@@ -27,7 +28,7 @@ export function CameraPanel() {
           ]}
           onChange={(v) => orbitWith({ projection: v })}
         />
-        <Scrub label="Field of view" value={s.fov} min={10} max={100} step={1} unit="°" disabled={orthographic} onChange={(v) => orbitWith({ fov: v })} />
+        <Scrub label="Field of view" value={orbit ? s.fov : Math.round(activeFov)} min={10} max={100} step={1} unit="°" disabled={orthographic} onChange={(v) => orbitWith({ fov: v })} />
         <Switch label="Auto-rotate" checked={s.autoRotate} onChange={(v) => setSettings({ autoRotate: v })}>
           <span className="field-label">Auto-rotate</span>
         </Switch>

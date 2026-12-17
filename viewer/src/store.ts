@@ -296,6 +296,8 @@ export interface FocusAreaState {
 export interface LensInfo {
   /** Focal length in millimetres; `0` for orthographic views. */
   focalLength: number;
+  /** Vertical field of view of the active camera in degrees; `0` for orthographic views. */
+  fov: number;
   /** Scene unit guessed from the model size, in metres. */
   guessedMetersPerUnit: number;
   /** A sketch renders its own lens, or the depth of field set in the viewer. */
@@ -473,7 +475,7 @@ export const useViewer = create<ViewerState>(() => ({
   dropTarget: null,
   pickingFocus: false,
   focusArea: { x: 0.5, y: 0.5, status: 'idle', attempt: 0 },
-  lens: { focalLength: 0, guessedMetersPerUnit: 1, sketchLens: 'sketch' },
+  lens: { focalLength: 0, fov: 0, guessedMetersPerUnit: 1, sketchLens: 'sketch' },
   paused: false,
   ui: {
     tab: storedUi.tab ?? 'material',

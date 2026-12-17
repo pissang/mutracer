@@ -176,8 +176,10 @@ export class MaterialEditor {
   private reassert(entry: Entry, material: OpenPBRMaterial) {
     if (isEmpty(entry.edits)) return;
     const state = readState(material, entry.materialXHeights);
-    if (isEmpty(diff(state, entry.edits))) return;
-    entry.initial = state;
+    const replaced = diff(state, entry.edits);
+    if (isEmpty(replaced)) return;
+    // Inputs that conversion did not replace keep their earlier source values.
+    entry.initial = merge(state, pick(entry.initial ?? state, without(entry.edits, replaced)));
     this.apply(entry, entry.edits, [material]);
   }
 
@@ -516,6 +518,16 @@ function readState(material: OpenPBRMaterial, materialXHeights = NO_HEIGHTS): Ma
 
 function emptyPatch(): MaterialPatch {
   return { values: {}, textures: {} };
+}
+
+/** The keys of `patch` that `keys` does not have. */
+function without(patch: MaterialPatch, keys: MaterialPatch): MaterialPatch {
+  const out = emptyPatch();
+  for (const [key, value] of Object.entries(patch.values)) if (!(key in keys.values)) (out.values as Record<string, unknown>)[key] = value;
+  for (const [key, value] of Object.entries(patch.textures)) if (!(key in keys.textures)) (out.textures as Record<string, unknown>)[key] = value;
+  if ('graph' in patch && !('graph' in keys)) out.graph = patch.graph;
+  if (patch.materialXHeights !== undefined && keys.materialXHeights === undefined) out.materialXHeights = patch.materialXHeights;
+  return out;
 }
 
 /** The parts of `next` that differ from `base`. */

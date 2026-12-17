@@ -624,7 +624,8 @@ export class WebEngine implements ViewerEngine {
     const radius = Math.max(bounds.getBoundingSphere(new THREE.Sphere()).radius, 1e-3);
     this.ground.scale.setScalar(radius * 12);
     const extent = bounds.getSize(new THREE.Vector3());
-    set({ modelRadius: radius, lens: { ...get().lens, guessedMetersPerUnit: guessMetersPerUnit(Math.max(extent.x, extent.y, extent.z)), sketchLens: 'sketch' } });
+    set({ modelRadius: radius, lens: { ...get().lens, guessedMetersPerUnit: model.sketch ? 1 : guessMetersPerUnit(Math.max(extent.x, extent.y, extent.z)),
+      sketchLens: 'sketch' } });
     this.pull = null;
     // Studio lights join a sketch's own scene, which the renderer reads.
     if (model.sketch) model.sketch.scene.add(this.studioRig);
@@ -875,13 +876,18 @@ export class WebEngine implements ViewerEngine {
       const ownBackground = sketchLighting && background === 'environment';
       if (ownBackground && envIntensity === 1 && envRotation === 0) return this.restoreSketchLook(sketch);
       this.sketchLook ??= new SketchLook(scene);
+      this.sketchLook.absorb();
       if (sketchLighting) {
         // Intensity and rotation adjust the sketch's own environment and background.
         if (ownBackground) this.sketchLook.restore(); else this.sketchLook.restoreEnvironment();
         const turn = THREE.MathUtils.degToRad(envRotation);
         scene.environmentIntensity *= envIntensity;
         scene.environmentRotation.y += turn;
-        if (ownBackground) { scene.backgroundIntensity *= envIntensity; scene.backgroundRotation.y += turn; return; }
+        if (ownBackground) {
+          scene.backgroundIntensity *= envIntensity;
+          scene.backgroundRotation.y += turn;
+          return this.sketchLook.wrote();
+        }
       }
     }
     const environment = studio ? this.studioAmbient : this.settings.envId === 'model' && this.modelEnvironment ? this.modelEnvironment : this.environment;
@@ -903,11 +909,13 @@ export class WebEngine implements ViewerEngine {
     } : undefined;
     // An omitted background follows the environment's intensity and orientation.
     scene.background = background === 'color' ? new THREE.Color(backgroundColor) : null;
+    if (sketch) this.sketchLook?.wrote();
   }
 
   /** Removes the viewer's lighting from a sketch and lets the sketch set its own again. */
   private restoreSketchLook(sketch: SketchRuntime) {
     if (!this.sketchLook) return;
+    this.sketchLook.absorb();
     this.sketchLook.restore();
     this.sketchLook = null;
     sketch.invalidate();
@@ -1343,7 +1351,7 @@ export class WebEngine implements ViewerEngine {
     if (!sketch || lens === get().lens.sketchLens) return;
     if (lens === 'custom') {
       const authored = applyLens(THREE, fromTHREECamera(sketch.camera), sketch.camera, sketch.scene);
-      setSettings({ fStop: authored.fStop, focusDistance: authored.focusDistance, metersPerUnit: authored.metersPerUnit, autoFocus: false }, { record: false });
+      setSettings({ fStop: authored.fStop, focusDistance: authored.focusDistance, autoFocus: false }, { record: false });
     }
     set({ lens: { ...get().lens, sketchLens: lens } });
     ++this.focusQueryVersion;
@@ -1352,8 +1360,9 @@ export class WebEngine implements ViewerEngine {
 
   private publishLens(camera: ViewCamera) {
     const focalLength = isOrthographic(camera) ? 0 : camera.getFocalLength() * camera.zoom;
+    const fov = isOrthographic(camera) ? 0 : camera.fov;
     const lens = get().lens;
-    if (Math.abs(focalLength - lens.focalLength) > 0.05) set({ lens: { ...lens, focalLength } });
+    if (Math.abs(focalLength - lens.focalLength) > 0.05 || Math.abs(fov - lens.fov) > 0.05) set({ lens: { ...lens, focalLength, fov } });
   }
 
   private requestAutofocus = () => {
@@ -1835,6 +1844,11 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const box = new THREE.Box3().setFromObject(object);
+    // Lights, cameras and empty groups have no extent to mark.
+    if (box.isEmpty()) {
+      if (get().selectionRect) set({ selectionRect: null });
+      return;
+    }
     const camera = this.activeCamera();
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     const corner = new THREE.Vector3();

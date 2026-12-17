@@ -39,3 +39,26 @@ it('keeps user edits when conversion rewrites a material the source changed', ()
     source.dispose();
   }
 });
+
+it('keeps the earlier source value of an edited input that conversion did not replace', () => {
+  const material = new OpenPBRMaterial({ specularRoughness: 0.5, emissionLuminance: 1 });
+  const source = new THREE.MeshStandardMaterial();
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(), source);
+  const editor = new MaterialEditor(() => {});
+  editor.setModel(mesh, null);
+  editor.onConverted(source, material, mesh.uuid);
+  try {
+    editor.setValues(source.uuid, { specularRoughness: 0.1, emissionLuminance: 4 }, 'Edit');
+    // Only roughness is replaced, with a new source value.
+    material.specularRoughness = 0.8;
+    editor.onConverted(source, material, mesh.uuid);
+    expect(material.specularRoughness).toBe(0.1);
+    editor.reset(source.uuid);
+    expect(material.specularRoughness).toBe(0.8);
+    expect(material.emissionLuminance).toBe(1);
+  } finally {
+    editor.setModel(null, null);
+    mesh.geometry.dispose();
+    source.dispose();
+  }
+});
