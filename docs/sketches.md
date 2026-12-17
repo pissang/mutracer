@@ -56,6 +56,13 @@ export function frame({ scene, t, state }) {
   Await `load.texture(path)`, `load.hdr(path)`, `load.gltf(path)` or
   `load.materialX(pathOrSource)` with module-relative paths or inline MaterialX
   `{ source: xml }`. See the [CLI guide](../cli/README.md) for lens and material assignments.
+- For progressive loading in the web viewer, read `signal`, `changed` and
+  `fail` from the setup context. Return the scene and camera with the first
+  batch. Call `changed()` after each later batch or texture update so the
+  tree and counts stay current. Group changes to reduce sampling restarts.
+  Stop pending work when `signal` aborts. If loading fails after setup,
+  call `fail(error)` to stop the load and keep the partial scene visible.
+  For the CLI, finish building the scene before returning from setup.
 - Assign absolute values in `frame({ t, frame, scene, camera, state })`.
   Time is in seconds and the frame index is `Math.floor(t * fps)`.
   The viewer supplies current control values in `state`. The CLI supplies

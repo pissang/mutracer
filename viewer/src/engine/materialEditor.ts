@@ -123,7 +123,11 @@ export class MaterialEditor {
     this.order.clear();
     this.pending = pending ?? new Map();
     discardHistory('material');
-    root?.traverse((object) => {
+    if (root) this.register(root);
+  }
+
+  register(root: THREE.Object3D) {
+    root.traverse((object) => {
       const mesh = object as THREE.Mesh;
       if (!mesh.isMesh) return;
       for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
