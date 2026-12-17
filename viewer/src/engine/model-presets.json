@@ -214,26 +214,6 @@
     "stage": {"lighting": "environment", "envId": "empty_warehouse_01", "envRotation": 0, "background": "grounded"}
   },
   {
-    "id": "super-human",
-    "name": "Super Human",
-    "kind": "character",
-    "tags": ["Textures"],
-    "url": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/super-human/model.glb",
-    "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/super-human/thumbnail.webp",
-    "license": "CC-BY 4.0",
-    "credit": "Davyd Vidiger",
-    "sourceUrl": "https://sketchfab.com/3d-models/super-human-7aa58e978b9f4357b8e73d8e0440c896",
-    "licenseUrl": "http://creativecommons.org/licenses/by/4.0/",
-    "attributionUrl": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/super-human/attribution.json",
-    "sizeMB": 3.67,
-    "camera": {
-      "position": [-108.454385, 173.399988, 333.788274],
-      "target": [0.0, 136.512, 0.0],
-      "fov": 26,
-      "space": "grounded"
-    }
-  },
-  {
     "id": "gelatinous-cube",
     "name": "Gelatinous Cube",
     "kind": "character",

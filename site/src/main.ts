@@ -104,17 +104,17 @@ for (const [path, url] of Object.entries(SWATCHES)) {
 
 // Gallery tiles: which preset to show and the feature it demonstrates.
 const GALLERY: { id: string; feature: string; size?: 'wide' | 'big' }[] = [
-  { id: 'porsche-992-gt3-r', feature: 'Car paint and clear coat', size: 'big' },
-  { id: 'super-human', feature: 'Subsurface skin' },
+  { id: 'aperture', feature: 'Iridescent lens coatings', size: 'big' },
+  { id: 'headphones', feature: 'Interactive color controls' },
   { id: 'crystal-lens', feature: 'Spectral dispersion' },
-  { id: 'gelatinous-cube', feature: 'Transmission and volume', size: 'wide' },
+  { id: 'night-desk', feature: 'Caustics and emissive lighting', size: 'wide' },
   { id: 'bugatti-chiron', feature: '4.6 M triangles, interactive' },
-  { id: 'yamaha-mt-09', feature: 'Metals and coat' },
-  { id: 'clocktower', feature: 'Volumes, scripted scene', size: 'wide' },
-  { id: 'meet-mat', feature: 'Layered materials' },
+  { id: 'crema', feature: 'Clear coat and subsurface scattering' },
+  { id: 'solstice', feature: 'Indirect lighting', size: 'wide' },
+  { id: 'dustfall', feature: 'Volumetric fog' },
   { id: 'fluted-crystal', feature: 'Volume absorption' },
   { id: 'velocity', feature: 'Animated scene' },
-  { id: 'toycar', feature: 'Coat and transmission' }
+  { id: 'clocktower', feature: 'Animated clockwork' }
 ];
 const bento = document.getElementById('bento')!;
 for (const item of GALLERY) {

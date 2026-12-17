@@ -85,9 +85,9 @@ Click a preview to path trace the scene in the browser.
       <sub><a href="https://sketchfab.com/3d-models/2024-porsche-992-gt3-r-b76c9b2ae2d548c3869426eac4ab8a19">Dave</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></sub>
     </td>
     <td width="25%" valign="top">
-      <a href="https://mutracer.meimu-studio.com/viewer/#model=super-human"><img src="https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/super-human/thumbnail.webp" alt="Super Human" width="200" /></a><br />
-      Super Human<br />
-      <sub><a href="https://sketchfab.com/3d-models/super-human-7aa58e978b9f4357b8e73d8e0440c896">Davyd Vidiger</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a></sub>
+      <a href="https://mutracer.meimu-studio.com/viewer/#model=aperture"><img src="https://raw.githubusercontent.com/pissang/mutracer-assets/main/sources/aperture/thumbnail.webp" alt="Aperture" width="200" /></a><br />
+      Aperture<br />
+      <sub><a href="https://github.com/pissang/mutracer-assets/tree/main/sources/aperture">Yi Shen</a> · <a href="https://creativecommons.org/publicdomain/zero/1.0/">CC0</a></sub>
     </td>
     <td width="25%" valign="top">
       <a href="https://mutracer.meimu-studio.com/viewer/#model=fluted-crystal"><img src="https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/fluted-crystal/thumbnail.webp" alt="Fluted Crystal" width="200" /></a><br />

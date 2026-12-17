@@ -56,7 +56,6 @@
 
     <main>
       <section class="hero" id="drop" aria-labelledby="hero-title">
-        <div class="hero__media" aria-hidden="true"></div>
         <div class="hero__body wrap">
           <a class="pill" href="#materials"><span class="pill__tag">0.4</span> Material graphs and MaterialX <span aria-hidden="true">→</span></a>
           <h1 id="hero-title">Offline-quality path tracing,<br />at interactive speed</h1>
@@ -79,6 +78,12 @@
               <span class="install__feedback" id="copy-install-status" role="status"></span>
             </div>
           </div>
+          <div class="hero__media">
+            <img src="./src/assets/scenes.avif" width="1440" height="1320" fetchpriority="high" alt="" />
+            <a class="scene scene--nomad" href="./viewer/#model=nomad"><span>Nomad ↗</span></a>
+            <a class="scene scene--headphones" href="./viewer/#model=headphones"><span>Headphones ↗</span></a>
+            <a class="scene scene--keystroke" href="./viewer/#model=keystroke"><span>Keystroke ↗</span></a>
+          </div>
           <div class="drop">
             <svg class="drop__icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3v12" /><path d="m7 8 5-5 5 5" /><path d="M5 15v3a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3v-3" />
@@ -94,11 +99,6 @@
           </div>
           <p class="hero__error" id="drop-error" role="alert" hidden></p>
         </div>
-        <small class="hero__credit">
-          <a href="https://github.com/mmp/pbrt-v4-scenes#kroken" target="_blank" rel="noopener noreferrer">Kroken by Angelo Ferretti</a>
-          · <a href="https://creativecommons.org/licenses/by-nd/2.0/" target="_blank" rel="noopener noreferrer">CC BY-ND 2.0</a>
-          · rendered in MuTracer
-        </small>
       </section>
 
 
