@@ -161,7 +161,7 @@ src/
   components/graphEditor/  Node graph panel (@xyflow/react, loaded on demand)
   components/layout/       Desktop workspace (react-resizable-panels): panels as
                            dockable tabs, the saved layout, the viewport host
-  assets/thumbnails/       Example, material preset and MaterialX sample thumbnails
+  assets/thumbnails/       Material preset and MaterialX sample thumbnails
   dev/thumbnails.ts        Renders those thumbnails (development only)
   store.ts                 zustand store: settings, stats, tree, selection, UI
   components/              React UI (react-aria-components, lucide-react)

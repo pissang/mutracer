@@ -23,6 +23,7 @@
     "tag": "Volumes",
     "url": "clocktower/clocktower.mjs",
     "format": "sketch",
+    "thumbnail": "clocktower/thumbnail.webp",
     "license": "Mixed (see source)",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/clocktower"
@@ -44,6 +45,7 @@
     "tag": "Motion",
     "url": "velocity/velocity.mjs",
     "format": "sketch",
+    "thumbnail": "velocity/thumbnail.webp",
     "license": "Mixed (see source)",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/velocity"
@@ -64,20 +66,10 @@
     "tag": "Lens mechanics",
     "url": "aperture/aperture.mjs",
     "format": "sketch",
+    "thumbnail": "aperture/thumbnail.webp",
     "license": "CC0",
     "credit": "Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/aperture"
-  },
-  {
-    "id": "mouse",
-    "name": "Mouse",
-    "tag": "Live modeling",
-    "url": "mouse/mouse.mjs",
-    "format": "sketch",
-    "license": "CC0",
-    "credit": "Yi Shen",
-    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/mouse",
-    "webOnly": true
   },
   {
     "id": "sirocco",
@@ -94,6 +86,7 @@
     "name": "Material shapes",
     "tag": "Material test",
     "url": null,
+    "thumbnail": "https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/material-shapes/thumbnail.webp",
     "license": "CC0",
     "credit": "Procedural scene by Yi Shen",
     "sourceUrl": "https://github.com/pissang/mutracer",
