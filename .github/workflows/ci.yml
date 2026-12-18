@@ -59,6 +59,8 @@ jobs:
             '[{"os":"macos-26","platform":"macos-arm64"},{"os":"ubuntu-24.04","platform":"linux-x64"},{"os":"windows-2025","platform":"windows-x64"}]'
           ) }}
     runs-on: ${{ matrix.os }}
+    # Windows builds and uploads its artifacts but does not gate native releases.
+    continue-on-error: ${{ matrix.platform == 'windows-x64' }}
     defaults:
       run:
         shell: bash
@@ -83,9 +85,10 @@ jobs:
             ~/.cargo/git
             ${{ runner.temp }}/mutracer-native/host-target
             ${{ runner.temp }}/mutracer-native/viewer-target
-          key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock') }}-${{ github.sha }}
+            ${{ runner.temp }}/mutracer-native/cli-target
+          key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}-${{ github.sha }}
           restore-keys: |
-            native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock') }}-
+            native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}-
             native-${{ runner.os }}-${{ runner.arch }}-
       - name: Set up MSVC and Windows SDK
         if: runner.os == 'Windows'
@@ -119,6 +122,11 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/host-target
           MUTRACER_NATIVE_DIST: ${{ runner.temp }}/native-dist
         run: npm run native:sdk:package
+      - name: Test and package the video CLI
+        env:
+          MUTRACER_CLI_TARGET: ${{ runner.temp }}/mutracer-native/cli-target
+          MUTRACER_NATIVE_DIST: ${{ runner.temp }}/native-dist
+        run: npm run native:cli:package
       - name: Build standalone native app
         env:
           MUTRACER_NATIVE_OUTPUT: ${{ runner.temp }}/mutracer-native/viewer
@@ -167,6 +175,7 @@ jobs:
             ~/.cargo/git
             ${{ runner.temp }}/mutracer-native/host-target
             ${{ runner.temp }}/mutracer-native/viewer-target
+            ${{ runner.temp }}/mutracer-native/cli-target
           key: ${{ steps.native_cache.outputs.cache-primary-key }}
 
   native-release:

@@ -5,6 +5,7 @@ import {prepareViewerCore,viewerRoot as root} from './viewer-core-build.mjs';
 import {buildWebviewUI} from './webview-ui-build.mjs';
 import {prepareDxc} from './fetch-dxc.mjs';
 import {bundleWindowsRuntime} from './windows-redist.mjs';
+import {sdkVersion} from './sdk-cmake.mjs';
 const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.native-build/viewer'));
 const target=resolve(process.env.CARGO_TARGET_DIR??resolve(out,'cargo-target'));
 const platform=viewerPlatform(),mac=platform==='macos-arm64';
@@ -51,6 +52,8 @@ if(mac) {
     }
     run('/usr/bin/iconutil',['-c','icns',iconset,'-o',resolve(resources,'MuTracer.icns')]);
   } finally {rmSync(iconset,{recursive:true,force:true});}
+  // The app shares the SDK release version from host/Cargo.toml.
+  const version=sdkVersion(readFileSync(resolve(root,'native/host/Cargo.toml'),'utf8'));
   writeFileSync(resolve(contents,'Info.plist'),`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -60,7 +63,8 @@ if(mac) {
 <key>CFBundleIconFile</key><string>MuTracer.icns</string>
 <key>CFBundleIconName</key><string>MuTracer</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>0.0.0</string>
+<key>CFBundleShortVersionString</key><string>${version}</string>
+<key>CFBundleVersion</key><string>${version}</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>\n`);
 }

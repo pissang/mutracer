@@ -61,13 +61,14 @@ an adapter when the host has several.
 To render jobs on RunPod without keeping a pod running, use the
 [Serverless worker](serverless/README.md).
 
-## Install a local package
+## Install a release package
 
-Install a platform wheel with `python -m pip install PATH.whl` to get the
-`mutracer` executable and Python API. Install both the Node wrapper tarball
-and its matching platform tarball with npm to use `mutracer-node`. The
-standalone archive contains the executable and sample shots. Use the archive
-that matches your system.
+Native GitHub Releases (`native-v*` tags) carry the standalone archive and the
+Python wheel for macOS arm64 and Linux x64. The archive contains the executable
+and sample shots. Install the wheel with `python -m pip install PATH.whl` to get
+the `mutracer` executable and Python API. `mutracer-node` is not published yet:
+[package the CLI locally](../CONTRIBUTING.md#video-cli-packages) and install
+both the Node wrapper tarball and its matching platform tarball with npm.
 
 For editors with agent skills, use [the MuTracer video skill](skills/mutracer-video/SKILL.md)
 to follow the validate, still, preview and render workflow, and

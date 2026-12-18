@@ -1,0 +1,60 @@
+// Build, test and package the video CLI, then check the extracted archive outside the checkout.
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
+import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,writeFileSync} from 'node:fs';
+import {basename,dirname,resolve} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {archiveName,executable,nativeTar,windows} from './platform.mjs';
+import {sdkVersion} from './sdk-cmake.mjs';
+
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
+const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.native-build/scene-core'));
+const dist=resolve(process.env.MUTRACER_NATIVE_DIST??resolve(out,'dist'));
+const archive=resolve(process.env.MUTRACER_AOT_ARCHIVE??resolve(out,archiveName('render-core')));
+const target=resolve(process.env.MUTRACER_CLI_TARGET??resolve(out,'cli-target'));
+const python=process.env.PYTHON??(windows?'python':'python3');
+
+function run(command,args,options={}) {
+  const result=spawnSync(command,args,{stdio:'inherit',cwd:root,...options});
+  if(result.error||result.status!==0)throw result.error??new Error(`${command} ${args.join(' ')} failed: ${result.status}`);
+  return result;
+}
+const read=path=>readFileSync(resolve(root,path),'utf8');
+
+// The SDK version in host/Cargo.toml is the release version; the CLI packages follow it.
+const version=sdkVersion(read('native/host/Cargo.toml'));
+const versions={
+  'native/cli/Cargo.toml':sdkVersion(read('native/cli/Cargo.toml')),
+  'native/python/pyproject.toml':/^version\s*=\s*"([^"]+)"/m.exec(read('native/python/pyproject.toml'))?.[1],
+  'cli/package.json':JSON.parse(read('cli/package.json')).version
+};
+const stale=Object.entries(versions).filter(([,value])=>value!==version);
+if(stale.length)throw Error(`CLI versions must match the SDK version ${version}: ${stale.map(([file,value])=>`${file} has ${value}`).join(', ')}`);
+
+const env={...process.env,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:target};
+const manifest=['--manifest-path','native/cli/Cargo.toml'];
+run('cargo',['test','--release','--locked',...manifest],{env});
+run('cargo',['build','--release','--locked',...manifest],{env});
+run('npm',['--prefix','cli','run','build'],{shell:windows});
+const binary=resolve(target,'release',executable('mutracer'));
+const staging=mkdtempSync(resolve(out,'cli-package-'));
+run(python,['native/cli/pack.py',binary,'-o',staging]);
+
+// Release the standalone archive and the wheel; npm tarballs stay local until the packages are public.
+const files=readdirSync(staging).filter(name=>name.startsWith(`mutracer-cli-${version}-`)||name.endsWith('.whl'));
+if(files.length!==2)throw Error(`Expected one CLI archive and one wheel in ${staging}, found ${files.join(', ')}`);
+mkdirSync(dist,{recursive:true});
+for(const name of files) {
+  const file=resolve(dist,name);
+  copyFileSync(resolve(staging,name),file);
+  writeFileSync(file+'.sha256',`${createHash('sha256').update(readFileSync(file)).digest('hex')}  ${name}\n`);
+}
+
+const standalone=files.find(name=>!name.endsWith('.whl'));
+const relocated=mkdtempSync(resolve(out,'cli-relocated-'));
+run(nativeTar,[standalone.endsWith('.zip')?'-xf':'-xzf',resolve(dist,standalone),'-C',relocated]);
+const extracted=resolve(relocated,basename(standalone).replace(/\.(zip|tar\.gz)$/,''),executable('mutracer'));
+const reported=run(extracted,['--version'],{cwd:relocated,encoding:'utf8',stdio:'pipe'}).stdout.trim();
+if(reported!==`mutracer ${version}`)throw Error(`Extracted CLI reports "${reported}", expected mutracer ${version}`);
+run(extracted,['guide'],{cwd:relocated,stdio:'ignore'});
+console.log(`CLI packages: ${files.map(name=>resolve(dist,name)).join(', ')}`);
