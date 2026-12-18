@@ -16,7 +16,9 @@
           "type": "oidn",
           "model": "cleanAuxLarge"
         },
-        "historyInvalidation": "auto"
+        "historyInvalidation": "auto",
+        "reflectionMotionAuto": true,
+        "strength": 0.5
       }
     },
     {
@@ -39,7 +41,9 @@
         "accumulateGuides": false,
         "reflectionMotion": false,
         "denoiser": null,
-        "historyInvalidation": "manual"
+        "historyInvalidation": "manual",
+        "reflectionMotionAuto": true,
+        "strength": 0.5
       }
     },
     {
@@ -67,7 +71,8 @@
           "model": "cleanAuxLarge"
         },
         "historyInvalidation": "auto",
-        "memoryBudget": 4000000
+        "memoryBudget": 4000000,
+        "strength": 0.5
       }
     },
     {
@@ -91,7 +96,9 @@
         },
         "accumulateGuides": false,
         "reflectionMotion": false,
-        "historyInvalidation": "auto"
+        "historyInvalidation": "auto",
+        "reflectionMotionAuto": true,
+        "strength": 0.5
       }
     }
   ],
@@ -216,7 +223,9 @@
           "max": 16
         },
         "postRadius": 3,
-        "bytes": 2860798792
+        "bytes": 2860798792,
+        "reflectionMotion": false,
+        "strength": 0.5
       }
     },
     {
@@ -231,7 +240,9 @@
           "max": 16
         },
         "postRadius": 3,
-        "bytes": 6431379736
+        "bytes": 6431379736,
+        "reflectionMotion": false,
+        "strength": 0.5
       }
     },
     {
@@ -248,7 +259,9 @@
           "max": 2
         },
         "postRadius": 1,
-        "bytes": 1180156
+        "bytes": 1180156,
+        "reflectionMotion": false,
+        "strength": 0
       }
     },
     {
@@ -267,7 +280,9 @@
           "max": 2
         },
         "postRadius": 1,
-        "bytes": 1213884
+        "bytes": 1213884,
+        "reflectionMotion": false,
+        "strength": 0
       }
     },
     {
@@ -287,7 +302,9 @@
           "max": 0
         },
         "postRadius": 0,
-        "bytes": 131784
+        "bytes": 131784,
+        "reflectionMotion": false,
+        "strength": 0
       }
     },
     {
@@ -307,7 +324,9 @@
         },
         "postRadius": 3,
         "stabilizationRadius": 32,
-        "bytes": 11886214816
+        "bytes": 11886214816,
+        "reflectionMotion": false,
+        "strength": 0
       }
     },
     {
@@ -329,7 +348,9 @@
         },
         "postRadius": 3,
         "stabilizationRadius": 8,
-        "bytes": 5516111776
+        "bytes": 5516111776,
+        "reflectionMotion": false,
+        "strength": 0
       }
     },
     {
@@ -349,7 +370,9 @@
           "max": 4
         },
         "postRadius": 3,
-        "bytes": 3293211192
+        "bytes": 3293211192,
+        "reflectionMotion": false,
+        "strength": 0
       }
     },
     {
@@ -370,7 +393,9 @@
         },
         "postRadius": 3,
         "stabilizationRadius": 4,
-        "bytes": 4454427936
+        "bytes": 4454427936,
+        "reflectionMotion": false,
+        "strength": 0
       }
     }
   ]

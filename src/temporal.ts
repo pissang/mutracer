@@ -22,6 +22,7 @@ import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporal
 import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './temporal/options.js';
 import {resolveInteractiveWindow, type ResolvedInteractiveWindow} from './temporal/interactiveWindow.js';
 import {interactiveBaseRadius} from './temporal/interactiveHistory.js';
+import {autoReflectionMotion} from './temporal/reflectionAuto.js';
 import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {AtrousDenoiserOptions, InteractiveTemporalDenoiserOptions, OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
@@ -60,7 +61,7 @@ export class TemporalDenoiser {
   private get useAovRecords() {
     return this.options.mode === 'interactive' && this.options.denoiser?.type !== 'custom';
   }
-  private readonly options: NormalizedTemporalOptions;
+  private options: NormalizedTemporalOptions;
   private activeOptions: NormalizedTemporalOptions;
   /** Effective allocation after budgeting; undefined until the first push. */
   get plan(): TemporalPlan | undefined { return this._plan; }
@@ -150,6 +151,10 @@ export class TemporalDenoiser {
     if (this.attached === render) throw new Error('This render is already attached.');
     if (this.options.taa && render.region) throw new Error('Preview TAA requires a full-frame render.');
     if (render.denoiser) console.warn('The attached render has its own denoiser; temporal capture ignores that result.');
+    // 'auto' is decided once, before the first frame allocates history.
+    if (this.options.reflectionMotionAuto && !this.history && !this.frames) {
+      this.options = this.activeOptions = Object.freeze({...this.options, reflectionMotion: autoReflectionMotion(this.engine)});
+    }
     const split = this.usesSpecularSplit;
     const custom = this.activeOptions.denoiser?.type === 'custom' ? this.activeOptions.denoiser.aovs ?? []
       : split ? ['specularAlbedo' as const] : [];
@@ -470,7 +475,7 @@ export class TemporalDenoiser {
     let candidate = planTemporalMemory(width, height, options, device.limits, materialCount, samples);
     let retried = false;
     for (;;) {
-      this.activeOptions = Object.freeze({...options, stabilizationRadius: candidate.stabilizationRadius, historyRadius: candidate.historyRadius, postRadius: candidate.postRadius});
+      this.activeOptions = Object.freeze({...options, stabilizationRadius: candidate.stabilizationRadius, historyRadius: candidate.historyRadius, postRadius: candidate.postRadius, reflectionMotion: candidate.reflectionMotion});
       device.pushErrorScope('out-of-memory');
       let allocationError: unknown;
       try { await this.allocateResources(width, height, materialCount, endpointEligibility); }
@@ -484,9 +489,9 @@ export class TemporalDenoiser {
         this.revisionMaterialCapacity=Math.max(1,materialCount);
         if (!this.warnedBudget && (candidate.historyRadius.min !== this.options.historyRadius.min ||
           candidate.historyRadius.max !== this.options.historyRadius.max || candidate.postRadius !== this.options.postRadius ||
-          candidate.stabilizationRadius !== this.options.stabilizationRadius)) {
+          candidate.stabilizationRadius !== this.options.stabilizationRadius || candidate.reflectionMotion !== this.options.reflectionMotion)) {
           this.warnedBudget = true;
-          console.warn(`Temporal memory plan reduced to history ${candidate.historyRadius.min}–${candidate.historyRadius.max}, post ${candidate.postRadius}, stabilization ${candidate.stabilizationRadius ?? 0} (${candidate.bytes} bytes).`);
+          console.warn(`Temporal memory plan reduced to history ${candidate.historyRadius.min}–${candidate.historyRadius.max}, post ${candidate.postRadius}, stabilization ${candidate.stabilizationRadius ?? 0}, reflection motion ${candidate.reflectionMotion ? 'on' : 'off'} (${candidate.bytes} bytes).`);
         }
         return;
       }

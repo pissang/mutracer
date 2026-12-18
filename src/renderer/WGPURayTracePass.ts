@@ -47,7 +47,7 @@ import {
   traceSampling,
   writeTraceSampling
 } from './sceneAssembly.js';
-import {tracePipelineLayout} from './tracePipelineLayout.js';
+import {reflectionCaptureStorageBuffers, tracePipelineLayout} from './tracePipelineLayout.js';
 import {CONTINUATION_BINDING, continuationMode, ContinuationResources, dispatchTrace, type VolumeContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
@@ -1388,7 +1388,7 @@ class WGPURayTracePass {
         modules: [{label: 'Ray Trace', sourceBytes: source.bytes, sourceLines: source.lines, sourceFingerprint: source.fingerprint}]
       });
       const {module} = source;
-      if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < (bindless ? 11 : 10)) {
+      if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < reflectionCaptureStorageBuffers(!!bindless)) {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
       const layout = tracePipelineLayout(this._shaderCache, !!continuation, !!bindless, photonMapping, captureReflections, !!radianceCache);

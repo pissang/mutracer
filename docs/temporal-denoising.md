@@ -110,22 +110,47 @@ them is enabled.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `mode` | `'offline'` | `'offline'` uses a symmetric window. `'interactive'` reuses validated history from earlier frames. |
-| `historyRadius` | Offline `{ min: 8, max: 16 }`. Interactive `16`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, sets the maximum weight of reprojected history relative to one current frame. Still and reliably tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Interactive smooth metals use up to two past frames, bounded by this value. |
+| `strength` | `0.5` | Offline only. How much history to trust, from 0 to 1. See [strength](#strength). |
+| `reflectionMotion` | `'auto'` | Offline only. Follows apparent reflection motion, with curvature correction in perspective views. `'auto'` enables it at `attach()` when the scene has a visible smooth reflector and the device supports it. `true` fails on devices that cannot. |
+| `denoiser` | Offline OIDN `cleanAuxLarge`. Interactive OIDN `small`. | Spatial filter applied to the accumulated frame. Accepts the same OIDN options as `Render`, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
 | `taa` | `false` | Interactive only. Adds [temporal antialiasing](#interactive-à-trous-filter) to the à-trous preview. |
-| `postRadius` | Offline `3`. Interactive `0`. | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
-| `stabilizationRadius` | `0` | Extra frames per side to stabilize stationary surfaces under steady or gradually changing light. Accepts integers from 0 to 32. Requires offline OIDN, positive `postRadius` and automatic history invalidation. |
-| `stabilizeSparkle` | Offline `true`. Interactive `false`. | Suppresses one-frame bright impulses while preserving persistent highlights. |
-| `denoiser` | Offline OIDN `cleanAuxLarge`. Interactive OIDN `small`. | Spatial filter applied to the accumulated frame. Accepts OIDN options, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
-| `reflectionMotion` | `false` | Offline only. Follows apparent reflection motion, with curvature correction in perspective views. |
-| `accumulateGuides` | `false` | Offline only. Averages OIDN albedo and normal guides across the window when the history radius is positive to reduce flicker. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce offline history locally. Interactive history splits on light edits. An interactive camera jump can use some old history on its first frame. Call `cut()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
-| `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget can reduce the effective radii in `plan`. |
+| `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget first turns off automatic reflection motion, then lowers the effective strength reported in `plan`. |
 
-For flickering fine lines, try `stabilizationRadius: 8`. At 720p this adds
-eight frames of latency and about 990 MB of GPU memory. A tight budget
-reduces this radius first. The extra window skips instanced and moving
-meshes. Reduce it if moving shadows or reflections leave trails.
-[Stabilization design](technical/temporal-stability.md)
+### Strength
+
+`strength` trades flicker against lag. Higher values reuse more frames, so
+still surfaces, fine lines and steady lighting flicker less. They also add
+latency and GPU memory, and moving shadows, reflections and thin moving edges
+can trail or blur slightly. Lower values follow motion more closely and keep
+more flicker. Strength does not change image precision: the spatial denoiser
+and its model are set by `denoiser`.
+
+| `strength` | Latency | GPU memory at 720p |
+| --- | --- | --- |
+| `0` | 7 frames | about 1.39 GB |
+| `0.5` | 19 frames | about 2.86 GB |
+| `0.75` | 27 frames | about 3.85 GB |
+| `1` | 35 frames | about 4.79 GB |
+
+Values are rounded to whole frames, so nearby values can give the same result,
+and a release can refine what each value does. Start from the default; raise
+it for flickering walls, joints or fine lines, and lower it for fast motion
+that trails. `plan.strength` reports the value the selected memory plan
+reaches.
+
+### Advanced window options
+
+These options set the current implementation's windows directly and override
+`strength`. They can change between major versions.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `historyRadius` | Offline from `strength` (`{ min: 8, max: 16 }` at 0.5). Interactive `16`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, sets the maximum weight of reprojected history relative to one current frame. Still and reliably tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Interactive smooth metals use up to two past frames, bounded by this value. |
+| `postRadius` | Offline from `strength` (`3` at 0.5). Interactive `0`. | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
+| `stabilizationRadius` | From `strength` (`0` at 0.5, `16` at 1) | Extra frames per side to stabilize stationary surfaces under steady or gradually changing light. Accepts integers from 0 to 32. Requires offline OIDN, positive `postRadius` and automatic history invalidation. The extra window skips instanced and moving meshes. [Stabilization design](technical/temporal-stability.md) |
+| `stabilizeSparkle` | Offline `true`. Interactive `false`. | Suppresses one-frame bright impulses while preserving persistent highlights. |
+| `accumulateGuides` | `false` | Offline only. Averages OIDN albedo and normal guides across the window when the history radius is positive. |
 
 Offline, smooth metals blend in more surface history as roughness increases. Near
 mirrors use mostly the current frame where reflection history is unavailable.
@@ -168,11 +193,11 @@ darken rare bright samples.
 [Design and sources](technical/preview-atrous.md)
 
 The default offline latency is 19 frames. Inspect `latency` and, after the
-first `push`, `plan` for the effective radii and GPU byte estimate.
+first `push`, `plan` for the effective strength, radii, reflection motion and GPU byte estimate.
 The default offline plan budgets about 2.86 GB at 720p and 6.43 GB at
 1080p. At 720p with a maximum history radius of 16, setting
 `accumulateGuides: true` adds about 265 MB. At the same size and radius,
-`reflectionMotion: true` adds about 789 MB, including its render inputs.
+reflection motion adds about 789 MB, including its render inputs.
 The first frame above 16 samples adds about 3.63 MiB to that plan for the
 rest of the shot. Other renderer and OIDN allocations are additional.
 
@@ -192,8 +217,10 @@ rest of the shot. Other renderer and OIDN allocations are additional.
 - `dispose()` can be called while `prepare()`, `push()` or `flush()` is
   running. That call may reject, and the render is free for another denoiser
   once it settles.
-- `reflectionMotion` requires 10 storage buffers per shader stage, or 11 with
+- Reflection motion requires 10 storage buffers per shader stage, or 11 with
   bindless textures. Glass reflections can fall back to surface motion.
+- Automatic reflection motion is decided once per shot at `attach()`, from the
+  scene's materials at that time. Material graphs count as smooth reflectors.
 - In offline WebGPU, transmitted light follows surface motion even with
   `reflectionMotion` enabled. When the view through smooth, clear glass
   changes, the denoiser uses less history to limit trails. This can leave
@@ -208,6 +235,6 @@ rest of the shot. Other renderer and OIDN allocations are additional.
 - History needs valid correspondence across the frames it traverses. Surfaces
   that become hidden can have fewer usable samples and retain more noise.
 - Moving shadows, reflections and refraction can leave trails. Use per-frame
-  OIDN on `Render` for the sharpest edges, or reduce `historyRadius` to limit
+  OIDN on `Render` for the sharpest edges, or lower `strength` to limit
   trails. For a known abrupt lighting change, call `cut()` at the boundary
   to prevent any reuse across it.

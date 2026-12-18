@@ -3,6 +3,7 @@ import {PREVIEW_TAA_PARAMS_BYTES} from '../renderer/previewTaaShader.js';
 import {DEFAULT_ATROUS_OPTIONS, type NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
 import {temporalMaterialBytes} from '../renderer/temporalKernels.js';
+import {effectiveStrength} from './strength.js';
 import {PREVIEW_ATROUS_PARAMS_WORDS, previewAtrousScratchBytes, previewAtrousWindowBytes} from '../renderer/previewAtrousShader.js';
 
 export interface TemporalMemoryPlan {
@@ -11,6 +12,10 @@ export interface TemporalMemoryPlan {
   readonly bytes: number;
   /** Effective additional frames per side. Absent when stabilization is disabled. */
   readonly stabilizationRadius?: number;
+  /** Whether the window follows reflection motion. */
+  readonly reflectionMotion: boolean;
+  /** Offline strength the effective windows correspond to; lower than requested when the plan was reduced. */
+  readonly strength?: number;
 }
 
 export interface TemporalMemoryLimits {
@@ -135,7 +140,9 @@ function layerLimits(width: number, height: number, options: TemporalMemoryOptio
     size <= Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize));
 }
 
-function candidates(options: TemporalMemoryOptions) {
+function candidates(options: TemporalMemoryOptions): TemporalMemoryOptions[] {
+  // An automatically enabled reflection window is the first thing to drop.
+  if (options.reflectionMotionAuto && options.reflectionMotion) return [options, ...candidates({...options, reflectionMotion: false})];
   const seen = new Set<string>(), result: TemporalMemoryOptions[] = [];
   let stabilizationRadius = options.stabilizationRadius;
   const add = (historyRadius: Readonly<{min: number; max: number}>, postRadius: number) => {
@@ -172,7 +179,7 @@ export function planTemporalMemory(width: number, height: number, options: Tempo
     const bytes = estimateTemporalMemory(width, height, candidate, materialCount, samples);
     minimum = Math.min(minimum, bytes);
     if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount, samples) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
-      return Object.freeze({...radii(candidate), bytes});
+      return memoryPlan(candidate, bytes);
     }
   }
   if (!Number.isFinite(minimum)) minimum = 0;
@@ -183,6 +190,7 @@ export function nextTemporalMemoryPlan(width: number, height: number, options: T
   current: TemporalMemoryPlan, limits: TemporalMemoryLimits, materialCount=0, samples=0): TemporalMemoryPlan | undefined {
   const tiers = candidates(options);
   const index = tiers.findIndex(candidate => candidate.historyRadius.min === current.historyRadius.min &&
+    candidate.reflectionMotion === current.reflectionMotion &&
     candidate.stabilizationRadius === current.stabilizationRadius &&
     candidate.historyRadius.max === current.historyRadius.max && candidate.postRadius === current.postRadius);
   if (index < 0) return undefined;
@@ -191,7 +199,7 @@ export function nextTemporalMemoryPlan(width: number, height: number, options: T
     // Reducing the weight cap alone leaves the interactive allocations unchanged.
     if (options.mode === 'interactive' && bytes >= current.bytes) continue;
     if (Number.isSafeInteger(bytes) && layerLimits(width, height, candidate, limits, materialCount, samples) && (options.memoryBudget === undefined || bytes <= options.memoryBudget)) {
-      return Object.freeze({...radii(candidate), bytes});
+      return memoryPlan(candidate, bytes);
     }
   }
   return undefined;
@@ -199,6 +207,12 @@ export function nextTemporalMemoryPlan(width: number, height: number, options: T
 
 function radii({historyRadius, postRadius, stabilizationRadius}: NormalizedTemporalOptions) {
   return {historyRadius, postRadius, ...(stabilizationRadius ? {stabilizationRadius} : {})};
+}
+
+function memoryPlan(candidate: NormalizedTemporalOptions, bytes: number): TemporalMemoryPlan {
+  const windows = radii(candidate);
+  return Object.freeze({...windows, bytes, reflectionMotion: candidate.reflectionMotion,
+    ...(candidate.mode === 'offline' ? {strength: effectiveStrength(windows)} : {})});
 }
 
 export function temporalMemoryTiers(options: NormalizedTemporalOptions) {

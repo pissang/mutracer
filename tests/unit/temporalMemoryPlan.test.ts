@@ -74,7 +74,7 @@ describe('temporal memory planner', () => {
     const tier = temporalMemoryTiers(options).at(-1)!;
     const budget = estimateTemporalMemory(width, height, {...options, ...tier});
     const plan = planTemporalMemory(width, height, {...options, memoryBudget: budget}, limits);
-    expect(plan).toEqual({...tier, bytes: budget});
+    expect(plan).toEqual({...tier, bytes: budget, reflectionMotion: false});
     const full = planTemporalMemory(width, height, options, limits);
     const retry = nextTemporalMemoryPlan(width, height, options, full, limits);
     expect(retry).toEqual(plan);

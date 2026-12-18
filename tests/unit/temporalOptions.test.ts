@@ -8,7 +8,7 @@ describe('temporal denoiser options', () => {
   it('freezes the offline adopted defaults', () => {
     const options = normalizeTemporalOptions();
     expect(options).toEqual({mode: 'offline', historyRadius: {min: 8, max: 16}, postRadius: 3,
-      stabilizeSparkle: true, denoiser: {type: 'oidn', model: 'cleanAuxLarge'}, accumulateGuides: false, reflectionMotion: false, historyInvalidation: 'auto', memoryBudget: undefined});
+      stabilizeSparkle: true, denoiser: {type: 'oidn', model: 'cleanAuxLarge'}, accumulateGuides: false, reflectionMotion: false, reflectionMotionAuto: true, strength: 0.5, historyInvalidation: 'auto', memoryBudget: undefined});
     expect(Object.isFrozen(options)).toBe(true);
     expect(Object.isFrozen(options.historyRadius)).toBe(true);
   });

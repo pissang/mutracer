@@ -5,6 +5,9 @@ import {resourceTableLayout} from './wgpuBindless.js';
 import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_LIMIT_BINDING} from './wgsl/radianceCache.wgsl.js';
 import {CONTINUATION_BINDING} from './volumeContinuation.js';
 
+/** Storage buffers per compute stage that the trace pass needs with reflection capture. */
+export function reflectionCaptureStorageBuffers(bindless: boolean) { return bindless ? 11 : 10; }
+
 export function tracePipelineLayout(cache: WGPUShaderCache, continuation: boolean, bindless: boolean, photonMapping: boolean, captureReflections: boolean, radianceCache: boolean) {
   const descriptor = {
     label: 'Ray Trace Pipeline Layout',
