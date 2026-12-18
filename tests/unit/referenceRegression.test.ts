@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import displayOrder from '../fixtures/display-order.json';
 import {ciOptions} from '../../native/scripts/ci-options.mjs';
-import {compareFiles} from '../../scripts/reference-capture.mjs';
+import {compareFiles} from '../scripts/reference-capture.mjs';
 
 describe('focused native validation', () => {
   it('keeps the default gate complete and rejects misspelled step selections', () => {
@@ -53,7 +53,7 @@ it('compares the union of files, locating byte and f32 differences', () => {
 it('compares only available AgX charts in archives and requires all charts for a fresh run', () => {
   const directory = mkdtempSync(join(tmpdir(), 'mutracer-agx-test-'));
   const compare = (...args: string[]) => spawnSync(process.execPath,
-    ['scripts/display-parity.mjs', '--compare-only', ...args],
+    ['tests/scripts/display-parity.mjs', '--compare-only', ...args],
     {env: {...process.env, MUTRACER_PARITY_OUTPUT: directory}, encoding: 'utf8'});
   const charts = () => JSON.parse(readFileSync(join(directory, 'comparison.json'), 'utf8'))
     .results.filter((row: {case: string}) => row.case === 'agx');

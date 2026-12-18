@@ -1,4 +1,4 @@
-// node scripts/caustics-compare.mjs reference.{exr,f32} candidate.f32 ... --output directory
+// node tests/scripts/caustics-compare.mjs reference.{exr,f32} candidate.f32 ... --output directory
 // Float32 captures require adjacent JSON with width/height. Masks never depend on image values.
 import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {resolve,basename} from 'node:path';

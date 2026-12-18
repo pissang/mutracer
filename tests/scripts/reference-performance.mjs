@@ -34,7 +34,7 @@ async function main() {
 
   try {
     for (const source of [base.source, root]) servers.push(await serve(source, output,
-      resolve(root, 'scripts/reference-performance-browser.ts')));
+      resolve(root, 'tests/scripts/reference-performance-browser.ts')));
     chrome = await launchChrome();
     let total = rounds;
     for (let round = 1; round <= total; round++) {

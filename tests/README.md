@@ -114,7 +114,7 @@ cases while retaining the filtering comparison.
 
 ## Megakernel performance
 
-`node scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json`
+`node tests/scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json`
 runs fixed simple/spheres scenes in headless Chrome with a temporary profile.
 Use `--scene simple` or `--scene spheres` for one scene. It warms three 64-sample
 passes, then reports repeated time to 64 spp, per-sample GPU timestamp estimates,

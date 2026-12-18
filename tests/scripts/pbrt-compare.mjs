@@ -10,7 +10,7 @@ import { FloatType } from 'three';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { comparePixels } from './pbrt-metrics.mjs';
 import { launchChrome, delay } from './reference-runtime.mjs';
-const exec = promisify(execFile), root = fileURLToPath(new URL('../', import.meta.url));
+const exec = promisify(execFile), root = fileURLToPath(new URL('../../', import.meta.url));
 const args = process.argv.slice(2), input = args.shift();
 if (!input) throw new Error('Usage: npm run pbrt:compare -- <scene.pbrt> [--spp N] [--scale S] [--webgl] [--out path]');
 const option = (key, fallback) => { const i = args.indexOf(key); return i < 0 ? fallback : args[i + 1]; };
@@ -46,7 +46,7 @@ const server = await createServer({ root, configFile: false, optimizeDeps: { dis
         const chunks = []; for await (const chunk of req) chunks.push(chunk); await writeFile(resolve(output, name), Buffer.concat(chunks)); res.end(); return;
       }
       if (url.pathname === '/compare') {
-        res.setHeader('Content-Type', 'text/html'); res.end('<canvas></canvas><script type="module" src="/scripts/pbrt-browser.ts"></script>'); return;
+        res.setHeader('Content-Type', 'text/html'); res.end('<canvas></canvas><script type="module" src="/tests/scripts/pbrt-browser.ts"></script>'); return;
       }
       next();
     } catch (error) { res.statusCode = 500; res.end(error.message); }

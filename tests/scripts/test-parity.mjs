@@ -3,7 +3,7 @@ import {spawnSync} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import {root} from './reference-capture.mjs';
-import {archiveName} from '../native/scripts/platform.mjs';
+import {archiveName} from '../../native/scripts/platform.mjs';
 const out=resolve(process.env.MUTRACER_PARITY_OUTPUT??'.cache/display-parity');
 const native=resolve(out,'native');mkdirSync(native,{recursive:true});
 const env={...process.env,MUTRACER_PARITY_OUTPUT:out,MUTRACER_NATIVE_OUTPUT:native,
@@ -18,11 +18,11 @@ function run(name,command,args,extra={}){
 }
 let frozen={status:'skipped',reason:'MUTRACER_OIDN_DISPLAY_INPUT is not set'};
 try{
- run('browser WebGPU and WebGL',process.execPath,['scripts/display-parity.mjs','--browser-only']);
- run('browser preview TAA',process.execPath,['scripts/test-temporal-denoise.mjs','--preview-taa']);
+ run('browser WebGPU and WebGL',process.execPath,['tests/scripts/display-parity.mjs','--browser-only']);
+ run('browser preview TAA',process.execPath,['tests/scripts/test-temporal-denoise.mjs','--preview-taa']);
  run('native parity and schedule',process.execPath,['native/scripts/ci.mjs','--only',process.env.MUTRACER_AOT_PREBUILT?'host-tests':'aot-build,host-tests',
   '--gpu-tests','display_parity|display_schedule_event_table','--batch-gpu-tests']);
- run('cross-backend images and traces',process.execPath,['scripts/display-parity.mjs','--compare-only','--require-agx']);
+ run('cross-backend images and traces',process.execPath,['tests/scripts/display-parity.mjs','--compare-only','--require-agx']);
  run('browser schedule',process.execPath,[process.env.npm_execpath??'node_modules/vitest/vitest.mjs',
   ...(process.env.npm_execpath?['exec','--','vitest']:[]),'run','tests/unit/displaySchedule.test.ts']);
  if(process.env.MUTRACER_OIDN_DISPLAY_INPUT){
@@ -31,7 +31,7 @@ try{
    'viewer_display_oidn_contains_firefly_spread_and_preserves_sdk_hdr','--','--ignored','--test-threads=1','--nocapture'],{MUTRACER_TEST_CAPTURE:capture});
   run('native guarded HDR highlight', 'cargo',['test','--locked','--manifest-path','native/host/Cargo.toml','--lib',
    'protected_scene_oidn_filters_before_composition_without_firefly_spread','--','--ignored','--test-threads=1','--nocapture'],{MUTRACER_TEST_CAPTURE:capture});
-  run('frozen browser/native comparison',process.execPath,['scripts/display-frozen.mjs'],
+  run('frozen browser/native comparison',process.execPath,['tests/scripts/display-frozen.mjs'],
    {MUTRACER_PARITY_OUTPUT:resolve(out,'frozen'),MUTRACER_NATIVE_DISPLAY_PNG:resolve(capture,'after-display-oidn.png')});
   frozen={status:'passed'};
  }else console.log('[parity] SKIP frozen highlight comparison: set MUTRACER_OIDN_DISPLAY_INPUT to the frozen HDR/guide directory.');

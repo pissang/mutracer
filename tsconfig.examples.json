@@ -15,5 +15,6 @@
     },
     "types": ["@webgpu/types", "vite/client", "node"]
   },
-  "include": ["src", "examples", "tests"]
+  "include": ["src", "examples", "tests"],
+  "exclude": ["tests/scripts/reference-browser.ts", "tests/scripts/reference-performance-browser.ts"]
 }

@@ -73,7 +73,7 @@ export async function measure(engine: Engine, render: Render, options: StudyOpti
     if(options.separate&&options.denoise!==false){
       // Evidence-only frozen-input prototype. Production display/denoise order
       // stays unchanged until an A/B warrants a separate accumulation target.
-      const modulePath=new URL('../../scripts/caustics-study-color.mjs',import.meta.url).href;
+      const modulePath=new URL('../scripts/caustics-study-color.mjs',import.meta.url).href;
       const {displayLinear}=await import(/* @vite-ignore */ modulePath);
       causticDiagnostics.photonSkipVisible=true;
       await render.converge({samples,samplesPerBatch:1,sampleSequenceOffset:17});

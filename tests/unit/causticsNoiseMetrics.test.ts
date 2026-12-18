@@ -1,8 +1,8 @@
 import {expect,it} from 'vitest';
 // @ts-expect-error Evidence tools are executable ES modules.
-import {noiseMetrics,noiseRMSE} from '../../scripts/caustics-noise-metrics.mjs';
+import {noiseMetrics,noiseRMSE} from '../scripts/caustics-noise-metrics.mjs';
 // @ts-expect-error Evidence tools are executable ES modules.
-import {displayLinear} from '../../scripts/caustics-study-color.mjs';
+import {displayLinear} from '../scripts/caustics-study-color.mjs';
 const image=(width=16,height=16)=>({width,height,data:new Float32Array(width*height*4).fill(.8)});
 it('requires a reference at the actual capture resolution',()=>{
  const reference=image(8,8),candidate=image();

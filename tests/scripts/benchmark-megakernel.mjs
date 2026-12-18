@@ -8,10 +8,10 @@ import {fileURLToPath} from 'node:url';
 import {launchChrome,delay} from './reference-runtime.mjs';
 
 const {values}=parseArgs({options:{scene:{type:'string',default:'all'},repeats:{type:'string',default:'5'},output:{type:'string'},help:{type:'boolean'}}});
-if(values.help){console.log('node scripts/benchmark-megakernel.mjs [--scene simple|spheres|all] [--repeats 5] [--output result.json]');process.exit(0);}
+if(values.help){console.log('node tests/scripts/benchmark-megakernel.mjs [--scene simple|spheres|all] [--repeats 5] [--output result.json]');process.exit(0);}
 if(!['simple','spheres','all'].includes(values.scene))throw Error('--scene must be simple, spheres or all');
 const repeats=Number(values.repeats);if(!Number.isSafeInteger(repeats)||repeats<1)throw Error('--repeats must be a positive integer');
-const root=resolve(dirname(fileURLToPath(import.meta.url)),'..'),temporary=mkdtempSync(resolve(tmpdir(),'mutracer-megakernel-'));
+const root=resolve(dirname(fileURLToPath(import.meta.url)), '../..'),temporary=mkdtempSync(resolve(tmpdir(),'mutracer-megakernel-'));
 const server=await createServer({configFile:resolve(root,'viewer/vite.config.ts'),cacheDir:resolve(temporary,'vite'),server:{host:'127.0.0.1',port:0},plugins:[{
     name:'megakernel-benchmark',configureServer(vite){vite.middlewares.use((req,res,next)=>{
         if(req.url!=='/megakernel-benchmark.html')return next();

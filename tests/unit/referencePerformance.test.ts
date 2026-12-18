@@ -1,5 +1,5 @@
 import {expect, it} from 'vitest';
-import {comparison} from '../../scripts/reference-performance.mjs';
+import {comparison} from '../scripts/reference-performance.mjs';
 
 function result(cpu: number, heap = 1000) {
   return comparison(['webgpu', 'webgl'].flatMap(backend => [

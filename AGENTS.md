@@ -18,7 +18,10 @@ people and coding agents changing the library. For using it, read
   `bvh.worker.ts` and `staticBvhPreparation.ts` prepare static BLASes.
 - `src/tinybvh/`: TinyBVH WebAssembly adapter and its checked-in `.wasm`.
 - `src/util/`: loaders, Three.js conversion, geometry helpers.
-- `examples/`: Vite examples (`npm run dev`). `tests/`: Vitest.
+- `examples/`: Vite examples (`npm run dev`). `tests/`: Vitest, browser GPU
+  pages in `tests/gpu/` and the Node drivers that run them in `tests/scripts/`.
+- `scripts/`: build, code generation, release and `package.json` tool scripts.
+- `tools/pbrt/`: the viewer's PBRT importer.
 - `viewer/`: React test-drive app (`npm run viewer`). Its dependencies are
   devDependencies and never ship in the npm package.
 - `site/`: home page of the deployed site (`npm run site`). `npm run build:site`
@@ -104,6 +107,10 @@ of stopping for confirmation.
 - Prefer existing APIs from the standard library, the platform, wgpu or crates
   and packages already in the dependency tree over hand-written helpers. Do not
   add a new dependency only to replace a few lines.
+- Do not commit one-off test, benchmark, capture or study scripts. Keep them
+  outside the repository, like other experiment evidence. A test script worth
+  keeping lives under `tests/` (drivers in `tests/scripts/`), and something
+  must run or document it: a `package.json` script, a test or a guide.
 - Use Three.js `GLTFLoader` with `THREESync` in examples and comparisons.
 - Keep examples small: procedural or CC0 assets only, no large models.
 - Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.

@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
 // @ts-expect-error Evidence tools are executable ES modules.
-import {statistics,boxDownsample,resampleReference,compare,blotchStatistics,denoisedBlotchStatistics,cornellBlotchMasks} from '../../scripts/caustics-compare.mjs';
+import {statistics,boxDownsample,resampleReference,compare,blotchStatistics,denoisedBlotchStatistics,cornellBlotchMasks} from '../scripts/caustics-compare.mjs';
 it('reports a hot pixel separately without dropping it from another image',()=>{
  const values=Array(1000).fill(2);values[999]=100000;
  const s=statistics(values,.001,3);

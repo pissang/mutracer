@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { comparePixels, idBoundaryMask } from '../../scripts/pbrt-metrics.mjs';
+import { comparePixels, idBoundaryMask } from '../../tests/scripts/pbrt-metrics.mjs';
 describe('PBRT comparison statistics', () => {
   it('dilates ID boundaries one pixel in both directions', () => {
     const ids=new Uint32Array(8*4);for(let i=4;i<8;i++) ids[i*4+2]=1;

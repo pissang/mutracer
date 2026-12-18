@@ -4,11 +4,11 @@ import {appendFileSync,statSync,existsSync, mkdirSync, readFileSync, readdirSync
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
-import {spawnCompiler} from '../native/scripts/compiler.mjs';
-import {archiveName} from '../native/scripts/platform.mjs';
+import {spawnCompiler} from '../../native/scripts/compiler.mjs';
+import {archiveName} from '../../native/scripts/platform.mjs';
 import {launchChrome, delay} from './reference-runtime.mjs';
 
-export const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+export const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const sha256 = value => createHash('sha256').update(value).digest('hex');
 function command(command, args, cwd, env = process.env, log) {
   const result = spawnSync(command, args, {cwd, env, encoding: 'utf8', timeout: 1800000, maxBuffer: 64 * 1024 * 1024});
@@ -92,7 +92,7 @@ async function capture(source, directory) {
   rmSync(output, {recursive: true, force: true});
   mkdirSync(output, {recursive: true});
   buildLibrary(source, directory);
-  const server = await serve(source, output, resolve(root, 'scripts/reference-browser.ts'));
+  const server = await serve(source, output, resolve(root, 'tests/scripts/reference-browser.ts'));
   let chrome;
   try {
     chrome = await launchChrome();

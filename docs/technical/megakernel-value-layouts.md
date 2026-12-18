@@ -6,7 +6,7 @@ GPU benchmark:
 
 ```bash
 npx vitest run tests/unit/shaderValueLayouts.test.ts
-node scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json
+node tests/scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json
 ```
 
 Compare the same machine, browser, scene and sample stream before and after the

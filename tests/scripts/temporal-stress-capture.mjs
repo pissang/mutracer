@@ -1,6 +1,6 @@
 // Renders the temporal stress example in headless Chrome and writes PNG frames,
 // per-frame HDR hashes and an MP4 (native `mutracer encode` via MUTRACER_BIN, or ffmpeg).
-// Usage: node scripts/temporal-stress-capture.mjs OUT_DIR [--frames A-B] [--spp N]
+// Usage: node tests/scripts/temporal-stress-capture.mjs OUT_DIR [--frames A-B] [--spp N]
 //   [--mode offline|interactive|off] [--reflection-motion] [--accumulate-guides]
 //   [--save-frames A-B,C-D] [--history-radius N] [--post-radius N] [--no-sparkle]
 //   [--temporal-sample-budget N] [--temporal-sample-floor N] [--reflection-aware-sampling]
@@ -15,7 +15,7 @@ import {launchChrome, delay} from './reference-runtime.mjs';
 const args = process.argv.slice(2);
 const flag = name => args.includes(name);
 const value = (name, fallback) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : fallback; };
-if (!args[0] || args[0].startsWith('--')) throw new Error('Usage: node scripts/temporal-stress-capture.mjs OUT_DIR [options]');
+if (!args[0] || args[0].startsWith('--')) throw new Error('Usage: node tests/scripts/temporal-stress-capture.mjs OUT_DIR [options]');
 const out = resolve(args[0]);
 const settings = {
   spp: Number(value('--spp', 3)),
@@ -41,7 +41,7 @@ const saveFrames = value('--save-frames', '').split(',').filter(Boolean).map(ran
 mkdirSync(out, {recursive: true});
 
 const server = await createServer({
-  configFile: resolve(import.meta.dirname, '../vite.config.ts'),
+  configFile: resolve(import.meta.dirname, '../../vite.config.ts'),
   optimizeDeps: {entries: [], noDiscovery: true},
   server: {host: '127.0.0.1', port: 0, hmr: false, watch: {ignored: ['**/.native-build/**', '**/target/**']}}
 });

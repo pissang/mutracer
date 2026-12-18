@@ -1,10 +1,10 @@
 import * as THREE from 'three';
-import { Engine, Render } from '../src/main';
-import { THREESync } from '../src/three';
-import { buildScene } from '../tools/pbrt/scene';
-import { convert } from '../tools/pbrt/convert';
-import { urlResolver } from '../tools/pbrt/source';
-import { decodeImage } from '../tools/pbrt/image-browser';
+import { Engine, Render } from '../../src/main';
+import { THREESync } from '../../src/three';
+import { buildScene } from '../../tools/pbrt/scene';
+import { convert } from '../../tools/pbrt/convert';
+import { urlResolver } from '../../tools/pbrt/source';
+import { decodeImage } from '../../tools/pbrt/image-browser';
 
 const save = async (name: string, body: BodyInit) => { const response = await fetch('/evidence/' + name, { method: 'POST', body }); if (!response.ok) throw new Error(`Failed to save ${name}`); };
 async function run(sequenceOffset = 0, prefix = '') {
