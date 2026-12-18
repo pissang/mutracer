@@ -15,6 +15,20 @@ const view = { type: 'choice', label: 'View', options: ['A', 'B'], default: 'B',
 const choice = { ...view, options: [...view.options] };
 
 describe('sketch loading', () => {
+  it('resolves the web CAD runtime for a blob worker and respects cancellation', async () => {
+    const controller = new AbortController();
+    const loader = loaders(sketchBase + 'example/sketch.mjs', controller.signal);
+    vi.stubGlobal('document', { baseURI: 'https://example.test/viewer/' });
+    try {
+      const { glue, wasm, license } = await loader.usdBrep();
+      for (const url of [glue, wasm, license]) expect(new URL(url).origin).toBe('https://example.test');
+      expect(new URL(wasm).pathname).toMatch(/\.wasm$/);
+      expect(new URL(license).pathname).toMatch(/\.txt$/);
+      controller.abort();
+      await expect(loader.usdBrep()).rejects.toMatchObject({ name: 'AbortError' });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it('validates authored volumes after the initial frame, before returning a sketch', async () => {
     const bounds = { min: [-1,-1,-1], max: [1,1,1] };
     const open = (volumes: unknown) => setupSketch({ output, setup, frame({ scene }) {

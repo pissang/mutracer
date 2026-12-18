@@ -19,6 +19,19 @@
     }
   },
   {
+    "id": "mx-master-3s",
+    "name": "MX Master 3S",
+    "kind": "product",
+    "tags": ["Metal", "Textures", "Controls", "Dense geometry"],
+    "url": "mx-master-3s/mx-master-3s.mjs",
+    "format": "sketch",
+    "webOnly": true,
+    "thumbnail": "mx-master-3s/thumbnail.webp",
+    "license": "Mixed (see source)",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/mx-master-3s"
+  },
+  {
     "id": "clocktower",
     "name": "Clocktower",
     "kind": "scene",
