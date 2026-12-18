@@ -84,9 +84,9 @@ frame rate in the ZIP filename.
 The output must fit in memory. Animations can contain up to 65,534 frames
 and ZIP files must stay below 2 GiB. Cancelling discards the partial output.
 
-For videos and opaque PNG sequences on WebGPU or Native, choose **Final**
-and enable **Temporal denoising** to combine neighboring frames with offline
-OIDN. Raise **Strength** for flicker on still surfaces and fine lines, or
+For videos and opaque PNG sequences on WebGPU or Native with **Final**
+output, **Temporal denoising** is on by default and combines neighboring
+frames with offline OIDN. Animations start at 8 samples per frame. Raise **Strength** for flicker on still surfaces and fine lines, or
 lower it for an earlier first frame and shorter trails on moving content.
 Reflection tracking turns on for scenes with smooth reflectors.
 

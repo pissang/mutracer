@@ -12,6 +12,7 @@ import { Field, Scrub, Segmented, Switch } from './ui/controls';
 
 type SizePreset = 'viewport' | '1080p' | '2k' | '4k' | 'square' | 'custom';
 
+const ANIMATION_SAMPLES = 8;
 const validDimension = (value: number, max: number) => Number.isInteger(value) && value >= 1 && value <= max;
 
 export function ExportDialog() {
@@ -25,6 +26,11 @@ export function ExportDialog() {
   const clip = useViewer(s => s.animation?.clips[s.animation.clip]);
   const duration = useViewer(s => s.animation?.kind === 'sketch' ? undefined : s.animation?.duration);
   const [mode, setMode] = useState<'still' | Motion['kind']>('still');
+  // Temporally denoised animations start from a few samples per frame.
+  const changeMode = (next: typeof mode) => {
+    if ((next === 'still') !== (mode === 'still')) setSamples(next === 'still' ? maxSamples : ANIMATION_SAMPLES);
+    setMode(next);
+  };
   const [fps, setFps] = useState(24);
   const [seconds, setSeconds] = useState(5);
   const motion: Motion | undefined = mode === 'turntable' ? {kind: mode, fps, duration: seconds}
@@ -75,7 +81,7 @@ export function ExportDialog() {
   const validSize = size !== 'custom' || dims.every(value => validDimension(value, maxDimension));
   const exr = format === 'exr';
   const backend = useViewer(s => s.backend.name);
-  const [temporal, setTemporal] = useState(false);
+  const [temporal, setTemporal] = useState(true);
   const [filter, setFilter] = useState(DEFAULT_TEMPORAL_EXPORT);
   const reason = temporalUnavailable(backend, output, transparent);
   const useFilter = !!motion && !exr && !reason && temporal;
@@ -119,7 +125,7 @@ export function ExportDialog() {
             <TemporalExportProgress progress={progress} fraction={fraction} cancel={close} />
           ) : <>
             <Field label="Render">
-              <Segmented label="Render mode" value={mode} disabled={busy} onChange={setMode} options={[
+              <Segmented label="Render mode" value={mode} disabled={busy} onChange={changeMode} options={[
                 {value: 'still', label: 'Still'}, {value: 'turntable', label: 'Turntable'},
                 {value: 'clip', label: 'Scene clip', disabled: !duration}
               ]} />
@@ -174,7 +180,7 @@ export function ExportDialog() {
             </div>}
             {tooLarge && <p className="hint hint--warn">Sequence too large. Reduce the frame rate, size or duration.</p>}
             {!validSize && <p className="hint hint--warn">Use whole numbers from 1 to {maxDimension}.</p>}
-            <Scrub label="Samples" value={samples} min={16} max={16384} log disabled={busy} onChange={setSamples} />
+            <Scrub label="Samples" value={samples} min={1} max={16384} log disabled={busy} onChange={setSamples} />
             {motion && !exr && <>
               <Switch label="Temporal denoising" checked={useFilter} disabled={busy || !!reason} onChange={setTemporal}>
                 <span className="field-label">Temporal denoising</span>
