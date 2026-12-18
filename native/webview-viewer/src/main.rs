@@ -638,8 +638,6 @@ fn main() -> Result<()> {
     if std::env::var("MUTRACER_NATIVE_PROFILE").as_deref() == Ok("1") {
         mutracer_native::logging::stderr();
     }
-    #[cfg(target_os = "linux")]
-    gtk::init()?;
     let mut model = None;
     let mut evidence = None;
     let mut workflow = false;
@@ -669,6 +667,9 @@ fn main() -> Result<()> {
             model = Some(PathBuf::from(arg));
         }
     }
+    // The headless package smoke returns above, so it runs without a display.
+    #[cfg(target_os = "linux")]
+    gtk::init()?;
     let event_loop = EventLoop::<Message>::with_user_event().build()?;
     let mut app = App {
         host: None,
