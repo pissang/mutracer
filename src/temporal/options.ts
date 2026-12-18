@@ -152,6 +152,7 @@ const OFFLINE_KEYS = new Set([...SHARED_KEYS, 'strength', 'reflectionMotion']);
 const INTERACTIVE_KEYS = new Set([...SHARED_KEYS, 'historyRadius', 'postRadius', 'stabilizeSparkle', 'taa']);
 const WINDOW_KEYS = new Set(['historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides']);
 
+/** @internal Resolves public options and test window overrides into one internal form. */
 export function normalizeTemporalOptions(options: TemporalDenoiserOptions = {}, windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
   if (!options || typeof options !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
   const mode = options.mode ?? 'offline';
