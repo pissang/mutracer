@@ -59,7 +59,7 @@ export class TemporalPostGPU {
     const ids = {texture:{sampleType:'uint',viewDimension:'2d-array'}};
     const target = {storageTexture:{access:'write-only',format:'rgba16float',viewDimension:'2d-array'}};
     const shaders: Record<string, [string, any[]]> = {
-      reproject: [reproject, [uniform,tex,ids,read,storage,storage,tex]],
+      reproject: [reproject, [uniform,tex,ids,read,storage,storage,ids]],
       accumulate: [accumulate, [uniform,tex,storage,storage]],
       snapshot: [snapshot, [uniform,read,target]],
       combine: [createCombine(adaptive),[uniform,tex,tex,read,read,read,storage,storage,read,ids,read]],

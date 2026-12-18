@@ -3,8 +3,8 @@ import type {TemporalDenoiserOptions, TemporalMode} from '../src/temporal.js';
 
 // Existing valid configurations keep compiling.
 const offlineDefault: TemporalDenoiserOptions = {};
-const offline: TemporalDenoiserOptions = {mode: 'offline', historyRadius: {min: 4, max: 8}, accumulateGuides: true,
-  reflectionMotion: true, denoiser: {type: 'oidn', model: 'small'}, postRadius: 2};
+const offline: TemporalDenoiserOptions = {mode: 'offline', strength: 0.75, reflectionMotion: 'auto',
+  denoiser: {type: 'oidn', model: 'small'}, memoryBudget: 2 ** 30};
 const interactive: TemporalDenoiserOptions = {mode: 'interactive', historyRadius: 5, postRadius: 0,
   stabilizeSparkle: false, denoiser: {type: 'atrous', specular: false}, taa: true};
 const interactiveOidn: TemporalDenoiserOptions = {mode: 'interactive', historyRadius: 0, denoiser: {type: 'oidn', model: 'standard'}};
@@ -24,4 +24,9 @@ const offlineTaa: TemporalDenoiserOptions = {taa: true};
 const interactiveGuides: TemporalDenoiserOptions = {mode: 'interactive', accumulateGuides: true};
 // @ts-expect-error Reflection motion is offline only, even when disabled.
 const interactiveReflections: TemporalDenoiserOptions = {mode: 'interactive', reflectionMotion: false};
+// @ts-expect-error Offline windows follow strength.
+const offlineWindows: TemporalDenoiserOptions = {mode: 'offline', historyRadius: 4};
+// @ts-expect-error Strength is offline only.
+const interactiveStrength: TemporalDenoiserOptions = {mode: 'interactive', strength: 1};
+void offlineWindows; void interactiveStrength;
 void adaptiveInteractive; void offlineAtrous; void defaultAtrous; void offlineTaa; void interactiveGuides; void interactiveReflections;

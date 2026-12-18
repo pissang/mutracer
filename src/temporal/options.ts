@@ -49,10 +49,6 @@ function normalizeAtrous(value: AtrousDenoiserOptions, mode: TemporalMode, histo
 
 /** Options shared by both temporal modes. */
 export interface TemporalDenoiserBaseOptions {
-  /** Stabilisation radius, from 0 through 3. Default `3` offline or `0` interactive. */
-  postRadius?: number;
-  /** Apply the glint-preserving impulse filter; requires postRadius greater than zero. Default `true` offline or `false` interactive. */
-  stabilizeSparkle?: boolean;
   /**
    * Default `'auto'`. Light edits and abrupt mesh emission changes can reduce
    * offline history locally. Interactive mode splits history on light edits.
@@ -75,16 +71,8 @@ export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
    * give the same result. Default `0.5`.
    */
   strength?: number;
-  /**
-   * Advanced: neighboring frames per direction, from 0 through 32, or an
-   * adaptive `{min, max}`. Tied to the current implementation; overrides
-   * `strength`. Default from `strength` (`{min: 8, max: 16}` at 0.5).
-   */
-  historyRadius?: TemporalHistoryRadius;
   /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
   denoiser?: Exclude<TemporalSpatialDenoiser, AtrousDenoiserOptions>;
-  /** Accumulate albedo and normal for OIDN when the history radius is positive. Default `false`. */
-  accumulateGuides?: boolean;
   /**
    * Follow apparent reflection motion in the WebGPU window. Curvature
    * correction is available in perspective views. Changing reflections and
@@ -94,13 +82,6 @@ export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
    * without enough storage buffers. Default `'auto'`.
    */
   reflectionMotion?: boolean | 'auto';
-  /**
-   * Advanced: extra frames per side for static surfaces and gradual lighting,
-   * integer 0–32. Tied to the current implementation; overrides `strength`.
-   * Requires offline OIDN, automatic history invalidation and positive
-   * postRadius. Default from `strength` (0 at 0.5, 16 at 1).
-   */
-  stabilizationRadius?: number;
 }
 
 /** Zero-latency history from earlier frames for previews. */
@@ -112,10 +93,26 @@ export interface InteractiveTemporalDenoiserOptions extends TemporalDenoiserBase
    * use up to two direct past frames, bounded by this value. Default `16`.
    */
   historyRadius?: number;
+  /** Stabilisation radius, from 0 through 3. Default `0`. */
+  postRadius?: number;
+  /** Apply the glint-preserving impulse filter; requires postRadius greater than zero. Default `false`. */
+  stabilizeSparkle?: boolean;
   /** Spatial denoiser applied once to the accumulated image. Default OIDN `small`. */
   denoiser?: TemporalSpatialDenoiser;
   /** Jitter and antialias the à-trous result. Requires the à-trous denoiser. WebGPU only. Default `false`. */
   taa?: boolean;
+}
+
+/**
+ * @internal Explicit offline windows for tests and experiments. They override
+ * the windows `strength` selects and are not part of the public options.
+ */
+export interface TemporalWindowOverrides {
+  historyRadius?: TemporalHistoryRadius;
+  postRadius?: number;
+  stabilizationRadius?: number;
+  stabilizeSparkle?: boolean;
+  accumulateGuides?: boolean;
 }
 
 export type TemporalDenoiserOptions = OfflineTemporalDenoiserOptions | InteractiveTemporalDenoiserOptions;
@@ -150,16 +147,25 @@ const OFFLINE_DEFAULTS = Object.freeze({stabilizeSparkle: true,
 const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: INTERACTIVE_HISTORY_WEIGHT, postRadius: 0, stabilizeSparkle: false,
   denoiser: Object.freeze({type: 'oidn' as const, model: 'small' as const})});
 
-export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): NormalizedTemporalOptions {
-  if (!value || typeof value !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
-  const known = new Set(['mode', 'historyRadius', 'taa', 'stabilizationRadius', 'postRadius', 'stabilizeSparkle', 'denoiser', 'accumulateGuides', 'reflectionMotion', 'historyInvalidation', 'memoryBudget', 'strength']);
-  for (const key of Object.keys(value)) if (!known.has(key)) throw new Error(`Unknown temporal denoiser option ${key}.`);
-  const mode = value.mode ?? 'offline';
+const SHARED_KEYS = ['mode', 'denoiser', 'historyInvalidation', 'memoryBudget'];
+const OFFLINE_KEYS = new Set([...SHARED_KEYS, 'strength', 'reflectionMotion']);
+const INTERACTIVE_KEYS = new Set([...SHARED_KEYS, 'historyRadius', 'postRadius', 'stabilizeSparkle', 'taa']);
+const WINDOW_KEYS = new Set(['historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides']);
+
+export function normalizeTemporalOptions(options: TemporalDenoiserOptions = {}, windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
+  if (!options || typeof options !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
+  const mode = options.mode ?? 'offline';
   if (mode !== 'offline' && mode !== 'interactive') throw new Error("mode must be 'offline' or 'interactive'.");
+  const known = mode === 'offline' ? OFFLINE_KEYS : INTERACTIVE_KEYS;
+  for (const key of Object.keys(options)) if (!known.has(key)) throw new Error(`Unknown ${mode} temporal denoiser option ${key}.`);
+  for (const key of Object.keys(windows ?? {})) if (!WINDOW_KEYS.has(key)) throw new Error(`Unknown temporal window ${key}.`);
+  if (windows && mode !== 'offline') throw new Error('Temporal window overrides are offline only.');
+  // Interactive options and offline overrides share the window fields from here on.
+  const value: TemporalWindowOverrides & TemporalDenoiserBaseOptions & {strength?: number; reflectionMotion?: unknown;
+    taa?: unknown; denoiser?: TemporalSpatialDenoiser} = {...options, ...windows};
   const defaults = mode === 'offline' ? OFFLINE_DEFAULTS : INTERACTIVE_DEFAULTS;
-  // Explicit window options override the settings `strength` derives.
-  const strength = (value as {strength?: number}).strength;
-  if (strength !== undefined && mode !== 'offline') throw new Error('strength is available only in offline mode.');
+  // Window overrides replace the settings `strength` derives.
+  const strength = value.strength;
   const derived = mode === 'offline' ? strengthSettings(strength ?? DEFAULT_TEMPORAL_STRENGTH) : undefined;
   const requested = value.historyRadius ?? derived?.historyRadius ?? INTERACTIVE_DEFAULTS.historyRadius;
   let historyRadius: {min: number; max: number};
@@ -181,7 +187,6 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   if (denoiser && (denoiser as {type: string}).type === 'jnlm') throw new Error('JNLM cannot denoise a temporal window.');
   if (denoiser && 'schedule' in denoiser) throw new Error('Temporal spatial denoiser schedule is fixed.');
   const spatial = denoiser?.type === 'atrous' ? normalizeAtrous(denoiser, mode, historyRadius.max) : denoiser && Object.freeze({...denoiser});
-  // Mode-specific options, read for JavaScript callers that pass them in the other mode.
   const loose: {stabilizationRadius?: number; taa?: unknown; accumulateGuides?: unknown; reflectionMotion?: unknown} = value;
   const taa = loose.taa ?? false;
   if (typeof taa !== 'boolean') throw new TypeError('taa must be a boolean.');
@@ -202,7 +207,7 @@ export function normalizeTemporalOptions(value: TemporalDenoiserOptions = {}): N
   const stabilizationRadius = integer(loose.stabilizationRadius ?? derived?.stabilizationRadius ?? 0, 'stabilizationRadius', 0, 32);
   if (stabilizationRadius && (mode !== 'offline' || spatial?.type !== 'oidn' || !postRadius || historyInvalidation !== 'auto')) {
     throw new Error(loose.stabilizationRadius === undefined
-      ? `strength ${strength} requires offline OIDN with positive postRadius and automatic history invalidation; lower it to 0.5 or set stabilizationRadius: 0.`
+      ? `strength ${strength} requires the OIDN denoiser and automatic history invalidation; use 0.5 or less otherwise.`
       : 'stabilizationRadius requires offline OIDN with positive postRadius and automatic history invalidation.');
   }
   return Object.freeze({mode, ...(stabilizationRadius ? {stabilizationRadius} : {}), historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,

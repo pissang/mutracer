@@ -103,15 +103,17 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
     renderMs: [] as number[], beautySamples: [] as number[], belowMinimum: [] as number[]};
   if (params.has('capture')) captureTiming = timing;
   // Temporal denoising requires WebGPU; WebGL shows the raw frames.
-  const shared = {
+  const windows = {
     historyRadius: options.historyRadius,
     postRadius: options.postRadius,
-    stabilizeSparkle: options.stabilizeSparkle,
-    denoiser: { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' }
-  } as const;
+    stabilizeSparkle: options.stabilizeSparkle
+  };
+  const denoiser = { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' } as const;
   const temporal = options.mode === 'off' || engine.backend !== 'webgpu' ? undefined : new TemporalDenoiser(engine,
-    options.mode === 'interactive' ? { mode: 'interactive', ...shared }
-      : { mode: 'offline', reflectionMotion: options.reflectionMotion, accumulateGuides: options.accumulateGuides, ...shared });
+    options.mode === 'interactive' ? { mode: 'interactive', denoiser, ...windows }
+      : { mode: 'offline', reflectionMotion: options.reflectionMotion, denoiser });
+  // Development page: explicit offline windows through the internal seam.
+  if (temporal && options.mode === 'offline') temporal._setWindows({...windows, accumulateGuides: options.accumulateGuides});
   if (planning) temporal!._configureOfflineSampling({tileSize: offlineSampleTileSize});
   const detach = temporal?.attach(render);
   render.maxSamples = options.spp;

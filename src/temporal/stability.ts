@@ -138,8 +138,8 @@ export function stabilityCamera(projection: ArrayLike<number>, view: Float32Arra
 
 export const stabilitySlots = (radius: number) => radius * 2 + 1;
 export const tapBytes = 80; // reprojection matrix and four scalar parameters
-export function stabilityBytes(pixels: number, radius: number, meshes: number) {
-  // Two half-float images and one integer key per slot. Pending presentation
-  // retains color/albedo/normal and accumulated HDR. One resolve scratch image.
-  return stabilitySlots(radius) * (32 * pixels + tapBytes) + (64 * radius + 16) * pixels + 16 + Math.max(1, meshes) * 8;
+export function stabilityBytes(pixels: number, radius: number, meshes: number, pendingBytes: number) {
+  // Two half-float images and one integer key per slot, the pending bytes of
+  // each frame waiting for future taps and one resolve scratch image.
+  return stabilitySlots(radius) * (32 * pixels + tapBytes) + (pendingBytes * radius + 16) * pixels + 16 + Math.max(1, meshes) * 8;
 }

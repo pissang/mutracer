@@ -1,5 +1,5 @@
-import type {DisplaySettings} from '../Display.js';
 import type Render from '../Render.js';
+import type {TemporalFrameSource} from './presentation.js';
 
 export type TemporalPixelKind = 'denoised' | 'accumulated';
 
@@ -19,7 +19,7 @@ export class TemporalFrame {
   readonly height!: number;
   /** @internal */ readonly _temporalFrame = true;
   private buffers!: Record<TemporalPixelKind, GPUBuffer>;
-  private source!: {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer; baseline?: GPUBuffer; samples: number; settings: Required<DisplaySettings>};
+  private source!: TemporalFrameSource;
   private displayLinear!: boolean;
   private encodedCodes!: boolean;
   private temporalCoverage!: boolean;
@@ -31,7 +31,7 @@ export class TemporalFrame {
 
   /** @internal */
   constructor(device: GPUDevice, presentation: Render, index: number, storageWidth: number, storageHeight: number,
-    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrame['source'], displayLinear: boolean, encodedCodes: boolean, temporalCoverage = false) {
+    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrameSource, displayLinear: boolean, encodedCodes: boolean, temporalCoverage = false) {
     Object.assign(this, {device, presentation, index, width: presentation.width, height: presentation.height,
       storageWidth, storageHeight, buffers, source, displayLinear, encodedCodes, temporalCoverage});
   }
@@ -70,14 +70,15 @@ export class TemporalFrame {
     // Captured buffers include padding even when the exported image is cropped.
     const display = this.presentation.engine.display;
     const changed = JSON.stringify(display._snapshotSettings()) !== JSON.stringify(this.source.settings);
-    const reuse = !changed && interactiveReplayInputs.get(this.presentation) === this.source.color;
+    const reuse = !changed && !!this.source.retained && interactiveReplayInputs.get(this.presentation) === this.source.retained;
     let baseline: GPUBuffer | undefined;
     if (!reuse) {
       interactiveReplayInputs.delete(this.presentation);
       const composed = display._withSettings(this.source.settings, () =>
         this.presentation._composeExternalDenoiseInput({width: this.storageWidth, height: this.storageHeight,
-          samples: this.source.samples, color: this.source.color, albedo: this.source.albedo, normal: this.source.normal}));
-      if (changed && this.displayLinear) baseline = this.source.baseline ?? composed.color;
+          samples: this.source.samples, ...this.source.inputs()}));
+      // Composition under the captured settings is deterministic, so it is also the captured baseline.
+      if (changed && this.displayLinear) baseline = composed.color;
     }
     display._configure(this.presentation);
     this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline, reuse, this.temporalCoverage);
@@ -87,7 +88,6 @@ export class TemporalFrame {
     if (!this.valid) return;
     this.valid = false;
     this.buffers.denoised.destroy(); this.buffers.accumulated.destroy();
-    this.source.color.destroy(); this.source.albedo.destroy(); this.source.normal.destroy();
-    this.source.baseline?.destroy();
+    this.source.release();
   }
 }

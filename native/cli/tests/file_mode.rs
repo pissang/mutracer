@@ -65,8 +65,8 @@ fn validate_rejects_unused_temporal_fields_and_reports_planned_settings() {
         fs::write(&path, serde_json::to_vec(shot).unwrap()).unwrap();
         validate(path.to_str().unwrap())
     };
-    shot["output"]["temporal"]["stabilizationRadius"] = 32.into();
-    for key in ["taa", "historyRaduis", "other/key"] {
+    shot["output"]["temporal"]["strength"] = 1.into();
+    for key in ["taa", "historyRadius", "stabilizationRadius", "other/key"] {
         shot["output"]["temporal"][key] = 32.into();
         let (code, error) = check(&shot);
         assert_eq!(code, 2, "{error}");
@@ -80,10 +80,10 @@ fn validate_rejects_unused_temporal_fields_and_reports_planned_settings() {
     let (code, valid) = check(&shot);
     assert_eq!(code, 0, "{valid}");
     let plan = &valid["cost"]["temporal"];
-    assert_eq!(plan["selected"]["historyRadius"], 4);
-    assert_eq!(plan["selected"]["stabilizationRadius"], 32);
-    assert_eq!(valid["cost"]["latency"], 38);
-    assert_eq!(plan["selected"]["postRadius"], 2);
+    assert_eq!(plan["selected"]["historyRadius"]["max"], 16);
+    assert_eq!(plan["selected"]["stabilizationRadius"], 16);
+    assert_eq!(valid["cost"]["latency"], 35);
+    assert_eq!(plan["selected"]["postRadius"], 3);
     assert_eq!(plan["requested"], plan["selected"]);
     assert_eq!(plan["reduced"], false);
 }
@@ -302,13 +302,13 @@ fn temporal_resume_uses_the_selected_long_window() {
     let output = &mut shot["output"];
     output["size"] = serde_json::json!([96, 64]);
     output["spp"] = 2.into();
-    output["temporal"] =
-        serde_json::json!({"historyRadius":1,"postRadius":1,"stabilizationRadius":2});
+    // Strength 0.5625 selects a stabilization radius of 2, and 0.625 one of 4.
+    output["temporal"] = serde_json::json!({"strength":0.5625});
     fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
     let (code, estimate) = validate(path.to_str().unwrap());
     assert_eq!(code, 0, "{estimate}");
     shot["output"]["temporal"]["memoryBudget"] = estimate["cost"]["temporalGpuBytes"].clone();
-    shot["output"]["temporal"]["stabilizationRadius"] = 4.into();
+    shot["output"]["temporal"]["strength"] = 0.625.into();
     fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
     let render = || {
         let result = Command::new(env!("CARGO_BIN_EXE_mutracer"))
@@ -332,7 +332,7 @@ fn temporal_resume_uses_the_selected_long_window() {
             .collect::<Vec<_>>();
         let plan = events.iter().find(|e| e["event"] == "temporal").unwrap();
         assert_eq!(plan["traversal"], "Software");
-        assert_eq!(plan["latency"], 4);
+        assert_eq!(plan["latency"], 21);
         assert_eq!(plan["temporal"]["requested"]["stabilizationRadius"], 4);
         assert_eq!(plan["temporal"]["selected"]["stabilizationRadius"], 2);
         assert_eq!(plan["temporal"]["reduced"], true);

@@ -1,6 +1,35 @@
 export const temporalOverflowBuckets = 4096;
 export const temporalOverflowEntryBytes = 32;
 
+// One guide layer per frame holds albedo and the encoded normal as RGBA8, the
+// precision of the renderer's own guide targets. A zero normal marks a miss.
+export const temporalGuideFormat = 'rg32uint';
+export const temporalGuideBytes = 8;
+export const temporalGuideWGSL = /* wgsl */ `
+fn packTemporalGuide(albedo: vec4f, normal: vec3f) -> vec2u {
+  let valid = dot(normal, normal) > 0.;
+  return vec2u(pack4x8unorm(albedo), select(0u, pack4x8unorm(vec4f(normal * .5 + .5, 1.)), valid));
+}
+fn temporalGuideAlbedo(guide: vec2u) -> vec4f { return unpack4x8unorm(guide.x); }
+fn temporalGuideNormal(guide: vec2u) -> vec3f {
+  let n = unpack4x8unorm(guide.y);
+  return select(vec3f(0), (n.rgb - .5) * 2., n.a > 0.);
+}
+`;
+export const guideSnapshot = /* wgsl */ `
+struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, axis: u32, pad: u32 }
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage,read> albedo: array<vec4f>;
+@group(0) @binding(2) var<storage,read> normal: array<vec4f>;
+@group(0) @binding(3) var dst: texture_storage_2d_array<${temporalGuideFormat},write>;
+${temporalGuideWGSL}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy>=p.size)) { return; }
+  let i = g.y*p.size.x+g.x; let n = normal[i];
+  textureStore(dst,vec2i(g.xy),i32(p.a),vec4u(packTemporalGuide(albedo[i], select(vec3f(0),(n.rgb-.5)*2.,n.a>0.)),0,0));
+}
+`;
+
 export const temporalFlagsWGSL = /* wgsl */ `
 const GUIDE_MASK = 65535u;
 const CENTER_HIT = 1u << 18u;
@@ -36,13 +65,32 @@ fn unpackSurfaceMaterial(record: u32) -> vec3f {
 }
 `;
 
-export const temporalMetadataWGSL = /* wgsl */ `${temporalFlagsWGSL}
-fn frameFlags(at: vec2i, slot: u32) -> u32 {
-  return u32(textureLoad(motions, at, i32(slot), 0).w);
+// Motion history holds the backward pixel motion as two halves and the frame flags.
+// The id history's fourth word holds the low 16 bits of the material revision and the
+// previous-frame depth of the motion as a half, so revision comparisons mask that word.
+export const temporalMotionFormat = 'rg32uint';
+export const temporalMotionBytes = 8;
+export const temporalIdPackWGSL = /* wgsl */ `
+fn packIdWord(revision: u32, previousDepth: f32) -> u32 {
+  return (revision & 65535u) | (pack2x16float(vec2f(0., clamp(previousDepth, -65504., 65504.))) & 0xffff0000u);
 }
+`;
+export const temporalIdWGSL = /* wgsl */ `
+fn idKey(at: vec2i, slot: u32) -> vec4u {
+  let id = textureLoad(ids, at, i32(slot), 0);
+  return vec4u(id.xyz, id.w & 65535u);
+}
+`;
+export const temporalFrameFlagsWGSL = /* wgsl */ `${temporalFlagsWGSL}${temporalGuideWGSL}
+fn frameFlags(at: vec2i, slot: u32) -> u32 {
+  return textureLoad(motions, at, i32(slot), 0).y;
+}
+`;
+export const temporalMetadataWGSL = /* wgsl */ `${temporalFrameFlagsWGSL}${temporalIdWGSL}
 fn motionSample(at: vec2i, slot: u32) -> vec4f {
   let sample = textureLoad(motions, at, i32(slot), 0);
-  return vec4f(sample.xyz, f32(u32(sample.w) & 3u));
+  let depth = unpack2x16float(textureLoad(ids, at, i32(slot), 0).w).y;
+  return vec4f(unpack2x16float(sample.x), depth, f32(sample.y & 3u));
 }
 `;
 
@@ -69,11 +117,9 @@ fn loadRadiance(at: vec2i, slot: u32, width: u32) -> vec4f {
 }
 `;
 
-// The window capture explicitly rounded to nearest half. Post used native
-// texture stores. Keep both representations to preserve correspondence tests.
 export const temporalPostSurfaceWGSL = /* wgsl */ `
 fn postSurface(at: vec2i, slot: u32, field: u32) -> vec4f {
-  let surface = textureLoad(surfaces, at, i32(slot * 2u + 1u), 0);
+  let surface = textureLoad(surfaces, at, i32(slot), 0);
   let hit = f32((frameFlags(at, slot) & CENTER_HIT) != 0u);
   if (field == 1u) { return vec4f(surface.w, 0, 0, hit); }
   return vec4f(surface.xyz, hit);
@@ -89,9 +135,9 @@ struct Camera { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(3) var<storage, read> cameras: array<Camera>;
 
 fn ident(x: vec2i, frame: u32) -> vec3u { return textureLoad(ids, x, i32(frame), 0).xyz; }
-fn materialRevision(x:vec2i,frame:u32)->u32{return textureLoad(ids,x,i32(frame),0).w;}
+fn materialRevision(x:vec2i,frame:u32)->u32{return textureLoad(ids,x,i32(frame),0).w & 65535u;}
 fn sameMaterial(x:vec2i,frame:u32,id:vec3u,revision:u32)->bool{return all(ident(x,frame)==id)&&materialRevision(x,frame)==revision;}
-@group(0) @binding(6) var motions: texture_2d_array<f32>;
+@group(0) @binding(6) var motions: texture_2d_array<u32>;
 ${temporalMetadataWGSL}
 ${temporalPostSurfaceWGSL}
 fn inside(q: vec2f) -> bool { return all(q>=vec2f(0)) && all(q<=vec2f(p.size)-1.0); }
@@ -261,9 +307,10 @@ struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, axis: u32, 
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage,read> input: array<vec4u>;
 @group(0) @binding(2) var<storage,read> revisions: array<vec2u>;
-@group(0) @binding(3) var dst: texture_storage_2d_array<rgba32uint,write>;${temporalMaterialRevisionWGSL('p.pad')}@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+@group(0) @binding(3) var dst: texture_storage_2d_array<rgba32uint,write>;
+@group(0) @binding(4) var<storage,read> motion: array<vec4f>;${temporalMaterialRevisionWGSL('p.pad')}${temporalIdPackWGSL}@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy>=p.size)) { return; }
-  let identity=input[g.y*p.size.x+g.x];
-  textureStore(dst,vec2i(g.xy),i32(p.a),vec4u(identity.xyz,materialRevision(identity.z)));
+  let i=g.y*p.size.x+g.x; let identity=input[i];
+  textureStore(dst,vec2i(g.xy),i32(p.a),vec4u(identity.xyz,packIdWord(materialRevision(identity.z),motion[i].z)));
 }
 `;

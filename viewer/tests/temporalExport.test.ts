@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { unzipSync } from 'fflate';
 import type { Render } from '@meimu/mutracer';
 import { renderSequence } from '../src/engine/animationExport';
-import { DEFAULT_TEMPORAL_EXPORT, TEMPORAL_PRESETS, temporalPreset, temporalFrames, temporalUnavailable } from '../src/engine/temporalExport';
+import { DEFAULT_TEMPORAL_EXPORT, temporalFrames, temporalUnavailable } from '../src/engine/temporalExport';
 
 const calls = vi.hoisted(() => ({release: vi.fn(), init: vi.fn(), detach: vi.fn(), dispose: vi.fn()}));
 vi.mock('@meimu/mutracer/oidn', () => ({
@@ -88,16 +88,4 @@ it('starts tracing while the network loads and releases its lease after export',
   finish();
   await zip;
   expect(release).toHaveBeenCalledOnce();
-});
-
-it('preserves the device budget when changing presets and recognizes manual edits', () => {
-  expect(temporalPreset(DEFAULT_TEMPORAL_EXPORT)?.value).toBe('balanced');
-  let settings = {...DEFAULT_TEMPORAL_EXPORT, memoryBudget: 2 ** 30};
-  for (const preset of TEMPORAL_PRESETS) {
-    settings = {...settings, ...preset.settings};
-    expect(settings.memoryBudget).toBe(2 ** 30);
-    expect(temporalPreset(settings)).toBe(preset);
-    expect(temporalPreset({...settings, historyRadius: {...settings.historyRadius}})).toBe(preset);
-  }
-  expect(temporalPreset({...settings, stabilizeSparkle: false})).toBeUndefined();
 });

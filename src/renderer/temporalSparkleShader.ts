@@ -14,7 +14,7 @@ struct Camera { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(4) var blurred: texture_2d_array<f32>;
 @group(0) @binding(5) var<storage,read> cameras: array<Camera>;
 @group(0) @binding(6) var<storage,read_write> output: array<vec4f>;
-@group(0) @binding(7) var motions: texture_2d_array<f32>;
+@group(0) @binding(7) var motions: texture_2d_array<u32>;
 @group(0) @binding(8) var<storage,read> changedMaterials: array<u32>;
 
 ${temporalMetadataWGSL}
@@ -34,7 +34,7 @@ fn materialChanged(id:u32,slot:u32)->bool{
 fn motionAt(q:vec2f,slot:u32,id:vec3u,revision:u32)->vec4f{
   if(!inFrame(q)){return vec4f(0);}let origin=vec2i(floor(q));let phase=fract(q);var value=vec4f(0);var total=0.;
   for(var dy=0;dy<2;dy++){for(var dx=0;dx<2;dx++){
-    let at=origin+vec2i(dx,dy);let identity=textureLoad(ids,at,i32(slot),0);if(any(at>=vec2i(p.size))||any(identity.xyz!=id)||identity.w!=revision){continue;}
+    let at=origin+vec2i(dx,dy);let identity=idKey(at,slot);if(any(at>=vec2i(p.size))||any(identity.xyz!=id)||identity.w!=revision){continue;}
     let m=motionSample(at, slot);if(m.w!=3.){continue;}
     let w=select(1.-phase.x,phase.x,dx==1)*select(1.-phase.y,phase.y,dy==1);value+=m*w;total+=w;
   }}if(total<=0.){return vec4f(0);}return vec4f(value.xyz/total,3.);
@@ -44,7 +44,7 @@ fn trace(dt:i32,x:vec2f,id:vec3u,revision:u32)->vec4f{
   for(var step=0;step<abs(dt);step++){
     let laterI=i32(p.geometrySlot)+select(-step,step+1,dt>0);let cap=i32(arrayLength(&cameras));let later=u32((laterI%cap+cap)%cap);
     let prior=(later+u32(cap)-1u)%u32(cap);let src=select(prior,later,dt<0);let dst=select(later,prior,dt<0);
-    let srcAt=nearestPixel(q);let srcId=textureLoad(ids,srcAt,i32(src),0);if(any(srcId.xyz!=id)||srcId.w!=revision||dot(normal,postSurface(srcAt,src,2).xyz)<.95){return vec4f(q,depth,0);}
+    let srcAt=nearestPixel(q);let srcId=idKey(srcAt,src);if(any(srcId.xyz!=id)||srcId.w!=revision||dot(normal,postSurface(srcAt,src,2).xyz)<.95){return vec4f(q,depth,0);}
     var m=motionAt(q,later,id,revision);if(m.w!=3.){return vec4f(q,depth,0);}var next=q;
     if(dt<0){next=q+m.xy;depth=m.z;}else{
       next=q-m.xy;var found=true;
@@ -54,7 +54,7 @@ fn trace(dt:i32,x:vec2f,id:vec3u,revision:u32)->vec4f{
       depth+=postSurface(nearestPixel(next),later,1).x-edge.z;
     }
     if(!inFrame(next)){return vec4f(q,depth,0);}let dstAt=nearestPixel(next);
-    let dstId=textureLoad(ids,dstAt,i32(dst),0);if(any(dstId.xyz!=id)||dstId.w!=revision||dot(normal,postSurface(dstAt,dst,2).xyz)<.95){return vec4f(q,depth,0);}
+    let dstId=idKey(dstAt,dst);if(any(dstId.xyz!=id)||dstId.w!=revision||dot(normal,postSurface(dstAt,dst,2).xyz)<.95){return vec4f(q,depth,0);}
     q=next;normal=postSurface(dstAt,dst,2).xyz;
   }return vec4f(q,depth,1);
 }
@@ -70,7 +70,7 @@ const startPostWGSL = /* wgsl */ `
   let depth=postSurface(x,p.geometrySlot,1);
   let normal=postSurface(x,p.geometrySlot,2);
   if (pos.w<=.5 || depth.w<=.5 || normal.w<=.5) { return; }
-  let identity=textureLoad(ids,x,i32(p.geometrySlot),0);let id=identity.xyz;let revision=identity.w;
+  let identity=idKey(x,p.geometrySlot);let id=identity.xyz;let revision=identity.w;
   let low=textureLoad(blurred,x,i32(p.slot),0).rgb;
 `;
 
@@ -80,7 +80,7 @@ ${reflectionMotion ? /* wgsl */ `
 @group(0) @binding(9) var endpoints: texture_2d_array<u32>;
 @group(0) @binding(10) var reflected: texture_2d_array<f32>;
 fn sameMaterial(at: vec2i, slot: u32, id: vec3u, revision: u32) -> bool {
-  let key = textureLoad(ids,at,i32(slot),0);
+  let key = idKey(at,slot);
   return all(key.xyz==id) && key.w==revision;
 }
 ${virtualReflectionMotionWGSL}
@@ -153,7 +153,7 @@ ${reflectionMotion ? /* wgsl */ `      let record = endpoint(x,p.geometrySlot);
     for (var dy=0; dy<2; dy++) {
       for (var dx=0; dx<2; dx++) {
         let y=min(origin+vec2i(dx,dy),vec2i(p.size)-1);
-        let otherId=textureLoad(ids,y,i32(geometrySlot),0);if (any(otherId.xyz!=id)||otherId.w!=revision) { continue; }
+        let otherId=idKey(y,geometrySlot);if (any(otherId.xyz!=id)||otherId.w!=revision) { continue; }
         let otherPos=postSurface(y,geometrySlot,0);
         let otherDepth=postSurface(y,geometrySlot,1);
         let otherNormal=postSurface(y,geometrySlot,2);

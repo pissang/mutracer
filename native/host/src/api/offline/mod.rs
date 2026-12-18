@@ -3,11 +3,16 @@ mod gpu;
 mod lighting;
 mod plan;
 mod prepare;
+mod request;
 mod revisions;
 mod stability;
 mod supplement;
 use self::gpu::{Passes, Resource};
 pub use self::plan::{HistoryInvalidation, HistoryRadius, TemporalOptions, TemporalPlan};
+pub use self::request::{
+    DEFAULT_TEMPORAL_STRENGTH, REFLECTION_MOTION_ROUGHNESS, ReflectionMotionRequest,
+    TemporalRequest, TemporalWindows,
+};
 pub(super) use self::revisions::{Metadata, has_emission_step, scene_emissions, scene_revisions};
 use super::{ConvergeOptions, ConvergeResult, DisplaySettings, Engine, Image, Render, Status};
 use crate::{GpuDevice, Result};
@@ -351,7 +356,7 @@ impl TemporalDenoiser {
             p.store_sample_tiles(i, plan.base, &plan.counts);
         }
         let mut guides = capture.guides.map(Resource::Buffer);
-        let raw_albedo = (self.options.reflection_motion && capture.raw)
+        let raw_albedo = (p.reflection_motion() && capture.raw)
             .then(|| Resource::Buffer(guides[3].buffer().clone()));
         if capture.raw {
             let [hdr, albedo, normal] = ["Color", "Albedo", "Normal"].map(|s| p.alloc(s, p.bytes));
@@ -367,7 +372,7 @@ impl TemporalDenoiser {
         let auto = self.options.history_invalidation == HistoryInvalidation::Auto;
         let revisions = if auto { metadata.revisions } else { Vec::new() };
         p.capture(i, &guides, &capture.camera, &revisions, capture.raw);
-        if self.options.reflection_motion {
+        if p.reflection_motion() {
             let (radiance, records) = capture
                 .reflections
                 .ok_or("Missing offline reflection capture")?;

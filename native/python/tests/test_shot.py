@@ -57,10 +57,10 @@ class ShotTests(unittest.TestCase):
     def test_temporal_shot_options_reach_file_mode(self):
         scene = shot(Mesh("tri", shape="box"))
         scene.output = Output(1, denoise="temporal", sample_sequence="frame",
-                              temporal={"historyRadius": 4, "cuts": [3]})
+                              temporal={"strength": 0.75, "cuts": [3]})
         output = scene.to_dict()["output"]
         self.assertEqual(output["sampleSequence"], "frame")
-        self.assertEqual(output["temporal"], {"historyRadius": 4, "cuts": [3]})
+        self.assertEqual(output["temporal"], {"strength": 0.75, "cuts": [3]})
 
     def test_builder_writes_canonical_material_and_display_fields(self):
         scene = shot(Mesh("tri", shape="box", material={

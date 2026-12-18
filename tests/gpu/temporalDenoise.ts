@@ -1,5 +1,6 @@
 import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, createPlaneGeometry, getRecommendedDeviceDescriptor} from '../../src/main';
-import {TemporalDenoiser, type TemporalFrame} from '../../src/temporal';
+import {createTemporal, normalizeWithWindows} from '../temporalWindows';
+import {type TemporalFrame} from '../../src/temporal';
 import Camera from '../../src/scene/Camera';
 import {estimateTemporalMemory, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
 import {normalizeTemporalOptions} from '../../src/temporal/options';
@@ -25,7 +26,7 @@ async function run() {
   if (location.search === '?webgl') {
     const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgl'});
     const render = new Render(engine, {width: 64, height: 64, maxSamples: 1});
-    const temporal = new TemporalDenoiser(engine, {reflectionMotion: true, historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    const temporal = createTemporal(engine, {reflectionMotion: true, historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
     temporal.attach(render);
     try { await rejects(temporal.push(render), /requires WebGPU/); return {webgl: 'rejected'}; }
     finally { temporal.dispose(); render.dispose(); engine.dispose(); }
@@ -43,7 +44,7 @@ async function run() {
   const sync=new THREESync(engine,{scene:threeScene});sync.update();const synced=sync.scene!;synced.background=[.13,.22,.36,1];engine.scene=synced;
   engine.camera=fromTHREECamera(threeCamera); engine.update();
   const render = new Render(engine, {width: 64, height: 64, maxSamples: 1});
-  const temporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
   temporal.attach(render);
   try {
     await render.converge({samples: 1}); const source = (await render.readPixels('hdr')).data; await temporal.push(render);
@@ -58,7 +59,7 @@ async function run() {
     await exerciseAovRecordCapture(engine, render);
     await exerciseStability(engine, render);
     const warmRender = new Render(engine, {resolutionScale: .6, maxSamples: 1});
-    const warm = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 2, postRadius: 1, denoiser: null});
+    const warm = createTemporal(engine, {mode: 'interactive', historyRadius: 2, postRadius: 1, denoiser: null});
     warm.attach(warmRender);
     await warm.prepare(warmRender);
     const warmPlan = warm.plan;
@@ -76,14 +77,14 @@ async function run() {
     check(warmFrames === 1, 'Prewarmed interactive push did not yield exactly one frame');
     warmRender.dispose();
     warm.dispose();
-    const transactional = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    const transactional = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
     transactional.attach(render); await render.converge({samples: 1});
     const captureTemporal = render._captureTemporal.bind(render); (render as any)._captureTemporal = async () => { throw new Error('synthetic capture failure'); };
     await rejects(transactional.push(render), /synthetic capture failure/); (render as any)._captureTemporal = captureTemporal;
     await transactional.push(render);
     for await (const frame of transactional.flush()) check(frame.index === 0, 'Failed capture consumed a public frame index');
     transactional.dispose();
-    const sequence = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, denoiser: null});
+    const sequence = createTemporal(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, denoiser: null});
     const detachSequence = sequence.attach(render); let outputs = 0;
     await rejects(sequence.denoise(render), /only in interactive mode/);
     // Interactive callers move the camera between frames; presentation must not depend on the latest commit.
@@ -109,7 +110,7 @@ async function run() {
     await resized.converge({samples: 1, camera: cutCamera}); await sequence.push(resized);
     for await (const frame of sequence.flush()) { check((frame.index === 11 || frame.index === 12) && frame.width === 31 && frame.height === 16, 'Flush did not cut invalid motion, reallocate for new dimensions, or preserve the denoiser index'); await frame.readPixels(); }
     sequence.dispose(); resized.dispose();
-    const interactiveCut = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 2, postRadius: 0,
+    const interactiveCut = createTemporal(engine, {mode: 'interactive', historyRadius: 2, postRadius: 0,
       stabilizeSparkle: false, denoiser: null});
     interactiveCut.attach(render);
     try {
@@ -153,11 +154,11 @@ async function run() {
     }
     await exerciseDisposeDuringWork(engine, render);
     await exerciseOperationLock(engine, render);
-    const budgetBase = normalizeTemporalOptions({denoiser: null, stabilizeSparkle: false});
+    const budgetBase = normalizeWithWindows({denoiser: null, stabilizeSparkle: false});
     const materialCount = engine._temporalMaterialRevisionEntries.length;
     const reducedTier = temporalMemoryTiers(budgetBase)[2];
     const reducedBudget = estimateTemporalMemory(64, 64, {...budgetBase, ...reducedTier}, materialCount);
-    const reduced = new TemporalDenoiser(engine, {denoiser: null, stabilizeSparkle: false, memoryBudget: reducedBudget});
+    const reduced = createTemporal(engine, {denoiser: null, stabilizeSparkle: false, memoryBudget: reducedBudget});
     reduced.attach(render); let reducedOutputs = 0;
     for (let i = 0; i < 12; i++) {
       await render.converge({samples: 1, sampleSequenceOffset: 200 + i}); await reduced.push(render);
@@ -166,13 +167,14 @@ async function run() {
     check(reduced.plan?.historyRadius.max === 4 && reduced.latency === 7, 'Budget plan did not update the active window radius and latency');
     const reducedInternal = reduced as any;
     const liveBase = reducedInternal.history.memory().total + reducedInternal.window.memory().total + reducedInternal.post.memory().total +
-      reducedInternal.motionCoverageCounts.size + reducedInternal.composeParams.size;
-    const exactReducedPeak = liveBase + 64 * 64 * (4 * 80 + 3 * 64 + 32);
+      reducedInternal.motionCoverageCounts.size + reducedInternal.packer.memory();
+    // Four finished frames keep output, HDR and a guide layer; one shared set of inputs is packed again at presentation.
+    const exactReducedPeak = liveBase + 64 * 64 * (4 * (32 + 8) + 48 + 3 * 16 + 32);
     check(reduced.plan!.bytes === exactReducedPeak, `Temporal plan did not match live allocations and bounded queue: ${reduced.plan!.bytes} vs ${exactReducedPeak} (base ${liveBase}, pre ${reducedInternal.history.memory().total}, window ${reducedInternal.window.memory().total}, post ${reducedInternal.post.memory().total}, expected ${estimateTemporalMemory(64, 64, {...budgetBase, ...reduced.plan}, materialCount)})`);
     for await (const frame of reduced.flush()) { check(frame.index === reducedOutputs, 'Reduced history flush changed output order'); reducedOutputs++; }
     check(reducedOutputs === 12, `Reduced ring overwrote or lost frames after exceeding capacity: ${reducedOutputs}`);
     reduced.dispose();
-    const oom = new TemporalDenoiser(engine, {
+    const oom = createTemporal(engine, {
       accumulateGuides: true,
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'},
     });
@@ -203,7 +205,7 @@ async function run() {
     // Both axes exercise the padded target stride and the exact public crop.
     const oidnRender = new Render(engine, {width: 57, height: 51, maxSamples: 3,
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
-    const oidnTemporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
+    const oidnTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     oidnTemporal.attach(oidnRender); await oidnRender.converge({samples: 3});
     const builtIn = (await oidnRender.readPixels('denoised')).data;
@@ -248,7 +250,7 @@ async function run() {
     check(oidnMax <= 1e-6, `OIDN identity failed: ${oidnMax}`);
     check(presentationIdentity<=1,`OIDN presentation identity failed: ${presentationIdentity} at ${presentationDifference}`);check(vignetteChange>0,'Vignette did not affect temporal presentation');
     oidnTemporal.dispose();
-    const interactiveOIDN = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 0, postRadius: 0,
+    const interactiveOIDN = createTemporal(engine, {mode: 'interactive', historyRadius: 0, postRadius: 0,
       stabilizeSparkle: false, denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     interactiveOIDN.attach(oidnRender);
     try {
@@ -277,7 +279,7 @@ async function run() {
         }
       }
     } finally { engine.display.vignette = 0; interactiveOIDN.dispose(); }
-    const postReadTemporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 1, stabilizeSparkle: false,
+    const postReadTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 1, stabilizeSparkle: false,
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     postReadTemporal.attach(oidnRender); await oidnRender.converge({samples: 3, sampleSequenceOffset: 1});
     const postReadBaseline = (await oidnRender.readPixels('denoised')).data;
@@ -297,13 +299,13 @@ async function run() {
       const encoder = input.device.createCommandEncoder(); encoder.copyBufferToBuffer(input.color, 0, input.output, 0, input.color.size);
       input.device.queue.submit([encoder.finish()]);
     }};
-    const customTemporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
+    const customTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
       denoiser: {type: 'custom', denoiser: custom, aovs: ['roughness']}});
     customTemporal.attach(render); await render.converge({samples: 1, sampleSequenceOffset: 99}); await customTemporal.push(render);
     for await (const frame of customTemporal.flush()) { check(engine.display.present(frame)===frame,'Custom temporal frame was not presented');await engine.display.toBlob(frame); }
     check(receivedRoughness, 'Custom temporal denoiser did not receive its declared AOV'); customTemporal.dispose();
     const narrowRender=new Render(engine,{width:31,height:16,maxSamples:1});
-    const narrowTemporal=new TemporalDenoiser(engine,{historyRadius:0,postRadius:0,stabilizeSparkle:false,denoiser:null});
+    const narrowTemporal=createTemporal(engine,{historyRadius:0,postRadius:0,stabilizeSparkle:false,denoiser:null});
     narrowTemporal.attach(narrowRender);await narrowRender.converge({samples:1});await narrowTemporal.push(narrowRender);
     const narrowHDR = (await narrowRender.readPixels('hdr')).data;
     for await (const frame of narrowTemporal.flush()) {
@@ -313,7 +315,7 @@ async function run() {
     }
     narrowTemporal.dispose(); narrowRender.dispose();
     const displayAovRender = new Render(engine, {resolutionScale: .5, aovResolution: 'display', maxSamples: 1});
-    const displayAovTemporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    const displayAovTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
     displayAovTemporal.attach(displayAovRender);
     await displayAovRender.converge({samples: 1});
     await rejects(displayAovTemporal.push(displayAovRender), /AOVs at the render resolution/);
@@ -354,7 +356,7 @@ async function run() {
 /** The first call of a turn takes the operation lock; flush() drops the preparation with the history it describes. */
 async function exerciseOperationLock(engine: Engine, render: Render) {
   const options = {mode: 'interactive', postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
-  const temporal = new TemporalDenoiser(engine, options);
+  const temporal = createTemporal(engine, options);
   try {
     temporal.attach(render);
     let offset = 400;
@@ -387,14 +389,14 @@ async function exerciseOperationLock(engine: Engine, render: Render) {
 /** dispose() during prepare or push never throws, releases the render once the step settles and rejects new work. */
 async function exerciseDisposeDuringWork(engine: Engine, render: Render) {
   const options = {mode: 'interactive', postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
-  const preparing = new TemporalDenoiser(engine, options);
+  const preparing = createTemporal(engine, options);
   preparing.attach(render);
   const pending = preparing.prepare(render);
   check(preparing.prepare(render) === pending, 'Repeated prepare did not share its promise');
   preparing.dispose(); preparing.dispose();
   await pending.catch(() => {});
   check(!(preparing as any).history, 'Dispose during prepare kept the temporal history');
-  const prepared = new TemporalDenoiser(engine, options);
+  const prepared = createTemporal(engine, options);
   try {
     prepared.attach(render);
     const preparation = prepared.prepare(render);
@@ -411,7 +413,7 @@ async function exerciseDisposeDuringWork(engine: Engine, render: Render) {
     await rejects(prepared.drain().next(), /disposed/);
     await rejects(prepared.flush().next(), /disposed/);
   } finally { prepared.dispose(); }
-  const next = new TemporalDenoiser(engine, options);
+  const next = createTemporal(engine, options);
   try { next.attach(render)(); } finally { next.dispose(); }
 }
 
@@ -482,7 +484,7 @@ async function exerciseInteractiveEmissionCut(engine: Engine) {
   const light = new Mesh(createPlaneGeometry(1, 1, 'vertical'), emitter);
   light.position = [3, 0, 1];
   const render = new Render(engine, {width: 32, height: 32, maxSamples: 1});
-  const temporal = new TemporalDenoiser(engine, {mode: 'interactive', historyRadius: 5, postRadius: 0,
+  const temporal = createTemporal(engine, {mode: 'interactive', historyRadius: 5, postRadius: 0,
     stabilizeSparkle: false, denoiser: null});
   try {
     engine.scene = {meshes: [base, light], lights: [new AmbientLight({intensity: .2})]};
@@ -532,7 +534,7 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
   engine.update();
   const render = new Render(engine, {width: size, height: size, maxSamples: 1});
   const plain = new Render(engine, {width: size, height: size, maxSamples: 1});
-  const temporal = new TemporalDenoiser(engine, {reflectionMotion: true, accumulateGuides: true,
+  const temporal = createTemporal(engine, {reflectionMotion: true, accumulateGuides: true,
     historyRadius: 1, postRadius: 0, stabilizeSparkle: false,
     denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
   const detach = temporal.attach(render);
@@ -594,7 +596,7 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
 
 async function exerciseReflectionEndpointEligibility(engine: Engine, render: Render) {
   const options = {reflectionMotion: true, historyRadius: 1, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
-  const temporal = new TemporalDenoiser(engine, options);
+  const temporal = createTemporal(engine, options);
   const tileSize = 16, width = render.width, height = render.height, baseSamples = 16;
   temporal._configureOfflineSampling({tileSize});
   temporal.attach(render);
@@ -648,7 +650,7 @@ async function exerciseReflectionEndpointEligibility(engine: Engine, render: Ren
 async function exercisePaddedPresentation(engine: Engine) {
   const width = 64, height = 56;
   const render = new Render(engine, {width, height, maxSamples: 1});
-  const temporal = new TemporalDenoiser(engine, {historyRadius: 2, postRadius: 1,
+  const temporal = createTemporal(engine, {historyRadius: 2, postRadius: 1,
     denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
   const canvas = engine.display.canvas;
   const context = new OffscreenCanvas(width, height).getContext('2d', {willReadFrequently: true})!;
@@ -1046,6 +1048,8 @@ async function exerciseInteractiveAlbedoHistory(device: GPUDevice) {
     return data;
   };
   const pixel = (x: number) => (4 * size + x) * 4;
+  // Guides are stored as 8-bit unorm, like the renderer's own guide textures.
+  const near = (value: number, expected: number) => Math.abs(value - expected) < 4 / 255;
   const hdr = fill([.5, .5, .5, 1]);
   const centerDepth = fill([1, 0, 0, 1]), centerNormal = fill([0, 0, 1, 1]);
   async function collect(frame: number, level: number, displacement: number, neighbors: number[]) {
@@ -1070,7 +1074,7 @@ async function exerciseInteractiveAlbedoHistory(device: GPUDevice) {
     const first = await read(await collect(0, .25, 0, []), 0);
     const stationary = await read(await collect(1, .75, 0, [0]), 1);
     const moving = await read(await collect(2, .875, 1, [1]), 2);
-    check(first.albedo[0] === .5 && stationary.albedo[0] === 1 && moving.albedo[0] === 1.375,
+    check(near(first.albedo[0], .5) && near(stationary.albedo[0], 1) && near(moving.albedo[0], 1.375),
       'Interactive albedo did not accumulate using its own motion cap');
     check(stationary.normal[2] === 2 && moving.albedo[3] === 2,
       'Interactive guide packing changed the current normal or hit coverage');
@@ -1078,11 +1082,11 @@ async function exerciseInteractiveAlbedoHistory(device: GPUDevice) {
     const changed = await collect(3, .125, 0, [2]);
     const revised = await read(changed, 3, 2);
     const exposed = await read(changed, 3), mixed = await read(changed, 3, 6), metal = await read(changed, 3, 9);
-    check(revised.albedo[0] === .25, 'Interactive albedo survived a material revision');
-    check(exposed.albedo[0] === .25 && mixed.albedo[0] === .25 && mixed.albedo[3] === 1 && metal.albedo[0] === .25,
+    check(near(revised.albedo[0], .25), 'Interactive albedo survived a material revision');
+    check(near(exposed.albedo[0], .25) && near(mixed.albedo[0], .25) && mixed.albedo[3] === 1 && near(metal.albedo[0], .25),
       'Interactive albedo reused rejected history on an exposed, mixed or smooth-metal surface');
     const cut = await read(await collect(4, .375, 0, []), 4);
-    check(cut.albedo[0] === .75, 'Interactive albedo survived an epoch change');
+    check(near(cut.albedo[0], .75), 'Interactive albedo survived an epoch change');
     check(window.albedoHistory?.size === size * size * 16 &&
       window.memory().total === size * size * 80 + 112, 'Interactive albedo allocation was not included in window memory');
   } finally {
@@ -1152,7 +1156,8 @@ async function exerciseInteractiveEdgeRecovery(device: GPUDevice) {
     return data;
   };
   const center = (3 * size + 3) * 4;
-  const t = (.55 - .3) / (.9 - .3);
+  const slide = .5498046875; // Motion is stored as half floats; this is .55 rounded to one.
+  const t = (slide - .3) / (.9 - .3);
   const weight = .75 * (1 - t * t * (3 - 2 * t));
   try {
     for (let index = 0; index < 4; index++) {
@@ -1167,7 +1172,7 @@ async function exerciseInteractiveEdgeRecovery(device: GPUDevice) {
       await fixture.upload(index, meta, {
         hdr: fill([index % 2 === 0 ? 1 : 0, 0, 0, 1]), id: new Uint32Array(size * size * 4).fill(1),
         centerDepth: depth, centerNormal: normals, roughness: fill([.5, 0, 0, 1]),
-        motion: fill([index % 2 === 0 ? 0 : .55, 0, 1, 3]), albedo: fill([.5, .5, .5, 1]),
+        motion: fill([index % 2 === 0 ? 0 : slide, 0, 1, 3]), albedo: fill([.5, .5, .5, 1]),
       });
       const output = await window.filter(index, index % 2 === 0 ? [] : [index - 1], false, radius, radius);
       const red = new Float32Array(await window.read(output))[center];
@@ -1240,7 +1245,7 @@ async function exerciseRecursiveBoundaries(device: GPUDevice) {
   const settings = {mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
   const options = normalizeTemporalOptions(settings);
   const bytes = estimateTemporalMemory(width, height, options, 1);
-  const temporal = new TemporalDenoiser(engine, {...settings, memoryBudget: bytes});
+  const temporal = createTemporal(engine, {...settings, memoryBudget: bytes});
   const render = new Render(engine, {width, height, maxSamples: 1});
   const resized = new Render(engine, {width: 16, height, maxSamples: 1});
   let sequence = 0;
@@ -1676,15 +1681,16 @@ async function exerciseForwardMotionSeed(device: GPUDevice) {
       'A visible forward solution was lost because the earlier coordinate fell off the later surface');
 
     const guides = window.guides!;
+    const guideTolerance = 2 / 255; // Guides are stored as 8-bit unorm.
     const albedo = new Float32Array(await window.read(guides.albedo));
     const normal = new Float32Array(await window.read(guides.normal));
-    check(Math.abs(albedo[pixel] - expected / 4) < 1e-6, 'Albedo used a different landing point or weight from beauty');
-    check(Math.abs(normal[pixel + 2] - expected / 4) < 1e-6, 'Guide normals lost their accumulated length');
+    check(Math.abs(albedo[pixel] - expected / 4) < guideTolerance, 'Albedo used a different landing point or weight from beauty');
+    check(Math.abs(normal[pixel + 2] - expected / 4) < guideTolerance, 'Guide normals lost their accumulated length');
     check(albedo[4 * 4] === 1, 'The window changed neutral glass albedo');
     const packed = await readPackedWindowGuides(device, window, accumulated, [4, 3]);
-    check(Math.abs(packed.albedo[0] - expected / 2) < 1e-6 && packed.albedo[3] === 1,
+    check(Math.abs(packed.albedo[0] - expected / 2) < guideTolerance && packed.albedo[3] === 1,
       'Packing lost the averaged albedo or changed current coverage');
-    check(Math.abs(packed.normal[2] - expected / 2) < 1e-6 && packed.normal[3] === 2,
+    check(Math.abs(packed.normal[2] - expected / 2) < guideTolerance && packed.normal[3] === 2,
       'Packing changed the weighted normal or sample count');
     await upload(1, 7, 3, true, -2.6);
     const contour = new Float32Array(await window.read(await window.filter(0, [1], true)));
@@ -1695,7 +1701,7 @@ async function exerciseForwardMotionSeed(device: GPUDevice) {
     const occluded = new Float32Array(await window.read(await window.filter(0, [2], true)));
     check(occluded[pixel] === 1, 'The predictor used history beyond invalid intermediate motion');
     const occludedAlbedo = new Float32Array(await window.read(guides.albedo))[pixel];
-    check(occludedAlbedo === .25, 'Guides used rejected history beyond invalid intermediate motion');
+    check(Math.abs(occludedAlbedo - .25) < guideTolerance, 'Guides used rejected history beyond invalid intermediate motion');
     return {visible: accepted[pixel], occluded: occluded[pixel], albedo: albedo[pixel], normal: normal[pixel + 2], packed};
   } finally {
     window.dispose();

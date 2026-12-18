@@ -21,7 +21,7 @@ changes were compared at 2 spp in two 320×180 indoor sequences rendered with
 native Metal hardware ray tracing.
 
 - **Stationary-surface stabilization.** S8 means
-  [`stabilizationRadius: 8`](./temporal-stability.md). It gathers up to eight
+  a [stabilization radius of 8](./temporal-stability.md), which strength 0.75 selects. It gathers up to eight
   frames on each side after OIDN and short post stabilization, and gave the
   largest gain. On ordinary PT it reduced the seed-specific RMS of
   reprojected frame differences by 69–72% across four seeds.

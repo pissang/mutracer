@@ -18,6 +18,7 @@ import {NativeError, Worker, nativeCommand} from './worker.mjs';
 import {planSampling} from './offline-sampling.mjs';
 import {Report} from './report.mjs';
 import {offlineSampleCap} from '../../src/temporal/offlineSamplePlan.ts';
+import {temporalWindows} from './temporal-windows.mjs';
 
 const report = new Report(record => process.stdout.write(JSON.stringify(record) + '\n'));
 const emit = record => report.emit(record);
@@ -51,8 +52,8 @@ const number = (value, label, min, max) => {
 };
 
 function temporalLatency(settings) {
-  const {historyRadius, postRadius = 3, stabilizationRadius = 0} = settings.temporal ?? {};
-  return (typeof historyRadius === 'number' ? historyRadius : historyRadius?.max ?? 16) + postRadius + stabilizationRadius;
+  const {historyRadius, postRadius, stabilizationRadius} = temporalWindows(settings.temporal);
+  return historyRadius.max + postRadius + stabilizationRadius;
 }
 
 // Experimental supplemental samples for pixels with weak temporal history.
@@ -63,7 +64,7 @@ function temporalLatency(settings) {
 function supplementOptions(values, denoise, tracer, temporal, sampleBudget) {
   const keys = ['supplement-goal','supplement-cap','supplement-map','supplement-mode','supplement-dispatch','supplement-radius','supplement-region','supplement-hold','supplement-estimate','supplement-feather'];
   if (keys.every(key => values[key] === undefined)) return;
-  if (denoise !== 'temporal' || tracer !== 'hardware' || temporal?.accumulateGuides) {
+  if (denoise !== 'temporal' || tracer !== 'hardware' || temporal?.experimentalWindows?.accumulateGuides) {
     throw new Error('Supplemental samples need hardware temporal rendering with current-frame guides.');
   }
   const cap = number(values['supplement-cap'] ?? '16', 'supplement cap', 1, 64);
@@ -237,16 +238,17 @@ function options(input, command, values) {
     }
     temporal.reflectionMotion = projection !== 'off';
   }
+  if (input.temporal?.experimentalWindows !== undefined) throw new Error('Set experimental windows with capture flags.');
   for (const [flag, key] of [['history-radius','historyRadius'], ['post-radius','postRadius'], ['stabilization-radius','stabilizationRadius']]) {
     if (values[flag] === undefined) continue;
     if (!temporal || denoise !== 'temporal') throw new Error(`--${flag} requires temporal denoising.`);
-    temporal[key] = number(values[flag], flag, 0, key === 'postRadius' ? 3 : 32);
+    temporal.experimentalWindows = {...temporal.experimentalWindows, [key]: number(values[flag], flag, 0, key === 'postRadius' ? 3 : 32)};
   }
-  if (temporal?.postRadius === 0 && experimental) temporal.stabilizeSparkle = false;
+  if (temporal?.experimentalWindows?.postRadius === 0) temporal.experimentalWindows.stabilizeSparkle = false;
   const sampleBudget = values['sample-budget'] === undefined ? undefined : Number(values['sample-budget']);
   const sampleFloor = values['sample-floor'] === undefined ? 10 : Number(values['sample-floor']);
   if (sampleBudget !== undefined && (denoise !== 'temporal' || tracer !== 'hardware' ||
-      temporal?.accumulateGuides || !Number.isFinite(sampleBudget) || sampleBudget < spp || sampleBudget > Math.max(spp, offlineSampleCap))) {
+      temporal?.experimentalWindows?.accumulateGuides || !Number.isFinite(sampleBudget) || sampleBudget < spp || sampleBudget > Math.max(spp, offlineSampleCap))) {
     throw new Error('Sample budgets need hardware offline rendering with current-frame guides and a budget between base spp and max(base spp, 8).');
   }
   if ((values['sample-floor'] !== undefined || values['save-geometry']) && sampleBudget === undefined) {
@@ -691,7 +693,7 @@ async function main() {
       const begin = Math.max(0,first-latency-1), end = Math.min(Math.ceil(duration*fps)-1,last+latency);
       let next = first, windowKey;
       const checkWindow = (index, {plan}) => {
-        if (index !== begin || !settings.temporal?.stabilizationRadius) return;
+        if (index !== begin || !temporalWindows(settings.temporal).stabilizationRadius) return;
         if (!plan) throw new Error('Update the native CLI to verify the selected stabilization radius.');
         const key = hashJson(plan.temporal.selected);
         if (next > first && key !== windowKey) throw new Error('Temporal radii changed during GPU retry. Restart the render.');

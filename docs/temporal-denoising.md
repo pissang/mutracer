@@ -104,8 +104,7 @@ async function frame(index: number) {
 
 `TemporalDenoiserOptions` is a union of `OfflineTemporalDenoiserOptions` and
 `InteractiveTemporalDenoiserOptions`, chosen by `mode`. TypeScript rejects
-options that belong to the other mode, and the constructor throws when one of
-them is enabled.
+options that belong to the other mode, and the constructor throws on them.
 
 | Option | Default | Effect |
 | --- | --- | --- |
@@ -114,6 +113,9 @@ them is enabled.
 | `reflectionMotion` | `'auto'` | Offline only. Follows apparent reflection motion, with curvature correction in perspective views. `'auto'` enables it at `attach()` when the scene has a visible smooth reflector and the device supports it. `true` fails on devices that cannot. |
 | `denoiser` | Offline OIDN `cleanAuxLarge`. Interactive OIDN `small`. | Spatial filter applied to the accumulated frame. Accepts the same OIDN options as `Render`, a custom denoiser, the interactive [à-trous filter](#interactive-à-trous-filter), or `null`. |
 | `taa` | `false` | Interactive only. Adds [temporal antialiasing](#interactive-à-trous-filter) to the à-trous preview. |
+| `historyRadius` | `16` | Interactive only. Maximum weight of reprojected history relative to one current frame, from 0 to 32. Still and reliably tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Smooth metals use up to two past frames, bounded by this value. |
+| `postRadius` | `0` | Interactive only. Radius of display-space post stabilization, from 0 to 3. |
+| `stabilizeSparkle` | `false` | Interactive only. Suppresses one-frame bright impulses while preserving persistent highlights. Requires a positive `postRadius`. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce offline history locally. Interactive history splits on light edits. An interactive camera jump can use some old history on its first frame. Call `cut()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
 | `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget first turns off automatic reflection motion, then lowers the effective strength reported in `plan`. |
 
@@ -128,10 +130,10 @@ and its model are set by `denoiser`.
 
 | `strength` | Latency | GPU memory at 720p |
 | --- | --- | --- |
-| `0` | 7 frames | about 1.39 GB |
-| `0.5` | 19 frames | about 2.86 GB |
-| `0.75` | 27 frames | about 3.85 GB |
-| `1` | 35 frames | about 4.79 GB |
+| `0` | 7 frames | about 0.94 GB |
+| `0.5` | 19 frames | about 1.98 GB |
+| `0.75` | 27 frames | about 2.67 GB |
+| `1` | 35 frames | about 3.32 GB |
 
 Values are rounded to whole frames, so nearby values can give the same result,
 and a release can refine what each value does. Start from the default; raise
@@ -139,18 +141,10 @@ it for flickering walls, joints or fine lines, and lower it for fast motion
 that trails. `plan.strength` reports the value the selected memory plan
 reaches.
 
-### Advanced window options
-
-These options set the current implementation's windows directly and override
-`strength`. They can change between major versions.
-
-| Option | Default | Effect |
-| --- | --- | --- |
-| `historyRadius` | Offline from `strength` (`{ min: 8, max: 16 }` at 0.5). Interactive `16`. | From 0 to 32. In offline mode, sets the number of neighboring frames per direction and accepts an adaptive `{ min, max }`. In interactive mode, sets the maximum weight of reprojected history relative to one current frame. Still and reliably tracked pixels reach it; fast motion without reliable correspondence uses a shorter history. Interactive smooth metals use up to two past frames, bounded by this value. |
-| `postRadius` | Offline from `strength` (`3` at 0.5). Interactive `0`. | Radius of post stabilization, from 0 to 3. Set to 0 with `stabilizeSparkle: false` to disable post stabilization. |
-| `stabilizationRadius` | From `strength` (`0` at 0.5, `16` at 1) | Extra frames per side to stabilize stationary surfaces under steady or gradually changing light. Accepts integers from 0 to 32. Requires offline OIDN, positive `postRadius` and automatic history invalidation. The extra window skips instanced and moving meshes. [Stabilization design](technical/temporal-stability.md) |
-| `stabilizeSparkle` | Offline `true`. Interactive `false`. | Suppresses one-frame bright impulses while preserving persistent highlights. |
-| `accumulateGuides` | `false` | Offline only. Averages OIDN albedo and normal guides across the window when the history radius is positive. |
+Above 0.5, strength adds a longer window for stationary surfaces under steady
+or gradually changing light. It needs the OIDN denoiser and automatic history
+invalidation, and it skips instanced and moving meshes.
+[Stabilization design](technical/temporal-stability.md)
 
 Offline, smooth metals blend in more surface history as roughness increases. Near
 mirrors use mostly the current frame where reflection history is unavailable.
@@ -194,10 +188,9 @@ darken rare bright samples.
 
 The default offline latency is 19 frames. Inspect `latency` and, after the
 first `push`, `plan` for the effective strength, radii, reflection motion and GPU byte estimate.
-The default offline plan budgets about 2.86 GB at 720p and 6.43 GB at
-1080p. At 720p with a maximum history radius of 16, setting
-`accumulateGuides: true` adds about 265 MB. At the same size and radius,
-reflection motion adds about 789 MB, including its render inputs.
+The default offline plan budgets about 1.98 GB at 720p and 4.44 GB at
+1080p. At 720p, reflection motion adds about 789 MB, including its render
+inputs.
 The first frame above 16 samples adds about 3.63 MiB to that plan for the
 rest of the shot. Other renderer and OIDN allocations are additional.
 

@@ -2,7 +2,7 @@ import {stabilityBytes, stabilitySlots, tapBytes} from './stability.js';
 import {PREVIEW_TAA_PARAMS_BYTES} from '../renderer/previewTaaShader.js';
 import {DEFAULT_ATROUS_OPTIONS, type NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
-import {temporalMaterialBytes} from '../renderer/temporalKernels.js';
+import {temporalGuideBytes, temporalMaterialBytes, temporalMotionBytes} from '../renderer/temporalKernels.js';
 import {effectiveStrength} from './strength.js';
 import {PREVIEW_ATROUS_PARAMS_WORDS, previewAtrousScratchBytes, previewAtrousWindowBytes} from '../renderer/previewAtrousShader.js';
 
@@ -70,10 +70,21 @@ export function usesReflectionEndpointEligibility(options: NormalizedTemporalOpt
   return usesTemporalReflectionWindow(options) && samples > reflectionEndpointShrinkSamples;
 }
 
+/**
+ * Offline frames pack their presentation inputs from the guide ring again at
+ * output instead of retaining full-precision copies, so the ring covers the
+ * frames waiting for post and stabilization. Windowed and custom guides keep
+ * the copies.
+ */
+export function repacksPresentationInputs(options: NormalizedTemporalOptions) {
+  return options.mode === 'offline' && !usesTemporalGuideWindow(options) && options.denoiser?.type !== 'custom';
+}
+
 export function temporalGuideSlots(options: NormalizedTemporalOptions) {
   // The guide window addresses both textures with the same frame slot.
   if (usesTemporalGuideWindow(options)) return temporalHistorySlots(options);
-  return options.mode === 'offline' ? options.historyRadius.max + 1 : 1;
+  if (options.mode !== 'offline') return 1;
+  return options.historyRadius.max + 1 + (repacksPresentationInputs(options) ? options.postRadius + (options.stabilizationRadius ?? 0) : 0);
 }
 
 /** Exact allocation estimate for the GPU resources owned by temporal history, window and post stages. */
@@ -82,7 +93,7 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   const historySlots = temporalHistorySlots(options);
   const guideSlots = temporalGuideSlots(options);
   const postSlots = postHistorySlots(options);
-  const history = historySlots * (pixels * (56 + temporalMaterialBytes) + 80 + overflowBuckets * overflowEntryBytes) + guideSlots * pixels * 16 + 32;
+  const history = historySlots * (pixels * (32 + temporalMotionBytes + temporalMaterialBytes) + 80 + overflowBuckets * overflowEntryBytes) + guideSlots * pixels * temporalGuideBytes + 32;
   const recursive = options.mode === 'interactive' && options.historyRadius.max > 0 ? pixels * 32 : 0;
   // Two banks of RGB and weight, each packed into two u32 values per pixel.
   const albedoHistory = usesInteractiveAlbedoHistory(options) ? 16 * pixels : 0;
@@ -99,17 +110,21 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   const post = postSlots ? postSlots * (pixels * 16 + pyramidBytes) + pixels * 76 + grids + 120 : 0;
   const coverage = options.mode === 'offline' ? ceilDiv(pixels, 64) * 4 : 0;
   const composition = coverage + 16 + (options.stabilizeSparkle && options.postRadius > 0 ? 32 : 0);
-  const retainsBaseline = options.mode === 'offline' && options.denoiser?.type === 'oidn';
-  const queuedFrames = TEMPORAL_MAX_FINISHED * pixels * (retainsBaseline ? 96 : 80);
+  // A finished frame keeps its output and accumulated HDR, and either its packed presentation inputs or
+  // a guide layer to pack them again into one shared set at presentation.
+  const queuedFrames = repacksPresentationInputs(options)
+    ? TEMPORAL_MAX_FINISHED * pixels * (32 + temporalGuideBytes) + pixels * 48 : TEMPORAL_MAX_FINISHED * pixels * 80;
   const postPending = options.mode === 'offline' ? options.postRadius : 0;
-  const pendingAndTransient = pixels * (postPending * 64 + 32);
+  // A waiting frame keeps its accumulated HDR and, without repacking, its packed presentation inputs.
+  const pendingBytes = repacksPresentationInputs(options) ? 16 : 64;
+  const pendingAndTransient = pixels * (postPending * pendingBytes + 32);
   const customAovs = options.denoiser?.type === 'custom' ? guideSlots * ((options.denoiser.aovs?.length ?? 0) + 2) * pixels * 16 : 0;
   const materialRevisionTable = Math.max(8, materialCount * 8);
   const changedMaterialIds = options.postRadius > 0 ? postSlots * Math.max(8, (materialCount + 1) * 4) : 0;
   // Two history textures, one window sum, the extended center AOV and the beauty sum.
   const reflection = usesTemporalReflectionWindow(options) ? pixels * (24 * historySlots + 64) : 0;
   const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
-  const stability = options.stabilizationRadius ? stabilityBytes(pixels, options.stabilizationRadius, options._meshCount ?? 0) : 0;
+  const stability = options.stabilizationRadius ? stabilityBytes(pixels, options.stabilizationRadius, options._meshCount ?? 0, pendingBytes) : 0;
   return stability + history + window + atrous + taa + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
 
@@ -123,7 +138,8 @@ function layerLimits(width: number, height: number, options: TemporalMemoryOptio
   if (width > limits.maxTextureDimension2D || height > limits.maxTextureDimension2D) return false;
   const history = temporalHistorySlots(options);
   const post = postHistorySlots(options);
-  if (history * 2 > limits.maxTextureArrayLayers || post > limits.maxTextureArrayLayers) return false;
+  if (history > limits.maxTextureArrayLayers || temporalGuideSlots(options) > limits.maxTextureArrayLayers ||
+    post > limits.maxTextureArrayLayers) return false;
 
   const pixels = width * height, image = pixels * 16;
   const overflow = history * overflowBuckets * overflowEntryBytes;

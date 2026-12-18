@@ -22,26 +22,30 @@ pub enum HistoryInvalidation {
     Manual,
 }
 
-/// Offline history and stabilization options.
+/// Resolved offline options. Create them with [super::TemporalRequest::resolve_for];
+/// the window fields are internal and follow `strength`.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemporalOptions {
-    /// Window size in each direction, from 0 through 32.
+    #[doc(hidden)]
     pub history_radius: HistoryRadius,
-    /// Display stabilization radius, from 0 through 3. Default 3.
+    #[doc(hidden)]
     pub post_radius: u32,
-    /// Stationary-surface neighbors per side after post, 0 through 32. Default 0 disables
-    /// stabilization and gradual lighting reuse. Requires OIDN, Auto and a positive post radius.
+    #[doc(hidden)]
     pub stabilization_radius: u32,
-    /// Suppress isolated impulses. Default true, requires post stabilization.
+    #[doc(hidden)]
     pub stabilize_sparkle: bool,
-    /// Accumulate albedo and normal for offline OIDN when the history radius is positive. Default false.
+    #[doc(hidden)]
     pub accumulate_guides: bool,
     /// Follow apparent reflection motion, with curvature correction in perspective
     /// views. Changing reflections and uncertain motion can leave more noise.
     /// Default false.
     /// Enable [crate::api::RenderSettings::capture_reflections] on input renders.
     pub reflection_motion: bool,
+    /// Set when `reflection_motion` was chosen automatically: the memory plan then
+    /// drops it before reducing any window. See [super::TemporalRequest]. Default false.
+    #[serde(skip)]
+    pub reflection_motion_optional: bool,
     /// Default Auto. Light edits and abrupt mesh emission changes can reduce history locally.
     /// Manual uses explicit cuts and frame gaps only.
     pub history_invalidation: HistoryInvalidation,
@@ -57,6 +61,7 @@ impl Default for TemporalOptions {
             stabilize_sparkle: true,
             accumulate_guides: false,
             reflection_motion: false,
+            reflection_motion_optional: false,
             history_invalidation: HistoryInvalidation::Auto,
             memory_budget: None,
         }
@@ -70,9 +75,15 @@ pub struct TemporalPlan {
     pub post_radius: u32,
     /// Selected stationary-surface radius per side. Zero disables the long window.
     pub stabilization_radius: u32,
+    /// Whether the window follows reflection motion.
+    pub reflection_motion: bool,
     pub bytes: u64,
 }
 impl TemporalPlan {
+    /// Strength the effective windows correspond to; lower than requested after a reduction.
+    pub fn strength(self) -> f64 {
+        super::request::effective_strength(self.max, self.post_radius, self.stabilization_radius)
+    }
     /// Number of future inputs required before an output is ready.
     pub fn latency(self) -> u32 {
         self.max + self.post_radius + self.stabilization_radius
@@ -158,6 +169,7 @@ impl TemporalOptions {
             max,
             post_radius: self.post_radius,
             stabilization_radius: self.stabilization_radius,
+            reflection_motion: self.reflection_motion,
             bytes: 0,
         }
     }
@@ -200,19 +212,41 @@ impl TemporalOptions {
         if max > 1 || post > 0 {
             tiers.push((max.min(1), max.min(1), 0, 0));
         }
+        // An automatically enabled reflection window is the first thing to drop.
+        let tiers: Vec<_> = if self.reflection_motion && self.reflection_motion_optional {
+            std::iter::once((tiers[0], true))
+                .chain(tiers.iter().map(|&tier| (tier, false)))
+                .collect()
+        } else {
+            tiers
+                .into_iter()
+                .map(|tier| (tier, self.reflection_motion))
+                .collect()
+        };
         let mut out = Vec::new();
-        for (min, max, post_radius, stabilization_radius) in tiers {
+        for ((min, max, post_radius, stabilization_radius), reflection_motion) in tiers {
             let mut plan = TemporalPlan {
                 min,
                 max,
                 post_radius,
                 stabilization_radius,
+                reflection_motion,
                 bytes: 0,
             };
             let history = u64::from(plan.slots());
             let post = u64::from(plan.post_slots());
             let accumulate_guides = self.guide_window(spatial, max);
-            let guides = u64::from(plan.guide_slots(accumulate_guides));
+            // The Web stream packs presentation inputs again at output from a guide ring that
+            // covers the waiting frames; this host keeps their spatial outputs instead. Both
+            // cost 16 bytes per pixel and waiting frame beside its accumulated HDR.
+            let repack = !accumulate_guides && !matches!(spatial, SpatialCost::Custom);
+            let pending = if repack { 16 } else { 64 };
+            let guides = u64::from(plan.guide_slots(accumulate_guides))
+                + if repack {
+                    u64::from(post_radius + stabilization_radius)
+                } else {
+                    0
+                };
             let px = w * h;
             let layer = |scale| w.div_ceil(scale) * h.div_ceil(scale) * 8;
             let pyramid = layer(2) + layer(4) + layer(8);
@@ -230,8 +264,9 @@ impl TemporalOptions {
                 0
             };
             if slots > limits.max_texture_array_layers as u64
-                || history * 2 > limits.max_texture_array_layers as u64
-                || (self.reflection_motion && px * 96 > max_buffer)
+                || history > limits.max_texture_array_layers as u64
+                || guides > limits.max_texture_array_layers as u64
+                || (reflection_motion && px * 96 > max_buffer)
                 || [
                     px * 16,
                     overflow,
@@ -246,19 +281,19 @@ impl TemporalOptions {
             {
                 continue;
             }
-            let frames = 4
-                * px
-                * if matches!(spatial, SpatialCost::Oidn) {
-                    96
-                } else {
-                    80
-                };
-            plan.bytes = history * (px * 60 + 80)
+            // A finished Web frame keeps its output and accumulated HDR, and either its packed
+            // presentation inputs or one guide layer to pack them again into one shared set.
+            let frames = if repack {
+                4 * px * (32 + 8) + px * 48
+            } else {
+                4 * px * 80
+            };
+            plan.bytes = history * (px * 44 + 80)
                 + overflow
                 // Specular RGB, endpoint records and half-precision motion per history
                 // slot. Include the window sum, center capture and beauty/checkpoint sums.
-                + if self.reflection_motion { px * (24 * history + 80) } else { 0 }
-                + guides * px * 16
+                + if reflection_motion { px * (24 * history + 80) } else { 0 }
+                + guides * px * 8
                 + 32
                 + px * if accumulate_guides { 64 } else { 32 }
                 + 112
@@ -272,7 +307,7 @@ impl TemporalOptions {
                     0
                 }
                 + frames
-                + px * (u64::from(post_radius) * 64 + 32)
+                + px * (u64::from(post_radius) * pending + 32)
                 + revisions
                 + changed
                 + if matches!(spatial, SpatialCost::Custom) {
@@ -281,12 +316,11 @@ impl TemporalOptions {
                     0
                 };
             if slots > 0 {
-                // Shared Web estimate includes the full pending presentation inputs.
                 plan.bytes += slots * 32 * px
                     + plan.tap_bytes()
                     + intervals
                     + 16
-                    + (64 * u64::from(stabilization_radius) + 16) * px;
+                    + (pending * u64::from(stabilization_radius) + 16) * px;
             }
             if self.memory_budget.is_none_or(|b| plan.bytes <= b) {
                 out.push(plan);
@@ -347,7 +381,12 @@ mod tests {
         let size = [1280, 720];
         let enabled_plan = enabled.estimate(size, 0).unwrap();
         let disabled_plan = disabled.estimate(size, 0).unwrap();
-        assert_eq!(enabled_plan.bytes - disabled_plan.bytes, 265_420_800);
+        // 13 more guide slots, the second window image and packed inputs for three waiting and
+        // four finished frames instead of one guide layer each and a shared packed set.
+        assert_eq!(
+            enabled_plan.bytes - disabled_plan.bytes,
+            1280 * 720 * (13 * 8 + 32 + 3 * 48 + 4 * 80 - (4 * (32 + 8) + 48))
+        );
         let constrained = TemporalOptions {
             memory_budget: Some(disabled_plan.bytes),
             ..enabled

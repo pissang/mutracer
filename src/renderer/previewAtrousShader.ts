@@ -1,4 +1,4 @@
-import {temporalMaterialWGSL, temporalMetadataWGSL} from './temporalKernels.js';
+import {temporalFrameFlagsWGSL, temporalMaterialWGSL} from './temporalKernels.js';
 import {aovResolveRecordTypes} from './wgsl/aovResolve.wgsl.js';
 
 /** Largest number of à-trous iterations; the last one uses a step of 2^(n-1) pixels. */
@@ -135,7 +135,7 @@ struct Camera { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(1) var<storage,read> accumulated: array<vec4f>;
 @group(0) @binding(2) var<storage,read> albedoHistory: array<vec2u>;
 @group(0) @binding(3) var surfaces: texture_2d_array<f32>;
-@group(0) @binding(4) var motions: texture_2d_array<f32>;
+@group(0) @binding(4) var motions: texture_2d_array<u32>;
 @group(0) @binding(5) var materials: texture_2d_array<u32>;
 @group(0) @binding(6) var<storage,read> cameras: array<Camera>;
 @group(0) @binding(7) var<storage,read_write> illumination: array<vec4f>;
@@ -145,7 +145,7 @@ struct Camera { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(11) var<storage,read> moments: array<vec4f>;
 ${split ? /* wgsl */ `@group(0) @binding(12) var<storage,read> specularHistory: array<vec4f>;
 @group(0) @binding(13) var<storage,read_write> lobe: array<vec4f>;
-` : ''}${temporalMetadataWGSL}
+` : ''}${temporalFrameFlagsWGSL}
 ${temporalMaterialWGSL}
 ${viewRayWGSL}
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
@@ -153,7 +153,7 @@ ${viewRayWGSL}
   let at = vec2i(g.xy);
   let index = pixel(at);
   let color = accumulated[index];
-  let surface = textureLoad(surfaces,at,i32(p.slot*2u),0);
+  let surface = textureLoad(surfaces,at,i32(p.slot),0);
   let hit = (frameFlags(at,p.slot) & CENTER_HIT) != 0u && surface.w > 0. && dot(surface.xyz,surface.xyz) > 1e-8;
   let packed = albedoHistory[(p.bank*p.size.y+g.y)*p.size.x+g.x];
   let base = max(vec3f(unpack2x16float(packed.x),unpack2x16float(packed.y).x),vec3f(ALBEDO_FLOOR));

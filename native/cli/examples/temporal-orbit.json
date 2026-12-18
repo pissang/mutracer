@@ -3,7 +3,7 @@
   "output": {
     "duration": 2, "fps": 24, "size": [384, 216], "spp": 16,
     "denoise": "temporal", "sampleSequence": "frame",
-    "temporal": {"historyRadius": 4, "postRadius": 2}
+    "temporal": {"strength": 0.25}
   },
   "environment": {"color": [0.16, 0.18, 0.2]},
   "objects": [

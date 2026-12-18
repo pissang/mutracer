@@ -177,8 +177,9 @@ matching AMD HIP runtime; see
 
 ## Offline animation
 
-Create a Rust `TemporalDenoiser` on the render's engine and enable
-`TemporalDenoiser::AOVS` at render resolution. For each frame, update the
+Create a Rust `TemporalDenoiser` on the render's engine with options from
+`TemporalRequest::resolve_for`, called after the first `Engine::update`, and
+enable `TemporalDenoiser::AOVS` at render resolution. For each frame, update the
 scene, converge with a fresh sample range using
 [`TemporalDenoiser::converge`](../host/src/api/offline/mod.rs), and call
 `push(index, &render)`.
@@ -200,11 +201,14 @@ Near mirrors use mostly the current frame where reflection history is unavailabl
 Newly visible surfaces have less history. See the
 [shot options](../cli/schema/shot.md#output-and-animation) for video settings.
 
-For shimmering window frames or stair edges, try
-`TemporalOptions { stabilization_radius: 8, ..Default::default() }`.
-At 720p this adds eight frames of latency and about 990 MB of estimated
-GPU memory. Use `TemporalOptions::estimate_scene` with the material and
-mesh counts to check which radii fit your budget.
+`TemporalRequest::strength` from 0 to 1 (default 0.5) trades flicker against
+lag, and `reflection_motion` defaults to automatic, following smooth reflectors
+in the committed scene. Both behave like the
+[web options](../../docs/temporal-denoising.md#strength), and the request
+deserializes from the same JSON. For shimmering window frames or stair edges,
+raise `strength` above 0.5. At 720p, 0.75 adds eight frames of latency and
+about 690 MB of estimated GPU memory. Call `estimate_scene` on the resolved
+options with the material and mesh counts to check what fits your budget.
 
 The extra window follows camera motion on stationary surfaces. Moving
 meshes, instances and pixels within two pixels of moving silhouettes keep
@@ -214,21 +218,15 @@ IES profiles can retain history. Other light types can interrupt reuse
 on every lighting edit. Moving reflections and shadows on stationary
 surfaces can still leave trails.
 
-Set `TemporalOptions::accumulate_guides` to `true` to average offline OIDN
-albedo and normal guides when the history radius is positive. The option
-defaults to `false`. At 720p with a maximum history radius of 16, enabling
-it adds about 265 MB of temporal GPU memory.
-
-To accumulate reflections along their apparent motion, set
-`TemporalOptions::reflection_motion` and
-`RenderSettings::capture_reflections` before rendering the first frame. Both
-default to `false`. At 720p with a radius of 16, the temporal plan reserves
-about 804 MB more GPU memory. It adds capture and window processing.
+With reflection motion, set `RenderSettings::capture_reflections` before
+rendering the first frame; `TemporalOptions::reflection_motion` reports whether
+the request enabled it. At 720p with the default strength, the temporal plan
+reserves about 804 MB more GPU memory. It adds capture and window processing.
 Curvature correction is available in perspective views. Moving highlights
 may retain more noise where the reflection changes or motion is uncertain.
 Glass reflections can fall back to surface motion.
 
-Transmitted light follows surface motion even with `reflection_motion`
+Transmitted light follows surface motion even with reflection motion
 enabled. When the view through smooth, clear glass changes, the offline
 denoiser uses less history to limit trails. This can leave more noise.
 

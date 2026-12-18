@@ -4,42 +4,15 @@ import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
 import { NativeRender } from './NativeRenderHost';
 import { cameraWords } from './nativeScene';
 
+/** Sent unchanged to the web or native temporal denoiser. */
 export interface TemporalExportSettings {
-  historyRadius: {min: number; max: number};
-  postRadius: number;
-  stabilizationRadius: number;
-  stabilizeSparkle: boolean;
-  accumulateGuides: boolean;
-  reflectionMotion: boolean;
+  strength: number;
+  reflectionMotion?: boolean | 'auto';
   memoryBudget?: number;
 }
 
-const balanced: Omit<TemporalExportSettings, 'memoryBudget'> = {
-  historyRadius: {min: 8, max: 16}, postRadius: 3, stabilizationRadius: 0,
-  stabilizeSparkle: true, accumulateGuides: false, reflectionMotion: false
-};
-
-// The memory limit belongs to the device and stays fixed when switching presets.
-export const DEFAULT_TEMPORAL_EXPORT: TemporalExportSettings = {...balanced, memoryBudget: 4 * 2 ** 30};
-export const TEMPORAL_PRESETS = [
-  {value: 'quick', label: 'Quick preview', hint: 'Earlier first output',
-    settings: {...balanced, historyRadius: {min: 1, max: 2}, postRadius: 1}},
-  {value: 'balanced', label: 'Balanced', hint: 'General purpose', settings: balanced},
-  {value: 'motion', label: 'Fast motion', hint: 'Shorter trails',
-    settings: {...balanced, historyRadius: {min: 2, max: 5}, postRadius: 2}},
-  {value: 'glossy', label: 'Glossy surfaces', hint: 'Track reflections',
-    settings: {...balanced, historyRadius: {min: 4, max: 8}, reflectionMotion: true, accumulateGuides: true}},
-  {value: 'detail', label: 'Fine detail', hint: 'Stabilize static lines',
-    settings: {...balanced, stabilizationRadius: 8, accumulateGuides: true}}
-];
-
-export function temporalPreset(settings: TemporalExportSettings) {
-  return TEMPORAL_PRESETS.find(({settings: preset}) =>
-    preset.historyRadius.min === settings.historyRadius.min && preset.historyRadius.max === settings.historyRadius.max &&
-    preset.postRadius === settings.postRadius && preset.stabilizationRadius === settings.stabilizationRadius &&
-    preset.stabilizeSparkle === settings.stabilizeSparkle && preset.accumulateGuides === settings.accumulateGuides &&
-    preset.reflectionMotion === settings.reflectionMotion);
-}
+// The memory limit belongs to the device; reflection motion follows the scene.
+export const DEFAULT_TEMPORAL_EXPORT: TemporalExportSettings = {strength: 0.5, memoryBudget: 4 * 2 ** 30};
 
 export function temporalUnavailable(backend: string | null, output: string, transparent: boolean) {
   if (backend !== 'Native' && backend !== 'WebGPU') return 'Temporal denoising requires WebGPU or Native.';

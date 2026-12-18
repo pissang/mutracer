@@ -47,11 +47,10 @@ async function renderShot() {
       return;
     }
     render = new Render(engine, { width, height, maxSamples: samples, bounces: 5 });
-    denoiser = new TemporalDenoiser(engine, {
-      mode: mode.value === 'interactive' ? 'interactive' : 'offline',
-      historyRadius: 4,
-      denoiser: { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' }
-    });
+    const spatial = { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' } as const;
+    denoiser = new TemporalDenoiser(engine, mode.value === 'interactive'
+      ? { mode: 'interactive', historyRadius: 4, denoiser: spatial }
+      : { mode: 'offline', denoiser: spatial });
     denoiser.attach(render);
     const interactive = mode.value === 'interactive';
 

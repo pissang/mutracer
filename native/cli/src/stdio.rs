@@ -777,7 +777,7 @@ impl Session {
                     config.check_budget(settings, 0, "/settings/temporal")?;
                 }
                 if overrides.experimental_planar
-                    && (settings.denoise != Denoise::Temporal || !config.options.reflection_motion)
+                    && (settings.denoise != Denoise::Temporal || !config.reflection_motion)
                 {
                     return Err(invalid(
                         "/settings/experimentalPlanar",
@@ -828,7 +828,7 @@ impl Session {
                         || overrides.experimental_geometry
                         || settings.denoise != Denoise::Temporal
                         || settings.tracer != Tracer::Hardware
-                        || config.options.accumulate_guides
+                        || config.options().accumulate_guides
                         || !(s.goal.is_finite() && s.goal >= 1.)
                         || !(1..=64).contains(&s.cap)
                         || !(0. ..1.).contains(&s.hold)
@@ -863,7 +863,7 @@ impl Session {
                         || overrides.experimental_geometry
                         || settings.denoise != Denoise::Temporal
                         || settings.tracer != Tracer::Hardware
-                        || config.options.accumulate_guides
+                        || config.options().accumulate_guides
                         || settings.sequence_stride.unwrap_or(settings.spp) < settings.spp.max(8))
                 {
                     return Err(invalid(
@@ -906,11 +906,7 @@ impl Session {
                             "Trace hardware geometry before opening an offline stream",
                         ));
                     }
-                    let bytes_per_pixel = if config.options.reflection_motion {
-                        112
-                    } else {
-                        80
-                    };
+                    let bytes_per_pixel = if config.reflection_motion { 112 } else { 80 };
                     if settings.size[0] as usize * settings.size[1] as usize * bytes_per_pixel
                         > MAX_PAYLOAD
                     {

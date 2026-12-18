@@ -42,8 +42,8 @@ impl Host {
                 self.temporal.is_none() && self.export.is_none(),
                 "Export already running"
             );
-            let options: api::TemporalOptions = serde_json::from_value(args["settings"].clone())?;
-            options.validate().map_err(anyhow::Error::msg)?;
+            let request: api::TemporalRequest = serde_json::from_value(args["settings"].clone())?;
+            let options = request.resolve_for(&self.engine)?;
             let render = self.target(args)?.clone();
             let mut settings = render.settings()?;
             settings.aovs = api::TemporalDenoiser::AOVS;

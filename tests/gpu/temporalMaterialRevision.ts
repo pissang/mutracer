@@ -1,6 +1,6 @@
 import {AmbientLight, Camera, Engine, MaterialGraph, Mesh, OpenPBRMaterial, Render, createPlaneGeometry,
   getRecommendedDeviceDescriptor} from '../../src/main.js';
-import {TemporalDenoiser} from '../../src/temporal.js';
+import {createTemporal} from '../temporalWindows';
 
 function check(value:unknown,message:string):asserts value{if(!value)throw new Error(message);}
 
@@ -38,7 +38,7 @@ async function exerciseColdMaterialGraph(device: GPUDevice) {
   const samples = 3, options = {width: 32, height: 32, bounces: 1, maxSamples: samples};
   const render = new Render(engine, options);
   const preview = new Render(engine, {...options, aovs: ['centerPosition', 'centerDepth', 'centerNormal', 'roughness', 'motion', 'id']});
-  const temporal = new TemporalDenoiser(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
   temporal.attach(render);
   const releaseGraph = () => fetch('/__release_material_graph');
   const sampleStatuses: string[] = [];
@@ -119,7 +119,7 @@ async function run(){
   camera.position=[0,0,3];camera.lookAt([0,0,0]);
   engine.scene={meshes:[left,right],lights:[new AmbientLight({intensity:1})],background:[.1,.1,.1,1]};engine.camera=camera;engine.update();
   const render=new Render(engine,{width:64,height:32,maxSamples:1});
-  const temporal=new TemporalDenoiser(engine,{historyRadius:0,postRadius:1,denoiser:null,stabilizeSparkle:true});
+  const temporal=createTemporal(engine,{historyRadius:0,postRadius:1,denoiser:null,stabilizeSparkle:true});
   temporal.attach(render);
   try{
     const originalGlobal=engine._temporalRevision;
@@ -137,7 +137,8 @@ async function run(){
     const leftAt=probeMaterial(identities,64,32,leftMaterial.aovId,20),rightAt=probeMaterial(identities,64,32,rightMaterial.aovId,44);
     check(leftAt>=0,`Left material ${leftMaterial.aovId} is absent from the temporal ID ring (${[...new Set(Array.from({length:identities.length/4},(_,i)=>identities[i*4+2]))].slice(0,20).join(',')}; slots ${post.slot(0)},${post.slot(1)},${post.slot(2)}).`);
     check(rightAt>=0,`Right material ${rightMaterial.aovId} is absent from the temporal ID ring.`);
-    check(identities[leftAt+3]===1&&identities[rightAt+3]===0,'Revision stamps were not captured per material.');
+    // The high half of the fourth word holds the previous depth.
+    check((identities[leftAt+3]&0xffff)===1&&(identities[rightAt+3]&0xffff)===0,'Revision stamps were not captured per material.');
 
     const changedByFrame=new Map<number,readonly number[]>([[0,[leftMaterial.aovId]]]);
     await post.filter(1,[0],false,undefined,changedByFrame);

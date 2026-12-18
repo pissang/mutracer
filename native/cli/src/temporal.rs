@@ -15,8 +15,18 @@ use std::{sync::mpsc, thread, time::Duration};
 pub struct Config {
     pub mode: Option<String>,
     pub cuts: Vec<Cut>,
-    #[serde(flatten)]
-    pub options: api::TemporalOptions,
+    /// History to trust, 0 through 1. Default 0.5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+    /// Default false. Requires `capture_reflections` on input renders.
+    pub reflection_motion: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub history_invalidation: Option<api::HistoryInvalidation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_budget: Option<u64>,
+    /// Explicit windows for capture experiments; rejected in shot files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub experimental_windows: Option<api::TemporalWindows>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(untagged, deny_unknown_fields)]
@@ -25,8 +35,28 @@ pub enum Cut {
     Time { time: f64 },
 }
 impl Config {
+    fn request(&self) -> api::TemporalRequest {
+        api::TemporalRequest {
+            strength: self.strength,
+            reflection_motion: if self.reflection_motion {
+                api::ReflectionMotionRequest::On
+            } else {
+                api::ReflectionMotionRequest::Off
+            },
+            history_invalidation: self.history_invalidation,
+            memory_budget: self.memory_budget,
+        }
+    }
+    fn resolve(&self) -> std::result::Result<api::TemporalOptions, String> {
+        self.request()
+            .resolve_with_windows(false, self.experimental_windows.unwrap_or_default())
+    }
+    /// Resolved options. Call after [Self::validate]; invalid settings resolve to the defaults.
+    pub fn options(&self) -> api::TemporalOptions {
+        self.resolve().unwrap_or_default()
+    }
     pub fn report(&self, plan: api::TemporalPlan) -> Value {
-        let options = self.options;
+        let options = self.options();
         let history = match options.history_radius {
             api::HistoryRadius::Fixed(_) => api::HistoryRadius::Fixed(plan.max),
             api::HistoryRadius::Adaptive { .. } => api::HistoryRadius::Adaptive {
@@ -52,7 +82,10 @@ impl Config {
     }
 
     pub fn estimate(&self, settings: Settings, objects: usize, cost: &mut Value) {
-        if let Ok(plan) = self.options.estimate_scene(settings.size, objects, objects) {
+        if let Ok(plan) = self
+            .options()
+            .estimate_scene(settings.size, objects, objects)
+        {
             cost["temporalGpuBytes"] = json!(plan.bytes);
             cost["latency"] = json!(plan.latency());
             cost["temporal"] = self.report(plan);
@@ -78,11 +111,11 @@ impl Config {
                 "Set mode to offline.",
             ));
         }
-        self.options.validate().map_err(|e| {
+        self.resolve().map_err(|e| {
             Error::validation(
                 pointer,
                 e,
-                "Check the radii, history invalidation, sparkle setting and byte budget.",
+                "Check the strength, history invalidation and byte budget.",
             )
         })?;
         for (i, cut) in self.cuts.iter().enumerate() {
@@ -100,9 +133,20 @@ impl Config {
         }
         Ok(())
     }
+    /// Validates a shot file, where experimental windows are not accepted.
+    pub fn validate_shot(&self, pointer: &str, duration: f64, fps: u32) -> Result<()> {
+        if self.experimental_windows.is_some() {
+            return Err(Error::validation(
+                format!("{pointer}/experimentalWindows"),
+                "Experimental windows are available only to the capture command",
+                "Set strength instead.",
+            ));
+        }
+        self.validate(pointer, Some(duration), fps)
+    }
     pub fn check_budget(&self, settings: Settings, objects: usize, pointer: &str) -> Result<()> {
-        if settings.denoise == Denoise::Temporal && self.options.memory_budget.is_some() {
-            self.options
+        if settings.denoise == Denoise::Temporal && self.memory_budget.is_some() {
+            self.options()
                 .estimate_scene(settings.size, objects, objects)
                 .map_err(|e| {
                     Error::validation(
@@ -122,7 +166,7 @@ impl Config {
     }
     pub fn configure_capture(&self, render: &api::Render, denoise: Denoise) -> Result<()> {
         let mut settings = render.settings().map_err(gpu)?;
-        let enabled = denoise == Denoise::Temporal && self.options.reflection_motion;
+        let enabled = denoise == Denoise::Temporal && self.reflection_motion;
         if settings.capture_reflections != enabled {
             settings.capture_reflections = enabled;
             render.set_settings(settings).map_err(gpu)?;
@@ -139,7 +183,7 @@ impl Config {
     ) -> Result<api::TemporalDenoiser> {
         let library = render_settings::denoiser_library(Denoise::Temporal, "/output/denoise")?;
         let mut denoiser =
-            api::TemporalDenoiser::new(engine, self.options, api::TemporalSpatial::Oidn(library))
+            api::TemporalDenoiser::new(engine, self.options(), api::TemporalSpatial::Oidn(library))
                 .map_err(gpu)?;
         denoiser
             .experimental_planar_reflections(planar)
@@ -272,8 +316,10 @@ mod tests {
 
     #[test]
     fn reports_the_window_that_fits_the_budget() {
-        let mut config = Config::default();
-        config.options.stabilization_radius = 32;
+        let mut config = Config {
+            strength: Some(1.),
+            ..Default::default()
+        };
         let size = [320, 180];
         let minimum = api::TemporalOptions {
             history_radius: api::HistoryRadius::Fixed(1),
@@ -281,38 +327,47 @@ mod tests {
             stabilize_sparkle: false,
             ..Default::default()
         };
-        config.options.memory_budget = Some(minimum.estimate(size, 1).unwrap().bytes);
-        let plan = config.options.estimate(size, 1).unwrap();
+        config.memory_budget = Some(minimum.estimate(size, 1).unwrap().bytes);
+        let plan = config.options().estimate(size, 1).unwrap();
         let report = config.report(plan);
         assert_eq!(report["reduced"], true);
         assert_eq!(report["requested"]["historyRadius"]["max"], 16);
         assert_eq!(report["selected"]["historyRadius"]["max"], 1);
-        assert_eq!(report["requested"]["stabilizationRadius"], 32);
+        assert_eq!(report["requested"]["stabilizationRadius"], 16);
         assert_eq!(report["selected"]["stabilizationRadius"], 0);
         assert_eq!(report["selected"]["postRadius"], 0);
         assert_eq!(report["selected"]["stabilizeSparkle"], false);
     }
 
     #[test]
-    fn parses_guide_accumulation_in_temporal_settings() {
-        assert!(
-            !serde_json::from_str::<Config>("{}")
-                .unwrap()
-                .options
-                .accumulate_guides
-        );
-        let settings: Config = serde_json::from_str(r#"{"accumulateGuides":true}"#).unwrap();
-        assert!(settings.options.accumulate_guides);
-        assert!(serde_json::from_str::<Config>(r#"{"accumulateGuides":null}"#).is_err());
-    }
-
-    #[test]
-    fn parses_reflection_motion_in_temporal_settings() {
+    fn strength_selects_windows_and_experiments_may_override_them() {
         let defaults: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            defaults.options().estimate([64, 64], 1).unwrap().latency(),
+            19
+        );
+        assert!(!defaults.options().reflection_motion);
+        let strong: Config = serde_json::from_str(r#"{"strength":0}"#).unwrap();
+        assert_eq!(strong.options().estimate([64, 64], 1).unwrap().latency(), 7);
+        let experiment: Config = serde_json::from_str(
+            r#"{"experimentalWindows":{"historyRadius":2,"accumulateGuides":true}}"#,
+        )
+        .unwrap();
+        assert!(experiment.options().accumulate_guides);
+        assert_eq!(experiment.options().estimate([64, 64], 1).unwrap().max, 2);
+        for key in [
+            "historyRadius",
+            "postRadius",
+            "stabilizationRadius",
+            "accumulateGuides",
+        ] {
+            assert!(serde_json::from_str::<Config>(&format!(r#"{{"{key}":1}}"#)).is_err());
+        }
         let enabled: Config = serde_json::from_str(r#"{"reflectionMotion":true}"#).unwrap();
-        assert!(!defaults.options.reflection_motion);
-        assert!(enabled.options.reflection_motion);
+        assert!(enabled.options().reflection_motion);
         assert!(serde_json::from_str::<Config>(r#"{"reflectionMotion":null}"#).is_err());
+        let invalid: Config = serde_json::from_str(r#"{"strength":2}"#).unwrap();
+        assert!(invalid.validate("/t", None, 24).is_err());
     }
 
     #[test]

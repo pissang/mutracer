@@ -1,7 +1,7 @@
 import {studio} from './studio.js';
 
 export const output = {duration: 2, fps: 24, size: [384, 216], spp: 16,
-  denoise: 'temporal', sampleSequence: 'frame', temporal: {historyRadius: 4, postRadius: 2}};
+  denoise: 'temporal', sampleSequence: 'frame', temporal: {strength: 0.25}};
 
 export function setup({THREE}) {
   const {scene, camera} = studio(THREE);

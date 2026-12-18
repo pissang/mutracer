@@ -1,5 +1,6 @@
 import {AmbientLight, type Engine, type Render} from '../../src/main';
-import {TemporalDenoiser, type TemporalFrame} from '../../src/temporal';
+import {createTemporal} from '../temporalWindows';
+import {type TemporalFrame} from '../../src/temporal';
 import schedule from '../fixtures/display-schedule.json';
 
 function check(value: unknown, message: string): asserts value {
@@ -14,7 +15,7 @@ export async function exerciseStability(engine: Engine, render: Render) {
   const previous = scene.lights;
   const light = new AmbientLight();
   scene.lights = [light];
-  const temporal = new TemporalDenoiser(engine, {...options, denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+  const temporal = createTemporal(engine, {...options, denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
   temporal.attach(render);
   const frames: number[] = [];
   let isolated: Float32Array | undefined;

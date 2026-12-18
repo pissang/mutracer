@@ -1,4 +1,4 @@
-import {temporalMaterialRevisionWGSL} from './temporalKernels.js';
+import {temporalIdWGSL, temporalMaterialRevisionWGSL} from './temporalKernels.js';
 
 export const captureStability = /* wgsl */ `
 struct Params { size: vec2u, frame: u32, count: u32 }
@@ -10,20 +10,20 @@ struct Params { size: vec2u, frame: u32, count: u32 }
 @group(0) @binding(5) var colors: texture_storage_2d<rgba16float,write>;
 @group(0) @binding(6) var low: texture_storage_2d<rgba16float,write>;
 @group(0) @binding(7) var keys: texture_storage_2d<rgba32uint,write>;
-${temporalMaterialRevisionWGSL('p.count')}
+${temporalMaterialRevisionWGSL('p.count')}${temporalIdWGSL}
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy >= p.size)) { return; }
   let at = vec2i(g.xy);
   let color = image[g.y*p.size.x+g.x];
-  let id = textureLoad(ids,at,i32(p.frame),0);
-  let depth = textureLoad(surfaces,at,i32(p.frame*2u),0).w;
+  let id = idKey(at,p.frame);
+  let depth = textureLoad(surfaces,at,i32(p.frame),0).w;
   var token = materialRevision(id.x);
   var base = vec3f(0);
   var weight = 0.;
   // Exclude the antialiased footprint of moving objects as well as their centers.
   for (var y = -2; y <= 2; y++) { for (var x = -2; x <= 2; x++) {
     let q = clamp(at+vec2i(x,y), vec2i(0), vec2i(p.size)-1);
-    let other = textureLoad(ids,q,i32(p.frame),0).x;
+    let other = idKey(q,p.frame).x;
     if (other != id.x && other != 0xffffffffu && materialRevision(other) == 0u) { token = 0u; }
   }}
   for (var y = -4; y <= 4; y++) { for (var x = -4; x <= 4; x++) {

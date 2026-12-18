@@ -101,16 +101,12 @@ impl Passes {
         let post = plan.post_slots();
         use wgpu::TextureFormat::*;
         for (name, layers, format) in [
-            ("surface", 2 * slots, Rgba16Float),
-            ("motion", slots, Rgba32Float),
+            ("surface", slots, Rgba16Float),
+            ("motion", slots, Rg32Uint),
             ("material", slots, R32Uint),
             ("id", slots, Rgba32Uint),
             ("raw", slots, Rgba16Float),
-            (
-                "guides",
-                2 * plan.guide_slots(accumulate_guides),
-                Rgba16Float,
-            ),
+            ("guides", plan.guide_slots(accumulate_guides), Rg32Uint),
         ] {
             pass.texture(name, layers, size, format);
         }
@@ -142,6 +138,7 @@ impl Passes {
                 "pack"
             },
             "idSnapshot",
+            "guideSnapshot",
             "snapshot",
             "coverage",
         ];
@@ -472,11 +469,13 @@ impl Passes {
         self.image_pass(
             "idSnapshot",
             &[w, h, s, 0, 0, 0, 0, revisions.len() as u32],
-            &[id, &self["revision"], &self["id"]],
+            &[id, &self["revision"], &self["id"], motion],
         );
-        for (layer, input) in [(2 * g, albedo), (2 * g + 1, guide_normal)] {
-            self.image_pass("snapshot", &[w, h, layer], &[input, &self["guides"]]);
-        }
+        self.image_pass(
+            "guideSnapshot",
+            &[w, h, g],
+            &[albedo, guide_normal, &self["guides"]],
+        );
         self.write("meta", u64::from(s) * 80, meta);
     }
     pub fn capture_reflections(
@@ -922,7 +921,7 @@ fn post_layout(device: &wgpu::Device, name: &str) -> Option<wgpu::PipelineLayout
     let float = tex(wgpu::TextureSampleType::Float { filterable: false });
     let ids = tex(wgpu::TextureSampleType::Uint);
     let types = match name {
-        "reproject" => vec![uniform, float, ids, read, write, write, float],
+        "reproject" => vec![uniform, float, ids, read, write, write, ids],
         "match" => vec![uniform, float, read, read, write],
         "combine" => vec![
             uniform, float, float, read, read, read, write, write, read, ids, read,

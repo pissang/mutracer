@@ -1,5 +1,5 @@
 import {Engine, Render, getRecommendedDeviceDescriptor} from '../../src/main';
-import {TemporalDenoiser} from '../../src/temporal';
+import {createTemporal} from '../temporalWindows';
 import {THREESync, fromTHREECamera} from '../../src/three';
 import * as THREE from 'three';
 
@@ -20,7 +20,7 @@ async function run() {
   engine.scene = sync.scene!; engine.camera = fromTHREECamera(camera3d); engine.update();
   const render = new Render(engine, {width, height, maxSamples: 1,
     denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
-  const temporal = new TemporalDenoiser(engine, {denoiser: {type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/'}});
+  const temporal = createTemporal(engine, {denoiser: {type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/'}});
   temporal.attach(render);
   try {
     for (let index = 0; index < 23; index++) {
@@ -30,9 +30,9 @@ async function run() {
     await device.queue.onSubmittedWorkDone();
     const internal = temporal as any;
     const baseTemporalBuffers = internal.history.memory().total + internal.window.memory().total + internal.post.memory().total +
-      internal.motionCoverageCounts.size + internal.composeParams.size + 32;
+      internal.motionCoverageCounts.size + internal.packer.memory() + 32;
     const queuedBytes = internal.finished.reduce((sum: number, frame: any) => sum + frame._buffer('denoised').size + frame._buffer('accumulated').size +
-      frame.source.color.size + frame.source.albedo.size + frame.source.normal.size + (frame.source.baseline?.size ?? 0), 0);
+      frame.source.bytes, 0);
     const pendingAccumulatedBytes = [...internal.accumulated.values()].reduce((sum: number, buffer: GPUBuffer) => sum + buffer.size, 0);
     const pendingPresentationBytes = [...internal.presentationInputs.values() as Iterable<Record<string, GPUBuffer>>]
       .reduce((sum, row) => sum + Object.values(row).reduce((bytes, buffer) => bytes + buffer.size, 0), 0);

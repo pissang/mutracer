@@ -3,7 +3,7 @@ import {captureStability, gatherStability, resolveStability} from '../../src/ren
 import {describe, expect, it, vi} from 'vitest';
 import {AmbientLight, Mesh, OpenPBRMaterial, RectLight, createPlaneGeometry} from '../../src/main.js';
 import {mat4} from '../../src/math.js';
-import {normalizeTemporalOptions} from '../../src/temporal/options.js';
+import {normalizeWithWindows} from '../temporalWindows';
 import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory} from '../../src/temporal/memoryPlan.js';
 import {readyThrough, temporalLatency} from '../../src/temporal/schedule.js';
 import {LightPath, StationarySurfaces, stabilityCamera, tapBytes} from '../../src/temporal/stability.js';
@@ -24,20 +24,21 @@ describe('offline stability', () => {
 
   it('requires automatic offline OIDN with post stabilization', () => {
     for (const option of [{mode: 'interactive'}, {denoiser: null}, {postRadius: 0}, {historyInvalidation: 'manual'}]) {
-      expect(() => normalizeTemporalOptions({...option, stabilizationRadius: 2, stabilizeSparkle: false} as never)).toThrow(/stabilizationRadius/);
+      expect(() => normalizeWithWindows({...option, stabilizationRadius: 2, stabilizeSparkle: false} as never)).toThrow(/stabilizationRadius/);
     }
     for (const stabilizationRadius of [-1, .5, 33, NaN]) {
-      expect(() => normalizeTemporalOptions({stabilizationRadius})).toThrow(RangeError);
+      expect(() => normalizeWithWindows({stabilizationRadius})).toThrow(RangeError);
     }
-    expect(normalizeTemporalOptions({stabilizationRadius: 0})).toEqual(normalizeTemporalOptions());
+    expect(normalizeWithWindows({stabilizationRadius: 0})).toEqual(normalizeWithWindows());
   });
 
   it('budgets the ring and pending images and reduces extra latency before base history', () => {
-    const base = normalizeTemporalOptions({historyRadius: 2, postRadius: 1});
-    const options = normalizeTemporalOptions({historyRadius: 2, postRadius: 1, stabilizationRadius: 8});
+    const base = normalizeWithWindows({historyRadius: 2, postRadius: 1});
+    const options = normalizeWithWindows({historyRadius: 2, postRadius: 1, stabilizationRadius: 8});
     const full = planTemporalMemory(64, 32, options, limits);
     const bytes = estimateTemporalMemory(64, 32, base);
-    expect(full.bytes - bytes).toBe(64 * 32 * (17 * 32 + 8 * 64 + 16) + 17 * 80 + 16 + 8);
+    // Each waiting frame keeps its accumulated HDR and one more guide slot.
+    expect(full.bytes - bytes).toBe(64 * 32 * (17 * 32 + 8 * (16 + 8) + 16) + 17 * 80 + 16 + 8);
     expect(temporalLatency(options)).toBe(11);
     expect(readyThrough(11, options)).toBe(-1);
     expect(readyThrough(12, options)).toBe(0);

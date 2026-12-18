@@ -1,6 +1,6 @@
 import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, createPlaneGeometry} from '../../src/main';
+import {createTemporal} from '../temporalWindows';
 import Camera from '../../src/scene/Camera';
-import {TemporalDenoiser} from '../../src/temporal';
 import {PreviewAtrousGPU} from '../../src/renderer/WGPUPreviewAtrous';
 import {PreviewTaaGPU} from '../../src/renderer/WGPUPreviewTaa';
 import {TemporalPostGPU} from '../../src/renderer/WGPUTemporalPost';
@@ -29,7 +29,7 @@ export async function runPreviewTaaTests() {
   const render = new Render(engine, {width: 64, height: 64, maxSamples: 1, aovs: ['motion']});
   const options = {mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false,
     denoiser: {type: 'atrous', specular: false}, taa: true} as const;
-  const temporal = new TemporalDenoiser(engine, options);
+  const temporal = createTemporal(engine, options);
   temporal.attach(render);
   const events: string[] = [];
   const filter = PreviewAtrousGPU.prototype.filter;
@@ -124,7 +124,7 @@ export async function runPreviewTaaTests() {
     for await (const frame of temporal.drain()) await readStages(frame, true);
     render.maxSamples = 16;
     const ordinaryRender = new Render(engine, {width: 64, height: 64, maxSamples: 16, aovs: ['motion']});
-    const ordinaryTemporal = new TemporalDenoiser(engine, {...options, taa: false});
+    const ordinaryTemporal = createTemporal(engine, {...options, taa: false});
     ordinaryTemporal.attach(ordinaryRender);
     try {
       for (const sampleSequenceOffset of [16, 32]) {
@@ -156,7 +156,7 @@ export async function runPreviewTaaTests() {
     for await (const frame of temporal.drain()) await readStages(frame, true);
     temporal.dispose();
 
-    const stabilized = new TemporalDenoiser(engine, {...options, postRadius: 1});
+    const stabilized = createTemporal(engine, {...options, postRadius: 1});
     stabilized.attach(render);
     try {
       await render.converge({samples: 1, sampleSequenceOffset: 6});

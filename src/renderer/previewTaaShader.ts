@@ -24,11 +24,11 @@ struct Params {
 @group(0) @binding(2) var<storage, read> history: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> nextHistory: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> output: array<vec4f>;
-@group(0) @binding(5) var motions: texture_2d_array<f32>;
+@group(0) @binding(5) var motions: texture_2d_array<u32>;
 @group(0) @binding(6) var surfaces: texture_2d_array<f32>;
 @group(0) @binding(7) var ids: texture_2d_array<u32>;
 @group(0) @binding(8) var<storage, read> cameraCounts: array<u32>;
-@group(0) @binding(9) var guides: texture_2d_array<f32>;
+@group(0) @binding(9) var guides: texture_2d_array<u32>;
 ${temporalMetadataWGSL}
 
 fn inBounds(x: vec2i) -> bool {
@@ -39,14 +39,14 @@ fn pixel(x: vec2i) -> u32 {
   return at.y * p.size.x + at.x;
 }
 fn guide(x: vec2i, frame: u32) -> vec4f {
-  return textureLoad(surfaces, x, i32(frame * 2u), 0);
+  return textureLoad(surfaces, x, i32(frame), 0);
 }
 fn key(x: vec2i, frame: u32) -> vec4u {
-  return textureLoad(ids, x, i32(frame), 0);
+  return idKey(x,frame);
 }
 fn sourceColor(x: vec2i) -> vec4f {
   var color = current[pixel(x)];
-  if ((p.flags & 2u) != 0u) { color.a = textureLoad(guides, x, 0, 0).a; }
+  if ((p.flags & 2u) != 0u) { color.a = temporalGuideAlbedo(textureLoad(guides, x, 0, 0).xy).a; }
   return color;
 }
 fn encode(color: vec4f) -> vec4f {

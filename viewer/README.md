@@ -86,14 +86,9 @@ and ZIP files must stay below 2 GiB. Cancelling discards the partial output.
 
 For videos and opaque PNG sequences on WebGPU or Native, choose **Final**
 and enable **Temporal denoising** to combine neighboring frames with offline
-OIDN. Start with **Balanced** or choose **Quick preview** for an earlier first
-frame. Try **Fast motion** to limit trails, **Glossy surfaces** for moving
-reflections or **Fine detail** for flicker on stationary lines.
-
-Open **Advanced denoising** to adjust a preset. Min and max history count
-frames on each side. Set **Post radius** to zero to disable stationary
-stabilization and sparkle suppression. **Accumulate guides** averages albedo
-and normals. Switching presets keeps your history budget.
+OIDN. Raise **Strength** for flicker on still surfaces and fine lines, or
+lower it for an earlier first frame and shorter trails on moving content.
+Reflection tracking turns on for scenes with smooth reflectors.
 
 The 4 GiB history budget can shorten the selected windows. It excludes
 other rendering memory and the output file. Set it to zero to request the

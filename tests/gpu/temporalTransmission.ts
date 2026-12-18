@@ -1,5 +1,6 @@
 import {Camera, createPlaneGeometry, Engine, Mesh, OpenPBRMaterial, Render} from '../../src/main';
-import {TemporalDenoiser, type TemporalFrame} from '../../src/temporal';
+import {createTemporal} from '../temporalWindows';
+import {type TemporalFrame} from '../../src/temporal';
 
 // The pane stays fixed while a card behind it moves. All primary motion,
 // normals and depths remain valid, even at a complete change of color.
@@ -17,7 +18,7 @@ export async function exerciseTransmission(engine: Engine, reflectionMotion: boo
   const scene = engine.scene, previousCamera = engine.camera;
   const size = 32, at = 4 * (size * (size / 2) + size / 2);
   const render = new Render(engine, {width: size, height: size, bounces: 4, maxSamples: 4, aovs: ['centerDepth']});
-  const temporal = new TemporalDenoiser(engine, {reflectionMotion, historyRadius: 1,
+  const temporal = createTemporal(engine, {reflectionMotion, historyRadius: 1,
     postRadius: 0, stabilizeSparkle: false, denoiser: null});
   try {
     engine.scene = {meshes: [pane, near, middle, far], lights: []};

@@ -711,7 +711,7 @@ impl Shot {
         )?;
         self.output
             .temporal
-            .validate("/output/temporal", Some(duration), self.output.fps)?;
+            .validate_shot("/output/temporal", duration, self.output.fps)?;
         self.output.render.check("/output/render")?;
         let mut names = BTreeSet::new();
         if self.objects.is_empty() || self.objects.len() > 65_536 {

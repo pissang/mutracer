@@ -6,7 +6,8 @@ Thin stationary features such as stair treads, window frames and wall joints
 can shimmer after the offline window, OIDN and post stabilization, because the
 post radius of at most three frames cannot average enough display-space noise.
 During a lighting transition the short stages also split history at every light
-revision, so the same features flicker more. `stabilizationRadius` adds a long
+revision, so the same features flicker more. The stabilization radius, which
+`strength` above 0.5 selects (8 at 0.75, 16 at 1), adds a long
 display-space window for stationary surfaces and lets the existing HDR window
 and post stage keep history through gradual lighting changes.
 
@@ -90,7 +91,7 @@ large step, such as the 100% relative step of a fade through black, counts as a
 small one when an adjacent step continues the same slope. An isolated jump still
 breaks history.
 
-Without `stabilizationRadius`, the light path and the adaptive checks below are
+Without a stabilization radius, the light path and the adaptive checks below are
 not compiled, and every light revision splits history as before.
 
 ## Adaptive HDR and post checks
@@ -112,9 +113,10 @@ local differences still reject the tap.
 ## Memory and latency
 
 Each slot holds two half-float RGBA images and a four-word key: 32 bytes per
-pixel. Frames waiting for future taps retain their presentation inputs and
-accumulated HDR. One more image holds the gather result. At 720p a radius of 8
-needs about 990 MB, half of it in the ring. The planner halves the radius until
+pixel. Frames waiting for future taps retain their accumulated HDR and their
+guide slot, from which their presentation inputs are packed again at output.
+One more image holds the gather result. At 720p a radius of 8 needs about
+690 MB, most of it in the ring. The planner halves the radius until
 it fits, before it reduces the history or post radius. Latency grows by the
 effective radius.
 

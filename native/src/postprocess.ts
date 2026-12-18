@@ -220,7 +220,7 @@ import {INTERACTIVE_HISTORY_WEIGHT, interactiveWindowTuning} from '../../src/tem
 import {createCaptureReflectionsWGSL} from '../../src/renderer/temporalReflectionShader.js';
 import {createVetoShader, vetoShader} from '../../src/renderer/temporalSparkleShader.js';
 import {composePackWGSL, createComposePackWGSL, motionCoverageWGSL} from '../../src/renderer/temporalComposeShader.js';
-import {idSnapshot, snapshot, reproject, accumulate, blur} from '../../src/renderer/temporalKernels.js';
+import {guideSnapshot, idSnapshot, snapshot, reproject, accumulate, blur} from '../../src/renderer/temporalKernels.js';
 import {createCombine, match, pyramid} from '../../src/renderer/temporalFlow.js';
 import {supplementBlendWGSL, supplementGatherWGSL, supplementNeedWGSL} from './offline-supplement.js';
 import {captureStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
@@ -272,7 +272,7 @@ export function postprocessParameters(): Uint8Array {
       supplementNeed: supplementNeedWGSL, supplementGather: supplementGatherWGSL, supplementBlend: supplementBlendWGSL,
       captureStability: captureStability, gatherStability: gatherStability, resolveStability: resolveStability, packGuides: createComposePackWGSL(true),
       sparkleScan: createVetoShader(true),
-      idSnapshot: idSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
+      idSnapshot: idSnapshot, guideSnapshot: guideSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
     bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
     normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve,
     oidn_composition: [nativeDisplayEffectsShader(false, 'linear'), nativeDisplayEffectsShader(false, 'albedo')],

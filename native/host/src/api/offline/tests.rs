@@ -555,10 +555,12 @@ fn window_guides_match_web_packed_guides() {
     let albedo = passes.read::<[f32; 4]>(&output[1]).unwrap()[4 * 16 + 4];
     let normal = passes.read::<[f32; 4]>(&output[2]).unwrap()[4 * 16 + 4];
     let expected = (1. + 3. * 8. / 9.) / (1. + 8. / 9.) / 2.;
-    assert!(albedo[..3].iter().all(|c| (c - expected).abs() < 1e-6));
+    // Guides are stored as 8-bit unorm, like the Web renderer's guide targets.
+    let tolerance = 4. / 255.;
+    assert!(albedo[..3].iter().all(|c| (c - expected).abs() < tolerance));
     assert_eq!(albedo[3], 1.);
-    assert_eq!(normal[..2], [0.; 2]);
-    assert!((normal[2] - expected).abs() < 1e-6);
+    assert!(normal[..2].iter().all(|c| c.abs() < tolerance));
+    assert!((normal[2] - expected).abs() < tolerance);
     assert_eq!(normal[3], 2.);
     println!(
         "Packed guide parity: {}",

@@ -1,5 +1,5 @@
 import {CLEAR_TRANSMISSION_HIT} from './denoisingGuidePolicy.js';
-import {temporalFlagsWGSL, temporalMaterialFormat, temporalMaterialRevisionWGSL, temporalMaterialWGSL, temporalOverflowWGSL} from './temporalKernels.js';
+import {temporalFlagsWGSL, temporalGuideFormat, temporalGuideWGSL, temporalIdPackWGSL, temporalMaterialFormat, temporalMotionFormat, temporalMaterialRevisionWGSL, temporalMaterialWGSL, temporalOverflowWGSL} from './temporalKernels.js';
 import {aovResolveRecordTypes} from './wgsl/aovResolve.wgsl.js';
 
 const recordParams = /* wgsl */ `struct Params { size: vec2u, slot: u32, samples: u32, guideSlot: u32, revisionCount: u32 }
@@ -40,7 +40,7 @@ function createCaptureWGSL(records: boolean, native = false) {
   const output = records ? 5 : 7;
   return /* wgsl */ `${native ? nativeRecordsInput : records ? captureRecordsInput : captureSnapshotInput}@group(0) @binding(${output}) var surfaceOut: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(${output + 1}) var hdrOut: texture_storage_2d_array<rgba16float, write>;
-@group(0) @binding(${output + 2}) var motionOut: texture_storage_2d_array<rgba32float, write>;
+@group(0) @binding(${output + 2}) var motionOut: texture_storage_2d_array<${temporalMotionFormat}, write>;
 ${temporalOverflowWGSL}
 @group(0) @binding(${output + 3}) var<storage, read_write> overflow: array<Overflow>;
 @group(0) @binding(${output + 4}) var materialOut: texture_storage_2d_array<${temporalMaterialFormat}, write>;
@@ -85,8 +85,7 @@ ${records ? /* wgsl */ `  let source = sourceIndex(g.xy);
   let surface = vec4f(normalDepth.xyz, depthAndHit.x);` : /* wgsl */ `  let gloss = select(0u, u32(max(0., depthAndHit.y-1.)), p.centerRecords != 0u);
   let hit = depthAndHit.y > .5;
   let surface = vec4f(normal[i].xyz, depthAndHit.x);`}
-  textureStore(surfaceOut, at, layer * 2, nearestHalf4(surface));
-  textureStore(surfaceOut, at, layer * 2 + 1, surface);
+  textureStore(surfaceOut, at, layer, nearestHalf4(surface));
 
 ${records ? /* wgsl */ `  let pixel = accumulation[source];
   let hits = pixel.position.w;
@@ -127,8 +126,8 @@ ${records ? '' : `  if (p.centerRecords != 0u && depthAndHit.y == ${CLEAR_TRANSM
     }
   }
   textureStore(hdrOut, at, layer, stored);
-  // All packed flags fit in the exactly representable integer range of float32.
-  textureStore(motionOut, at, layer, vec4f(m.xyz, f32(flags)));
+  // The id pass stores the previous depth in m.z beside the material revision.
+  textureStore(motionOut, at, layer, vec4u(pack2x16float(m.xy), flags, 0u, 0u));
 }
 `;
 }
@@ -146,21 +145,20 @@ function createCaptureGuidesWGSL(native: boolean) {
 @group(0) @binding(3) ${input} albedo: ${type};
 @group(0) @binding(4) ${input} normal: ${type};
 @group(0) @binding(5) var ids: texture_storage_2d_array<rgba32uint, write>;
-@group(0) @binding(6) var guides: texture_storage_2d_array<rgba16float, write>;
-${temporalMaterialRevisionWGSL('p.revisionCount')}
+@group(0) @binding(6) var guides: texture_storage_2d_array<${temporalGuideFormat}, write>;
+${temporalMaterialRevisionWGSL('p.revisionCount')}${temporalGuideWGSL}${temporalIdPackWGSL}
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy >= p.size)) { return; }
   let at = vec2i(g.xy);
-  let identity = center[sourceIndex(g.xy)].identity;
-  textureStore(ids, at, i32(p.slot), vec4u(identity.xyz, materialRevision(identity.z)));
-  let guideLayer = i32(p.guideSlot * 2u);
+  let record = center[sourceIndex(g.xy)];
+  let identity = record.identity;
+  textureStore(ids, at, i32(p.slot), vec4u(identity.xyz, packIdWord(materialRevision(identity.z), record.motion.w)));
   ${native ? `let source = sourceIndex(g.xy);
   let n = normal[source].xyz;
-  let nrm = select(vec4f(0), vec4f(n / f32(p.samples) * .5 + .5, 1), dot(n,n) > .1);
-  textureStore(guides, at, guideLayer, albedo[source] / f32(p.samples));
-  textureStore(guides, at, guideLayer + 1, nrm);` : `
-  textureStore(guides, at, guideLayer, textureLoad(albedo, at, 0));
-  textureStore(guides, at, guideLayer + 1, textureLoad(normal, at, 0));`}
+  let guide = packTemporalGuide(albedo[source] / f32(p.samples), select(vec3f(0), n / f32(p.samples), dot(n,n) > .1));` : `
+  let n = textureLoad(normal, at, 0);
+  let guide = packTemporalGuide(textureLoad(albedo, at, 0), select(vec3f(0), (n.rgb - .5) * 2., n.a > 0.));`}
+  textureStore(guides, at, i32(p.guideSlot), vec4u(guide, 0, 0));
 }
 `;
 }

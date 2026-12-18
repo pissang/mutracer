@@ -288,12 +288,12 @@ impl History {
         use wgpu::TextureFormat::*;
         let history = Self {
             size,
-            surface: texture(Rgba16Float, 2 * SLOTS),
-            motion: texture(Rgba32Float, SLOTS),
+            surface: texture(Rgba16Float, SLOTS),
+            motion: texture(Rg32Uint, SLOTS),
             material: texture(R32Uint, SLOTS),
             ids: texture(Rgba32Uint, SLOTS),
             hdr: texture(Rgba16Float, SLOTS),
-            guides: texture(Rgba16Float, 2),
+            guides: texture(Rg32Uint, 1),
             cameras: buffer(device, u64::from(SLOTS) * 80),
             overflow: buffer(device, u64::from(SLOTS) * OVERFLOW_BYTES),
             total: buffer(device, bytes),

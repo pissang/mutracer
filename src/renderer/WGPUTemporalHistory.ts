@@ -4,7 +4,7 @@ import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from './te
 import type {TemporalCaptureInput, TemporalRecordCapture} from './accumulationTarget.js';
 import {captureAovGuidesWGSL, captureAovRecordsWGSL, captureWGSL} from './temporalCaptureShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
-import {idSnapshot, snapshot, temporalMaterialBytes, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
+import {guideSnapshot, idSnapshot, temporalGuideFormat, temporalMaterialBytes, temporalMotionFormat, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
 
 interface CaptureMetadata {
   jitter?: PreviewJitter;
@@ -59,7 +59,7 @@ export class TemporalHistoryGPU {
   private texture(label: string, layers: number, format: GPUTextureFormat = 'rgba16float') {
     const texture = this.device.createTexture({label, size: [this.width, this.height, layers], format,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC});
-    const bytesPerPixel = format === temporalMaterialFormat ? temporalMaterialBytes : format === 'rgba16float' ? 8 : 16;
+    const bytesPerPixel = format === temporalMaterialFormat ? temporalMaterialBytes : format === 'rgba16float' || format === 'rg32uint' ? 8 : 16;
     this.resources.set(texture, this.width * this.height * layers * bytesPerPixel);
     return texture;
   }
@@ -83,12 +83,12 @@ export class TemporalHistoryGPU {
 
   private async init(custom: boolean, reflections: boolean, endpointEligibility: boolean, useAovRecords: boolean) {
     const d = this.device;
-    this.surface = this.texture('Temporal surface history', this.capacity * 2);
-    this.motion = this.texture('Temporal motion and surface flags', this.capacity, 'rgba32float');
+    this.surface = this.texture('Temporal surface history', this.capacity);
+    this.motion = this.texture('Temporal motion and surface flags', this.capacity, temporalMotionFormat);
     this.material = this.texture('Temporal surface materials', this.capacity, temporalMaterialFormat);
     this.id = this.texture('Temporal IDs and material revisions', this.capacity, 'rgba32uint');
     this.raw = this.texture('Temporal HDR history', this.capacity);
-    this.guides = this.texture('Temporal spatial guides', this.guideCapacity * 2);
+    this.guides = this.texture('Temporal spatial guides', this.guideCapacity, temporalGuideFormat);
     this.meta = this.buffer('Temporal cameras', this.capacity * 80);
     this.overflow = this.buffer('Temporal HDR overflow', this.capacity * temporalOverflowBuckets * temporalOverflowEntryBytes);
     this.params = this.buffer('Temporal capture parameters', 32, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
@@ -103,17 +103,17 @@ export class TemporalHistoryGPU {
       [this.capturePipeline, this.guidePipeline] = await Promise.all([
         this.createPipeline('Temporal AOV record capture', captureAovRecordsWGSL, [
           captureUniform, readOnlyBuffer, readOnlyBuffer, sampledTexture, sampledTexture,
-          writeArrayTexture('rgba16float'), writeArrayTexture('rgba16float'), writeArrayTexture('rgba32float'),
+          writeArrayTexture('rgba16float'), writeArrayTexture('rgba16float'), writeArrayTexture(temporalMotionFormat),
           {buffer: {type: 'storage'}}, writeArrayTexture(temporalMaterialFormat),
         ]),
         this.createPipeline('Temporal AOV identity and guide capture', captureAovGuidesWGSL, [
           captureUniform, readOnlyBuffer, readOnlyBuffer, sampledTexture, sampledTexture,
-          writeArrayTexture('rgba32uint'), writeArrayTexture('rgba16float'),
+          writeArrayTexture('rgba32uint'), writeArrayTexture(temporalGuideFormat),
         ]),
       ]);
     } else {
       this.capturePipeline = await this.createPipeline('Temporal history capture', captureWGSL);
-      this.guidePipeline = await this.createPipeline('Temporal guide capture', snapshot);
+      this.guidePipeline = await this.createPipeline('Temporal guide capture', guideSnapshot);
       this.idPipeline = await this.createPipeline('Temporal ID capture', idSnapshot);
     }
     if (reflections) {
@@ -219,9 +219,8 @@ export class TemporalHistoryGPU {
           this.reflections.radiance, this.reflections.endpoint, this.meta, ...(eligibility ? [eligibility] : [])]);
     }
     const revisionTable = this.revisions.write(revisionEntries);
-    this.dispatch(this.idPipeline, [slot, 0, 0, 0, 0, revisionEntries.length], [buffers.id, revisionTable, this.id]);
-    this.dispatch(this.guidePipeline, [guideSlot * 2, 0, 0, 0], [buffers.albedo, this.guides]);
-    this.dispatch(this.guidePipeline, [guideSlot * 2 + 1, 0, 0, 0], [buffers.normal, this.guides]);
+    this.dispatch(this.idPipeline, [slot, 0, 0, 0, 0, revisionEntries.length], [buffers.id, revisionTable, this.id, buffers.motion]);
+    this.dispatch(this.guidePipeline, [guideSlot, 0, 0, 0], [buffers.albedo, buffers.normal, this.guides]);
     if (eligibility) this.eligibilitySlots.add(slot);
     else this.eligibilitySlots.delete(slot);
     this.frames.set(slot, frame);

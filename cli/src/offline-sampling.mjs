@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {temporalWindows} from './temporal-windows.mjs';
 import {OfflineGeometryHistory, offlineSampleTileSize} from '../../src/temporal/offlineSamplePlan.ts';
 import {AOV_LAYOUT} from '../../src/renderer/aov.ts';
 import {CAMERA, HEADER, WORD_BYTES} from '../../native/src/layout.ts';
@@ -48,10 +49,9 @@ export async function planSampling(worker, shot, settings, fps, begin, end, aver
     geometryMs.push(performance.now() - started);
     await save?.(index, header, bytes);
   }
-  const radius = settings.temporal?.historyRadius;
   const started = performance.now();
   const plans = history.samplePlans(...settings.size, settings.spp, average,
-    typeof radius === 'number' ? radius : radius?.min ?? 8, floor,
+    temporalWindows(settings.temporal).historyRadius.min, floor,
     observeSupport && ((frame, support) => observeSupport(begin + frame, support)));
   return {plans, sources, geometryMs, allocationMs:performance.now() - started};
 }

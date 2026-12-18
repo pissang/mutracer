@@ -26,19 +26,18 @@ class ShotSchemaTest(unittest.TestCase):
         output = shot["output"]
         output.update(denoise="temporal", sampleSequence="frame", temporal={"cuts": [0, {"time": 0.5}]})
         self.validator.validate(shot)
-        for key, value in [("mode", "interactive"), ("postRadius", 4), ("cuts", [-1])]:
+        for key, value in [("mode", "interactive"), ("postRadius", 2), ("historyRadius", 4),
+                           ("stabilizationRadius", 8), ("strength", 1.5), ("cuts", [-1])]:
             with self.subTest(key=key):
                 original = output["temporal"]
                 output["temporal"] = {key: value}
                 self.assertFalse(self.validator.is_valid(shot))
                 output["temporal"] = original
-        output["temporal"] = {"stabilizationRadius": 32}
+        output["temporal"] = {"strength": 1}
         self.validator.validate(shot)
-        for invalid in [{"stabilizationRadius": 33}, {"stabilizationRadius": 1.5},
-                        {"historyInvalidation": "manual"}, {"postRadius": 0}, {"taa": True}]:
-            output["temporal"] = {"stabilizationRadius": 1, **invalid}
-            self.assertFalse(self.validator.is_valid(shot))
-        output["temporal"] = {"stabilizationRadius": 0, "historyInvalidation": "manual"}
+        output["temporal"] = {"strength": 0.75, "historyInvalidation": "manual"}
+        self.assertFalse(self.validator.is_valid(shot))
+        output["temporal"] = {"strength": 0.5, "historyInvalidation": "manual"}
         self.validator.validate(shot)
         output["sampleSequence"] = "fixed"
         self.assertFalse(self.validator.is_valid(shot))

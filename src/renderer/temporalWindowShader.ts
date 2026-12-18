@@ -6,19 +6,19 @@ export const temporalRecoveryRadius = 3;
 
 export const directGeometryWGSL = /* wgsl */ `
 fn surface(x: vec2i, frame: u32, field: u32) -> vec4f {
-  let data = textureLoad(surfaces, x, i32(frame*2u), 0);
+  let data = textureLoad(surfaces, x, i32(frame), 0);
   let flags = frameFlags(x, frame);
   let hit = (flags & CENTER_HIT) != 0u;
   if (field == 0u) { return vec4f(0, 0, 0, select(0., data.w, hit)); }
   return vec4f(data.xyz, f32(hit));
 }
 fn ident(x: vec2i, frame: u32) -> vec3u {
-  return textureLoad(ids, x, i32(frame), 0).xyz;
+  return idKey(x,frame).xyz;
 }
-@group(0) @binding(9) var motions: texture_2d_array<f32>;
+@group(0) @binding(9) var motions: texture_2d_array<u32>;
 ${temporalMetadataWGSL}
 fn inFrame(q:vec2f)->bool{return all(q>=vec2f(0))&&all(q<=vec2f(p.size)-1.0);}
-fn revisionAt(x:vec2i,frame:u32)->u32{return select(0u,textureLoad(ids,x,i32(frame),0).w,(p.mode&4u)!=0u);}
+fn revisionAt(x:vec2i,frame:u32)->u32{return select(0u,idKey(x,frame).w,(p.mode&4u)!=0u);}
 fn sameMaterial(x:vec2i,frame:u32,id:vec3u,revision:u32)->bool{return all(ident(x,frame)==id)&&revisionAt(x,frame)==revision;}
 fn motionAt(q:vec2f,frame:u32,id:vec3u,revision:u32)->vec4f{
   if(!inFrame(q)){return vec4f(0);}let origin=vec2i(floor(q));let phase=fract(q);var value=vec4f(0);var total=0.;
@@ -454,18 +454,17 @@ ${startWindowWGSL()}  if(reason!=0u || overflowMissing(nearest,p.source)){atomic
 `;
 
 const windowGuidesWGSL = /* wgsl */ `
-@group(0) @binding(11) var guides: texture_2d_array<f32>;
+@group(0) @binding(11) var guides: texture_2d_array<u32>;
 @group(0) @binding(12) var<storage, read_write> albedoSum: array<vec4f>;
 @group(0) @binding(13) var<storage, read_write> normalSum: array<vec4f>;
 fn loadAlbedo(at: vec2i, slot: u32) -> vec3f {
   // Captured albedo already includes the neutral white contribution of glass hits.
-  return textureLoad(guides,at,i32(slot*2u),0).rgb;
+  return temporalGuideAlbedo(textureLoad(guides,at,i32(slot),0).xy).rgb;
 }
 fn loadNormal(at: vec2i, slot: u32) -> vec3f {
-  let n=textureLoad(guides,at,i32(slot*2u+1u),0);
-  // Decode before averaging, including zero vectors for misses. Retain the
-  // length of the mean, which carries subpixel normal variation.
-  return select(vec3f(0),(n.rgb-0.5)*2.0,n.a>0.0);
+  // Decoded before averaging, including zero vectors for misses. The length of
+  // the mean carries subpixel normal variation.
+  return temporalGuideNormal(textureLoad(guides,at,i32(slot),0).xy);
 }
 `;
 
@@ -564,7 +563,7 @@ fn edgePeak(rgb: vec3f) -> f32 {
 
 fn fillInteractiveEdge(x: vec2i, pos: vec4f, center: vec3f, sum: vec4f, color: vec3f) -> vec3f {
   if (edgePeak(center) > EDGE_FILL_PEAK_LIMIT) { return color; }
-  let key = textureLoad(ids, x, i32(p.current), 0);
+  let key = idKey(x,p.current);
   let guide = packedGuide(x, p.current);
   let normal = surface(x, p.current, 1u).xyz;
   let offsets = array(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
@@ -578,9 +577,9 @@ fn fillInteractiveEdge(x: vec2i, pos: vec4f, center: vec3f, sum: vec4f, color: v
     // OIDN's isolated-highlight guard. Leave those neighborhoods untouched.
     let tap = radiance(at, p.current);
     if (edgePeak(tap) > EDGE_FILL_PEAK_LIMIT) { return color; }
-    let surfaceGuide = textureLoad(surfaces, at, i32(p.current * 2u), 0);
+    let surfaceGuide = textureLoad(surfaces, at, i32(p.current), 0);
     let similarDepth = abs(surfaceGuide.w - pos.w) <= .005 * pos.w;
-    if (any(textureLoad(ids, at, i32(p.current), 0) != key) ||
+    if (any(idKey(at,p.current) != key) ||
       dot(normal, surfaceGuide.xyz) < .97 || !similarDepth) {
       edge = edge || similarDepth;
       continue;
@@ -601,7 +600,7 @@ const interactiveSurfaceHistoryWGSL = /* wgsl */ `
 fn nearbySurfaceHistory(x: vec2i, q: vec3f, nearest: vec2i, normal: vec3f, requireCoverage: bool) -> vec4f {
   let nearestDepth = surface(nearest,p.source,0u).w;
   if (nearestDepth > .0001 && nearestDepth < q.z * .985) { return vec4f(0.); }
-  let key = textureLoad(ids,x,i32(p.current),0);
+  let key = idKey(x,p.current);
   let currentAlbedo = f32(packedGuide(x,p.current)>>8u);
   var bestDistance = select(.75,.81,requireCoverage);
   var history = vec4f(0.);
@@ -611,9 +610,9 @@ fn nearbySurfaceHistory(x: vec2i, q: vec3f, nearest: vec2i, normal: vec3f, requi
       if (!inFrame(vec2f(at))) { continue; }
       let offset = vec2f(at)-q.xy;
       let distance = dot(offset,offset);
-      if (distance >= bestDistance || any(textureLoad(ids,at,i32(p.source),0) != key) ||
+      if (distance >= bestDistance || any(idKey(at,p.source) != key) ||
           (frameFlags(at,p.source) & (NEARER_FOREGROUND | HDR_MISSING)) != 0u) { continue; }
-      let guide = textureLoad(surfaces,at,i32(p.source*2u),0);
+      let guide = textureLoad(surfaces,at,i32(p.source),0);
       if (dot(guide.xyz,normal) < .97 || abs(guide.w-q.z) > .006*q.z) { continue; }
       let prior = previousWindow[u32(at.y)*p.size.x+u32(at.x)];
       if (prior.a <= 0.) { continue; }
@@ -677,10 +676,10 @@ fn interactivePatchVote(stats: InteractivePatch, history: vec3f) -> f32 {
 }
 
 fn interactivePatchSample(at: vec2i, key: vec4u, guide: vec4f, stats: ptr<function, InteractivePatch>) {
-  if (!inFrame(vec2f(at)) || any(textureLoad(ids,at,i32(p.current),0) != key)) { return; }
+  if (!inFrame(vec2f(at)) || any(idKey(at,p.current) != key)) { return; }
   let flags = frameFlags(at,p.current);
   if ((flags & (NEARER_FOREGROUND | HDR_MISSING)) != 0u || ((flags>>2u)&255u) < 250u) { return; }
-  let tap = textureLoad(surfaces,at,i32(p.current*2u),0);
+  let tap = textureLoad(surfaces,at,i32(p.current),0);
   if (dot(tap.xyz,guide.xyz) < .98 || abs(tap.w-guide.w) > .015*guide.w) { return; }
   let rgb = radiance(at,p.current);
   (*stats).sum += rgb;
@@ -690,8 +689,8 @@ fn interactivePatchSample(at: vec2i, key: vec4u, guide: vec4f, stats: ptr<functi
 }
 
 fn interactiveNeighborhoodConfidence(x: vec2i, history: vec3f, current: vec3f) -> f32 {
-  let key = textureLoad(ids,x,i32(p.current),0);
-  let guide = textureLoad(surfaces,x,i32(p.current*2u),0);
+  let key = idKey(x,p.current);
+  let guide = textureLoad(surfaces,x,i32(p.current),0);
   var stats = InteractivePatch(current,current*current,1.,u32(any(current > vec3f(0.))));
   for (var dy = -1; dy <= 1; dy++) {
     for (var dx = -1; dx <= 1; dx++) {
@@ -750,7 +749,8 @@ ${validateNeighborhood ? /* wgsl */ `  let shiftVote = 1.-smoothstep(.18,.45,max
 `;
 
 const interactiveGuideHistoryWGSL = (stationary: number, moving: number, jittered: boolean) => /* wgsl */ `
-@group(0) @binding(13) var currentGuides: texture_2d_array<f32>;
+@group(0) @binding(13) var currentGuides: texture_2d_array<u32>;
+fn currentAlbedo(x: vec2i) -> vec3f { return temporalGuideAlbedo(textureLoad(currentGuides,x,0,0).xy).rgb; }
 @group(0) @binding(14) var<storage, read_write> albedoHistory: array<vec2u>;
 
 fn interactiveGuideIndex(at: vec2i, bank: u32) -> u32 {
@@ -798,7 +798,7 @@ const interactiveMomentsWGSL = /* wgsl */ `
 @group(0) @binding(15) var<storage, read_write> moments: array<vec4f>;
 ${interactiveBankWGSL(1)}${fastHistoryWGSL}
 fn accumulateMoments(x: vec2i, rgb: vec3f, tap: vec4f, cap: f32) -> vec4f {
-  let base = max(textureLoad(currentGuides,x,0,0).rgb,vec3f(.02));
+  let base = max(currentAlbedo(x),vec3f(.02));
   let luminance = dot(rgb/base,vec3f(.2126,.7152,.0722));
   let current = vec2f(luminance,luminance*luminance);
   if (!(abs(luminance) < 3.0e18)) { return vec4f(0.,0.,1.,0.); }
@@ -816,7 +816,7 @@ const interactiveSpecularMomentsWGSL = /* wgsl */ `
 ${interactiveBankWGSL(2)}${fastHistoryWGSL}
 fn accumulateSpecular(x: vec2i, index: u32, rgb: vec3f, sum: vec4f, tap: vec4f, tapSpecular: vec4f, tapSpecularMoments: vec4f, cap: f32) {
   let input = specular[interactiveBank(2u,1u)+index];
-  let base = max(textureLoad(currentGuides,x,0,0).rgb,vec3f(.02));
+  let base = max(currentAlbedo(x),vec3f(.02));
   let diffuse = dot(max(rgb-input.rgb,vec3f(0.))/base,vec3f(.2126,.7152,.0722));
   let recursive = tap.z > 0.;
   let weight = max(tap.z,0.);
@@ -843,8 +843,8 @@ const interactiveMotionTraceWGSL = /* wgsl */ `
 fn traceInteractiveMotion(x: vec2i) -> vec4f {
   // The first sample is exactly at the current texel center. The adjacent
   // bilinear taps have zero weight, and the caller already checked the hit.
-  let key = textureLoad(ids,x,i32(p.current),0);
-  let rawNormal = textureLoad(surfaces,x,i32(p.current*2u),0).xyz;
+  let key = idKey(x,p.current);
+  let rawNormal = textureLoad(surfaces,x,i32(p.current),0).xyz;
   let normalLen2 = dot(rawNormal,rawNormal);
   var motion = motionSample(x,p.current);
   var q = vec2f(x)+motion.xy;
@@ -969,7 +969,7 @@ ${movingHistoryWeight > 0 ? /* wgsl */ `      var softLimit = 0.;
 
   let pos = surface(x,p.current,0u);
   let center = loadRadiance(x,p.current,p.size.x);
-${guideHistory ? `  var albedo = vec4f(textureLoad(currentGuides,x,0,0).rgb,1.);
+${guideHistory ? `  var albedo = vec4f(currentAlbedo(x),1.);
 ` : ''}  // Feed back the beauty sample only when its coverage agrees with the center hit.
   let useRecursive = !smoothMetal && pos.w > .0001 && !overflowMissing(x,p.current) && hitCoverage(x,p.current) >= .98;
 ${carryMixed ? `  var carried = vec4f(0.);

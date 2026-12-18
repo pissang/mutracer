@@ -22,7 +22,7 @@ struct Params { size: vec2u, slot: u32, reflections: u32, base: u32, cap: u32, g
 @group(0) @binding(4) var materials: texture_2d_array<u32>;
 @group(0) @binding(5) var<storage, read_write> list: array<atomic<u32>>;
 @group(0) @binding(6) var<storage, read_write> info: array<vec4f>;
-@group(0) @binding(7) var motions: texture_2d_array<f32>;
+@group(0) @binding(7) var motions: texture_2d_array<u32>;
 @group(0) @binding(8) var<storage, read> previousNeed: array<u32>;
 @group(0) @binding(9) var<storage, read_write> nextNeed: array<u32>;
 @group(0) @binding(10) var<storage, read> sampleTiles: array<u32>;
@@ -31,7 +31,7 @@ ${temporalMaterialWGSL}
 // fully covered center by its tile count, as the window does.
 fn centerWeight(at: vec2i) -> f32 {
   if (p.tile == 0u) { return 1.; }
-  let coverage = f32((u32(textureLoad(motions, at, i32(p.slot), 0).w) >> 2u) & 255u)/255.;
+  let coverage = f32((textureLoad(motions, at, i32(p.slot), 0).y >> 2u) & 255u)/255.;
   if (coverage < 1.) { return 1.; }
   let grid = (p.size + p.tile - 1u)/p.tile;
   let offset = p.slot*(grid.x*grid.y + 1u);
@@ -43,7 +43,7 @@ fn effective(sum: f32, center: f32) -> f32 {
   return select(sum, center + max(sum - center, 0.)*p.mirror, p.mirror > 0.);
 }
 fn hit(at: vec2i) -> bool {
-  return textureLoad(surfaces, at, i32(2u*p.slot), 0).w > .0001;
+  return textureLoad(surfaces, at, i32(p.slot), 0).w > .0001;
 }
 // Reflected share of the windowed luminance. Smooth metals rely almost
 // entirely on reflected history.
@@ -110,8 +110,8 @@ fn support(at: vec2i) -> f32 {
   // near the selection threshold does not switch its noise level every frame.
   if ((p.flags & 1u) != 0u && hit(at)) {
     let motion = textureLoad(motions, at, i32(p.slot), 0);
-    let prior = vec2i(round(vec2f(at) + motion.xy));
-    if ((u32(motion.w) & 3u) == 3u && all(prior >= vec2i(0)) && all(prior < vec2i(p.size))) {
+    let prior = vec2i(round(vec2f(at) + unpack2x16float(motion.x)));
+    if ((motion.y & 3u) == 3u && all(prior >= vec2i(0)) && all(prior < vec2i(p.size))) {
       let held = u32(floor(p.hold*f32(previousNeed[u32(prior.y)*p.size.x + u32(prior.x)])));
       need = max(need, min(held, p.cap));
     }

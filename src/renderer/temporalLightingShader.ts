@@ -8,9 +8,9 @@ fn lightingPatchMatches(at: vec2i, frame: u32, id: vec3u, revision: u32, center:
   if (any(at < vec2i(0)) || any(at >= vec2i(p.size))) { return false; }
   let flags = frameFlags(at,frame);
   if ((flags & (CENTER_HIT | HDR_MISSING)) != CENTER_HIT || ((flags >> 2u) & 255u) < 250u) { return false; }
-  let key = textureLoad(ids,at,i32(frame),0);
+  let key = idKey(at,frame);
   if (any(key.xyz != id) || key.w != revision) { return false; }
-  let guide = textureLoad(surfaces,at,i32(frame*2u),0);
+  let guide = textureLoad(surfaces,at,i32(frame),0);
   return dot(guide.xyz,center.xyz) >= .97 && abs(guide.w-center.w) < .025*center.w;
 }
 

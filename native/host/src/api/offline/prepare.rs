@@ -45,13 +45,19 @@ impl TemporalDenoiser {
                 let updated = plans
                     .into_iter()
                     .find(|x| {
-                        (x.min, x.max, x.post_radius, x.stabilization_radius)
-                            == (
-                                p.plan.min,
-                                p.plan.max,
-                                p.plan.post_radius,
-                                p.plan.stabilization_radius,
-                            )
+                        (
+                            x.min,
+                            x.max,
+                            x.post_radius,
+                            x.stabilization_radius,
+                            x.reflection_motion,
+                        ) == (
+                            p.plan.min,
+                            p.plan.max,
+                            p.plan.post_radius,
+                            p.plan.stabilization_radius,
+                            p.plan.reflection_motion,
+                        )
                     })
                     .ok_or("Growing revision tables would exceed the temporal memory budget")?;
                 p.resize_tables(materials as u32, meshes as u32);
@@ -73,7 +79,7 @@ impl TemporalDenoiser {
                     meshes,
                     self.options.stabilize_sparkle,
                     self.options.guide_window(cost, plan.max),
-                    self.options.reflection_motion,
+                    plan.reflection_motion,
                     self.planar_reflections,
                     sample_tile,
                     self.supplement,

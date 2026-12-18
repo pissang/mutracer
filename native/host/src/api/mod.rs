@@ -20,8 +20,10 @@ mod custom_denoise;
 mod interactive_preview;
 mod offline;
 pub use offline::{
-    HistoryInvalidation, HistoryRadius, OfflineFrame, OfflineSpatialFilter, SupplementNeed,
-    TemporalDenoiser, TemporalOptions, TemporalPlan, TemporalSpatial,
+    DEFAULT_TEMPORAL_STRENGTH, HistoryInvalidation, HistoryRadius, OfflineFrame,
+    OfflineSpatialFilter, REFLECTION_MOTION_ROUGHNESS, ReflectionMotionRequest, SupplementNeed,
+    TemporalDenoiser, TemporalOptions, TemporalPlan, TemporalRequest, TemporalSpatial,
+    TemporalWindows,
 };
 #[doc(hidden)]
 pub struct OfflineGeometry {

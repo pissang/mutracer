@@ -23,14 +23,15 @@ import {normalizeTemporalOptions, type NormalizedTemporalOptions} from './tempor
 import {resolveInteractiveWindow, type ResolvedInteractiveWindow} from './temporal/interactiveWindow.js';
 import {interactiveBaseRadius} from './temporal/interactiveHistory.js';
 import {autoReflectionMotion} from './temporal/reflectionAuto.js';
-import {nextTemporalMemoryPlan, planTemporalMemory, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
+import {nextTemporalMemoryPlan, planTemporalMemory, repacksPresentationInputs, temporalDirectHistoryRadius, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, usesTemporalReflectionWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
 export type {AtrousDenoiserOptions, InteractiveTemporalDenoiserOptions, OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
 import {TemporalFrame, interactiveReplayInputs} from './temporal/frame.js';
 export {TemporalFrame, type TemporalPixelKind} from './temporal/frame.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
-import {createComposePackWGSL,motionCoverageWGSL} from './renderer/temporalComposeShader.js';
+import {motionCoverageWGSL} from './renderer/temporalComposeShader.js';
+import {PresentationPacker, retainedSource, type PresentationInputs} from './temporal/presentation.js';
 
 export interface TemporalPlan extends TemporalMemoryPlan {}
 
@@ -62,6 +63,7 @@ export class TemporalDenoiser {
     return this.options.mode === 'interactive' && this.options.denoiser?.type !== 'custom';
   }
   private options: NormalizedTemporalOptions;
+  private readonly requested: import('./temporal/options.js').TemporalDenoiserOptions;
   private activeOptions: NormalizedTemporalOptions;
   /** Effective allocation after budgeting; undefined until the first push. */
   get plan(): TemporalPlan | undefined { return this._plan; }
@@ -115,11 +117,10 @@ export class TemporalDenoiser {
   private displaySettings: Required<DisplaySettings>[] = [];
   private customAovs = new Map<number, Partial<Record<import('./renderer/aov.js').AovKind, GPUBuffer>>>();
   private readonly replay = new TemporalReplay();
-  private composePipeline?: GPUComputePipeline;
+  private packer?: PresentationPacker;
   private motionCoveragePipeline?: GPUComputePipeline;
   private motionCoverageCounts?: GPUBuffer;
-  private composeParams?: GPUBuffer;
-  private presentationInputs = new Map<number, {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}>();
+  private presentationInputs = new Map<number, PresentationInputs>();
   private sampleTileSize?: number;
   private readonly interactiveWindow: ResolvedInteractiveWindow;
   /** @internal Marks spatial denoising and preview TAA in a timing batch. */
@@ -127,9 +128,17 @@ export class TemporalDenoiser {
 
   constructor(engine: Engine, options: import('./temporal/options.js').TemporalDenoiserOptions = {}) {
     this.engine = engine;
+    this.requested = options;
     this.options = normalizeTemporalOptions(options);
     this.activeOptions = this.options;
     this.interactiveWindow = resolveInteractiveWindow(this.options);
+  }
+
+  /** @internal Sets explicit offline windows for tests and experiments, before attaching. */
+  _setWindows(windows: import('./temporal/options.js').TemporalWindowOverrides) {
+    this.assertAlive();
+    if (this.attached || this.history) throw new Error('Set temporal windows before attaching.');
+    this.options = this.activeOptions = normalizeTemporalOptions(this.requested, windows);
   }
 
   /** @internal Enables sample-count weighting for WebGPU offline capture. */
@@ -543,15 +552,13 @@ export class TemporalDenoiser {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;
       this.oidn = await createOIDNFilter(this.engine, oidnOptions as OIDNFilterOptions);
     }
-    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(accumulateGuides, albedoHistory)});
-    this.composePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
+    this.packer = await PresentationPacker.create(device, width, height, accumulateGuides, albedoHistory);
     if (mode === 'offline') {
       const motionModule = device.createShaderModule({label: 'Temporal motion coverage', code: motionCoverageWGSL});
       this.motionCoveragePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module: motionModule, entryPoint: 'main'}});
       this.motionCoverageCounts = device.createBuffer({label: 'Temporal motion coverage counts', size: Math.ceil(width * height / 64) * 4,
         usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
     }
-    this.composeParams = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   }
 
   private async spatial(frame: number, accumulated: GPUBuffer) {
@@ -628,26 +635,11 @@ export class TemporalDenoiser {
   }
 
   private packExternal(frame: number, accumulated: GPUBuffer) {
-    const device = this.engine.device!, history = this.history!;
-    const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    const create = (name: string) => device.createBuffer({label: 'Temporal presentation ' + name, size: history.bytes, usage});
-    const buffers = {color: create('color'), albedo: create('albedo'), normal: create('normal')};
-    this.presentationInputs.set(frame, buffers);
-    const samples = this.sampleCounts[frame];
-    const window = this.window!;
+    const history = this.history!, window = this.window!, packer = this.packer!;
     const guideSlot = window.albedoHistory ? frame % 2 : history.guideSlot(frame);
-    device.queue.writeBuffer(this.composeParams!, 0, new Uint32Array([history.width, history.height, samples, guideSlot]));
-    const values = [this.composeParams!, accumulated, history.guides,
-      buffers.color, buffers.albedo, buffers.normal];
-    const guides = window.guides;
-    if (guides) values.push(guides.albedo, guides.normal);
-    if (window.albedoHistory) values.push(window.albedoHistory);
-    const group = device.createBindGroup({layout: this.composePipeline!.getBindGroupLayout(0), entries: values.map((value, binding) => ({binding,
-      resource: value instanceof GPUBuffer ? {buffer: value} : value.createView({dimension: '2d-array'})}))});
-    const encoder = device.createCommandEncoder({label: 'Temporal composition pack'}), pass = encoder.beginComputePass();
-    pass.setPipeline(this.composePipeline!); pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(Math.ceil(history.width / 8), Math.ceil(history.height / 8)); pass.end();
-    device.queue.submit([encoder.finish()]);
+    const extra = window.guides ? [window.guides.albedo, window.guides.normal] : window.albedoHistory ? [window.albedoHistory] : [];
+    const buffers = packer.pack(accumulated, history.guides, guideSlot, this.sampleCounts[frame], extra, packer.create('Temporal presentation'));
+    this.presentationInputs.set(frame, buffers);
   }
 
   private composeForOIDN(frame: number, sceneLinear: boolean) {
@@ -711,6 +703,7 @@ export class TemporalDenoiser {
           } else await this.post.setDisplayBuffer(i, denoised);
         } finally { denoised.destroy(); }
       }
+      if (repacksPresentationInputs(this.activeOptions)) { for (const buffer of Object.values(this.presentationInputs.get(i)!)) buffer.destroy(); this.presentationInputs.delete(i); }
       await this.publishReady(this.activeOptions.mode === 'interactive' ? this.nextWindow - 1 : this.nextWindow - 1 - this.activeOptions.postRadius);
     }
     if (flush) await this.publishReady(this.nextWindow - 1, true);
@@ -741,13 +734,9 @@ export class TemporalDenoiser {
       const denoised = this.stability ? this.stability.filter(i, this.nextPost, this.epochs)
         : this.post ? copyBuffer(device, this.post.output, bytes, 'Temporal finished output') : this.spatialOutputs.get(i)!;
       this.spatialOutputs.delete(i);
-      const packed = this.presentationInputs.get(i)!;
-      const source = {...packed, samples: this.sampleCounts[i], settings: this.displaySettings[i], baseline: undefined as GPUBuffer | undefined};
-      if (this.activeOptions.mode === 'offline' && this.activeOptions.denoiser?.type === 'oidn') {
-        const composed=this.engine.display._withSettings(source.settings,()=>this.replay.target._composeExternalDenoiseInput({
-          width:this.history!.width,height:this.history!.height,samples:source.samples,color:source.color,albedo:source.albedo,normal:source.normal}));
-        source.baseline=copyBuffer(device,composed.color,bytes,'Temporal captured presentation baseline');
-      }
+      const packed = this.presentationInputs.get(i), samples = this.sampleCounts[i], settings = this.displaySettings[i];
+      const source = packed ? retainedSource(packed, samples, settings)
+        : this.packer!.repackedSource(this.accumulated.get(i)!, this.history!.guides, this.history!.guideSlot(i), samples, settings);
       this.finished.push(new TemporalFrame(device, this.replay.target, this.globalIndices[i], this.history!.width, this.history!.height, {
         denoised,
         accumulated: this.accumulated.get(i)!
@@ -781,8 +770,7 @@ export class TemporalDenoiser {
     this.window?.dispose(); this.window = undefined;
     this.stability?.dispose(); this.stability = undefined;
     this.post?.dispose(); this.post = undefined;
-    this.composeParams?.destroy(); this.composeParams = undefined;
-    this.composePipeline = undefined;
+    this.packer?.release(); this.packer = undefined;
     this.motionCoveragePipeline = undefined; this.motionCoverageCounts?.destroy(); this.motionCoverageCounts = undefined;
     this._plan = undefined;
     this.revisionMaterialCapacity=0;

@@ -63,8 +63,7 @@ export async function run(engine:WebEngine,sketches:boolean){
     setUi({debug:true});
     for (const label of ['clip', 'turntable', 'temporal'] as const) {
       const kind = label === 'temporal' ? 'clip' : label;
-      const temporal = label === 'temporal' ? {...DEFAULT_TEMPORAL_EXPORT,
-        historyRadius:{min:1,max:1}, postRadius:1, accumulateGuides:true, reflectionMotion:true} : undefined;
+      const temporal = label === 'temporal' ? {...DEFAULT_TEMPORAL_EXPORT, strength:0, reflectionMotion:true} : undefined;
       const animation = await engine.renderAnimation(
         {width:96,height:64,samples:2,transparent:!temporal},
         {kind,temporal,fps:3,duration:kind === 'clip' ? Math.min(1, clip.duration) : 1});

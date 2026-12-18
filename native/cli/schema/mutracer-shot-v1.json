@@ -599,12 +599,11 @@
         "temporal": {
           "type": "object",
           "if": {
-            "required": ["stabilizationRadius"],
-            "properties": {"stabilizationRadius": {"minimum": 1}}
+            "required": ["strength"],
+            "properties": {"strength": {"exclusiveMinimum": 0.5}}
           },
           "then": {
             "properties": {
-              "postRadius": {"minimum": 1},
               "historyInvalidation": {"const": "auto"}
             }
           },
@@ -613,58 +612,17 @@
             "mode": {
               "const": "offline"
             },
-            "historyRadius": {
-              "oneOf": [
-                {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 32
-                },
-                {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "min",
-                    "max"
-                  ],
-                  "properties": {
-                    "min": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 32
-                    },
-                    "max": {
-                      "type": "integer",
-                      "minimum": 0,
-                      "maximum": 32
-                    }
-                  }
-                }
-              ]
-            },
-            "postRadius": {
-              "type": "integer",
+            "strength": {
+              "type": "number",
               "minimum": 0,
-              "maximum": 3
-            },
-            "stabilizationRadius": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 32,
-              "default": 0,
-              "description": "Extra frames per side to stabilize stationary surfaces under steady or gradually changing lighting."
-            },
-            "stabilizeSparkle": {
-              "type": "boolean"
+              "maximum": 1,
+              "default": 0.5,
+              "description": "How much history to trust. Higher values flicker less on still surfaces and add latency, GPU memory and possible trails on moving content."
             },
             "reflectionMotion": {
               "type": "boolean",
               "default": false,
               "description": "Reproject reflected radiance using virtual-image motion."
-            },
-            "accumulateGuides": {
-              "type": "boolean",
-              "default": false
             },
             "historyInvalidation": {
               "enum": [

@@ -1026,7 +1026,7 @@ fn temporal_sequence(
         if i == begin {
             let plan = config.device_plan(&stream, &renderer.render);
             progress(plan.clone());
-            if config.options.stabilization_radius > 0 {
+            if config.options().stabilization_radius > 0 {
                 verify_window(directory, &plan["temporal"]["selected"])?;
             }
         }
