@@ -3,6 +3,37 @@
 All notable changes to MuTracer will be documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.0 - Unreleased
+
+Temporal denoising for animations and interactive previews, a shared radiance cache, scene volumes and adjustable AgX contrast.
+
+### Added
+
+- `TemporalDenoiser` from `@meimu/mutracer/temporal` stabilizes WebGPU animation. Offline mode uses lookahead history with a single `strength` setting and automatic reflection motion; interactive mode uses past history with `prepare(render)` and `denoise(render)`, the small OIDN network by default and an optional à-trous filter with TAA. See [temporal denoising](docs/temporal-denoising.md).
+- `radianceCache` render option reuses indirect lighting on WebGPU, shared between compatible renders such as a preview and its final render. See [reuse indirect lighting](docs/progressive-rendering.md#reuse-indirect-lighting).
+- `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
+- `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
+- `agxContrast` display setting adjusts the Blender-style AgX transform on both backends.
+- `region` render option renders a sub-window of a fixed-size frame. See [render a region](docs/progressive-rendering.md#render-a-region).
+- `directLightCandidates: 'auto'` selects WebGPU light candidates from scene lighting.
+
+### Changed
+
+- OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
+- OIDN integration moves to `oidn-webgpu` 0.7.1. `OIDNPriority` replaces the deprecated `OIDNTiling`; fixed and dynamic tile settings are ignored because OIDN now chooses the partition.
+- The `motion` AOV tracks deforming meshes and reports the previous-frame camera depth in `z`. See [surface outputs](docs/api.md#surface-outputs).
+- OIDN guides follow separate paths through clear and rough glass, so denoised glass keeps more detail.
+
+### Fixed
+
+- Alpha-tested surfaces in front of emitters, analytic lights and volumes now resolve in hit order without losing additive lights.
+- Absorption is preserved across adjacent dielectric boundaries, and coincident surfaces resolve consistently.
+- Photon-map BSDF weighting is stable.
+- Web renderers sample the full unit interval.
+- OIDN filters recover after a failed reload.
+- MaterialX graphs keep the last ranked interpretation when helpers exceed the budget.
+- Offline sampling waits for material graphs.
+
 ## 0.4.0 - 2026-11-18
 
 Material graphs, UDIM textures, disk and cylinder lights, and a separate Three.js entry point.
