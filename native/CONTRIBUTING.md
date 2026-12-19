@@ -209,7 +209,6 @@ regressions.
 | Variable | Purpose |
 | --- | --- |
 | `MUTRACER_SCRIPTC` | scriptc 0.4.4 executable |
-| `MUTRACER_DX` | dx 0.7.10 executable for [UI hot reload](#ui-hot-reload) |
 | `MUTRACER_NATIVE_OUTPUT` | Output and evidence directory |
 | `MUTRACER_AOT_ARCHIVE` | Archive for direct Cargo builds |
 | `MUTRACER_NATIVE_SAMPLES` | Fixture sample count; byte comparisons across stages need the same count and seed |

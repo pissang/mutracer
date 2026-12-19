@@ -12,16 +12,18 @@ C ABI can change between versions.
 | --- | --- | --- |
 | macOS arm64 (14.0+) | Metal | Supported; GPU rendering verified |
 | Linux x64 | Vulkan | Supported; hardware-specific behavior and performance unverified |
-| Windows x64 | DX12 or Vulkan | MSVC SDK, Software/HWRT and viewer verified on RTX 4060; same-device GPU export available; strict image-parity issues remain |
+| Windows x64 | DX12 or Vulkan | Build from source; no release packages yet. Some images differ from the browser reference |
 
 [Built-in denoising](docs/denoising.md) supports oidn-webgpu on the rendering GPU
 and optional OIDN with a caller-supplied runtime.
 
 ## Native viewer
 
-`npm run native:viewer` builds and opens the default native viewer, with model,
-MaterialX, environment, animation and export controls. See
-[viewer usage and limits](webview-viewer/README.md).
+MuTracer Viewer is the web viewer as a desktop app, with model, MaterialX,
+environment, animation and export controls. Download it from the
+[native releases](https://github.com/pissang/mutracer/releases?q=native-v&expanded=true)
+for macOS arm64 and Linux x64, or build it with `npm run native:viewer`. See
+[installation, usage and limits](webview-viewer/README.md).
 
 ## Native video CLI
 
@@ -48,13 +50,11 @@ and lifetime. The guides cover workflows and behavior across calls.
 
 ## Build and link
 
-The crate is now `mutracer-native` (Rust `mutracer_native`), replacing
-`mutracer-native-probe` (`mutracer_native_probe`); C consumers link `mutracer`
-instead of `mutracer_native_probe`. The CMake target names are unchanged.
-
 ### Precompiled C SDK
 
-Extract the SDK archive for your OS and CPU architecture, then set
+Download `MuTracer-SDK-VERSION-PLATFORM` for macOS arm64 or Linux x64 from the
+[native releases](https://github.com/pissang/mutracer/releases?q=native-v&expanded=true).
+Extract the archive, then set
 `CMAKE_PREFIX_PATH` to its root. You need CMake 3.20+ and a C compiler; Node,
 npm, scriptc and Rust are not required.
 

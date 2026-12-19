@@ -10,6 +10,7 @@ limits. Usage stays in the [guides](../).
 - [Continuous-wavelength dispersion](./continuous-spectrum.md): spectral
   response, sampling, shared prefixes.
 - [Display upscale](./display-upscale.md): EASU and albedo detail compensation.
+- [Follow-ups](./follow-ups.md): deferred work and options decided against.
 - [Material graph specialization](./material-graph-codegen.md): IR, interpreter,
   tier planner and compile cost.
 - [Metal denoising guides](./metal-denoising-guides.md): reflected-surface

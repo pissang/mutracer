@@ -1,4 +1,4 @@
-# TODO
+# Follow-ups
 
 Follow-ups deferred during earlier work, and options evaluated and rejected.
 None of them changes the current public API; the ones marked additive would
@@ -7,9 +7,9 @@ only add to it.
 ## Rendering and denoising
 
 - **HDR-stage post-process hooks.** `display.addPostProcess` runs after display
-  composition only. The built-in JNLM and OIDN filters denoise the composed
-  display-linear image and cache the result, so an HDR-stage hook would feed
-  the denoiser input and leave stale results whenever the hook changes. This
+  composition only. The included OIDN models filter scene-linear HDR and JNLM
+  filters the composed image; both cache the result, so an HDR-stage hook would
+  feed the denoiser input and leave stale results whenever the hook changes. This
   needs an invalidation rule first, for example restarting denoising when the
   hook list or a hook revision changes.
 - **Shadow-catcher shadows with custom denoisers.** `DenoiseInput` provides only

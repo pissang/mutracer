@@ -110,7 +110,8 @@ modelled in other units, set it to match, for example `0.01` for centimetres.
 
 Camera movement keeps the cache warm. Changing `metersPerUnit` clears it. Committing changes to geometry,
 materials, lights, the environment or the background clears it. Each table
-uses 1.5 MiB of GPU memory. Early samples can blur or locally brighten
+uses 1.5 MiB of GPU memory. A scene with [volumes](api.md#scenevolume) does
+not use the cache. Early samples can blur or locally brighten
 indirect lighting, and can vary between runs with the same sample sequence.
 The bias fades as full-path samples accumulate. With OIDN, the benefit in
 the final render is concentrated in the first few frames. Disable the option for repeatable comparisons or

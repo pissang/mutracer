@@ -68,6 +68,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 .btn--primary:hover { border-color: var(--accent-solid-hover); background: var(--accent-solid-hover); }
 .btn--sm { height: 34px; padding: 0 14px; font-size: 14px; }
 .btn--lg { height: 48px; padding: 0 24px; font-size: 16px; border-radius: 12px; }
+.btn svg { flex: none; margin-right: 8px; }
 .link { color: var(--accent); font-weight: 550; text-decoration: none; cursor: pointer; }
 .link:hover { color: var(--accent-hover); text-decoration: underline; }
 .link:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }

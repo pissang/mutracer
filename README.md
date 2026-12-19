@@ -231,11 +231,13 @@ The first frame compiles large shaders, which can take several seconds.
 | [Progressive rendering](./docs/progressive-rendering.md) | Independent renders, sample batching, fallbacks |
 | [Caustics](./docs/caustics.md) | Light tracing and photon mapping (WebGPU) |
 | [Denoising](./docs/denoising.md) | JNLM and OIDN denoisers, OIDN weights hosting |
+| [Temporal denoising](./docs/temporal-denoising.md) | Animation and interactive preview denoising (WebGPU) |
 | [Post-processing](./docs/post-processing.md) | Display passes, GPU output textures, upscaling |
 | [Sampling](./docs/sampling.md) | Patterns, dimensions and progressive budgets |
 | [BVH](./docs/bvh.md) | BVH builders, TinyBVH layouts, worker preparation |
 | [Performance](./docs/performance.md) | Tuning checklist |
 | [Viewer](./docs/viewer.md) | Using the online viewer, MaterialX import, shareable links |
+| [Sketches](./docs/sketches.md) | Scene modules for the viewers and `mutracer-node` |
 | [`llms.txt`](./llms.txt) | Compact usage guide for coding agents |
 
 Run the [examples](./examples) locally with `npm install` and `npm run dev`.

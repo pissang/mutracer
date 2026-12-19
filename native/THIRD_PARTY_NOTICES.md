@@ -2,7 +2,7 @@
 
 The native library is part of MuTracer under the repository [MIT License](../LICENSE).
 Shared renderer attributions are in the [repository notices](../THIRD_PARTY_NOTICES.md).
-The native viewer has [separate notices](./viewer/THIRD_PARTY_NOTICES.md).
+The viewer interface has [separate notices](../viewer/THIRD_PARTY_NOTICES.md).
 Native-specific license texts are in [LICENSES/](./LICENSES).
 
 ## Windows toolchain runtime

@@ -142,6 +142,13 @@ it for flickering walls, joints or fine lines, and lower it for fast motion
 that trails. `plan.strength` reports the value the selected memory plan
 reaches.
 
+The default plan budgets about 4.44 GB at 1080p. At 720p, reflection motion
+adds about 789 MB, including its render inputs. The first frame above 16
+samples adds about 3.63 MiB for the rest of the shot. Other renderer and OIDN
+allocations are additional. Inspect `latency` and, after the first `push`,
+`plan` for the effective strength, radii, reflection motion and GPU byte
+estimate.
+
 Above 0.5, strength adds a longer window for stationary surfaces under steady
 or gradually changing light. It needs the OIDN denoiser and automatic history
 invalidation, and it skips instanced and moving meshes.
@@ -186,14 +193,6 @@ camera keeps a slight blur because interactive history is capped. History is
 clamped behind moving objects to limit shadow trails, which can slightly
 darken rare bright samples.
 [Design and sources](technical/preview-atrous.md)
-
-The default offline latency is 19 frames. Inspect `latency` and, after the
-first `push`, `plan` for the effective strength, radii, reflection motion and GPU byte estimate.
-The default offline plan budgets about 1.98 GB at 720p and 4.44 GB at
-1080p. At 720p, reflection motion adds about 789 MB, including its render
-inputs.
-The first frame above 16 samples adds about 3.63 MiB to that plan for the
-rest of the shot. Other renderer and OIDN allocations are additional.
 
 ## Limits and workflows
 

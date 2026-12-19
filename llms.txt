@@ -74,8 +74,13 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - [MaterialX parsing](docs/materialx.md): import `parseMaterialX` from `@meimu/mutracer/materialx` to read `.mtlx` text and resolve its image references in your application.
 - [InstancedMesh](docs/updates.md#instanced-meshes): shared geometry/materials, active count, local Float32 transforms/colors; markUpdated notifies both arrays, markTransformsUpdated/markColorsUpdated avoids unrelated work; then engine.update.
 - [Three.js](docs/threejs.md): `THREESync`, conversions, skinning, instancing, `userData` keys
+- [Progressive rendering](docs/progressive-rendering.md): independent renders, sample batching, fallbacks, radiance cache, regions
 - [Denoising](docs/denoising.md): JNLM and OIDN, options, weight hosting, denoising while converging
+- [Temporal denoising](docs/temporal-denoising.md): offline and interactive `TemporalDenoiser`, options, memory
+- [Caustics](docs/caustics.md): light tracing and photon mapping (WebGPU)
+- [Post-processing](docs/post-processing.md): display passes, GPU output textures, upscaling
 - [Sampling](docs/sampling.md): choosing a sampling pattern
 - [BVH](docs/bvh.md): automatic and up-front preparation, builders, layouts
 - [Performance](docs/performance.md): tuning checklist; resident target dimensions/bytes and complete-image presentation diagnostics
+- [Viewer](docs/viewer.md) and [sketches](docs/sketches.md): the online viewer and scene modules it shares with `mutracer-node`
 - [Examples](https://github.com/pissang/mutracer/tree/main/examples): basic, Three.js, animation, advanced

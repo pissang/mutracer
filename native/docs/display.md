@@ -253,7 +253,7 @@ let info = display.surface_info().unwrap();
 - Only the window is HDR. `Display::texture()`, pixel and PNG export, and
   `add_post_process` passes stay SDR. HDR-window passes are registered
   separately with `add_hdr_post_process` (Rust), or through the
-  [Vulkan C API](vulkan.md#add-a-display-pass).
+  [Vulkan C API](vulkan.md#add-a-display-post-process).
 - Cost: an extra composition and scale per presentation; 8 bytes per render
   pixel (16 more while HDR passes run) and 8 bytes per display pixel.
 - HDR10/PQ, HLG and wide-gamut output are not available.
