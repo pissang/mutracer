@@ -125,6 +125,7 @@
     "native:viewer:package": "node native/scripts/viewer-package.mjs",
     "native:sdk:package": "node native/scripts/sdk-package.mjs",
     "native:cli:package": "node native/scripts/cli-package.mjs",
+    "native:release:sign": "node native/scripts/macos-release-sign.mjs",
     "native:settings": "node native/validation/settings-render.mjs",
     "native:engine": "node native/validation/engine-render.mjs",
     "native:ci": "node native/scripts/ci.mjs",

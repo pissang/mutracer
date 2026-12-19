@@ -282,7 +282,26 @@ build the SDK and viewer for the selected platforms.
   releases never become the repository's latest release, and rerunning a tag
   replaces matching assets. Publishing uses
   `GITHUB_TOKEN` with `contents: write`.
-- The macOS app is ad-hoc signed and not notarized.
+- CI signs macOS archives ad hoc and holds no signing keys. Before announcing a
+  release, sign and notarize them on a Mac that has the Developer ID
+  certificate in its login keychain:
+
+  ```sh
+  xcrun notarytool store-credentials mutracer-notary --key AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER_ID
+  MUTRACER_MACOS_SIGN_IDENTITY="Developer ID Application: NAME (TEAMID)" npm run native:release:sign -- native-v0.1.0 --upload
+  ```
+
+  The first command stores the App Store Connect API key in the keychain once.
+  The second downloads the macOS app, SDK and CLI archives from the release,
+  signs the app, `libmutracer.dylib` and `mutracer` with the hardened runtime,
+  notarizes them, staples the app, checks Gatekeeper, and replaces the archives
+  and checksums on the release. Without `--upload` it leaves them in
+  `.native-build/macos-release-sign/`; `--from DIRECTORY` signs a downloaded CI
+  artifact instead of a release. Notarization can take hours, the first
+  submission of a team most of all; a rerun reuses every archive it already
+  finished from the same source. `MUTRACER_NOTARY_PROFILE` overrides the
+  profile name. The macOS wheel keeps its ad-hoc signature; pip does not mark
+  installed files as quarantined.
 
 ### SDK release artifacts
 
