@@ -219,6 +219,11 @@ impl TemporalDenoiser {
         self.planar_reflections = enabled;
         Ok(())
     }
+    /// Resolved options before budget and device limits. Use [Self::plan] for
+    /// the effective windows after the first push.
+    pub fn options(&self) -> TemporalOptions {
+        self.options
+    }
     /// Effective plan after the first push.
     pub fn plan(&self) -> Option<TemporalPlan> {
         self.passes.as_ref().map(|p| p.plan)

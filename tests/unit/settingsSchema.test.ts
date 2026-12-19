@@ -95,6 +95,8 @@ describe('settings schemas', () => {
   it('preserves auto through construction and numeric overrides', () => {
     const {engine, targets} = renderFixture();
     const render = new Render(engine, {directLightCandidates: 'auto'});
+    expect(render.effectiveDirectLightCandidates).toBeUndefined();
+    expect({...render}).not.toHaveProperty('effectiveDirectLightCandidates');
     for (const setting of ['auto', 2, 'auto'] as const) {
       render.directLightCandidates = setting;
       render.refine();

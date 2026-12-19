@@ -295,6 +295,10 @@ int32_t mt_display_settings_default(mt_display_settings *output);
  * Default 300x150 (the browser canvas default). */
 int32_t mt_display_set_size(mt_display display, uint32_t width, uint32_t height, char *error, size_t capacity);
 int32_t mt_display_set_settings(mt_display display, const mt_display_settings *settings, char *error, size_t capacity);
+/* Restore all display settings, including AgX contrast and AOV mapping.
+ * Keeps the display size. Applies on next presentation or export. Changing
+ * HDR during a display pass returns MT_ERROR_INVALID_STATE. */
+int32_t mt_display_reset_settings(mt_display display, char *error, size_t capacity);
 int32_t mt_display_get_settings(mt_display display, mt_display_settings *output, char *error, size_t capacity);
 
 /* SDR AgX contrast around 18% gray, clamped to 0.5–2. Default and non-finite
@@ -466,6 +470,12 @@ int32_t mt_render_create(mt_engine engine, const mt_render_options *options, mt_
 /* Renders owned by a render loop return MT_ERROR_INVALID_STATE. */
 int32_t mt_render_destroy(mt_render render, char *error, size_t capacity);
 int32_t mt_render_set_options(mt_render render, const mt_render_options *options, char *error, size_t capacity);
+/* Restore all render options, including display-relative sizing, the full frame
+ * and fixed light selection. Keeps the denoiser and fallback. Applies at the
+ * next update or render.
+ * An incompatible temporal preview returns MT_ERROR_INVALID_ARGUMENT and
+ * leaves the settings unchanged. */
+int32_t mt_render_reset_options(mt_render render, char *error, size_t capacity);
 /* Select an output rectangle in top-left full-frame pixels. Pass four zeros
  * for the default whole frame. The rectangle persists across set_options.
  * Requires fixed dimensions, render-resolution AOVs and disabled caustics.

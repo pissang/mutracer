@@ -295,7 +295,6 @@ fn supplement_frame(
     stream: &mut Stream,
     renderer: &crate::run::Renderer,
     settings: Settings,
-    config: &crate::temporal::Config,
     frame: u32,
     need_map: Option<&[u8]>,
     supplement: Supplement,
@@ -337,7 +336,8 @@ fn supplement_frame(
     let traced = Instant::now();
     if !pixels.is_empty() {
         if stream.supplement_render.is_none() {
-            stream.supplement_render = Some(renderer.supplement_render(settings, config)?);
+            let reflections = stream.filter.options().reflection_motion;
+            stream.supplement_render = Some(renderer.supplement_render(settings, reflections)?);
         }
         let render = stream.supplement_render.as_ref().unwrap();
         renderer.converge_supplement(
@@ -777,7 +777,7 @@ impl Session {
                     config.check_budget(settings, 0, "/settings/temporal")?;
                 }
                 if overrides.experimental_planar
-                    && (settings.denoise != Denoise::Temporal || !config.reflection_motion)
+                    && (settings.denoise != Denoise::Temporal || !config.explicit_reflections())
                 {
                     return Err(invalid(
                         "/settings/experimentalPlanar",
@@ -906,7 +906,7 @@ impl Session {
                             "Trace hardware geometry before opening an offline stream",
                         ));
                     }
-                    let bytes_per_pixel = if config.reflection_motion { 112 } else { 80 };
+                    let bytes_per_pixel = if config.explicit_reflections() { 112 } else { 80 };
                     if settings.size[0] as usize * settings.size[1] as usize * bytes_per_pixel
                         > MAX_PAYLOAD
                     {
@@ -974,20 +974,22 @@ impl Session {
                 }
                 let device = crate::report::served(&mut self.renderer, settings)?;
                 let renderer = &mut self.renderer.as_mut().unwrap().1;
-                config.configure_capture(&renderer.render, settings.denoise)?;
                 let mut options = renderer.render.settings().map_err(crate::temporal::gpu)?;
                 let mask = crate::quality::aov_mask(
                     &settings,
                     overrides.experimental_capture,
                     overrides.experimental_scan,
                 );
-                if options.aovs != mask || options.region != region {
+                let capture = self.temporal.as_ref().map_or_else(
+                    || overrides.experimental_geometry && config.explicit_reflections(),
+                    |stream| stream.filter.options().reflection_motion,
+                );
+                let changed = options.aovs != mask || options.region != region;
+                if changed || options.capture_reflections != capture {
+                    options.capture_reflections = capture;
                     options.aovs = mask;
                     options.region = region;
-                    renderer
-                        .render
-                        .set_settings(options)
-                        .map_err(crate::temporal::gpu)?;
+                    renderer.render.set_settings(options).map_err(crate::temporal::gpu)?;
                 }
                 reply(
                     writer,
@@ -1039,8 +1041,7 @@ impl Session {
                 let image = if settings.denoise == Denoise::Temporal {
                     let base_started = Instant::now();
                     if self.temporal.is_none() {
-                        let mut filter = config
-                            .start_with_planar(&renderer.engine, overrides.experimental_planar)?;
+                        let mut filter = config.start(renderer, overrides.experimental_planar)?;
                         if let Some(s) = supplement.filter(|s| s.mode != SupplementMode::History) {
                             filter
                                 .experimental_supplement(s.goal, s.cap, s.radius)
@@ -1097,7 +1098,6 @@ impl Session {
                             stream,
                             renderer,
                             settings,
-                            &config,
                             frame,
                             need_map.as_deref(),
                             s,

@@ -54,24 +54,24 @@ when available. Otherwise it uses bundled weights and reports warning `W3`.
 | --- | --- |
 | `mode` | `"offline"` (default). |
 | `strength` | How much history to trust, 0–1. Default 0.5. Higher values flicker less on still surfaces under steady lighting, and add latency, GPU memory and possible lag or trails on moving content. Values above 0.5 require automatic history invalidation. See [strength](../../../docs/temporal-denoising.md#strength). |
-| `reflectionMotion` | Default `false`. Use virtual-image motion for reflected radiance in offline temporal rendering. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
+| `reflectionMotion` | `false` (default) disables reflection motion. `true` requires it. `"auto"` enables it for smooth reflectors when the budget allows. File sequences use the scene at time zero even on resume. Stills and streams use the first submitted scene. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
 | `historyInvalidation` | `"auto"` (default) reacts to scene and material changes. Choose `"manual"` when supplying shot boundaries yourself. |
 | `cuts` | Frame indices or `{"time": seconds}` entries. Each begins a new segment at the first frame at or after the cut. Default empty. |
-| `memoryBudget` | Maximum estimated temporal GPU bytes. Smaller budgets lower the effective strength. A budget below the minimum plan fails. |
+| `memoryBudget` | Maximum estimated temporal GPU bytes. Tighter budgets can disable automatic reflection motion or lower the effective strength. A budget below the minimum plan fails. |
 
 The CLI rejects unknown `output.temporal` fields. For flickering lines on
 stationary objects, try `"temporal": {"strength": 0.75}`.
 
-Check `cost.temporal` in `mutracer validate` for the estimated settings.
-The `temporal` event from `mutracer render` shows the requested and actual
-windows in `temporal.requested` and `temporal.selected`. If a budget or device
-limit shortened the windows, `temporal.reduced` is true. Keep the frame
-directory intact at every strength. To fill missing frames, the CLI needs
-a matching `temporal-plan.json`. Use a new directory if the plan is missing
-or the selected windows have changed.
+`mutracer validate` estimates `cost.temporal` assuming smooth reflectors for
+`"auto"`. The `temporal` event from `mutracer render` shows the request and
+the effective settings in `temporal.requested` and `temporal.selected`.
+A budget or device limit that shortens the windows or disables automatic
+reflection motion sets `temporal.reduced` to true. Keep the frame directory
+intact to resume. Use a new directory if `temporal-plan.json` is missing or
+the selected settings have changed.
 
-Output latency grows with strength: 7 frames at 0, 19 at the default 0.5 and
-35 at 1. A partial render samples neighboring frames outside
+Output latency grows from 7 frames at strength 0 to 19 at the default 0.5
+and 35 at 1. A partial render samples neighboring frames outside
 the requested range. At shot boundaries it uses the available neighbors.
 A temporal EXR contains the stabilized display-linear result.
 

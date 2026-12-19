@@ -44,6 +44,7 @@ it('restores numeric overrides and follows the current light budget in auto mode
   for (const [setting, sceneBudget, expected] of [['auto', 1, 1], [3, 1, 3], ['auto', 8, 8], [100, 8, 16]] as const) {
     pass._autoDirectLightCandidates = sceneBudget;
     pass.setQuality({...quality, directLightCandidates: setting});
+    expect(pass.resolveDirectLightCandidates(setting)).toBe(expected);
     expect(pass._rtUniform.views.directLightCandidates[0]).toBe(expected);
   }
 });

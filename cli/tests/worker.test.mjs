@@ -128,3 +128,31 @@ test('a cropped capture reports PNG dimensions and does not crop the next render
     await worker.close();
   }
 });
+
+test('temporal plans distinguish requested auto, scene selection and shot v1 defaults', {skip: !originalBinary}, async () => {
+  const worker = await Worker.open();
+  try {
+    for (const [specularRoughness, temporal, expected] of [
+      [0.01, {reflectionMotion: 'auto'}, true],
+      [0.01, {}, false],
+      [0.9, {reflectionMotion: 'auto'}, false],
+      [0.9, {reflectionMotion: true}, true],
+    ]) {
+      const scene = {
+        version: 1, output: {size: [128,96], duration: 1, fps: 3, spp: 1, denoise: 'temporal', sampleSequence: 'frame'},
+        objects: [{name: 'ball', shape: 'sphere', material: {specularRoughness}}],
+        camera: {position: [0,0,3], target: 'ball'}
+      };
+      await worker.request('scene', {format: 'shot-json'}, Buffer.from(JSON.stringify(scene)));
+      const {header} = await worker.request('render', {frame: 0, t: 0, settings: {temporal}});
+      const plan = header.plan.temporal;
+      assert.equal(plan.requested.reflectionMotion, temporal.reflectionMotion ?? false);
+      assert.equal(plan.selected.reflectionMotion, expected);
+      assert.equal(plan.reduced, false);
+      await worker.request('flush');
+      assert.equal((await worker.request('flush')).header.done, true);
+    }
+  } finally {
+    await worker.close();
+  }
+});

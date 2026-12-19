@@ -43,6 +43,7 @@ export interface TargetPipeline extends RenderPasses {
   /** Optional WebGPU throughput controls; do not alter the tile budget. */
   setRealtimeBatchBudget?(milliseconds: number): void;
   setRealtimeDeferPostProcess?(defer: boolean): void;
+  getDirectLightCandidates?(): number | undefined;
   getRealtimeSampleTime?(): number | undefined;
   getRealtimeTileTime?(): number | undefined;
   whenTraceAvailable?(): Promise<boolean>;

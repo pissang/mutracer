@@ -26,7 +26,11 @@ class ShotSchemaTest(unittest.TestCase):
         output = shot["output"]
         output.update(denoise="temporal", sampleSequence="frame", temporal={"cuts": [0, {"time": 0.5}]})
         self.validator.validate(shot)
-        for key, value in [("mode", "interactive"), ("postRadius", 2), ("historyRadius", 4),
+        for motion in [True, False, "auto"]:
+            output["temporal"]["reflectionMotion"] = motion
+            self.validator.validate(shot)
+        for key, value in [("reflectionMotion", None), ("reflectionMotion", "on"), ("reflectionMotion", 1),
+                           ("mode", "interactive"), ("postRadius", 2), ("historyRadius", 4),
                            ("stabilizationRadius", 8), ("strength", 1.5), ("cuts", [-1])]:
             with self.subTest(key=key):
                 original = output["temporal"]

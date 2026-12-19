@@ -2053,10 +2053,7 @@ class WGPURayTracePass {
     return true;
   }
 
-  hasDepthOfField() {
-    return this._apertureRadius > 0;
-  }
-
+  hasDepthOfField() { return this._apertureRadius > 0; }
 
   setBounce(bounce: number) {
     const next = normalizeBounces(bounce, MAX_PATH_EVENTS_WGPU);
@@ -2066,11 +2063,14 @@ class WGPURayTracePass {
     return changed;
   }
 
+  resolveDirectLightCandidates(candidates: number | 'auto') {
+    return candidates === 'auto' ? this._autoDirectLightCandidates : normalizeDirectLightCandidates(candidates);
+  }
   setDirectLightCandidates(candidates: number | 'auto') {
     const next = candidates === 'auto' ? candidates : normalizeDirectLightCandidates(candidates);
     const changed = this._directLightCandidates !== next;
     this._directLightCandidates = next;
-    this._rtUniform.views.directLightCandidates[0] = next === 'auto' ? this._autoDirectLightCandidates : next;
+    this._rtUniform.views.directLightCandidates[0] = this.resolveDirectLightCandidates(next);
     return changed;
   }
 
@@ -2145,7 +2145,7 @@ class WGPURayTracePass {
     this._radianceCacheOption = options.radianceCache ?? false;
     WGPURayTracePass.prototype._setCaustics.call(this, options.caustics);
     this._directLightCandidates = options.directLightCandidates;
-    const directLightCandidates = options.directLightCandidates === 'auto' ? this._autoDirectLightCandidates : options.directLightCandidates;
+    const directLightCandidates = this.resolveDirectLightCandidates(options.directLightCandidates);
     writeTraceQuality(this._rtUniform.views, {...options, directLightCandidates}, MAX_PATH_EVENTS_WGPU);
   }
 

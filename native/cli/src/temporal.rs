@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::mpsc, thread, time::Duration};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub mode: Option<String>,
@@ -18,8 +18,8 @@ pub struct Config {
     /// History to trust, 0 through 1. Default 0.5.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
-    /// Default false. Requires `capture_reflections` on input renders.
-    pub reflection_motion: bool,
+    /// Shot v1 defaults to off. Explicit "auto" follows the first input scene.
+    pub reflection_motion: api::ReflectionMotionRequest,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_invalidation: Option<api::HistoryInvalidation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -34,29 +34,37 @@ pub enum Cut {
     Frame(u32),
     Time { time: f64 },
 }
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            mode: None,
+            cuts: Vec::new(),
+            strength: None,
+            reflection_motion: api::ReflectionMotionRequest::Off,
+            history_invalidation: None,
+            memory_budget: None,
+            experimental_windows: None,
+        }
+    }
+}
 impl Config {
     fn request(&self) -> api::TemporalRequest {
         api::TemporalRequest {
             strength: self.strength,
-            reflection_motion: if self.reflection_motion {
-                api::ReflectionMotionRequest::On
-            } else {
-                api::ReflectionMotionRequest::Off
-            },
+            reflection_motion: self.reflection_motion,
             history_invalidation: self.history_invalidation,
             memory_budget: self.memory_budget,
         }
     }
     fn resolve(&self) -> std::result::Result<api::TemporalOptions, String> {
         self.request()
-            .resolve_with_windows(false, self.experimental_windows.unwrap_or_default())
+            .resolve_with_windows(true, self.experimental_windows.unwrap_or_default())
     }
-    /// Resolved options. Call after [Self::validate]; invalid settings resolve to the defaults.
+    /// Budget for smooth reflectors until the first scene resolves auto selection.
     pub fn options(&self) -> api::TemporalOptions {
         self.resolve().unwrap_or_default()
     }
-    pub fn report(&self, plan: api::TemporalPlan) -> Value {
-        let options = self.options();
+    fn report(&self, options: api::TemporalOptions, plan: api::TemporalPlan) -> Value {
         let history = match options.history_radius {
             api::HistoryRadius::Fixed(_) => api::HistoryRadius::Fixed(plan.max),
             api::HistoryRadius::Adaptive { .. } => api::HistoryRadius::Adaptive {
@@ -67,7 +75,7 @@ impl Config {
         json!({
             "requested": {
                 "historyRadius": options.history_radius,
-                "reflectionMotion": options.reflection_motion,
+                "reflectionMotion": self.reflection_motion,
                 "stabilizationRadius": options.stabilization_radius,
                 "postRadius": options.post_radius,
                 "stabilizeSparkle": options.stabilize_sparkle,
@@ -90,7 +98,7 @@ impl Config {
         {
             cost["temporalGpuBytes"] = json!(plan.bytes);
             cost["latency"] = json!(plan.latency());
-            cost["temporal"] = self.report(plan);
+            cost["temporal"] = self.report(self.options(), plan);
         }
     }
 
@@ -101,7 +109,7 @@ impl Config {
             "traversal": render.backend().ok().map(|(backend, _)| format!("{backend:?}")),
             "latency": plan.latency(),
             "gpuBytes": plan.bytes,
-            "temporal": self.report(plan),
+            "temporal": self.report(stream.options(), plan),
         })
     }
 
@@ -166,26 +174,28 @@ impl Config {
             Cut::Time { time } => previous_time < *time && *time <= current_time,
         })
     }
-    pub fn configure_capture(&self, render: &api::Render, denoise: Denoise) -> Result<()> {
-        let mut settings = render.settings().map_err(gpu)?;
-        let enabled = denoise == Denoise::Temporal && self.reflection_motion;
-        if settings.capture_reflections != enabled {
-            settings.capture_reflections = enabled;
-            render.set_settings(settings).map_err(gpu)?;
-        }
-        Ok(())
+    pub fn explicit_reflections(&self) -> bool {
+        self.reflection_motion == api::ReflectionMotionRequest::On
     }
-    pub fn start(&self, engine: &api::Engine) -> Result<api::TemporalDenoiser> {
-        self.start_with_planar(engine, false)
-    }
-    pub fn start_with_planar(
+
+    pub fn start(
         &self,
-        engine: &api::Engine,
+        renderer: &crate::run::Renderer,
         planar: bool,
     ) -> Result<api::TemporalDenoiser> {
+        let engine = &renderer.engine;
+        let options = self
+            .request()
+            .resolve_for_with_windows(engine, self.experimental_windows.unwrap_or_default())
+            .map_err(gpu)?;
+        let mut settings = renderer.render.settings().map_err(gpu)?;
+        if settings.capture_reflections != options.reflection_motion {
+            settings.capture_reflections = options.reflection_motion;
+            renderer.render.set_settings(settings).map_err(gpu)?;
+        }
         let library = render_settings::denoiser_library(Denoise::Temporal, "/output/denoise")?;
         let mut denoiser =
-            api::TemporalDenoiser::new(engine, self.options(), api::TemporalSpatial::Oidn(library))
+            api::TemporalDenoiser::new(engine, options, api::TemporalSpatial::Oidn(library))
                 .map_err(gpu)?;
         denoiser
             .experimental_planar_reflections(planar)
@@ -331,7 +341,7 @@ mod tests {
         };
         config.memory_budget = Some(minimum.estimate(size, 1).unwrap().bytes);
         let plan = config.options().estimate(size, 1).unwrap();
-        let report = config.report(plan);
+        let report = config.report(config.options(), plan);
         assert_eq!(report["reduced"], true);
         assert_eq!(report["requested"]["historyRadius"]["max"], 16);
         assert_eq!(report["selected"]["historyRadius"]["max"], 1);
@@ -342,6 +352,26 @@ mod tests {
     }
 
     #[test]
+    fn automatic_reflections_can_yield_to_the_budget_without_changing_the_request() {
+        let size = [320, 180];
+        let base = Config::default().options().estimate(size, 1).unwrap();
+        let config = Config {
+            reflection_motion: api::ReflectionMotionRequest::Auto,
+            memory_budget: Some(base.bytes),
+            ..Default::default()
+        };
+        for smooth in [true, false] {
+            let options = config.request().resolve(smooth).unwrap();
+            let plan = options.estimate(size, 1).unwrap();
+            let report = config.report(options, plan);
+            assert_eq!(report["requested"]["reflectionMotion"], "auto");
+            assert_eq!(report["selected"]["reflectionMotion"], false);
+            assert_eq!(report["reduced"], smooth);
+            assert_eq!(plan.latency(), base.latency());
+        }
+    }
+
+    #[test]
     fn strength_selects_windows_and_experiments_may_override_them() {
         let defaults: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(
@@ -349,6 +379,18 @@ mod tests {
             19
         );
         assert!(!defaults.options().reflection_motion);
+        assert_eq!(
+            serde_json::to_value(&defaults).unwrap()["reflectionMotion"],
+            false
+        );
+        let auto: Config = serde_json::from_str(r#"{"reflectionMotion":"auto"}"#).unwrap();
+        assert_eq!(
+            serde_json::to_value(&auto).unwrap()["reflectionMotion"],
+            "auto"
+        );
+        assert!(auto.request().resolve(true).unwrap().reflection_motion);
+        assert!(!auto.request().resolve(false).unwrap().reflection_motion);
+        assert!(serde_json::from_str::<Config>(r#"{"reflectionMotion":"on"}"#).is_err());
         let strong: Config = serde_json::from_str(r#"{"strength":0}"#).unwrap();
         assert_eq!(strong.options().estimate([64, 64], 1).unwrap().latency(), 7);
         let experiment: Config = serde_json::from_str(

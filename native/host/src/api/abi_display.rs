@@ -156,6 +156,14 @@ pub unsafe extern "C" fn mt_display_set_settings(
     })
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_display_reset_settings(
+    handle: u64,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || display_of(handle)?.set_settings(DisplaySettings::default()))
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_display_get_settings(
     handle: u64,
     output: *mut MtDisplaySettings,
@@ -279,6 +287,7 @@ fn concurrent_display_settings_preserve_independent_fields() {
         unsafe { mt_engine_display(engine, &mut display, null_mut(), 0) },
         0
     );
+    assert_eq!(unsafe { mt_display_set_size(display, 64, 48, null_mut(), 0) }, 0);
     for i in 1..=64 {
         let value = 1. + i as f32 / 128.;
         let expected = DisplaySettings {
@@ -316,5 +325,9 @@ fn concurrent_display_settings_preserve_independent_fields() {
         });
         assert_eq!(display_of(display).unwrap().settings(), expected);
     }
+    let size = display_of(display).unwrap().size();
+    assert_eq!(unsafe { mt_display_reset_settings(display, null_mut(), 0) }, 0);
+    assert_eq!(display_of(display).unwrap().settings(), DisplaySettings::default());
+    assert_eq!(display_of(display).unwrap().size(), size);
     assert_eq!(unsafe { mt_engine_destroy(engine, null_mut(), 0) }, 0);
 }

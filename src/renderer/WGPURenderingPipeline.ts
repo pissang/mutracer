@@ -1659,9 +1659,9 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     },
     synchronizeBackground,
     activate,
-    canCompleteSampleWithin(timeBudgetMs: number) {
-      return (lastGpuTraceTiming?.estimatedFullFrameTimeMs ?? elapsedFrameTime) <= timeBudgetMs;
-    },
+    canCompleteSampleWithin(timeBudgetMs: number) { return (lastGpuTraceTiming?.estimatedFullFrameTimeMs ?? elapsedFrameTime) <= timeBudgetMs; },
+    // Other renders on this engine may have overwritten the shared trace uniform.
+    getDirectLightCandidates() { return execution && rayTracePass.resolveDirectLightCandidates(execution.directLightCandidates); },
     setRealtimeBatchBudget(milliseconds) { realtimeBatchBudgetMs = milliseconds; },
     setRealtimeDeferPostProcess(defer) { realtimeDeferPostProcess = defer; },
     getRealtimeSampleTime() { return lastGpuTraceTiming?.estimatedFullFrameTimeMs; },

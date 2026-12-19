@@ -129,8 +129,7 @@ scene.add_mesh(Mesh::new(geometry, material))?;
 let engine = api::Engine::new(Default::default())?;
 let render = api::Render::new(&engine, api::RenderSettings {
     max_samples: 8,
-    size: api::RenderSize::Fixed { width: 64, height: 48 },
-    ..Default::default()
+    ..api::RenderSettings::fixed(64, 48)
 })?;
 engine.set_scene_object(&scene)?;
 engine.update()?;

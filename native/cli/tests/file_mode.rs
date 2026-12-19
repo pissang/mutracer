@@ -356,10 +356,17 @@ fn temporal_resume_without_stabilization_checks_the_window_and_times_new_frames(
     let dir = tempfile::tempdir().unwrap();
     let video = dir.path().join("clip.mp4");
     let frames = dir.path().join("clip.mp4.frames");
+    let shot = dir.path().join("auto.json");
+    let mut scene: Value = serde_json::from_slice(
+        &fs::read(fixture("examples/temporal-orbit.json")).unwrap(),
+    ).unwrap();
+    scene["objects"][0]["material"]["specularRoughness"] = 0.01.into();
+    scene["output"]["temporal"]["reflectionMotion"] = "auto".into();
+    fs::write(&shot, serde_json::to_vec(&scene).unwrap()).unwrap();
     let render = || {
         Command::new(env!("CARGO_BIN_EXE_mutracer"))
             .arg("render")
-            .arg(fixture("examples/temporal-orbit.json"))
+            .arg(&shot)
             .args(["--fps", "1", "--size", "128x96", "--spp", "1", "-o"])
             .arg(&video)
             .output()
@@ -391,6 +398,7 @@ fn temporal_resume_without_stabilization_checks_the_window_and_times_new_frames(
     let saved = fs::read(&plan).unwrap();
     let mut changed: Value = serde_json::from_slice(&saved).unwrap();
     assert_eq!(changed["stabilizationRadius"], 0);
+    assert_eq!(changed["reflectionMotion"], true);
     // Changing only the adaptive minimum leaves latency unchanged.
     changed["historyRadius"]["min"] = 1.into();
     fs::write(&plan, serde_json::to_vec(&changed).unwrap()).unwrap();

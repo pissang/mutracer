@@ -25,6 +25,19 @@ function in the header and the Rust source.
 
 The [quick start](../README.md#quick-start) shows the complete sequence.
 
+## Reuse settings
+
+In Rust, start with `RenderSettings::fixed(width, height)` for fixed-size output.
+Use `..Default::default()` for other render or display settings so new fields
+can take their defaults when you upgrade. `Render::reset_settings` also clears
+automatic light selection.
+
+In C, `mt_render_set_options` preserves the region and automatic light selection.
+`mt_display_set_settings` preserves AgX contrast and AOV mapping. To restore
+defaults including these overrides, use `mt_render_reset_options` or
+`mt_display_reset_settings`. Resetting render options also changes a fixed
+output size back to display-relative sizing.
+
 ## Select a GPU
 
 C hosts enumerate with `mt_gpu_adapters` and pass the chosen index to

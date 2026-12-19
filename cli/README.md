@@ -73,7 +73,9 @@ standard, physical, basic or supported Lambert/Phong materials. For
 animated graph inputs, edit the returned `graph` in `frame()`. Use a
 `displacementMap` on the Three.js material for displacement.
 
-For a linear HDR still, use `still --format exr -o frame.exr`.
+For an OpenEXR still, use `still --format exr -o frame.exr`. Temporal
+denoising produces display-linear output. For scene-linear HDR, see
+[EXR output options](../native/cli/video-output.md).
 Preview uses 384 × 216, 8 spp and every second frame. Frames stay beside the
 video or under `--keep-frames`, and rerunning with the same inputs reuses them.
 See the [native CLI guide](../native/cli/guide.md) for the output and cost rules.

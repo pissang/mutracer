@@ -419,11 +419,10 @@ impl Renderer {
         let render = api::Render::new(
             &engine,
             settings.render.apply(api::RenderSettings {
-                size: api::RenderSize::Fixed { width, height },
                 max_samples: settings.spp,
                 aovs: quality::aov_mask(&settings, false, false),
                 seed: settings.seed_value,
-                ..Default::default()
+                ..api::RenderSettings::fixed(width, height)
             }),
         )
         .map_err(|e| Error::gpu(e.to_string()))?;
@@ -575,17 +574,17 @@ impl Renderer {
     pub fn supplement_render(
         &self,
         settings: Settings,
-        config: &crate::temporal::Config,
+        capture_reflections: bool,
     ) -> Result<api::Render> {
         let [width, height] = settings.size;
         let render = api::Render::new(
             &self.engine,
             settings.render.apply(api::RenderSettings {
-                size: api::RenderSize::Fixed { width, height },
                 max_samples: 64,
+                capture_reflections,
                 aovs: 0,
                 seed: settings.seed_value,
-                ..Default::default()
+                ..api::RenderSettings::fixed(width, height)
             }),
         )
         .map_err(|e| Error::gpu(e.to_string()))?;
@@ -595,7 +594,6 @@ impl Renderer {
                 .set_auto_direct_light_candidates(true)
                 .map_err(|e| Error::gpu(e.to_string()))?;
         }
-        config.configure_capture(&render, settings.denoise)?;
         Ok(render)
     }
 
@@ -701,15 +699,11 @@ pub fn still(args: Still, worker: bool) -> Result<()> {
             crate::temporal::fallback(settings.denoise, "/output/denoise"),
             &mut seen_warnings,
         );
-        input
-            .shot
-            .output
-            .temporal
-            .configure_capture(&renderer.render, settings.denoise)?;
-        let mut stream = input.shot.output.temporal.start(&renderer.engine)?;
         renderer.prepare_shot(&mut input, settings, args.t, None)?;
+        let mut stream = input.shot.output.temporal.start(&renderer, false)?;
         renderer.converge_with_tiles(settings, frame, None, Some(&stream))?;
         crate::temporal::push(&mut stream, frame, &renderer.render)?;
+        progress(input.shot.output.temporal.device_plan(&stream, &renderer.render));
         let finished = crate::temporal::flush(&mut stream)?
             .ok_or_else(|| Error::gpu("Missing still frame"))?;
         crate::temporal::encode(&finished, settings.format)?
@@ -967,8 +961,12 @@ fn temporal_sequence(
     let tracker = report::Tracker::new(0);
     let mut renderer = report::renderer(settings, tracker.clone())?;
     let config = input.shot.output.temporal.clone();
-    config.configure_capture(&renderer.render, settings.denoise)?;
-    let mut stream = config.start(&renderer.engine)?;
+    // Pin automatic selection to the same scene even when resuming mid-shot.
+    let auto = config.reflection_motion == api::ReflectionMotionRequest::Auto;
+    if auto {
+        renderer.prepare_shot(input, settings, 0., None)?;
+    }
+    let mut stream = config.start(&renderer, false)?;
     let latency = stream.latency();
     let end = missing
         .last()
@@ -1006,12 +1004,10 @@ fn temporal_sequence(
     let begin = start.saturating_sub(latency + 1);
     tracker.set_total(end - begin + 1);
     for i in begin..=end {
-        renderer.prepare_shot(
-            input,
-            settings,
-            f64::from(i) / f64::from(settings.fps),
-            None,
-        )?;
+        if i != 0 || !auto {
+            let time = f64::from(i) / f64::from(settings.fps);
+            renderer.prepare_shot(input, settings, time, None)?;
+        }
         renderer.converge_with_tiles(settings, i, None, Some(&stream))?;
         if config.cuts_at(
             i,

@@ -203,12 +203,13 @@ Newly visible surfaces have less history. See the
 
 `TemporalRequest::strength` from 0 to 1 (default 0.5) trades flicker against
 lag, and `reflection_motion` defaults to automatic, following smooth reflectors
-in the committed scene. Both behave like the
-[web options](../../docs/temporal-denoising.md#strength), and the request
-deserializes from the same JSON. For shimmering window frames or stair edges,
-raise `strength` above 0.5. At 720p, 0.75 adds eight frames of latency and
-about 690 MB of estimated GPU memory. Call `estimate_scene` on the resolved
-options with the material and mesh counts to check what fits your budget.
+in the committed scene. Save `TemporalRequest` as JSON to reuse the
+[web options](../../docs/temporal-denoising.md#strength) across shots.
+Call `resolve_for` after committing each shot's first scene.
+For shimmering window frames or stair edges, raise `strength` above 0.5.
+At 720p, 0.75 adds eight frames of latency and about 690 MB of estimated GPU memory.
+Call `estimate_scene` on the resolved options with the material and mesh counts
+to check what fits your budget.
 
 The extra window follows camera motion on stationary surfaces. Moving
 meshes, instances and pixels within two pixels of moving silhouettes keep
@@ -218,10 +219,11 @@ IES profiles can retain history. Other light types can interrupt reuse
 on every lighting edit. Moving reflections and shadows on stationary
 surfaces can still leave trails.
 
-With reflection motion, set `RenderSettings::capture_reflections` before
-rendering the first frame; `TemporalOptions::reflection_motion` reports whether
-the request enabled it. At 720p with the default strength, the temporal plan
-reserves about 804 MB more GPU memory. It adds capture and window processing.
+Before rendering the first frame, set `RenderSettings::capture_reflections`
+to the resolved `TemporalOptions::reflection_motion`. Check
+`TemporalDenoiser::plan()` after the first push. A tight memory budget can
+disable automatic reflection motion. At 720p with the default strength,
+enabling it reserves about 804 MB more GPU memory and adds processing time.
 Curvature correction is available in perspective views. Moving highlights
 may retain more noise where the reflection changes or motion is uncertain.
 Glass reflections can fall back to surface motion.

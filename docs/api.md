@@ -157,6 +157,12 @@ other sequences retain their completed samples.
 | `fallback` | `null` | Single-level Render on the same engine |
 | `denoiser` | `null` | Per-render configuration; read back through the frozen `denoiser` getter and change with `setDenoiser()`; see [denoising](./denoising.md) |
 
+Read `render.directLightCandidates` to save the requested number or `'auto'`.
+For a numeric display, read `render.effectiveDirectLightCandidates` after
+`refine()` or `converge()`. It uses the last submitted settings and current
+lighting. It returns `undefined` on WebGL, before submission or while the
+render's scene or camera is out of date.
+
 With `directLightCandidates: 'auto'`, WebGPU counts only sources that contribute
 to light sampling. It uses one candidate for a lone directional light with or
 without environment lighting, or for a lone zero-radius sphere or spot light

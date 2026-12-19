@@ -620,9 +620,9 @@
               "description": "How much history to trust. Higher values flicker less on still surfaces and add latency, GPU memory and possible trails on moving content."
             },
             "reflectionMotion": {
-              "type": "boolean",
+              "enum": [false, true, "auto"],
               "default": false,
-              "description": "Reproject reflected radiance using virtual-image motion."
+              "description": "Reproject reflected radiance using virtual-image motion. Auto selects smooth reflectors when the budget allows."
             },
             "historyInvalidation": {
               "enum": [

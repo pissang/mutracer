@@ -164,11 +164,11 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 5051,
+    'native/host/src/api/render.rs': 4980,
     'native/host/src/context.rs': 3679,
     'src/renderer/WGPURayTracePass.ts': 3453,
     'native/host/src/scene.rs': 3282,
-    'native/host/src/api/abi.rs': 3166,
+    'native/host/src/api/abi.rs': 3060,
     'native/host/src/lib.rs': 2675,
     'src/renderer/WGPURenderingPipeline.ts': 1995,
     'native/src/scene-core.ts': 2041,
@@ -184,7 +184,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/renderer/wgsl/rayTrace.compute.ts': 1296,
     'native/cli/src/stdio.rs': 1389,
     'src/renderer/WebGLRayTracePass.ts': 1305,
-    'native/cli/src/run.rs': 1095,
+    'native/cli/src/run.rs': 1091,
     'src/renderer/glsl/chunks/intersect.glsl.ts': 1213,
     'native/host/src/display.rs': 1162,
     'native/cli/src/shot.rs': 989,

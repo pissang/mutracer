@@ -1,10 +1,13 @@
 # HDR frames, temporal filtering and cuts
 
-Write linear OpenEXR RGBA32F frames with `--format exr`. With OIDN enabled,
-these contain denoised HDR before exposure and tone mapping. A video render
-also saves display PNGs and uses them for MP4 encoding. Use an `.exr` output
-path for an HDR still. `mutracer-node still` also accepts `--format exr`.
-Select `denoise: "none"` to compare raw samples against a browser capture.
+Write OpenEXR RGBA32F frames with `--format exr`. For scene-linear HDR before
+exposure and tone mapping, use `denoise: "oidn"` or `"cleanAuxLarge"`.
+Choose `"none"` for raw samples. With `"temporal"`, the EXR contains the
+stabilized display-linear result.
+
+A video render also saves display PNGs for MP4 encoding. For a still,
+pass both `--format exr` and an `.exr` output path to `mutracer still` or
+`mutracer-node still`.
 
 ```sh
 mutracer render shot.json -o shot.mp4 --format exr --aovs

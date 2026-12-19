@@ -21,7 +21,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 - OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
 - OIDN integration moves to `oidn-webgpu` 0.7.1. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
-- **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. Narrow the value before using it as a number.
+- **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` on WebGL and when no current WebGPU value is available.
 - The `motion` AOV tracks deforming meshes and reports the previous-frame camera depth in `z`, which was 0. See [surface outputs](docs/api.md#surface-outputs).
 - OIDN guides follow separate paths through clear and rough glass, so denoised glass keeps more detail.
 

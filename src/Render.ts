@@ -116,11 +116,9 @@ export interface RenderSettings {
   /** Radiance clamp; 0 disables it. Default 0. */ clamping?: number;
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
   /**
-   * Reuse indirect radiance for up to `maxCachedSamples` samples per
-   * accumulation (8 by default). Subsequent samples trace full paths.
-   * Compatible renders on the same Engine share by default. WebGL 2 and
-   * WebGPU devices with insufficient storage bindings ignore this setting.
-   * Default false.
+   * Reuse indirect radiance for up to `maxCachedSamples` samples per accumulation (default 8), then trace full paths.
+   * Compatible renders on the same Engine share by default. WebGL 2 and WebGPU devices
+   * with insufficient storage bindings ignore this setting. Default false.
    */ radianceCache?: RadianceCacheSettings;
   /** Caustic estimators. All are disabled by default. */ caustics?: CausticSettings;
   /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. WebGL ignores this setting. Default 4. */ directLightCandidates?: number | 'auto';
@@ -358,7 +356,9 @@ export default class Render {
   }
   /** Output width: the region width or fixed width, otherwise the current target width. */ get width() { return this._region?.width ?? this._fixed?.width ?? (this._target?.getMemory().width || this._size().width); }
   /** Output height: the region height or fixed height, otherwise the current target height. */ get height() { return this._region?.height ?? this._fixed?.height ?? (this._target?.getMemory().height || this._size().height); }
-  /** Complete beauty samples since the last restart; stale engine inputs report 0. Default 0. */
+  /** WebGPU candidates per vertex for the last submitted settings and current lighting. Undefined before submission, with stale inputs or on WebGL. */
+  get effectiveDirectLightCandidates(): number | undefined { return this._current ? this._target?.getDirectLightCandidates?.() : undefined; }
+  /** Complete beauty samples since the last restart. Stale engine inputs report 0. Default 0. */
   get samples() { return this._current ? this._target?.getTotalSamplesRendered() ?? 0 : 0; }
   /** Whether complete beauty samples reached maxSamples. Default false. */ get converged() { return this.samples >= this.maxSamples; }
   /** Current execution state. Default preparing. */ get status(): RenderStatus {

@@ -21,6 +21,15 @@ pub enum ReflectionMotionRequest {
     #[default]
     Auto,
 }
+impl Serialize for ReflectionMotionRequest {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Auto => serializer.serialize_str("auto"),
+            Self::On => serializer.serialize_bool(true),
+            Self::Off => serializer.serialize_bool(false),
+        }
+    }
+}
 impl<'de> Deserialize<'de> for ReflectionMotionRequest {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -41,19 +50,23 @@ impl<'de> Deserialize<'de> for ReflectionMotionRequest {
 }
 
 /// Offline temporal options as JSON callers send them. `strength` selects the
-/// history and stabilization windows. Resolve with [`Self::resolve_for`].
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+/// history and stabilization windows. Persist the request and call
+/// [`Self::resolve_for`] once per shot after committing its first scene.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemporalRequest {
     /// History to trust, 0 through 1. Higher values flicker less on still surfaces and
     /// add latency, GPU memory and possible trails on moving content. Default 0.5.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
     /// Default `"auto"`: on when the committed scene has a smooth reflector.
     pub reflection_motion: ReflectionMotionRequest,
     /// Default Auto. Light edits and abrupt mesh emission changes can reduce history locally.
     /// Manual uses explicit cuts and frame gaps only.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub history_invalidation: Option<HistoryInvalidation>,
     /// Maximum temporal GPU bytes. Default None selects the full plan.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_budget: Option<u64>,
 }
 
@@ -154,6 +167,15 @@ impl TemporalRequest {
         self,
         engine: &super::super::Engine,
     ) -> super::super::Result<TemporalOptions> {
+        self.resolve_for_with_windows(engine, TemporalWindows::default())
+    }
+
+    #[doc(hidden)]
+    pub fn resolve_for_with_windows(
+        self,
+        engine: &super::super::Engine,
+        windows: TemporalWindows,
+    ) -> super::super::Result<TemporalOptions> {
         let smooth = self.reflection_motion == ReflectionMotionRequest::Auto && {
             let state = engine.live()?;
             state
@@ -161,7 +183,7 @@ impl TemporalRequest {
                 .as_deref()
                 .is_some_and(|scene| has_smooth_reflectors(scene))
         };
-        self.resolve(smooth)
+        self.resolve_with_windows(smooth, windows)
             .map_err(|message| super::super::error(super::super::Status::InvalidArgument, message))
     }
 }
@@ -242,6 +264,27 @@ mod tests {
             "../../../../../tests/fixtures/temporal-offline.json"
         ))
         .unwrap()
+    }
+
+    #[test]
+    fn requests_round_trip_without_exposing_resolved_windows() {
+        for motion in [
+            serde_json::json!(true),
+            serde_json::json!(false),
+            serde_json::json!("auto"),
+        ] {
+            let json = serde_json::json!({"strength":0.5, "reflectionMotion":motion, "memoryBudget":4294967296_u64});
+            let request: TemporalRequest = serde_json::from_value(json.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), json);
+            let rough = request.resolve(false).unwrap();
+            let smooth = request.resolve(true).unwrap();
+            assert_eq!(rough.reflection_motion, motion == true);
+            assert_eq!(smooth.reflection_motion, motion != false);
+        }
+        assert_eq!(
+            serde_json::to_value(TemporalRequest::default()).unwrap(),
+            serde_json::json!({"reflectionMotion":"auto"})
+        );
     }
 
     #[test]
