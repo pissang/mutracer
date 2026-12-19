@@ -61,6 +61,31 @@ fn verify(directory: &Path, name: &str, manifest: &serde_json::Value, create: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_and_resume_accept_the_written_photon_radius_but_reject_a_change() {
+        let job = |radius: f32| {
+            let render: RenderOptions = serde_json::from_value(json!({
+                "caustics": {"photonMapping": true, "photonMapRadius": radius}
+            }))
+            .unwrap();
+            json!({"settings": {"render": render}})
+        };
+        for radius in [0.03_f32, 0.11, 0.12] {
+            let dir = tempfile::tempdir().unwrap();
+            verify_manifest(dir.path(), &job(radius), true).unwrap();
+            verify_manifest(dir.path(), &job(radius), false).unwrap();
+            verify_manifest(dir.path(), &job(radius), true).unwrap();
+            let changed = job(radius.next_up());
+            assert_eq!(
+                verify_manifest(dir.path(), &changed, true)
+                    .unwrap_err()
+                    .code,
+                2
+            );
+        }
+    }
+
     #[test]
     fn manifest_reuses_exact_job_and_rejects_changed_settings() {
         let root =
