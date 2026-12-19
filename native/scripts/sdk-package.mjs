@@ -7,7 +7,7 @@ import {copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, renameSync, 
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {archiveName, cCompiler, executable, macosDeploymentTarget, nativeTar, nativeToolchainEnv, spawnNative, viewerPlatform, windows} from './platform.mjs';
-import {checkSdkExports, nativeLinkArguments, publicApiSymbols} from './sdk-symbols.mjs';
+import {checkSdkExports, nativeLinkArguments, sdkExports} from './sdk-symbols.mjs';
 import {bundleWindowsRuntime} from './windows-redist.mjs';
 import {prepareDxc} from './fetch-dxc.mjs';
 import {finalizeHostLibrary} from './finalize-host-library.mjs';
@@ -46,7 +46,7 @@ const nativeLibraries = nativeLinkArguments(run('cargo', ['rustc', '--release', 
 // artifact's corrected install name/SONAME for subsequent C consumers.
 finalizeHostLibrary(target);
 const headers = readdirSync(resolve(root, 'native/include')).filter(file => file.endsWith('.h')).sort();
-const exports = publicApiSymbols(headers.map(file => readFileSync(resolve(root, 'native/include', file), 'utf8')));
+const exports = sdkExports(headers.map(file => readFileSync(resolve(root, 'native/include', file), 'utf8')));
 const abi = Number(/#define\s+MT_ABI_VERSION\s+(\d+)/.exec(readFileSync(resolve(root, 'native/include/mutracer-status.h'), 'utf8'))?.[1]);
 if (!abi) throw Error('Missing C ABI version');
 if (readFileSync(resolve(root, 'native/include/mutracer-version.h'), 'utf8') !== sdkVersionHeader(version))

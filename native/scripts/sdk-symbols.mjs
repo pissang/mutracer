@@ -1,6 +1,14 @@
 import {stripVTControlCharacters} from 'node:util';
 
-// The C declarations, including unavailable-platform stubs, define the shared ABI.
+// Retain binary entry points that newer headers wrap with static inline functions.
+// ABI 15 callers pass an uninitialized 128-byte record to the unsized entry point.
+const binaryOnlySymbols = ['mt_render_options_default'];
+
+export function sdkExports(headers) {
+  return [...new Set([...publicApiSymbols(headers), ...binaryOnlySymbols])].sort();
+}
+
+// Include unavailable-platform stubs in the declared API.
 // Do not use mt_* wildcards: private callbacks can use the same prefix.
 export function publicApiSymbols(headers) {
   const symbols = new Set();
