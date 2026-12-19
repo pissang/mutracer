@@ -1,6 +1,6 @@
 import {mkdirSync,copyFileSync,cpSync,writeFileSync,renameSync,readFileSync,rmSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {executable,viewerPlatform} from './platform.mjs';
+import {executable,macosDeploymentTarget,viewerPlatform} from './platform.mjs';
 import {prepareViewerCore,viewerRoot as root} from './viewer-core-build.mjs';
 import {buildWebviewUI} from './webview-ui-build.mjs';
 import {prepareDxc} from './fetch-dxc.mjs';
@@ -65,6 +65,7 @@ if(mac) {
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>${version}</string>
 <key>CFBundleVersion</key><string>${version}</string>
+<key>LSMinimumSystemVersion</key><string>${macosDeploymentTarget}</string>
 <key>NSHighResolutionCapable</key><true/>
 </dict></plist>\n`);
 }
