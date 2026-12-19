@@ -1351,9 +1351,9 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
         @group(0) @binding(1) var<storage,read_write> destination:array<vec4f>;
         @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3u) {
           if (id.x >= ${renderWidth * renderHeight}u) { return; }
-          let encoded=clamp(source[id.x].rgb/255.0,vec3f(0),vec3f(1));
+          let encoded=abs(source[id.x].rgb)/255.0;
           let linear=select(pow((encoded+0.055)/1.055,vec3f(2.4)),encoded/12.92,encoded<=vec3f(0.04045));
-          destination[id.x]=vec4f(linear,1);
+          destination[id.x]=vec4f(sign(source[id.x].rgb)*linear,source[id.x].a/255.0);
         }`}),entryPoint:'main'}});
       const group=device.createBindGroup({layout:temporalDecodePipeline.getBindGroupLayout(0),entries:[
         {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:filteredBuffer}}]});

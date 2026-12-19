@@ -35,7 +35,7 @@ export async function runPreviewTaaTests() {
   const filter = PreviewAtrousGPU.prototype.filter;
   const resolve = PreviewTaaGPU.prototype.resolve;
   const compose = Render.prototype._composeExternalHDRDenoisedOutput;
-  const post = TemporalPostGPU.prototype.setDisplayBuffer;
+  const post = TemporalPostGPU.prototype.setInput;
   let staged: GPUBuffer | undefined;
   const readStages = async (frame: {readPixels(): Promise<{data: Float32Array}>}, identical: boolean) => {
     check(staged, 'TAA did not run');
@@ -86,7 +86,7 @@ export async function runPreviewTaaTests() {
       events.push('Compose:DisplayLinear');
       return compose.apply(this, args);
     };
-    TemporalPostGPU.prototype.setDisplayBuffer = function (...args) {
+    TemporalPostGPU.prototype.setInput = function (...args) {
       events.push('Post:DisplayEncoded');
       return post.apply(this, args);
     };
@@ -180,7 +180,7 @@ export async function runPreviewTaaTests() {
     PreviewAtrousGPU.prototype.filter = filter;
     PreviewTaaGPU.prototype.resolve = resolve;
     Render.prototype._composeExternalHDRDenoisedOutput = compose;
-    TemporalPostGPU.prototype.setDisplayBuffer = post;
+    TemporalPostGPU.prototype.setInput = post;
     temporal.dispose(); render.dispose(); plain.dispose(); engine.dispose();
   }
 }

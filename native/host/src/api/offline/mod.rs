@@ -69,14 +69,15 @@ impl OfflineFrame {
         if !accumulated && self.codes {
             for pixel in data.chunks_exact_mut(4) {
                 for v in &mut pixel[..3] {
-                    let s = (*v / 255.).clamp(0., 1.);
+                    // Scene-linear snapshots use the signed, extended sRGB transfer.
+                    let s = v.abs() / 255.;
                     *v = if s <= 0.04045 {
-                        s / 12.92
+                        *v / 255. / 12.92
                     } else {
-                        ((s + 0.055) / 1.055).powf(2.4)
+                        v.signum() * ((s + 0.055) / 1.055).powf(2.4)
                     };
                 }
-                pixel[3] = 1.;
+                pixel[3] /= 255.;
             }
         }
         Ok(Image {
@@ -576,7 +577,11 @@ impl TemporalDenoiser {
             if plan.post_radius == 0 {
                 f.spatial = Some(spatial)
             } else {
-                p.store_display(i, &spatial);
+                p.store_post_input(
+                    i,
+                    &spatial,
+                    !matches!(self.spatial, TemporalSpatial::Oidn(_)),
+                );
             }
             self.window += 1;
             self.publish(

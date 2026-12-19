@@ -208,8 +208,8 @@ export class TemporalPostGPU {
     }
   }
 
-  async setDisplayBuffer(frame:number, buffer:GPUBuffer) {
-    await this.dispatch('snapshot',[this.params,buffer,this.display],this.paramsFor(frame,frame,4),'display-snapshot');
+  async setInput(frame:number, buffer:GPUBuffer, space: 'display' | 'scene') {
+    await this.dispatch('snapshot',[this.params,buffer,this.display],this.paramsFor(frame,frame,4,Number(space === 'scene')),'post-snapshot');
     await this.prepareDisplay(frame);
   }
 

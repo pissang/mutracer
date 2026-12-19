@@ -716,10 +716,10 @@ impl Passes {
         let n = self.plan.post_slots();
         [w, h, i % n, j % n, j.wrapping_sub(i), stage, axis, n]
     }
-    pub fn store_display(&self, i: u32, image: &Resource) {
+    pub fn store_post_input(&self, i: u32, image: &Resource, scene_linear: bool) {
         self.image_pass(
             "snapshot",
-            &self.post_params(i, i, 4, 0),
+            &self.post_params(i, i, 4, u32::from(scene_linear)),
             &[image, &self["display"]],
         );
         for (from, to, axis) in [("display", "blurTemp", 0), ("blurTemp", "blurred", 1)] {

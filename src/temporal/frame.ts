@@ -51,10 +51,11 @@ export class TemporalFrame {
       if (kind === 'denoised' && this.encodedCodes) {
         for (let i = 0; i < data.length; i += 4) {
           for (let channel = 0; channel < 3; channel++) {
-            const encoded = Math.max(0, Math.min(1, data[i + channel] / 255));
-            data[i + channel] = encoded <= 0.04045 ? encoded / 12.92 : ((encoded + 0.055) / 1.055) ** 2.4;
+            const code = data[i + channel] / 255;
+            const encoded = Math.abs(code);
+            data[i + channel] = encoded <= 0.04045 ? code / 12.92 : Math.sign(code) * ((encoded + 0.055) / 1.055) ** 2.4;
           }
-          data[i + 3] = 1;
+          data[i + 3] /= 255;
         }
       }
       return this.presentation._cropOutput({width: this.storageWidth, height: this.storageHeight, data});

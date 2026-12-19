@@ -2,7 +2,8 @@
 
 import Engine from './Engine.js';
 import type {DisplaySettings} from './Display.js';
-import Render, {type Denoiser} from './Render.js';
+import Render from './Render.js';
+import {runTemporalCustomDenoise} from './temporal/custom.js';
 import {interactiveOIDNPriority, type OIDNFilterOptions} from './oidnOptions.js';
 import {mat4} from './math.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
@@ -91,6 +92,7 @@ export class TemporalDenoiser {
   private lent?: TemporalFrame;
   /** Set by dispose(): new work is rejected at once. */
   private disposed = false;
+  private readonly lifetime = new AbortController();
   /** Set once the deferred dispose cleanup has run. */
   private released = false;
   /**
@@ -398,6 +400,7 @@ export class TemporalDenoiser {
    */
   dispose() {
     this.disposed = true;
+    this.lifetime.abort(new Error('Temporal denoiser is disposed.'));
     this.settle();
   }
 
@@ -591,16 +594,18 @@ export class TemporalDenoiser {
       this.atrous.filter(frame, accumulated, output);
     }
     else if (this.activeOptions.denoiser?.type === 'custom') {
-      const guides = this.history!.getCustomGuides(frame);
-      const denoiser = this.activeOptions.denoiser.denoiser as Denoiser;
-      await this.engine._prepareCustomDenoiser(denoiser, this.history!.width, this.history!.height);
-      const controller = new AbortController();
+      const history = this.history!, aovs = this.customAovs.get(frame);
       try {
-        await denoiser.denoise({device, width: this.history!.width, height: this.history!.height,
-          color: accumulated, albedo: guides.albedo, normal: guides.normal, output, aovs: this.customAovs.get(frame)},
-          {signal: controller.signal, schedule: 'converged'});
+        await runTemporalCustomDenoise(this.engine, this.activeOptions.denoiser.denoiser, {
+          device, width: history.width, height: history.height, color: accumulated,
+          ...history.getCustomGuides(frame), output, aovs
+        }, this.lifetime.signal);
+        history.restoreCustomCoverage(accumulated, output);
+      } catch (error) {
+        output.destroy();
+        throw error;
       } finally {
-        const aovs = this.customAovs.get(frame); if (aovs) { for (const buffer of Object.values(aovs)) buffer?.destroy(); this.customAovs.delete(frame); }
+        if (aovs) { for (const buffer of Object.values(aovs)) buffer?.destroy(); this.customAovs.delete(frame); }
       }
     } else {
       const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(accumulated, 0, output, 0, bytes); device.queue.submit([encoder.finish()]);
@@ -687,7 +692,6 @@ export class TemporalDenoiser {
       this._onSpatialStage?.('temporal');
       if (!this.post) this.spatialOutputs.set(i, denoised);
       else {
-        // The existing image matcher and sparkle filter operate on display color.
         try {
           if (this.taa) {
             const packed = this.presentationInputs.get(i)!;
@@ -699,9 +703,9 @@ export class TemporalDenoiser {
                   samples: this.sampleCounts[i], ...packed}, true);
                 this.replay.target._composeExternalHDRDenoisedOutput(denoised, input.color, composed, !!antialias);
               });
-              await this.post.setDisplayBuffer(i, composed);
+              await this.post.setInput(i, composed, 'display');
             } finally { composed.destroy(); }
-          } else await this.post.setDisplayBuffer(i, denoised);
+          } else await this.post.setInput(i, denoised, this.oidn ? 'display' : 'scene');
         } finally { denoised.destroy(); }
       }
       if (repacksPresentationInputs(this.activeOptions)) { for (const buffer of Object.values(this.presentationInputs.get(i)!)) buffer.destroy(); this.presentationInputs.delete(i); }

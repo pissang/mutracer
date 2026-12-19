@@ -5,6 +5,7 @@ import schedule from '../fixtures/display-schedule.json';
 import {interactiveOIDNPriority} from '../../src/oidnOptions';
 import {loadOIDNNetwork, type OIDNDenoiser} from '../../src/renderer/oidnNetwork';
 import {renderFixture} from '../helpers/renderPipeline';
+import {runTemporalCustomDenoise} from '../../src/temporal/custom';
 
 vi.mock('../../src/renderer/oidnNetwork', () => ({loadOIDNNetwork: vi.fn()}));
 const usage = {STORAGE: 128, COPY_SRC: 4, COPY_DST: 8};
@@ -176,6 +177,32 @@ it('loads a fresh network after device recovery even when the first reload fails
   filter.dispose();
   expect(recovered.dispose).toHaveBeenCalledOnce();
   engine.dispose();
+});
+
+it('nests OIDN in a temporal callback and serializes the next prepare and callback', async () => {
+  const {engine, network, finish} = fixture();
+  const oidn = await createOIDNFilter(engine);
+  const signal = new AbortController().signal;
+  const data = {...input(), device: engine.device!, albedo: image(), normal: image()};
+  const prepare = vi.fn(async () => {});
+  const denoise = vi.fn(async () => {});
+  try {
+    const first = runTemporalCustomDenoise(engine, {
+      denoise: (buffers, context) => oidn.denoise(buffers, {signal: context.signal})
+    }, data, signal);
+    const second = runTemporalCustomDenoise(engine, {prepare, denoise}, data, signal);
+    await tick();
+    expect(network.denoise).toHaveBeenCalledOnce();
+    expect(prepare).not.toHaveBeenCalled();
+    expect(denoise).not.toHaveBeenCalled();
+    finish();
+    await Promise.all([first, second]);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(denoise).toHaveBeenCalledOnce();
+  } finally {
+    oidn.dispose();
+    engine.dispose();
+  }
 });
 
 it('warns when a call inside a custom denoiser waits without that callback signal', async () => {

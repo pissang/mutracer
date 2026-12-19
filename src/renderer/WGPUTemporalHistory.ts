@@ -43,6 +43,7 @@ export class TemporalHistoryGPU {
   meta!: GPUBuffer;
   overflow!: GPUBuffer;
   private customGuides?: {albedo: GPUBuffer; normal: GPUBuffer}[];
+  private customCoverage?: GPUComputePipeline;
 
   static async create(device: GPUDevice, width: number, height: number, capacity: number,
     guideCapacity: number, custom: boolean, reflections = false, offAxis = false, endpointEligibility = false, useAovRecords = false) {
@@ -94,6 +95,15 @@ export class TemporalHistoryGPU {
     this.params = this.buffer('Temporal capture parameters', 32, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     this.revisions = new TemporalRevisionTable(d, 'Temporal material revision table');
     if (custom) {
+      this.customCoverage = await this.createPipeline('Temporal custom coverage', /* wgsl */ `
+        @group(0) @binding(0) var<uniform> size: vec2u;
+        @group(0) @binding(1) var<storage,read> original: array<vec4f>;
+        @group(0) @binding(2) var<storage,read_write> filtered: array<vec4f>;
+        @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+          if (any(g.xy >= size)) { return; }
+          let i = g.y * size.x + g.x;
+          filtered[i].a = original[i].a;
+        }`);
       this.customGuides = Array.from({length: this.guideCapacity}, () => ({
         albedo: this.buffer('Temporal custom albedo guide', this.bytes),
         normal: this.buffer('Temporal custom normal guide', this.bytes),
@@ -231,6 +241,10 @@ export class TemporalHistoryGPU {
     const slot = this.guideSlot(frame);
     if (!this.customGuides || this.guideFrames.get(slot) !== frame) throw new Error('Missing custom guides for frame ' + frame);
     return this.customGuides[slot];
+  }
+
+  restoreCustomCoverage(original: GPUBuffer, filtered: GPUBuffer) {
+    this.dispatch(this.customCoverage!, [], [original, filtered]);
   }
 
   private dispatch(pipeline: GPUComputePipeline, params: number[], resources: (GPUBuffer | GPUTexture)[]) {

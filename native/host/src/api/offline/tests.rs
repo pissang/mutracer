@@ -982,6 +982,58 @@ fn gpu_test_engine() -> Engine {
 }
 
 #[test]
+#[ignore = "requires a real GPU"]
+fn offline_post_preserves_scene_hdr_and_coverage() {
+    let engine = gpu_test_engine();
+    let mut filter =
+        TemporalDenoiser::new(&engine, TemporalOptions::default(), TemporalSpatial::None).unwrap();
+    let size = [8, 8];
+    let color = [4.0_f32, 2., 0.2, 0.5];
+    let guides = std::array::from_fn(|channel| {
+        let pixel = if channel == 4 { color } else { [0.; 4] };
+        engine
+            .inner
+            .gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Temporal HDR background"),
+                contents: bytemuck::cast_slice(&[pixel; 64]),
+                usage: wgpu::BufferUsages::STORAGE,
+            })
+    });
+    let mut camera = [0.; 20];
+    for i in [0, 5, 10, 15, 18] {
+        camera[i] = 1.;
+    }
+    filter
+        .push_capture(
+            0,
+            Capture {
+                raw: false,
+                reflections: None,
+                check_camera: false,
+                size,
+                samples: 1,
+                sample_tiles: None,
+                window: None,
+                camera,
+                display: Default::default(),
+                metadata: Metadata::default(),
+                guides,
+            },
+        )
+        .unwrap();
+    assert!(filter.plan().unwrap().post_radius > 0);
+    let frame = filter.flush().unwrap().unwrap();
+    for accumulated in [true, false] {
+        let image = frame.read_pixels(accumulated).unwrap();
+        for (actual, expected) in image.data.iter().zip(color.iter().cycle()) {
+            assert!((actual - expected).abs() < 0.01, "{actual} vs {expected}");
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires real GPU"]
 fn reflection_window_falls_back_to_the_surface_window_on_curved_mirrors() {
     let engine = gpu_test_engine();

@@ -11,6 +11,7 @@ import {TemporalHistoryGPU} from '../../src/renderer/WGPUTemporalHistory';
 import {TemporalPostGPU} from '../../src/renderer/WGPUTemporalPost';
 import {THREESync, fromTHREECamera} from '../../src/three';
 import {exerciseStability} from './temporalStability';
+import {exerciseTemporalSpatial} from './temporalSpatial';
 import {exerciseTransmission} from './temporalTransmission';
 import {runPreviewTaaTests} from './previewTaa';
 import displayOrder from '../fixtures/display-order.json';
@@ -56,6 +57,7 @@ async function run() {
     let max = 0; for (let i = 0; i < source.length; i++) max = Math.max(max, Math.abs(source[i] - accumulated![i]));
     check(max <= 1e-3, `Radius-zero accumulated identity failed: ${max}`);
     temporal.dispose();
+    await exerciseTemporalSpatial(engine, render);
     await exerciseAovRecordCapture(engine, render);
     await exerciseStability(engine, render);
     const warmRender = new Render(engine, {resolutionScale: .6, maxSamples: 1});
@@ -790,7 +792,7 @@ async function exerciseFloatingPostCodes(device: GPUDevice) {
   const history = await TemporalHistoryGPU.create(device, width, height, 1, 1, false);
   const post = await TemporalPostGPU.create(history, 1);
   try{
-    await post.setDisplayBuffer(0,buffer);await post.filter(0,[]);
+    await post.setInput(0,buffer,'display');await post.filter(0,[]);
     const output=new Float32Array(await post.read());
     const expected=(1.055*Math.pow(linear,1/2.4)-.055)*255;
     check(Math.abs(output[0]-expected)<.1,`Post code lost float precision: ${output[0]} vs ${expected}`);
