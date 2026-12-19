@@ -2,6 +2,8 @@
 
 > MuTracer is a progressive, physically based path tracer for the browser. npm package `@meimu/mutracer`. WebGPU with a WebGL 2 fallback, OpenPBR 1.1 materials, BVH acceleration (JavaScript or TinyBVH WebAssembly), and denoising with a built-in JNLM filter or Intel Open Image Denoise (OIDN). MIT licensed.
 
+A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an experimental Rust/C SDK, desktop viewer and video CLI; see [native/llms.txt](native/llms.txt).
+
 ## Essentials
 
 - Interactive loop: `new RenderLoop(engine, {sync, preview?, final?}).start()`; manual `tick()` is an alternative. Preview events/counts are excluded; [loop policy](docs/progressive-rendering.md#loop-policy).

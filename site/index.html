@@ -4,14 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="description" content="MuTracer is an open-source, physically based WebGPU path tracer for the browser with a WebGL 2 fallback, OpenPBR materials, MaterialX material graphs, Three.js sync and OIDN denoising." />
-    <title>MuTracer · WebGPU path tracer for the browser</title>
+    <meta name="description" content="MuTracer is an open-source, physically based path tracer for browsers (WebGPU, WebGL 2) and native applications (Metal, Vulkan, DirectX 12), with OpenPBR materials, MaterialX graphs, Three.js sync and OIDN denoising." />
+    <title>MuTracer · Path tracer for browsers and native applications</title>
     <link rel="canonical" href="https://mutracer.meimu-studio.com/" />
     <link rel="icon" href="./mutracer-icon.png" type="image/png" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MuTracer" />
     <meta property="og:title" content="MuTracer · WebGPU path tracer for the browser" />
-    <meta property="og:description" content="Physically based path tracing in the browser: WebGPU with a WebGL 2 fallback, OpenPBR materials, MaterialX graphs, Three.js sync and OIDN denoising." />
+    <meta property="og:description" content="Physically based path tracer for browsers and native applications: WebGPU, WebGL 2, Metal, Vulkan and DirectX 12. OpenPBR materials, MaterialX graphs, Three.js sync and OIDN denoising." />
     <meta property="og:url" content="https://mutracer.meimu-studio.com/" />
     <meta property="og:image" content="https://mutracer.meimu-studio.com/og-image.jpg" />
     <meta property="og:image:width" content="1200" />
@@ -23,7 +23,7 @@
         "@context": "https://schema.org",
         "@type": "SoftwareSourceCode",
         "name": "MuTracer",
-        "description": "A physically based WebGPU path tracer for the browser with a WebGL 2 fallback, OpenPBR materials, MaterialX material graphs, TinyBVH acceleration and Intel Open Image Denoise.",
+        "description": "A physically based path tracer for the browser (WebGPU, WebGL 2) and native apps (Metal, Vulkan, DirectX 12) with OpenPBR materials, MaterialX material graphs, TinyBVH acceleration and Intel Open Image Denoise.",
         "url": "https://mutracer.meimu-studio.com/",
         "codeRepository": "https://github.com/pissang/mutracer",
         "programmingLanguage": ["TypeScript", "WGSL", "GLSL"],
@@ -42,6 +42,7 @@
           <strong>MuTracer</strong>
         </a>
         <div class="nav__links">
+          <a href="#platforms">Platforms</a>
           <a href="#materials">Materials</a>
           <a href="#gallery">Gallery</a>
           <a href="#start">Get started</a>
@@ -57,11 +58,11 @@
     <main>
       <section class="hero" id="drop" aria-labelledby="hero-title">
         <div class="hero__body wrap">
-          <a class="pill" href="#materials"><span class="pill__tag">0.4</span> Material graphs and MaterialX <span aria-hidden="true">→</span></a>
-          <h1 id="hero-title">Offline-quality path tracing,<br />at interactive speed</h1>
+          <a class="pill" href="#platforms"><span class="pill__tag">0.5</span> Native viewer, video CLI, temporal denoising <span aria-hidden="true">→</span></a>
+          <h1 id="hero-title">Physically based path tracing<br />for the web and native</h1>
           <p class="hero__lede">
-            MuTracer is an open-source path tracer with OpenPBR materials, MaterialX graphs and
-            OIDN denoising. In the browser it runs on WebGPU and falls back to WebGL 2.
+            Open-source path tracing with OpenPBR, MaterialX and OIDN denoising. One API and consistent
+            output across WebGPU, WebGL 2, Metal, Vulkan and DirectX 12.
           </p>
           <div class="hero__actions">
             <a class="btn btn--primary btn--lg" href="./viewer/">Open the viewer</a>
@@ -101,6 +102,31 @@
         </div>
       </section>
 
+
+      <section class="section wrap" id="platforms" aria-labelledby="platforms-title">
+        <div class="section__head">
+          <h2 id="platforms-title">Same API, consistent output</h2>
+          <p>One renderer for the browser and native applications. Native renders are validated against browser reference images.</p>
+        </div>
+        <ul class="features features--four">
+          <li>
+            <h3>Browser <span class="badge">WebGPU · WebGL 2</span></h3>
+            <p>npm package with Three.js scene sync.</p>
+          </li>
+          <li>
+            <h3>Native viewer <span class="badge">macOS · Linux</span></h3>
+            <p>The web viewer as a desktop app. <a class="link" href="https://github.com/pissang/mutracer/releases" target="_blank" rel="noopener noreferrer">Download →</a></p>
+          </li>
+          <li>
+            <h3>Native SDK <span class="badge">Rust · C</span></h3>
+            <p>The same <code>Engine</code>, <code>Render</code> and <code>Display</code> API in Rust and C.</p>
+          </li>
+          <li>
+            <h3>Video CLI</h3>
+            <p>Renders shots and Three.js modules to MP4 or EXR.</p>
+          </li>
+        </ul>
+      </section>
 
       <section class="section materials wrap" id="materials" aria-labelledby="materials-title">
         <div class="section__head">

@@ -4,14 +4,16 @@
 
 # MuTracer
 
-**Physically based path tracing in the browser.**
+**A physically based path tracer for browsers and native applications.**
 
-WebGPU first with a WebGL 2 fallback · OpenPBR 1.1 materials · MaterialX node graphs · OIDN denoising
+The same API and consistent output on WebGPU, WebGL 2, Metal, Vulkan and DirectX 12<br />
+OpenPBR 1.1 materials · MaterialX node graphs · OIDN denoising
 
 [![npm version](https://img.shields.io/npm/v/@meimu/mutracer)](https://www.npmjs.com/package/@meimu/mutracer)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
 
 **[Open the viewer](https://mutracer.meimu-studio.com/viewer/)** ·
+[Native viewer and CLI](https://github.com/pissang/mutracer/releases) ·
 [Website](https://mutracer.meimu-studio.com/) ·
 [Docs](./docs) ·
 [Examples](https://mutracer.meimu-studio.com/examples/) ·
@@ -47,6 +49,29 @@ loop.final.setDenoiser({ type: 'oidn' }); // denoise the converged frame (WebGPU
 The [getting started guide](./docs/getting-started.md) covers the scene model, render loop,
 lights and export; the [Three.js guide](./docs/threejs.md) covers loading glTF.
 
+## Platforms
+
+MuTracer has one renderer implementation, used in the browser and in native
+applications.
+
+- **Same API.** The native Rust and C API follows the browser library's object
+  model (`Engine`, `Render`, `Display`, `RenderLoop`) with the same render option
+  defaults. The native viewer runs the web viewer's interface, and
+  `mutracer-node` renders Three.js scene modules written for the browser.
+- **Consistent output.** Both run the same renderer and shaders, so materials,
+  sampling, denoising and tone mapping match. Native renders are validated
+  against browser reference images.
+
+| Runtime | Platforms | Get it |
+| --- | --- | --- |
+| Browser library | WebGPU, WebGL 2 | `npm install @meimu/mutracer` |
+| [Native viewer](./native/webview-viewer/README.md) | macOS arm64 (Metal), Linux x64 (Vulkan) | [Native releases](https://github.com/pissang/mutracer/releases) |
+| [Video CLI](./native/cli/README.md) | macOS, Linux, [GPU container](./native/cli/README.md#run-in-a-linux-gpu-container) | Native releases, `ghcr.io/pissang/mutracer-cli` |
+| [Native SDK](./native/README.md) (Rust, C) | Metal, Vulkan, DirectX 12 | Native releases; build from source on Windows |
+
+The native SDK is experimental and implements a subset of the browser API. See
+[platform status](./native/README.md#platforms).
+
 ## Highlights
 
 - **Light transport.** Progressive unidirectional path tracing with next-event estimation and MIS over rect, disk, cylinder, sphere, IES spot, directional and HDR environment lights. Continuous-wavelength dispersion. [Caustics](./docs/caustics.md) on WebGPU.
@@ -55,19 +80,18 @@ lights and export; the [Three.js guide](./docs/threejs.md) covers loading glTF.
 - **Clean images.** Owen-scrambled Sobol or blue-noise ZSobol samples, variance-driven adaptive sampling, and albedo- and normal-guided [denoising](./docs/denoising.md) with Intel OIDN (WebGPU) or JNLM (both backends).
 - **Temporal denoising.** [Stabilize WebGPU animation](./docs/temporal-denoising.md) with offline or interactive history.
 - **Output.** Deterministic `converge()`, AgX, ACES and other tone mappers, bloom, thin-lens depth of field, shadow catchers, transparent backgrounds, AOVs, HDR output and PNG export.
-- **Integration.** Incremental [Three.js sync](./docs/threejs.md), your own `GPUDevice`, OffscreenCanvas workers and display [post-processing passes](./docs/post-processing.md). Without WebGPU, the same code renders on WebGL 2.
+- **Integration.** Incremental [Three.js sync](./docs/threejs.md), your own `GPUDevice`, OffscreenCanvas workers and display [post-processing passes](./docs/post-processing.md). Without WebGPU, the same code renders on WebGL 2; the [native SDK](./native/README.md) brings the renderer to Rust and C apps.
 
-## New in 0.4
+## New in 0.5
 
-- **Material graphs**: drive OpenPBR inputs from a [`MaterialGraph`](./docs/material-graphs.md)
-  of MaterialX nodes. WebGPU compiles procedural graphs; both backends render image graphs.
-- **MaterialX import**: [`parseMaterialX`](./docs/materialx.md) from `@meimu/mutracer/materialx`.
-  The viewer ships 55 procedural samples and browses the GPUOpen MaterialX Library.
-- **Instant material edits** with [`shaderPrefetch: 'editing'`](./docs/updates.md#editing-prefetch).
-- [`UdimTexture`](./docs/materials.md#udim-textures), [`DiskLight` and `CylinderLight`](./docs/getting-started.md#lights),
-  pixel-center [AOVs](./docs/api.md#surface-outputs), [`mesh.visible`](./docs/updates.md#visibility)
-  and incremental geometry uploads.
-- **Breaking:** import the Three.js adapter from `@meimu/mutracer/three`.
+- **Native viewer and video CLI** for macOS arm64 and Linux x64. See [platforms](#platforms).
+- **Temporal denoising**: [`TemporalDenoiser`](./docs/temporal-denoising.md) from
+  `@meimu/mutracer/temporal` stabilizes WebGPU animations and interactive previews.
+- **Radiance cache**: [`radianceCache`](./docs/progressive-rendering.md#reuse-indirect-lighting)
+  reuses indirect lighting between a preview and its final render.
+- **Scene volumes**: bounded [fog and smoke](./docs/api.md#scenevolume) on WebGPU, converted from Three.js volume meshes.
+- `agxContrast`, fixed-frame render regions, `directLightCandidates: 'auto'` and
+  [`createOIDNFilter()`](./docs/denoising.md) for your own GPU buffers.
 
 See the [changelog](./CHANGELOG.md) for the full list.
 
@@ -181,7 +205,8 @@ default settings (6 bounces), BVH builds on CPU threads excluding worker startup
 | `@meimu/mutracer` | Engine, renders, display, scene classes, material graphs |
 | `@meimu/mutracer/three` | `THREESync` and Three.js scene conversion; needs `three` (and `@types/three` for TypeScript) |
 | `@meimu/mutracer/materialx` | `parseMaterialX` |
-| `@meimu/mutracer/oidn` | OIDN weight helpers |
+| `@meimu/mutracer/oidn` | OIDN weight helpers and `createOIDNFilter` |
+| `@meimu/mutracer/temporal` | `TemporalDenoiser` (WebGPU) |
 
 The package is ESM with TypeScript declarations. A UMD build with a `MuTracer`
 global is at `dist/mutracer.umd.js`; deploy its `dist/assets/` alongside it. See

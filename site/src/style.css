@@ -245,6 +245,8 @@ code { font-family: var(--mono); font-size: 0.9em; }
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; margin: 0; padding: 0; list-style: none;
   border: 1px solid var(--border); border-radius: 16px; overflow: hidden; background: var(--border);
 }
+.features--four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.features--four .badge { display: table; margin: 8px 0 0; }
 .features li { padding: 28px 26px; background: var(--surface); }
 .features h3 { margin: 0 0 8px; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
 .features p { margin: 0; color: var(--text-2); font-size: 14.5px; }
