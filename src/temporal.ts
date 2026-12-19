@@ -27,7 +27,8 @@ import {nextTemporalMemoryPlan, planTemporalMemory, repacksPresentationInputs, t
 export type {AtrousDenoiserOptions, InteractiveTemporalDenoiserOptions, OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
 export {DEFAULT_ATROUS_OPTIONS} from './temporal/options.js';
 import {TemporalFrame, interactiveReplayInputs} from './temporal/frame.js';
-export {TemporalFrame, type TemporalPixelKind} from './temporal/frame.js';
+// Frames come only from denoise(), drain() and flush(); export the type so callers cannot construct one.
+export type {TemporalFrame, TemporalPixelKind} from './temporal/frame.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
 import {motionCoverageWGSL} from './renderer/temporalComposeShader.js';
@@ -358,7 +359,7 @@ export class TemporalDenoiser {
   }
 
   /** Yields every currently finished frame in order. In interactive mode, prefer `denoise()`. */
-  async *drain(): AsyncGenerator<TemporalFrame> {
+  async *drain(): AsyncGenerator<TemporalFrame, void, undefined> {
     this.assertAlive();
     while (this.finished.length) {
       const frame = this.finished.shift()!;
@@ -367,7 +368,7 @@ export class TemporalDenoiser {
   }
 
   /** Finishes the shot with truncated future windows, yields it, then resets history. In interactive mode, prefer `denoise()`. */
-  async *flush(): AsyncGenerator<TemporalFrame> {
+  async *flush(): AsyncGenerator<TemporalFrame, void, undefined> {
     const end = this.beginOperation('flush');
     const operation = this.operation!;
     operation.running = false;
