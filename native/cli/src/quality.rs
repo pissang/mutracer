@@ -14,7 +14,22 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const AOV_MASK: u32 = 32 | 512 | 1024;
+const AOV_MASK: u32 = 32 | 512 | 1024;
+
+pub fn aov_mask(settings: &crate::run::Settings, capture: bool, scan: bool) -> u32 {
+    let mut mask = if settings.aovs { AOV_MASK } else { 0 };
+    if settings.denoise == crate::shot::Denoise::Temporal {
+        mask |= api::TemporalDenoiser::AOVS;
+    }
+    if capture {
+        mask |= PixelKind::Id.aov_mask();
+        if scan {
+            mask |= PixelKind::Motion.aov_mask();
+        }
+    }
+    mask
+}
+
 const GUIDE_MAGIC: &[u8; 4] = b"MTA1";
 const GUIDE_WORDS: u64 = 7;
 

@@ -53,7 +53,7 @@ when available. Otherwise it uses bundled weights and reports warning `W3`.
 | `output.temporal` option | Behavior |
 | --- | --- |
 | `mode` | `"offline"` (default). |
-| `strength` | How much history to trust, 0–1. Default 0.5. Higher values flicker less on still surfaces under steady lighting, and add latency, GPU memory and possible lag or trails on moving content. Values above 0.5 require automatic history invalidation. See [strength](../../docs/temporal-denoising.md#strength). |
+| `strength` | How much history to trust, 0–1. Default 0.5. Higher values flicker less on still surfaces under steady lighting, and add latency, GPU memory and possible lag or trails on moving content. Values above 0.5 require automatic history invalidation. See [strength](../../../docs/temporal-denoising.md#strength). |
 | `reflectionMotion` | Default `false`. Use virtual-image motion for reflected radiance in offline temporal rendering. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
 | `historyInvalidation` | `"auto"` (default) reacts to scene and material changes. Choose `"manual"` when supplying shot boundaries yourself. |
 | `cuts` | Frame indices or `{"time": seconds}` entries. Each begins a new segment at the first frame at or after the cut. Default empty. |
@@ -64,10 +64,11 @@ stationary objects, try `"temporal": {"strength": 0.75}`.
 
 Check `cost.temporal` in `mutracer validate` for the estimated settings.
 The `temporal` event from `mutracer render` shows the requested and actual
-windows in `temporal.requested` and `temporal.selected`. If a memory budget
-reduced them, `temporal.reduced` is true. Above strength 0.5, keep the frame
-directory intact for resuming. If the selected windows change on resume, use
-a new directory.
+windows in `temporal.requested` and `temporal.selected`. If a budget or device
+limit shortened the windows, `temporal.reduced` is true. Keep the frame
+directory intact at every strength. To fill missing frames, the CLI needs
+a matching `temporal-plan.json`. Use a new directory if the plan is missing
+or the selected windows have changed.
 
 Output latency grows with strength: 7 frames at 0, 19 at the default 0.5 and
 35 at 1. A partial render samples neighboring frames outside

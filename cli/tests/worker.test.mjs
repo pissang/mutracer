@@ -107,3 +107,24 @@ process.stdin.on('data', chunk => {
     await rm(directory, {recursive: true, force: true});
   }
 });
+
+test('a cropped capture reports PNG dimensions and does not crop the next render', {skip: !originalBinary}, async () => {
+  const worker = await Worker.open();
+  try {
+    const scene = {
+      version: 1, output: {size: [128,96], duration: 1, fps: 3, spp: 1, denoise: 'none'},
+      objects: [{name:'ball', shape:'sphere'}], camera: {position:[0,0,3], target:'ball'}
+    };
+    await worker.request('scene', {format: 'shot-json'}, Buffer.from(JSON.stringify(scene)));
+    const check = async (frame, settings, size) => {
+      const {header, bytes} = await worker.request('render', {frame, t:frame / 3, settings});
+      assert.deepEqual([header.width, header.height], size);
+      assert.deepEqual([bytes.readUInt32BE(16), bytes.readUInt32BE(20)], size);
+    };
+    await check(0, {experimentalCapture:true, experimentalScan:true, region:[2,4,28,30]}, [28,30]);
+    await check(1, {}, [128,96]);
+    await check(2, {experimentalCapture:true}, [128,96]);
+  } finally {
+    await worker.close();
+  }
+});

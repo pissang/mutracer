@@ -156,11 +156,11 @@ export class TemporalPostGPU {
   }
 
   async reconstruct(i: number, candidates: number[], revisions: ReadonlyMap<number, Map<number, number>>,
-    lighting: readonly number[], path?: LightPath) {
+    lighting: (frame: number) => number, path?: LightPath) {
     const stable: number[] = [];
     const weights = new Map<number, number>();
     const neighbors = candidates.filter(j => {
-      if (lighting[i] === lighting[j]) { stable.push(j); return true; }
+      if (lighting(i) === lighting(j)) { stable.push(j); return true; }
       const weight = path?.weight(i, j) ?? 0;
       if (weight > 0) weights.set(j, weight);
       return weight > 0;

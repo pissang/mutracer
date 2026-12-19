@@ -421,12 +421,7 @@ impl Renderer {
             settings.render.apply(api::RenderSettings {
                 size: api::RenderSize::Fixed { width, height },
                 max_samples: settings.spp,
-                aovs: (if settings.aovs { quality::AOV_MASK } else { 0 })
-                    | (if settings.denoise == Denoise::Temporal {
-                        api::TemporalDenoiser::AOVS
-                    } else {
-                        0
-                    }),
+                aovs: quality::aov_mask(&settings, false, false),
                 seed: settings.seed_value,
                 ..Default::default()
             }),
@@ -982,7 +977,9 @@ fn temporal_sequence(
         .min(count - 1);
     let targets = input.prepared.material_graph_targets(&input.shot);
     let mut seen = HashSet::new();
-    let publish = |frame: api::OfflineFrame| -> Result<()> {
+    // Charge lookahead, filtering and encoding once, at the next published frame.
+    let mut tick = Instant::now();
+    let mut publish = |frame: api::OfflineFrame| -> Result<()> {
         if !missing.contains(&frame.index) {
             return Ok(());
         }
@@ -1000,8 +997,9 @@ fn temporal_sequence(
                 .map_err(|e| encode::failure(e.to_string()))
         })?;
         progress(
-            json!({"event":"frame","frame":frame.index,"t":f64::from(frame.index)/f64::from(settings.fps),"path":path,"samples":settings.spp}),
+            json!({"event":"frame","frame":frame.index,"t":f64::from(frame.index)/f64::from(settings.fps),"path":path,"samples":settings.spp,"elapsedMs":ms(tick)}),
         );
+        tick = Instant::now();
         Ok(())
     };
     // One preceding camera primes the motion field at the edge of the history window.
@@ -1026,9 +1024,7 @@ fn temporal_sequence(
         if i == begin {
             let plan = config.device_plan(&stream, &renderer.render);
             progress(plan.clone());
-            if config.options().stabilization_radius > 0 {
-                verify_window(directory, &plan["temporal"]["selected"])?;
-            }
+            verify_window(directory, &plan["temporal"]["selected"])?;
         }
         warnings::emit_file(renderer.graph_warnings(&targets), &mut seen);
         if settings.aovs && missing.contains(&i) {

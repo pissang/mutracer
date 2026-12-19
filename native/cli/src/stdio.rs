@@ -975,21 +975,19 @@ impl Session {
                 let device = crate::report::served(&mut self.renderer, settings)?;
                 let renderer = &mut self.renderer.as_mut().unwrap().1;
                 config.configure_capture(&renderer.render, settings.denoise)?;
-                if overrides.experimental_capture {
-                    let mut options = renderer.render.settings().map_err(crate::temporal::gpu)?;
-                    use mutracer_native::api::PixelKind;
-                    let mut mask = PixelKind::Id.aov_mask();
-                    if overrides.experimental_scan {
-                        mask |= PixelKind::Motion.aov_mask();
-                    }
-                    if options.aovs & mask != mask || options.region != region {
-                        options.aovs |= mask;
-                        options.region = region;
-                        renderer
-                            .render
-                            .set_settings(options)
-                            .map_err(crate::temporal::gpu)?;
-                    }
+                let mut options = renderer.render.settings().map_err(crate::temporal::gpu)?;
+                let mask = crate::quality::aov_mask(
+                    &settings,
+                    overrides.experimental_capture,
+                    overrides.experimental_scan,
+                );
+                if options.aovs != mask || options.region != region {
+                    options.aovs = mask;
+                    options.region = region;
+                    renderer
+                        .render
+                        .set_settings(options)
+                        .map_err(crate::temporal::gpu)?;
                 }
                 reply(
                     writer,
@@ -1148,10 +1146,11 @@ impl Session {
                         plan,
                     );
                 };
+                let [width, height] = region.map_or(settings.size, |r| [r.width, r.height]);
                 reply(
                     writer,
                     json!({"type":"frame","id":id,"frame":frame,"format":settings.format,
-                    "width":settings.size[0],"height":settings.size[1],"bytes":image.len(),
+                    "width":width,"height":height,"bytes":image.len(),
                     "elapsedMs":tick.elapsed().as_secs_f64()*1000.,"timing":timing}),
                     Some(&image),
                 )

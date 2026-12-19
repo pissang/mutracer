@@ -12,7 +12,13 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-too
 WORKDIR /src
 COPY . .
 ENV MUTRACER_NATIVE_OUTPUT=/build CARGO_TARGET_DIR=/build/target
-RUN npm ci \
+# Local builds also need distinct frame-cache keys without Git metadata.
+ARG MUTRACER_CLI_REVISION
+RUN if [ -z "$MUTRACER_CLI_REVISION" ]; then \
+      tar --sort=name --mtime=@0 --owner=0 --group=0 -cf /tmp/source.tar src native package*.json && \
+      export MUTRACER_CLI_REVISION="$(sha256sum /tmp/source.tar | cut -d' ' -f1)" && rm /tmp/source.tar; \
+    fi \
+ && npm ci \
  && npm ci --prefix native/toolchain --include=optional \
  && export MUTRACER_SCRIPTC="$(node native/toolchain/compiler.mjs)" \
  && npm run native:scene:static \

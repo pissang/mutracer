@@ -349,3 +349,58 @@ fn temporal_resume_uses_the_selected_long_window() {
     assert_eq!(render(), [10]);
     assert_eq!(fs::read(gap).unwrap(), full);
 }
+
+#[test]
+#[ignore = "requires a real GPU and ffmpeg"]
+fn temporal_resume_without_stabilization_checks_the_window_and_times_new_frames() {
+    let dir = tempfile::tempdir().unwrap();
+    let video = dir.path().join("clip.mp4");
+    let frames = dir.path().join("clip.mp4.frames");
+    let render = || {
+        Command::new(env!("CARGO_BIN_EXE_mutracer"))
+            .arg("render")
+            .arg(fixture("examples/temporal-orbit.json"))
+            .args(["--fps", "1", "--size", "128x96", "--spp", "1", "-o"])
+            .arg(&video)
+            .output()
+            .unwrap()
+    };
+    let result = render();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let events: Vec<Value> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let times: Vec<_> = events
+        .iter()
+        .filter(|e| e["event"] == "frame")
+        .map(|e| e["elapsedMs"].as_f64().unwrap())
+        .collect();
+    assert_eq!(times.len(), 2);
+    assert!(times.iter().all(|ms| *ms > 0.));
+    let summary = events.last().unwrap();
+    let total = times.iter().sum::<f64>();
+    assert!((summary["renderMs"].as_f64().unwrap() - total).abs() < 0.001);
+    assert!((summary["msPerFrame"].as_f64().unwrap() - total / 2.).abs() < 0.001);
+    let plan = frames.join("temporal-plan.json");
+    let saved = fs::read(&plan).unwrap();
+    let mut changed: Value = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(changed["stabilizationRadius"], 0);
+    // Changing only the adaptive minimum leaves latency unchanged.
+    changed["historyRadius"]["min"] = 1.into();
+    fs::write(&plan, serde_json::to_vec(&changed).unwrap()).unwrap();
+    let gap = frames.join("frame_000001.png");
+    fs::remove_file(&gap).unwrap();
+    let rejected = render();
+    assert_eq!(rejected.status.code(), Some(2), "{rejected:?}");
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("temporal-plan.json"));
+    assert!(!gap.exists());
+    fs::write(plan, saved).unwrap();
+    assert!(render().status.success());
+    assert!(gap.exists());
+}

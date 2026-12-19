@@ -73,14 +73,14 @@ export class TemporalStabilityGPU {
       this.colors.createView(layer), this.low.createView(layer), this.keys.createView(layer)]);
   }
 
-  filter(frame: number, count: number, epochs: readonly number[]) {
+  filter(frame: number, count: number, epochs: (frame: number) => number) {
     const {device, width, height, bytes} = this.history;
     const center = this.cameras.get(frame)!;
     const slots = stabilitySlots(this.radius);
     const values = new Float32Array(slots * tapBytes / 4);
     let n = 0;
     const add = (j: number) => {
-      if (epochs[j] !== epochs[frame]) return;
+      if (epochs(j) !== epochs(frame)) return;
       const d = Math.abs(frame - j);
       const strength = Math.cos(.5 * Math.PI * d / (this.radius + 1)) ** 2 * this.lights.weight(frame, j, true);
       if (strength < .003) return;

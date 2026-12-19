@@ -74,7 +74,9 @@ complexity.
 Use a smaller frame, fewer samples or a short range such as `--frames 10-12`
 to estimate runtime. Use `--frames 10` to render just frame 10.
 `validate` reports the workload without a GPU. Render progress reports frame
-times and an estimate after the second rendered frame.
+times and an estimate after the second rendered frame. For temporal renders,
+each frame time includes work since the last new frame was saved. The first
+includes the initial history, so use the summary average to estimate cost.
 
 Rerun with the same shot, assets, effective settings and frame directory to
 reuse completed frames after an interruption, including a `--max-minutes`

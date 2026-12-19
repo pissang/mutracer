@@ -80,6 +80,10 @@ pub struct TemporalPlan {
     pub bytes: u64,
 }
 impl TemporalPlan {
+    /// Whether budgeting or device limits changed the requested windows or reflection motion.
+    pub fn is_reduced(self, options: TemporalOptions) -> bool {
+        Self { bytes: 0, ..self } != options.requested()
+    }
     /// Strength the effective windows correspond to; lower than requested after a reduction.
     pub fn strength(self) -> f64 {
         super::request::effective_strength(self.max, self.post_radius, self.stabilization_radius)

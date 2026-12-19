@@ -693,8 +693,8 @@ async function main() {
       const begin = Math.max(0,first-latency-1), end = Math.min(Math.ceil(duration*fps)-1,last+latency);
       let next = first, windowKey;
       const checkWindow = (index, {plan}) => {
-        if (index !== begin || !temporalWindows(settings.temporal).stabilizationRadius) return;
-        if (!plan) throw new Error('Update the native CLI to verify the selected stabilization radius.');
+        if (index !== begin) return;
+        if (!plan?.temporal?.selected) throw new Error('Update the native CLI to verify the selected temporal windows.');
         const key = hashJson(plan.temporal.selected);
         if (next > first && key !== windowKey) throw new Error('Temporal radii changed during GPU retry. Restart the render.');
         windowKey = key;

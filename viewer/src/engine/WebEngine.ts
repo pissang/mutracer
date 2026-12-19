@@ -2027,7 +2027,7 @@ export class WebEngine implements ViewerEngine {
         yield* temporalFrames(image, {
           count, settings: motion.temporal, signal,
           pose: index => this.exportPose(options, {motion, index, count}),
-          firstOutput: firstOutput => set({export: {...get().export!, firstOutput}}),
+          firstOutput: (firstOutput, temporalPlan) => set({export: {...get().export!, firstOutput, temporalPlan}}),
           filtering: filtered => set({export: {...get().export!, stage: 'filtering', filtered}}),
           encoded: filtered => set({export: {...get().export!, filtered}})
         }, OIDN_WEIGHTS);
@@ -2111,7 +2111,8 @@ export class WebEngine implements ViewerEngine {
   private exportPose(options: ExportOptions, sequence?: {motion: Motion; index: number; count: number}): ConvergeOptions {
     const signal = this.exportAbort!.signal;
     const progress = sequence && {frame: sequence.index + 1, frames: sequence.count,
-      ...(sequence.motion.temporal && {filtered: get().export?.filtered ?? 0, firstOutput: get().export?.firstOutput})};
+      ...(sequence.motion.temporal && {filtered: get().export?.filtered ?? 0, firstOutput: get().export?.firstOutput,
+        temporalPlan: get().export?.temporalPlan})};
     if (sequence) {
       set({export: {stage: 'final', samples: 0, target: options.samples, ...progress}});
       if (sequence.motion.kind === 'clip') {

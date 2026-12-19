@@ -25,6 +25,24 @@ impl Drop for Session {
     }
 }
 
+fn export_options(
+    engine: &api::Engine,
+    request: api::TemporalRequest,
+) -> Result<api::TemporalOptions> {
+    // The viewport pump is paused. Commit the first pose before inspecting its materials.
+    engine.update()?;
+    Ok(request.resolve_for(engine)?)
+}
+
+fn export_plan(plan: api::TemporalPlan, options: api::TemporalOptions) -> Value {
+    json!({
+        "historyRadius": {"min":plan.min, "max":plan.max},
+        "postRadius":plan.post_radius, "stabilizationRadius":plan.stabilization_radius,
+        "reflectionMotion":plan.reflection_motion, "bytes":plan.bytes,
+        "strength":plan.strength(), "reduced":plan.is_reduced(options)
+    })
+}
+
 impl Host {
     pub(crate) fn temporal_request(&mut self, request: &Value) -> Result<()> {
         let args = &request["args"];
@@ -43,7 +61,7 @@ impl Host {
                 "Export already running"
             );
             let request: api::TemporalRequest = serde_json::from_value(args["settings"].clone())?;
-            let options = request.resolve_for(&self.engine)?;
+            let options = export_options(&self.engine, request)?;
             let render = self.target(args)?.clone();
             let mut settings = render.settings()?;
             settings.aovs = api::TemporalDenoiser::AOVS;
@@ -121,7 +139,15 @@ impl Shot {
         let mut filter = api::TemporalDenoiser::new(&self.engine, options, spatial);
         for job in receiver {
             let result = match filter.as_mut() {
-                Ok(filter) => self.process(filter, job.input),
+                Ok(filter) => {
+                    let first = filter.plan().is_none();
+                    self.process(filter, job.input).map(|mut result| {
+                        if first && let Some(plan) = filter.plan() {
+                            result["plan"] = export_plan(plan, options);
+                        }
+                        result
+                    })
+                }
                 Err(e) => Err(e.to_string().into()),
             };
             let payload = match result {
@@ -172,5 +198,51 @@ impl Shot {
         let png = mutracer_native::scene_api::viewer_support::encode_temporal_png(image)?;
         let blob = self.binary.lock().unwrap().put(png);
         Ok(json!({"index":frame.index,"blob":blob}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_reduced_windows_even_when_strength_is_already_zero() -> Result<()> {
+        let options = api::TemporalRequest {
+            strength: Some(0.),
+            memory_budget: Some(4 << 30),
+            ..Default::default()
+        }
+        .resolve(false)
+        .unwrap();
+        let small = export_plan(options.estimate([128, 96], 1).unwrap(), options);
+        let large = export_plan(options.estimate([3840, 2160], 1).unwrap(), options);
+        assert_eq!(small["reduced"], false);
+        assert_eq!(large["reduced"], true);
+        assert_eq!(large["strength"], 0.);
+        assert_eq!(large["historyRadius"], json!({"min":1,"max":1}));
+        assert_eq!(large["postRadius"], 0);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires a real GPU"]
+    fn auto_reflection_uses_staged_materials_without_a_viewport_tick() -> Result<()> {
+        use mutracer_native::scene_api as scene;
+        let engine = api::Engine::new(Default::default())?;
+        for (roughness, expected) in [(0.8, false), (0.01, true), (0.8, false)] {
+            let mut s = scene::Scene::new();
+            let g = s.add_geometry(scene::Geometry::new(
+                vec![-1., -1., 0., 1., -1., 0., 0., 1., 0.],
+                vec![0, 1, 2],
+            ))?;
+            let mut material = scene::OpenPbrMaterial::default();
+            material.values.roughness = roughness;
+            let m = s.add_material(material)?;
+            s.add_mesh(scene::Mesh::new(g, m))?;
+            engine.set_scene_object(&s)?;
+            let options = export_options(&engine, api::TemporalRequest::default())?;
+            assert_eq!(options.reflection_motion, expected);
+        }
+        Ok(())
     }
 }

@@ -1,9 +1,15 @@
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {TemporalExportProgress} from '../src/components/TemporalExportProgress';
+import {TemporalExportControls} from '../src/components/TemporalExportControls';
 import { expect, it, vi } from 'vitest';
 import { unzipSync } from 'fflate';
 import type { Render } from '@meimu/mutracer';
+import { NativeRender } from '../src/engine/NativeRenderHost';
 import { renderSequence } from '../src/engine/animationExport';
 import { DEFAULT_TEMPORAL_EXPORT, temporalFrames, temporalUnavailable } from '../src/engine/temporalExport';
 
+const plan = {historyRadius: {min: 1, max: 1}, postRadius: 0, reflectionMotion: false, bytes: 4000000000, reduced: true};
 const calls = vi.hoisted(() => ({release: vi.fn(), init: vi.fn(), detach: vi.fn(), dispose: vi.fn()}));
 vi.mock('@meimu/mutracer/oidn', () => ({
   createOIDNFilter: vi.fn(async () => ({dispose: calls.release}))
@@ -12,6 +18,7 @@ vi.mock('../src/engine/NativeRenderHost', () => ({NativeRender: class {}}));
 vi.mock('@meimu/mutracer/temporal', () => ({
   TemporalDenoiser: class {
     latency = 2;
+    plan = plan;
     pending: number[] = [];
     count = 0;
     constructor(_: unknown, options: unknown) { calls.init(options); }
@@ -44,7 +51,7 @@ it('uses separate sample sequences and appends the delayed tail in order', async
   const frames = unzipSync(new Uint8Array(await (await zip).arrayBuffer()));
   expect(Object.values(frames).map(bytes => new TextDecoder().decode(bytes))).toEqual(['0','1','2','3']);
   expect(converge.mock.calls.map(([c]) => c.sampleSequenceOffset)).toEqual([0,5,10,15]);
-  expect(firstOutput).toHaveBeenCalledWith(3);
+  expect(firstOutput).toHaveBeenCalledWith(3, plan);
   expect(filtering.mock.calls.flat()).toEqual([0,1,2,3]);
   expect(encoded.mock.calls.flat()).toEqual([1,2,3,4]);
   expect(calls.init).toHaveBeenCalledWith({...DEFAULT_TEMPORAL_EXPORT,
@@ -88,4 +95,38 @@ it('starts tracing while the network loads and releases its lease after export',
   finish();
   await zip;
   expect(release).toHaveBeenCalledOnce();
+});
+
+it('sends the chosen budget to Native and reports the actual plan before flushing', async () => {
+  const firstOutput = vi.fn();
+  const request = vi.fn().mockResolvedValueOnce({outputs: [], latency: 1, plan})
+    .mockResolvedValueOnce({outputs: [{index: 0, blob: 'frame'}], latency: 1});
+  const host = {flush: vi.fn(), command: vi.fn(), transport: {request}, download: async () => new Uint8Array()};
+  const render = Object.assign(Object.create(NativeRender.prototype), {id: 1, host});
+  const settings = {...DEFAULT_TEMPORAL_EXPORT, memoryBudget: 8 * 2 ** 30};
+  const frames = temporalFrames(render, {
+    count: 1, signal: new AbortController().signal, settings,
+    pose: () => ({samples: 2}), filtering: vi.fn(), encoded: vi.fn(), firstOutput
+  }, '');
+  expect((await frames.next()).value).toBeInstanceOf(Blob);
+  expect(firstOutput).toHaveBeenCalledOnce();
+  expect(firstOutput).toHaveBeenCalledWith(1, plan);
+  expect(request.mock.calls[0][1].settings.memoryBudget).toBe(8589934592);
+  expect(request.mock.calls[1][1].settings).toBeUndefined();
+  await frames.next();
+});
+
+it('shows the budget and warns only when the selected windows were reduced', () => {
+  const controls = renderToStaticMarkup(createElement(TemporalExportControls, {
+    settings: DEFAULT_TEMPORAL_EXPORT, disabled: false, onChange: vi.fn()
+  }));
+  expect(controls).toContain('History budget');
+  expect(controls).toContain('4 GiB');
+  const progress = (reduced: boolean) => renderToStaticMarkup(createElement(TemporalExportProgress, {
+    progress: {stage: 'final', frame: 2, frames: 3, samples: 1, target: 2, temporalPlan: {...plan, reduced}},
+    fraction: 0.5, cancel: vi.fn()
+  }));
+  expect(progress(true)).toContain('History 1 · Post 0 · Stabilization 0');
+  expect(progress(true)).toContain('raise the history budget');
+  expect(progress(false)).not.toContain('role="alert"');
 });

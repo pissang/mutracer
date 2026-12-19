@@ -117,18 +117,20 @@ async function run() {
     interactiveCut.attach(render);
     try {
       let previous: TemporalFrame | undefined;
+      const epochs = [];
       for (let i = 0; i < 4; i++) {
         sequenceCamera.lookAt(i < 2 ? [0, 0, 0] : [0, 0, 10]);
         engine.update();
         await render.converge({samples: 1, sampleSequenceOffset: 100 + i});
         const frame = await interactiveCut.denoise(render);
+        epochs.push(interactiveCut._frameHistory.epoch(i));
         check(frame.index === i && frame.width === render.width && frame.height === render.height, 'denoise() returned the wrong frame');
         if (previous) await rejects(previous.readPixels(), /no longer borrowed/);
         // The pixel read also lets the queued asynchronous coverage read complete.
         await frame.readPixels();
         previous = frame;
       }
-      const epochs: number[] = (interactiveCut as any).epochs;
+      check(interactiveCut._frameHistory.size === 3, 'Interactive metadata exceeded the two-frame history');
       check(epochs[0] === epochs[1] && epochs[1] === epochs[2] && epochs[3] > epochs[2],
         'Interactive camera cut should take effect on the frame after the jump: ' + epochs);
       // A second denoise() or push() during one fails; drain() neither yields nor releases the borrowed frame.
@@ -152,9 +154,21 @@ async function run() {
       check(latest.index === 6 && !(await Array.fromAsync(interactiveCut.drain())).length, 'denoise() did not return the only new frame');
     } finally {
       interactiveCut.dispose();
+      check(interactiveCut._frameHistory.size === 0, 'Disposed denoiser retained frame metadata');
       sequenceCamera.lookAt([0, 0, 0]); engine.update();
     }
-    await exerciseDisposeDuringWork(engine, render);
+    const released = await exerciseDisposeDuringWork(engine, render);
+    // The headless driver exposes GC. Keep the device alive to catch callbacks
+    // retaining the disposed filter until the device is lost.
+    const gc = (globalThis as {gc?: () => void}).gc;
+    if (gc) {
+      await device.queue.onSubmittedWorkDone();
+      for (let attempt = 0; attempt < 5 && released.deref(); attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        gc();
+      }
+      check(!released.deref(), 'Live device retained a disposed temporal denoiser');
+    }
     await exerciseOperationLock(engine, render);
     const budgetBase = normalizeWithWindows({denoiser: null, stabilizeSparkle: false});
     const materialCount = engine._temporalMaterialRevisionEntries.length;
@@ -166,7 +180,7 @@ async function run() {
       await render.converge({samples: 1, sampleSequenceOffset: 200 + i}); await reduced.push(render);
       for await (const frame of reduced.drain()) { check(frame.index === reducedOutputs, 'Reduced history changed output order'); reducedOutputs++; }
     }
-    check(reduced.plan?.historyRadius.max === 4 && reduced.latency === 7, 'Budget plan did not update the active window radius and latency');
+    check(reduced.plan?.reduced && reduced.plan.historyRadius.max === 4 && reduced.latency === 7, 'Budget plan did not update the active window radius and latency');
     const reducedInternal = reduced as any;
     const liveBase = reducedInternal.history.memory().total + reducedInternal.window.memory().total + reducedInternal.post.memory().total +
       reducedInternal.motionCoverageCounts.size + reducedInternal.packer.memory();
@@ -417,6 +431,7 @@ async function exerciseDisposeDuringWork(engine: Engine, render: Render) {
   } finally { prepared.dispose(); }
   const next = createTemporal(engine, options);
   try { next.attach(render)(); } finally { next.dispose(); }
+  return new WeakRef(prepared);
 }
 
 async function exerciseAovRecordCapture(engine: Engine, render: Render) {
@@ -506,7 +521,7 @@ async function exerciseInteractiveEmissionCut(engine: Engine) {
           'An abrupt mesh emission edit reused interactive history on another surface');
       }
     }
-    const epochs: number[] = (temporal as any).epochs;
+    const epochs = [0, 1, 2].map(temporal._frameHistory.epoch);
     check(epochs[0] === epochs[1] && epochs[2] > epochs[1], 'Interactive mesh emission history reset at the wrong frame');
   } finally {
     temporal.dispose();
@@ -1419,7 +1434,7 @@ async function exerciseLightingConfidence(device: GPUDevice) {
     for (const frame of [0, 1]) {
       const neighbor = [1 - frame];
       const resolve = async (revisions: number[]) =>
-        new Float32Array(await window.read(await window.filter(frame, neighbor, true, 1, 1, revisions)));
+        new Float32Array(await window.read(await window.filter(frame, neighbor, true, 1, 1, i => revisions[i])));
       const unchecked = await resolve([0, 0]);
       const checked = await resolve([0, 1]);
       const red = (x: number) => (8 * width + x) * 4;

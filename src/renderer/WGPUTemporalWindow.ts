@@ -167,7 +167,7 @@ export class DirectWindowGPU {
   }
 
   async filter(current: number, neighbors: number[], symmetric: boolean,
-    radiusMin = symmetric ? 8 : 17, radiusMax = this.adaptiveRadius ? 16 : radiusMin, lightingRevisions?: readonly number[],
+    radiusMin = symmetric ? 8 : 17, radiusMax = this.adaptiveRadius ? 16 : radiusMin, lightingRevisions?: (frame: number) => number,
     onCameraCoverage?: (surfacePixels: number, acceptedPixels: number) => void, reuse?: (i: number, j: number) => number) {
     const frames = this.history.frames;
     if (frames.get(this.history.slot(current)) !== current) throw Error('Current frame is missing.');
@@ -178,7 +178,7 @@ export class DirectWindowGPU {
       const previous = radiusMax > 0 && neighbors.includes(current - 1) ? current - 1 : current;
       if (onCameraCoverage) this.history.device.queue.writeBuffer(this.rejects, 0, new Uint32Array(2));
       this.dispatchInteractive(current, previous, 0, radiusMax,
-        lightingRevisions?.[current] !== lightingRevisions?.[previous], !!onCameraCoverage);
+        lightingRevisions?.(current) !== lightingRevisions?.(previous), !!onCameraCoverage);
       // On an epoch boundary the previous frame is omitted, so the pass
       // overwrites every pixel without ever reading the old recursive state.
       this.recursiveFrame = current;
@@ -190,7 +190,7 @@ export class DirectWindowGPU {
       }
       if (radiusMax >= 2 && neighbors.includes(current - 2)) {
         this.dispatchInteractive(current, current - 2, 1, radiusMax,
-          lightingRevisions?.[current] !== lightingRevisions?.[current - 2], false);
+          lightingRevisions?.(current) !== lightingRevisions?.(current - 2), false);
       }
       return this.output;
     }
@@ -198,7 +198,7 @@ export class DirectWindowGPU {
     await this.dispatch(current, current, symmetric, 0, radiusMin, radiusMax);
     for (const source of neighbors) {
       await this.dispatch(current, source, symmetric, 1, radiusMin, radiusMax, true,
-        lightingRevisions?.[current] !== lightingRevisions?.[source], reuse?.(current, source));
+        lightingRevisions?.(current) !== lightingRevisions?.(source), reuse?.(current, source));
     }
     await this.dispatch(current, current, symmetric, 2, radiusMin, radiusMax);
     return this.output;

@@ -70,9 +70,10 @@ try {
 - Every `converge()` of the attached render advances its frame sequence.
   Converging it without pushing, for example for a preview, leaves a gap that
   cuts history. Preview with a separate `Render`.
-- The first push of a shot allocates history for its size; read
-  `temporal.plan` to see the allocation. Set `memoryBudget` to cap it. A
-  smaller budget can reduce the radii and `latency`.
+- Set `memoryBudget` to cap temporal GPU memory. After the first push,
+  check `temporal.plan` for the actual window radii and reflection motion.
+  `plan.reduced` is true if the budget or device limits shortened a window
+  or disabled reflection motion.
 - `dispose()` discards frames that are still waiting. Call `flush()` first to
   keep them, for example when the user stops a render early.
 

@@ -90,11 +90,12 @@ frames with offline OIDN. Animations start at 8 samples per frame. Raise **Stren
 lower it for an earlier first frame and shorter trails on moving content.
 Reflection tracking turns on for scenes with smooth reflectors.
 
-The 4 GiB history budget can shorten the selected windows. It excludes
-other rendering memory and the output file. Set it to zero to request the
-full windows. Larger windows use more GPU memory and delay the first output.
-The first frame also loads the denoising model. Once it is ready, the progress
-panel shows how many frames are needed before the first output.
+**History budget** defaults to 4 GiB and excludes other rendering memory
+and the output file. Set it to zero to remove the budget. Device limits
+still apply. After the first frame, the progress panel shows the actual
+window radii and reflection tracking. If the windows were shortened, lower
+the resolution or raise the budget if GPU memory allows. Larger windows
+delay the first output.
 See [temporal denoising](../docs/temporal-denoising.md) for trade-offs.
 
 ### Code

@@ -23,33 +23,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
+      - id: release
+        run: |
+          node --test cli/tests/image-tags.test.mjs
+          {
+            echo 'tags<<EOF'
+            node --input-type=module -e 'import {imageTags} from "./native/scripts/cli-image-tags.mjs"; console.log(imageTags(process.env.GITHUB_REF).join("\n"))'
+            echo 'EOF'
+          } >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/mutracer-cli
           flavor: latest=false
-          tags: |
-            type=match,pattern=native-v(\d+\.\d+\.\d+.*),group=1
-            type=match,pattern=native-v(\d+\.\d+)\.\d+$,group=1
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/native-v') && !contains(github.ref_name, '-') }}
-            type=ref,event=branch
-            type=sha
+          tags: ${{ steps.release.outputs.tags }}
       - id: serverless-meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/mutracer-serverless
           flavor: latest=false
-          tags: |
-            type=match,pattern=native-v(\d+\.\d+\.\d+.*),group=1
-            type=match,pattern=native-v(\d+\.\d+)\.\d+$,group=1
-            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/native-v') && !contains(github.ref_name, '-') }}
-            type=ref,event=branch
-            type=sha
+          tags: ${{ steps.release.outputs.tags }}
       - name: Build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: native/cli/Dockerfile
+          build-args: MUTRACER_CLI_REVISION=${{ github.sha }}
           target: runtime
           platforms: linux/amd64
           load: true
@@ -61,6 +60,7 @@ jobs:
         with:
           context: .
           file: native/cli/Dockerfile
+          build-args: MUTRACER_CLI_REVISION=${{ github.sha }}
           target: serverless
           platforms: linux/amd64
           load: true
@@ -68,6 +68,10 @@ jobs:
           cache-from: type=gha
       - name: Smoke test without a GPU
         run: |
+          for image in mutracer-cli:test mutracer-serverless:test; do
+            echo '{"type":"hello","id":1,"protocol":1}' | docker run --rm -i "$image" mutracer serve --stdio |
+              jq -e --arg sha "$GITHUB_SHA" '.build | endswith("-" + $sha)'
+          done
           docker run --rm --entrypoint sh mutracer-cli:test -c '
             set -e
             ldd /usr/local/bin/mutracer
@@ -107,6 +111,7 @@ jobs:
         with:
           context: .
           file: native/cli/Dockerfile
+          build-args: MUTRACER_CLI_REVISION=${{ github.sha }}
           target: runtime
           platforms: linux/amd64
           push: true
@@ -118,6 +123,7 @@ jobs:
         with:
           context: .
           file: native/cli/Dockerfile
+          build-args: MUTRACER_CLI_REVISION=${{ github.sha }}
           target: serverless
           platforms: linux/amd64
           push: true

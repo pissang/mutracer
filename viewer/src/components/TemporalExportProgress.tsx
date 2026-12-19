@@ -3,6 +3,12 @@ import type { ViewerState } from '../store';
 
 type Progress = NonNullable<ViewerState['export']>;
 
+export function temporalPlanStatus(plan: NonNullable<Progress['temporalPlan']>) {
+  const {historyRadius: {min, max}, postRadius, stabilizationRadius = 0, reflectionMotion} = plan;
+  const history = min === max ? min : `${min}–${max}`;
+  return `History ${history} · Post ${postRadius} · Stabilization ${stabilizationRadius} · Reflection motion ${reflectionMotion ? 'on' : 'off'}`;
+}
+
 export function temporalStatus({frame = 1, frames = 1, filtered = 0, samples, target, firstOutput, stage}: Progress) {
   if (stage === 'finishing' || filtered === frames) return 'Finishing export…';
   if (stage === 'filtering' || samples >= target && firstOutput && frame >= firstOutput) {
@@ -39,6 +45,12 @@ export function TemporalExportProgress({progress, fraction, cancel}: {
       </div>
       <span className="mono">{rendered}/{frames} rendered · {filtered} encoded</span>
     </div>
+    {progress.temporalPlan && <p className="hint" role="status">
+      {temporalPlanStatus(progress.temporalPlan)}
+    </p>}
+    {progress.temporalPlan?.reduced && <p className="hint hint--warn" role="alert">
+      GPU limits reduced temporal denoising. Try a lower resolution or raise the history budget if memory allows.
+    </p>}
     {!filtered && (!firstOutput || rendered < firstOutput) && <p className="hint" role="status">
       {firstOutput
         ? `Temporal denoising uses neighboring frames. Expect the first output after frame ${firstOutput}.`

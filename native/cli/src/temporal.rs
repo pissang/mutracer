@@ -67,17 +67,19 @@ impl Config {
         json!({
             "requested": {
                 "historyRadius": options.history_radius,
+                "reflectionMotion": options.reflection_motion,
                 "stabilizationRadius": options.stabilization_radius,
                 "postRadius": options.post_radius,
                 "stabilizeSparkle": options.stabilize_sparkle,
             },
             "selected": {
                 "historyRadius": history,
+                "reflectionMotion": plan.reflection_motion,
                 "stabilizationRadius": plan.stabilization_radius,
                 "postRadius": plan.post_radius,
                 "stabilizeSparkle": options.stabilize_sparkle && plan.post_radius > 0,
             },
-            "reduced": plan.stabilization_radius != options.stabilization_radius || history != options.history_radius || plan.post_radius != options.post_radius,
+            "reduced": plan.is_reduced(options),
         })
     }
 

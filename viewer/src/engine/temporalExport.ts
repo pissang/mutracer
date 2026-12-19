@@ -1,6 +1,6 @@
 import type { ConvergeOptions, Render } from '@meimu/mutracer';
 import { createOIDNFilter } from '@meimu/mutracer/oidn';
-import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
+import { TemporalDenoiser, type TemporalFrame, type TemporalPlan } from '@meimu/mutracer/temporal';
 import { NativeRender } from './NativeRenderHost';
 import { cameraWords } from './nativeScene';
 
@@ -11,8 +11,8 @@ export interface TemporalExportSettings {
   memoryBudget?: number;
 }
 
-// The memory limit belongs to the device; reflection motion follows the scene.
-export const DEFAULT_TEMPORAL_EXPORT: TemporalExportSettings = {strength: 0.5, memoryBudget: 4 * 2 ** 30};
+export const GiB = 2 ** 30;
+export const DEFAULT_TEMPORAL_EXPORT: TemporalExportSettings = {strength: 0.5, memoryBudget: 4 * GiB};
 
 export function temporalUnavailable(backend: string | null, output: string, transparent: boolean) {
   if (backend !== 'Native' && backend !== 'WebGPU') return 'Temporal denoising requires WebGPU or Native.';
@@ -25,7 +25,7 @@ interface Shot {
   settings: TemporalExportSettings;
   signal: AbortSignal;
   pose(index: number): ConvergeOptions;
-  firstOutput(frame: number): void;
+  firstOutput(frame: number, plan?: TemporalPlan): void;
   filtering(index: number): void;
   encoded(count: number): void;
 }
@@ -67,7 +67,7 @@ export async function* temporalFrames(render: Render, shot: Shot, weightsBaseUrl
       }
       await filter.push(render);
       shot.signal.throwIfAborted();
-      if (!i) shot.firstOutput(Math.min(shot.count, filter.latency + 1));
+      if (!i) shot.firstOutput(Math.min(shot.count, filter.latency + 1), filter.plan);
       yield* encode(filter.drain());
     }
     yield* encode(filter.flush());
@@ -92,13 +92,13 @@ async function* nativeFrames(render: NativeRender, shot: Shot) {
         render.progress = input.onProgress;
       } else shot.filtering(next);
       shot.signal.throwIfAborted();
-      const {outputs, latency} = await host.transport.request<{
-        outputs: {index: number; blob: string}[]; latency: number
+      const {outputs, latency, plan} = await host.transport.request<{
+        outputs: {index: number; blob: string}[]; latency: number; plan?: TemporalPlan
       }>('temporalExport', {
         target, settings: i === 0 ? shot.settings : undefined,
         index: input ? i : undefined, camera: input?.camera && Array.from(cameraWords(input.camera))
       }, 0);
-      if (!i) shot.firstOutput(Math.min(shot.count, latency + 1));
+      if (!i) shot.firstOutput(Math.min(shot.count, latency + 1), plan);
       if (!input && !outputs.length) throw new Error('Incomplete temporal export.');
       for (const output of outputs) {
         const bytes = await host.download(output.blob);
