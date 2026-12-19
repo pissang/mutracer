@@ -15,5 +15,6 @@ export function getDenoiserOptions(s: Settings, webgpu: boolean, weightsBaseUrl:
     normalBandwidth: s.jnlmNormalBandwidth, iterations: s.jnlmIterations
   } : {schedule, type: 'oidn', model: preview ? 'small' : s.denoiseModel,
     // Preview frames are small and latency-bound: denoise them as one whole image.
-    ...(native && !preview && s.oidnMaxTileSize ? {tiling: {tileSize: s.oidnMaxTileSize}} : {}), weightsBaseUrl};
+    // Only the native host still honors a fixed tile size; the web library sizes tiles itself.
+    ...(native && !preview && s.oidnMaxTileSize ? {maxTileSize: s.oidnMaxTileSize} : {}), weightsBaseUrl};
 }

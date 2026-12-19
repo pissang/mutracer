@@ -191,9 +191,7 @@ never fall back to a CDN. `auxiliaryModelUrls: {albedo, normal}` optionally
 loads prefilters for either source; cleanAuxLarge supplies its packaged filters
 by default. Override both auxiliary URLs together.
 
-Use `priority: 'throughput'` in place of `tiling: 'none'`. Other legacy
-`tiling` values select responsive mode. Legacy fixed tile sizes and
-`maxTileSize` now use automatic sizing. Replace
+Legacy fixed tile sizes and `maxTileSize` now use automatic sizing. Replace
 `dynamicTile.targetTileTimeMs` with `targetSubmitMs` to tune submission
 duration. Use `experimental.engine` in place of `engine`.
 

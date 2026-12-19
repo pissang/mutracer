@@ -68,7 +68,6 @@ describe('OIDN option loading', () => {
       loadOIDNNetwork(engine, {
         type: 'oidn',
         model: 'cleanAuxLarge',
-        tiling: {tileSize: 1024},
         targetSubmitMs: 8,
         weightsBaseUrl: '/oidn/weights/'
       })

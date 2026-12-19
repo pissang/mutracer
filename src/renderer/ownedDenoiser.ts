@@ -1,5 +1,5 @@
 import type Engine from '../Engine.js';
-import {oidnPriority, type OIDNFilterOptions} from '../oidnOptions.js';
+import type {OIDNFilterOptions} from '../oidnOptions.js';
 import type {OIDNPriority} from '../oidn.js';
 import type {JNLMDenoiser} from './jnlm.js';
 import type {OIDNDenoiser} from './oidnNetwork.js';
@@ -17,7 +17,7 @@ export function acquireOIDN(engine: Engine, key: string, options: OIDNFilterOpti
     const {loadOIDNNetwork} = await (oidnModule ??= import('./oidnNetwork.js'));
     return {
       kind: 'oidn', denoiser: await loadOIDNNetwork(engine, options),
-      sceneLinear: options.hdr !== false, aux: options.aux, priority: oidnPriority(options)
+      sceneLinear: options.hdr !== false, aux: options.aux, priority: options.priority
     };
   });
 }

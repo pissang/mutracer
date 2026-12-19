@@ -5,11 +5,6 @@ import { standardWeightsUrl, smallWeightsUrl } from './oidnBundledWeights.js';
 
 export type OIDNEngine = 'auto' | 'wgsl' | 'webnn';
 export type OIDNPriority = 'responsive' | 'throughput';
-/** @deprecated Use OIDNPriority. Legacy values other than 'none' select automatic partitioning. */
-export type OIDNTiling = 'auto' | 'none' | 'tiles' | {
-  /** Deprecated fixed tile edge in pixels. OIDN now chooses the partition size. */
-  tileSize: number;
-};
 export type OIDNPrecision = 'auto' | 'fp32' | 'fp16';
 export type OIDNHDRTransfer = 'pu' | 'log';
 export interface OIDNDynamicTileOptions {
@@ -112,8 +107,6 @@ export interface OIDNFilter {
 export interface OIDNFilterCallOptions {
   /** Overrides the filter's GPU-sharing priority for one call. Defaults to the filter setting. */
   priority?: OIDNPriority;
-  /** @deprecated Use priority. Defaults to the filter setting. */
-  tiling?: OIDNTiling;
   /** Cancels inference. Default undefined. Discard the output if this signal aborts. */
   signal?: AbortSignal;
 }

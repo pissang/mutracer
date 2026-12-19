@@ -12,8 +12,6 @@ describe('per-render denoising', () => {
     ['progressive', {}, 'responsive'],
     ['every-sample', {}, 'throughput'],
     ['every-sample', {priority: 'responsive'}, 'responsive'],
-    ['progressive', {tiling: 'none'}, 'throughput'],
-    ['progressive', {tiling: {tileSize: 512}}, 'responsive'],
   ] as const)('prepares %s OIDN with the requested priority %j', async (schedule, options, expected) => {
     const {engine} = renderFixture();
     const network = filter();
@@ -338,7 +336,7 @@ it.each([
   {type: 'oidn', weightsUrl: '/custom.tza', model: 'standard'},
   {type: 'oidn', weightsUrl: '/custom.tza', weightsBaseUrl: '/weights/'},
   {type: 'oidn', aux: false}, {type: 'oidn', hdrTransfer: 'log'},
-  {type: 'oidn', tiling: {tileSize: 0}}, {type: 'oidn', priority: 'fast'}, {type: 'oidn', tiling: 'strips'}, {type: 'oidn', targetSubmitMs: -1},
+  {type: 'oidn', tiling: 'none'}, {type: 'oidn', priority: 'fast'}, {type: 'oidn', targetSubmitMs: -1},
   {type: 'oidn', experimental: {engine: 'bad'}}, {type: 'oidn', engine: 'bad'}, {type: 'oidn', dynamicTile: {bad: 1}}
 ])('rejects incompatible OIDN options %j synchronously', options => {
   const {engine} = renderFixture(); const render = new Render(engine, {denoiser: {type: 'jnlm'}}); const before = render.denoiser;

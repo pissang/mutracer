@@ -1,12 +1,10 @@
-import type {OIDNModel, OIDNPriority, OIDNTiling, OIDNEngine, OIDNPrecision, OIDNHDRTransfer, OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls} from './oidn.js';
+import type {OIDNModel, OIDNPriority, OIDNEngine, OIDNPrecision, OIDNHDRTransfer, OIDNDynamicTileSetting, OIDNAuxiliaryModelUrls} from './oidn.js';
 
 /** Loading and execution options shared by both OIDN network sources. */
 interface OIDNSettings {
   /** Override albedo and normal prefilter networks. Default packaged filters for cleanAuxLarge, otherwise undefined. */ auxiliaryModelUrls?: OIDNAuxiliaryModelUrls;
   /** How inference shares the GPU. Defaults to throughput for every-sample renders and responsive otherwise. */
   priority?: OIDNPriority;
-  /** @deprecated Use priority. 'none' requests throughput; other values select responsive. Default undefined. */
-  tiling?: OIDNTiling;
   /** Target GPU time per responsive submission. Default 16 ms. */
   targetSubmitMs?: number;
   /** Experimental execution backend. Default auto (WGSL). */
@@ -35,7 +33,7 @@ export type OIDNFilterOptions = OIDNSettings & (
     model?: never; weightsBaseUrl?: never;
   }
 );
-export const OIDN_OPTION_KEYS = ['model', 'weightsBaseUrl', 'weightsUrl', 'aux', 'hdr', 'hdrTransfer', 'auxiliaryModelUrls', 'engine', 'experimental', 'precision', 'priority', 'tiling', 'targetSubmitMs', 'dynamicTile', 'maxTileSize', 'signal'];
+export const OIDN_OPTION_KEYS = ['model', 'weightsBaseUrl', 'weightsUrl', 'aux', 'hdr', 'hdrTransfer', 'auxiliaryModelUrls', 'engine', 'experimental', 'precision', 'priority', 'targetSubmitMs', 'dynamicTile', 'maxTileSize', 'signal'];
 
 function isURL(value: unknown): value is string | URL {
   return (typeof value === 'string' && value.length > 0) || value instanceof URL;
@@ -47,15 +45,8 @@ export function validateOIDNPriority(priority: OIDNPriority | undefined) {
   }
 }
 
-export function validateOIDNTiling(tiling: OIDNTiling | undefined) {
-  if (tiling === undefined || tiling === 'auto' || tiling === 'none' || tiling === 'tiles') return;
-  if (!tiling || typeof tiling !== 'object' || !Number.isSafeInteger(tiling.tileSize) || tiling.tileSize < 1 ||
-      Object.keys(tiling).some(key => key !== 'tileSize')) throw new Error('Invalid OIDN tiling or tileSize.');
-}
-
 export function validateOIDNOptions(options: OIDNFilterOptions) {
   validateOIDNPriority(options.priority);
-  validateOIDNTiling(options.tiling);
   if (options.targetSubmitMs !== undefined && (!Number.isFinite(options.targetSubmitMs) || options.targetSubmitMs <= 0)) throw new Error('targetSubmitMs must be positive and finite.');
   if (options.experimental !== undefined) {
     const value = options.experimental;
@@ -89,7 +80,6 @@ export function snapshotOIDNOptions<T extends OIDNFilterOptions>(options: T): Re
   if (options.weightsBaseUrl !== undefined) next.weightsBaseUrl = String(options.weightsBaseUrl);
   if (options.weightsUrl !== undefined) next.weightsUrl = String(options.weightsUrl);
   if (options.auxiliaryModelUrls !== undefined) next.auxiliaryModelUrls = Object.freeze({albedo: String(options.auxiliaryModelUrls.albedo), normal: String(options.auxiliaryModelUrls.normal)});
-  if (typeof options.tiling === 'object') next.tiling = Object.freeze({...options.tiling});
   if (options.experimental) next.experimental = Object.freeze({...options.experimental});
   if (typeof options.dynamicTile === 'object') next.dynamicTile = Object.freeze({...options.dynamicTile});
   return Object.freeze(next);
@@ -104,12 +94,8 @@ export function oidnExecutionOptions(options: OIDNSettings) {
   };
 }
 
-export function oidnPriority({priority, tiling}: Pick<OIDNSettings, 'priority' | 'tiling'>): OIDNPriority | undefined {
-  return priority ?? (tiling === undefined ? undefined : tiling === 'none' ? 'throughput' : 'responsive');
-}
-
-export function interactiveOIDNPriority(options: Pick<OIDNFilterOptions, 'model' | 'priority' | 'tiling' | 'maxTileSize'>): OIDNPriority | undefined {
-  return oidnPriority(options) ?? (options.model === 'small' && options.maxTileSize === undefined ? 'throughput' : undefined);
+export function interactiveOIDNPriority(options: Pick<OIDNFilterOptions, 'model' | 'priority' | 'maxTileSize'>): OIDNPriority | undefined {
+  return options.priority ?? (options.model === 'small' && options.maxTileSize === undefined ? 'throughput' : undefined);
 }
 
 export function oidnDenoiserKey(options: Readonly<OIDNFilterOptions>) {
@@ -117,6 +103,6 @@ export function oidnDenoiserKey(options: Readonly<OIDNFilterOptions>) {
     ...(options.weightsUrl === undefined ? {model: options.model ?? 'standard', weightsBaseUrl: options.weightsBaseUrl?.toString()} : {weightsUrl: String(options.weightsUrl), aux: options.aux ?? true, hdr: options.hdr ?? true, hdrTransfer: options.hdrTransfer ?? 'pu'}),
     auxiliaryModelUrls: options.auxiliaryModelUrls && {albedo: String(options.auxiliaryModelUrls.albedo), normal: String(options.auxiliaryModelUrls.normal)},
     ...oidnExecutionOptions(options),
-    priority: oidnPriority(options)
+    priority: options.priority
   });
 }
