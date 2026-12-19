@@ -7,6 +7,7 @@ import {copyFileSync,existsSync,mkdirSync,readFileSync,readdirSync,rmSync,writeF
 import {basename,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {checkArchiveEntries} from './sdk-archive.mjs';
+import {viewerAppName} from './platform.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const args=process.argv.slice(2);
@@ -41,9 +42,9 @@ const input=resolve(work,'input'),staging=resolve(work,'staging'),dist=resolve(w
 // because notarization can take hours.
 for(const directory of [input,staging])rmSync(directory,{recursive:true,force:true});
 for(const directory of [input,staging,dist])mkdirSync(directory,{recursive:true});
-const patterns=['MuTracer-macos-arm64.zip*','MuTracer-SDK-*-macos-arm64.zip*','mutracer-cli-*-darwin-arm64.tar.gz*'];
+const patterns=['MuTracer-Viewer-*-macos-arm64.zip*','MuTracer-SDK-*-macos-arm64.zip*','mutracer-cli-*-darwin-arm64.tar.gz*'];
 if(tag)run('gh',['release','download',tag,'--dir',input,...patterns.flatMap(pattern=>['--pattern',pattern])],{cwd:root});
-else for(const name of readdirSync(from))if(/^(MuTracer-(SDK-.+-)?macos-arm64\.zip|mutracer-cli-.+-darwin-arm64\.tar\.gz)(\.sha256)?$/.test(name))
+else for(const name of readdirSync(from))if(/^(MuTracer-(SDK|Viewer)-.+-macos-arm64\.zip|mutracer-cli-.+-darwin-arm64\.tar\.gz)(\.sha256)?$/.test(name))
   copyFileSync(resolve(from,name),resolve(input,name));
 
 function archive(pattern) {
@@ -88,10 +89,10 @@ function step(pattern,produce) {
 }
 
 // App: sign the bundle, notarize it, staple the ticket, then archive the stapled bundle.
-const appOutput=step(/^MuTracer-macos-arm64\.zip$/,(appArchive,appOutput)=>{
+const appOutput=step(/^MuTracer-Viewer-.+-macos-arm64\.zip$/,(appArchive,appOutput)=>{
 const appDirectory=resolve(staging,'app');
 run('ditto',['-x','-k',appArchive,appDirectory]);
-const app=resolve(appDirectory,'MuTracer.app');
+const app=resolve(appDirectory,viewerAppName('macos-arm64'));
 sign(app);
 const appSubmission=resolve(staging,'MuTracer-notarize.zip');
 run('ditto',['-c','-k','--keepParent',app,appSubmission]);

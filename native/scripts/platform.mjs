@@ -80,3 +80,14 @@ export function viewerPlatform() {
   if (windows && process.arch === 'x64') return 'windows-x64';
   throw new Error(`Unsupported native viewer platform: ${process.platform}/${process.arch}`);
 }
+
+/** Display name of the native viewer app. */
+export const viewerDisplayName = 'MuTracer Viewer';
+/** App bundle on macOS, directory elsewhere; file names outside macOS avoid spaces. */
+export function viewerAppName(platform = viewerPlatform()) {
+  return platform === 'macos-arm64' ? `${viewerDisplayName}.app` : 'MuTracer-Viewer';
+}
+/** Release archive of the native viewer. */
+export function viewerArchiveName(version, platform = viewerPlatform()) {
+  return `MuTracer-Viewer-${version}-${platform}.${platform === 'linux-x64' ? 'tar.gz' : 'zip'}`;
+}

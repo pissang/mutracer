@@ -4,14 +4,15 @@ import {spawnSync} from 'node:child_process';
 import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,readdirSync,existsSync} from 'node:fs';
 import {delimiter,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {executable,nativeTar,viewerPlatform} from './platform.mjs';
+import {executable,nativeTar,viewerAppName,viewerArchiveName,viewerPlatform} from './platform.mjs';
+import {sdkVersion} from './sdk-cmake.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.native-build/viewer'));
 const dist=resolve(process.env.MUTRACER_NATIVE_DIST??resolve(out,'dist'));
 const platform=viewerPlatform(),mac=platform==='macos-arm64';
 const gpuValidation=process.argv.includes('--gpu')||process.env.MUTRACER_NATIVE_GUI_SMOKE==='1';
-const appName=mac?'MuTracer.app':'MuTracer',app=resolve(out,appName);
+const appName=viewerAppName(platform),app=resolve(out,appName);
 function run(command,args,options={}) {
   const result=spawnSync(command,args,{stdio:'inherit',...options});
   if(result.error||result.status!==0)throw result.error??new Error(`${command} failed: ${result.status}`);
@@ -23,7 +24,7 @@ if(mac) {
   if(arch.stdout.trim()!=='arm64')throw new Error('Expected a macOS arm64 app');
 }
 mkdirSync(dist,{recursive:true});
-const name=`MuTracer-${platform}.${platform==='linux-x64'?'tar.gz':'zip'}`,archive=resolve(dist,name);
+const name=viewerArchiveName(sdkVersion(readFileSync(resolve(root,'native/host/Cargo.toml'),'utf8')),platform),archive=resolve(dist,name);
 if(mac)run('ditto',['-c','-k','--sequesterRsrc','--keepParent',app,archive]);
 else run(nativeTar,[platform==='windows-x64'?'-acf':'-czf',archive,'-C',out,appName]);
 writeFileSync(archive+'.sha256',`${createHash('sha256').update(readFileSync(archive)).digest('hex')}  ${name}\n`);

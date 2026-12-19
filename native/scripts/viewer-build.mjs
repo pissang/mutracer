@@ -1,6 +1,6 @@
 import {mkdirSync,copyFileSync,cpSync,writeFileSync,renameSync,readFileSync,rmSync,readdirSync} from 'node:fs';
 import {resolve} from 'node:path';
-import {executable,macosDeploymentTarget,viewerPlatform} from './platform.mjs';
+import {executable,macosDeploymentTarget,viewerAppName,viewerDisplayName,viewerPlatform} from './platform.mjs';
 import {prepareViewerCore,viewerRoot as root} from './viewer-core-build.mjs';
 import {buildWebviewUI} from './webview-ui-build.mjs';
 import {prepareDxc} from './fetch-dxc.mjs';
@@ -13,7 +13,7 @@ const {run,env}=await prepareViewerCore(out,target);
 const assets=buildWebviewUI(root,out,env);
 env.MUTRACER_WEBVIEW_ASSETS=assets;
 run('cargo',['build','--release','--locked','--manifest-path','native/webview-viewer/Cargo.toml',...(process.env.MUTRACER_VIEWER_DLSS==='1'?['--features','dlss-rr']:[])]);
-const app=resolve(out,mac?'MuTracer.app':'MuTracer'),contents=mac?resolve(app,'Contents'):app;
+const app=resolve(out,viewerAppName(platform)),contents=mac?resolve(app,'Contents'):app;
 const bin=mac?resolve(contents,'MacOS'):contents,resources=mac?resolve(contents,'Resources'):contents;
 mkdirSync(bin,{recursive:true});mkdirSync(resources,{recursive:true});
 // Optional NGX components are staged only by dlss-build after this build. A
@@ -59,7 +59,8 @@ if(mac) {
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>mutracer-viewer</string>
 <key>CFBundleIdentifier</key><string>com.meimu.mutracer.native-viewer</string>
-<key>CFBundleName</key><string>MuTracer</string>
+<key>CFBundleName</key><string>${viewerDisplayName}</string>
+<key>CFBundleDisplayName</key><string>${viewerDisplayName}</string>
 <key>CFBundleIconFile</key><string>MuTracer.icns</string>
 <key>CFBundleIconName</key><string>MuTracer</string>
 <key>CFBundlePackageType</key><string>APPL</string>

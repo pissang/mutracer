@@ -3,7 +3,7 @@ use super::*;
 
 pub(crate) fn attributes() -> winit::window::WindowAttributes {
     let mut attributes = Window::default_attributes()
-        .with_title("MuTracer")
+        .with_title("MuTracer Viewer")
         .with_inner_size(LogicalSize::new(1280., 800.))
         .with_min_inner_size(LogicalSize::new(760., 480.));
     #[cfg(target_os = "macos")]
