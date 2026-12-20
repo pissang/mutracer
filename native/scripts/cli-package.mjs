@@ -4,7 +4,7 @@ import {spawnSync} from 'node:child_process';
 import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,writeFileSync} from 'node:fs';
 import {basename,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {archiveName,executable,nativeTar,windows} from './platform.mjs';
+import {archiveName,executable,nativeTar,nativeToolchainEnv,windows} from './platform.mjs';
 import {sdkVersion} from './sdk-cmake.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
@@ -31,7 +31,7 @@ const versions={
 const stale=Object.entries(versions).filter(([,value])=>value!==version);
 if(stale.length)throw Error(`CLI versions must match the SDK version ${version}: ${stale.map(([file,value])=>`${file} has ${value}`).join(', ')}`);
 
-const env={...process.env,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:target};
+const env=nativeToolchainEnv({...process.env,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:target});
 const manifest=['--manifest-path','native/cli/Cargo.toml'];
 run('cargo',['test','--release','--locked',...manifest],{env});
 run('cargo',['build','--release','--locked',...manifest],{env});
