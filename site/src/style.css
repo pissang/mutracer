@@ -175,7 +175,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
   position: fixed; inset: 0; z-index: 30; display: grid; place-items: center;
   border: 2px dashed var(--accent); background: rgb(7 8 10 / 0.55); color: #fff; font-size: 20px; font-weight: 600;
 }
-.drag-veil[hidden] { display: none; }
+.drag-veil[hidden], .btn[hidden] { display: none; }
 .drag-veil p { pointer-events: none; }
 
 /* ---------- Sections ---------- */
@@ -248,6 +248,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
 }
 .features--four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .features--four .badge { display: table; margin: 8px 0 0; }
+.features--four .badge + .badge { margin-top: 6px; }
 .features li { padding: 28px 26px; background: var(--surface); }
 .features h3 { margin: 0 0 8px; font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
 .features p { margin: 0; color: var(--text-2); font-size: 14.5px; }
@@ -256,6 +257,7 @@ code { font-family: var(--mono); font-size: 0.9em; }
   display: inline-block; margin-left: 6px; padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 999px;
   color: var(--text-3); font-size: 11px; font-weight: 550; vertical-align: 3px;
 }
+.badge--accent { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
 
 /* ---------- Get started ---------- */
 .start { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 48px; align-items: center; }

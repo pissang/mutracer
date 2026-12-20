@@ -66,9 +66,9 @@
           </p>
           <div class="hero__actions">
             <a class="btn btn--primary btn--lg" href="./viewer/">Open the viewer</a>
-            <a class="btn btn--lg" href="https://github.com/pissang/mutracer/releases?q=native-v&amp;expanded=true" target="_blank" rel="noopener noreferrer" title="macOS arm64 · Linux x64">
+            <a class="btn btn--lg" id="download-app" hidden>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14" /></svg>
-              Download desktop app
+              <span id="download-app-label"></span>
             </a>
             <div class="install">
               <code><span aria-hidden="true">$</span> <span id="install-command">npm install @meimu/mutracer</span></code>
@@ -110,7 +110,7 @@
       <section class="section wrap" id="platforms" aria-labelledby="platforms-title">
         <div class="section__head">
           <h2 id="platforms-title">Same API, consistent output</h2>
-          <p>One renderer for the browser and native applications. Native renders are validated against browser reference images.</p>
+          <p>Native renders are validated against browser reference images.</p>
         </div>
         <ul class="features features--four">
           <li>
@@ -118,11 +118,11 @@
             <p>npm package with Three.js scene sync.</p>
           </li>
           <li>
-            <h3>Native viewer <span class="badge">macOS · Linux</span></h3>
-            <p>The web viewer as a desktop app. <a class="link" href="https://github.com/pissang/mutracer/releases" target="_blank" rel="noopener noreferrer">Download →</a></p>
+            <h3>Native viewer <span class="badge">macOS · Linux</span> <span class="badge badge--accent">Hardware ray tracing</span></h3>
+            <p>The web viewer as a desktop app.</p>
           </li>
           <li>
-            <h3>Native SDK <span class="badge">Rust · C</span></h3>
+            <h3>Native SDK <span class="badge">Rust · C</span> <span class="badge badge--accent">Hardware ray tracing</span></h3>
             <p>The same <code>Engine</code>, <code>Render</code> and <code>Display</code> API in Rust and C.</p>
           </li>
           <li>

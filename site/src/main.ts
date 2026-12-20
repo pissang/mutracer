@@ -4,6 +4,23 @@ import {
 import { MODEL_PRESETS } from '../../viewer/src/engine/presets';
 import './style.css';
 
+declare const __NATIVE_VIEWER_DOWNLOADS__: { macos: string; linux: string };
+
+// Release packages exist for macOS arm64 and Linux x64 only; other systems get no button.
+const downloadApp = document.getElementById('download-app') as HTMLAnchorElement;
+const os = ((navigator as Navigator & { userAgentData?: { platform: string } }).userAgentData?.platform
+  ?? navigator.platform).toLowerCase();
+// iPadOS reports a Mac platform but has touch points.
+const download = /android|iphone|ipad/i.test(navigator.userAgent) ? undefined
+  : os.startsWith('mac') && navigator.maxTouchPoints <= 1 ? { href: __NATIVE_VIEWER_DOWNLOADS__.macos, label: 'Download for macOS' }
+    : os.startsWith('linux') ? { href: __NATIVE_VIEWER_DOWNLOADS__.linux, label: 'Download for Linux' }
+      : undefined;
+if (download) {
+  downloadApp.href = download.href;
+  document.getElementById('download-app-label')!.textContent = download.label;
+  downloadApp.hidden = false;
+}
+
 const copyInstall = document.getElementById('copy-install') as HTMLButtonElement;
 const installCommand = document.getElementById('install-command')!;
 const copyStatus = document.getElementById('copy-install-status')!;
