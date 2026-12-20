@@ -64,7 +64,7 @@ To render jobs on RunPod without keeping a pod running, use the
 ## Install a release package
 
 Native GitHub Releases (`native-v*` tags) carry the standalone archive and the
-Python wheel for macOS arm64 and Linux x64. The archive contains the executable
+Python wheel for macOS arm64, Linux x64 and Windows x64. The archive contains the executable
 and sample shots. Install the wheel with `python -m pip install PATH.whl` to get
 the `mutracer` executable and Python API. `mutracer-node` is not published yet:
 [package the CLI locally](../CONTRIBUTING.md#video-cli-packages) and install

@@ -65,9 +65,9 @@ applications.
 | Runtime | Platforms | Get it |
 | --- | --- | --- |
 | Browser library | WebGPU, WebGL 2 | `npm install @meimu/mutracer` |
-| [Native viewer](./native/webview-viewer/README.md) | macOS arm64 (Metal), Linux x64 (Vulkan) | [Native releases](https://github.com/pissang/mutracer/releases) |
-| [Video CLI](./native/cli/README.md) | macOS, Linux, [GPU container](./native/cli/README.md#run-in-a-linux-gpu-container) | Native releases, `ghcr.io/pissang/mutracer-cli` |
-| [Native SDK](./native/README.md) (Rust, C) | Metal, Vulkan, DirectX 12 | Native releases; build from source on Windows |
+| [Native viewer](./native/webview-viewer/README.md) | macOS arm64 (Metal), Linux x64 (Vulkan), Windows x64 (DirectX 12) | [Native releases](https://github.com/pissang/mutracer/releases) |
+| [Video CLI](./native/cli/README.md) | macOS, Linux, Windows, [GPU container](./native/cli/README.md#run-in-a-linux-gpu-container) | Native releases, `ghcr.io/pissang/mutracer-cli` |
+| [Native SDK](./native/README.md) (Rust, C) | Metal, Vulkan, DirectX 12 | Native releases |
 
 The native SDK is experimental and implements a subset of the browser API. See
 [platform status](./native/README.md#platforms).
@@ -84,7 +84,7 @@ The native SDK is experimental and implements a subset of the browser API. See
 
 ## New in 0.5
 
-- **Native viewer and video CLI** for macOS arm64 and Linux x64. See [platforms](#platforms).
+- **Native viewer and video CLI** for macOS arm64, Linux x64 and Windows x64. See [platforms](#platforms).
 - **Temporal denoising**: [`TemporalDenoiser`](./docs/temporal-denoising.md) from
   `@meimu/mutracer/temporal` stabilizes WebGPU animations and interactive previews.
 - **Radiance cache**: [`radianceCache`](./docs/progressive-rendering.md#reuse-indirect-lighting)

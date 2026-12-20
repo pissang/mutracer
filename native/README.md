@@ -12,7 +12,7 @@ C ABI can change between versions.
 | --- | --- | --- |
 | macOS arm64 (14.0+) | Metal | Supported; GPU rendering verified |
 | Linux x64 | Vulkan | Supported; hardware-specific behavior and performance unverified |
-| Windows x64 | DX12 or Vulkan | Build from source; no release packages yet. Some images differ from the browser reference |
+| Windows x64 | DX12 or Vulkan | Release packages; GPU rendering unverified. Some images differ from the browser reference |
 
 [Built-in denoising](docs/denoising.md) supports oidn-webgpu on the rendering GPU
 and optional OIDN with a caller-supplied runtime.
@@ -22,7 +22,7 @@ and optional OIDN with a caller-supplied runtime.
 MuTracer Viewer is the web viewer as a desktop app, with model, MaterialX,
 environment, animation and export controls. Download it from the
 [native releases](https://github.com/pissang/mutracer/releases?q=native-v&expanded=true)
-for macOS arm64 and Linux x64, or build it with `npm run native:viewer`. See
+for macOS arm64, Linux x64 and Windows x64, or build it with `npm run native:viewer`. See
 [installation, usage and limits](webview-viewer/README.md).
 
 ## Native video CLI
@@ -52,7 +52,7 @@ and lifetime. The guides cover workflows and behavior across calls.
 
 ### Precompiled C SDK
 
-Download `MuTracer-SDK-VERSION-PLATFORM` for macOS arm64 or Linux x64 from the
+Download `MuTracer-SDK-VERSION-PLATFORM` for macOS arm64, Linux x64 or Windows x64 from the
 [native releases](https://github.com/pissang/mutracer/releases?q=native-v&expanded=true).
 Extract the archive, then set
 `CMAKE_PREFIX_PATH` to its root. You need CMake 3.20+ and a C compiler; Node,

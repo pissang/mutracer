@@ -273,9 +273,8 @@ build the SDK and viewer for the selected platforms.
   including failed runs.
 - Manual dispatch builds all three platforms by default (`release`);
   `native_platform` selects one for diagnosis and never publishes a release.
-  A Windows failure does not fail the native job or block a release.
 - Pushing a `native-v*` tag (for example `native-v0.1.0`) runs the same checks
-  and, after the Web checks and the macOS and Linux native jobs pass, publishes
+  and, after the Web checks and the macOS, Linux and Windows native jobs pass, publishes
   their app, SDK, video CLI archive and wheel, separate symbol archives and
   checksums to that tag's GitHub Release. Tags with a suffix such as `-rc.1` create prereleases. Native
   releases never become the repository's latest release, and rerunning a tag

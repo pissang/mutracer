@@ -15,7 +15,8 @@ export default defineConfig({
   define: {
     __NATIVE_VIEWER_DOWNLOADS__: JSON.stringify({
       macos: `${nativeRelease}/${viewerArchiveName(nativeVersion, 'macos-arm64')}`,
-      linux: `${nativeRelease}/${viewerArchiveName(nativeVersion, 'linux-x64')}`
+      linux: `${nativeRelease}/${viewerArchiveName(nativeVersion, 'linux-x64')}`,
+      windows: `${nativeRelease}/${viewerArchiveName(nativeVersion, 'windows-x64')}`
     })
   },
   server: {

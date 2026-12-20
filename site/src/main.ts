@@ -4,9 +4,9 @@ import {
 import { MODEL_PRESETS } from '../../viewer/src/engine/presets';
 import './style.css';
 
-declare const __NATIVE_VIEWER_DOWNLOADS__: { macos: string; linux: string };
+declare const __NATIVE_VIEWER_DOWNLOADS__: { macos: string; linux: string; windows: string };
 
-// Release packages exist for macOS arm64 and Linux x64 only; other systems get no button.
+// Release packages exist for macOS arm64, Linux x64 and Windows x64; other systems get no button.
 const downloadApp = document.getElementById('download-app') as HTMLAnchorElement;
 const os = ((navigator as Navigator & { userAgentData?: { platform: string } }).userAgentData?.platform
   ?? navigator.platform).toLowerCase();
@@ -14,7 +14,8 @@ const os = ((navigator as Navigator & { userAgentData?: { platform: string } }).
 const download = /android|iphone|ipad/i.test(navigator.userAgent) ? undefined
   : os.startsWith('mac') && navigator.maxTouchPoints <= 1 ? { href: __NATIVE_VIEWER_DOWNLOADS__.macos, label: 'Download for macOS' }
     : os.startsWith('linux') ? { href: __NATIVE_VIEWER_DOWNLOADS__.linux, label: 'Download for Linux' }
-      : undefined;
+      : os.startsWith('win') ? { href: __NATIVE_VIEWER_DOWNLOADS__.windows, label: 'Download for Windows' }
+        : undefined;
 if (download) {
   downloadApp.href = download.href;
   document.getElementById('download-app-label')!.textContent = download.label;

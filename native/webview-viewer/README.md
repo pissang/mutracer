@@ -12,11 +12,15 @@ Download the archive for your platform from the
 | --- | --- | --- |
 | macOS arm64 | `MuTracer-Viewer-VERSION-macos-arm64.zip` | macOS 14.0 or later |
 | Linux x64 | `MuTracer-Viewer-VERSION-linux-x64.tar.gz` | Vulkan driver, GTK 3 and WebKitGTK 4.1 (2.40 or later) |
+| Windows x64 | `MuTracer-Viewer-VERSION-windows-x64.zip` | DirectX 12 or Vulkan driver, Microsoft WebView2 Runtime |
 
 On macOS, unzip the archive and move **MuTracer Viewer** to Applications. The
 app is signed and notarized. On Linux, extract the archive and run
 `MuTracer-Viewer/mutracer-viewer`; on Debian and Ubuntu, install the
 libraries with `sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 libvulkan1`.
+On Windows, extract the archive and run `MuTracer-Viewer\mutracer-viewer.exe`.
+The executable is not code-signed, so SmartScreen may ask you to confirm the
+first launch.
 Each archive has a `.sha256` checksum beside it.
 
 ## Use the viewer
