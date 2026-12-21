@@ -70,6 +70,19 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/marble-works"
   },
   {
+    "id": "olive-house",
+    "name": "Olive House",
+    "kind": "scene",
+    "tags": ["Glass", "Indirect light", "Textures", "Animated", "Controls"],
+    "url": "olive-house/olive-house.mjs",
+    "webOnly": true,
+    "format": "sketch",
+    "thumbnail": "olive-house/thumbnail.webp",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/olive-house"
+  },
+  {
     "id": "solstice",
     "name": "Solstice",
     "kind": "scene",
