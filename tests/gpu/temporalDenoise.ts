@@ -12,6 +12,7 @@ import {TemporalPostGPU} from '../../src/renderer/WGPUTemporalPost';
 import {THREESync, fromTHREECamera} from '../../src/three';
 import {exerciseStability} from './temporalStability';
 import {exerciseTemporalSpatial} from './temporalSpatial';
+import {exerciseAnalyticReflection} from './temporalAnalyticReflection';
 import {exerciseTransmission} from './temporalTransmission';
 import {runPreviewTaaTests} from './previewTaa';
 import displayOrder from '../fixtures/display-order.json';
@@ -362,10 +363,11 @@ async function run() {
     const offlineCounts = await exerciseOfflineSampleWeights(device);
     const retainedBaseSamples = await exerciseRetainedBaseSamples(engine);
     const forwardSeed = await exerciseForwardMotionSeed(device);
+    const analyticReflection = await exerciseAnalyticReflection(engine, device);
     const reflectionMotion = await exerciseReflectionMotion(engine, device);
     await device.queue.onSubmittedWorkDone();
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
-    return {identity: true, historyCap, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, uncapturedErrors: uncaptured.length, plan: temporal.plan};
+    return {identity: true, historyCap, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, analyticReflection, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
 }
 

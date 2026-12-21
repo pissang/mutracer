@@ -1,9 +1,11 @@
-import {reflectionEndpointEligibleBit} from '../temporalReflectionLayout.js';
+import {analyticHitInSegmentWgsl} from './chunks/analyticHits.wgsl.js';
+import {reflectionBackgroundWGSL, reflectionEndpointEligibleBit} from '../temporalReflectionLayout.js';
 
 // Center-ray records for the offline window. The previous rigid transforms and
 // stable identities come from the same AOV metadata as surface motion.
 export function aovReflectionWgsl(hasCoatNormals: boolean, endpointEligibility = false) {
   return /* wgsl */ `
+${reflectionBackgroundWGSL}
 // Tangent-plane image construction from MuTracer's DLSS integration (ec0f0c3c).
 fn reflectionImage(point: vec3f, normal: vec3f, endpoint: vec3f) -> vec3f {
   return endpoint - 2.0 * dot(endpoint - point, normal) * normal;
@@ -41,12 +43,30 @@ ${hasCoatNormals ? `  if (material.coatNormalEnabled) { n = normalize(mix(n, coa
   var bounce: Ray;
   initRay(&bounce, offsetSurfaceRay(si.position, face, direction, ray.o), direction);
   var hit: SurfaceInteraction; var reflectedMaterial: OpenPbrResolvedMaterial;
-  let finiteHit = aovSurface(bounce, &hit, &reflectedMaterial);
+  let surfaceHit = aovSurface(bounce, &hit, &reflectedMaterial);
+  // Analytic emitters are outside the mesh BVH. The single motion record
+  // follows the nearest visible emitter on the reflected segment.
+  var limit = select(INF, hit.rayT, surfaceHit);
+  var lightIndex = REFLECTION_BACKGROUND;
+  var lightSample: LightSampleRec;
+  for (var i = 0; i < rtUniform.lightsCount; i++) {
+    let d = intersectLight(bounce, analyticLights[i], &lightSample);
+    if (${analyticHitInSegmentWgsl('d', 'bounce', 'limit')}) {
+      limit = d;
+      lightIndex = u32(i);
+    }
+  }
   var endpoint = vec4f(direction, 0.0);
   var priorEndpoint = endpoint;
   var distanceToHit = -1.0;
   var endpointValid = true;
-  if (finiteHit) {
+  if (lightIndex != REFLECTION_BACKGROUND) {
+    // Lights have no previous rigid transform. Use the world-space hit.
+    record.identity = vec4u(REFLECTION_BACKGROUND, lightIndex, 0u, record.identity.w);
+    endpoint = vec4f(bounce.o + limit * direction, 1.0);
+    priorEndpoint = endpoint;
+    distanceToHit = distance(si.position, endpoint.xyz);
+  } else if (surfaceHit) {
     let offset = 52u + u32(hit.instanceIndex) * 24u;
     distanceToHit = distance(si.position, hit.position);
     record.identity = vec4u(aovScene[offset], aovScene[offset+1u], 0u, record.identity.w);
@@ -60,7 +80,7 @@ ${endpointEligibility ? `    let endpointCoat = clamp(reflectedMaterial.coatWeig
 ` : ''}    endpointValid = aovScene[offset+2u] != 0u && aovScene[offset+3u] == 0u;
     if (endpointValid) { priorEndpoint = aovMatrix(offset+4u) * endpoint; }
   } else {
-    record.identity = vec4u(vec2u(0xffffffffu), 0u, record.identity.w);
+    record.identity = vec4u(vec2u(REFLECTION_BACKGROUND), 0u, record.identity.w);
   }
   record.identity.z = bitcast<u32>(distanceToHit);
   // Record the current endpoint at cuts as well, for forward inversion.
@@ -72,7 +92,7 @@ ${endpointEligibility ? `    let endpointCoat = clamp(reflectedMaterial.coatWeig
   let previousNormal = reflectionNormal(transform, n);
   let vp = aovMatrix(0u);
   let image = select(reflect(priorEndpoint.xyz, previousNormal),
-    reflectionImage(previousPoint, previousNormal, priorEndpoint.xyz), finiteHit);
+    reflectionImage(previousPoint, previousNormal, priorEndpoint.xyz), endpoint.w == 1.0);
   let previous = vp * vec4f(image, endpoint.w);
   let surface = vp * vec4f(previousPoint, 1.0);
   if (!(previous.w > 1e-6 && surface.w > 1e-6)) { return record; }

@@ -1,3 +1,9 @@
+import {AOV_BACKGROUND_ID} from '../scene/aovId.js';
+
+// Mesh IDs exclude the background ID. Its second word distinguishes the
+// environment (all ones) from the scene's analytic light slots.
+export const reflectionBackgroundWGSL = `const REFLECTION_BACKGROUND = ${AOV_BACKGROUND_ID}u;`;
+
 // The transient center record uses the sign of its nonnegative half-float
 // roughness to carry eligibility. Capture removes it before decoding the lobes.
 export const reflectionEndpointEligibleBit = '0x8000u';

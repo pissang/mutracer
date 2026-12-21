@@ -26,13 +26,18 @@ running OIDN and post stabilization once.
 
 ## Capture and motion
 
-A pinhole center ray identifies the primary surface. One more ray finds the
-first reflected endpoint along the resolved shading normal, including coat
-influence. The virtual image mirrors the endpoint about the reflector's
-tangent plane. The construction also handles a direction at infinity.
-The reflector and endpoint use their own previous rigid transforms before
-projection, so a moving reflected object can have motion with a static
-camera. A cut or deformation invalidates the corresponding rigid motion.
+A pinhole center ray identifies the primary surface. A second ray reflects
+about the shading normal, including coat influence. Its endpoint is the
+nearest visible hit on a mesh or analytic light. A ray that misses both
+uses a direction at infinity.
+
+The virtual image mirrors the endpoint about the reflector's tangent plane.
+The reflector and a reflected mesh use their own previous rigid transforms,
+so a moving reflected object can have motion with a static camera. A cut or
+deformation invalidates the corresponding rigid motion. Analytic lights use
+their scene slot for identity and the current world-space hit for projection.
+This accounts for camera and reflector motion, but cannot track a light's
+own motion or separate overlapping emitters in one reflection.
 
 The capture also projects the corresponding surface point. The difference
 between that motion and the tangent-plane image motion is optical
@@ -53,8 +58,12 @@ Each step checks reflector and endpoint identity and endpoint distance.
 The landing also checks reflector depth and normal, circle of confusion,
 hit coverage and 2×2 footprint. Coincident surface and virtual landings can
 pass these checks, including stationary regions in a shot with a moving
-reflected object. Real endpoint disocclusions and mirror boundaries can
-still interrupt the optical chain.
+reflected object. Disocclusions and mirror boundaries can interrupt the chain.
+
+A center ray can miss an analytic light while other samples in the pixel
+see its edge. For mesh and environment endpoints, the window compares the
+four immediate neighbors on the same reflector. It rejects the virtual tap
+if a neighbor sees a different analytic light or sees one in only one frame.
 
 The surface residual and the reflected surface-motion tap use the same
 [roughness-dependent surface window](./temporal-denoising.md#pipeline) as

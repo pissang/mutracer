@@ -1,3 +1,8 @@
+// Beauty and reflection motion use the same segment bounds.
+export function analyticHitInSegmentWgsl(distance: string, ray: string, maximum: string) {
+  return `${distance} != INF && ${distance} > ${ray}.tMin && ${distance} <= ${maximum}`;
+}
+
 export function analyticHitsWgsl(caustics: boolean) {
   return /* wgsl */ `
 fn accumulateAnalyticHits(path: ptr<function, Path>, channel: i32, maximum: f32) {
@@ -9,7 +14,7 @@ fn accumulateAnalyticHits(path: ptr<function, Path>, channel: i32, maximum: f32)
     let light: Light = analyticLights[i];
     let d = intersectLight(emitter, light, &lightSample);
     lightSample.pdf *= light.selectionPmf;
-    if (d != INF && d > emitter.tMin && d <= maximum) {
+    if (${analyticHitInSegmentWgsl('d', 'emitter', 'maximum')}) {
       let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
       if (SPECTRAL) {
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, channel);

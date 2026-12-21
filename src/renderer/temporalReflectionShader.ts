@@ -1,4 +1,4 @@
-import {reflectionEndpointBitmapWGSL, reflectionEndpointEligibleBit, reflectionEndpointShrinkSamples} from './temporalReflectionLayout.js';
+import {reflectionBackgroundWGSL, reflectionEndpointBitmapWGSL, reflectionEndpointEligibleBit, reflectionEndpointShrinkSamples} from './temporalReflectionLayout.js';
 
 // Shared by reflection accumulation and post-denoise highlight support.
 // The caller supplies the history textures, camera ring and material identity check.
@@ -265,6 +265,8 @@ export function reflectionWindowWGSL(binding: number, sampleTiles = false, diagn
 @group(0) @binding(${binding + 1}) var endpoints: texture_2d_array<u32>;
 @group(0) @binding(${binding + 2}) var<storage, read_write> reflectedTotal: array<vec4f>;
 const OPTICAL_SILHOUETTE = 14.;
+${reflectionBackgroundWGSL}
+const REFLECTION_NEIGHBORS = array<vec2i, 4>(vec2i(-1,0),vec2i(1,0),vec2i(0,-1),vec2i(0,1));
 ${virtualReflectionMotionWGSL}
 ${endpointEligibilityBinding === undefined ? '' : /* wgsl */ `
 @group(0) @binding(${endpointEligibilityBinding}) var<storage, read> endpointEligibilityBits: array<u32>;
@@ -288,9 +290,8 @@ fn reflectedSurfaceRgb(at: vec2i, surfaceRgb: vec3f) -> vec3f {
 // Near an optical silhouette the center reflection and jittered rays can
 // land on different objects even when the virtual center maps correctly.
 fn endpointInterior(at: vec2i, slot: u32, id: vec3u, revision: u32, record: vec4u) -> bool {
-  let offsets = array<vec2i, 4>(vec2i(-1, 0), vec2i(1, 0), vec2i(0, -1), vec2i(0, 1));
   for (var i = 0u; i < 4u; i++) {
-    let q = at+offsets[i];
+    let q = at+REFLECTION_NEIGHBORS[i];
     if (any(q < vec2i(0)) || any(q >= vec2i(p.size)) || !sameMaterial(q,slot,id,revision)) { return false; }
     let old = endpoint(q,slot);
     if (any(old.xy != record.xy) || reflectionAgreement(record,old) < .6) { return false; }
@@ -321,6 +322,21 @@ fn countReflectionTap(index: u32, reason: u32) {
   reflectedTotal[offset] = bitcast<vec4f>(bins);
 }
 
+fn isLightEndpoint(key: vec2u) -> bool {
+  return key.x == REFLECTION_BACKGROUND && key.y != REFLECTION_BACKGROUND;
+}
+
+// The center ray can just miss an emitter while jittered samples or the
+// glossy lobe still see it. Its edge moves independently of the endpoint
+// behind it. Compare the adjacent light coverage on the same reflector.
+fn adjacentLight(at: vec2i, slot: u32, offset: vec2i) -> u32 {
+  let q = at + offset;
+  if (any(q < vec2i(0)) || any(q >= vec2i(p.size))) { return REFLECTION_BACKGROUND; }
+  let key = endpoint(q,slot).xy;
+  if (!isLightEndpoint(key) || any(ident(q,slot) != ident(at,slot))) { return REFLECTION_BACKGROUND; }
+  return key.y;
+}
+
 fn virtualWeight(x: vec2i, landing: vec4f, surfaceDepth: f32, record: vec4u) -> vec2f {
   if (landing.z <= 0.) { return vec2f(0,landing.w); }
   let nearest = vec2i(floor(landing.xy+0.5));
@@ -342,6 +358,14 @@ fn virtualWeight(x: vec2i, landing: vec4f, surfaceDepth: f32, record: vec4u) -> 
   let coverage = smoothstep(.94,1.,min(hitCoverage(x,p.current),hitCoverage(nearest,p.source)));
   let footprint = footprintWeight(x,landing.xy,nearest,oldPos.w);
   if (coverage <= 0. || footprint <= 0.) { return vec2f(0,13); }
+  if (!isLightEndpoint(record.xy)) {
+    for (var i = 0u; i < 4u; i++) {
+      let offset = REFLECTION_NEIGHBORS[i];
+      if (adjacentLight(x,p.current,offset) != adjacentLight(nearest,p.source,offset)) {
+        return vec2f(0,13);
+      }
+    }
+  }
   return vec2f(min(landing.z,modelTrust(reflectionModel(nearest,p.source))) * normalWeight * coverage * footprint,0);
 }
 
