@@ -52,6 +52,7 @@ export async function launchChrome() {
   const logFd=process.env.MUTRACER_CHROME_LOG?openSync(process.env.MUTRACER_CHROME_LOG,'a'):undefined;
   const child = spawn(executable, [...(logFd!==undefined?['--enable-logging=stderr']:[]),'--user-data-dir=' + profile, '--remote-debugging-port=0',
     '--remote-allow-origins=*', '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling',
+    ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
     '--js-flags=--expose-gc', '--headless=new', 'about:blank'], {stdio:logFd!==undefined?['ignore','ignore',logFd]:'ignore'});
   if(logFd!==undefined)closeSync(logFd);
   let launchError;
