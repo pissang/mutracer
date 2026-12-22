@@ -1,11 +1,14 @@
 import {oidnMotionFlag} from './temporalForwardMotionShader.js';
 import {reuseShift, reuseScale} from './temporalLightingShader.js';
+import type {createTemporalExchange} from './WGPUTemporalExchange.js';
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
 import {previewAtrousBankBytes} from './previewAtrousShader.js';
 import {createInteractiveWindowWGSL, createMixedWindowWGSL, type InteractiveWindowOptions} from './temporalWindowShader.js';
 import type {OfflineSampleTiles} from './OfflineAdaptiveSampling.js';
 export {directGeometryWGSL, directWindowWGSL} from './temporalWindowShader.js';
 export class DirectWindowGPU {
+  private exchange?: Awaited<ReturnType<typeof createTemporalExchange>>;
+
   readonly rejects: GPUBuffer;
   readonly total: GPUBuffer;
   readonly output: GPUBuffer;
@@ -91,6 +94,21 @@ export class DirectWindowGPU {
     const device = this.history.device;
     const module = device.createShaderModule({label: 'Direct temporal window', code});
     return device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
+  }
+
+  async enableOIDNExchange() {
+    // Sample-weighted windows can have weight > 1 without a single history tap.
+    if (this.sampleTileSize) return;
+    const {createTemporalExchange} = await import('./WGPUTemporalExchange.js');
+    this.exchange = await createTemporalExchange(this.history, this.params, this.total, this.reflectionSum);
+  }
+
+  prepareOIDNColor(frame: number, neighbors: readonly number[], color: GPUBuffer, scratch: GPUBuffer) {
+    const exchange = this.exchange;
+    if (!exchange || !neighbors.length) return;
+    // Packing and the accumulated-frame copy have already consumed output.
+    // Only this temporary holds moments. Recursive history lives in its own banks.
+    return (albedo: GPUBuffer, normal: GPUBuffer) => exchange(frame, neighbors, color, scratch, this.output, albedo, normal);
   }
 
   async enableEndpointEligibility() {

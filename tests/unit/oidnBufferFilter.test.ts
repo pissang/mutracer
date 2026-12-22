@@ -3,6 +3,7 @@ import Render from '../../src/Render';
 import {createOIDNFilter, type OIDNFilterInput, type OIDNFilterOptions} from '../../src/oidn';
 import schedule from '../fixtures/display-schedule.json';
 import {interactiveOIDNPriority} from '../../src/oidnOptions';
+import {createBufferFilter} from '../../src/renderer/oidnBufferFilter';
 import {loadOIDNNetwork, type OIDNDenoiser} from '../../src/renderer/oidnNetwork';
 import {renderFixture} from '../helpers/renderPipeline';
 import {runTemporalCustomDenoise} from '../../src/temporal/custom';
@@ -37,6 +38,32 @@ function fixture() {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
+
+it.each([true, false])('prepares temporal color once before inference with aux=%s', async aux => {
+  const {engine, network, finish} = fixture();
+  const filter = await createBufferFilter(engine, {weightsUrl: '/custom', aux});
+  const frame = input();
+  const prepare = vi.fn();
+  try {
+    const task = filter.denoise(frame, {}, prepare);
+    await tick();
+    expect(prepare.mock.calls[0][0]).toBe(frame.albedo);
+    expect(prepare.mock.calls[0][1]).toBe(frame.normal);
+    expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(network.denoise.mock.invocationCallOrder[0]);
+    const [inputs] = network.denoise.mock.calls[0];
+    expect(inputs.color.data).toBe(frame.color);
+    expect(inputs.albedo?.data).toBe(aux ? frame.albedo : undefined);
+    expect(inputs.normal?.data).toBe(aux ? frame.normal : undefined);
+    finish(); await task;
+    const next = filter.denoise(input());
+    await tick();
+    expect(prepare).toHaveBeenCalledTimes(1);
+    finish(); await next;
+  } finally {
+    filter.dispose();
+    engine.dispose();
+  }
+});
 
 it.each(schedule.interactiveTemporalOidn)('uses the expected tile policy for $name', async row => {
   const {engine, network, finish} = fixture();

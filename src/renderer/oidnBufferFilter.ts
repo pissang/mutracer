@@ -1,5 +1,5 @@
 import type Engine from '../Engine.js';
-import type {OIDNFilter, OIDNFilterInput} from '../oidn.js';
+import type {OIDNFilter, OIDNFilterCallOptions, OIDNFilterInput} from '../oidn.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, validateOIDNPriority, type OIDNFilterOptions} from '../oidnOptions.js';
 import type {OIDNWeb} from './denoiser.js';
 import {acquireOIDN, type OwnedDenoiser} from './ownedDenoiser.js';
@@ -55,7 +55,13 @@ async function prefilter(
   return {albedo: albedoDecode.getOutput('albedo'), normal: normalSanitize.getOutput('normal')};
 }
 
-export async function createBufferFilter(engine: Engine, options: OIDNFilterOptions): Promise<OIDNFilter> {
+/** Internal temporal preparation runs inside the same lease as both guide filters and the main network. */
+export interface BufferFilter extends OIDNFilter {
+  denoise(input: OIDNFilterInput, options?: OIDNFilterCallOptions,
+    prepareColor?: (albedo: GPUBuffer, normal: GPUBuffer) => void): Promise<void>;
+}
+
+export async function createBufferFilter(engine: Engine, options: OIDNFilterOptions): Promise<BufferFilter> {
   if (!options || typeof options !== 'object') throw new Error('OIDN options must be an object.');
   for (const key of Object.keys(options)) if (!OIDN_OPTION_KEYS.includes(key)) throw new Error(`Unknown OIDN filter option ${key}.`);
   validateOIDNOptions(options);
@@ -97,7 +103,7 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
   }
 
   return {
-    async denoise(input, {signal, priority} = {}) {
+    async denoise(input, {signal, priority} = {}, prepareColor) {
       validateOIDNPriority(priority);
       const callPriority = priority ?? settings.priority;
       const cancellation = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;
@@ -130,6 +136,7 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
           const guides = needsGuides && network.auxiliaryDenoisers
             ? await prefilter(engine, device, network.auxiliaryDenoisers, size, data.albedo!, data.normal!, runOptions)
             : data;
+          if (guides.albedo && guides.normal) prepareColor?.(guides.albedo, guides.normal);
           const {output: filtered} = await network.denoise({color: {data: color, ...size},
             albedo: needsGuides && guides.albedo ? {data: guides.albedo, ...size} : undefined,
             normal: needsGuides && guides.normal ? {data: guides.normal, ...size} : undefined}, runOptions);
