@@ -138,6 +138,11 @@ export function stabilityCamera(projection: ArrayLike<number>, view: Float32Arra
 
 export const stabilitySlots = (radius: number) => radius * 2 + 1;
 export const tapBytes = 80; // reprojection matrix and four scalar parameters
+// The other four F2 planes borrow dead post scratch. These three survive
+// between frames and are the only additional full-size GPU allocations.
+export const adaptivePlanes = ['residual', 'center', 'left'] as const;
+export const adaptiveParamsBytes = 32;
+
 export function stabilityBytes(pixels: number, radius: number, meshes: number, pendingBytes: number) {
   // Two half-float images and one integer key per slot, the pending bytes of
   // each frame waiting for future taps and one resolve scratch image.

@@ -93,3 +93,12 @@ export function retainedSource(inputs: PresentationInputs, samples: number, sett
   return {samples, settings, retained: inputs.color, inputs: () => inputs, bytes: inputs.color.size * 3,
     release: () => { for (const buffer of Object.values(inputs)) buffer.destroy(); }};
 }
+
+export function copyBuffer(device: GPUDevice, source: GPUBuffer, bytes: number, label: string) {
+  const target = device.createBuffer({label, size: bytes,
+    usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+  const encoder = device.createCommandEncoder({label});
+  encoder.copyBufferToBuffer(source, 0, target, 0, bytes);
+  device.queue.submit([encoder.finish()]);
+  return target;
+}

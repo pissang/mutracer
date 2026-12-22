@@ -81,6 +81,12 @@ export class TemporalPostGPU {
     }
   }
 
+  // Once store() has captured the protected image, the next post filter
+  // initializes these planes before reading them. Never lend ring storage.
+  stabilityScratch(): [GPUBuffer, GPUBuffer, GPUBuffer, GPUBuffer] {
+    return [this.map, this.reverseMap, this.total, this.output];
+  }
+
   memory() {
     return {total: [...this.resources.values() as Iterable<number>].reduce((sum, bytes) => sum + bytes, 0)};
   }

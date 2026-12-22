@@ -1,7 +1,10 @@
+import type {NormalizedTemporalOptions} from '../temporal/options.js';
+import type {TemporalAdaptiveF2GPU} from './WGPUTemporalAdaptiveF2.js';
 import {mat4} from '../math.js';
 import type {Scene} from '../scene/Scene.js';
 import {LightPath, StationarySurfaces, stabilityCamera, stabilitySlots, tapBytes} from '../temporal/stability.js';
-import {captureStability, gatherStability, resolveStability} from './temporalStabilityShader.js';
+import {horizontalF2, verticalF2} from './temporalF2.js';
+import {createCaptureStability, gatherStability, resolveStability} from './temporalStabilityShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
 
@@ -19,18 +22,24 @@ export class TemporalStabilityGPU {
   private scratch: GPUBuffer;
   private sampler: GPUSampler;
 
-  static async create(history: TemporalHistoryGPU, radius: number) {
+  static async create(history: TemporalHistoryGPU, radius: number, f2: NormalizedTemporalOptions['f2'],
+    scratch: [GPUBuffer, GPUBuffer, GPUBuffer, GPUBuffer]) {
     const device = history.device;
     async function compile(label: string, code: string) {
       const module = device.createShaderModule({label, code});
       return device.createComputePipelineAsync({label, layout: 'auto', compute: {module, entryPoint: 'main'}});
     }
-    return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', captureStability),
-      await compile('Static surface reconstruction', gatherStability), await compile('Static detail resolve', resolveStability));
+    // Avoid generating or compiling the experimental shaders on the regular path.
+    const adaptive = f2 === 'adaptive' ? (await import('./WGPUTemporalAdaptiveF2.js')).TemporalAdaptiveF2GPU : undefined;
+    return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', createCaptureStability(!!f2)),
+      await compile('Static surface reconstruction', gatherStability), await compile('Static detail resolve', resolveStability),
+      f2 === 'fixed' ? [await compile('F2 vertical', verticalF2), await compile('F2 horizontal', horizontalF2)] : undefined,
+      await adaptive?.create(history, scratch));
   }
 
   private constructor(private history: TemporalHistoryGPU, readonly radius: number,
-    private capture: GPUComputePipeline, private gather: GPUComputePipeline, private resolve: GPUComputePipeline) {
+    private capture: GPUComputePipeline, private gather: GPUComputePipeline, private resolve: GPUComputePipeline,
+    private f2?: [GPUComputePipeline, GPUComputePipeline], readonly adaptive?: TemporalAdaptiveF2GPU) {
     const {device, width, height, bytes} = history;
     const slots = stabilitySlots(radius);
     const texture = (label: string, format: GPUTextureFormat) => device.createTexture({
@@ -55,7 +64,7 @@ export class TemporalStabilityGPU {
     const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
       entries: [{buffer: this.params}, ...resources].map((resource, binding) => ({binding, resource}))});
     const encoder = device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
+    const pass = encoder.beginComputePass({label: pipeline.label});
     pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
     pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
@@ -73,7 +82,8 @@ export class TemporalStabilityGPU {
       this.colors.createView(layer), this.low.createView(layer), this.keys.createView(layer)]);
   }
 
-  filter(frame: number, count: number, epochs: (frame: number) => number) {
+  filter(frame: number, count: number, epochs: (frame: number) => number,
+    crop?: {width: number; height: number; x?: number; y?: number}, previous?: GPUBuffer) {
     const {device, width, height, bytes} = this.history;
     const center = this.cameras.get(frame)!;
     const slots = stabilitySlots(this.radius);
@@ -102,10 +112,30 @@ export class TemporalStabilityGPU {
     const output = device.createBuffer({label: 'Stabilized temporal output', size: bytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
     this.dispatch(this.resolve, [{buffer: this.scratch}, {buffer: output}]);
+    if (this.f2 || this.adaptive) {
+      // Use the same center that gather read, even during a truncated flush.
+      // The gather scratch is free here. Never composite into the history.
+      const layer = {dimension: '2d' as const, baseArrayLayer: frame % slots, arrayLayerCount: 1};
+      const w = crop?.width ?? width, h = crop?.height ?? height;
+      const left = crop?.x ?? Math.floor((width - w) / 2), top = crop?.y ?? Math.floor((height - h) / 2);
+      const region = [w, h, top * width + left, width];
+      if (this.adaptive) {
+        this.adaptive.push(this.scratch, previous, output, epochs(frame), region, this.colors.createView(layer), this.low.createView(layer));
+      } else if (this.f2) {
+        device.queue.writeBuffer(this.params, 0, new Uint32Array(region));
+        this.dispatch(this.f2[0], [{buffer: output}, {buffer: this.scratch}, this.colors.createView(layer), this.low.createView(layer)]);
+        this.dispatch(this.f2[1], [{buffer: this.scratch}, {buffer: output}]);
+      }
+    }
     return output;
   }
 
+  flushAdaptive(previous: GPUBuffer) {
+    this.adaptive!.flush(this.scratch, previous);
+  }
+
   dispose() {
+    this.adaptive?.dispose();
     this.table.dispose();
     this.colors.destroy(); this.keys.destroy(); this.low.destroy();
     this.params.destroy(); this.taps.destroy(); this.scratch.destroy();

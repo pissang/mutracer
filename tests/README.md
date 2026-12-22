@@ -113,6 +113,28 @@ RGBA8/half-float storage and UDIM boundaries. Set
 shader generation; `MUTRACER_EDITING_QUERY_CASES` selects comma-separated path
 cases while retaining the filtering comparison.
 
+## Offline temporal detail
+
+Use a hardware WebGPU adapter and headless Chrome. The internal offline override
+`temporal._setWindows({f2: 'adaptive'})` selects the three-frame filter before
+`attach()` at strength 1. Use `'fixed'` for the two-pass Gaussian comparison.
+Omit the override for the regular result. Both filters require an allocated
+stabilization window. Only the adaptive filter delays output by one more frame.
+
+Run the captures in order with a fresh output directory. The comparisons check
+the protected short window, original and accumulated HDR, cuts, delayed output,
+short shots, budget fallback and display codes against CPU references.
+
+```bash
+export F2_OUTPUT="$(mktemp -d)"
+for variant in edges long f2 adaptive shortLong adaptiveShort oneLong adaptiveOne halfShort adaptiveHalf adaptiveBudget webgl
+do
+  node tests/scripts/test-temporal-f2.mjs "$variant" || exit 1
+done
+node tests/scripts/compare-temporal-f2.mjs
+node tests/scripts/compare-temporal-adaptive-f2.mjs
+```
+
 ## Megakernel performance
 
 `node tests/scripts/benchmark-megakernel.mjs --repeats 5 --output /tmp/megakernel.json`

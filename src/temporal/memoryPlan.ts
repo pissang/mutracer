@@ -1,10 +1,17 @@
-import {stabilityBytes, stabilitySlots, tapBytes} from './stability.js';
+import {adaptiveParamsBytes, adaptivePlanes, stabilityBytes, stabilitySlots, tapBytes} from './stability.js';
 import {PREVIEW_TAA_PARAMS_BYTES} from '../renderer/previewTaaShader.js';
 import {DEFAULT_ATROUS_OPTIONS, type NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
 import {temporalGuideBytes, temporalMaterialBytes, temporalMotionBytes} from '../renderer/temporalKernels.js';
 import {effectiveStrength} from './strength.js';
 import {PREVIEW_ATROUS_PARAMS_WORDS, previewAtrousScratchBytes, previewAtrousWindowBytes} from '../renderer/previewAtrousShader.js';
+
+export function isOutOfMemory(error: unknown): boolean {
+  if (typeof GPUOutOfMemoryError !== 'undefined' && error instanceof GPUOutOfMemoryError) return true;
+  return typeof error === 'object' && error !== null &&
+    ('name' in error && (error as {name?: string}).name === 'GPUOutOfMemoryError' ||
+      'message' in error && /out of memory/i.test(String((error as {message?: unknown}).message)));
+}
 
 export interface TemporalMemoryPlan {
   readonly historyRadius: Readonly<{min: number; max: number}>;
@@ -112,11 +119,12 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   const composition = coverage + 16 + (options.stabilizeSparkle && options.postRadius > 0 ? 32 : 0);
   // A finished frame keeps its output and accumulated HDR, and either its packed presentation inputs or
   // a guide layer to pack them again into one shared set at presentation.
-  const queuedFrames = repacksPresentationInputs(options)
-    ? TEMPORAL_MAX_FINISHED * pixels * (32 + temporalGuideBytes) + pixels * 48 : TEMPORAL_MAX_FINISHED * pixels * 80;
+  const repack = repacksPresentationInputs(options);
+  const finishedBytes = repack ? 32 + temporalGuideBytes : 80;
+  const queuedFrames = pixels * (TEMPORAL_MAX_FINISHED * finishedBytes + (repack ? 48 : 0));
   const postPending = options.mode === 'offline' ? options.postRadius : 0;
   // A waiting frame keeps its accumulated HDR and, without repacking, its packed presentation inputs.
-  const pendingBytes = repacksPresentationInputs(options) ? 16 : 64;
+  const pendingBytes = repack ? 16 : 64;
   const pendingAndTransient = pixels * (postPending * pendingBytes + 32);
   const customAovs = options.denoiser?.type === 'custom' ? guideSlots * ((options.denoiser.aovs?.length ?? 0) + 2) * pixels * 16 : 0;
   const materialRevisionTable = Math.max(8, materialCount * 8);
@@ -125,7 +133,10 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   const reflection = usesTemporalReflectionWindow(options) ? pixels * (24 * historySlots + 64) : 0;
   const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
   const stability = options.stabilizationRadius ? stabilityBytes(pixels, options.stabilizationRadius, options._meshCount ?? 0, pendingBytes) : 0;
-  return stability + history + window + atrous + taa + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
+  // Persistent F2 guides plus one extra retained finished frame.
+  const adaptive = options.f2 === 'adaptive' && stability
+    ? adaptiveParamsBytes + pixels * (adaptivePlanes.length * 16 + finishedBytes) : 0;
+  return adaptive + stability + history + window + atrous + taa + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
 
 const scales = [2, 4, 8] as const;

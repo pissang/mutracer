@@ -1,3 +1,5 @@
+import type {NormalizedTemporalOptions} from './options.js';
+
 export type TemporalMode = 'offline' | 'interactive';
 
 export interface TemporalScheduleOptions {
@@ -5,10 +7,14 @@ export interface TemporalScheduleOptions {
   historyRadius: {min: number; max: number};
   postRadius: number;
   stabilizationRadius?: number;
+  f2?: NormalizedTemporalOptions['f2'];
 }
 
 export function temporalLatency(options: TemporalScheduleOptions) {
-  return options.mode === 'offline' ? options.historyRadius.max + options.postRadius + (options.stabilizationRadius ?? 0) : 0;
+  if (options.mode !== 'offline') return 0;
+  const radius = options.stabilizationRadius ?? 0;
+  const lookahead = radius && options.f2 === 'adaptive' ? 1 : 0;
+  return options.historyRadius.max + options.postRadius + radius + lookahead;
 }
 
 export function hasTemporalFrameGap(previous: number | undefined, current: number) {

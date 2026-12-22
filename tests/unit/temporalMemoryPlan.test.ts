@@ -6,6 +6,22 @@ const limits = {maxTextureDimension2D: 16384, maxTextureArrayLayers: 2048,
   maxBufferSize: 2 ** 40, maxStorageBufferBindingSize: 2 ** 40};
 
 describe('temporal memory planner', () => {
+  it('charges the adaptive lookahead only while an extra offline window survives', () => {
+    for (const accumulateGuides of [false, true]) {
+      const options = normalizeWithWindows({strength: 1, accumulateGuides});
+      const adaptive = normalizeWithWindows({strength: 1, accumulateGuides, f2: 'adaptive'});
+      const base = planTemporalMemory(32, 24, options, limits);
+      const full = planTemporalMemory(32, 24, adaptive, limits);
+      expect(full.bytes - base.bytes).toBe(32 + 32 * 24 * (48 + (accumulateGuides ? 80 : 40)));
+      const reduced = planTemporalMemory(32, 24, {...adaptive, memoryBudget: base.bytes}, limits);
+      expect(reduced.stabilizationRadius).toBeLessThan(base.stabilizationRadius!);
+      const off = {...options, stabilizationRadius: undefined};
+      const budget = estimateTemporalMemory(32, 24, off);
+      expect(planTemporalMemory(32, 24, {...adaptive, memoryBudget: budget}, limits))
+        .toEqual(planTemporalMemory(32, 24, off, limits));
+    }
+  });
+
   it('uses the full requested plan when no budget forces degradation', () => {
     const options = normalizeWithWindows();
     const plan = planTemporalMemory(32, 24, options, limits);

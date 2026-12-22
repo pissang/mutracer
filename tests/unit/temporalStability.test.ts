@@ -1,5 +1,8 @@
+import {adaptiveHorizontal, adaptiveResolve, adaptiveStatistics, adaptiveVertical} from '../../src/renderer/temporalAdaptiveF2.js';
+import {normalizeTemporalOptions} from '../../src/temporal/options.js';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
-import {captureStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
+import {verticalF2, horizontalF2} from '../../src/renderer/temporalF2.js';
+import {captureStability, createCaptureStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
 import {describe, expect, it, vi} from 'vitest';
 import {AmbientLight, Mesh, OpenPBRMaterial, RectLight, createPlaneGeometry} from '../../src/main.js';
 import {mat4} from '../../src/math.js';
@@ -13,13 +16,35 @@ describe('offline stability', () => {
   it('matches the WebGPU tap layout and binding counts', () => {
     vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
     try {
-      for (const [code, bindings] of [[captureStability, 8], [gatherStability, 7], [resolveStability, 3]] as const) {
+      for (const [code, bindings] of [[captureStability, 8], [gatherStability, 7], [resolveStability, 3],
+        [createCaptureStability(true), 8], [verticalF2, 5], [horizontalF2, 3]] as const) {
         const shader = makeShaderDataDefinitions(code);
         expect(shader.uniforms.p.size).toBe(16);
         expect(shader.entryPoints.main.resources).toHaveLength(bindings);
       }
+      for (const [code, bindings] of [[adaptiveVertical, 6], [adaptiveHorizontal, 8], [adaptiveStatistics, 5], [adaptiveResolve, 8]] as const) {
+        const shader = makeShaderDataDefinitions(code);
+        expect(shader.uniforms.p.size).toBe(32);
+        expect(shader.entryPoints.main.resources).toHaveLength(bindings);
+      }
       expect(makeShaderDataDefinitions(gatherStability).structs.Tap.size).toBe(tapBytes);
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('adds one adaptive lookahead only for internal strength-one windows with live stabilization', () => {
+    expect(() => normalizeTemporalOptions({strength: 1, f2: 'adaptive'} as never)).toThrow(/Unknown offline/);
+    expect(() => normalizeTemporalOptions({mode: 'interactive'}, {f2: 'adaptive'})).toThrow(/offline only/);
+    expect(() => normalizeWithWindows({strength: 1, f2: 'unknown'})).toThrow(/detail filter/);
+    for (const strength of [0, .5, .75]) {
+      expect(normalizeWithWindows({strength, f2: 'adaptive'})).toEqual(normalizeWithWindows({strength}));
+    }
+    const options = normalizeWithWindows({strength: 1, f2: 'adaptive'});
+    expect(temporalLatency(options)).toBe(36);
+    expect(temporalLatency({...options, f2: 'fixed'})).toBe(35);
+    expect(temporalLatency({...options, stabilizationRadius: undefined})).toBe(19);
+    expect(readyThrough(36, options, false)).toBe(-1);
+    expect(readyThrough(37, options, false)).toBe(0);
+    expect(readyThrough(1, options, true)).toBe(0);
   });
 
   it('requires automatic offline OIDN with post stabilization', () => {

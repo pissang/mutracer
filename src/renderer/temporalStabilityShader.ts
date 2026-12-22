@@ -1,6 +1,12 @@
+import {captureF2} from './temporalF2.js';
 import {temporalIdWGSL, temporalMaterialRevisionWGSL} from './temporalKernels.js';
 
-export const captureStability = /* wgsl */ `
+const storeColor = /* wgsl */ `
+  textureStore(colors,at,color);
+  textureStore(low,at,vec4f(base/weight,1));
+`;
+
+export const createCaptureStability = (preserveCodes = false) => /* wgsl */ `
 struct Params { size: vec2u, frame: u32, count: u32 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> image: array<vec4f>;
@@ -32,11 +38,11 @@ ${temporalMaterialRevisionWGSL('p.count')}${temporalIdWGSL}
     base += image[sampleAt.y*p.size.x+sampleAt.x].rgb*w;
     weight += w;
   }}
-  textureStore(colors,at,color);
-  textureStore(low,at,vec4f(base/weight,1));
-  textureStore(keys,at,vec4u(token,id.zw,bitcast<u32>(depth)));
+${preserveCodes ? captureF2 : storeColor}  textureStore(keys,at,vec4u(token,id.zw,bitcast<u32>(depth)));
 }
 `;
+
+export const captureStability = createCaptureStability();
 
 export const gatherStability = /* wgsl */ `
 struct Params { size: vec2u, count: u32, perspective: u32 }
