@@ -1368,7 +1368,7 @@ class WGPURayTracePass {
             displayAovStorage: true,
             analyticLightStorage: true,
             ...(captureReflections ? {radianceOutputs: true} : {}),
-            radianceCache, transmissionDenoisingGuides: true
+            radianceCache, transmissionDenoisingGuides: true, pairedTransmissionGuides: true
           },
           bake
         );

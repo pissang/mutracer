@@ -27,6 +27,21 @@ describe('shader generation independent of source formatting', () => {
     }
   });
 
+  it('keeps paired OIDN guides local and preserves the trace bindings after compression', () => {
+    gpu();
+    const options = {hasDisplacement: false, hasAlpha: true, hasSceneAlpha: true, hasCoatNormals: true,
+      transmissionDenoisingGuides: true, radianceOutputs: true};
+    const reference = makeShaderDataDefinitions(compactRayTrace(options));
+    const paired = {...options, pairedTransmissionGuides: true};
+    const compact = compactRayTrace(paired);
+    expect(tokens(compact)).toEqual(tokens(rayTrace(paired)));
+    expect(renameShaderIdentifiers(compact, shaderIdentifierMap)).toBe(compact);
+    const parsed = makeShaderDataDefinitions(compact);
+    expect(parsed.uniforms).toEqual(reference.uniforms);
+    expect(parsed.storages).toEqual(reference.storages);
+    expect(Object.keys(parsed.entryPoints)).toEqual(Object.keys(reference.entryPoints));
+  });
+
   it('keeps all runtime flags addressable in the same shader, including combinations', () => {
     gpu();
     const source = compactRayTrace({hasDisplacement: false, blasLayoutMask: 15});

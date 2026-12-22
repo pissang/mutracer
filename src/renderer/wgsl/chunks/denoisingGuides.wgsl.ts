@@ -3,9 +3,29 @@ import {
   MIN_METALNESS_FOR_GUIDES, SPECULAR_GUIDE_ROUGHNESS_RANGE
 } from '../../denoisingGuidePolicy.js';
 
-export function denoisingGuidesWgsl(transmissionGuides: boolean) {
+export function denoisingGuidesWgsl(transmissionGuides: boolean, radianceInstrumentation = false, pairGuides = false) {
   const [fullRoughness, zeroRoughness] = SPECULAR_GUIDE_ROUGHNESS_RANGE;
   return /* wgsl */ `
+struct RayTraceAuxiliary {
+  // Denoising guides and auxiliary pixel classification.
+  albedo: vec3f,
+  isShadowCatcher: bool,
+  normal: vec3f,
+  isBlank: bool,
+  // Shadow-catcher hits: occluded and total light sample counts.
+  shadowCounts: vec2f,
+${radianceInstrumentation ? `  // First-surface reflected radiance from the beauty invocation.
+  specularRadiance: vec3f,
+` : ''}  // F0 tint from metals, the remaining blend share, accumulated guides,
+  // and a fallback normal if the blend cancels.
+  guideTint: vec3f,
+  guideRemain: f32,
+  guideBlendAlbedo: vec3f,
+  guideBlendNormal: vec3f,
+  guideOwnNormal: vec3f,
+${pairGuides ? '  pair: GuidePair,\n' : ''}}
+
+
 fn resetMetalGuide(aux: ptr<function, RayTraceAuxiliary>) {
   (*aux).guideTint = vec3f(1.0);
   (*aux).guideRemain = 1.0;
@@ -36,7 +56,7 @@ fn finishDenoisingGuides(si: ptr<function, SurfaceInteraction>, aux: ptr<functio
     (*aux).normal = select((*aux).guideOwnNormal, normalize(n), dot(n, n) > 1e-8);
   }
   (*si).albedoSampled = true;
-}
+${pairGuides ? '  applyGuidePair(aux);\n' : ''}}
 
 fn specularGuideWeight(roughness: f32) -> f32 {
   return 1.0 - smoothstep(${fullRoughness}, ${zeroRoughness}, roughness);
@@ -54,9 +74,9 @@ ${transmissionGuides ? /* wgsl */ `fn isClearGuideDielectric(ma: ptr<function, O
   return (*ma).materialType == STANDARD && clearMedium && dielectricTransmission >= ${MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES};
 }
 
-` : ''}fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32) {
+` : ''}fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32)${pairGuides ? ' -> bool' : ''} {
   let matType = (*ma).materialType;
-  if (matType != STANDARD && matType != UNLIT) { return; }
+  if (matType != STANDARD && matType != UNLIT) { return${pairGuides ? ' false' : ''}; }
   let glass = (*ma).transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
 ${transmissionGuides ? '  let specularGuides = rtUniform.reflectedMetalGuides != 0u;\n' : ''}  if (!glass${transmissionGuides ? ' || specularGuides' : ''}) {
     let ownNormal = denoisingGuideNormal(si);
@@ -92,7 +112,10 @@ ${transmissionGuides ? /* wgsl */ `    if (glass) {
       }
     }
   }
-  if (depth > ${MAX_DENOISING_GUIDE_DEPTH - 1}) { (*si).albedoSampled = true; }
-}
+${pairGuides ? /* wgsl */ `  // Record a natural endpoint before the beauty depth cap forces a stop.
+  let complete = (*si).albedoSampled;
+  if (complete) { applyGuidePair(aux); }
+` : ''}  if (depth > ${MAX_DENOISING_GUIDE_DEPTH - 1}) { (*si).albedoSampled = true; }
+${pairGuides ? '  return complete;\n' : ''}}
 `;
 }

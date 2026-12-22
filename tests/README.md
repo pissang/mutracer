@@ -84,12 +84,13 @@ denoising guide albedo and normal against both
 [metal guide rules](../docs/technical/metal-denoising-guides.md); it sets
 `window.metalGuideResult` with any failures.
 
-[`gpu/transmissionGuides.html`](./gpu/transmissionGuides.html) checks OIDN's
-albedo and normal through thin and solid glass, including rough glass with close
-and distant receivers, and a dark near-mirror metal behind glass whose paths
-usually end by Russian roulette. It checks the guide fallbacks for scattering
-glass and misses, and fixed-sequence HDR equality. Add
-`?webgl` to check the fallback backend's original guides. Results appear in
+`node tests/scripts/test-transmission-guides.mjs` runs
+[`gpu/transmissionGuides.html`](./gpu/transmissionGuides.html) on WebGPU and
+WebGL 2. It checks fixed-sequence HDR equality with and without OIDN on
+WebGPU, reflected and transmitted guide weights at one sample per pixel,
+dark metals behind glass, rough and scattering glass, and the original
+WebGL guides. The depth cases distinguish a receiver or miss on the fifth
+bounce from an unfinished walk. The page reports failures in
 `window.transmissionGuideResult`.
 
 [`gpu/shaderSource.html`](./gpu/shaderSource.html) exposes

@@ -25,6 +25,8 @@ export interface WGPUShaderFeatures {
   displayAovStorage?: boolean;
   /** Follow clear glass for OIDN guides. Default false. */
   transmissionDenoisingGuides?: boolean;
+  /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
+  pairedTransmissionGuides?: boolean;
   centerMaterialAov?: boolean;
   radianceOutputs?: boolean;
   radianceCache?: boolean;

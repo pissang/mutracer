@@ -3,7 +3,7 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false) {
   const hasVolumes = volumeMode !== undefined;
   const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
@@ -18,7 +18,8 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   const discrete = `!${prepared}.material.thinWalled &
       (abs(${prepared}.material.relativeIor - 1.0) <= 1e-6) &
       (${prepared}.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6)`;
-  const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''})`;
+  const guideParam = pairGuides ? ', guides: ptr<function, RayTraceAuxiliary>' : '';
+  const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''}${pairGuides ? ', guides' : ''})`;
   return state.declarations + /* wgsl */ `
 
 struct ShadowRayWork {
@@ -184,7 +185,7 @@ fn sampleScattering(
   prepared: OpenPbrPreparedBsdf,
   path: ptr<function, Path>,
   ffnormal: vec3f,
-  isSurface: bool${queryPoints ? ', resume: bool' : ''}
+  isSurface: bool${queryPoints ? ', resume: bool' : ''}${guideParam}
 ) -> ScatteringWork {
   let candidateCount = neeCandidateCount();
   var selected: ShadowRayWork;
@@ -206,7 +207,7 @@ fn sampleScattering(
     var response = vec3f(0.0);
 ${radianceOutputs ? `    var responseSpecular = vec3f(0.0);
 ` : ''}    var discrete = false;
-    if (continuation) {
+${pairGuides ? '    var guideDraw: vec3f; var guideLobe: u32;\n' : ''}    if (continuation) {
       var candidateUCW = 1.0;
       var valid = selected.valid;
       if (candidateCount > 1u) {
@@ -262,7 +263,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
         if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
             &roughness, &specular, &diffuse, &lobe)) { return result; }
         result.transmission = transmission;
-      }
+${pairGuides ? '        guideDraw = matRnd; guideLobe = lobe;\n' : ''}      }
     } else {
       let lightRnd = ${sharedGraphEmission ? 'mx_nee_random(event)' : 'vec3f(sample2D(lightDim(event, 1u)), sample1D(lightDim(event, 0u)))'};
       sampleLightForNEECandidate((*si).position, lightRnd, event, candidateCount, &lightSample);
@@ -287,7 +288,10 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
     }
     if (continuation) {
       result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
-${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
+${pairGuides ? /* wgsl */ `      if ((*path).fromEye && (*guides).pair.eligible && !discrete) {
+        sampleMissingGuide(si, (*path).ray.o, prepared, guideDraw, guideLobe, result, guides);
+      }
+` : ''}${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
 ` : ''}      return result;
     }
     var candidate: ShadowRayWork;
@@ -354,51 +358,10 @@ fn coat_frame_normal(input: vec3f, face: vec3f, view: vec3f) -> vec3f {
 fn SampleMaterial(
   si: ptr<function, SurfaceInteraction>,
   ma: ptr<function, OpenPbrResolvedMaterial>,
-  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${radianceCache ? ', atBounceLimit: bool' : ''}
+  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${radianceCache ? ', atBounceLimit: bool' : ''}${guideParam}
 ) {
 ${queryPoints ? `  var crossedBoundary = false;
-  if (!resume) {\n` : ''}${hasCoatNormals ? /* wgsl */ `
-  ${state.init('originalFace', '(*si).faceNormal', true, false)}
-  let originalNormal = (*si).normal;
-` : ''}${radianceCache ? /* wgsl */ `
-  // Read the incoming segment before medium sampling moves the ray origin.
-  if (cacheActive && samplingBounce >= 1u) { cacheAdvanceSpread((*si).position, (*si).faceNormal, path); }` : ''}
-  ${state.init('ndv1', '-dot((*si).faceNormal, (*path).ray.d)', false, true)}
-  var ndv2: f32 = -dot((*si).normal, (*path).ray.d);
-  if ((((*ma).transmissionWeight > 0.0) | ((*ma).subsurfaceWeight > 0.0)) & (*ma).thinWalled) {
-    // Always treat thin material as entering medium
-    if (${ndv1} < 0.0) {
-      (*si).faceNormal = -(*si).faceNormal;
-      ${ndv1} = -${ndv1};
-    }
-    if (ndv2 < 0.0) {
-      (*si).normal = -(*si).normal;
-      ndv2 = -ndv2;
-    }
-  }
-  // In same edge cases normal is not torwards the camera while we can still see the face.
-  // We need to choose faceNormal in this case.
-  var useFaceN: bool = (${ndv1} >= 0.0) & (ndv2 < 0.0);
-  var ndv: f32 = select(ndv2, ${ndv1}, useFaceN);
-  var N: vec3f = select((*si).normal, (*si).faceNormal, useFaceN);
-
-  (*ma).inside = (ndv <= 0.0) & !(*ma).thinWalled;
-  // In or out
-  (*ma).relativeIor = select((*ma).specularIor, (1.0 / (*ma).specularIor), ndv > 0.0);
-  ${state.init('ffnormal', 'select(-N, N, ndv >= 0.0)', false, false)}
-${hasCoatNormals ? /* wgsl */ `
-  if ((*ma).coatNormalEnabled) {
-    let view = -(*path).ray.d;
-    let geometricView = dot(${originalFace}, view);
-    (*ma).geometricNormal = select(-${originalFace}, ${originalFace}, geometricView >= 0.0);
-    ${ffnormal} = coat_frame_normal(originalNormal, ${originalFace}, view);
-    (*ma).coatNormal = coat_frame_normal((*si).coatNormal, ${originalFace}, view);
-    (*ma).inside = (geometricView <= 0.0) & !(*ma).thinWalled;
-    (*ma).relativeIor = select((*ma).specularIor, 1.0 / (*ma).specularIor, (geometricView > 0.0) | (*ma).thinWalled);
-  }
-` : ''}
-
-  (*path).scatteringIsDelta = false;
+  if (!resume) {\n` : ''}${surfaceFrame(state, hasCoatNormals, radianceCache)}  (*path).scatteringIsDelta = false;
   ${state.init('mediumSampled', 'false', false, false)}
 ${queryPoints ? '' : '  var crossedBoundary = false;'}
   let mediumType = (*si).mediumType;
@@ -468,14 +431,7 @@ ${caustics?`    let emissionWeight=emissiveHitMisWeight(si,path);
   // before NEE, then the continuation direction is sampled.
   ${queryPoints && !earlyScattering ? state.init('prepared', 'OpenPbrPreparedBsdf()', false, false) : 'var prepared: OpenPbrPreparedBsdf;'}
   if (!${mediumSampled}) {
-${hasAnisotropyDirections ? /* wgsl */ `
-    (*ma).directionTangent = (*si).directionTangent;
-    (*ma).directionBitangent = (*si).directionBitangent;
-    (*ma).geometryTangent = (*si).geometryTangent;
-    (*ma).geometryBitangent = (*si).geometryBitangent;
-` : /* wgsl */ ``}
-    ${prepared} = openpbr_prepare((*si).tangent, *ma, -(*path).ray.d, ${ffnormal});
-  }
+${prepareSurface(hasAnisotropyDirections, prepared, ffnormal)}  }
 ${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && samplingBounce >= 1u &&
     (atBounceLimit || !cacheLookedUp || cacheTraining) && !${mediumSampled} &&
     (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
@@ -568,6 +524,75 @@ ${hasVolumes ? /* wgsl */ `  if (!${mediumSampled} && crossedBoundary) { (*si).v
 }
 `;
 
+}
+
+// Keep the guide-only walk on the same shading frames and IOR as beauty.
+function surfaceFrame(state: ReturnType<typeof queryState>, hasCoatNormals: boolean, radianceCache = false, ray = '(*path).ray') {
+  const {originalFace, ndv1, ffnormal} = state.refs;
+  return /* wgsl */ `${hasCoatNormals ? /* wgsl */ `
+  ${state.init('originalFace', '(*si).faceNormal', true, false)}
+  let originalNormal = (*si).normal;
+` : ''}${radianceCache ? /* wgsl */ `
+  // Read the incoming segment before medium sampling moves the ray origin.
+  if (cacheActive && samplingBounce >= 1u) { cacheAdvanceSpread((*si).position, (*si).faceNormal, path); }` : ''}
+  ${state.init('ndv1', `-dot((*si).faceNormal, ${ray}.d)`, false, true)}
+  var ndv2: f32 = -dot((*si).normal, ${ray}.d);
+  if ((((*ma).transmissionWeight > 0.0) | ((*ma).subsurfaceWeight > 0.0)) & (*ma).thinWalled) {
+    // Always treat thin material as entering medium
+    if (${ndv1} < 0.0) {
+      (*si).faceNormal = -(*si).faceNormal;
+      ${ndv1} = -${ndv1};
+    }
+    if (ndv2 < 0.0) {
+      (*si).normal = -(*si).normal;
+      ndv2 = -ndv2;
+    }
+  }
+  // In same edge cases normal is not torwards the camera while we can still see the face.
+  // We need to choose faceNormal in this case.
+  var useFaceN: bool = (${ndv1} >= 0.0) & (ndv2 < 0.0);
+  var ndv: f32 = select(ndv2, ${ndv1}, useFaceN);
+  var N: vec3f = select((*si).normal, (*si).faceNormal, useFaceN);
+
+  (*ma).inside = (ndv <= 0.0) & !(*ma).thinWalled;
+  // In or out
+  (*ma).relativeIor = select((*ma).specularIor, (1.0 / (*ma).specularIor), ndv > 0.0);
+  ${state.init('ffnormal', 'select(-N, N, ndv >= 0.0)', false, false)}
+${hasCoatNormals ? /* wgsl */ `
+  if ((*ma).coatNormalEnabled) {
+    let view = -${ray}.d;
+    let geometricView = dot(${originalFace}, view);
+    (*ma).geometricNormal = select(-${originalFace}, ${originalFace}, geometricView >= 0.0);
+    ${ffnormal} = coat_frame_normal(originalNormal, ${originalFace}, view);
+    (*ma).coatNormal = coat_frame_normal((*si).coatNormal, ${originalFace}, view);
+    (*ma).inside = (geometricView <= 0.0) & !(*ma).thinWalled;
+    (*ma).relativeIor = select((*ma).specularIor, 1.0 / (*ma).specularIor, (geometricView > 0.0) | (*ma).thinWalled);
+  }
+` : ''}
+
+`;
+}
+
+function prepareSurface(hasAnisotropyDirections: boolean, prepared: string, ffnormal: string, ray = '(*path).ray') {
+  return /* wgsl */ `${hasAnisotropyDirections ? /* wgsl */ `
+    (*ma).directionTangent = (*si).directionTangent;
+    (*ma).directionBitangent = (*si).directionBitangent;
+    (*ma).geometryTangent = (*si).geometryTangent;
+    (*ma).geometryBitangent = (*si).geometryBitangent;
+` : /* wgsl */ ``}
+    ${prepared} = openpbr_prepare((*si).tangent, *ma, -${ray}.d, ${ffnormal});
+`;
+}
+
+export function guideSurfaceWgsl(hasAnisotropyDirections: boolean, hasCoatNormals: boolean) {
+  const state = queryState(false, '', '', {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f'});
+  return /* wgsl */ `
+fn prepareGuideSurface(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, incoming: Ray) -> OpenPbrPreparedBsdf {
+  ${surfaceFrame(state, hasCoatNormals, false, 'incoming')}
+  ${prepareSurface(hasAnisotropyDirections, 'let prepared', 'ffnormal', 'incoming')}
+  return prepared;
+}
+`;
 }
 
 export default createSampleMaterialWgsl();

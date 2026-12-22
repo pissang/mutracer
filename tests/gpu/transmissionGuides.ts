@@ -1,3 +1,4 @@
+import {TemporalDenoiser} from '../../src/temporal.js';
 import {mat4} from 'gl-matrix';
 import {
   Camera, Engine, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry
@@ -18,7 +19,7 @@ const cases = [
   {name: 'rough glass with a close receiver', thin: true, roughness: .2, behind: true, transmitted: true, distance: .2},
   {name: 'rough glass with a distant receiver', thin: true, roughness: .2, behind: true, transmitted: true, distance: 4,
     receiverScale: 3},
-  {name: 'rough solid glass', thin: false, roughness: .35, behind: true, transmitted: true, distance: .3},
+  {name: 'rough solid glass', thin: false, roughness: .35, behind: true, transmitted: true, distance: .3, singlePath: true},
   {name: 'dark mirror metal behind glass', thin: true, roughness: .04, behind: true, transmitted: true, darkMirror: true},
   {name: 'scattering glass', thin: false, roughness: .04, behind: true, transmitted: false, scattering: true},
   {name: 'background miss', thin: true, roughness: .04, behind: false, transmitted: false}
@@ -33,6 +34,84 @@ function centerRGB(data: Float32Array): number[] {
     }
   }
   return rgb.map(value => value / (size * size / 4));
+}
+
+// At normal incidence with a neutral transmitter both BSDF probabilities
+// are known. A thin sheet includes the second interface in its Fresnel term.
+function reflectionShare(thin: boolean, ior: number, tint = 1) {
+  const f = ((ior - 1) / (ior + 1)) ** 2;
+  const p = thin ? 2 * f / (1 + f) : f;
+  return Math.sqrt(p) / (Math.sqrt(p) + Math.sqrt((1 - p) * tint));
+}
+
+const oidnOptions = {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'} as const;
+
+async function checkPairs(engine: Engine, failures: string[]) {
+  const render = new Render(engine, {width: size, height: size, maxSamples: 1, bounces: 6, bevel: false});
+  const temporal = new TemporalDenoiser(engine, {mode: 'offline', denoiser: oidnOptions});
+  const card = (z: number, material: OpenPBRMaterial) => {
+    const mesh = new Mesh(plane, material);
+    mesh.position = [0, 0, z];
+    return mesh;
+  };
+  const red = card(8, new OpenPBRMaterial({baseColor: [1, 0, 0], doubleSided: true}));
+  const blue = card(-1, new OpenPBRMaterial({baseColor: [0, 0, 1]}));
+  const catcher = card(3, new OpenPBRMaterial({shadowCatcher: true, doubleSided: true}));
+  // Index-matched boundaries consume guide depth without changing direction.
+  const layers = Array.from({length: 5}, (_, i) => card(3 + i, new OpenPBRMaterial({
+    transmissionWeight: 1, specularIor: 1, specularRoughness: 0, doubleSided: true
+  })));
+  const tests = [
+    {name: 'thin pair', thin: true},
+    {name: 'solid entrance', thin: false},
+    {name: 'tinted thin pair', thin: true, tint: .25},
+    // F = 1/13 for this sheet. Equal sampled weights cancel the opposing card normals.
+    {name: 'degenerate normal', thin: true, tint: 1 / 12, fallback: true},
+    {name: 'one lobe', thin: false, matched: true},
+    {name: 'receiver at fifth hop', thin: true, layers: 4},
+    {name: 'miss at fifth hop', thin: true, layers: 4, miss: true},
+    {name: 'unresolved fifth hop', thin: true, layers: 5, fallback: true},
+    {name: 'unsupported reflection', thin: true, catcher: true, fallback: true},
+    {name: 'solid multiple scattering', thin: false, roughness: .35, fallback: true},
+    {name: 'offline pair', thin: true, offline: true}
+  ];
+  try {
+    for (const test of tests) {
+      const glass = card(0, new OpenPBRMaterial({
+        transmissionWeight: 1, specularIor: test.matched ? 1 : 1.5, specularRoughness: test.roughness ?? .001,
+        thinWalled: test.thin, transmissionColor: test.tint ? [test.tint, test.tint, test.tint] : [1, 1, 1]
+      }));
+      engine.scene = {meshes: [glass, blue, ...test.miss ? [] : [test.catcher ? catcher : red], ...layers.slice(0, test.layers ?? 0)],
+        lights: [], background: [0, 0, 0, 1]};
+      engine.update();
+      if (test.offline) {
+        await render.setDenoiser(null);
+        temporal.attach(render);
+      } else await render.setDenoiser(oidnOptions);
+      await render.converge({samples: 1, sampleSequenceOffset: 0});
+      const a = (await render.readPixels('albedo')).data;
+      const w = reflectionShare(test.thin, test.matched ? 1 : 1.5, test.tint);
+      let invalid = 0, transmitted = 0, reflected = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        // At one spp an unpaired result is exactly one card or the white
+        // fallback. Even a single accidental blend is distinguishable.
+        const isBlue = a[i] === 0 && a[i + 1] === 0 && a[i + 2] === 1;
+        const isRed = a[i] === 1 && a[i + 1] === 0 && a[i + 2] === 0;
+        const white = a[i] === 1 && a[i + 1] === 1 && a[i + 2] === 1;
+        const paired = Math.abs(a[i] - w) < .001 && Math.abs(a[i + 1] - (test.miss ? w : 0)) < .001 &&
+          Math.abs(a[i + 2] - (test.miss ? 1 : 1 - w)) < .001;
+        if (test.fallback ? !(isBlue || isRed || white) : !paired) invalid++;
+        if (isBlue) transmitted++;
+        if (isRed || white) reflected++;
+      }
+      if (invalid || (test.fallback && !(transmitted && reflected))) {
+        failures.push(`${test.name}: ${invalid} invalid, ${transmitted} transmitted, ${reflected} reflected or white`);
+      }
+    }
+  } finally {
+    temporal.dispose();
+    render.dispose();
+  }
 }
 
 async function capture() {
@@ -77,17 +156,20 @@ async function capture() {
         failures.push(`${test.name}: expected the glass surface guides without OIDN`);
       }
       if (backend === 'webgpu') {
-        await render.setDenoiser({type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'});
+        await render.setDenoiser(oidnOptions);
         const oidn = await captureGuides();
-        const expectedAlbedo = test.transmitted ? test.darkMirror ? darkMetal : color : [1, 1, 1];
-        // Fresnel reflections that leave the scene contribute the glass
-        // fallback, so the average stays slightly closer to white.
-        const tolerance = test.transmitted ? .12 : .005;
-        if (oidn.albedo.some((value, i) => Math.abs(value - expectedAlbedo[i]) > tolerance)) {
+        const receiverColor = test.darkMirror ? darkMetal : color;
+        // A reflected miss contributes white and the glass normal. The solid
+        // slab also has an exit interface which can reflect back into it.
+        const f = ((1.45 - 1) / (1.45 + 1)) ** 2;
+        const entry = test.singlePath ? f : reflectionShare(test.thin, 1.45);
+        const share = !test.transmitted ? 1 : test.thin ? entry : entry + (1 - entry) * f;
+        const expectedAlbedo = receiverColor.map(v => v * (1 - share) + share);
+        const tolerance = !test.transmitted ? .005 : test.thin ? .015 : .04;
+        if (oidn.albedo.some((value, i) => !(Math.abs(value - expectedAlbedo[i]) <= tolerance))) {
           failures.push(`${test.name}: unexpected OIDN albedo ${oidn.albedo}`);
         }
-        const expectedNormalX = test.transmitted ? .5 : 0;
-        if (Math.abs(oidn.normal[0] - expectedNormalX) > (test.transmitted ? .08 : .01)) {
+        if (!(Math.abs(oidn.normal[0] - .5 * (1 - share)) <= tolerance)) {
           failures.push(`${test.name}: unexpected OIDN normal ${oidn.normal}`);
         }
         if (!oidn.hdr.every((value, i) => value === legacy.hdr[i])) {
@@ -98,6 +180,7 @@ async function capture() {
         results.push({name: test.name, albedo: legacy.albedo, normal: legacy.normal});
       }
     }
+    if (backend === 'webgpu') await checkPairs(engine, failures);
     return {backend, adapter: info.adapterName, failures, results};
   } finally {
     render.dispose();

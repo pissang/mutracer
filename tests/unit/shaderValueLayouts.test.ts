@@ -48,6 +48,17 @@ describe('megakernel value-layout contracts',()=>{
         expect(defs.RayTraceUniform.fields.volumeRecords.offset).toBe(336);
         expect(defs.RayTraceUniform.size).toBe(1104);
     });
+    it('retains only a compact pair for eligible RGB guide kernels',()=>{
+        gpu();
+        const options={hasDisplacement:false,transmissionDenoisingGuides:true};
+        const size=(overrides:object)=>valueDefinitions(rayTrace({...options,...overrides})).structs.RayTraceAuxiliary.size;
+        const original=size({});
+        const paired={pairedTransmissionGuides:true};
+        expect(size(paired)).toBe(original+32);
+        expect(size({...paired,spectral:true})).toBe(original);
+        expect(size({...paired,hasVolumes:true})).toBe(original);
+        expect(size({...paired,materialCapabilities:0})).toBe(original);
+    });
     it('accounts for boolean size and alignment in nested value types',()=>{
         gpu();const structs=valueDefinitions('struct Flag { value:bool, }; struct Mixed { flag:Flag, normal:vec3f, };').structs;
         expect(structs.Flag.size).toBe(4);expect(structs.Mixed.fields.normal.offset).toBe(16);expect(structs.Mixed.size).toBe(32);

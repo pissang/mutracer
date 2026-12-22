@@ -1,3 +1,4 @@
+import {pairedGuidesWgsl} from './chunks/pairedGuides.wgsl.js';
 import * as tail from './chunks/continuation.wgsl.js';
 import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
 import {previewJitterWGSL} from '../previewJitter.js';
@@ -67,6 +68,8 @@ export interface RayTraceShaderOptions {
   displayAovStorage?: boolean;
   /** Enable glass guides for OIDN. Default false. */
   transmissionDenoisingGuides?: boolean;
+  /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
+  pairedTransmissionGuides?: boolean;
   centerMaterialAov?: boolean;
   /** Add path-radiance split writes to the beauty invocation. Default false. */
   radianceOutputs?: boolean;
@@ -166,6 +169,10 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     throw new Error('Unified editing queries: catcher light samples exceed the query stages');
   }
   hasAnisotropyDirections ||= hasCoatNormals;
+  const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
+  const pairGuides = !!options.pairedTransmissionGuides && !!options.transmissionDenoisingGuides &&
+    !hasVolumes && spectral !== true && hasTransmission;
+  const guideArg = pairGuides ? ', outAux' : '';
   const deterministicPrimaryAlpha = hasAlpha;
   const rasterWindow = !!(options.rasterWindow || options.cameraProjectionInverse);
   const hasShadowCatcher = sceneCapabilities === undefined || (sceneCapabilities & WGPU_SCENE_FEATURE_BITS.HAS_SHADOW_CATCHER) !== 0;
@@ -206,7 +213,10 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
     }
 
     if (${interaction}.hit && (${material}.materialType == STANDARD || ${material}.materialType == UNLIT)) {
-      primaryDenoisingGuides(&${interaction}, &${material}, outAux);
+      primaryDenoisingGuides(&${interaction}, &${material}, outAux);${pairGuides ? `
+      // Check original coverage before a split can promote its front branch to full alpha.
+      (*outAux).pair.eligible = !SPECTRAL && rtUniform.reflectedMetalGuides != 0u &&
+        ${material}.alpha >= 1.0 && isClearGuideDielectric(&${material});` : ''}
     }
 
     (*outAux).isShadowCatcher = false;
@@ -233,7 +243,7 @@ ${uvProjectionWgsl}
 
 ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.independentTextures, hasSceneAlpha, hasAnisotropyDirections, hasCoatNormals,
   caustics: enabled || lightTracing || photonMapping,
-  hasTransmission: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0,
+  hasTransmission,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
 ${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints })}
@@ -304,7 +314,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache, hasVolumes ? options.volumeMode ?? 'analytic' : undefined)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -336,27 +346,7 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
   outShadowCatcher[pixelIndex].moments += vec4f(value, value * value, 0.0, 0.0);
 }
 
-
-struct RayTraceAuxiliary {
-  // Denoising guides and auxiliary pixel classification.
-  albedo: vec3f,
-  isShadowCatcher: bool,
-  normal: vec3f,
-  isBlank: bool,
-  // Shadow-catcher hits: occluded and total light sample counts.
-  shadowCounts: vec2f,
-${radianceInstrumentation ? `  // First-surface reflected radiance from the beauty invocation.
-  specularRadiance: vec3f,
-` : ''}  // F0 tint from metals, the remaining blend share, accumulated guides,
-  // and a fallback normal if the blend cancels.
-  guideTint: vec3f,
-  guideRemain: f32,
-  guideBlendAlbedo: vec3f,
-  guideBlendNormal: vec3f,
-  guideOwnNormal: vec3f,
-}
-
-${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides)}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals) : ''}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -477,12 +467,12 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
       (*path).alpha = max(outputAlpha, (*path).alpha);
     }
     bounceIndex = u32(max(*depth, 0));
-${queryPoints ? '    shadeMaterial = true;' : `    SampleMaterial(si, ma, path${cacheTailArgument});`}
+${queryPoints ? '    shadeMaterial = true;' : `    SampleMaterial(si, ma, path${cacheTailArgument}${guideArg});`}
   }
 
 ${queryPoints ? /* wgsl */ `  }
   if (resume || shadeMaterial) {
-    SampleMaterial(si, ma, path, resume${cacheTailArgument});
+    SampleMaterial(si, ma, path, resume${cacheTailArgument}${guideArg});
     if (${pendingQuery}.pending) { return; }
   }
 ` : ''}  if (!(*si).albedoSampled && !(*sampleIgnoredOut)) {
@@ -514,7 +504,7 @@ ${queryPoints ? /* wgsl */ `  }
 }
 
 ${analyticHitsWgsl(enabled || lightTracing || photonMapping)}
-fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, sampleIgnored: bool) {
+fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, sampleIgnored: bool${pairGuides ? ', guides: ptr<function, RayTraceAuxiliary>' : ''}) {
   if (SPECTRAL) {
     // Is glass
     if ((*ma).transmissionWeight > 0.001) {
@@ -535,7 +525,9 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
   accumulateAnalyticHits(path, (*si).spectralChannel, select(INF, (*si).rayT, (*si).hit));
 
   if (USE_ENVMAP) {
-    if (!(*si).hit) {${lightTracing||photonMapping ? /* wgsl */ `
+    if (!(*si).hit) {${pairGuides ? `
+      // The environment terminates here, before shadeVertex handles misses.
+      if (!(*si).albedoSampled) { applyGuidePair(guides); }` : ''}${lightTracing||photonMapping ? /* wgsl */ `
       if(causticHitOwned(*path,false,true)){(*path).abort=true;return;}` : ''}
       if ((*path).isNextRefraction) {
         // Camera-visible transmission follows the displayed background,
@@ -751,7 +743,7 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
         ${prefixSave('spSurface', surfacePrefix)}
         spForkCall = spSlot; spFork(&path, si);
 ${cache ? '        cacheDiscardPath();\n' : ''}      }` : ''}
-      completeVertex(&path, &depth, si, ma, sampleIgnored);
+      completeVertex(&path, &depth, si, ma, sampleIgnored${guideArg});
     }
 ${sharePrefix ? '    spResume = false;\n' : ''}    if (path.abort | (event >= eventLimit)) { break; }
     shadeVertex(uv, &path, &depth, si, ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''}${cacheTailLimit});
@@ -851,7 +843,7 @@ ${primaryGuides}
     if (event == 0) {
       isNotTransparent = (ma.transmissionWeight < 0.001) & (ma.subsurfaceWeight < 0.001) & (ma.alpha > 0.99);
     } else {
-      completeVertex(&path, &depth, &si, &ma, sampleIgnored);
+      completeVertex(&path, &depth, &si, &ma, sampleIgnored${guideArg});
     }
     if (!path.abort & (event < eventLimit)) {
       shadeVertex(uv, &path, &depth, &si, &ma, outAux, &sampleIgnored, isNotTransparent & (depth > bounceLimit)${queryPoints ? ', false' : ''}${cacheTailLimit});
@@ -922,7 +914,7 @@ ${materialHooks.materialXNormals ? `      if (!shadow) { materialx_normal(&${mai
 ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
       isNotTransparent = ${mainMaterial}.transmissionWeight < 0.001 && ${mainMaterial}.subsurfaceWeight < 0.001 && ${mainMaterial}.alpha > 0.99;
     } else {
-      completeVertex(&${mainPath}, &depth, &${mainSi}, &${mainMaterial}, sampleIgnored);
+      completeVertex(&${mainPath}, &depth, &${mainSi}, &${mainMaterial}, sampleIgnored${guideArg});
     }
     if (${mainPath}.abort || event >= eventLimit) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? '      }' : ''}

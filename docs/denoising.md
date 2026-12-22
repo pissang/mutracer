@@ -1,16 +1,6 @@
 # Denoising
 
 MuTracer has two built-in denoisers that use albedo and normal guides.
-With OIDN, smooth metals borrow guides from their reflections and tint the
-albedo by the metal color, and clear glass of any roughness passes on the
-guides of the surfaces each sample reaches through it. Glass with internal
-scattering, and glass in scenes with volumes, uses its own guide. JNLM,
-custom denoisers and renders without denoising use the glass surface and keep
-the metal's own guide above roughness 0.02.
-Switching between OIDN and another choice restarts
-accumulation. An attached temporal denoiser uses the guide rule of its spatial
-denoiser.
-[Metal guide details](./technical/metal-denoising-guides.md)
 
 - **JNLM**: a built-in joint non-local means filter, on WebGPU and
   WebGL 2. It needs no weight download. WebGPU downloads the filter on first use,
@@ -61,6 +51,24 @@ unfiltered and resolves; JNLM works on both backends. Loading failures of a
 `denoiser` constructor option, and of reloads after device recovery, report
 through engine error events, as do inference failures. Replaced/disposed
 network prewarm results are discarded.
+
+## Glass and metal guides
+
+For fully covered clear glass at the first camera hit, WebGPU OIDN blends
+reflection and transmission guides when both are valid. This applies to thin
+and solid glass. It can preserve fine reflections but soften details behind
+the glass. Finding the second guide can cost up to five extra bounces per
+sample. Raw HDR is unchanged.
+
+Spectral rendering and samples without a valid pair follow the sampled path.
+On rough glass the rule can change across a roughness map, leaving a visible
+color transition. Glass with internal scattering and glass in scenes with
+volumes use the surface guide. Smooth metals use
+[reflected guides](./technical/metal-denoising-guides.md) tinted by the metal color.
+
+JNLM, custom denoisers and unfiltered renders use the glass surface and keep
+the metal's own guide above roughness 0.02. An attached temporal denoiser
+uses its spatial filter's rule. Switching to or from OIDN restarts accumulation.
 
 ## Options
 

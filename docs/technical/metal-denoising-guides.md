@@ -57,7 +57,23 @@ guide = mix(own guide, guide of the next guide-setting hit, w)
 
 The blend state lives in `RayTraceAuxiliary` next to the guides, so alpha
 coverage branches, spectral prefixes and the volume guide replay restore it
-together with them. Both backends implement the same rule.
+together with them. The browser WebGPU kernel can also pair this guide with
+the one from the other glass lobe at the first camera hit.
+
+### Glass over a metal
+
+For a fully covered RGB camera hit with just specular reflection and
+transmission, G6 takes the actual BSDF draw and samples the missing lobe
+with the same microfacet draw. It traces only that guide. For lobe
+probabilities `r` and `t`, the reflection share is
+`sqrt(r) / (sqrt(r) + sqrt(t))`. The square root gives weak reflections
+more influence. Linear albedo and normal vectors use the same shares before
+sample averaging, normal normalization and prefiltering.
+
+A receiver on the fifth bounce counts. An unfinished blend at that limit
+does not. A miss uses the ordinary metal finish above. If either lobe is
+unavailable, dielectric multiple scattering participates, the extra walk
+fails or the normals cancel, the original sampled guide survives.
 
 ## Transition range
 

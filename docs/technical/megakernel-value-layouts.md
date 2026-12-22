@@ -45,6 +45,12 @@ library reports zero bytes for non-host-shareable booleans, so the size check
 substitutes `u32` in declarations. See the
 [WGSL layout rules](https://gpuweb.github.io/gpuweb/wgsl/#alignment-and-size).
 
+In browser RGB kernels with transmission support and no volumes, a 32-byte
+`GuidePair` in `RayTraceAuxiliary` carries the missing albedo, normal, blend
+share and eligibility flag. The extra walk uses the prepared BSDF at the
+camera vertex. Only the blended guides reach the continuation queue. The
+trace buffer bindings and the value layouts in the table stay unchanged.
+
 ## Editing continuation storage
 
 Unified editing queries retain the existing value layouts above. Their private
