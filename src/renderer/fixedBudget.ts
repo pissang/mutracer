@@ -85,13 +85,6 @@ export function fixedTargets(history: OfflineVarianceHistory, budget: number, pi
     }
     if (assigned !== target) throw Error('Unbalanced sample count');
   }
-  const data = new Float32Array(width * height);
-  let maximum = 0;
-  for (let i = 0; i < sampleTargets.length; i++) {
-    const t = sampleTargets[i];
-    maximum = Math.max(maximum, t);
-    const pos = Math.floor(i / columns) * tileSize * width + i % columns * tileSize;
-    for (let j = 0; j < tileSize; j++) data.fill(t, pos + j * width, pos + j * width + tileSize);
-  }
-  return {width, height, data, maximum};
+  const maximum = sampleTargets.reduce((a, b) => Math.max(a, b), 0);
+  return {width, height, tileSize, counts: sampleTargets, maximum};
 }

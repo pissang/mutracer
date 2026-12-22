@@ -1,3 +1,4 @@
+import {tileDispatch, type AdaptiveTargets} from './activeTiles.js';
 import {LightHitTree} from './lightHitTree.js';
 import {jitteredProjection, PREVIEW_JITTER_BIT, type PreviewJitter} from './previewJitter.js';
 import {DEFAULT_MAX_CACHED_SAMPLES} from '../settings/render.js';
@@ -1644,8 +1645,9 @@ class WGPURayTracePass {
       this._needsUpdateAnalyticLightsBuffer = false;
     }
 
-    const dispatchWidth = Math.ceil(this._width / tiles[0]);
-    const dispatchHeight = Math.ceil(this._height / tiles[1]);
+    const offset = this._rtUniform.views.scaleOffset;
+    const [dispatchWidth, dispatchHeight] = tileDispatch(this._boundTargets && this._adaptiveByTarget?.get(this._activeTarget)?.work,
+      accumulatedSamples, offset, this._width, this._height, WORKGROUP_SIZE);
 
     // Update other uniforms
     this._device.queue.writeBuffer(this._uniforms.rtUniform, 0, this._rtUniform.buffer);
@@ -1658,7 +1660,6 @@ class WGPURayTracePass {
       if (this._outReflectedRadianceBuffer) encoder.clearBuffer(this._outReflectedRadianceBuffer);
     }
 
-    const offset = this._rtUniform.views.scaleOffset;
     const lastTile = offset[2] === tiles[0] - 1 && offset[3] === tiles[1] - 1;
     const causticBatch = this._lightTracing && lastTile;
     let cache = this._radianceCache;
@@ -1893,15 +1894,10 @@ class WGPURayTracePass {
     this._selectAdaptive(state);
   }
 
-  setAdaptiveSamplingTargets(targets?: {width: number; height: number; data: Float32Array}) {
+  setAdaptiveSamplingTargets(targets?: AdaptiveTargets) {
     const state = targets ? this._adaptiveState() : this._adaptiveByTarget?.get(this._activeTarget);
-    if (targets) {
-      const {width, height, data} = targets;
-      if (width <= 0 || height <= 0 || data.length !== width * height) {
-        throw new Error('Adaptive sample targets do not match their dimensions.');
-      }
-      state!.upload(width, height, data);
-    } else if (state) state.mode = 0;
+    // Continuation and research kernels own their dispatch coordinates.
+    state?.upload(targets, this._queues?.current || this._transport ? undefined : WORKGROUP_SIZE);
     this._selectAdaptive(state);
   }
 

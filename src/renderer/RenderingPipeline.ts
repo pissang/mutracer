@@ -238,11 +238,7 @@ export interface RenderPasses {
   /** Store luminance second moments in the normal output during a pilot pass. */
   setVarianceMoments(enabled: boolean): void;
   /** Skip pixels once their independent final-pass target has been reached. */
-  setAdaptiveSamplingTargets(targets?: {
-    width: number;
-    height: number;
-    data: Float32Array;
-  }): void;
+  setAdaptiveSamplingTargets(targets?: import('./activeTiles.js').AdaptiveTargets): void;
   /** Generate final sample targets on GPU; WebGL returns undefined. */
   prepareOfflineAdaptiveSampling(
     options: OfflineAdaptiveSamplingOptions

@@ -1,4 +1,5 @@
 import {expect, test} from 'vitest';
+import {expandTileCounts} from '../../src/renderer/activeTiles.js';
 import {fixedTargets} from '../../src/renderer/fixedBudget.js';
 
 function history() {
@@ -13,8 +14,9 @@ function history() {
 
 test('both visible and padded rasters keep the exact budget, including pilot samples', () => {
   const h = history();
-  const {data, maximum} = fixedTargets(h, 64, 8, h.width - 8, h.height);
-  expect(maximum).toBe(80);
+  const plan = fixedTargets(h, 64, 8, h.width - 8, h.height);
+  const data = expandTileCounts(plan);
+  expect(plan.maximum).toBe(80);
   expect(h.sampleTargets.every(n => n % 4 === 0)).toBe(true);
   expect(Math.min(...data)).toBe(48);
   expect(data.reduce((a, b) => a + b, 0)).toBe(64 * data.length);
@@ -36,7 +38,7 @@ test('flat pilots and exhausted budgets keep uniform counts', () => {
   const h = history();
   expect(fixedTargets(h, 8, 8, h.width, h.height).maximum).toBe(8);
   h.variance.fill(0);
-  expect(fixedTargets(h, 64, 8, h.width, h.height).data.every(t => t === 64)).toBe(true);
+  expect(fixedTargets(h, 64, 8, h.width, h.height).counts.every(t => t === 64)).toBe(true);
 });
 
 test('protects bright neighbors without changing the budget or locking the entire image', () => {

@@ -1,3 +1,4 @@
+import {activeCoordinates} from '../activeTiles.js';
 import {pairedGuidesWgsl} from './chunks/pairedGuides.wgsl.js';
 import * as tail from './chunks/continuation.wgsl.js';
 import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
@@ -39,7 +40,6 @@ import {createSampleShadowCatcherWgsl, SHADOW_CATCHER_LIGHT_SAMPLES} from './chu
 import envMapWgsl from './chunks/envMap.wgsl.js';
 import uvProjectionWgsl from './chunks/uvProjection.wgsl.js';
 export const WORKGROUP_SIZE = 8;
-
 /** Native input instrumentation; omitted hooks preserve the production source. */
 export interface RayTraceInputHooks {
   declarations: string;
@@ -1153,14 +1153,14 @@ fn main(@builtin(global_invocation_id) globalId: vec3u) {
   // TODO if outputSize is not multiple of 8?
 ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   let pathId = vec2u(globalId.x, globalId.y + mtPathParameters.x);
-` : ''}${continuation ? tail.coordinates(workgroupSize, continuation) : `  let coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);`}
+` : ''}${continuation ? tail.coordinates(workgroupSize, continuation) : options.offlineSampling && !pathDiagnostic ? activeCoordinates(workgroupSize) : `  let coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);`}
   if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
     return;
   }
   let idx = coord.x + coord.y * u32(outputSize.x);
 
   if (
-    rtUniform.adaptiveSampling != 0 &&
+    rtUniform.adaptiveSampling ${options.offlineSampling ? '== 1' : '!= 0'} &&
     outNormal[idx].a >= textureLoad(
       adaptiveSampleTargets,
       vec2i(coord),

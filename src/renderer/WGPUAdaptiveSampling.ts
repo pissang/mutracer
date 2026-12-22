@@ -1,3 +1,4 @@
+import {activeTiles, expandTileCounts, QUEUED_TILES, type AdaptiveTargets, type TileWork} from './activeTiles.js';
 import {
   normalizeOfflineAdaptiveSamplingOptions,
   type OfflineAdaptiveSamplingOptions,
@@ -9,6 +10,7 @@ import {
 // or between batches. Their target textures and histories must stay separate.
 export class WGPUAdaptiveSampling {
   mode = 0;
+  work?: TileWork;
   varianceMoments = false;
   private _disposed = false;
   private _texture?: GPUTexture;
@@ -35,11 +37,32 @@ export class WGPUAdaptiveSampling {
     });
   }
 
-  upload(width: number, height: number, data: Float32Array) {
+  upload(targets?: AdaptiveTargets, edge?: number) {
+    this.work = undefined;
+    this.mode = 0;
+    if (!targets) return;
+    const {width, height} = targets;
+    if (width <= 0 || height <= 0 || ('data' in targets
+      ? targets.data.length !== width * height
+      : width % targets.tileSize !== 0 || height % targets.tileSize !== 0 ||
+        targets.counts.length !== width * height / targets.tileSize ** 2)) {
+      throw new Error('Adaptive sample targets do not match their dimensions.');
+    }
     this.ensure(width, height);
+    let data: Float32Array, rows = height;
+    if ('counts' in targets && targets.tileSize === edge &&
+        targets.counts.length <= this._device.limits.maxComputeWorkgroupsPerDimension) {
+      // Reuse the target texture for tile indices. Pad the final upload row.
+      this.work = activeTiles(targets.counts);
+      rows = Math.ceil(targets.counts.length / width);
+      data = new Float32Array(width * rows);
+      data.set(this.work.order);
+    } else {
+      data = 'data' in targets ? targets.data : expandTileCounts(targets);
+    }
     this._device.queue.writeTexture({texture: this.texture}, data,
-      {bytesPerRow: width * Float32Array.BYTES_PER_ELEMENT}, [width, height]);
-    this.mode = 1;
+      {bytesPerRow: width * Float32Array.BYTES_PER_ELEMENT}, [width, rows]);
+    this.mode = this.work ? QUEUED_TILES : 1;
   }
 
   dispose() {
