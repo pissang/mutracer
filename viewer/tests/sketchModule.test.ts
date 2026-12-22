@@ -122,6 +122,14 @@ describe('sketch loading', () => {
       toneMapping: 'agx', exposure: .42, agxContrast: 1.4 });
   });
 
+  it('accepts numeric post settings within their ranges and preserves explicit zeros', () => {
+    const display = { contrast: 1.01, saturation: .9, temperature: -.04, tint: .01, vignette: .2,
+      bloomIntensity: 0, bloomThreshold: 1.5, bloomRadius: .4 };
+    expect(sketchPresetSettings({ display })).toEqual(display);
+    expect(sketchPresetSettings({ display: { saturation: NaN, temperature: -1.2, contrast: Infinity,
+      vignette: 2, bloomIntensity: -1, toneMappingExposure: -1 } })).toEqual({});
+  });
+
   it('wraps or stops the timeline independently of control time', () => {
     const anim = { kind: 'sketch' as const, playing: true, time: 1.5, duration: 2, speed: 2, loop: true, clips: [], clip: 0 };
     expect(advanceTimeline(anim, .5)).toMatchObject({ time: .5, playing: true });

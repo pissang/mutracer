@@ -7,7 +7,7 @@ import { validateSketchVolumes } from '../../../src/util/threeVolumes';
 import type { Controls } from '../../../src/util/sketchControls';
 import { SketchControls } from './sketchControls';
 import type { AnimationState } from '../store';
-import type { PresetRenderSettings } from '../presetSettings';
+import { POST_FIELDS, POST_RANGES, type PresetRenderSettings } from '../presetSettings';
 import { toneMappingValues } from '../toneMapping';
 
 import * as THREE from 'three';
@@ -236,7 +236,8 @@ export function advanceTimeline(anim: AnimationState, dt: number) {
 
 type Look = {
   render?: { bounces?: number; caustics?: { lightTracing?: boolean; photonMapping?: boolean } };
-  display?: { toneMapping?: PresetRenderSettings['toneMapping']; toneMappingExposure?: number; agxContrast?: number };
+  display?: Partial<Pick<PresetRenderSettings, 'toneMapping' | 'agxContrast' | keyof typeof POST_RANGES>>
+    & { toneMappingExposure?: number };
 };
 
 export function sketchPresetSettings({ render = {}, display = {} }: Look) {
@@ -248,7 +249,11 @@ export function sketchPresetSettings({ render = {}, display = {} }: Look) {
     settings.caustics = settings.causticLightTracing || settings.causticPhotonMapping;
   }
   if (display.toneMapping && toneMappingValues.includes(display.toneMapping)) settings.toneMapping = display.toneMapping;
-  if (Number.isFinite(display.toneMappingExposure)) settings.exposure = display.toneMappingExposure;
+  if (display.toneMappingExposure !== undefined && display.toneMappingExposure >= 0 && Number.isFinite(display.toneMappingExposure)) settings.exposure = display.toneMappingExposure;
   if (Number.isFinite(display.agxContrast)) settings.agxContrast = display.agxContrast;
+  for (const key of POST_FIELDS) {
+    const value = display[key], [min, max] = POST_RANGES[key];
+    if (typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max) settings[key] = value;
+  }
   return settings;
 }
