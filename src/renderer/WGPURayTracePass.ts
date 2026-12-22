@@ -95,7 +95,7 @@ import {MaterialChangeTracker} from './materialChanges.js';
 import {WGPUEnvMapDistribution} from './WGPUEnvMapDistribution.js';
 import {WGPUShaderCache, retainedShaderCapacity} from './WGPUShaderCache.js';
 import {WGPUShaderCapabilities} from './WGPUShaderCapabilities.js';
-import {wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
+import {SQRT_ROULETTE_BIT, wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
 import {
   lightShaderCapabilities,
@@ -676,11 +676,7 @@ class WGPURayTracePass {
     });
     if (this._disposed) return;
 
-    const normalized = normalizeOfflineAdaptiveSamplingOptions(
-      options,
-      width,
-      height
-    );
+    const normalized = normalizeOfflineAdaptiveSamplingOptions(options, width, height);
     const {
       maxSamples,
       minSamples,
@@ -1368,7 +1364,7 @@ class WGPURayTracePass {
             unifiedEditingQueries,
             dynamicEnvironment: true,
             displayAovStorage: true,
-            analyticLightStorage: true, guideTransmission: true,
+            analyticLightStorage: true, guideTransmission: true, offlineSampling: true,
             ...(captureReflections ? {radianceOutputs: true} : {}),
             radianceCache, transmissionDenoisingGuides: true, pairedTransmissionGuides: true
           },
@@ -2105,8 +2101,10 @@ class WGPURayTracePass {
     return changed;
   }
 
-  setSampleSequenceOffset(offset: number) {
-    this._rtUniform.views.sampleSequenceOffset[0] = offset;
+  setSampleSequenceOffset(offset: number, sqrtRoulette = false) {
+    const {sampleSequenceOffset, sceneFeatureFlags} = this._rtUniform.views;
+    sampleSequenceOffset[0] = offset;
+    sceneFeatureFlags[0] = (sceneFeatureFlags[0] & ~SQRT_ROULETTE_BIT) | (sqrtRoulette ? SQRT_ROULETTE_BIT : 0);
   }
 
   setVarianceMoments(enabled: boolean) {

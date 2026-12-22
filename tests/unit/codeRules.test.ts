@@ -166,11 +166,11 @@ describe('code structure rules (AGENTS.md)', () => {
   const FILE_LINE_CAPS: Record<string, number> = {
     'native/host/src/api/render.rs': 4980,
     'native/host/src/context.rs': 3679,
-    'src/renderer/WGPURayTracePass.ts': 3453,
+    'src/renderer/WGPURayTracePass.ts': 3451,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 3060,
     'native/host/src/lib.rs': 2675,
-    'src/renderer/WGPURenderingPipeline.ts': 1995,
+    'src/renderer/WGPURenderingPipeline.ts': 1994,
     'native/src/scene-core.ts': 2032,
     'native/host/src/scene_api/mod.rs': 1962,
     'src/renderer/glsl/chunks/openPbrBsdf.glsl.ts': 1774,

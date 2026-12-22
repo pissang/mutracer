@@ -41,6 +41,8 @@ export interface WGPUShaderFeatures {
   analyticLightStorage?: boolean;
   /** Guide diffuse continuations toward light behind thin glass. Default false. */
   guideTransmission?: boolean;
+  /** Enable browser offline sampling controls. Default false. */
+  offlineSampling?: boolean;
   /** Browser emissive records include an instance slot. Default false. */
   emissiveInstanceIndices?: boolean;
   compactVertices?: boolean;

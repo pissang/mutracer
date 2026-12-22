@@ -109,6 +109,7 @@ function makeWGPUAccumulationTarget(
   let offlineSamplesPerBatch = 0;
   let deferPostProcess = false;
   let sampleSequenceOffset = 0;
+  let sqrtRoulette = false;
 
   const aov = new WGPUAov(device);
   let aovCamera: Camera | undefined;
@@ -402,7 +403,7 @@ output.color = color;
   function sample(clear: boolean, tiles: [number, number]) {
     const encoder = device.createCommandEncoder();
     rayTracePass.setSampleCount(sampleCount + sampleSequenceOffset);
-    rayTracePass.setSampleSequenceOffset(sampleSequenceOffset);
+    rayTracePass.setSampleSequenceOffset(sampleSequenceOffset, sqrtRoulette);
     _updateSeed(rasterWindow?.fullWidth ?? renderWidth, rasterWindow?.fullHeight ?? renderHeight);
     const activeTimeQuery = timeQuery;
     const isUnmapped = activeTimeQuery?.resultBuffer.mapState === 'unmapped';
@@ -1839,10 +1840,8 @@ width: renderWidth, height: renderHeight,
       const wasOffline = offlineSamplesPerBatch > 0;
       offlineSamplesPerBatch = Math.max(0, Math.round(options.samplesPerBatch));
       deferPostProcess = options.deferPostProcess;
-      sampleSequenceOffset = Math.max(
-        0,
-        Math.round(options.sampleSequenceOffset)
-      );
+      sqrtRoulette = options.sqrtRoulette ?? false;
+      sampleSequenceOffset = Math.max(0, Math.round(options.sampleSequenceOffset));
       if (offlineSamplesPerBatch > 0 && isPredictingFrame) {
         (tileRenderWithPredict || tileRender).reset();
         isPredictingFrame = false;

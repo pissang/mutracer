@@ -230,6 +230,7 @@ export interface RenderPasses {
   setOfflineRenderOptions(options: {
     previewJitter?: import('./previewJitter.js').PreviewJitter;
     skipAovs?: boolean;
+    sqrtRoulette?: boolean;
     samplesPerBatch: number;
     deferPostProcess: boolean;
     sampleSequenceOffset: number;

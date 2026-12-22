@@ -1,14 +1,12 @@
 import {previewJitter, usesPreviewTaa, type PreviewJitter} from './renderer/previewJitter.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
-import {AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
-import {aovMask} from './renderer/aov.js';
+import {aovMask, AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
 import {displayAovKind} from './renderer/aovDisplay.js';
-import type {DisplayChannel} from './renderer/RenderingPipeline.js';
+import type {AlphaBlendStrategy, DisplayChannel} from './renderer/RenderingPipeline.js';
 import { Events } from './util/events.js';
 import type Engine from './Engine.js';
 import type Camera from './scene/Camera.js';
 import { cameraSnapshot } from './renderer/cameraSnapshot.js';
-import type { AlphaBlendStrategy } from './renderer/RenderingPipeline.js';
 import { MAX_CACHED_SAMPLES, collectTraceSettings, imageSettingsKey } from './settings/render.js';
 import type { SamplingPattern } from './renderer/sampling.js';
 import type { RenderTarget, TraceSettings } from './renderer/renderPipeline.js';
@@ -157,6 +155,7 @@ export interface ConvergeOptions {
   /** Final complete-sample budget. Required. */ samples: number;
   /** Camera override for this output only, copied on entry. Default committed engine camera. */ camera?: Camera;
   /** Two-stage variance sampling; WebGPU only, ignored on WebGL. First use loads its shader. Default undefined. */ adaptiveSampling?: Omit<OfflineAdaptiveSamplingOptions, 'maxSamples'>;
+  /** WebGPU path survival. 'sqrt' keeps more indirect paths at extra cost. Default 'standard'. */ roulette?: 'standard' | 'sqrt';
   /** Deterministic sequence base. Default 0. */ sampleSequenceOffset?: number;
   /** Maximum samples per submission batch. Default 8. */ samplesPerBatch?: number;
   /** WebGPU target batch completion time in milliseconds. Default undefined (fixed batch size). */ targetBatchTimeMs?: number;
@@ -1044,6 +1043,7 @@ export default class Render {
         for (;;) {
           check(); if (performance.now() - started > timeout) throw new Error(`Timed out rendering the offline ${name} pass.`);
           target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch, deferPostProcess: true, sampleSequenceOffset: offset,
+            ...(options.roulette === 'sqrt' && this._engine.device ? {sqrtRoulette: true} : {}),
             ...(jitter && (name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
           const before = target!.getTotalSamplesRendered(), batchStarted = performance.now();
           this._status = target!.trace(this._targetCamera(camera), cap) ? 'compiling' : 'converging';

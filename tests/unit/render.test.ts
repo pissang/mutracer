@@ -374,6 +374,15 @@ describe('converge selects one render', () => {
 
 describe('converge batches', () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+  it('scopes square-root roulette to one offline render', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine);
+    await render.converge({samples: 4, roulette: 'sqrt'});
+    await render.converge({samples: 4});
+    const calls = vi.mocked(targets[0].setOfflineRenderOptions).mock.calls;
+    expect(calls.map(([options]) => options.sqrtRoulette)).toEqual([true, undefined, undefined, undefined]);
+    engine.dispose();
+  });
   it('runs deterministic fixed-spp batches without animation-frame waits', async () => {
     const raf = vi.fn(() => {throw new Error('Unexpected animation-frame wait');});
     vi.stubGlobal('requestAnimationFrame', raf);

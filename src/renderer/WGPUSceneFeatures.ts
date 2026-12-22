@@ -1,5 +1,8 @@
 import { MATERIAL_TEXTURE_FEATURE_BITS } from './materialTextureSlots.js';
 
+// Per-call browser control in the same word as the preview jitter bit.
+export const SQRT_ROULETTE_BIT = 0x4000_0000;
+
 /** Scene data that changes without changing resource layouts or algorithms. */
 export const WGPU_SCENE_FEATURE_BITS: Record<string, number> = {
   USE_ENVMAP: 1,

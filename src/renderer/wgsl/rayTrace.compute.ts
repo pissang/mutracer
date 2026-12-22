@@ -22,7 +22,7 @@ import {createDepthQueryWgsl} from './depthQuery.wgsl.js';
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 
 import commonWgsl from './chunks/common.wgsl.js';
-import { WGPU_SCENE_FEATURE_BITS } from '../WGPUSceneFeatures.js';
+import { SQRT_ROULETTE_BIT, WGPU_SCENE_FEATURE_BITS } from '../WGPUSceneFeatures.js';
 import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
 import rayTraceCoreWgsl, {primaryVariablesFor} from './chunks/rayTraceCore.wgsl.js';
 import { createMaterialBufferWgsl } from './chunks/materialBuffer.wgsl.js';
@@ -85,6 +85,7 @@ export interface RayTraceShaderOptions {
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native. */
   analyticLightStorage?: boolean;
   guideTransmission?: boolean;
+  offlineSampling?: boolean;
   /** Browser light records carry a GPU instance slot. Default false. */
   emissiveInstanceIndices?: boolean;
   compactVertices?: boolean;
@@ -147,9 +148,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   lightTracing = false,photonMapping=false,photonMaxDepth=20,
   hasAnisotropyDirections = false, hasCoatNormals = false,
   hasAlpha = true, hasSceneAlpha = true,
-  blasLayoutMask = 1,
-  spectral,
-  sceneCapabilities,
+  blasLayoutMask = 1, spectral, sceneCapabilities,
   dynamicEnvironment = false,
   radianceOutputs = false,
   materialCapabilities = ALL_MATERIAL_SHADER_CAPABILITIES,
@@ -485,7 +484,8 @@ ${queryPoints ? /* wgsl */ `  }
       let rouletteBeta = (*path).beta;
       // Max-component survival (pbrt-v4) avoids over-amplifying saturated paths.
       let maxComponent = max(max(rouletteBeta.x, rouletteBeta.y), rouletteBeta.z);
-      let q: f32 = max(0.0, 1.0 - maxComponent);
+      let q: f32 = max(0.0, 1.0 - ${options.offlineSampling
+        ? `select(maxComponent, sqrt(max(0.0, maxComponent)), (rtUniform.sceneFeatureFlags & ${SQRT_ROULETTE_BIT}u) != 0u)` : 'maxComponent'});
       if (sample1D(bounceDim(RUSSIAN_ROULETTE)) < q) {
         // TODO we force use alpha 1.0 here.
         // To avoid the glass pixels is transparent even if it's on an opaque object.

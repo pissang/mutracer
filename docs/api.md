@@ -221,6 +221,7 @@ fallback is not traced again. Fallback chains and cycles are rejected.
 | `camera` | committed camera | Copied override for this call; does not change engine.camera |
 | `samplesPerBatch` | `8` | Samples per submission |
 | `targetBatchTimeMs` | undefined | Adapt batch sizes on WebGPU |
+| `roulette` | `'standard'` | On WebGPU, `'sqrt'` keeps more dim indirect paths alive. This can reduce noise at the cost of longer renders. WebGL uses standard survival. |
 | `adaptiveSampling` | undefined | Two-stage variance allocation on WebGPU, with a shader download on first use; WebGL falls back to fixed spp |
 | `sampleSequenceOffset` | `0` | Sequence base; disjoint ranges for independent frames |
 | `previewIntervalMs` | undefined | Minimum delay between intermediate resolved images; never implicitly presents |

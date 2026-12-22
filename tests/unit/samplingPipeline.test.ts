@@ -1,3 +1,5 @@
+import { SQRT_ROULETTE_BIT, WGPU_SCENE_FEATURE_BITS } from '../../src/renderer/WGPUSceneFeatures';
+import { PREVIEW_JITTER_BIT } from '../../src/renderer/previewJitter';
 import { expect, it } from 'vitest';
 import WGPURayTracePass, { makeRayTraceUniform } from '../../src/renderer/WGPURayTracePass';
 import WebGLRayTracePass from '../../src/renderer/WebGLRayTracePass';
@@ -20,7 +22,13 @@ it.each(['sobol','zsobol','random'] as SamplingPattern[])(
     }
     expect(gpu._rtUniform.views.sequenceSeed[0]).toBe(uniforms.get('sequenceSeed'));
     expect(gpu._rtUniform.views.zSobolLogSPP[0]).toBe(uniforms.get('zSobolLogSPP'));
+    const flags = gpu._rtUniform.views.sceneFeatureFlags;
+    const other = (PREVIEW_JITTER_BIT | WGPU_SCENE_FEATURE_BITS.USE_ENVMAP) >>> 0;
+    flags[0] = other;
+    gpu.setSampleSequenceOffset(77, true);
+    expect(flags[0]).toBe((other | SQRT_ROULETTE_BIT) >>> 0);
     gpu.setSampleSequenceOffset(77);
+    expect(flags[0]).toBe(other);
     expect(gpu._rtUniform.views.sampleSequenceOffset[0]).toBe(77);
   }
 );
