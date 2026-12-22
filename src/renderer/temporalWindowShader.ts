@@ -40,43 +40,6 @@ fn guideAt(q:vec2f,frame:u32,field:u32,id:vec3u,revision:u32)->vec4f{
   }}if(total<=0.){return vec4f(0);}value/=total;
   if(field==1u){value=vec4f(normalize(value.xyz),1.);}return value;
 }
-fn traceMotionFrom(x:vec2f,id:vec3u,first:u32,delta:i32)->vec4f{
-  let revision=revisionAt(vec2i(x),first);
-  var q=x;var depth=guideAt(x,first,0u,id,revision).w;var normal=guideAt(x,first,1u,id,revision).xyz;
-  let capacity=i32(arrayLength(&cameras));
-  for(var step=0;step<abs(delta);step++){
-    let laterI=i32(first)+select(-step,step+1,delta>0);let later=u32((laterI%capacity+capacity)%capacity);
-    let prior=(later+u32(capacity)-1u)%u32(capacity);let src=select(prior,later,delta<0);let dst=select(later,prior,delta<0);
-    let sourceNormal=guideAt(q,src,1u,id,revision);
-    if(sourceNormal.w<=0.||dot(normal,sourceNormal.xyz)<.95){return vec4f(q,depth,0);}
-    let motion = motionAt(q, later, id, revision);
-    var next: vec2f;
-    if (delta < 0) {
-      if (motion.w != 3.0) { return vec4f(q, depth, 0); }
-      next = q + motion.xy;
-      depth = motion.z;
-    } else {
-      var forward = invertForwardMotion(q, later, id, revision, motion);
-      if (forward.w == 0.0 && p.symmetric == 1u) {
-        let seed = predictForwardSeed(q, later, prior, id, revision);
-        forward = invertForwardMotion(q, later, id, revision, seed);
-        if (forward.w == 0.0 && motionAt(q, prior, id, revision).w != 3.) {
-          forward = invertForwardMotion(q, later, id, revision, cameraSeed(q, depth, prior, later));
-        }
-      }
-      if (forward.w == 0.0) { return vec4f(q, depth, 0); }
-      next = forward.xy;
-      let currentDepth = guideAt(next, later, 0u, id, revision);
-      if (currentDepth.w <= 0.0) { return vec4f(q, depth, 0); }
-      depth += currentDepth.w - forward.z;
-    }
-    if(!inFrame(next)){return vec4f(q,depth,0);}let destNormal=guideAt(next,dst,1u,id,revision);
-    if(destNormal.w<=0.||dot(normal,destNormal.xyz)<.95){return vec4f(q,depth,0);}
-    q=next;normal=destNormal.xyz;
-  }
-  return vec4f(q,depth,1.);
-}
-fn traceMotion(x:vec2f,id:vec3u)->vec4f{return traceMotionFrom(x,id,p.current,p.delta);}
 fn coc(depth:f32, frame:u32)->f32 {
   let lens=cameras[frame].lens;
   return lens.x*lens.y*abs(1.0/max(depth,1e-4)-1.0/lens.z);
@@ -270,7 +233,7 @@ fn recoverTap(x: vec2i, pos: vec4f, q: vec3f, original: HistoryTap) -> HistoryTa
       if(alignment<.80 || abs(source.w-q.z)>.015*q.z){continue;}
       let forward=vec2f(tap)-q.xy;
       let reversePath=traceMotionFrom(vec2f(tap),id,p.source,-p.delta);
-      if(reversePath.w<=.5){continue;}
+      if(reversePath.w<=0.){continue;}
       let reverse=reversePath.xy-vec2f(x);
       let distance2=max(dot(forward,forward),dot(reverse,reverse));
       if(distance2>2.25){continue;}
@@ -398,7 +361,7 @@ ${diagnostics ? '    for (var lane=0u; lane<12u; lane++) { atomicStore(&rejects[
 ${diagnostics ? '  diagnosticTap(index,0u); diagnosticReason(index,3u,distance > surfaceWindow);\n' : ''}  ${reflections ? '' : 'if (distance > surfaceWindow) { return; }'}
   let path=traceMotion(vec2f(x),ident(x,p.current));
   let q=path.xyz;
-  if(path.w<=.5){${reflections ? ' countReflectionTap(index,1u);' : ''}${diagnostics ? ' diagnosticReason(index,0u,true);' : ''}return;}
+  if(path.w<=0.){${reflections ? ' countReflectionTap(index,1u);' : ''}${diagnostics ? ' diagnosticReason(index,0u,true);' : ''}return;}
   let nearest=clamp(vec2i(floor(q.xy+0.5)),vec2i(0),vec2i(p.size)-1);
   let partial=(p.mode & 2u)!=0u;
   let reason=rejection(x,q,nearest,partial);
@@ -476,20 +439,20 @@ ${diagnostics ? `
   diagnosticReason(index,15u,distance <= surfaceWindow && reason==9u);
 ` : ''}${reflections ? `  let accepted = distance <= surfaceWindow && tap.support>0. && !overflowMissing(tap.at,p.source);
   if (distance <= surfaceWindow) { atomicAdd(&rejects[select(reason,0u,accepted)],1u); }
-  let tent = (radius+1.-distance)/(radius+1.);
+  let tent = path.w*((radius+1.-distance)/(radius+1.));
   var weight = 0.;
   if (accepted) { weight = ((surfaceWindow+1.-distance)/(surfaceWindow+1.))*tap.support${sampleTileSize ? "*neighborSampleWeight(x,tap)" : ""}*${diagnostics ? 'observeConfidence(index,4u,lightingConfidence(x,tap.at,false))' : 'lightingConfidence(x,tap.at,false)'}; }
   let rgb = select(vec3f(0),skyCorrection(x,tap.at,pos,radiance(tap.at,p.source)),accepted);
   var surfaceConfidence = 1.;
   if (accepted) {
-    weight *= ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
+    weight *= path.w * ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
     surfaceConfidence = dielectricSurfaceConfidence(x,q.xy,material);
   }
   accumulateReflection(x,index,tap,q,weight,rgb,tent,material.y,surfaceConfidence,hasGlossyDielectric(material));` : `  if(tap.support<=0. || overflowMissing(tap.at,p.source)){atomicAdd(&rejects[reason],1u);return;}
   atomicAdd(&rejects[0],1u);
   var weight=(surfaceWindow+1.-distance)/(surfaceWindow+1.)*tap.support${sampleTileSize ? '*neighborSampleWeight(x,tap)' : ''}*${diagnostics ? 'observeConfidence(index,4u,lightingConfidence(x,tap.at,false))' : 'lightingConfidence(x,tap.at,false)'};
   let rgb=skyCorrection(x,tap.at,pos,radiance(tap.at,p.source));
-  weight *= ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
+  weight *= path.w * ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
 ${diagnostics ? '  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(index,13u,tap.recovered); }\n' : ''}  total[index]+=vec4f(rgb*weight,weight);` }${guides ? `
   if ((p.mode & 8u)!=0u) {
     albedoSum[index]+=vec4f(loadAlbedo(tap.at,p.source)*weight,0.);
