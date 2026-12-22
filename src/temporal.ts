@@ -16,7 +16,7 @@ import {previewAtrousStorageBuffers} from './renderer/previewAtrousShader.js';
 import {jitteredProjection, usesPreviewTaa} from './renderer/previewJitter.js';
 import type {PreviewTaaGPU} from './renderer/WGPUPreviewTaa.js';
 import type {PreviewAtrousGPU} from './renderer/WGPUPreviewAtrous.js';
-import {createOIDNFilter, type OIDNFilter} from './oidn.js';
+import type {BufferFilter} from './renderer/oidnBufferFilter.js';
 import {historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {TemporalReplay} from './temporal/replay.js';
 import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporalFrame, type TemporalFrameMetadata} from './temporal/invalidation.js';
@@ -64,7 +64,7 @@ export class TemporalDenoiser {
   private window?: DirectWindowGPU;
   private post?: TemporalPostGPU;
   private sparkle?: Awaited<ReturnType<typeof createSparklePost>>;
-  private oidn?: OIDNFilter;
+  private oidn?: BufferFilter;
   private atrous?: PreviewAtrousGPU;
   private taa?: PreviewTaaGPU;
   private frames = 0;
@@ -538,7 +538,9 @@ export class TemporalDenoiser {
     }
     if (this.activeOptions.denoiser?.type === 'oidn') {
       const {type: _type, ...oidnOptions} = this.activeOptions.denoiser;
-      this.oidn = await createOIDNFilter(this.engine, oidnOptions as OIDNFilterOptions);
+      const {createBufferFilter} = await import('./renderer/oidnBufferFilter.js');
+      this.oidn = await createBufferFilter(this.engine, oidnOptions as OIDNFilterOptions);
+      if (historyRadius.max) await this.window.enableOIDNExchange();
     }
     this.packer = await PresentationPacker.create(device, width, height, accumulateGuides, albedoHistory);
     if (mode === 'offline') {
@@ -549,29 +551,36 @@ export class TemporalDenoiser {
     }
   }
 
-  private async spatial(frame: number, accumulated: GPUBuffer) {
+  private async spatialOIDN(oidn: BufferFilter, frame: number, neighbors: readonly number[], output: GPUBuffer) {
+    const device = this.engine.device!, bytes = this.history!.bytes;
+    const settings = this.activeOptions.denoiser;
+    const sceneLinear = settings?.type === 'oidn' && settings.hdr !== false;
+    const input = this.composeForOIDN(frame, sceneLinear);
+    const size = {width: this.history!.width, height: this.history!.height};
+    const filterOptions = this.activeOptions.mode === 'interactive' && settings?.type === 'oidn'
+      ? {priority: interactiveOIDNPriority(settings)} : undefined;
+    const prepare = this.window!.prepareOIDNColor(frame, neighbors, input.color, output);
+    const filtered = sceneLinear ? device.createBuffer({label: 'Temporal OIDN HDR output', size: bytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST}) : output;
+    try {
+      await oidn.denoise({...size, ...input, output: filtered}, filterOptions, prepare);
+      if (sceneLinear) this.engine.display._withSettings(this.info.get(frame).settings, () =>
+        this.replay.target._composeExternalHDRDenoisedOutput(filtered, input.color, output));
+    } finally {
+      if (sceneLinear) filtered.destroy();
+    }
+  }
+
+  private async spatial(frame: number, accumulated: GPUBuffer, neighbors: readonly number[]) {
     const device = this.engine.device!, bytes = this.history!.bytes;
     const output = device.createBuffer({label: 'Temporal spatial output', size: bytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
     if (this.oidn) {
-      const settings = this.activeOptions.denoiser;
-      const sceneLinear = settings?.type === 'oidn' && settings.hdr !== false;
-      const input = this.composeForOIDN(frame, sceneLinear);
-      const size = {width: this.history!.width, height: this.history!.height};
-      const filterOptions = this.activeOptions.mode === 'interactive' && settings?.type === 'oidn'
-        ? {priority: interactiveOIDNPriority(settings)} : undefined;
-      if (sceneLinear) {
-        const filtered = device.createBuffer({label: 'Temporal OIDN HDR output', size: bytes,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-        try {
-          await this.oidn.denoise({...size, ...input, output: filtered}, filterOptions);
-          this.engine.display._withSettings(this.info.get(frame).settings, () =>
-            this.replay.target._composeExternalHDRDenoisedOutput(filtered, input.color, output));
-        } finally {
-          filtered.destroy();
-        }
-      } else {
-        await this.oidn.denoise({...size, ...input, output}, filterOptions);
+      try {
+        await this.spatialOIDN(this.oidn, frame, neighbors, output);
+      } catch (error) {
+        output.destroy();
+        throw error;
       }
     }
     else if (this.atrous) {
@@ -663,7 +672,7 @@ export class TemporalDenoiser {
       this.accumulated.set(i, copyBuffer(device, output, this.history.bytes, 'Temporal accumulated history'));
       this.packExternal(i, output);
       if (this.activeOptions.denoiser) this._onSpatialStage?.('denoise');
-      let denoised = await this.spatial(i, output);
+      let denoised = await this.spatial(i, output, neighbors);
       const antialias = this.taa && usesPreviewTaa(this.info.get(i).samples);
       if (antialias) {
         const resolved = device.createBuffer({label: 'Temporal antialiased output', size: this.history.bytes,

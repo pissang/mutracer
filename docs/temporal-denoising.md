@@ -225,6 +225,10 @@ darken rare bright samples.
   flat backdrop, the HDR alpha represents surface coverage before composition.
   `frame.readPixels('accumulated')` returns windowed scene-linear HDR before
   spatial filtering.
+- In both modes, temporal OIDN automatically redistributes noise on matching
+  surfaces to break up small clusters of bright pixels. This can soften fine
+  detail and adds GPU work without adding frames of latency. It leaves
+  `frame.readPixels('accumulated')` unchanged.
 - History needs valid correspondence across the frames it traverses. Surfaces
   that become hidden can have fewer usable samples and retain more noise.
 - Moving shadows, reflections and refraction can leave trails. Use per-frame

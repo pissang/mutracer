@@ -1,3 +1,4 @@
+import {exerciseTemporalExchange} from './temporalExchange';
 import type {Denoiser, Engine, Render} from '../../src/main';
 import {TemporalDenoiser, type TemporalDenoiserOptions, type TemporalFrame} from '../../src/temporal';
 
@@ -54,6 +55,7 @@ export async function exerciseTemporalSpatial(engine: Engine, render: Render) {
       } finally { filter.dispose(); }
     }
     await exerciseCustomAbort(engine, render);
+    await exerciseTemporalExchange(engine.device!);
   } finally {
     scene.background = background;
     engine.update();

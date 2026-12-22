@@ -19,6 +19,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 ### Changed
 
+- Offline and interactive temporal OIDN now reduce clusters of bright noise on moving surfaces.
 - OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
 - OIDN integration moves to `oidn-webgpu` 0.7.1. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
 - **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` on WebGL and when no current WebGPU value is available.
