@@ -1,3 +1,4 @@
+import { POST_FIELDS, POST_RANGES } from './presetSettings';
 import { AGX_CONTRAST_RANGE, toneMappingValues } from './toneMapping';
 import type { Settings } from './store';
 import { STUDIO_PRESETS } from './engine/studio';
@@ -37,8 +38,8 @@ const parsers = {
   oidnMaxTileSize: (raw: string) => ['0', '256', '512', '1024', '2048'].includes(raw) ? Number(raw) : undefined,
   toneMapping: choice(...toneMappingValues), hdrOutputEnabled: boolean,
   agxContrast: number(...AGX_CONTRAST_RANGE),
-  exposure: number(0), contrast: number(0), saturation: number(0), temperature: number(-1, 1), tint: number(-1, 1),
-  bloomIntensity: number(0), bloomThreshold: number(0), bloomRadius: number(0, 1), vignette: number(0, 1),
+  exposure: number(0),
+  ...Object.fromEntries(POST_FIELDS.map(key => [key, number(POST_RANGES[key][0], POST_RANGES[key][1])])) as Record<keyof typeof POST_RANGES, Parser>,
   output: (raw: string) => output(raw === 'shadow' ? 'final' : raw),
   aovDepthFar: number(0.01, 10000), aovPositionScale: number(0.001, 10000), aovMotionScale: number(0.01, 1000), aovIdComponent: choice('object', 'instance', 'material', 'primitive'), previewEnabled: boolean, previewMaxResolutionScale: number(Number.MIN_VALUE, 1), temporalPreview: boolean,
   temporalDenoiser: choice('oidn', 'atrous')

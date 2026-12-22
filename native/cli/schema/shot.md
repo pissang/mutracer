@@ -36,6 +36,17 @@ of 2 doubles the exposure. For AgX, set `output.display.agxContrast` to a
 number or a keyframe track. See [AgX contrast](../../../docs/api.md#agx-contrast)
 for the Blender settings.
 
+Use these additional `output.display` fields for color and lens effects.
+Each accepts a number or a keyframe track in a JSON shot.
+
+| Fields | Range |
+| --- | --- |
+| `contrast`, `saturation`, `bloomIntensity`, `bloomThreshold` | 0 or higher |
+| `temperature`, `tint` | −1 to 1, with 0 neutral |
+| `vignette`, `bloomRadius` | 0 to 1 |
+
+Set `bloomIntensity` to 0 to disable bloom.
+
 The schema marks compatible older spellings as
 deprecated, and `validate` reports the replacement for each one.
 

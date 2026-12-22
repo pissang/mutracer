@@ -48,9 +48,12 @@ export function frame({ scene, t, state }) {
 - Set a positive `output.duration` in seconds for an animated sketch. The
   viewer defaults to 24 fps. Omit it for a still sketch: the viewer shows no
   timeline and `frame` receives `t = 0`.
-  It uses `render.bounces`, `render.caustics.lightTracing` and `photonMapping`,
-  plus `display.toneMapping`, `toneMappingExposure` and `agxContrast` as
-  initial settings. Explicit link settings take precedence.
+- Set initial bounces and caustics with `output.render.bounces`,
+  `output.render.caustics.lightTracing` and `output.render.caustics.photonMapping`.
+- Use `output.display` for tone mapping, linear exposure, AgX contrast, color
+  grading, vignette and bloom. Use constant values in sketches. See the
+  [display fields and ranges](../native/cli/schema/shot.md#output-and-animation).
+  Explicit link settings take precedence over sketch settings.
 - `setup({ THREE, load, mutracer, rng })` may be async. Return a Three.js scene
   and perspective or orthographic camera. Use `rng()` for repeatable randomness.
   Await `load.texture(path)`, `load.hdr(path)`, `load.gltf(path)` or

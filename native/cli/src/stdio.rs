@@ -366,9 +366,9 @@ fn supplement_frame(
 fn editable(pointer: &str) -> bool {
     let parts: Vec<_> = pointer.split('/').collect();
     match parts.as_slice() {
+        ["", "output", "display", field] => shot::Display::editable(field),
         ["", "camera", "fov" | "target" | "position" | "fStop" | "focusDistance" | "sensorHeight"]
         | ["", "camera", "orbit", "azimuth" | "elevation" | "distance"]
-        | ["", "output", "display", "exposure" | "toneMappingExposure" | "agxContrast"]
         | ["", "environment", "color" | "intensity" | "rotation"] => true,
         ["", "objects", n, "position" | "rotation" | "scale"]
         | ["", "objects", n, "animation", "time"]

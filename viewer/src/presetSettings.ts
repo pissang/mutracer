@@ -3,8 +3,13 @@ import type {Settings} from './store';
 export const STAGE_FIELDS=['lighting','envId','envRotation','background'] as const;
 export type PresetStage=Pick<Settings,typeof STAGE_FIELDS[number]>;
 type PresetFields=Pick<Settings,'groundShadow'|'caustics'|'causticLightTracing'|'causticPhotonMapping'|'bounces'>;
+export const POST_RANGES = {
+  contrast: [0, Infinity], saturation: [0, Infinity], temperature: [-1, 1], tint: [-1, 1],
+  bloomIntensity: [0, Infinity], bloomThreshold: [0, Infinity], bloomRadius: [0, 1], vignette: [0, 1]
+} as const;
+export const POST_FIELDS = Object.keys(POST_RANGES) as (keyof typeof POST_RANGES)[];
 /** Display settings stay the viewer's own unless an example stores a look. */
-const DISPLAY_FIELDS=['toneMapping','agxContrast','exposure','bloomIntensity','bloomThreshold','bloomRadius'] as const;
+const DISPLAY_FIELDS=['toneMapping','agxContrast','exposure',...POST_FIELDS] as const;
 export type PresetRenderSettings=PresetFields&Pick<Settings,typeof DISPLAY_FIELDS[number]>;
 /**
  * Settings applied when a scene loads.

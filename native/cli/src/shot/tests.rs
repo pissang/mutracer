@@ -50,6 +50,36 @@ fn agx_contrast_defaults_and_interpolates() {
 }
 
 #[test]
+fn display_grades_interpolate_and_validate_channel_ranges() {
+    let display: Display = serde_json::from_str(
+        r#"{
+        "contrast":1.1,"saturation":0.9,"temperature":{"keys":[[0,-1],[2,0.5]]},
+        "tint":0.12,"vignette":0.2,"bloomIntensity":0.03,"bloomThreshold":2,"bloomRadius":0.4
+    }"#,
+    )
+    .unwrap();
+    display.check(2., "/output/display").unwrap();
+    let d = display.at(1.);
+    assert_eq!(
+        [d.contrast, d.saturation, d.temperature, d.tint, d.vignette],
+        [1.1, 0.9, -0.25, 0.12, 0.2]
+    );
+    assert_eq!(
+        [d.bloom_intensity, d.bloom_threshold, d.bloom_radius],
+        [0.03, 2., 0.4]
+    );
+    assert_eq!(
+        Display::default().at(0.),
+        mutracer_native::api::DisplaySettings::default()
+    );
+    for (field, value) in [("contrast", -0.1), ("tint", -1.1), ("bloomRadius", 1.01)] {
+        let invalid: Display = serde_json::from_value(serde_json::json!({(field):value})).unwrap();
+        let error = invalid.check(1., "/output/display").unwrap_err();
+        assert_eq!(error.pointer, Some(format!("/output/display/{field}")));
+    }
+}
+
+#[test]
 fn display_accepts_zero_linear_exposure_and_rejects_duplicate_units() {
     let black: Display =
         serde_json::from_str(r#"{"toneMapping":"cineon","toneMappingExposure":0}"#).unwrap();
