@@ -982,7 +982,8 @@ export default class Render {
   }
   private async _converge(options: ConvergeOptions, sampleTiles?: OfflineSampleTiles, waitForCompletion = true): Promise<ConvergeResult> {
     if (this._busy) throw new Error('Converge is already running on this render.');
-    if (this._region && (options.adaptiveSampling || sampleTiles)) throw new Error('region cannot be combined with offline adaptive sampling.');
+    const adaptive = options.adaptiveSampling === true ? {fixedBudget: true} : options.adaptiveSampling || undefined;
+    if (this._region && (adaptive || sampleTiles)) throw new Error('region cannot be combined with offline adaptive sampling.');
     if (this._disposed) throw new Error('Render is disposed.');
     const inputs = this._engine._inputs;
     const deviceGeneration = this._engine._deviceGeneration;
@@ -1019,7 +1020,7 @@ export default class Render {
       this._reloadDenoiser(); await this._engine._awaitDevice(Promise.resolve(this._filterPending)); check();
       const jitter = this._temporalAA && this._engine.backend === 'webgpu' && usesPreviewTaa(samples)
         ? previewJitter(this._temporalFrameSequence) : undefined;
-      const fixed = !!options.adaptiveSampling?.fixedBudget && !!this._engine.device;
+      const fixed = !!adaptive?.fixedBudget && !!this._engine.device;
       const stage = async (cap: number, name: 'pilot' | 'final', offset: number, resume = false) => {
         check(); this._cancelDenoise(); target!.activate(); if (!resume) target!.restartSamples();
         target!.configure({...this._settings(fixed ? maximumCount(samples) : cap), batchSamples: true});
@@ -1051,14 +1052,13 @@ export default class Render {
       };
       let result: ConvergeResult = {samples, averageSamplesPerPixel: samples, pilotSamples: 0, adaptiveSampling: false};
       if (sampleTiles) {
-        if (!this._engine.device || options.adaptiveSampling) throw new Error('Offline sample tiles require a WebGPU final pass.');
+        if (!this._engine.device || adaptive) throw new Error('Offline sample tiles require a WebGPU final pass.');
         const {width, height} = target.getMemory();
         const targets = expandOfflineSampleTiles(sampleTiles, width, height, samples);
         target.activate(); target.setVarianceMoments(false); target.setAdaptiveSamplingTargets(targets);
         await stage(targets.maximum, 'final', sequenceOffset);
         result = {samples: targets.maximum, averageSamplesPerPixel: targets.average, pilotSamples: 0, adaptiveSampling: true};
-      } else if (options.adaptiveSampling && this._engine.device) {
-        const adaptive = options.adaptiveSampling;
+      } else if (adaptive && this._engine.device) {
         const pilotSamples = fixed ? commonSamples(samples, adaptive.pilotSamples, adaptive.minSamples)
           : Math.min(samples, Math.max(2, Math.round(adaptive.pilotSamples ?? 8)));
         target.activate(); target.setVarianceMoments(!fixed); target.setAdaptiveSamplingTargets(undefined);

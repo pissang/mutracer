@@ -217,12 +217,12 @@ fallback is not traced again. Fallback chains and cycles are rejected.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `samples` | required | Fixed spp, adaptive cap, or average spp with `fixedBudget` |
+| `samples` | required | Uniform spp, an error-based sampling cap, or average spp in fixed-budget mode |
 | `camera` | committed camera | Copied override for this call; does not change engine.camera |
 | `samplesPerBatch` | `8` | Samples per submission |
 | `targetBatchTimeMs` | undefined | Adapt batch sizes on WebGPU |
 | `roulette` | `'standard'` | On WebGPU, `'sqrt'` keeps more dim indirect paths alive. This can reduce noise at the cost of longer renders. WebGL uses standard survival. |
-| `adaptiveSampling` | undefined | Two-stage variance allocation on WebGPU. First use loads a shader. WebGL uses uniform spp. |
+| `adaptiveSampling` | undefined | On WebGPU, pass `true` for a fixed budget or an object for detailed settings. Omit it or pass `false` for uniform spp. WebGL always uses uniform spp. |
 | `sampleSequenceOffset` | `0` | Sequence base; disjoint ranges for independent frames |
 | `previewIntervalMs` | undefined | Minimum delay between intermediate resolved images; never implicitly presents |
 | `onProgress` | undefined | `{stage: 'pilot' | 'final' | 'denoising', samples, targetSamples}` |
@@ -233,14 +233,18 @@ Resolves `{samples, averageSamplesPerPixel, pilotSamples, adaptiveSampling,
 varianceHistory?}` after filtering. The same render cannot refine concurrently.
 Other renders remain usable.
 
-Use `adaptiveSampling: {fixedBudget: true}` to redistribute samples while keeping
-the requested average. At 64 spp each tile gets 48–80 samples, including the
-first 48 used to estimate noise. Larger `pilotSamples` or `minSamples` raise
-the minimum up to the requested average. This mode chooses its own tile size
-and ignores error thresholds, confidence and previous variance history.
-It can take longer than uniform sampling and reduce detail in quieter areas.
-The returned `samples` is the largest tile count. Use `averageSamplesPerPixel`
-for the average.
+`adaptiveSampling: true` is shorthand for `adaptiveSampling: {fixedBudget: true}`.
+At 64 spp each tile gets 48–80 samples, including the first 48 used to estimate
+noise. Use `{fixedBudget: true, minSamples: 56}` to raise the minimum to 56.
+Larger `pilotSamples` also raise the minimum up to the requested average.
+This mode selects the tile size and ignores error thresholds, confidence and
+previous variance history. It can take longer than uniform sampling and reduce
+detail in quieter areas.
+
+An object without `fixedBudget: true`, including `{}`, uses error thresholds.
+The pilot costs extra samples and `samples` caps the final pass. Both adaptive
+modes load a shader on first use. The result reports the largest tile count
+in `samples` and the average in `averageSamplesPerPixel`.
 
 On WebGPU, sampling starts once the committed material graphs are ready.
 A cold first frame can therefore take longer. Graph runtime loading or shader

@@ -357,11 +357,23 @@ describe('converge selects one render', () => {
     const {engine} = renderFixture({backend: 'webgl'}); const render = new Render(engine);
     const controller = new AbortController(); const reason = new Error('cancel'); controller.abort(reason);
     await expect(render.converge({samples: 4, signal: controller.signal})).rejects.toBe(reason);
-    const result = await render.converge({samples: 2, adaptiveSampling: {pilotSamples: 8}}); expect(result.adaptiveSampling).toBe(false); expect(result.samples).toBe(2);
+    for (const adaptiveSampling of [true, {pilotSamples: 8}]) {
+      const result = await render.converge({samples: 2, adaptiveSampling});
+      expect(result).toMatchObject({adaptiveSampling: false, samples: 2, pilotSamples: 0});
+    }
     engine.dispose();
     const f = renderFixture({tiles: Infinity}); const r = new Render(f.engine); await expect(r.converge({samples: 1, timeoutMs: 1})).rejects.toThrow('Timed out'); f.engine.dispose();
   });
-  it('reuses fixed-budget beauty samples with one sequence and stable ZSobol settings', async () => {
+  it('uses uniform samples when adaptive sampling is explicitly disabled', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine);
+    const uniform = await render.converge({samples: 16});
+    expect(await render.converge({samples: 16, adaptiveSampling: false})).toEqual(uniform);
+    expect(targets[0].prepareOfflineAdaptiveSampling).not.toHaveBeenCalled();
+    engine.dispose();
+  });
+  it.each([true, {fixedBudget: true, pilotSamples: 4}] as const)(
+    'reuses fixed-budget beauty samples with stable ZSobol settings for %j', async adaptiveSampling => {
     const {engine, targets} = renderFixture();
     const render = new Render(engine, {width: 32, height: 16, samplingPattern: 'zsobol'});
     render.refine();
@@ -370,8 +382,7 @@ describe('converge selects one render', () => {
       sampleTargets: new Uint32Array(8)};
     const target = targets[0];
     vi.mocked(target.prepareOfflineAdaptiveSampling).mockResolvedValue({maximumTarget: 64, averageTarget: 64, history});
-    const result = await render.converge({samples: 64, sampleSequenceOffset: 57,
-      adaptiveSampling: {fixedBudget: true, pilotSamples: 4}});
+    const result = await render.converge({samples: 64, sampleSequenceOffset: 57, adaptiveSampling});
     expect(result).toMatchObject({pilotSamples: 48, averageSamplesPerPixel: 64, samples: 80, adaptiveSampling: true});
     expect(target.setVarianceMoments).not.toHaveBeenCalledWith(true);
     const batches = vi.mocked(target.setOfflineRenderOptions).mock.calls.filter(([v]) => v.samplesPerBatch);

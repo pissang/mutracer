@@ -5,7 +5,12 @@ import type {OfflineAdaptiveSamplingOptions, OfflineVarianceHistory} from './Off
 export interface ConvergeOptions {
   /** Samples per pixel, an adaptive cap or the fixed-budget average. Required. */ samples: number;
   /** Camera override for this output only, copied on entry. Default committed engine camera. */ camera?: Camera;
-  /** Two-stage variance sampling; WebGPU only, ignored on WebGL. First use loads its shader. Default undefined. */ adaptiveSampling?: Omit<OfflineAdaptiveSamplingOptions, 'maxSamples'>;
+  /**
+   * On WebGPU, true keeps the requested average spp. An object sets error
+   * targets unless fixedBudget is true. False or omitted uses uniform spp.
+   * WebGL always uses uniform spp. Default undefined.
+   */
+  adaptiveSampling?: boolean | Omit<OfflineAdaptiveSamplingOptions, 'maxSamples'>;
   /** WebGPU path survival. 'sqrt' keeps more indirect paths at extra cost. Default 'standard'. */ roulette?: 'standard' | 'sqrt';
   /** Deterministic sequence base. Default 0. */ sampleSequenceOffset?: number;
   /** Maximum samples per submission batch. Default 8. */ samplesPerBatch?: number;
