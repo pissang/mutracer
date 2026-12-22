@@ -2,14 +2,13 @@
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 
+import {directBlasLoop, directBlasChildren} from './binaryTraversal.wgsl.js';
 import {hitOrderWGSL} from './hitOrder.wgsl.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import { uvProjectionConstants } from '../../materialConstants.js';
 import { INSTANCE_VEC4_STRIDE } from '../../bvhAccel.js';
-import pdm_displacementWgsl from './pdm_displacement.wgsl.js';
+import displacementWgsl from './pdm_displacement.wgsl.js';
 import { createIntersectionAlphaWgsl } from './intersectionAlpha.wgsl.js';
-
-const displacementWgsl = pdm_displacementWgsl;
 
 const flatIntersectCode = function () {
   return /* wgsl */ `
@@ -210,7 +209,7 @@ function getBVHTraverseCode(
   skipTriangleCode = '',
   perInstanceBounds = false,
   compactVertices = false,
-  resolveCoincident = 'resolveCoincident'
+  resolveCoincident = 'resolveCoincident', directBvh2 = false
 ) {
   const closest = anyHit !== true;
   const closestCandidate = /* wgsl */ `
@@ -480,7 +479,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
       ` : ''}
 
       var blasTop = -1;
-      if (blasLayout != 3u) {
+${directBvh2 ? directBlasLoop : /* wgsl */ `      if (blasLayout != 3u) {
         blasTop = 0;
         
         blasStack[0] = blasRoot;
@@ -489,7 +488,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
       while (blasTop >= 0) {
         
         let node = blasStack[blasTop];
-        blasTop--;
+        blasTop--;`}
         var primitiveCount = 0;
         var primitiveOffset = 0;
 
@@ -618,7 +617,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
         }
         ` : ''}
         ${(blasLayoutMask & 1) !== 0 ? /* wgsl */ `
-        if (blasLayout == 0u) {
+        ${directBvh2 ? '' : 'if (blasLayout == 0u) '}{
           let i = node + bufferOff;
           let r1 = bvhBuffer[i];
           let pointerToRightOrNumPrims = bitcast<i32>(r1.w);
@@ -641,7 +640,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
               tMax
             );
 
-            if (d0 > d1) {
+${directBvh2 ? directBlasChildren : /* wgsl */ `            if (d0 > d1) {
               if (d0 > 0.0) {
                 blasTop++; blasStack[blasTop] = left;
                 
@@ -660,7 +659,7 @@ ${perInstanceBounds ? /* wgsl */ `      // Reject a leaf candidate before transf
                 blasTop++; blasStack[blasTop] = left;
                 
               }
-            }
+            }`}
           }
           else {
             primitiveCount = -pointerToRightOrNumPrims;
@@ -746,12 +745,13 @@ fn querySceneSoftware(ray: Ray) -> SceneQueryHit {
 export function createSceneIntersectionsWgsl({
   perInstanceBounds = false, compactVertices = false, hasDisplacement, hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
   materialHooks = {},
-  closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
+  pairGuides = false, closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
 }: {
   perInstanceBounds?: boolean; compactVertices?: boolean; hasDisplacement: boolean; hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean;
   materialHooks?: MaterialShaderHooks;
-  blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
+  pairGuides?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
 }) {
+  const directBvh2 = pairGuides && blasLayoutMask === 1;
   return /* wgsl */ `// Traverse BVH, find closest triangle intersection, and return surface information
 fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
 
@@ -780,7 +780,7 @@ hitIndex = index;
     hasDisplacement,
     false,
     blasLayoutMask,
-    hasAnisotropyDirections, '', perInstanceBounds, compactVertices
+    hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2
   )}
 
 ${closestHitHook}  if (isHit) {
@@ -832,7 +832,7 @@ hitIndex = index;
         if (insIdx != instanceIndex) {
           continue;
         }
-    `, perInstanceBounds, compactVertices, 'false'
+    `, perInstanceBounds, compactVertices, 'false', directBvh2
   )}
 
   if (isHit) {
@@ -930,7 +930,7 @@ if (isOccluded) {
     hasDisplacement,
     true,
     blasLayoutMask,
-    hasAnisotropyDirections, '', perInstanceBounds, compactVertices
+    hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2
   )}
 
   return false;
@@ -948,7 +948,7 @@ export default function getIntersectCode({
   blasLayoutMask = 1,
   sceneIntersections = '',
   materialHooks = {},
-  queryPoints = false, eagerPredicates = false
+  queryPoints = false, pairGuides = false
 }: {
   perInstanceBounds?: boolean;
   hasDisplacement: boolean;
@@ -958,7 +958,7 @@ export default function getIntersectCode({
   sceneIntersections?: string;
   materialHooks?: MaterialShaderHooks;
   compactVertices?: boolean;
-  queryPoints?: boolean; eagerPredicates?: boolean;
+  queryPoints?: boolean; pairGuides?: boolean;
 }) {
   return /*wgsl*/ `
 
@@ -1527,7 +1527,7 @@ fn intersectTriangle(o: vec3f, d: vec3f, tri: Triangle, maxDim: i32, shear: vec3
   }
 
   // check if intersection is inside triangle
-  if (any(e < vec3f(0)) ${eagerPredicates ? '&' : '&&'} any(e > vec3f(0))) {
+  if (any(e < vec3f(0)) ${pairGuides ? '&' : '&&'} any(e > vec3f(0))) {
     return ti;
   }
 
@@ -1576,7 +1576,7 @@ fn intersectBox(o: vec3f, bmin: vec3f, bmax: vec3f, invD: vec3f, tMax: f32) -> f
   let tFar = max(tBot, tTop) + padding;
   let t0 = max(tNear.x, max(tNear.y, tNear.z));
   let t1 = min(tFar.x, min(tFar.y, tFar.z));
-  return select(select(t1, t0, t0 > 0.0), -1.0, (${eagerPredicates ? '(t0 > t1) | (t0 > tMax)' : 't0 > t1 || t0 > tMax'}));
+  return select(select(t1, t0, t0 > 0.0), -1.0, (${pairGuides ? '(t0 > t1) | (t0 > tMax)' : 't0 > t1 || t0 > tMax'}));
 }
 
 fn maxDimension(v: vec3f) -> i32 {
@@ -1664,5 +1664,5 @@ ${createIntersectionAlphaWgsl(hasAnisotropyDirections, compactVertices, material
 
 
 
-${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask})}`;
+${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, pairGuides})}`;
 }

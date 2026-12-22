@@ -246,7 +246,7 @@ ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.indepen
   hasTransmission,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
-${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints, eagerPredicates: pairGuides })}
+${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints, pairGuides })}
 ${randWgsl}
 ${rasterWindow ? /* wgsl */ `
 fn rasterSize(local: vec2f) -> vec2f {

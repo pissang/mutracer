@@ -4,7 +4,7 @@ import {referenceSample} from '../unit/sobolReference.js';
 import {TemporalDenoiser} from '../../src/temporal.js';
 import {mat4} from 'gl-matrix';
 import {
-  Camera, Engine, Mesh, OpenPBRMaterial, Render, SphereLight, createCubeGeometry, createPlaneGeometry
+  Camera, Engine, Geometry, GeometryAttribute, Mesh, OpenPBRMaterial, Render, SphereLight, createCubeGeometry, createPlaneGeometry
 } from '../../src/main.js';
 
 const size = 16;
@@ -108,6 +108,17 @@ async function checkRoughPairs(engine: Engine, render: Render, cards: Mesh[], fa
   }
 }
 
+// Both child boxes cover the camera. Rays above the diagonal miss all
+// the near triangles and must resume traversal to reach the far card.
+function layeredReceiver(material: OpenPBRMaterial) {
+  const positions: number[] = [];
+  for (let i = 1; i <= 32; i++) {
+    positions.push(-1, -1, -i, 1, -1, -i, -1, 1, -i);
+  }
+  positions.push(-1, 1, -32, 1, -1, -32, 1, 1, -32);
+  return new Mesh(new Geometry({position: new GeometryAttribute(new Float32Array(positions), 3)}), material);
+}
+
 async function checkPairs(engine: Engine, failures: string[]) {
   const render = new Render(engine, {width: size, height: size, maxSamples: 1, bounces: 6, bevel: false});
   const temporal = new TemporalDenoiser(engine, {mode: 'offline', denoiser: oidnOptions});
@@ -126,6 +137,7 @@ async function checkPairs(engine: Engine, failures: string[]) {
   const tests = [
     {name: 'thin pair', thin: true},
     {name: 'solid entrance', thin: false},
+    {name: 'deferred receiver behind glass', thin: true, layered: true},
     {name: 'tinted thin pair', thin: true, tint: .25},
     // F = 1/13 for this sheet. Equal sampled weights cancel the opposing card normals.
     {name: 'degenerate normal', thin: true, tint: 1 / 12, fallback: true},
@@ -146,7 +158,8 @@ async function checkPairs(engine: Engine, failures: string[]) {
         transmissionWeight: 1, specularIor: test.matched ? 1 : 1.5, specularRoughness: .001,
         thinWalled: test.thin, transmissionColor: test.tint ? [test.tint, test.tint, test.tint] : [1, 1, 1]
       }));
-      engine.scene = {meshes: [glass, blue, ...test.miss ? [] : [test.catcher ? catcher : red], ...layers.slice(0, test.layers ?? 0)],
+      const receiver = test.layered ? layeredReceiver(blue.materials[0]) : blue;
+      engine.scene = {meshes: [glass, receiver, ...test.miss ? [] : [test.catcher ? catcher : red], ...layers.slice(0, test.layers ?? 0)],
         lights: [], background: [0, 0, 0, 1]};
       engine.update();
       if (test.offline) {
