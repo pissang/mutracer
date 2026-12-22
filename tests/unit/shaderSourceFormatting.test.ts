@@ -16,7 +16,7 @@ describe('shader generation independent of source formatting', () => {
         const options = {hasDisplacement: false, hasAlpha, hasSceneAlpha: hasAlpha,
           hasAnisotropyDirections: full, hasCoatNormals: full, blasLayoutMask: full ? 15 : 1,
           spectral, sceneCapabilities: full ? 0x7fffff : 0, materialCapabilities: full ? 3 : 0,
-          lightCapabilities: full ? 31 : 1, dynamicEnvironment};
+          lightCapabilities: full ? 31 : 1, guideTransmission: full, dynamicEnvironment};
         const source = rayTrace(options), compact = compactRayTrace(options);
         expect(tokens(compact)).toEqual(tokens(source));
         expect(renameShaderIdentifiers(compact, shaderIdentifierMap)).toBe(compact);

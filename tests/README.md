@@ -70,6 +70,12 @@ culled single-sided backfaces in front of a lit, shadowed quad in several
 traversal orders and expects the HDR, guides and depth of the quad alone; it
 sets `window.backfaceResult` with any failures.
 
+[`gpu/analyticTransmission.html`](./gpu/analyticTransmission.html) exposes
+`captureWindowLighting()` to check WebGPU HDR variance and transmitted color
+under a small sphere light. Call `captureWindowLighting('environment')` for
+a concentrated HDR sky.
+An opaque wall behind the pane must block the light completely.
+
 [`gpu/alphaContinuation.html`](./gpu/alphaContinuation.html) (and `?webgl`)
 reflects rays through zero-opacity and half-covered sheets. Walls behind a sheet
 must block the environment and lights, a sheet must not use up the last bounce,

@@ -1,12 +1,13 @@
 import {CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
-function pathFlags(surface: boolean) {
+function pathFlags(surface: boolean, guideTransmission = false) {
   return [
     ...(surface ? [] : ['path.volumeScattered']),
     'path.scatteringMediumEntered', 'path.scatteringIsDelta', 'path.isNextRefraction',
     ...(surface ? [] : ['si.volumeSuppressed']), 'si.albedoSampled', surface ? 'isNotTransparent' : 'isOpaque',
-    '(*outAux).isBlank', 'path.fromEye', 'path.hitLight'
+    '(*outAux).isBlank', 'path.fromEye', 'path.hitLight',
+    ...(guideTransmission ? ['deferRoulette'] : [])
   ];
 }
 const positiveSpan = 1 << pathFlags(false).length;
@@ -70,9 +71,9 @@ function surveyCoordinates(edge: number) {
   }`;
 }
 
-export function enqueue(mode: PathContinuation, tracking = false) {
+export function enqueue(mode: PathContinuation, tracking = false, guideTransmission = false) {
   const surface = mode === 'surface' || mode === 'probeSurface';
-  const flags = pathFlags(surface);
+  const flags = pathFlags(surface, guideTransmission);
   if (!surface) flags.push(tracking ? 'primaryTr < 1.0' : 'cameraSpan.y > cameraSpan.x');
   const packed = flags.map((v,i) => `select(0u, ${1 << i}u, ${v})`);
   // Surface depth advances after the following query, unlike volume depth.
@@ -121,7 +122,7 @@ export function enqueue(mode: PathContinuation, tracking = false) {
     }${rejected}`;
 }
 
-export function restore(mode: PathContinuation) {
+export function restore(mode: PathContinuation, guideTransmission = false) {
   if (mode === 'probeSurface') return '  for (var event = 0; event <= eventLimit; event++) {';
   if (mode === 'probeBox') return '';
   const surface = mode === 'surface';
@@ -132,7 +133,7 @@ export function restore(mode: PathContinuation) {
     let p = queue.paths[slot];
     path.ray = Ray(p.origin, p.near, p.direction, p.order);
     path.li = p.li; path.alpha = p.alpha; path.beta = p.beta; path.scatteringPdf = p.pdf;
-    ${pathFlags(surface).map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
+    ${pathFlags(surface, guideTransmission).map((v,i) => `${v} = (p.flags & ${1 << i}u) != 0u;`).join('\n    ')}
     s0 = p.rng; hashedCounter = p.counter;
     samplingBounce = ${nextDepth - 1}u; bounceIndex = samplingBounce;
     si.triangleIndex = p.triangle; si.instanceIndex = p.instance;

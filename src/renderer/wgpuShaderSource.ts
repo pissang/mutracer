@@ -39,6 +39,8 @@ export interface WGPUShaderFeatures {
   rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native generation. */
   analyticLightStorage?: boolean;
+  /** Guide diffuse continuations toward light behind thin glass. Default false. */
+  guideTransmission?: boolean;
   /** Browser emissive records include an instance slot. Default false. */
   emissiveInstanceIndices?: boolean;
   compactVertices?: boolean;

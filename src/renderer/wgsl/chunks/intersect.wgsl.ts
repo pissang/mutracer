@@ -744,13 +744,14 @@ fn querySceneSoftware(ray: Ray) -> SceneQueryHit {
 
 export function createSceneIntersectionsWgsl({
   perInstanceBounds = false, compactVertices = false, hasDisplacement, hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
-  materialHooks = {},
-  pairGuides = false, closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
+  materialHooks = {}, guideTransmission = false, pairGuides = false,
+  closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
 }: {
   perInstanceBounds?: boolean; compactVertices?: boolean; hasDisplacement: boolean; hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean;
   materialHooks?: MaterialShaderHooks;
-  pairGuides?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
+  pairGuides?: boolean; guideTransmission?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
 }) {
+  const miss = guideTransmission ? '-1' : 'false';
   const directBvh2 = pairGuides && blasLayoutMask === 1;
   return /* wgsl */ `// Traverse BVH, find closest triangle intersection, and return surface information
 fn ${closestName}(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32, doubleSided: bool, isRefractionRay: bool, resolveCoincident: bool) {
@@ -884,9 +885,13 @@ ${hasAnisotropyDirections ? /* wgsl */ `
   }
 }
 
-fn ${shadowName}(ray: Ray, lightDistance: f32, currTriangleIndex: i32, currInstanceIndex:i32) -> bool {
+fn ${shadowName}(ray: Ray, lightDistance: f32, currTriangleIndex: i32, currInstanceIndex:i32) -> bool {${guideTransmission ? `
+  return ${shadowName}Blocker(ray, lightDistance, currTriangleIndex, currInstanceIndex) >= 0;
+}
+
+fn ${shadowName}Blocker(ray: Ray, lightDistance: f32, currTriangleIndex: i32, currInstanceIndex: i32) -> i32 {` : ''}
   if (rtUniform.isEmpty > 0) {
-    return false;
+    return ${miss};
   }
 
   let doubleSided = true;
@@ -923,8 +928,9 @@ if (isOccluded) {
     }
   }
 }
-if (isOccluded) {
-  return true;
+if (isOccluded) {${guideTransmission ? `
+  let blocker = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
+  return ${compactVertices ? 'triangleMaterial(blocker, triangleIndex)' : 'blocker'};` : '\n  return true;'}
 }
     `,
     hasDisplacement,
@@ -933,32 +939,24 @@ if (isOccluded) {
     hasAnisotropyDirections, '', perInstanceBounds, compactVertices, undefined, directBvh2
   )}
 
-  return false;
+  return ${miss};
 }
 
 `;
 }
 
 export default function getIntersectCode({
-  perInstanceBounds = false,
-  compactVertices = false,
-  hasDisplacement,
-  hasAnisotropyDirections = true,
-  hasCoatNormals = false,
-  blasLayoutMask = 1,
-  sceneIntersections = '',
-  materialHooks = {},
-  queryPoints = false, pairGuides = false
+  perInstanceBounds = false, compactVertices = false, hasDisplacement,
+  hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
+  sceneIntersections = '', materialHooks = {},
+  queryPoints = false, pairGuides = false, guideTransmission = false
 }: {
-  perInstanceBounds?: boolean;
-  hasDisplacement: boolean;
-  hasAnisotropyDirections?: boolean;
-  hasCoatNormals?: boolean;
-  blasLayoutMask?: number;
+  perInstanceBounds?: boolean; hasDisplacement: boolean;
+  hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean; blasLayoutMask?: number;
   sceneIntersections?: string;
   materialHooks?: MaterialShaderHooks;
   compactVertices?: boolean;
-  queryPoints?: boolean; pairGuides?: boolean;
+  queryPoints?: boolean; pairGuides?: boolean; guideTransmission?: boolean;
 }) {
   return /*wgsl*/ `
 
@@ -1664,5 +1662,5 @@ ${createIntersectionAlphaWgsl(hasAnisotropyDirections, compactVertices, material
 
 
 
-${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, pairGuides})}`;
+${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, pairGuides, guideTransmission})}`;
 }

@@ -1368,7 +1368,7 @@ class WGPURayTracePass {
             unifiedEditingQueries,
             dynamicEnvironment: true,
             displayAovStorage: true,
-            analyticLightStorage: true,
+            analyticLightStorage: true, guideTransmission: true,
             ...(captureReflections ? {radianceOutputs: true} : {}),
             radianceCache, transmissionDenoisingGuides: true, pairedTransmissionGuides: true
           },
