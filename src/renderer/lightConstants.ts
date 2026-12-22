@@ -13,3 +13,7 @@ export const CONSTANT_RECT_LIGHT = 3;
 export const CONSTANT_SPOT_LIGHT = 4;
 export const CONSTANT_DISK_LIGHT = 5;
 export const CONSTANT_CYLINDER_LIGHT = 6;
+
+// Below this count a linear scan avoids extra texture reads on every segment.
+export const LIGHT_HIT_TREE_MIN_COUNT = 32;
+export const POINT_LIGHT_HIT_RADIUS = 1e-4;

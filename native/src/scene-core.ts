@@ -1,3 +1,4 @@
+import {prepareNativeLightSampling} from './scene-light-sampling.js';
 import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
 import {attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
 import {materialGraphShaderIR} from '../../src/renderer/materialGraph/specialize.js';
@@ -18,7 +19,7 @@ import {decodeCamera} from './camera-core.js';
 import {sceneErrorPacket} from './scene-errors.js';
 import {takeGeometryKernelHints, releaseGeometryKernelHints, geometryKernelBounds, encodeGeometryKernelHints, type GeometryKernelHint} from './geometry-kernel-hints.js';
 import {matrixStorage} from '../../src/math/storage.js';
-import {initialSceneConstants, sceneTraversalConstants, autoDirectLightCandidates, prepareSceneLightSampling, writeTraceLighting, packSceneAnalyticLights} from '../../src/renderer/sceneAssembly.js';
+import {initialSceneConstants, sceneTraversalConstants, writeTraceLighting} from '../../src/renderer/sceneAssembly.js';
 import {defaultSceneConfiguration, decodeSceneConfiguration, writeTargetTrace} from './scene-configuration.js';
 import {nativeShaderVariant} from './shader-variants.js';
 import {displacementBaseGeometry, displacementPrismAabbs} from '../../src/renderer/displacementPreparation.js';
@@ -48,7 +49,7 @@ import { sceneCameraParameters } from './camera-core.js';
 import { InstanceState,
   EmissiveTriangleCache, estimateEnvironmentPower } from '../../src/renderer/lightCore.js';
 export * from '../../src/renderer/lightCore.js';
-import { LightChoiceBuffer, type EmissiveTriangle } from '../../src/renderer/lightSampling.js';
+import type { EmissiveTriangle } from '../../src/renderer/lightSampling.js';
 import type { AnalyticLightState } from '../../src/scene/lightState.js';
 import { meshInstancesLength, type MeshInstances } from '../../src/renderer/packedMeshInstances.js';
 import { prepareSceneMeshes, computeGeometryNormals, dirtyPreparedInstanceIndices, updateMeshInstanceTransforms, type PreparedMeshInstanceBinding } from '../../src/renderer/scenePreparation.js';
@@ -957,16 +958,6 @@ function resourcePacket(records: number[][], parts: Uint8Array[], width: number,
     offset += Math.ceil(records[i][PE.LENGTH] / WORD_BYTES) * WORD_BYTES;
   }
   return result;
-}
-
-function prepareNativeLightSampling(lights: AnalyticLightState[], table: MaterialData, emissive: EmissiveTriangle[], environmentPower: number) {
-  const choices = new LightChoiceBuffer();
-  const lighting = prepareSceneLightSampling(lights, emissive, environmentPower, 4096, choices);
-  // Reserve 64 lights so adding or removing lights below that count keeps the
-  // resource size and stays an incremental light-list update.
-  const lightUniform = new Float32Array(Math.max(64, lights.length) * 24);
-  lightUniform.set(packSceneAnalyticLights(lights, table.lightTexturesIndices, lighting.analyticPmfs, i => lighting.profiles.offsets[i]));
-  return {...lighting, lightUniform, autoCandidates: autoDirectLightCandidates(lights, choices)};
 }
 
 // Incremental writes carry destination byte offsets independently of payload

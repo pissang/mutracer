@@ -1,3 +1,4 @@
+import type {LightHitTree} from './lightHitTree.js';
 import type {AnalyticLightState} from './analyticLightState.js';
 import {retainedShaderCapacity} from './shaderCapacity.js';
 import {makeRayTraceUniform, packWgpuAnalyticLights} from './wgpuSceneUniform.js';
@@ -40,10 +41,13 @@ export function writeTraceSampling(views: TraceViews, sampling: ReturnType<typeo
 // The Web path may reuse its choice/texture scratch allocations. Native consumes
 // exactly the same assembly without a GPU device, canvas or browser light facade.
 export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive: EmissiveTriangle[], environmentPower: number,
-  maxDimension: number, choices = new LightChoiceBuffer(), scratch?: Float32Array, catcherChoices?: LightChoiceBuffer, emissiveInstanceIndices = false) {
+  maxDimension: number, choices = new LightChoiceBuffer(), scratch?: Float32Array, catcherChoices?: LightChoiceBuffer, emissiveInstanceIndices = false,
+  hitTree?: LightHitTree) {
   choices.reserve(1 + lights.length + emissive.length);
   choices.push(LIGHT_CHOICE_ENVIRONMENT, 0, environmentPower);
+  const beforeAnalytic = choices.count;
   for (let i = 0; i < lights.length; i++) choices.push(LIGHT_CHOICE_ANALYTIC, i, estimateAnalyticLightPower(lights[i]));
+  const inactive = lights.length - (choices.count - beforeAnalytic);
   for (let i = 0; i < emissive.length; i++) choices.push(LIGHT_CHOICE_EMISSIVE_TRIANGLE, i, emissive[i].area * emissive[i].samplingLuminance);
   const distribution = buildLightAliasTable(choices);
   // Without emissive triangles the catcher shares the main table; otherwise
@@ -64,8 +68,14 @@ export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive
     else if (type === LIGHT_CHOICE_ANALYTIC) analyticPmfs[source] = pmf;
     else emissive[source].selectionPmf = pmf;
   }
-  const choiceTexels = Math.max(choices.count + (catcherDistribution ? shadowCatcherChoiceCount : 0), 1);
-  const emissiveTexels = emissive.length * (emissiveInstanceIndices ? 7 : 6), profileStart = emissiveTexels + choiceTexels;
+  const tree = hitTree?.update(lights);
+  const emissiveTexels = emissive.length * (emissiveInstanceIndices ? 7 : 6);
+  const choiceOffset = emissiveTexels + (tree ? tree.length / 4 : 0);
+  // Keep texture dimensions, tree addresses and IES offsets stable across
+  // light switches. Only the active entries participate in either alias table.
+  const reserved = tree ? inactive * (catcherDistribution ? 2 : 1) : 0;
+  const choiceTexels = Math.max(choices.count + (catcherDistribution ? shadowCatcherChoiceCount : 0) + reserved, 1);
+  const profileStart = choiceOffset + choiceTexels;
   const profiles = packIESProfiles(lights, profileStart), totalTexels = Math.max(profileStart + profiles.texelCount, 1);
   const width = Math.min(maxDimension, Math.max(16, Math.ceil(Math.sqrt(totalTexels) / 16) * 16));
   const height = Math.ceil(totalTexels / width);
@@ -73,13 +83,14 @@ export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive
   const lightData = scratch?.length === width * height * 4 ? scratch : new Float32Array(width * height * 4);
   lightData.fill(0);
   if (emissive.length) packEmissiveTriangles(emissive, lightData, emissiveInstanceIndices);
-  new Uint32Array(lightData.buffer).set(distribution.choices, emissiveTexels * 4);
+  if (tree) lightData.set(tree, emissiveTexels * 4);
+  new Uint32Array(lightData.buffer).set(distribution.choices, choiceOffset * 4);
   if (catcherDistribution && shadowCatcherChoiceCount) {
-    new Uint32Array(lightData.buffer).set(catcherDistribution.choices, (emissiveTexels + choices.count) * 4);
+    new Uint32Array(lightData.buffer).set(catcherDistribution.choices, (choiceOffset + choices.count) * 4);
   }
   lightData.set(profiles.data, profileStart * 4);
   return {lightData, lightWidth: width, lightHeight: height, analyticPmfs, profiles, environmentPmf,
-    choiceCount: choices.count, totalWeight: distribution.totalWeight, emissiveTexels, domains,
+    choiceCount: choices.count, totalWeight: distribution.totalWeight, emissiveTexels, choiceOffset, domains,
     shadowCatcherChoiceOffset, shadowCatcherChoiceCount};
 }
 
@@ -102,12 +113,12 @@ export function autoDirectLightCandidates(lights: AnalyticLightState[], choices:
   return DEFAULT_DIRECT_LIGHT_CANDIDATES;
 }
 
-export function writeTraceLighting(views: TraceViews, data: {environmentPmf: number; choiceCount: number; totalWeight: number; lightWidth: number; emissiveTexels: number;
+export function writeTraceLighting(views: TraceViews, data: {environmentPmf: number; choiceCount: number; totalWeight: number; lightWidth: number; choiceOffset: number;
   shadowCatcherChoiceOffset: number; shadowCatcherChoiceCount: number}) {
   views.envLightPmf[0] = data.environmentPmf; views.lightChoiceCount[0] = data.choiceCount;
   views.shadowCatcherChoiceOffset[0] = data.shadowCatcherChoiceOffset; views.shadowCatcherChoiceCount[0] = data.shadowCatcherChoiceCount;
   views.lightWeightTotal[0] = data.totalWeight; views.lightSamplingTextureWidth[0] = data.lightWidth;
-  views.lightChoiceTexelOffset[0] = data.emissiveTexels;
+  views.lightChoiceTexelOffset[0] = data.choiceOffset;
 }
 
 export function packSceneAnalyticLights(lights: AnalyticLightState[], textureIndices: number[], pmfs: number[], profileOffset: (index: number) => number) {

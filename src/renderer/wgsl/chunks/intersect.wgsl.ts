@@ -1,8 +1,8 @@
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
-
 import {directBlasLoop, directBlasChildren} from './binaryTraversal.wgsl.js';
+import {POINT_LIGHT_HIT_RADIUS} from '../../lightConstants.js';
 import {hitOrderWGSL} from './hitOrder.wgsl.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import { uvProjectionConstants } from '../../materialConstants.js';
@@ -1101,7 +1101,7 @@ fn intersectLight(r: Ray, light: Light, lightSample: ptr<function, LightSampleRe
       let toPoint = light.position - r.o;
       let projection = dot(toPoint, r.d);
       let perpendicular = toPoint - projection * r.d;
-      if (projection <= EPS || dot(perpendicular, perpendicular) > 1e-8) {
+      if (projection <= EPS || dot(perpendicular, perpendicular) > ${POINT_LIGHT_HIT_RADIUS ** 2}) {
         return INF;
       }
       d = projection;
@@ -1146,7 +1146,7 @@ fn intersectLight(r: Ray, light: Light, lightSample: ptr<function, LightSampleRe
       let toPoint = light.position - r.o;
       let projection = dot(toPoint, r.d);
       let perpendicular = toPoint - projection * r.d;
-      if (projection <= EPS || dot(perpendicular, perpendicular) > 1e-8) {
+      if (projection <= EPS || dot(perpendicular, perpendicular) > ${POINT_LIGHT_HIT_RADIUS ** 2}) {
         return INF;
       }
       d = projection;

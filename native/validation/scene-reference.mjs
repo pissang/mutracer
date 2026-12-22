@@ -136,12 +136,13 @@ export async function referenceScene(bytes, sourceRoot) {
         record += prepared.blases[i].bvh.buffer.byteLength / 16;
     });
     const {prepareSceneLightSampling, packSceneAnalyticLights, writeTraceLighting} = await load('renderer/sceneAssembly.js');
+    const {LightHitTree} = await load('renderer/lightHitTree.js');
     const {estimateEnvironmentPower} = await load('renderer/lightSampling.js');
     const {makeRayTraceUniform} = await load('renderer/wgpuSceneUniform.js');
     // The Web light table carries an extra texel per triangle for graph-emission
     // instance IDs. Native uses the six-texel record and a 4096-pixel edge cap.
     const lighting = prepareSceneLightSampling(pass._analyticLights, pass._emissiveTriangles,
-        estimateEnvironmentPower(pass._envImageSource), 4096);
+        estimateEnvironmentPower(pass._envImageSource), 4096, undefined, undefined, undefined, false, new LightHitTree());
     const analytic = packSceneAnalyticLights(pass._analyticLights, pass._materialData.getLightTexturesIndices(),
         lighting.analyticPmfs, i => lighting.profiles.offsets[i]);
     const {buffer, views} = makeRayTraceUniform();

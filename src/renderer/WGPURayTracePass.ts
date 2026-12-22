@@ -1,3 +1,4 @@
+import {LightHitTree} from './lightHitTree.js';
 import {jitteredProjection, PREVIEW_JITTER_BIT, type PreviewJitter} from './previewJitter.js';
 import {DEFAULT_MAX_CACHED_SAMPLES} from '../settings/render.js';
 import {WGPURadianceCache, radianceCacheFits, type RadianceCacheTable} from './WGPURadianceCache.js';
@@ -442,6 +443,7 @@ class WGPURayTracePass {
   private _bvhBuffer?: GPUBuffer;
   private _instancesBuffer?: GPUBuffer;
   private _emissiveCache = new EmissiveTriangleCache(material=>colorLuminance(this.graphs.emissionProposal(material as OpenPBRMaterial) ?? materialEmission(material)));
+  private readonly _lightHitTree = new LightHitTree();
   private _lightChoices = new LightChoiceBuffer();
   private _shadowCatcherLightChoices = new LightChoiceBuffer();
   private _lightSamplingData?: Float32Array;
@@ -2624,10 +2626,8 @@ class WGPURayTracePass {
         ? proceduralEnvironmentPower(this._envImageSource)
         : estimateEnvironmentPower(this._envImageSource),
       this._device.limits.maxTextureDimension2D,
-      this._lightChoices,
-      this._lightSamplingScratch,
-      this._shadowCatcherLightChoices,
-      true
+      this._lightChoices, this._lightSamplingScratch, this._shadowCatcherLightChoices,
+      true, this._lightHitTree
     );
     this._autoDirectLightCandidates = autoDirectLightCandidates(this._analyticLights, this._lightChoices);
     if (this._directLightCandidates === 'auto') this._rtUniform.views.directLightCandidates[0] = this._autoDirectLightCandidates;
