@@ -1646,7 +1646,7 @@ async function exerciseRetainedBaseSamples(engine: Engine) {
 }
 
 async function exerciseForwardMotionSeed(device: GPUDevice) {
-  const width = 16;
+  const width = 32;
   const height = 8;
   const pixels = width * height;
   const identity = new Float32Array(16);
@@ -1719,6 +1719,25 @@ async function exerciseForwardMotionSeed(device: GPUDevice) {
     check(occluded[pixel] === 1, 'The predictor used history beyond invalid intermediate motion');
     const occludedAlbedo = new Float32Array(await window.read(guides.albedo))[pixel];
     check(Math.abs(occludedAlbedo - .25) < guideTolerance, 'Guides used rejected history beyond invalid intermediate motion');
+    // A newly visible strip has no backward vector. A shift of eight pixels
+    // also puts its next observation outside the local inverse search.
+    identity[15] = 0;
+    identity[11] = -1;
+    await upload(0, 4, 1, false);
+    identity[12] = .5;
+    await upload(1, 12, 3, true, -8);
+    const entering = new Float32Array(await window.read(await window.filter(0, [1], true)));
+    check(entering[pixel] === 1, 'The projection extrapolated across the screen boundary');
+    const interior = (3 * width + 12) * 4;
+    identity[12] = 0;
+    await upload(0, 12, 1, false);
+    identity[12] = .5;
+    await upload(1, 20, 3, true, -8);
+    const revealed = new Float32Array(await window.read(await window.filter(0, [1], true)));
+    check(Math.abs(revealed[interior] - expected) < 1e-6, 'Newly visible geometry lost a valid future tap');
+    await upload(1, 20, 3, true, -5);
+    const invalid = new Float32Array(await window.read(await window.filter(0, [1], true)));
+    check(invalid[interior] === 1, 'Camera projection bypassed inverse motion validation');
     return {visible: accepted[pixel], occluded: occluded[pixel], albedo: albedo[pixel], normal: normal[pixel + 2], packed};
   } finally {
     window.dispose();

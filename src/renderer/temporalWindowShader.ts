@@ -1,3 +1,4 @@
+import {forwardMotionWGSL} from './temporalForwardMotionShader.js';
 import {lightingConfidenceWGSL} from './temporalLightingShader.js';
 import {reflectionWindowWGSL} from './temporalReflectionShader.js';
 import {temporalMaterialWGSL, temporalMetadataWGSL, temporalOverflowWGSL, temporalRadianceWGSL} from './temporalKernels.js';
@@ -29,50 +30,7 @@ fn motionAt(q:vec2f,frame:u32,id:vec3u,revision:u32)->vec4f{
   }}
   if(total<=0.){return vec4f(0);}return vec4f(value.xyz/total,3.);
 }
-// The source point can be outside the later frame's same-ID footprint
-// even when the inverse has a visible solution. A seed is just a proposal;
-// invertForwardMotion still samples and validates the later motion field.
-fn predictForwardSeed(q: vec2f, later: u32, prior: u32, id: vec3u, revision:u32) -> vec4f {
-  let previous = motionAt(q, prior, id, revision);
-  let guess = q - select(vec2f(0.0), previous.xy, previous.w == 3.0);
-  let prediction = motionAt(guess, later, id, revision);
-  if (prediction.w == 3.0 && motionAt(q - prediction.xy, later, id, revision).w == 3.0) {
-    return prediction;
-  }
-  let center = vec2i(floor(clamp(guess, vec2f(0), vec2f(p.size) - 1.0) + 0.5));
-  let radius = select(4, 2, previous.w == 3.0);
-  var best = 4.0;
-  var seed = vec4f(0.0);
-  for (var y = -radius; y <= radius; y++) {
-    for (var x = -radius; x <= radius; x++) {
-      let at = center + vec2i(x, y);
-      if (any(at < vec2i(0)) || any(at >= vec2i(p.size)) || !sameMaterial(at, later, id, revision)) {
-        continue;
-      }
-      let motion = motionSample(at, later);
-      if (motion.w != 3.0) { continue; }
-      let residual = vec2f(at) + motion.xy - q;
-      let error = dot(residual, residual);
-      if (error < best) {
-        best = error;
-        seed = motion;
-      }
-    }
-  }
-  return seed;
-}
-fn invertForwardMotion(q: vec2f, later: u32, id: vec3u, revision:u32, seed: vec4f) -> vec4f {
-  if (seed.w != 3.0) { return vec4f(0.0); }
-  var next = q - seed.xy;
-  for (var iteration = 0; iteration < 4; iteration++) {
-    let edge = motionAt(next, later, id, revision);
-    if (edge.w != 3.0) { return vec4f(0.0); }
-    next = q - edge.xy;
-  }
-  let edge = motionAt(next, later, id, revision);
-  if (edge.w != 3.0 || length(next + edge.xy - q) >= 0.05) { return vec4f(0.0); }
-  return vec4f(next, edge.z, 1.0);
-}
+${forwardMotionWGSL}
 fn guideAt(q:vec2f,frame:u32,field:u32,id:vec3u,revision:u32)->vec4f{
   if(!inFrame(q)){return vec4f(0);}let origin=vec2i(floor(q));let phase=fract(q);var value=vec4f(0);var total=0.;
   for(var dy=0;dy<2;dy++){for(var dx=0;dx<2;dx++){
@@ -102,6 +60,9 @@ fn traceMotionFrom(x:vec2f,id:vec3u,first:u32,delta:i32)->vec4f{
       if (forward.w == 0.0 && p.symmetric == 1u) {
         let seed = predictForwardSeed(q, later, prior, id, revision);
         forward = invertForwardMotion(q, later, id, revision, seed);
+        if (forward.w == 0.0 && motionAt(q, prior, id, revision).w != 3.) {
+          forward = invertForwardMotion(q, later, id, revision, cameraSeed(q, depth, prior, later));
+        }
       }
       if (forward.w == 0.0) { return vec4f(q, depth, 0); }
       next = forward.xy;
