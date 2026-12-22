@@ -94,18 +94,23 @@ fn sampleMissingGuide(si: ptr<function, SurfaceInteraction>, eye: vec3f, bsdf: O
     draw: vec3f, lobe: u32, beauty: ScatteringWork, aux: ptr<function, RayTraceAuxiliary>) {
   let r = bsdf.probabilities[OPENPBR_LOBE_SPECULAR];
   let t = bsdf.probabilities[OPENPBR_LOBE_TRANSMISSION];
-  if (!((r > 1e-6) & (t > 1e-6) & (abs(r + t - 1.0) <= 1e-6) &
-      (bsdf.dielectricMsProbability == 0.0) & (draw.z < r + t))) { return; }
+  // The BSDF puts multiple scattering first inside the transmission
+  // interval. Its mere presence must not disqualify every camera sample.
+  let singleT = t * (1.0 - bsdf.dielectricMsProbability);
+  let supported = (r > 1e-6) & (singleT > 1e-6) & (abs(r + t - 1.0) <= 1e-6) & (draw.z < r + t);
   // Check the actual lobe as well as the nominal interval: a tiny third
   // lobe can fit within the probability sum tolerance.
   let reflected = draw.z < r;
-  if (beauty.transmission == reflected ||
-      lobe != select(u32(OPENPBR_LOBE_TRANSMISSION), u32(OPENPBR_LOBE_SPECULAR), reflected) ||
+  if (!supported | (beauty.transmission == reflected) |
+      (lobe != select(u32(OPENPBR_LOBE_TRANSMISSION), u32(OPENPBR_LOBE_SPECULAR), reflected)) |
       !validGuideSample(beauty.direction, beauty.pdf, beauty.response)) { return; }
 
   // Preserve the actual microfacet draw. Only move the lobe draw to the
   // midpoint of the other interval. Structured samples are keyed by dimension.
-  let other = vec3f(draw.xy, select(0.5 * r, r + 0.5 * t, reflected));
+  let start = bsdf.probabilities[OPENPBR_LOBE_FUZZ] + bsdf.probabilities[OPENPBR_LOBE_COAT] +
+    bsdf.probabilities[OPENPBR_LOBE_METAL];
+  let transmissionMid = start + r + (0.5 + 0.5 * bsdf.dielectricMsProbability) * t;
+  let other = vec3f(draw.xy, select(start + 0.5 * r, transmissionMid, reflected));
   let rng = s0;
   let counter = hashedCounter;
   let bounce = samplingBounce;

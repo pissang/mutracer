@@ -21,8 +21,8 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   const guideParam = pairGuides ? ', guides: ptr<function, RayTraceAuxiliary>' : '';
   const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''}${pairGuides ? ', &guideDraw, &guideLobe' : ''})`;
   // Trace the missing guide outside the light candidate loop, before
-  // early editing queries release the prepared BSDF. A rejected draw or
-  // discrete event leaves guideLobe at zero, which cannot match either lobe.
+  // early editing queries release the prepared BSDF. Rejected, discrete and
+  // multiple-scattering draws leave guideLobe at zero, outside the pair.
   const pairedScatter = pairGuides ? /* wgsl */ `  var guideDraw: vec3f; var guideLobe: u32;
   let scattered = ${scatter};
   if ((*path).fromEye & (*guides).pair.eligible) {
@@ -268,11 +268,11 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
         var roughness = 1.0; var specular = false; var diffuse = true;
         var lobe = u32(OPENPBR_LOBE_DIFFUSE);
         // Use locals rather than member pointers for Naga's SPIR-V writer.
-        var transmission = false;
+        var transmission = false;${pairGuides ? ' var sampledMs: bool;' : ''}
         if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
-            &roughness, &specular, &diffuse, &lobe)) { return result; }
+            &roughness, &specular, &diffuse, &lobe${pairGuides ? ', &sampledMs' : ''})) { return result; }
         result.transmission = transmission;
-${pairGuides ? '        *guideDraw = matRnd; *guideLobe = lobe;\n' : ''}      }
+${pairGuides ? '        *guideDraw = matRnd; *guideLobe = select(lobe, 0u, sampledMs);\n' : ''}      }
     } else {
       let lightRnd = ${sharedGraphEmission ? 'mx_nee_random(event)' : 'vec3f(sample2D(lightDim(event, 1u)), sample1D(lightDim(event, 0u)))'};
       sampleLightForNEECandidate((*si).position, lightRnd, event, candidateCount, &lightSample);

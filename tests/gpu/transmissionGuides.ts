@@ -1,3 +1,6 @@
+import {DEFAULT_BEVEL_SAMPLES} from '../../src/renderer/renderingLimits.js';
+import {getOpenPbrEnergyLutData, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} from '../../src/renderer/openPbrEnergyLut.js';
+import {referenceSample} from '../unit/sobolReference.js';
 import {TemporalDenoiser} from '../../src/temporal.js';
 import {mat4} from 'gl-matrix';
 import {
@@ -19,7 +22,7 @@ const cases = [
   {name: 'rough glass with a close receiver', thin: true, roughness: .2, behind: true, transmitted: true, distance: .2},
   {name: 'rough glass with a distant receiver', thin: true, roughness: .2, behind: true, transmitted: true, distance: 4,
     receiverScale: 3},
-  {name: 'rough solid glass', thin: false, roughness: .35, behind: true, transmitted: true, distance: .3, singlePath: true},
+  {name: 'rough solid glass', thin: false, roughness: .35, behind: true, transmitted: true, distance: .3},
   {name: 'dark mirror metal behind glass', thin: true, roughness: .04, behind: true, transmitted: true, darkMirror: true},
   {name: 'scattering glass', thin: false, roughness: .04, behind: true, transmitted: false, scattering: true},
   {name: 'background miss', thin: true, roughness: .04, behind: false, transmitted: false}
@@ -68,6 +71,43 @@ async function checkSobolStream(engine: Engine, render: Render, failures: string
   }
 }
 
+// At normal incidence on white solid glass the three sampling intervals
+// have lengths proportional to Fresnel, directional loss and 1 - Fresnel.
+// The first two rows straddle the first nonzero loss. The last exercises
+// actual multiple-scattering draws, including transmission events.
+async function checkRoughPairs(engine: Engine, render: Render, cards: Mesh[], failures: string[]) {
+  const lut = getOpenPbrEnergyLutData();
+  const f = .04;
+  const lobeDim = 3 + DEFAULT_BEVEL_SAMPLES + 2; // Camera, bevel, BSDF_LOBE.
+  for (const row of [6, 7, 31]) {
+    const pane = new Mesh(plane, new OpenPBRMaterial({
+      transmissionWeight: 1, specularIor: 1.5, specularRoughness: row / 31, thinWalled: false
+    }));
+    engine.scene = {meshes: [pane, ...cards], lights: [], background: [0, 0, 0, 1]};
+    engine.update();
+    await render.converge({samples: 1, sampleSequenceOffset: 0});
+    const a = (await render.readPixels('albedo')).data;
+    // IOR 1.5 is slice 21. The last column is cos(theta) = 1.
+    const loss = lut[32 * (OPENPBR_DIELECTRIC_ENERGY_LUT_ROW + 21 * 32 + row) + 31];
+    const w = Math.sqrt(f) / (Math.sqrt(f) + Math.sqrt(1 - f + loss));
+    let paired = 0, multiple = 0, invalid = 0;
+    for (let i = 0; i < size * size; i++) {
+      const y = size - 1 - Math.floor(i / size); // readPixels starts at the top.
+      const draw = referenceSample('sobol', i % size, y, size, 0, lobeDim, 0, 0)[0];
+      const r = a[4 * i], g = a[4 * i + 1], b = a[4 * i + 2];
+      if (draw >= f / (1 + loss) && draw < (f + loss) / (1 + loss)) {
+        multiple++;
+        const card = g === 0 && ((r === 1 && b === 0) || (r === 0 && b === 1));
+        if (!card && !(r === 1 && g === 1 && b === 1)) invalid++;
+      } else if (Math.abs(r - w) < .001 && g === 0 && Math.abs(b - (1 - w)) < .001) paired++;
+    }
+    // Broad GGX reflections can fall below the horizon or miss a card.
+    if (invalid || (row === 31 && !multiple) || paired < size * size * (row === 31 ? .3 : .95)) {
+      failures.push(`roughness row ${row}: ${paired} pairs, ${invalid}/${multiple} invalid multiple-scattering guides`);
+    }
+  }
+}
+
 async function checkPairs(engine: Engine, failures: string[]) {
   const render = new Render(engine, {width: size, height: size, maxSamples: 1, bounces: 6, bevel: false});
   const temporal = new TemporalDenoiser(engine, {mode: 'offline', denoiser: oidnOptions});
@@ -94,13 +134,16 @@ async function checkPairs(engine: Engine, failures: string[]) {
     {name: 'miss at fifth hop', thin: true, layers: 4, miss: true},
     {name: 'unresolved fifth hop', thin: true, layers: 5, fallback: true},
     {name: 'unsupported reflection', thin: true, catcher: true, fallback: true},
-    {name: 'solid multiple scattering', thin: false, roughness: .35, fallback: true},
     {name: 'offline pair', thin: true, offline: true}
   ];
   try {
+    // Cover oblique reflections from the rough pane.
+    for (const mesh of [red, blue]) mesh.transform[0] = mesh.transform[5] = 128;
+    await render.setDenoiser(oidnOptions);
+    await checkRoughPairs(engine, render, [red, blue], failures);
     for (const test of tests) {
       const glass = card(0, new OpenPBRMaterial({
-        transmissionWeight: 1, specularIor: test.matched ? 1 : 1.5, specularRoughness: test.roughness ?? .001,
+        transmissionWeight: 1, specularIor: test.matched ? 1 : 1.5, specularRoughness: .001,
         thinWalled: test.thin, transmissionColor: test.tint ? [test.tint, test.tint, test.tint] : [1, 1, 1]
       }));
       engine.scene = {meshes: [glass, blue, ...test.miss ? [] : [test.catcher ? catcher : red], ...layers.slice(0, test.layers ?? 0)],
@@ -109,7 +152,7 @@ async function checkPairs(engine: Engine, failures: string[]) {
       if (test.offline) {
         await render.setDenoiser(null);
         temporal.attach(render);
-      } else await render.setDenoiser(oidnOptions);
+      }
       await render.converge({samples: 1, sampleSequenceOffset: 0});
       const a = (await render.readPixels('albedo')).data;
       const w = reflectionShare(test.thin, test.matched ? 1 : 1.5, test.tint);
@@ -185,7 +228,7 @@ async function capture() {
         // A reflected miss contributes white and the glass normal. The solid
         // slab also has an exit interface which can reflect back into it.
         const f = ((1.45 - 1) / (1.45 + 1)) ** 2;
-        const entry = test.singlePath ? f : reflectionShare(test.thin, 1.45);
+        const entry = reflectionShare(test.thin, 1.45);
         const share = !test.transmitted ? 1 : test.thin ? entry : entry + (1 - entry) * f;
         const expectedAlbedo = receiverColor.map(v => v * (1 - share) + share);
         const tolerance = !test.transmitted ? .005 : test.thin ? .015 : .04;

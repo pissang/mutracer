@@ -70,10 +70,16 @@ probabilities `r` and `t`, the reflection share is
 more influence. Linear albedo and normal vectors use the same shares before
 sample averaging, normal normalization and prefiltering.
 
+The BSDF reserves the start of the transmission interval for dielectric
+multiple scattering. Draws in that part keep the original guide. The other
+draws remain eligible as roughness and view angle change. When transmission
+is missing, G6 samples the midpoint of the single-scattering part of the
+interval. The weight still uses the full transmission probability `t`.
+
 A receiver on the fifth bounce counts. An unfinished blend at that limit
 does not. A miss uses the ordinary metal finish above. If either lobe is
-unavailable, dielectric multiple scattering participates, the extra walk
-fails or the normals cancel, the original sampled guide survives.
+unavailable, the extra walk fails or the normals cancel, the original
+sampled guide survives.
 
 ## Transition range
 

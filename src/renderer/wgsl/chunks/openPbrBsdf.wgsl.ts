@@ -1470,7 +1470,7 @@ fn openpbr_sample_direction(
     prepared: OpenPbrPreparedBsdf, randomSamples: vec3f,
     lightDirection: ptr<function, vec3f>, isTransmissionEvent: ptr<function, bool>,
     sampledLobeRoughness: ptr<function, f32>, sampledLobeSpecular: ptr<function, bool>,
-    sampledLobeDiffuse: ptr<function, bool>, sampledLobeIndex: ptr<function, u32>
+    sampledLobeDiffuse: ptr<function, bool>, sampledLobeIndex: ptr<function, u32>${pairGuides ? ', sampledMs: ptr<function, bool>' : ''}
 ) -> bool {
     let material = prepared.material;
     let viewLocal = prepared.viewLocal;
@@ -1589,7 +1589,7 @@ ${hasCoatNormals ? /* wgsl */ `
         // two dimensions; rand.x selects and remaps the reference hemisphere.
         let msDraw = (lobeSample - cdf[OPENPBR_LOBE_SPECULAR]) / max(prepared.probabilities[OPENPBR_LOBE_TRANSMISSION], 1e-12);
         if ((prepared.dielectricMsProbability > 0.0) & (msDraw < prepared.dielectricMsProbability)) {
-            let ratio = prepared.dielectricMsReflectionRatio;
+${pairGuides ? '            *sampledMs = true;\n' : ''}            let ratio = prepared.dielectricMsReflectionRatio;
             let reflectMs = randomX < ratio;
             var z: f32;
             if (reflectMs) { z = min(randomX / ratio, 0.99999994); }
@@ -1707,9 +1707,9 @@ fn openpbr_sample_prepared(
         *sampledLobeIndex = u32(OPENPBR_LOBE_TRANSMISSION);
         return nullBoundaryTint;
     }
-    if (!openpbr_sample_direction(prepared, randomSamples, lightDirection,
+${pairGuides ? '    var sampledMs: bool;\n' : ''}    if (!openpbr_sample_direction(prepared, randomSamples, lightDirection,
         isTransmissionEvent, sampledLobeRoughness, sampledLobeSpecular,
-        sampledLobeDiffuse, sampledLobeIndex)) { return vec3f(0.0); }
+        sampledLobeDiffuse, sampledLobeIndex${pairGuides ? ', &sampledMs' : ''})) { return vec3f(0.0); }
     let response = openpbr_eval_prepared(prepared, *lightDirection, pdf);
     *marginalPdf = *pdf;
     *fullResponse = response;

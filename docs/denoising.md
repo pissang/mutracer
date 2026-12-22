@@ -56,14 +56,14 @@ network prewarm results are discarded.
 
 For fully covered clear glass at the first camera hit, WebGPU OIDN blends
 reflection and transmission guides when both are valid. This applies to thin
-and solid glass. It can preserve fine reflections but soften details behind
-the glass. Finding the second guide can cost up to five extra bounces per
-sample. Raw HDR is unchanged.
+and solid glass, including rough surfaces. Blending can preserve fine
+reflections but soften details behind the glass. Finding the second guide
+can cost up to five extra bounces per sample. Raw HDR is unchanged.
 
 Spectral rendering and samples without a valid pair follow the sampled path.
-On rough glass the rule can change across a roughness map, leaving a visible
-color transition. Glass with internal scattering and glass in scenes with
-volumes use the surface guide. Smooth metals use
+On rough glass, samples that undergo multiple scattering at the surface
+also follow the sampled path. Glass with internal scattering and glass in
+scenes with volumes use the surface guide. Smooth metals use
 [reflected guides](./technical/metal-denoising-guides.md) tinted by the metal color.
 
 JNLM, custom denoisers and unfiltered renders use the glass surface and keep
