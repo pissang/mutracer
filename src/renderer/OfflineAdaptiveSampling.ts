@@ -46,11 +46,13 @@ export function expandOfflineSampleTiles(plan: OfflineSampleTiles, width: number
 }
 
 export interface OfflineAdaptiveSamplingOptions {
-  /** Independent pilot samples used only to estimate the final budget. */
+  /** Keep the requested average spp and reuse the pilot on WebGPU. Default false. */
+  fixedBudget?: boolean;
+  /** Pilot samples. Default 8 for an independent pilot or 75% of the budget (rounded up) for fixedBudget. */
   pilotSamples?: number;
   /** Smallest final sample count assigned to any pixel. */
   minSamples?: number;
-  /** Largest final sample count assigned to any pixel. */
+  /** Maximum per pixel, or the average with fixedBudget. Required. */
   maxSamples: number;
   /** Linear-HDR absolute standard-error target. */
   absoluteError?: number;

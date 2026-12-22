@@ -361,6 +361,26 @@ describe('converge selects one render', () => {
     engine.dispose();
     const f = renderFixture({tiles: Infinity}); const r = new Render(f.engine); await expect(r.converge({samples: 1, timeoutMs: 1})).rejects.toThrow('Timed out'); f.engine.dispose();
   });
+  it('reuses fixed-budget beauty samples with one sequence and stable ZSobol settings', async () => {
+    const {engine, targets} = renderFixture();
+    const render = new Render(engine, {width: 32, height: 16, samplingPattern: 'zsobol'});
+    render.refine();
+    const history = {width: 32, height: 16, tileSize: 8, columns: 4, rows: 2,
+      meanLuminance: new Float32Array(8), variance: Float32Array.of(9, 0, 1, 0, 0, 4, 0, 1),
+      sampleTargets: new Uint32Array(8)};
+    const target = targets[0];
+    vi.mocked(target.prepareOfflineAdaptiveSampling).mockResolvedValue({maximumTarget: 64, averageTarget: 64, history});
+    const result = await render.converge({samples: 64, sampleSequenceOffset: 57,
+      adaptiveSampling: {fixedBudget: true, pilotSamples: 4}});
+    expect(result).toMatchObject({pilotSamples: 48, averageSamplesPerPixel: 64, samples: 80, adaptiveSampling: true});
+    expect(target.setVarianceMoments).not.toHaveBeenCalledWith(true);
+    const batches = vi.mocked(target.setOfflineRenderOptions).mock.calls.filter(([v]) => v.samplesPerBatch);
+    expect(batches).toHaveLength(10);
+    expect(batches.every(([v]) => v.sampleSequenceOffset === 57)).toBe(true);
+    expect(vi.mocked(target.configure).mock.calls.slice(-2).map(([v]) => v.maxSamples)).toEqual([80, 80]);
+    expect(target.setAdaptiveSamplingTargets).toHaveBeenLastCalledWith(undefined);
+    engine.dispose();
+  });
   it('runs the pilot on this target with a disjoint final sequence', async () => {
     const {engine, targets} = renderFixture(); const render = new Render(engine); render.refine();
     const history = {width: 1, height: 1, tileSize: 1, columns: 1, rows: 1, meanLuminance: new Float32Array(1), variance: new Float32Array(1), sampleTargets: new Uint32Array(1)};

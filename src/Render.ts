@@ -14,7 +14,9 @@ import {oidnImageOptions, type DenoiserHandle} from './renderer/denoiser.js';
 import {acquireOIDN, type OwnedDenoiser} from './renderer/ownedDenoiser.js';
 import {OIDN_OPTION_KEYS, oidnDenoiserKey, snapshotOIDNOptions, validateOIDNOptions, type OIDNFilterOptions} from './oidnOptions.js';
 import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './renderer/jnlm.js';
-import {expandOfflineSampleTiles, type OfflineAdaptiveSamplingOptions, type OfflineSampleTiles, type OfflineVarianceHistory} from './renderer/OfflineAdaptiveSampling.js';
+import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.js';
+import type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
+import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
 import { nextPreviewScale } from './renderer/util.js';
 import {scheduleFrame} from './util/frame.js';
 import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
@@ -150,25 +152,7 @@ export type RenderOptions = RenderSettings & (
   }
   | { /** Canvas-relative resolution scale. Default 1. */ resolutionScale?: number; width?: never; height?: never; region?: never }
 );
-/** Deterministic offline execution options. */
-export interface ConvergeOptions {
-  /** Final complete-sample budget. Required. */ samples: number;
-  /** Camera override for this output only, copied on entry. Default committed engine camera. */ camera?: Camera;
-  /** Two-stage variance sampling; WebGPU only, ignored on WebGL. First use loads its shader. Default undefined. */ adaptiveSampling?: Omit<OfflineAdaptiveSamplingOptions, 'maxSamples'>;
-  /** WebGPU path survival. 'sqrt' keeps more indirect paths at extra cost. Default 'standard'. */ roulette?: 'standard' | 'sqrt';
-  /** Deterministic sequence base. Default 0. */ sampleSequenceOffset?: number;
-  /** Maximum samples per submission batch. Default 8. */ samplesPerBatch?: number;
-  /** WebGPU target batch completion time in milliseconds. Default undefined (fixed batch size). */ targetBatchTimeMs?: number;
-  /** Delay between intermediate resolved images in milliseconds. Default undefined (resolve only at the end). */ previewIntervalMs?: number;
-  /** Batch progress callback. Default undefined. */ onProgress?: (progress: {stage: 'pilot' | 'final' | 'denoising'; samples: number; targetSamples: number}) => void;
-  /** Cancels the task. Default undefined. */ signal?: AbortSignal;
-  /** Timeout per stage in milliseconds. Default 600000. */ timeoutMs?: number;
-}
-/** Result of deterministic offline convergence. */
-export interface ConvergeResult {
-  samples: number; averageSamplesPerPixel: number; pilotSamples: number;
-  varianceHistory?: OfflineVarianceHistory; adaptiveSampling: boolean;
-}
+export type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
 
 function validateDenoiserOptions(options: DenoiserOptions) {
   if (!options || typeof options !== 'object' || (options.type !== 'jnlm' && options.type !== 'oidn' && options.type !== 'custom')) throw new Error('Denoiser type must be jnlm, oidn or custom.');
@@ -1035,16 +1019,17 @@ export default class Render {
       this._reloadDenoiser(); await this._engine._awaitDevice(Promise.resolve(this._filterPending)); check();
       const jitter = this._temporalAA && this._engine.backend === 'webgpu' && usesPreviewTaa(samples)
         ? previewJitter(this._temporalFrameSequence) : undefined;
-      const stage = async (cap: number, name: 'pilot' | 'final', offset: number) => {
-        check(); this._cancelDenoise(); target!.activate(); target!.restartSamples();
-        target!.configure({...this._settings(cap), batchSamples: true});
+      const fixed = !!options.adaptiveSampling?.fixedBudget && !!this._engine.device;
+      const stage = async (cap: number, name: 'pilot' | 'final', offset: number, resume = false) => {
+        check(); this._cancelDenoise(); target!.activate(); if (!resume) target!.restartSamples();
+        target!.configure({...this._settings(fixed ? maximumCount(samples) : cap), batchSamples: true});
         let batch = options.targetBatchTimeMs && this._engine.device ? 1 : Math.min(batchLimit, cap);
         let previous = -1, lastPreview = performance.now(); const started = performance.now();
         for (;;) {
           check(); if (performance.now() - started > timeout) throw new Error(`Timed out rendering the offline ${name} pass.`);
           target!.activate(); target!.setOfflineRenderOptions({samplesPerBatch: batch, deferPostProcess: true, sampleSequenceOffset: offset,
             ...(options.roulette === 'sqrt' && this._engine.device ? {sqrtRoulette: true} : {}),
-            ...(jitter && (name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
+            ...(jitter && (fixed || name === 'final' ? {previewJitter: jitter} : {skipAovs: true}))});
           const before = target!.getTotalSamplesRendered(), batchStarted = performance.now();
           this._status = target!.trace(this._targetCamera(camera), cap) ? 'compiling' : 'converging';
           const count = target!.getTotalSamplesRendered();
@@ -1073,13 +1058,22 @@ export default class Render {
         await stage(targets.maximum, 'final', sequenceOffset);
         result = {samples: targets.maximum, averageSamplesPerPixel: targets.average, pilotSamples: 0, adaptiveSampling: true};
       } else if (options.adaptiveSampling && this._engine.device) {
-        const pilotSamples = Math.min(samples, Math.max(2, Math.round(options.adaptiveSampling.pilotSamples ?? 8)));
-        target.activate(); target.setVarianceMoments(true); target.setAdaptiveSamplingTargets(undefined);
+        const adaptive = options.adaptiveSampling;
+        const pilotSamples = fixed ? commonSamples(samples, adaptive.pilotSamples, adaptive.minSamples)
+          : Math.min(samples, Math.max(2, Math.round(adaptive.pilotSamples ?? 8)));
+        target.activate(); target.setVarianceMoments(!fixed); target.setAdaptiveSamplingTargets(undefined);
         await stage(pilotSamples, 'pilot', sequenceOffset);
-        target.activate(); const plan = await this._engine._awaitDevice(target.prepareOfflineAdaptiveSampling({...options.adaptiveSampling, maxSamples: samples}));
+        target.activate(); const plan = await this._engine._awaitDevice(target.prepareOfflineAdaptiveSampling(fixed
+          ? {fixedBudget: true, pilotSamples, maxSamples: samples} : {...adaptive, maxSamples: samples}));
         if (plan) {
           target.activate(); target.setVarianceMoments(false);
-          await stage(plan.maximumTarget, 'final', sequenceOffset + pilotSamples);
+          if (fixed) {
+            const map = fixedTargets(plan.history, samples, pilotSamples, this.width, this.height);
+            target.setAdaptiveSamplingTargets(map);
+            plan.maximumTarget = map.maximum;
+            plan.averageTarget = samples;
+          }
+          await stage(plan.maximumTarget, 'final', fixed ? sequenceOffset : sequenceOffset + pilotSamples, fixed);
           result = {samples: plan.maximumTarget, averageSamplesPerPixel: plan.averageTarget, pilotSamples, varianceHistory: plan.history, adaptiveSampling: true};
         } else { target.setVarianceMoments(false); target.setAdaptiveSamplingTargets(undefined); await stage(samples, 'final', sequenceOffset); }
       } else { target.activate(); target.setVarianceMoments(false); target.setAdaptiveSamplingTargets(undefined); await stage(samples, 'final', sequenceOffset); }

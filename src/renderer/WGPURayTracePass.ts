@@ -162,12 +162,8 @@ import {
   OPENPBR_ENERGY_LUT_HEIGHT,
   OPENPBR_ENERGY_LUT_WIDTH
 } from './openPbrEnergyLut.browser.js';
-import {
-  normalizeOfflineAdaptiveSamplingOptions,
-  type OfflineAdaptiveSamplingOptions,
-  type OfflineAdaptiveSamplingResult,
-  type OfflineVarianceHistory
-} from './OfflineAdaptiveSampling.js';
+import type {OfflineAdaptiveSamplingOptions} from './OfflineAdaptiveSampling.js';
+import {WGPUAdaptiveSampling} from './WGPUAdaptiveSampling.js';
 type AnalyticLight = DirectionalLight | SphereLight | SpotLight | RectLight | DiskLight | CylinderLight;
 const F32 = Float32Array;
 
@@ -368,6 +364,8 @@ class WGPURayTracePass {
   private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; cache?: RadianceCacheTable; queue?: GPUBuffer }>();
 
   releaseTarget(target: object) {
+    this._adaptiveByTarget?.get(target)?.dispose();
+    this._adaptiveByTarget?.delete(target);
     this._radianceCaches?.release(target);
     if (this._activeTarget === target) this._radianceCache = undefined;
     const output = this._targetOutputs.get(target);
@@ -387,6 +385,7 @@ class WGPURayTracePass {
     return (
       (this._targetOutputs.get(target)?.buffers.reduce((sum, buffer) => sum + buffer.size, 0) ?? 0) +
       (target === this._activeTarget ? this._queues?.current?.bytes ?? 0 : 0) +
+      (this._adaptiveByTarget?.get(target)?.bytes ?? 0) +
       (this._causticLight?.bytes(target) ?? 0) +
       (this._photonMap?.bytes(target) ?? 0)
     );
@@ -396,6 +395,7 @@ class WGPURayTracePass {
     this._captureReflections = captureReflections;
     if (this._photonMapping && this._activeTarget !== target) this._needsPhotonTargetBindGroups = true;
     this._activeTarget = target;
+    if (this._adaptiveByTarget) this._selectAdaptive(this._adaptiveByTarget.get(target));
     const output = this._targetOutputs.get(target);
     [this._outColorBuffer, this._outNormalBuffer, this._outAlbedoBuffer, this._outShadowCatcherBuffer,
       this._outReflectedRadianceBuffer] =
@@ -454,12 +454,8 @@ class WGPURayTracePass {
   private _needsUpdateLightSamplingData = true;
 
   private _adaptiveSamplingTexture: GPUTexture;
-  private _adaptiveSamplingTextureSize: [number, number] = [1, 1];
-  private _offlineAdaptivePipeline?: GPUComputePipeline;
-  private _offlineAdaptiveHistory?: {
-    history: OfflineVarianceHistory;
-    varianceBuffer: GPUBuffer;
-  };
+  private _adaptiveByTarget?: Map<object, WGPUAdaptiveSampling>;
+  private _boundTargets?: GPUTexture;
   private _mapsSampler: GPUSampler;
   private _maps?: GPUTexture;
 
@@ -636,249 +632,33 @@ class WGPURayTracePass {
     };
   }
 
-  private _ensureAdaptiveSamplingTexture(width: number, height: number) {
-    if (
-      this._adaptiveSamplingTextureSize[0] === width &&
-      this._adaptiveSamplingTextureSize[1] === height
-    ) {
-      return;
+  private _adaptiveState() {
+    let state = this._adaptiveByTarget?.get(this._activeTarget);
+    if (!state) {
+      state = new WGPUAdaptiveSampling(this._device);
+      (this._adaptiveByTarget ??= new Map()).set(this._activeTarget, state);
     }
-    this._adaptiveSamplingTexture.destroy();
-    this._adaptiveSamplingTexture = this._device.createTexture({
-      format: 'r32float',
-      label: 'Adaptive sample targets',
-      usage:
-        GPUTextureUsage.TEXTURE_BINDING |
-        GPUTextureUsage.COPY_DST |
-        GPUTextureUsage.STORAGE_BINDING,
-      size: [width, height]
-    });
-    this._adaptiveSamplingTextureSize = [width, height];
-    this._needsUpdateBindGroups = true;
+    return state;
   }
 
-  /**
-   * Reduces pilot moments and expands final sample targets without transferring
-   * full-resolution buffers through JavaScript. Only compact per-tile history
-   * is read back for diagnostics and animation-frame reuse.
-   */
-  async prepareOfflineAdaptiveSampling(
-    options: OfflineAdaptiveSamplingOptions
-  ): Promise<OfflineAdaptiveSamplingResult | undefined> {
-    const width = this._width;
-    const height = this._height;
-    if (!width || !height || !this._outColorBuffer || !this._outNormalBuffer) {
-      return undefined;
+  private _selectAdaptive(state?: WGPUAdaptiveSampling) {
+    this._rtUniform.views.varianceMoments[0] = state?.varianceMoments ? 1 : 0;
+    this._rtUniform.views.adaptiveSampling[0] = state?.mode ?? 0;
+    const texture = state?.mode ? state.texture : undefined;
+    if (texture !== this._boundTargets) {
+      this._boundTargets = texture;
+      this._needsUpdateBindGroups = true;
     }
+  }
 
-    const {offlineAdaptiveCompute} = await import('./wgsl/offlineAdaptive.compute.js').catch(cause => {
-      throw new Error('Failed to load offline adaptive sampling.', {cause});
-    });
-    if (this._disposed) return;
-
-    const normalized = normalizeOfflineAdaptiveSamplingOptions(options, width, height);
-    const {
-      maxSamples,
-      minSamples,
-      tileSize,
-      columns,
-      rows,
-      absoluteError,
-      relativeError,
-      confidence,
-      previous
-    } = normalized;
-    const tileCount = columns * rows;
-    const tileByteLength = tileCount * Float32Array.BYTES_PER_ELEMENT;
-    const oldResidentHistory = this._offlineAdaptiveHistory;
-
-    let ownsPreviousBuffer = false;
-    let previousBuffer: GPUBuffer;
-    if (previous && oldResidentHistory?.history === previous) {
-      previousBuffer = oldResidentHistory.varianceBuffer;
-    } else {
-      previousBuffer = this._device.createBuffer({
-        label: previous
-          ? 'Offline previous tile variance upload'
-          : 'Offline empty tile variance',
-        size: previous ? tileByteLength : Float32Array.BYTES_PER_ELEMENT,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-      });
-      this._device.queue.writeBuffer(
-        previousBuffer,
-        0,
-        previous?.variance ?? new Float32Array(1)
-      );
-      ownsPreviousBuffer = true;
-    }
-
-    const uniformBuffer = this._device.createBuffer({
-      label: 'Offline adaptive sampling parameters',
-      size: 48,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-    });
-    const uniformData = new ArrayBuffer(48);
-    new Uint32Array(uniformData, 0, 8).set([
-      width,
-      height,
-      tileSize,
-      columns,
-      rows,
-      maxSamples,
-      minSamples,
-      previous ? 1 : 0
-    ]);
-    new Float32Array(uniformData, 32, 4).set([
-      absoluteError,
-      relativeError,
-      confidence,
-      0
-    ]);
-    this._device.queue.writeBuffer(uniformBuffer, 0, uniformData);
-
-    const meanBuffer = this._device.createBuffer({
-      label: 'Offline tile mean luminance',
-      size: tileByteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-    });
-    const varianceBuffer = this._device.createBuffer({
-      label: 'Offline current tile variance',
-      size: tileByteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-    });
-    const targetBuffer = this._device.createBuffer({
-      label: 'Offline tile sample targets',
-      size: tileByteLength,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-    });
-    const readbackBuffer = this._device.createBuffer({
-      label: 'Offline compact tile history readback',
-      size: tileByteLength * 3,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
-    });
-
-    this._ensureAdaptiveSamplingTexture(width, height);
-    this._offlineAdaptivePipeline ??=
-      await this._device.createComputePipelineAsync({
-        label: 'Offline adaptive sampling planner',
-        layout: 'auto',
-        compute: {
-          module: this._device.createShaderModule({
-            label: 'Offline adaptive sampling planner',
-            code: offlineAdaptiveCompute
-          }),
-          entryPoint: 'main'
-        }
-      });
-
-    const bindGroup = this._device.createBindGroup({
-      label: 'Offline adaptive sampling planner',
-      layout: this._offlineAdaptivePipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: { buffer: uniformBuffer } },
-        { binding: 1, resource: { buffer: this._outColorBuffer } },
-        { binding: 2, resource: { buffer: this._outNormalBuffer } },
-        { binding: 3, resource: { buffer: previousBuffer } },
-        { binding: 4, resource: { buffer: meanBuffer } },
-        { binding: 5, resource: { buffer: varianceBuffer } },
-        { binding: 6, resource: { buffer: targetBuffer } },
-        {
-          binding: 7,
-          resource: this._adaptiveSamplingTexture.createView()
-        }
-      ]
-    });
-    const encoder = this._device.createCommandEncoder({
-      label: 'Offline adaptive sampling planner'
-    });
-    const pass = encoder.beginComputePass({
-      label: 'Offline adaptive sampling planner'
-    });
-    pass.setPipeline(this._offlineAdaptivePipeline);
-    pass.setBindGroup(0, bindGroup);
-    pass.dispatchWorkgroups(Math.ceil(tileCount / 64));
-    pass.end();
-    encoder.copyBufferToBuffer(
-      meanBuffer,
-      0,
-      readbackBuffer,
-      0,
-      tileByteLength
-    );
-    encoder.copyBufferToBuffer(
-      varianceBuffer,
-      0,
-      readbackBuffer,
-      tileByteLength,
-      tileByteLength
-    );
-    encoder.copyBufferToBuffer(
-      targetBuffer,
-      0,
-      readbackBuffer,
-      tileByteLength * 2,
-      tileByteLength
-    );
-    this._device.queue.submit([encoder.finish()]);
-
-    let succeeded = false;
-    try {
-      await readbackBuffer.mapAsync(GPUMapMode.READ);
-      const mapped = readbackBuffer.getMappedRange();
-      const meanLuminance = new Float32Array(mapped, 0, tileCount).slice();
-      const variance = new Float32Array(
-        mapped,
-        tileByteLength,
-        tileCount
-      ).slice();
-      const sampleTargets = new Uint32Array(
-        mapped,
-        tileByteLength * 2,
-        tileCount
-      ).slice();
-      const history: OfflineVarianceHistory = {
-        width,
-        height,
-        tileSize,
-        columns,
-        rows,
-        meanLuminance,
-        variance,
-        sampleTargets
-      };
-
-      let maximumTarget = minSamples;
-      let totalTargetSamples = 0;
-      for (let tile = 0; tile < tileCount; tile++) {
-        const target = sampleTargets[tile];
-        maximumTarget = Math.max(maximumTarget, target);
-        const tileX = tile % columns;
-        const tileY = Math.floor(tile / columns);
-        const tileWidth = Math.min(tileSize, width - tileX * tileSize);
-        const tileHeight = Math.min(tileSize, height - tileY * tileSize);
-        totalTargetSamples += target * tileWidth * tileHeight;
-      }
-
-      this._offlineAdaptiveHistory = { history, varianceBuffer };
-      this._rtUniform.views.adaptiveSampling[0] = 1;
-      succeeded = true;
-      if (oldResidentHistory?.varianceBuffer !== varianceBuffer) {
-        oldResidentHistory?.varianceBuffer.destroy();
-      }
-      return {
-        maximumTarget,
-        averageTarget: totalTargetSamples / (width * height),
-        history
-      };
-    } finally {
-      if (readbackBuffer.mapState === 'mapped') readbackBuffer.unmap();
-      readbackBuffer.destroy();
-      meanBuffer.destroy();
-      targetBuffer.destroy();
-      uniformBuffer.destroy();
-      if (ownsPreviousBuffer) previousBuffer.destroy();
-      if (!succeeded) varianceBuffer.destroy();
-    }
+  async prepareOfflineAdaptiveSampling(options: OfflineAdaptiveSamplingOptions) {
+    if (!this._width || !this._height || !this._outColorBuffer || !this._outNormalBuffer) return;
+    const state = this._adaptiveState();
+    state.ensure(this._width, this._height);
+    const moments = options.fixedBudget ? this._outShadowCatcherBuffer : this._outNormalBuffer;
+    const result = await state.prepare(options, this._outColorBuffer, moments, WORKGROUP_SIZE);
+    if (this._adaptiveByTarget?.get(this._activeTarget) === state) this._selectAdaptive(state);
+    return result;
   }
 
   private _updateGPUBuffer(
@@ -1761,7 +1541,7 @@ class WGPURayTracePass {
       {binding: 9, resource: this._openPbrEnergyLut.createView()},
       {
         binding: 10,
-        resource: this._adaptiveSamplingTexture.createView()
+        resource: (this._boundTargets ?? this._adaptiveSamplingTexture).createView()
       }
     ];
     const bufferBindGroup = _device.createBindGroup({
@@ -2108,27 +1888,21 @@ class WGPURayTracePass {
   }
 
   setVarianceMoments(enabled: boolean) {
-    this._rtUniform.views.varianceMoments[0] = enabled ? 1 : 0;
+    const state = enabled ? this._adaptiveState() : this._adaptiveByTarget?.get(this._activeTarget);
+    if (state) state.varianceMoments = enabled;
+    this._selectAdaptive(state);
   }
 
-  setAdaptiveSamplingTargets(targets?: {
-    width: number;
-    height: number;
-    data: Float32Array;
-  }) {
-    this._rtUniform.views.adaptiveSampling[0] = targets ? 1 : 0;
-    if (!targets) return;
-    const { width, height, data } = targets;
-    if (width <= 0 || height <= 0 || data.length !== width * height) {
-      throw new Error('Adaptive sample targets do not match their dimensions.');
-    }
-    this._ensureAdaptiveSamplingTexture(width, height);
-    this._device.queue.writeTexture(
-      { texture: this._adaptiveSamplingTexture },
-      data,
-      { bytesPerRow: width * Float32Array.BYTES_PER_ELEMENT },
-      [width, height]
-    );
+  setAdaptiveSamplingTargets(targets?: {width: number; height: number; data: Float32Array}) {
+    const state = targets ? this._adaptiveState() : this._adaptiveByTarget?.get(this._activeTarget);
+    if (targets) {
+      const {width, height, data} = targets;
+      if (width <= 0 || height <= 0 || data.length !== width * height) {
+        throw new Error('Adaptive sample targets do not match their dimensions.');
+      }
+      state!.upload(width, height, data);
+    } else if (state) state.mode = 0;
+    this._selectAdaptive(state);
   }
 
   private _shareSpectralPrefix = true;
@@ -3416,6 +3190,8 @@ class WGPURayTracePass {
     this._photonMap?.dispose();
     this._queues?.dispose();
     this._radianceCaches?.dispose();
+    this._adaptiveByTarget?.forEach(state => state.dispose());
+    this._adaptiveByTarget?.clear();
     this._shaderCache.clear();
     this._shaderCapabilities.clear();
     const buffers = new Set<GPUBuffer | undefined>([
@@ -3426,7 +3202,6 @@ class WGPURayTracePass {
       this._materialsBuffer,
       this._bvhBuffer,
       this._instancesBuffer,
-      this._offlineAdaptiveHistory?.varianceBuffer,
       ...Object.values(this._uniforms)
     ]);
     buffers.forEach((buffer) => buffer?.destroy());

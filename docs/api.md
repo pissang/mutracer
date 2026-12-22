@@ -217,12 +217,12 @@ fallback is not traced again. Fallback chains and cycles are rejected.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `samples` | required | Fixed spp, or adaptive cap |
+| `samples` | required | Fixed spp, adaptive cap, or average spp with `fixedBudget` |
 | `camera` | committed camera | Copied override for this call; does not change engine.camera |
 | `samplesPerBatch` | `8` | Samples per submission |
 | `targetBatchTimeMs` | undefined | Adapt batch sizes on WebGPU |
 | `roulette` | `'standard'` | On WebGPU, `'sqrt'` keeps more dim indirect paths alive. This can reduce noise at the cost of longer renders. WebGL uses standard survival. |
-| `adaptiveSampling` | undefined | Two-stage variance allocation on WebGPU, with a shader download on first use; WebGL falls back to fixed spp |
+| `adaptiveSampling` | undefined | Two-stage variance allocation on WebGPU. First use loads a shader. WebGL uses uniform spp. |
 | `sampleSequenceOffset` | `0` | Sequence base; disjoint ranges for independent frames |
 | `previewIntervalMs` | undefined | Minimum delay between intermediate resolved images; never implicitly presents |
 | `onProgress` | undefined | `{stage: 'pilot' | 'final' | 'denoising', samples, targetSamples}` |
@@ -232,6 +232,15 @@ fallback is not traced again. Fallback chains and cycles are rejected.
 Resolves `{samples, averageSamplesPerPixel, pilotSamples, adaptiveSampling,
 varianceHistory?}` after filtering. The same render cannot refine concurrently.
 Other renders remain usable.
+
+Use `adaptiveSampling: {fixedBudget: true}` to redistribute samples while keeping
+the requested average. At 64 spp each tile gets 48–80 samples, including the
+first 48 used to estimate noise. Larger `pilotSamples` or `minSamples` raise
+the minimum up to the requested average. This mode chooses its own tile size
+and ignores error thresholds, confidence and previous variance history.
+It can take longer than uniform sampling and reduce detail in quieter areas.
+The returned `samples` is the largest tile count. Use `averageSamplesPerPixel`
+for the average.
 
 On WebGPU, sampling starts once the committed material graphs are ready.
 A cold first frame can therefore take longer. Graph runtime loading or shader
