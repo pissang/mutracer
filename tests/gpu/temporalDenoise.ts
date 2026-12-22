@@ -1711,6 +1711,22 @@ async function exerciseForwardMotionSeed(device: GPUDevice) {
       'Packing lost the averaged albedo or changed current coverage');
     check(Math.abs(packed.normal[2] - expected / 2) < guideTolerance && packed.normal[3] === 2,
       'Packing changed the weighted normal or sample count');
+    const oidnPixel = async (source: number) => {
+      const output = await window.filter(0, [source], true, 8, 8, undefined, undefined, undefined, true);
+      return new Float32Array(await window.read(output))[pixel];
+    };
+    check(await oidnPixel(1) === 1, 'Fast motion contaminated the current OIDN input');
+    const currentAlbedo = new Float32Array(await window.read(guides.albedo))[pixel];
+    check(Math.abs(currentAlbedo - .25) < guideTolerance, 'OIDN albedo retained rejected fast history');
+    await upload(2, 4, 3, true, 3);
+    check(await oidnPixel(2) === 1, 'A return to the same pixel hid an intermediate fast step');
+    await upload(0, 4, 1, true, -1);
+    await upload(1, 5, 3, true, -1);
+    const tapered = await oidnPixel(1);
+    check(tapered > 1 && tapered < expected, 'Intermediate OIDN motion did not taper history');
+    await upload(1, 4, 3, true, 0);
+    check(Math.abs(await oidnPixel(1) - expected) < 1e-6, 'OIDN lost stationary history');
+    await upload(0, 4, 1, true);
     await upload(1, 7, 3, true, -2.6);
     const contour = new Float32Array(await window.read(await window.filter(0, [1], true)));
     check(contour[pixel] >= 1 && contour[pixel] < expected,

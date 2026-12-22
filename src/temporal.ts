@@ -657,7 +657,8 @@ export class TemporalDenoiser {
       const output = await window.filter(i, neighbors, mode === 'offline', historyRadius.min, radius, this.info.lightingRevision,
         inspect ? (surfaces, accepted) => {
           if (this.window === window && this.epoch === epoch && isTemporalCameraCut(surfaces, accepted)) this.epoch++;
-        } : undefined, this.stability ? (a, b) => this.stability!.lights.weight(a, b) : undefined);
+        } : undefined, this.stability ? (a, b) => this.stability!.lights.weight(a, b) : undefined,
+        mode === 'offline' && !!this.oidn);
       const device = this.engine.device!;
       this.accumulated.set(i, copyBuffer(device, output, this.history.bytes, 'Temporal accumulated history'));
       this.packExternal(i, output);

@@ -1,4 +1,14 @@
+export const oidnMotionFlag = 1 << 9;
+
 export const forwardMotionWGSL = /* wgsl */ `
+// Reusing sheared raw samples can turn isolated noise into coherent
+// patches before OIDN. Taper each step in units of image height, so a
+// long path cannot hide a fast pan by averaging it with stationary steps.
+fn oidnStepWeight(fromPixel: vec2f, toPixel: vec2f) -> f32 {
+  if ((p.mode & ${oidnMotionFlag}u) == 0u) { return 1.; }
+  return 1. - smoothstep(.08, .16, length(toPixel - fromPixel) / f32(p.size.y));
+}
+
 // Immediately after disocclusion there is no backward motion to extrapolate.
 // Use the camera-only projection as an inverse solver seed, never as a tap.
 // The clip x, y and w rows recover a perspective point at known view depth,
@@ -67,4 +77,44 @@ fn invertForwardMotion(q: vec2f, later: u32, id: vec3u, revision:u32, seed: vec4
   if (edge.w != 3.0 || length(next + edge.xy - q) >= 0.05) { return vec4f(0.0); }
   return vec4f(next, edge.z, 1.0);
 }
+fn traceMotionFrom(x:vec2f,id:vec3u,first:u32,delta:i32)->vec4f{
+  let revision=revisionAt(vec2i(x),first);
+  var confidence = 1.;
+  var q=x;var depth=guideAt(x,first,0u,id,revision).w;var normal=guideAt(x,first,1u,id,revision).xyz;
+  let capacity=i32(arrayLength(&cameras));
+  for(var step=0;step<abs(delta);step++){
+    let laterI=i32(first)+select(-step,step+1,delta>0);let later=u32((laterI%capacity+capacity)%capacity);
+    let prior=(later+u32(capacity)-1u)%u32(capacity);let src=select(prior,later,delta<0);let dst=select(later,prior,delta<0);
+    let sourceNormal=guideAt(q,src,1u,id,revision);
+    if(sourceNormal.w<=0.||dot(normal,sourceNormal.xyz)<.95){return vec4f(q,depth,0);}
+    let motion = motionAt(q, later, id, revision);
+    var next: vec2f;
+    if (delta < 0) {
+      if (motion.w != 3.0) { return vec4f(q, depth, 0); }
+      next = q + motion.xy;
+      depth = motion.z;
+    } else {
+      var forward = invertForwardMotion(q, later, id, revision, motion);
+      if (forward.w == 0.0 && p.symmetric == 1u) {
+        let seed = predictForwardSeed(q, later, prior, id, revision);
+        forward = invertForwardMotion(q, later, id, revision, seed);
+        if (forward.w == 0.0 && motionAt(q, prior, id, revision).w != 3.) {
+          forward = invertForwardMotion(q, later, id, revision, cameraSeed(q, depth, prior, later));
+        }
+      }
+      if (forward.w == 0.0) { return vec4f(q, depth, 0); }
+      next = forward.xy;
+      let currentDepth = guideAt(next, later, 0u, id, revision);
+      if (currentDepth.w <= 0.0) { return vec4f(q, depth, 0); }
+      depth += currentDepth.w - forward.z;
+    }
+    if(!inFrame(next)){return vec4f(q,depth,0);}let destNormal=guideAt(next,dst,1u,id,revision);
+    if(destNormal.w<=0.||dot(normal,destNormal.xyz)<.95){return vec4f(q,depth,0);}
+    confidence *= oidnStepWeight(q, next);
+    if (confidence == 0.) { return vec4f(q, depth, 0); }
+    q=next;normal=destNormal.xyz;
+  }
+  return vec4f(q,depth,confidence);
+}
+fn traceMotion(x:vec2f,id:vec3u)->vec4f{return traceMotionFrom(x,id,p.current,p.delta);}
 `;
