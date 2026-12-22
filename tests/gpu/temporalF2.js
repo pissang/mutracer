@@ -54,13 +54,13 @@ window.runBenchmark = async variant => {
   const temporal = new TemporalDenoiser(engine, {strength:half ? .5 : 1,
     memoryBudget: budget ? 55200000 : undefined,
     reflectionMotion:true, denoiser:{type:'oidn',model:'cleanAuxLarge',weightsBaseUrl:'/oidn/weights/'}});
-  const f2 = variant.startsWith('adaptive') ? 'adaptive' : variant === 'f2' ? 'fixed' : undefined;
+  const highFrequencyRetention = variant.startsWith('adaptive') ? 'adaptive' : variant === 'fixed' ? 'fixed' : undefined;
   const count = webgl || variant === 'adaptiveOne' || variant === 'oneLong' ? 1
     : half || budget || variant === 'adaptiveShort' || variant === 'shortLong' ? 3 : 48;
   const data = {variant, width,height,samples, gpu:adapter?.info.vendor, architecture:adapter?.info.architecture,
     count, epochs:[], spatial:0, frames:0};
   const copies = new Map();
-  temporal._setWindows({f2}, {
+  temporal._setWindows({highFrequencyRetention}, {
     stage(stage) { if (stage === 'denoise') data.spatial++; },
     short(index,buffer) { copies.set(index,snapshot(device,buffer,render,...data.storage)); }
   });
@@ -111,7 +111,7 @@ window.runBenchmark = async variant => {
         data.storage = [size.width, size.height];
         const radius = data.plan.stabilizationRadius ?? 0;
         check(data.latency === data.plan.historyRadius.max + data.plan.postRadius + radius +
-          Number(radius > 0 && f2 === 'adaptive'), 'Unexpected latency');
+          Number(radius > 0 && highFrequencyRetention === 'adaptive'), 'Unexpected latency');
         if (half) check(radius === 0 && data.latency === 19, 'Short window should bypass F2');
         if (budget) check(data.plan.reduced && !radius, 'Expected no long window');
       }

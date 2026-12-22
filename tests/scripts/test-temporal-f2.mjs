@@ -5,7 +5,7 @@ import {launchChrome} from './reference-runtime.mjs';
 
 const variant = process.argv[2] ?? 'adaptive';
 const replay = variant === 'edges';
-if (!replay && !['webgl','long','f2','halfShort','shortLong','oneLong','adaptive','adaptiveHalf',
+if (!replay && !['webgl','long','fixed','halfShort','shortLong','oneLong','adaptive','adaptiveHalf',
   'adaptiveOne','adaptiveShort','adaptiveBudget'].includes(variant)) throw Error('Unknown variant');
 const out = resolve(process.env.F2_OUTPUT ?? '.cache/f2', variant);
 mkdirSync(out, {recursive: true});

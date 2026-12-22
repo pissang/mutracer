@@ -9,7 +9,7 @@ describe('temporal memory planner', () => {
   it('charges the adaptive lookahead only while an extra offline window survives', () => {
     for (const accumulateGuides of [false, true]) {
       const options = normalizeWithWindows({strength: 1, accumulateGuides});
-      const adaptive = normalizeWithWindows({strength: 1, accumulateGuides, f2: 'adaptive'});
+      const adaptive = normalizeWithWindows({strength: 1, accumulateGuides, highFrequencyRetention: 'adaptive'});
       const base = planTemporalMemory(32, 24, options, limits);
       const full = planTemporalMemory(32, 24, adaptive, limits);
       expect(full.bytes - base.bytes).toBe(32 + 32 * 24 * (48 + (accumulateGuides ? 80 : 40)));

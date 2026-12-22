@@ -32,15 +32,15 @@ describe('offline stability', () => {
   });
 
   it('adds one adaptive lookahead only for internal strength-one windows with live stabilization', () => {
-    expect(() => normalizeTemporalOptions({strength: 1, f2: 'adaptive'} as never)).toThrow(/Unknown offline/);
-    expect(() => normalizeTemporalOptions({mode: 'interactive'}, {f2: 'adaptive'})).toThrow(/offline only/);
-    expect(() => normalizeWithWindows({strength: 1, f2: 'unknown'})).toThrow(/detail filter/);
+    expect(() => normalizeTemporalOptions({strength: 1, highFrequencyRetention: 'adaptive'} as never)).toThrow(/Unknown offline/);
+    expect(() => normalizeTemporalOptions({mode: 'interactive'}, {highFrequencyRetention: 'adaptive'})).toThrow(/offline only/);
+    expect(() => normalizeWithWindows({strength: 1, highFrequencyRetention: 'unknown'})).toThrow(/highFrequencyRetention/);
     for (const strength of [0, .5, .75]) {
-      expect(normalizeWithWindows({strength, f2: 'adaptive'})).toEqual(normalizeWithWindows({strength}));
+      expect(normalizeWithWindows({strength, highFrequencyRetention: 'adaptive'})).toEqual(normalizeWithWindows({strength}));
     }
-    const options = normalizeWithWindows({strength: 1, f2: 'adaptive'});
+    const options = normalizeWithWindows({strength: 1, highFrequencyRetention: 'adaptive'});
     expect(temporalLatency(options)).toBe(36);
-    expect(temporalLatency({...options, f2: 'fixed'})).toBe(35);
+    expect(temporalLatency({...options, highFrequencyRetention: 'fixed'})).toBe(35);
     expect(temporalLatency({...options, stabilizationRadius: undefined})).toBe(19);
     expect(readyThrough(36, options, false)).toBe(-1);
     expect(readyThrough(37, options, false)).toBe(0);

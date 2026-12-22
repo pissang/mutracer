@@ -22,7 +22,8 @@ export class TemporalStabilityGPU {
   private scratch: GPUBuffer;
   private sampler: GPUSampler;
 
-  static async create(history: TemporalHistoryGPU, radius: number, f2: NormalizedTemporalOptions['f2'],
+  static async create(history: TemporalHistoryGPU, radius: number,
+    highFrequencyRetention: NormalizedTemporalOptions['highFrequencyRetention'],
     scratch: [GPUBuffer, GPUBuffer, GPUBuffer, GPUBuffer]) {
     const device = history.device;
     async function compile(label: string, code: string) {
@@ -30,16 +31,16 @@ export class TemporalStabilityGPU {
       return device.createComputePipelineAsync({label, layout: 'auto', compute: {module, entryPoint: 'main'}});
     }
     // Avoid generating or compiling the experimental shaders on the regular path.
-    const adaptive = f2 === 'adaptive' ? (await import('./WGPUTemporalAdaptiveF2.js')).TemporalAdaptiveF2GPU : undefined;
-    return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', createCaptureStability(!!f2)),
+    const adaptive = highFrequencyRetention === 'adaptive' ? (await import('./WGPUTemporalAdaptiveF2.js')).TemporalAdaptiveF2GPU : undefined;
+    return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', createCaptureStability(!!highFrequencyRetention)),
       await compile('Static surface reconstruction', gatherStability), await compile('Static detail resolve', resolveStability),
-      f2 === 'fixed' ? [await compile('F2 vertical', verticalF2), await compile('F2 horizontal', horizontalF2)] : undefined,
+      highFrequencyRetention === 'fixed' ? [await compile('F2 vertical', verticalF2), await compile('F2 horizontal', horizontalF2)] : undefined,
       await adaptive?.create(history, scratch));
   }
 
   private constructor(private history: TemporalHistoryGPU, readonly radius: number,
     private capture: GPUComputePipeline, private gather: GPUComputePipeline, private resolve: GPUComputePipeline,
-    private f2?: [GPUComputePipeline, GPUComputePipeline], readonly adaptive?: TemporalAdaptiveF2GPU) {
+    private fixedPasses?: [GPUComputePipeline, GPUComputePipeline], readonly adaptive?: TemporalAdaptiveF2GPU) {
     const {device, width, height, bytes} = history;
     const slots = stabilitySlots(radius);
     const texture = (label: string, format: GPUTextureFormat) => device.createTexture({
@@ -112,7 +113,7 @@ export class TemporalStabilityGPU {
     const output = device.createBuffer({label: 'Stabilized temporal output', size: bytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
     this.dispatch(this.resolve, [{buffer: this.scratch}, {buffer: output}]);
-    if (this.f2 || this.adaptive) {
+    if (this.fixedPasses || this.adaptive) {
       // Use the same center that gather read, even during a truncated flush.
       // The gather scratch is free here. Never composite into the history.
       const layer = {dimension: '2d' as const, baseArrayLayer: frame % slots, arrayLayerCount: 1};
@@ -121,10 +122,10 @@ export class TemporalStabilityGPU {
       const region = [w, h, top * width + left, width];
       if (this.adaptive) {
         this.adaptive.push(this.scratch, previous, output, epochs(frame), region, this.colors.createView(layer), this.low.createView(layer));
-      } else if (this.f2) {
+      } else if (this.fixedPasses) {
         device.queue.writeBuffer(this.params, 0, new Uint32Array(region));
-        this.dispatch(this.f2[0], [{buffer: output}, {buffer: this.scratch}, this.colors.createView(layer), this.low.createView(layer)]);
-        this.dispatch(this.f2[1], [{buffer: this.scratch}, {buffer: output}]);
+        this.dispatch(this.fixedPasses[0], [{buffer: output}, {buffer: this.scratch}, this.colors.createView(layer), this.low.createView(layer)]);
+        this.dispatch(this.fixedPasses[1], [{buffer: this.scratch}, {buffer: output}]);
       }
     }
     return output;

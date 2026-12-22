@@ -55,7 +55,7 @@ function identical(left, right, i, kind) {
 }
 
 {
-  const stock = 'long', experiment = 'f2';
+  const stock = 'long', experiment = 'fixed';
   const {width,height,count,latency,plan,epochs} = metadata(stock);
   const actual = metadata(experiment);
   assert.deepEqual(actual.plan,plan);

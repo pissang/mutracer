@@ -110,7 +110,6 @@ export class TemporalDenoiser {
   private presentationInputs = new Map<number, PresentationInputs>();
   private sampleTileSize?: number;
   private readonly interactiveWindow: ResolvedInteractiveWindow;
-  private overrides?: TemporalWindowOverrides;
   private pendingAdaptive?: TemporalFrame;
   private observeShort?: (index: number, image: GPUBuffer) => void;
   /** @internal Marks spatial denoising and preview TAA in a timing batch. */
@@ -125,20 +124,12 @@ export class TemporalDenoiser {
     this.interactiveWindow = resolveInteractiveWindow(this.options);
   }
 
-  /** @internal Validation switch. Set before attaching. */
-  set _experimentalF2(mode: boolean | 'adaptive') {
-    if (this.options.mode === 'offline') {
-      this._setWindows({...this.overrides, f2: mode === true ? 'fixed' : mode || undefined});
-    }
-  }
-
   /** @internal Sets explicit offline windows for tests and experiments, before attaching. */
   _setWindows(windows: TemporalWindowOverrides,
     observe?: {short?: (index: number, image: GPUBuffer) => void; stage?: TemporalDenoiser['_onSpatialStage']}) {
     this.assertAlive();
     if (this.attached || this.history) throw new Error('Set temporal windows before attaching.');
     this.options = this.activeOptions = normalizeTemporalOptions(this.requested, windows);
-    this.overrides = {...windows};
     if (observe) this.observeShort = observe.short;
     if (observe?.stage) this._onSpatialStage = observe.stage;
   }
@@ -533,7 +524,7 @@ export class TemporalDenoiser {
       const radius = this.activeOptions.stabilizationRadius;
       this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount, !!radius);
       if (radius) this.stability = await TemporalStabilityGPU.create(this.history, radius,
-        this.activeOptions.f2, this.post.stabilityScratch());
+        this.activeOptions.highFrequencyRetention, this.post.stabilityScratch());
       if (this.activeOptions.stabilizeSparkle) this.sparkle = await createSparklePost(device, reflections);
     }
     if (this.activeOptions.denoiser?.type === 'atrous') {

@@ -2,7 +2,7 @@ import {normalizeTemporalOptions, type TemporalDenoiserOptions, type TemporalWin
 import {TemporalDenoiser} from '../src/temporal';
 import type Engine from '../src/Engine';
 
-const WINDOW_KEYS = ['f2', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides'] as const;
+const WINDOW_KEYS = ['highFrequencyRetention', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides'] as const;
 export type TemporalTestOptions = Record<string, unknown> & {mode?: 'offline' | 'interactive'};
 
 /** Splits offline window fields into the internal overrides; interactive options pass through. */

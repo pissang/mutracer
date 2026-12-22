@@ -108,7 +108,7 @@ export interface InteractiveTemporalDenoiserOptions extends TemporalDenoiserBase
  * the windows `strength` selects and are not part of the public options.
  */
 export interface TemporalWindowOverrides {
-  f2?: NormalizedTemporalOptions['f2'];
+  highFrequencyRetention?: NormalizedTemporalOptions['highFrequencyRetention'];
   historyRadius?: TemporalHistoryRadius;
   postRadius?: number;
   stabilizationRadius?: number;
@@ -119,7 +119,7 @@ export interface TemporalWindowOverrides {
 export type TemporalDenoiserOptions = OfflineTemporalDenoiserOptions | InteractiveTemporalDenoiserOptions;
 
 export interface NormalizedTemporalOptions {
-  readonly f2?: 'fixed' | 'adaptive';
+  readonly highFrequencyRetention?: 'fixed' | 'adaptive';
   readonly mode: TemporalMode;
   readonly historyRadius: Readonly<{min: number; max: number}>;
   readonly taa?: true;
@@ -152,7 +152,7 @@ const INTERACTIVE_DEFAULTS = Object.freeze({historyRadius: INTERACTIVE_HISTORY_W
 const SHARED_KEYS = ['mode', 'denoiser', 'historyInvalidation', 'memoryBudget'];
 const OFFLINE_KEYS = new Set([...SHARED_KEYS, 'strength', 'reflectionMotion']);
 const INTERACTIVE_KEYS = new Set([...SHARED_KEYS, 'historyRadius', 'postRadius', 'stabilizeSparkle', 'taa']);
-const WINDOW_KEYS = new Set(['f2', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides']);
+const WINDOW_KEYS = new Set(['highFrequencyRetention', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides']);
 
 /** @internal Resolves public options and test window overrides into one internal form. */
 export function normalizeTemporalOptions(options: TemporalDenoiserOptions = {}, windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
@@ -170,8 +170,10 @@ export function normalizeTemporalOptions(options: TemporalDenoiserOptions = {}, 
   // Window overrides replace the settings `strength` derives.
   const strength = value.strength;
   const derived = mode === 'offline' ? strengthSettings(strength ?? DEFAULT_TEMPORAL_STRENGTH) : undefined;
-  const f2 = windows?.f2;
-  if (f2 !== undefined && f2 !== 'fixed' && f2 !== 'adaptive') throw new Error('Unknown temporal detail filter.');
+  const retention = windows?.highFrequencyRetention;
+  if (retention !== undefined && retention !== 'fixed' && retention !== 'adaptive') {
+    throw new Error('Unknown highFrequencyRetention mode.');
+  }
   const requested = value.historyRadius ?? derived?.historyRadius ?? INTERACTIVE_DEFAULTS.historyRadius;
   let historyRadius: {min: number; max: number};
   if (typeof requested === 'number') {
@@ -215,8 +217,9 @@ export function normalizeTemporalOptions(options: TemporalDenoiserOptions = {}, 
       ? `strength ${strength} requires the OIDN denoiser and automatic history invalidation; use 0.5 or less otherwise.`
       : 'stabilizationRadius requires offline OIDN with positive postRadius and automatic history invalidation.');
   }
-  const detail = stabilizationRadius && (f2 === 'fixed' || strength === 1) ? f2 : undefined;
-  return Object.freeze({mode, ...(detail ? {f2: detail} : {}), ...(stabilizationRadius ? {stabilizationRadius} : {}), historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
+  const highFrequencyRetention = stabilizationRadius && (retention === 'fixed' || strength === 1) ? retention : undefined;
+  return Object.freeze({mode, ...(highFrequencyRetention ? {highFrequencyRetention} : {}),
+    ...(stabilizationRadius ? {stabilizationRadius} : {}), historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
     denoiser: spatial, ...(taa ? {taa: true as const} : {}), accumulateGuides, reflectionMotion, ...(reflectionMotionAuto ? {reflectionMotionAuto: true as const} : {}),
     ...(mode === 'offline' ? {strength: strength ?? DEFAULT_TEMPORAL_STRENGTH} : {}), historyInvalidation, memoryBudget: value.memoryBudget});
 }

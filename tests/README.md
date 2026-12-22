@@ -115,11 +115,12 @@ cases while retaining the filtering comparison.
 
 ## Offline temporal detail
 
-Use a hardware WebGPU adapter and headless Chrome. The internal offline override
-`temporal._setWindows({f2: 'adaptive'})` selects the three-frame filter before
-`attach()` at strength 1. Use `'fixed'` for the two-pass Gaussian comparison.
-Omit the override for the regular result. Both filters require an allocated
-stabilization window. Only the adaptive filter delays output by one more frame.
+Use a hardware WebGPU adapter and headless Chrome. For offline strength 1,
+call `temporal._setWindows({highFrequencyRetention: 'adaptive'})` before
+`attach()` to retain high frequencies based on three frames. Use `'fixed'`
+for the Gaussian comparison or omit the override for the regular result.
+Both modes require a stabilization window. Adaptive retention delays output
+by one additional frame.
 
 Run the captures in order with a fresh output directory. The comparisons check
 the protected short window, original and accumulated HDR, cuts, delayed output,
@@ -127,7 +128,7 @@ short shots, budget fallback and display codes against CPU references.
 
 ```bash
 export F2_OUTPUT="$(mktemp -d)"
-for variant in edges long f2 adaptive shortLong adaptiveShort oneLong adaptiveOne halfShort adaptiveHalf adaptiveBudget webgl
+for variant in edges long fixed adaptive shortLong adaptiveShort oneLong adaptiveOne halfShort adaptiveHalf adaptiveBudget webgl
 do
   node tests/scripts/test-temporal-f2.mjs "$variant" || exit 1
 done

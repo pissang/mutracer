@@ -134,7 +134,7 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
   const stability = options.stabilizationRadius ? stabilityBytes(pixels, options.stabilizationRadius, options._meshCount ?? 0, pendingBytes) : 0;
   // Persistent F2 guides plus one extra retained finished frame.
-  const adaptive = options.f2 === 'adaptive' && stability
+  const adaptive = options.highFrequencyRetention === 'adaptive' && stability
     ? adaptiveParamsBytes + pixels * (adaptivePlanes.length * 16 + finishedBytes) : 0;
   return adaptive + stability + history + window + atrous + taa + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
