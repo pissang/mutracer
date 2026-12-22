@@ -948,7 +948,7 @@ export default function getIntersectCode({
   blasLayoutMask = 1,
   sceneIntersections = '',
   materialHooks = {},
-  queryPoints = false
+  queryPoints = false, eagerPredicates = false
 }: {
   perInstanceBounds?: boolean;
   hasDisplacement: boolean;
@@ -958,7 +958,7 @@ export default function getIntersectCode({
   sceneIntersections?: string;
   materialHooks?: MaterialShaderHooks;
   compactVertices?: boolean;
-  queryPoints?: boolean;
+  queryPoints?: boolean; eagerPredicates?: boolean;
 }) {
   return /*wgsl*/ `
 
@@ -1527,7 +1527,7 @@ fn intersectTriangle(o: vec3f, d: vec3f, tri: Triangle, maxDim: i32, shear: vec3
   }
 
   // check if intersection is inside triangle
-  if (any(e < vec3f(0)) && any(e > vec3f(0))) {
+  if (any(e < vec3f(0)) ${eagerPredicates ? '&' : '&&'} any(e > vec3f(0))) {
     return ti;
   }
 
@@ -1576,7 +1576,7 @@ fn intersectBox(o: vec3f, bmin: vec3f, bmax: vec3f, invD: vec3f, tMax: f32) -> f
   let tFar = max(tBot, tTop) + padding;
   let t0 = max(tNear.x, max(tNear.y, tNear.z));
   let t1 = min(tFar.x, min(tFar.y, tFar.z));
-  return select(select(t1, t0, t0 > 0.0), -1.0, (t0 > t1 || t0 > tMax));
+  return select(select(t1, t0, t0 > 0.0), -1.0, (${eagerPredicates ? '(t0 > t1) | (t0 > tMax)' : 't0 > t1 || t0 > tMax'}));
 }
 
 fn maxDimension(v: vec3f) -> i32 {

@@ -19,7 +19,16 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
       (abs(${prepared}.material.relativeIor - 1.0) <= 1e-6) &
       (${prepared}.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6)`;
   const guideParam = pairGuides ? ', guides: ptr<function, RayTraceAuxiliary>' : '';
-  const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''}${pairGuides ? ', guides' : ''})`;
+  const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''}${pairGuides ? ', &guideDraw, &guideLobe' : ''})`;
+  // Trace the missing guide outside the light candidate loop, before
+  // early editing queries release the prepared BSDF. A rejected draw or
+  // discrete event leaves guideLobe at zero, which cannot match either lobe.
+  const pairedScatter = pairGuides ? /* wgsl */ `  var guideDraw: vec3f; var guideLobe: u32;
+  let scattered = ${scatter};
+  if ((*path).fromEye & (*guides).pair.eligible) {
+    sampleMissingGuide(si, (*path).ray.o, ${prepared}, guideDraw, guideLobe, scattered, guides);
+  }
+` : '';
   return state.declarations + /* wgsl */ `
 
 struct ShadowRayWork {
@@ -185,7 +194,7 @@ fn sampleScattering(
   prepared: OpenPbrPreparedBsdf,
   path: ptr<function, Path>,
   ffnormal: vec3f,
-  isSurface: bool${queryPoints ? ', resume: bool' : ''}${guideParam}
+  isSurface: bool${queryPoints ? ', resume: bool' : ''}${pairGuides ? ', guideDraw: ptr<function, vec3f>, guideLobe: ptr<function, u32>' : ''}
 ) -> ScatteringWork {
   let candidateCount = neeCandidateCount();
   var selected: ShadowRayWork;
@@ -207,7 +216,7 @@ fn sampleScattering(
     var response = vec3f(0.0);
 ${radianceOutputs ? `    var responseSpecular = vec3f(0.0);
 ` : ''}    var discrete = false;
-${pairGuides ? '    var guideDraw: vec3f; var guideLobe: u32;\n' : ''}    if (continuation) {
+    if (continuation) {
       var candidateUCW = 1.0;
       var valid = selected.valid;
       if (candidateCount > 1u) {
@@ -263,7 +272,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
         if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
             &roughness, &specular, &diffuse, &lobe)) { return result; }
         result.transmission = transmission;
-${pairGuides ? '        guideDraw = matRnd; guideLobe = lobe;\n' : ''}      }
+${pairGuides ? '        *guideDraw = matRnd; *guideLobe = lobe;\n' : ''}      }
     } else {
       let lightRnd = ${sharedGraphEmission ? 'mx_nee_random(event)' : 'vec3f(sample2D(lightDim(event, 1u)), sample1D(lightDim(event, 0u)))'};
       sampleLightForNEECandidate((*si).position, lightRnd, event, candidateCount, &lightSample);
@@ -288,10 +297,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
     }
     if (continuation) {
       result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
-${pairGuides ? /* wgsl */ `      if ((*path).fromEye && (*guides).pair.eligible && !discrete) {
-        sampleMissingGuide(si, (*path).ray.o, prepared, guideDraw, guideLobe, result, guides);
-      }
-` : ''}${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
+${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
 ` : ''}      return result;
     }
     var candidate: ShadowRayWork;
@@ -436,7 +442,7 @@ ${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && sa
     (atBounceLimit || !cacheLookedUp || cacheTraining) && !${mediumSampled} &&
     (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
     (*ma).subsurfaceWeight == 0.0 && ${prepared}.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.5`, true, false)}
-` : ''}${earlyScattering ? `  ${state.refs.scattering} = ${scatter};
+` : ''}${earlyScattering ? `${pairedScatter}  ${state.refs.scattering} = ${pairGuides ? 'scattered' : scatter};
   ${state.refs.discrete} = ${discrete};
 ` : ''}${queryPoints ? `  }${earlyScattering ? ` else {
     if (!${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${radianceOutputs ? `
@@ -445,8 +451,7 @@ ${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && sa
   }` : ''}
   var scatteringPdf: f32;
   var scatterDir: vec3f;\n` : ''}${researchContribution}${photonMapping?/* wgsl */ `  if(!${mediumSampled}){let value=(*path).beta*photonContribution(*si,${prepared},(*path).fromEye,!(*path).causticHasReceiver);causticEstimateRecord(value,1u);(*path).li+=value;}
-` : ''}  let scattered = ${earlyScattering ? state.refs.scattering : scatter};
-${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${radianceCache ? /* wgsl */ `  if (${state.refs.cacheEligible}) {
+` : ''}${pairGuides && !earlyScattering ? pairedScatter : `  let scattered = ${earlyScattering ? state.refs.scattering : scatter};\n`}${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${radianceCache ? /* wgsl */ `  if (${state.refs.cacheEligible}) {
     if (cacheTraining && !atBounceLimit) {
       cacheRecordVertex((*si).position, (*si).faceNormal, path);
     } else if (cacheLookup((*si).position, (*si).faceNormal, path, atBounceLimit)) {

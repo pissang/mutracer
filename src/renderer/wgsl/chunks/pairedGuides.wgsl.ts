@@ -15,10 +15,11 @@ struct GuidePair {
   eligible: bool,
 }
 
+// Combine pure checks eagerly. Keep sampling and traversal short-circuited.
 fn validGuideSample(d: vec3f, pdf: f32, response: vec3f) -> bool {
   let length2 = dot(d, d);
-  return length2 > 0.5 && length2 < 3.402823e38 && pdf > 0.0 && pdf < 3.402823e38 &&
-    any(response != vec3f(0.0)) && all(abs(response) < vec3f(3.402823e38));
+  return (length2 > 0.5) & (length2 < 3.402823e38) & (pdf > 0.0) & (pdf < 3.402823e38) &
+    any(response != vec3f(0.0)) & all(abs(response) < vec3f(3.402823e38));
 }
 
 fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) {
@@ -26,11 +27,22 @@ fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) {
   if (!(pair.share > 0.0)) { return; }
   let n = mix((*aux).normal, pair.normal, pair.share);
   let a = mix((*aux).albedo, pair.albedo, pair.share);
-  if (dot(n, n) > 1e-8 && all(abs(n) < vec3f(3.402823e38)) && all(abs(a) < vec3f(3.402823e38))) {
+  if ((dot(n, n) > 1e-8) & all(abs(n) < vec3f(3.402823e38)) & all(abs(a) < vec3f(3.402823e38))) {
     // Keep the vector length through sample accumulation.
     (*aux).normal = n;
     (*aux).albedo = a;
   }
+}
+
+// Consume the prepared BSDF at its vertex. Only the sampled direction
+// and transmission flag need to survive the next traversal.
+fn sampleGuideDirection(prepared: OpenPbrPreparedBsdf, draw: vec3f, d: ptr<function, vec3f>,
+    trans: ptr<function, bool>, lobe: ptr<function, u32>) -> bool {
+  var pdf: f32; var rough: f32; var spec: bool; var diff: bool;
+  var marginal: f32; var full: vec3f;
+  let response = openpbr_sample_prepared(prepared, draw, d, &pdf, trans,
+    &rough, &spec, &diff, lobe, &marginal, &full);
+  return validGuideSample(*d, pdf, response);
 }
 
 // No lighting, roulette or further splitting. Continue through transparent
@@ -38,21 +50,14 @@ fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) {
 fn walkMissingGuide(first: SurfaceInteraction, eye: vec3f, firstBsdf: OpenPbrPreparedBsdf,
     firstDraw: vec3f, transmit: bool, extra: ptr<function, RayTraceAuxiliary>) -> bool {
   var si = first;
-  var prepared = firstBsdf;
-  var draw = firstDraw;
+  var d: vec3f; var trans: bool; var lobe: u32;
+  if (!sampleGuideDirection(firstBsdf, firstDraw, &d, &trans, &lobe) || trans != transmit ||
+      lobe != select(u32(OPENPBR_LOBE_SPECULAR), u32(OPENPBR_LOBE_TRANSMISSION), transmit)) {
+    return false;
+  }
   var incoming = eye;
-  var ma: OpenPbrResolvedMaterial;
   for (var depth = 1; depth <= ${MAX_DENOISING_GUIDE_DEPTH}; depth++) {
-    var d: vec3f; var pdf: f32; var trans: bool;
-    var rough: f32; var spec: bool; var diff: bool; var lobe: u32;
-    var marginal: f32; var full: vec3f;
-    let response = openpbr_sample_prepared(prepared, draw, &d, &pdf, &trans,
-      &rough, &spec, &diff, &lobe, &marginal, &full);
-    if (!validGuideSample(d, pdf, response)) { return false; }
-    if (depth == 1 && (trans != transmit ||
-        lobe != select(u32(OPENPBR_LOBE_SPECULAR), u32(OPENPBR_LOBE_TRANSMISSION), transmit))) {
-      return false;
-    }
+    var ma: OpenPbrResolvedMaterial;
     var origin: vec3f;
     if (trans) { origin = transmissionRayOrigin(si.position, d, incoming); }
     else { origin = offsetSurfaceRay(si.position, si.faceNormal, d, incoming); }
@@ -77,9 +82,10 @@ fn walkMissingGuide(first: SurfaceInteraction, eye: vec3f, firstBsdf: OpenPbrPre
     if (!accepted || (ma.materialType != STANDARD && ma.materialType != UNLIT)) { return false; }
     if (updateDenoisingGuides(&si, &ma, extra, depth)) { return true; }
     if (depth == ${MAX_DENOISING_GUIDE_DEPTH}) { return false; }
-    prepared = prepareGuideSurface(&si, &ma, ray);
+    let prepared = prepareGuideSurface(&si, &ma, ray);
     incoming = ray.o;
-    draw = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
+    let draw = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
+    if (!sampleGuideDirection(prepared, draw, &d, &trans, &lobe)) { return false; }
   }
   return false;
 }
@@ -88,8 +94,8 @@ fn sampleMissingGuide(si: ptr<function, SurfaceInteraction>, eye: vec3f, bsdf: O
     draw: vec3f, lobe: u32, beauty: ScatteringWork, aux: ptr<function, RayTraceAuxiliary>) {
   let r = bsdf.probabilities[OPENPBR_LOBE_SPECULAR];
   let t = bsdf.probabilities[OPENPBR_LOBE_TRANSMISSION];
-  if (!(r > 1e-6 && t > 1e-6 && abs(r + t - 1.0) <= 1e-6 &&
-      bsdf.dielectricMsProbability == 0.0 && draw.z < r + t)) { return; }
+  if (!((r > 1e-6) & (t > 1e-6) & (abs(r + t - 1.0) <= 1e-6) &
+      (bsdf.dielectricMsProbability == 0.0) & (draw.z < r + t))) { return; }
   // Check the actual lobe as well as the nominal interval: a tiny third
   // lobe can fit within the probability sum tolerance.
   let reflected = draw.z < r;

@@ -18,9 +18,9 @@
 
 import { OPENPBR_METAL_ENERGY_LUT_ROW, OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW } from '../../decodeOpenPbrEnergyLut.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
-const LOBE_INDICES = [0, 1, 2, 3, 4, 5, 6];
+import {LOBE_INDICES, normalizeProbabilitiesWgsl} from './openPbrLobes.wgsl.js';
 
-export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}, radianceOutputs = false) {
+export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}, radianceOutputs = false, pairGuides = false) {
   // Preserve the existing member position: bit 0 is texture/rotation; bit 1 is MaterialX.
   const directionFlags = !!(materialHooks.graph || materialHooks.materialXNormals);
   return /* wgsl */ `
@@ -749,25 +749,7 @@ fn openpbr_eval_subsurface_boundary(
     return vec3f(1.0 - entryFresnel) * INVPI;
 }
 
-fn openpbr_normalize_probabilities(prepared: ptr<function, OpenPbrPreparedBsdf>) {
-    // Keep the loops dynamically bounded: explicit unrolling regresses Metal
-    // rendering performance. The uniform guard is four, covering all lobes.
-    let lobeCount = min(OPENPBR_LOBE_COUNT, i32(rtUniform.loopUnrollGuard * 2u));
-    var total = (*prepared).probabilities[OPENPBR_LOBE_FUZZ];
-    for (var lobe = 1; lobe < lobeCount; lobe++) {
-        total += (*prepared).probabilities[lobe];
-    }
-    if (total <= 1e-8) {
-        for (var lobe = 0; lobe < lobeCount; lobe++) {
-            (*prepared).probabilities[lobe] = 0.0;
-        }
-        return;
-    }
-    let inverseTotal = 1.0 / total;
-    for (var lobe = 0; lobe < lobeCount; lobe++) {
-        (*prepared).probabilities[lobe] *= inverseTotal;
-    }
-}
+${normalizeProbabilitiesWgsl(pairGuides)}
 
 // Adapted from Adobe c91aad1 impl/openpbr_lobe_utils.h and
 // impl/openpbr_bsdf.h::openpbr_prepare_lobes (Apache-2.0).
@@ -978,7 +960,7 @@ ${hasCoatNormals ? /* wgsl */ `    prepared.coatViewLocal = openpbr_to_local(pre
         viewCosine,
         prepared.refractionEtaTOverEtaI
     );
-    let viewEnergyComplement = openpbr_opaque_energy_complement(
+${pairGuides ? '    if (opaqueDielectricWeight > 0.0) {\n' : ''}    let viewEnergyComplement = openpbr_opaque_energy_complement(
         prepared.specularEtaTOverEtaI,
         prepared.specularAlpha,
         viewCosine
@@ -989,7 +971,7 @@ ${hasCoatNormals ? /* wgsl */ `    prepared.coatViewLocal = openpbr_to_local(pre
     );
     prepared.diffuseSpecularEnergyCompensation = viewEnergyComplement
         / max(averageEnergyComplement, 1e-12);
-
+${pairGuides ? '    }\n' : ''}
     prepared.probabilities[OPENPBR_LOBE_FUZZ] = prepared.weights[OPENPBR_LOBE_FUZZ]
         * openpbr_luminance(material.fuzzColor)
         * max(openpbr_fuzz_directional_albedo(
@@ -1171,14 +1153,16 @@ ${hasCoatNormals ? /* wgsl */ `
         }
     }
     let substrateFresnel = fresnels[0];
-    let diffuseSpecularEnergyCompensation =
+${pairGuides ? /* wgsl */ `    var diffuseSpecularEnergyCompensation = 0.0;
+    if ((prepared.weights[OPENPBR_LOBE_DIFFUSE] > 0.0) | (prepared.weights[OPENPBR_LOBE_SUBSURFACE] > 0.0)) {
+        ` : '    let '}diffuseSpecularEnergyCompensation =
         prepared.diffuseSpecularEnergyCompensation
         * openpbr_opaque_energy_complement(
             prepared.specularEtaTOverEtaI,
             prepared.specularAlpha,
             abs(lightLocal.z)
         );
-
+${pairGuides ? '    }\n' : ''}
 ${hasCoatNormals ? /* wgsl */ `
     // Each lobe retains its own shading hemisphere; topology is geometric.
     if (!independentCoat | ((lightLocal.z != 0.0) & (reflection == geometricReflection))) {

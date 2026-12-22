@@ -27,10 +27,10 @@ describe('shader generation independent of source formatting', () => {
     }
   });
 
-  it('keeps paired OIDN guides local and preserves the trace bindings after compression', () => {
+  it.each([0, 1, 2])('preserves paired OIDN trace bindings after compression (sampling %s)', samplingPattern => {
     gpu();
     const options = {hasDisplacement: false, hasAlpha: true, hasSceneAlpha: true, hasCoatNormals: true,
-      transmissionDenoisingGuides: true, radianceOutputs: true};
+      transmissionDenoisingGuides: true, radianceOutputs: true, cameraProjectionInverse: true, samplingPattern};
     const reference = makeShaderDataDefinitions(compactRayTrace(options));
     const paired = {...options, pairedTransmissionGuides: true};
     const compact = compactRayTrace(paired);

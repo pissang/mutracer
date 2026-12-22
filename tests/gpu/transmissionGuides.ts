@@ -1,7 +1,7 @@
 import {TemporalDenoiser} from '../../src/temporal.js';
 import {mat4} from 'gl-matrix';
 import {
-  Camera, Engine, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry
+  Camera, Engine, Mesh, OpenPBRMaterial, Render, SphereLight, createCubeGeometry, createPlaneGeometry
 } from '../../src/main.js';
 
 const size = 16;
@@ -45,6 +45,28 @@ function reflectionShare(thin: boolean, ior: number, tint = 1) {
 }
 
 const oidnOptions = {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'} as const;
+
+// A coplanar off-camera pane selects the transmission kernel without
+// intersecting any camera, continuation or visibility ray on the receiver.
+async function checkSobolStream(engine: Engine, render: Render, failures: string[]) {
+  const receiver = new Mesh(plane, new OpenPBRMaterial({baseColor: [...color]}));
+  const pane = new Mesh(plane, new OpenPBRMaterial({transmissionWeight: 1}));
+  pane.position = [4, 0, 0];
+  const light = new SphereLight({intensity: 20, radius: .75});
+  light.position = [1, 2, 3];
+  const sample = async (meshes: Mesh[]) => {
+    engine.scene = {meshes, lights: [light], background: [0, 0, 0, 1]};
+    engine.update();
+    await render.converge({samples: 4, sampleSequenceOffset: 31});
+    return (await render.readPixels('hdr')).data.slice();
+  };
+  const reference = await sample([receiver]);
+  const paired = await sample([receiver, pane]);
+  if (!reference.some((value, i) => i % 4 !== 3 && value > 0) ||
+      !paired.every((value, i) => value === reference[i])) {
+    failures.push('The transmission kernel did not preserve the lit receiver Sobol samples');
+  }
+}
 
 async function checkPairs(engine: Engine, failures: string[]) {
   const render = new Render(engine, {width: size, height: size, maxSamples: 1, bounces: 6, bevel: false});
@@ -130,6 +152,7 @@ async function capture() {
   const results = [];
   try {
     const info = await engine.init();
+    if (backend === 'webgpu') await checkSobolStream(engine, render, failures);
     for (const test of cases) {
       const receiverScale = test.receiverScale ?? 1;
       const target = test.darkMirror ? mirror : receiver;

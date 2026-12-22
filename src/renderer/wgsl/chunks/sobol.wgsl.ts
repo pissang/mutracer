@@ -1,5 +1,5 @@
 import { zSobolPackedPermutations, sobolD1Steps } from '../../sampling.js';
-export const sobolWgsl = (pixelStride = "u32(rtUniform.outputSize.x)") => /* wgsl */ `
+export const sobolWgsl = (pixelStride = "u32(rtUniform.outputSize.x)", directSobol = false) => /* wgsl */ `
 const CAMERA_PIXEL = 0u;
 const CAMERA_LENS = 1u;
 const CAMERA_WAVELENGTH = 2u;
@@ -96,7 +96,14 @@ fn lightDim(candidate: u32, slot: u32) -> u32 {
   }
   return bounceDim(9u + (candidate - 1u) * 3u + slot);
 }
-// Last-domain cache shares the index shuffle and x between scalar/pair reads.
+${directSobol ? /* wgsl */ `// The paired walk can read different dimensions from the beauty path.
+// Evaluate Sobol directly so no last-domain cache spans either traversal.
+fn sample2D(dim: u32) -> vec2f {
+  let pixelID = samplingPixel.x + samplingPixel.y * ${pixelStride};
+  return sobol2D(pixelSampleIndex, sampleSeed(sampleSeed(pixelID, dim), rtUniform.sequenceSeed));
+}
+fn sample1D(dim: u32) -> f32 { return sample2D(dim).x; }
+` : /* wgsl */ `// Last-domain cache shares the index shuffle and x between scalar/pair reads.
 // Its keys also cover test shaders that change pixel/index within an invocation.
 var<private> cachedSampleKey: vec4u;
 var<private> cachedSampleLog: u32;
@@ -155,7 +162,7 @@ fn sample2D(dim: u32) -> vec2f {
   }
   return structuredSample(dim);
 }
-// Variable traversal counts cannot move any of the structured dimensions.
+`}// Variable traversal counts cannot move any of the structured dimensions.
 fn hashedSample(slot: u32) -> f32 {
   let dim = sampleSeed(sampleSeed(samplingBounce, slot), hashedCounter) | 0x80000000u;
   hashedCounter += 1u;

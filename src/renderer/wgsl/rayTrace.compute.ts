@@ -246,7 +246,7 @@ ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.indepen
   hasTransmission,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
-${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints })}
+${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints, eagerPredicates: pairGuides })}
 ${randWgsl}
 ${rasterWindow ? /* wgsl */ `
 fn rasterSize(local: vec2f) -> vec2f {
@@ -255,12 +255,12 @@ fn rasterSize(local: vec2f) -> vec2f {
 fn rasterPixel(local: vec2u) -> vec2u {
   return local + vec2u(cameraUniform.rasterWindow.xy);
 }
-` + sobolWgsl('u32(rasterSize(rtUniform.outputSize).x)') : randomWgsl}
+` + sobolWgsl('u32(rasterSize(rtUniform.outputSize).x)', pairGuides && options.samplingPattern === 0) : randomWgsl}
 ${envMapWgsl}
 
 ${samplingWgsl}${indexedJitter ? haltonWgsl : ''}
 ${spectrumWgsl}
-${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks, radianceInstrumentation)}
+${createOpenPbrBsdfWgsl(hasAnisotropyDirections, hasCoatNormals, materialHooks, radianceInstrumentation, pairGuides)}
 ${createSampleLightWgsl(options.emissiveInstanceIndices, !!materialHooks.graph?.emission, materialHooks.graph?.precomputed !== undefined)}${inputHooks?.declarations ?? ''}
 
 // Index of the path vertex currently being shaded.
