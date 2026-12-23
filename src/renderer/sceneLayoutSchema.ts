@@ -102,7 +102,7 @@ export const radianceCacheLayout = {
   TRACE_LIMIT_BYTES: WORD_BYTES, UPDATE_TABLE_BINDING: RADIANCE_CACHE_UPDATE_BINDING,
   CAPACITY: RADIANCE_CACHE_CAPACITY, CELL_BYTES: RADIANCE_CACHE_CELL_BYTES, UPDATE_WORKGROUP_SIZE: RADIANCE_CACHE_UPDATE_WORKGROUP_SIZE,
 };
-export const hwrtBindings = {ACCELERATION: 4, INDICES: 5, PROBE: 4, MISS: 5, DIAGNOSTIC: 7, PATH_PARAMETERS: 8};
+export const hwrtBindings = {ACCELERATION: 4, INDICES: 5, PROBE: 4, MISS: 10, DIAGNOSTIC: 7, PATH_PARAMETERS: 8};
 export function rayTraceBindGroupLayouts(): GPUBindGroupLayoutDescriptor[] {
   return bindGroups.map(group => ({label: group.label, entries: group.bindings.map(binding => binding.layout)}));
 }

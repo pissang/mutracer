@@ -258,8 +258,8 @@ function offlineWindows(adaptive: boolean) {
 }
 export function postprocessParameters(): Uint8Array {
   // Match the transmission guides in the native scene shader for both AOV layouts.
-  const aovTraceWGSL = createAovTraceWgsl({}, false, false, false, false, false, false, true);
-  const aovTraceDisplayWGSL = createAovTraceDisplayWgsl({}, false, false, false, false, true);
+  const trace = (callable: boolean) => createAovTraceWgsl({}, false, false, false, false, false, false, true, callable);
+  const displayTrace = (callable: boolean) => createAovTraceDisplayWgsl({}, false, false, false, false, true, callable);
   return new TextEncoder().encode(JSON.stringify({
     windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
     temporal: {capture:captureWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
@@ -288,8 +288,8 @@ export function postprocessParameters(): Uint8Array {
       EASU_DETAIL.minimumAlbedo, EASU_DETAIL.depthTolerance, EASU_DETAIL.guidedEpsilon],
     tone_lut_size: TONE_LUT_SIZE,
     // The display AOV trace replaces the default suffix of the path tracer source.
-    aov_trace: [aovTraceWGSL, aovTraceDisplayWGSL],
-    aov_trace_hwrt: [specializeMotionIndices(aovTraceWGSL), specializeMotionIndices(aovTraceDisplayWGSL)]
+    aov_trace: [trace(false), displayTrace(false)],
+    aov_trace_hwrt: [specializeMotionIndices(trace(true)), specializeMotionIndices(displayTrace(true))]
   }));
 }
 export function bloomParameters(radius: number): Uint8Array {

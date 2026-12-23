@@ -183,26 +183,20 @@ pub(super) fn aov_layout(render: &RenderState, mask: u32) -> crate::aov::Layout 
 
 pub(super) fn render_aovs(render: &mut RenderState, mask: u32, samples: u32) -> Result<()> {
     let query = context_result(context::aov_query(render.context))?;
-    let gpu = &query.gpu;
-    if !render.busy || !gpu.queue.observed.available() {
-        return render_query_aovs(render, mask, samples, &query);
+    let mut layout = aov_layout(render, mask);
+    if !layout.display {
+        layout.size = query.size();
     }
-    let recording = crate::native_completion::Recording::new();
-    render_query_aovs(render, mask, samples, &query)?;
-    let mut batch = recording.finish();
-    let Err(error) = context_result(batch.verify_stage(gpu, "surface AOV")) else {
+    if !sync_aov_output(render, mask, layout, &query)? {
         return Ok(());
-    };
-    if error.status != Status::ContextFailed || !batch.claim_hang_replay(query.retried.as_deref()) {
-        return Err(error);
     }
-    // Sample zero overwrites partial sums. Keep the generation and motion
-    // source so replay never rotates the failed center into history.
-    native_log!("{error}; restarting surface AOVs from zero");
-    render.aov.as_mut().unwrap().samples = 0;
-    super::checked_gpu(gpu, "surface AOV", || {
-        render_query_aovs(render, mask, samples, &query)
-    })
+    let output = render.aov.as_mut().unwrap();
+    let mut run = || context_result(output.render(&query, samples, mask));
+    if render.busy && query.probe.is_none() {
+        super::checked_gpu(&query.gpu, "surface AOV", run)
+    } else {
+        run()
+    }
 }
 
 fn sync_aov_output(
@@ -245,25 +239,4 @@ fn sync_aov_output(
         render.aov_pending = false;
     }
     Ok(true)
-}
-
-fn render_query_aovs(
-    render: &mut RenderState,
-    mask: u32,
-    samples: u32,
-    query: &crate::aov::Query,
-) -> Result<()> {
-    let mut layout = aov_layout(render, mask);
-    if !layout.display {
-        layout.size = query.size();
-    }
-    if !sync_aov_output(render, mask, layout, query)? {
-        return Ok(());
-    }
-    render
-        .aov
-        .as_mut()
-        .unwrap()
-        .render(query, samples, mask)
-        .map_err(|e| error(Status::Error, e.to_string()))
 }

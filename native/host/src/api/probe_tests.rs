@@ -213,3 +213,63 @@ fn only_recoverable_metal_failures_restart_sampling() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn surface_passes_detect_silent_misses_and_share_one_retry() {
+    use crate::aov::{Layout, Output};
+    let _lock = crate::abi_test_lock();
+    let engine = super::aov_tests::aov_engine(Backend::Hardware);
+    let scene = super::tests::lit_scene();
+    engine.set_scene(&scene).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    let offset = crate::layout::header::CAMERA_OFFSET * 4;
+    let start = u32::from_le_bytes(scene[offset..offset + 4].try_into().unwrap()) as usize * 4;
+    for center in [true, false] {
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                size: RenderSize::Fixed {
+                    width: 37,
+                    height: 25,
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        render.converge(ConvergeOptions::new(2)).unwrap();
+        let query = context::aov_query(render.test_context_id().unwrap()).unwrap();
+        let size = query.size();
+        let words = query
+            .metadata(&scene[start..start + 128], size, false, None)
+            .unwrap();
+        let layout = Layout {
+            size,
+            display: false,
+            compact: false,
+            primary: false,
+            reflections: false,
+        };
+        let mut output = Output::new(&query, 1, &words, None, layout).unwrap();
+        // Isolate each entry point. Restore visibility after submission so
+        // the retry can succeed without a fault branch in production WGSL.
+        let passes = output.schedule_single(&query, 1, 1).unwrap();
+        let pass = if center { passes.center } else { passes.trace }.unwrap();
+        visible(gpu, false);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        pass.encode(&mut encoder);
+        let recording = crate::native_completion::Recording::new();
+        gpu.queue.submit([encoder.finish()]);
+        let batch = recording.finish();
+        visible(gpu, true);
+        assert!(query.probe.as_ref().unwrap().check_aov(gpu, batch).unwrap());
+        output.render(&query, 2, 1).unwrap();
+        assert_eq!(output.samples, 2);
+        visible(gpu, false);
+        let err = output.render(&query, 3, 1).unwrap_err();
+        visible(gpu, true);
+        assert_eq!(classify(err.as_ref(), Status::Error), Status::ContextFailed);
+        assert_eq!(output.samples, 0);
+    }
+}

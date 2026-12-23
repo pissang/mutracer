@@ -86,13 +86,18 @@ pub(super) fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
 }
 
 pub(super) struct Probe {
+    checkpoint: std::sync::OnceLock<Vec<(wgpu::Buffer, wgpu::Buffer)>>,
+    pub(super) canary: Arc<Canary>,
+}
+
+// The target owns its checkpoints. Surface queries share only the hit test
+// and its one retry per accumulation.
+pub(super) struct Canary {
     tlas: wgpu::Tlas,
-    flag: wgpu::Buffer,
+    pub(super) flag: wgpu::Buffer,
     #[cfg(target_os = "macos")]
     shared: Option<sampling_batch::SharedBuffer>,
-    checkpoint: std::sync::OnceLock<Vec<(wgpu::Buffer, wgpu::Buffer)>>,
-    // Shared with surface AOV snapshots so the whole accumulation gets one restart.
-    pub(super) retried: Arc<AtomicBool>,
+    retried: AtomicBool,
 }
 
 impl Probe {
@@ -119,18 +124,26 @@ impl Probe {
                 |(b, s)| (b, Some(s)),
             );
         Ok(Some(Self {
-            tlas: cache.get().unwrap().clone(),
-            #[cfg(not(target_os = "macos"))]
-            flag: gpu.device.create_buffer(&desc),
-            #[cfg(target_os = "macos")]
-            flag,
-            #[cfg(target_os = "macos")]
-            shared,
             checkpoint: Default::default(),
-            retried: Default::default(),
+            canary: Arc::new(Canary {
+                tlas: cache.get().unwrap().clone(),
+                #[cfg(not(target_os = "macos"))]
+                flag: gpu.device.create_buffer(&desc),
+                #[cfg(target_os = "macos")]
+                flag,
+                #[cfg(target_os = "macos")]
+                shared,
+                retried: Default::default(),
+            }),
         }))
     }
 
+    pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
+        self.canary.entries()
+    }
+}
+
+impl Canary {
     pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
         [
             wgpu::BindGroupEntry {
@@ -142,6 +155,49 @@ impl Probe {
                 resource: self.flag.as_entire_binding(),
             },
         ]
+    }
+
+    // Merged passes already retire with the sampling flight.
+    pub(super) fn check_aov(
+        &self,
+        gpu: &GpuDevice,
+        mut batch: native_completion::Batch,
+    ) -> Result<bool> {
+        if !gpu.queue.observed.available() {
+            GpuDevice::wait(&gpu.device)?;
+        }
+        let result = batch.verify_stage(gpu, "surface AOV");
+        let retry = self.retry(gpu, &batch, result, "surface AOV")?;
+        if retry {
+            gpu.queue.write_buffer(&self.flag, 0, &[0; 4]);
+        }
+        Ok(retry)
+    }
+
+    fn retry(
+        &self,
+        gpu: &GpuDevice,
+        batch: &native_completion::Batch,
+        result: Result<()>,
+        stage: &str,
+    ) -> Result<bool> {
+        if let Err(error) = result {
+            gpu.loss.check()?;
+            if !batch.claim_hang_replay(Some(&self.retried)) {
+                return Err(error);
+            }
+            native_log!("{error}; retrying {stage}");
+        } else if !self.missed(gpu)? {
+            return Ok(false);
+        } else if self.retried.swap(true, Ordering::Relaxed) {
+            return Err(fail(
+                Status::ContextFailed,
+                format!("Metal HWRT missed the probe again after retry ({stage})"),
+            ));
+        } else {
+            native_log!("Metal HWRT missed the probe; retrying {stage}");
+        }
+        Ok(true)
     }
 
     fn missed(&self, gpu: &GpuDevice) -> Result<bool> {
@@ -166,7 +222,7 @@ impl Target {
         if start == 0
             || start != self.samples
             || !gpu.queue.observed.available()
-            || probe.retried.load(Ordering::Relaxed)
+            || probe.canary.retried.load(Ordering::Relaxed)
         {
             return None;
         }
@@ -218,28 +274,14 @@ impl Target {
         let Some(probe) = &self.probe else {
             return result.map(|_| false);
         };
-        if let Err(error) = result {
-            gpu.loss.check()?;
-            if !batch.claim_hang_replay(Some(&probe.retried)) {
-                return Err(error);
-            }
-            native_log!("{error}; retrying sampling at sample {}", self.samples);
-        } else if !probe.missed(gpu)? {
-            return Ok(false);
-        } else if probe.retried.swap(true, Ordering::Relaxed) {
+        let completed = result.is_ok();
+        let retry = probe.canary.retry(gpu, batch, result, "sampling");
+        // Discard a completed batch even on a second miss. Never touch the
+        // buffers of a failed submission unless it was cleared for replay.
+        if matches!(retry, Ok(true)) || (completed && retry.is_err()) {
             self.reset_accumulation(gpu, true)?;
-            return Err(fail(
-                Status::ContextFailed,
-                "Metal HWRT missed the probe again after retry",
-            ));
-        } else {
-            native_log!(
-                "Metal HWRT missed the probe; retrying sampling at sample {}",
-                self.samples
-            );
         }
-        self.reset_accumulation(gpu, true)?;
-        Ok(true)
+        retry
     }
 
     pub(super) fn reset_accumulation(&mut self, gpu: &GpuDevice, retry: bool) -> Result<()> {
@@ -261,8 +303,8 @@ impl Target {
             }
         }
         if let Some(probe) = &self.probe {
-            encoder.clear_buffer(&probe.flag, 0, None);
-            probe.retried.store(retry, Ordering::Relaxed);
+            encoder.clear_buffer(&probe.canary.flag, 0, None);
+            probe.canary.retried.store(retry, Ordering::Relaxed);
         }
         // Rolling a shared table back could overwrite another render's training.
         if retry

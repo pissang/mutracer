@@ -3,7 +3,7 @@ import {aovReflectionWgsl} from './aovReflection.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation. Storage usage remains four scene + three AOV buffers.
-export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false) { return /* wgsl */ `
+export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false, callable = false) { return /* wgsl */ `
 override AOV_REFLECTANCE: bool = true;
 override AOV_PRIMARY: bool = false;
 struct AovAccumulation {
@@ -87,7 +87,8 @@ fn aovDielectricGloss(ray: Ray, si: SurfaceInteraction, material: OpenPbrResolve
   return f32(1u + values.x + (values.y << 8u));
 }
 ` : ''}@compute @workgroup_size(8, 8)
-fn aovTrace(@builtin(global_invocation_id) id: vec3u) {
+fn aovTrace(@builtin(global_invocation_id) id: vec3u) {${callable ? ` aovTracePixel(id); }
+fn aovTracePixel(id: vec3u) {` : ''}
   let size = aovParameters.xy;
   if (any(id.xy >= size)) { return; }
   let index = id.x + id.y * size.x;
@@ -142,7 +143,8 @@ ${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + .5
   aovAccum[index].position += vec4f(si.position, 1.0);
 }
 ${reflections ? aovReflectionWgsl(coatNormals, endpointEligibility) : ''}@compute @workgroup_size(8, 8)
-fn aovTraceCenter(@builtin(global_invocation_id) id: vec3u) {
+fn aovTraceCenter(@builtin(global_invocation_id) id: vec3u) {${callable ? ` aovTraceCenterPixel(id); }
+fn aovTraceCenterPixel(id: vec3u) {` : ''}
   let size = aovParameters.xy;
   if (any(id.xy >= size)) { return; }
   let index = id.x + id.y * size.x;

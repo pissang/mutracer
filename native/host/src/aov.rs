@@ -64,7 +64,7 @@ pub(crate) struct Layout {
     pub reflections: bool,
 }
 pub(crate) struct Query {
-    pub retried: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) probe: Option<Arc<probe::Canary>>,
     pipelines: PipelineCache,
     pub(crate) gpu: GpuDevice,
     shader: wgpu::ShaderModule,
@@ -76,7 +76,7 @@ pub(crate) struct Query {
 impl Query {
     pub(crate) fn snapshot(scene: &GpuScene, target: &Target) -> Result<Self> {
         Ok(Self {
-            retried: target.probe.as_ref().map(|p| p.retried.clone()),
+            probe: target.probe.as_ref().map(|p| p.canary.clone()),
             pipelines: target.aov_pipelines.clone(),
             gpu: scene.gpu.clone(),
             shader: target.aov_shader.clone(),
@@ -134,6 +134,7 @@ impl Query {
     /// a worker; the first call for a display layout starts that compilation.
     pub(crate) fn pipelines(&self, layout: Layout) -> Result<Option<Arc<Pipelines>>> {
         let mut cached = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
+        let checked = self.probe.is_some();
         if !layout.display {
             let index = usize::from(layout.primary);
             if let Some(pipelines) = &cached.default[index] {
@@ -143,6 +144,7 @@ impl Query {
                 &self.gpu,
                 &self.layouts,
                 &self.shader,
+                checked,
                 &[
                     ("DEPTH_QUERY_MODE", 1.),
                     ("AOV_PRIMARY", f64::from(u8::from(layout.primary))),
@@ -203,6 +205,7 @@ impl Query {
                             &gpu,
                             &layouts,
                             &module,
+                            checked,
                             &[
                                 ("DEPTH_QUERY_MODE", 1.),
                                 ("AOV_DISPLAY", 1.),
@@ -243,6 +246,7 @@ pub(crate) struct Output {
     params_buffer: wgpu::Buffer,
     params_value: [u32; 4],
     bind_groups: [Option<wgpu::BindGroup>; 2],
+    probe_flag: Option<wgpu::Buffer>,
     parity: usize,
     pipelines: Arc<Pipelines>,
     resolve: std::sync::OnceLock<wgpu::ComputePipeline>,
@@ -419,6 +423,7 @@ impl Output {
             params_buffer,
             params_value: [u32::MAX; 4],
             bind_groups: [None, None],
+            probe_flag: None,
             parity: 0,
             pipelines,
             resolve: Default::default(),
@@ -577,7 +582,7 @@ impl Output {
             .read_buffer(&self.gpu.device, self.center.slice(..))
     }
 
-    fn prepare_single(&mut self, mask: u32) -> &wgpu::BindGroup {
+    fn prepare_single(&mut self, query: &Query, mask: u32) -> wgpu::BindGroup {
         let params = [self.size[0], self.size[1], self.samples, mask];
         if self.params_value != params {
             let bytes: &[u8] = bytemuck::cast_slice(&params);
@@ -585,30 +590,17 @@ impl Output {
             counters::record_aov_upload_bytes(bytes.len() as u64);
             self.params_value = params;
         }
-        let device = &self.gpu.device;
-        let layout = &self.pipelines.layout;
-        let accumulated = &self.accumulated;
-        let center = &self.center;
-        let scene = &self.scene;
-        let params_buffer = &self.params_buffer;
-        let previous_center = &self.previous_center;
-        self.bind_groups[self.parity].get_or_insert_with(|| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout,
-                entries: &[
-                    (5, accumulated),
-                    (6, center),
-                    (7, scene),
-                    (8, params_buffer),
-                    (9, previous_center),
-                ]
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
-                }),
-            })
-        })
+        let flag = query.probe.as_ref().map(|p| &p.flag);
+        if self.probe_flag.as_ref() != flag {
+            self.bind_groups = [None, None];
+            self.probe_flag = flag.cloned();
+        }
+        if let Some(group) = &self.bind_groups[self.parity] {
+            return group.clone();
+        }
+        let group = self.outputs(query, &self.params_buffer);
+        self.bind_groups[self.parity] = Some(group.clone());
+        group
     }
 
     pub(crate) fn schedule_single(
@@ -626,7 +618,7 @@ impl Output {
         if !need_center && !need_trace {
             return None;
         }
-        let outputs = self.prepare_single(mask).clone();
+        let outputs = self.prepare_single(query, mask);
         let workgroups = [self.size[0].div_ceil(8), self.size[1].div_ceil(8)];
         let pass = |pipeline: &wgpu::ComputePipeline| crate::aov_scheduled::ScheduledPass {
             pipeline: pipeline.clone(),
@@ -654,6 +646,23 @@ impl Output {
     }
 
     pub(crate) fn render(&mut self, query: &Query, samples: u32, mask: u32) -> Result<()> {
+        let Some(probe) = &query.probe else {
+            return self.dispatch(query, samples, mask);
+        };
+        loop {
+            let recording = native_completion::Recording::new();
+            self.dispatch(query, samples, mask)?;
+            let check = probe.check_aov(&self.gpu, recording.finish());
+            if matches!(check, Ok(false)) {
+                return Ok(());
+            }
+            // Sample zero overwrites both passes without rotating motion history.
+            self.samples = 0;
+            check?;
+        }
+    }
+
+    fn dispatch(&mut self, query: &Query, samples: u32, mask: u32) -> Result<()> {
         self.gpu.loss.check()?;
         let device = &self.gpu.device;
         let center_only = mask & 31 == 0 || mask & (1 << 31) != 0;
@@ -676,7 +685,7 @@ impl Output {
         };
         let mut changed = false;
         if single_sample {
-            let outputs = self.prepare_single(mask).clone();
+            let outputs = self.prepare_single(query, mask);
             if self.samples == 0 && !self.layout.compact {
                 dispatch_with(&mut encoder, &self.pipelines.center, &outputs);
                 changed = true;
@@ -701,32 +710,17 @@ impl Output {
                     contents: parameters,
                     usage: wgpu::BufferUsages::UNIFORM,
                 });
-                let outputs = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &self.pipelines.layout,
-                    entries: &[
-                        (5, &self.accumulated),
-                        (6, &self.center),
-                        (7, &self.scene),
-                        (8, &parameters),
-                        (9, &self.previous_center),
-                    ]
-                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                        binding,
-                        resource: buffer.as_entire_binding(),
-                    }),
-                });
+                let outputs = self.outputs(query, &parameters);
                 dispatch_with(encoder, pipeline, &outputs);
             };
             if self.samples == 0 && !self.layout.compact {
                 run(&mut encoder, &self.pipelines.center, 0);
-                changed = true;
             }
-            while self.samples < samples {
-                run(&mut encoder, &self.pipelines.trace, self.samples);
-                self.samples += 1;
-                changed = true;
+            for sample in self.samples..samples {
+                run(&mut encoder, &self.pipelines.trace, sample);
             }
+            self.samples = samples;
+            changed = true;
         }
         if changed {
             // Resolve borrowed textures again on their next use.

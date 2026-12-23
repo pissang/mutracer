@@ -387,7 +387,7 @@ pub mod hwrt_binding {
     pub const ACCELERATION: usize = 4;
     pub const INDICES: usize = 5;
     pub const PROBE: usize = 4;
-    pub const MISS: usize = 5;
+    pub const MISS: usize = 10;
     pub const DIAGNOSTIC: usize = 7;
     pub const PATH_PARAMETERS: usize = 8;
 }

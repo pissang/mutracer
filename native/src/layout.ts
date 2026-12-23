@@ -387,7 +387,7 @@ export const HWRT_BINDING = {
   "ACCELERATION": 4,
   "INDICES": 5,
   "PROBE": 4,
-  "MISS": 5,
+  "MISS": 10,
   "DIAGNOSTIC": 7,
   "PATH_PARAMETERS": 8
 } as const;

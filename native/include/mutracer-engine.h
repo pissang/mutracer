@@ -684,7 +684,7 @@ int32_t mt_converge_options_default(uint32_t samples, mt_converge_options *outpu
  * Uses the scene and camera committed by mt_engine_update when convergence begins.
  * Waits for preparation as needed. New input commits interrupt convergence.
  * Metal HWRT allows one retry per accumulation for a detected miss or reported
- * tracing hang. A separate surface AOV hang restarts only those AOVs.
+ * tracing hang. Retrying separate surface AOVs preserves beauty samples.
  * Unrecovered execution errors on observed Metal queues return MT_ERROR_CONTEXT_FAILED.
  * mt_render_cancel from another thread returns MT_ERROR_CANCELLED. refine on the
  * same render returns MT_ERROR_INVALID_STATE meanwhile. */

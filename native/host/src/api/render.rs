@@ -3245,7 +3245,7 @@ impl Render {
     /// Entering or leaving OIDN during convergence returns [`Status::InvalidState`].
     /// Progress callbacks may use the API. Refinement on this render is rejected meanwhile.
     /// Metal HWRT allows one retry per accumulation for a detected miss or reported
-    /// tracing hang. A separate surface AOV hang restarts only those AOVs. Unrecovered
+    /// tracing hang. Retrying separate surface AOVs preserves beauty samples. Unrecovered
     /// execution errors on an observed Metal queue return [`Status::ContextFailed`].
     pub fn converge(&self, options: ConvergeOptions) -> Result<ConvergeResult> {
         self.converge_inner(options, None, None)
