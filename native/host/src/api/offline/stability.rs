@@ -144,7 +144,7 @@ impl Passes {
         let mut taps = Vec::with_capacity(slots as usize);
         let range = i.saturating_sub(radius)..count.min(i + radius + 1);
         for j in std::iter::once(i).chain(range.filter(|&j| j != i)) {
-            if frames[&i].epoch != frames[&j].epoch {
+            if !frames[&i].can_reuse_post(&frames[&j]) {
                 continue;
             }
             let angle =
@@ -158,14 +158,26 @@ impl Passes {
             tap[..16].copy_from_slice(&(source.matrix * center.inverse).as_mat4().to_cols_array());
             tap[16..].copy_from_slice(&[
                 (j % slots) as f32,
-                u32::from(source.perspective) as f32,
+                u32::from(source.perspective) as f32
+                    + if source.matrix == center.matrix {
+                        2.
+                    } else {
+                        0.
+                    },
                 strength as f32,
                 (0.96 * (1. - lights.weight(i, j, false).powi(2))) as f32,
             ]);
             taps.push(tap);
         }
         self.write("taps", 0, &taps);
-        let params = [w, h, taps.len() as u32, center.perspective.into()];
+        let flat = frames[&i].background.opaque_background();
+        let params = [
+            w,
+            h,
+            taps.len() as u32,
+            center.perspective.into(),
+            flat.into(),
+        ];
         self.image_pass(
             "gatherStability",
             &params,
@@ -179,7 +191,12 @@ impl Passes {
             ],
         );
         let out = self.alloc("Stabilized temporal output", self.bytes);
-        self.image_pass("resolveStability", &params, &[&self["scratch"], &out]);
+        // The next short window rewrites postOutput before reading it.
+        self.image_pass(
+            "resolveStability",
+            &params,
+            &[&self["scratch"], &out, &self["postOutput"]],
+        );
         out
     }
 }

@@ -334,6 +334,7 @@ pub(in crate::api) fn has_emission_step(
 
 #[derive(Default)]
 pub(in crate::api) struct Metadata {
+    pub background: crate::display::Metadata,
     pub scene_key: u64,
     pub lighting_key: u64,
     pub revisions: Vec<[u32; 2]>,
@@ -347,6 +348,7 @@ impl Metadata {
         stabilize: bool,
         projection: glam::Mat4,
         world: &[f32],
+        background: crate::display::Metadata,
     ) -> crate::api::Result<Self> {
         use crate::api::{Status, error};
         if !auto {
@@ -363,6 +365,7 @@ impl Metadata {
             None
         };
         Ok(Self {
+            background,
             scene_key,
             lighting_key,
             revisions,

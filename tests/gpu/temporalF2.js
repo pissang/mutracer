@@ -54,7 +54,7 @@ window.runBenchmark = async variant => {
   const temporal = new TemporalDenoiser(engine, {strength:half ? .5 : 1,
     memoryBudget: budget ? 55200000 : undefined,
     reflectionMotion:true, denoiser:{type:'oidn',model:'cleanAuxLarge',weightsBaseUrl:'/oidn/weights/'}});
-  const highFrequencyRetention = variant.startsWith('adaptive') ? 'adaptive' : variant === 'fixed' ? 'fixed' : undefined;
+  const highFrequencyRetention = variant.startsWith('adaptive') ? 'adaptive' : variant === 'fixed' ? 'fixed' : 'baseline';
   const count = webgl || variant === 'adaptiveOne' || variant === 'oneLong' ? 1
     : half || budget || variant === 'adaptiveShort' || variant === 'shortLong' ? 3 : 48;
   const data = {variant, width,height,samples, gpu:adapter?.info.vendor, architecture:adapter?.info.architecture,
@@ -115,7 +115,8 @@ window.runBenchmark = async variant => {
         if (half) check(radius === 0 && data.latency === 19, 'Short window should bypass F2');
         if (budget) check(data.plan.reduced && !radius, 'Expected no long window');
       }
-      data.epochs.push(temporal._frameHistory.epoch(i));
+      // The reference compares display-space neighbors, including exposure boundaries.
+      data.epochs.push(temporal._frameHistory.get(i).postDistance);
       for await (const frame of temporal.drain()) await record(frame);
       check(data.frames === Math.max(0,i+1-data.latency), 'Latency at '+i);
     }

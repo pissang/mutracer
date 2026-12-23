@@ -1493,6 +1493,70 @@ fn offline_stability_uses_shared_schedule_and_isolates_flash() {
             "flash must be isolated and ramp must borrow history"
         );
     }
+    let mut filter = TemporalDenoiser::new(
+        &engine,
+        TemporalOptions {
+            history_radius: HistoryRadius::Fixed(1),
+            ..options
+        },
+        TemporalSpatial::Oidn(None),
+    )
+    .unwrap();
+    let [base, tiny, jump]: [f32; 3] = serde_json::from_value(case["exposures"].clone()).unwrap();
+    let mut pair = |start, second, cut| {
+        for (i, exposure) in [start, second].into_iter().enumerate() {
+            if i == 1 && cut {
+                filter.cut();
+            }
+            engine
+                .display()
+                .set_settings(DisplaySettings {
+                    tone_mapping_exposure: exposure,
+                    ..Default::default()
+                })
+                .unwrap();
+            push(&mut filter, i);
+        }
+        let first = filter
+            .flush()
+            .unwrap()
+            .unwrap()
+            .read_pixels(false)
+            .unwrap()
+            .data;
+        let frame = filter.flush().unwrap().unwrap();
+        assert!(filter.flush().unwrap().is_none());
+        (
+            frame.read_pixels(true).unwrap().data,
+            frame.read_pixels(false).unwrap().data,
+            first,
+        )
+    };
+    let (fixed, dark, _) = pair(base, base, false);
+    let (varied, bright, first) = pair(base, jump, false);
+    let (cut, _, _) = pair(base, jump, true);
+    assert!(
+        first == pair(base, tiny, false).2,
+        "future exposure leaked into post history"
+    );
+    assert!(
+        bright == pair(jump, jump, false).1,
+        "previous exposure changed stabilization"
+    );
+    let (_, gradual, _) = pair(base, tiny, false);
+    let error = gradual
+        .iter()
+        .zip(&dark)
+        .map(|(a, b)| (a - b).abs())
+        .sum::<f32>()
+        / dark.len() as f32;
+    assert!(
+        error > 0. && error < 0.0002,
+        "tiny exposure change error {error}"
+    );
+    assert!(fixed == varied, "exposure reset HDR history");
+    assert!(varied != cut, "cut retained HDR history");
+    assert!(bright.iter().zip(dark).any(|(&a, b)| a > b));
 }
 
 #[test]
@@ -1524,6 +1588,10 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
         false,
     )
     .unwrap();
+    use crate::layout::ray_uniform as u;
+    let mut trace = vec![0u8; u::SCENE_FEATURE_FLAGS + 4];
+    trace[u::BACKGROUND_FLAGS] = 1;
+    trace[u::BACKGROUND_COLOR + 12..u::BACKGROUND_COLOR + 16].copy_from_slice(&1f32.to_le_bytes());
     let mut frames = BTreeMap::new();
     let mut lights = lighting::LightPath::default();
     let mut meta = [0f32; 20];
@@ -1559,13 +1627,15 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
         p.capture(i, &guides, &meta, &[[0, 1], [1, i]], false);
         let post = (0..256)
             .map(|j| {
-                [if moving(j % 32) {
+                let rgb = if moving(j % 32) {
                     140f32
                 } else if i == 1 {
                     100.
                 } else {
                     110.
-                }; 4]
+                };
+                let coverage = if i == 1 && j < 32 { 0.5 } else { 1. };
+                [rgb, rgb, rgb, coverage]
             })
             .collect::<Vec<_>>();
         p.write("postOutput", 0, &post);
@@ -1587,6 +1657,8 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
                 intervals: vec![],
                 frame: i,
                 epoch: 0,
+                post_distance: 0.,
+                background: crate::display::Metadata::from_trace(&trace),
                 lighting_revision: i.into(),
                 samples: 1,
                 base: 1,
@@ -1602,12 +1674,19 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
     let pixels = p
         .read::<[f32; 4]>(&p.stabilize(1, 3, &frames, &lights))
         .unwrap();
-    for row in pixels.chunks_exact(32) {
-        assert_eq!(row[8][0], 140.);
+    let linear = |code: f32| ((code / 255. + 0.055) / 1.055).powf(2.4);
+    let mask = p.read::<[f32; 4]>(&p["postOutput"]).unwrap();
+    // Native display inputs are bottom-up. Moving or revised pixels keep the center coverage.
+    let top = &mask[7 * 32..];
+    assert_eq!(top[8][3], 0.5);
+    assert_eq!(top[18][3], 0.5);
+    assert!(top[25][3] > 0.5 && top[25][3] < 1.);
+    for row in pixels[..7 * 32].chunks_exact(32) {
+        assert!((row[8][0] - linear(140.)).abs() < 1e-6);
         for x in [6, 7, 9, 10, 18] {
-            assert_eq!(row[x][0], 100.);
+            assert!((row[x][0] - linear(100.)).abs() < 1e-6);
         }
-        assert!(row[25][0] > 101. && row[25][0] < 110.);
+        assert!(row[25][0] > linear(101.) && row[25][0] < linear(110.));
     }
     eprintln!(
         "Stabilized ramp profile {:?}",

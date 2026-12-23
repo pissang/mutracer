@@ -716,18 +716,18 @@ impl Passes {
         let n = self.plan.post_slots();
         [w, h, i % n, j % n, j.wrapping_sub(i), stage, axis, n]
     }
-    pub fn store_post_input(&self, i: u32, image: &Resource, scene_linear: bool) {
-        self.image_pass(
-            "snapshot",
-            &self.post_params(i, i, 4, u32::from(scene_linear)),
-            &[image, &self["display"]],
-        );
+    pub fn store_post_input(&self, i: u32, image: &Resource, input: super::PostInput) {
+        let (space, albedo, samples) = match input {
+            super::PostInput::Display => (0, image, 0),
+            super::PostInput::Scene => (1, image, 0),
+            super::PostInput::BottomUpHdr(a, n) => (2, a, n),
+        };
+        let mut params = self.post_params(i, i, 4, space);
+        params[7] = samples;
+        self.image_pass("snapshot", &params, &[image, &self["display"], albedo]);
         for (from, to, axis) in [("display", "blurTemp", 0), ("blurTemp", "blurred", 1)] {
-            self.image_pass(
-                "blur",
-                &self.post_params(i, i, 0, axis),
-                &[&self[from], &self[to]],
-            );
+            let params = self.post_params(i, i, 0, axis);
+            self.image_pass("blur", &params, &[&self[from], &self[to]]);
         }
         let mut src = "display";
         for (dst, scale) in PYRAMID.into_iter().zip([2, 4, 8]) {

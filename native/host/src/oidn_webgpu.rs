@@ -352,11 +352,12 @@ impl Denoiser {
         gpu: &GpuDevice,
         sources: [&wgpu::Buffer; 3],
         samples: u32,
+        flat: bool,
     ) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
         if gpu.info.backend == wgpu::Backend::Metal {
             wait_for_temporal_inputs(gpu, std::time::Duration::from_secs(30))?;
         }
-        self.submit_hdr(gpu, sources, samples, false, true)
+        self.submit_hdr(gpu, sources, samples, flat, true)
     }
 
     pub(crate) fn submit_hdr(

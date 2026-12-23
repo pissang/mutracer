@@ -58,7 +58,7 @@ fn patchError(center: vec2f, motion: vec2f) -> f32 {
   for (var y=-3; y<=4; y++) {
     for (var x=-3; x<=4; x++) {
       let at=center+vec2f(f32(x),f32(y));
-      let diff=sample(at+motion,p.b)-sample(at,p.a);
+      let diff=sample(at+motion,p.b)-pixel(vec2i(at),p.a);
       sum+=diff; sumSq+=diff*diff;
     }
   }
@@ -73,13 +73,13 @@ fn patchError(center: vec2f, motion: vec2f) -> f32 {
   let at=vec2u(round(full));
   let geo=geometry[at.y*p.size.x+at.x];
   var motion=vec2f(0);
-  if (p.axis<8u) {
+  if (p.stage==5u) {
+    motion=coarse[g.y*n.x+g.x];
+  } else if (p.axis<8u) {
     motion=2.0*sampleCoarse((center+0.5)*0.5-0.5,gridSize((size+1u)/2u));
   }
   var best=patchError(center,motion);
   if (p.stage==5u) {
-    motion=coarse[g.y*n.x+g.x];
-    best=patchError(center,motion);
     let own=motion;
     var average=own;
     var count=1.0;
@@ -121,7 +121,7 @@ fn patchError(center: vec2f, motion: vec2f) -> f32 {
       for (var x=-3; x<=4; x++) {
         let at=center+vec2f(f32(x),f32(y));
         let q=at+motion;
-        let diff=sample(q,p.b)-sample(at,p.a);
+        let diff=sample(q,p.b)-pixel(vec2i(at),p.a);
         let dx=0.5*(sample(q+vec2f(1,0),p.b)-sample(q-vec2f(1,0),p.b));
         let dy=0.5*(sample(q+vec2f(0,1),p.b)-sample(q-vec2f(0,1),p.b));
         gx+=dx; gy+=dy; dd+=diff;

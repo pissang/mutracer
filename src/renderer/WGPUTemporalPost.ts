@@ -61,7 +61,7 @@ export class TemporalPostGPU {
     const shaders: Record<string, [string, any[]]> = {
       reproject: [reproject, [uniform,tex,ids,read,storage,storage,ids]],
       accumulate: [accumulate, [uniform,tex,storage,storage]],
-      snapshot: [snapshot, [uniform,read,target]],
+      snapshot: [snapshot, [uniform,read,target,read]],
       combine: [createCombine(adaptive),[uniform,tex,tex,read,read,read,storage,storage,read,ids,read]],
       match: [match,[uniform,tex,read,read,storage]],
       pyramid: [pyramid,[uniform,tex,target]],
@@ -214,8 +214,10 @@ export class TemporalPostGPU {
     }
   }
 
-  async setInput(frame:number, buffer:GPUBuffer, space: 'display' | 'scene') {
-    await this.dispatch('snapshot',[this.params,buffer,this.display],this.paramsFor(frame,frame,4,Number(space === 'scene')),'post-snapshot');
+  async setInput(frame:number, buffer:GPUBuffer, space: 'display' | 'scene', albedo = buffer, samples = 0) {
+    const params = this.paramsFor(frame,frame,4,Number(space === 'scene'));
+    params[7] = samples;
+    await this.dispatch('snapshot',[this.params,buffer,this.display,albedo],params,'post-snapshot');
     await this.prepareDisplay(frame);
   }
 

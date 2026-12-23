@@ -274,13 +274,15 @@ fn reflect(x: i32, n: i32) -> i32 { return select(select(x,2*n-x-2,x>=n),-x,x<0)
 `;
 
 export const snapshot = /* wgsl */ `
-struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, sceneLinear: u32, pad: u32 }
+struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, sceneLinear: u32, samples: u32 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage,read> input: array<vec4f>;
 @group(0) @binding(2) var dst: texture_storage_2d_array<rgba16float,write>;
+@group(0) @binding(3) var<storage,read> albedo: array<vec4f>;
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy>=p.size)) { return; }
-  var color = input[g.y*p.size.x+g.x];
+  let row = select(g.y,p.size.y-1u-g.y,p.sceneLinear==2u);
+  var color = input[row*p.size.x+g.x];
   if (p.stage==4u) {
     // Matching thresholds use sRGB code units. Extend the transfer function
     // for scene radiance so filtering preserves highlights and negative RGB.
@@ -288,6 +290,9 @@ struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, sceneLinear
     let linear=select(max(color.rgb,vec3f(0)),abs(color.rgb),scene);
     let encoded=select(1.055*pow(linear,vec3f(1.0/2.4))-0.055,12.92*linear,linear<=vec3f(0.0031308));
     color=select(vec4f(clamp(encoded,vec3f(0),vec3f(1)),1),vec4f(sign(color.rgb)*encoded,color.a),scene)*255.0;
+    if (p.samples > 0u) {
+      color.a = albedo[(p.size.y-1u-g.y)*p.size.x+g.x].w / f32(p.samples);
+    }
   }
   textureStore(dst,vec2i(g.xy),i32(p.a),color);
 }

@@ -44,6 +44,11 @@ export interface TemporalPlan extends TemporalMemoryPlan {
 export class TemporalDenoiser {
   /** Number of pushes before an output can become drainable. A budget-reduced value becomes active after the first push. */
   get latency() { return temporalLatency(this.activeOptions); }
+  // Detail-retention experiments require bounded display codes.
+  private get stabilizeHDR() {
+    const {denoiser, highFrequencyRetention} = this.activeOptions;
+    return !!this.stability && !highFrequencyRetention && denoiser?.type === 'oidn' && denoiser.hdr !== false;
+  }
   /** The interactive à-trous filter captures specular radiance through the reflection outputs. */
   private get usesSpecularSplit() {
     return this.options.denoiser?.type === 'atrous' && this.options.denoiser.specular !== false;
@@ -101,7 +106,6 @@ export class TemporalDenoiser {
   /** @internal Diagnostics for temporal history and cut tests. */
   get _frameHistory(): Pick<FrameHistory, 'size' | 'epoch'> { return this.info; }
   private materialRevisionFrames = new Map<number,Map<number,number>>();
-  private flatBackground = false;
   private customAovs = new Map<number, Partial<Record<import('./renderer/aov.js').AovKind, GPUBuffer>>>();
   private readonly replay = new TemporalReplay();
   private packer?: PresentationPacker;
@@ -325,8 +329,7 @@ export class TemporalDenoiser {
       this.stability?.record(frame, this.engine._temporalScene!, projection, view);
     }, metadata.frameSequence, this.useAovRecords);
     const invalidation = invalidateTemporalHistory(this.previousFrame, current, this.activeOptions);
-    if (invalidation.cut || (this.stability && frame > 0 &&
-        JSON.stringify(this.info.get(frame - 1).settings) !== JSON.stringify(settings))) this.epoch++;
+    if (invalidation.cut) this.epoch++;
     this.previousFrame = invalidation.next;
     let lightingRevision = invalidation.next.lightingRevision;
     if (this.stability) {
@@ -339,9 +342,10 @@ export class TemporalDenoiser {
     }
     if(this.activeOptions.postRadius>0)this.materialRevisionFrames.set(frame,new Map(revisionEntries));
     this.frames++;
-    this.info.set(frame, {index: this.pushIndex++, samples: sampleCount, settings, epoch: this.epoch, lightingRevision});
     const background = metadata.scene?.background;
-    this.flatBackground = Array.isArray(background) && background[3] >= .99999;
+    const flatBackground = Array.isArray(background) && background[3] >= .99999;
+    this.info.set(frame, {index: this.pushIndex++, samples: sampleCount, settings, epoch: this.epoch, lightingRevision, flatBackground},
+      !!this.post && !!this.oidn && !this.stabilizeHDR && this.activeOptions.mode === 'offline');
     this.assertAlive();
     await this.process(false);
   }
@@ -555,19 +559,23 @@ export class TemporalDenoiser {
     const device = this.engine.device!, bytes = this.history!.bytes;
     const settings = this.activeOptions.denoiser;
     const sceneLinear = settings?.type === 'oidn' && settings.hdr !== false;
-    const input = this.composeForOIDN(frame, sceneLinear);
     const size = {width: this.history!.width, height: this.history!.height};
+    const buffers = this.presentationInputs.get(frame)!;
+    const info = this.info.get(frame);
+    const input = this.engine.display._withSettings(info.settings, () =>
+      this.replay.target._composeExternalDenoiseInput({...size, samples: info.samples, ...buffers}, sceneLinear));
+    if (this.activeOptions.mode === 'interactive') interactiveReplayInputs.set(this.replay.target, buffers.color);
     const filterOptions = this.activeOptions.mode === 'interactive' && settings?.type === 'oidn'
       ? {priority: interactiveOIDNPriority(settings)} : undefined;
     const prepare = this.window!.prepareOIDNColor(frame, neighbors, input.color, output);
-    const filtered = sceneLinear ? device.createBuffer({label: 'Temporal OIDN HDR output', size: bytes,
+    const filtered = sceneLinear && !this.stabilizeHDR ? device.createBuffer({label: 'Temporal OIDN HDR output', size: bytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST}) : output;
     try {
       await oidn.denoise({...size, ...input, output: filtered}, filterOptions, prepare);
-      if (sceneLinear) this.engine.display._withSettings(this.info.get(frame).settings, () =>
+      if (filtered !== output) this.engine.display._withSettings(info.settings, () =>
         this.replay.target._composeExternalHDRDenoisedOutput(filtered, input.color, output));
     } finally {
-      if (sceneLinear) filtered.destroy();
+      if (filtered !== output) filtered.destroy();
     }
   }
 
@@ -641,15 +649,6 @@ export class TemporalDenoiser {
     this.presentationInputs.set(frame, buffers);
   }
 
-  private composeForOIDN(frame: number, sceneLinear: boolean) {
-    const buffers = this.presentationInputs.get(frame)!;
-    const samples = this.info.get(frame).samples;
-    const input = this.engine.display._withSettings(this.info.get(frame).settings, () =>
-      this.replay.target._composeExternalDenoiseInput({width: this.history!.width, height: this.history!.height, samples, ...buffers}, sceneLinear));
-    if (this.activeOptions.mode === 'interactive') interactiveReplayInputs.set(this.replay.target, buffers.color);
-    return input;
-  }
-
   private async process(flush: boolean) {
     if (!this.history) return;
     const historyReady = readyThrough(this.frames, {...this.activeOptions, postRadius: 0, stabilizationRadius: 0}, flush);
@@ -678,7 +677,7 @@ export class TemporalDenoiser {
         const resolved = device.createBuffer({label: 'Temporal antialiased output', size: this.history.bytes,
           usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
         try {
-          this.taa!.resolve(i, epoch, this.info.get(i).samples, denoised, resolved, window.rejects, inspect, this.flatBackground);
+          this.taa!.resolve(i, epoch, this.info.get(i).samples, denoised, resolved, window.rejects, inspect, !!this.info.get(i).flatBackground);
         } catch (error) { resolved.destroy(); throw error; }
         finally { denoised.destroy(); }
         denoised = resolved;
@@ -699,6 +698,8 @@ export class TemporalDenoiser {
               });
               await this.post.setInput(i, composed, 'display');
             } finally { composed.destroy(); }
+          } else if (this.stabilizeHDR) {
+            await this.post.setInput(i, denoised, 'scene', this.presentationInputs.get(i)!.albedo, this.info.get(i).samples);
           } else await this.post.setInput(i, denoised, this.oidn ? 'display' : 'scene');
         } finally { denoised.destroy(); }
       }
@@ -719,7 +720,7 @@ export class TemporalDenoiser {
         const j = this.nextPost++;
         if (this.post) {
           const candidates = historyNeighbors(j, this.nextWindow, this.activeOptions, postRadius)
-            .filter(k => this.info.epoch(k) === this.info.epoch(j));
+            .filter(k => this.info.canReusePost(k, j));
           const stable = await this.post.reconstruct(j, candidates, this.materialRevisionFrames, this.info.lightingRevision, this.stability?.lights);
           this.sparkle?.filter(this.post, j, stable);
           if (this.stability) {
@@ -733,18 +734,19 @@ export class TemporalDenoiser {
       // Store all available future taps before releasing its first frame.
       if (this.nextOutput + radius >= this.nextPost && (!end || this.nextPost <= postReady)) continue;
       const i = this.nextOutput++;
-      const denoised = this.stability ? this.stability.filter(i, this.nextPost, this.info.epoch, this.replay.target._exportCrop,
+      const denoised = this.stability ? this.stability.filter(i, this.nextPost, this.info, this.stabilizeHDR, this.replay.target._exportCrop,
         this.pendingAdaptive?._buffer('denoised'))
         : this.post ? copyBuffer(device, this.post.output, bytes, 'Temporal finished output') : this.spatialOutputs.get(i)!;
       this.spatialOutputs.delete(i);
-      const packed = this.presentationInputs.get(i), {samples, settings, index} = this.info.get(i);
+      const packed = this.presentationInputs.get(i), {samples, settings, index, flatBackground} = this.info.get(i);
       const source = packed ? retainedSource(packed, samples, settings)
         : this.packer!.repackedSource(this.accumulated.get(i)!, this.history!.guides, this.history!.guideSlot(i), samples, settings);
+      if (this.stabilizeHDR) this.packer!.composeStabilized(this.replay.target, source, denoised, !!flatBackground);
       const frame = new TemporalFrame(device, this.replay.target, index, this.history!.width, this.history!.height, {
         denoised,
         accumulated: this.accumulated.get(i)!
       }, source, this.activeOptions.denoiser?.type === 'oidn' || !!(this.taa && this.post),
-      this.activeOptions.postRadius > 0, !!(this.taa && !this.post && usesPreviewTaa(source.samples)));
+      this.activeOptions.postRadius > 0 && !this.stabilizeHDR, !!(this.taa && !this.post && usesPreviewTaa(source.samples)));
       // Snapshot the presentation guide before its slot wraps. Only delay
       // publication, never gathering or the post/stability ring cursors.
       if (this.stability?.adaptive) {

@@ -2206,7 +2206,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     &state.gpu,
                     [&sources[0], &sources[1], &sources[2]],
                     render.samples,
-                    flat,
+                    flat.opaque_background(),
                     render.denoise.domain == DenoiseDomain::GuardedSceneLinear,
                 )
                 .map_err(|e| format!("{e:#}"))?;
@@ -2466,7 +2466,8 @@ fn interactive_filter(
     render: &mut RenderState,
     options: &DenoiserOptions,
 ) -> crate::Result<DenoisedImage> {
-    let (inputs, size, flat) = context::denoise_buffers(render.context)?;
+    let (inputs, size, metadata) = context::denoise_buffers(render.context)?;
+    let flat = metadata.opaque_background();
     let aov = render
         .aov
         .as_ref()
@@ -3833,8 +3834,8 @@ impl Render {
                     .buffer
                     .clone()
             };
-            let (raw, size, _) = context_result(context::denoise_buffers(r.context))?;
-            let [color, albedo, normal] = raw;
+            let ([color, albedo, normal], size, background) =
+                context_result(context::denoise_buffers(r.context))?;
             let full = r
                 .published_window()
                 .map_or(size, |w| [w.raster[2], w.raster[3]]);
@@ -3852,18 +3853,15 @@ impl Render {
             let proj = vp * glam::Mat4::from_cols_slice(&layout[16..32]);
             let mut camera = [0.; 20];
             camera[..16].copy_from_slice(&vp.to_cols_array());
-            camera[16..].copy_from_slice(&[
-                size[1] as f32 * proj.y_axis.y * 0.5,
-                layout[32],
-                layout[33],
-                0.,
-            ]);
+            camera[16] = size[1] as f32 * proj.y_axis.y * 0.5;
+            camera[17..19].copy_from_slice(&layout[32..34]);
             let metadata = super::offline::Metadata::capture(
                 state.scene.as_ref(),
                 auto,
                 stabilize,
                 proj,
                 &layout[16..32],
+                background,
             )?;
             let reflection_capture = if reflections {
                 let radiance = context_result(context::reflected_radiance(r.context))?;

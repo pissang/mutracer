@@ -131,6 +131,26 @@ impl Display {
         composed?;
         Ok([filter.composed.clone(), filter.albedo.clone()])
     }
+    // The stable resolve already supplies a normalized color and a coverage mask.
+    pub(crate) fn compose_stabilized(
+        &mut self,
+        settings: &Settings,
+        background: super::Metadata,
+        hdr: &wgpu::Buffer,
+        mask: &wgpu::Buffer,
+    ) -> Result<()> {
+        self.metadata = super::Metadata {
+            has_catcher: false,
+            ..background
+        };
+        self.image_revision += 1;
+        self.original_samples = 1;
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(mask, 0, &self.albedo, 0, self.albedo.size());
+        self.gpu.queue.submit([encoder.finish()]);
+        self.compose_oidn_output(settings, hdr, hdr)
+    }
+
     pub(crate) fn compose_oidn_output(
         &mut self,
         settings: &Settings,

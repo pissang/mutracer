@@ -153,8 +153,8 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 4980,
-    'native/host/src/context.rs': 3273,
+    'native/host/src/api/render.rs': 4978,
+    'native/host/src/context.rs': 3272,
     'src/renderer/WGPURayTracePass.ts': 3187,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 3060,

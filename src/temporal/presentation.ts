@@ -1,3 +1,4 @@
+import type Render from '../Render.js';
 import type {DisplaySettings} from '../Display.js';
 import {createComposePackWGSL} from '../renderer/temporalComposeShader.js';
 import {temporalGuideBytes, temporalGuideFormat} from '../renderer/temporalKernels.js';
@@ -71,6 +72,15 @@ export class PresentationPacker {
     pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8)); pass.end();
     device.queue.submit([encoder.finish()]);
     return out;
+  }
+
+  // Composition copies HDR into the display pipeline before writing back to the same buffer.
+  composeStabilized(render: Render, source: TemporalFrameSource, hdr: GPUBuffer, coverage: boolean) {
+    render.engine.display._withSettings(source.settings, () => {
+      const input = render._composeExternalDenoiseInput({width: this.width, height: this.height,
+        samples: source.samples, ...source.inputs()}, true);
+      render._composeExternalHDRDenoisedOutput(hdr, input.color, hdr, coverage);
+    });
   }
 
   /** A finished frame source that packs again from its accumulated HDR and a copy of its guide layer. */

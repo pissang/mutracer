@@ -50,6 +50,23 @@ it('gives the operation lock to the first call of a turn', async () => {
   temporal.dispose(); render.dispose(); engine.dispose();
 });
 
+it('bounds display reuse across exposure ramps, reversals and cuts without breaking HDR', () => {
+  const {engine} = renderFixture();
+  const history = new FrameHistory(5);
+  const base = engine.display._snapshotSettings();
+  for (const [index, toneMappingExposure] of [1, 1.003, 1, 1, 1].entries()) {
+    const settings = {...base, toneMappingExposure, contrast: base.contrast + Number(index >= 3)};
+    history.set(index, {index, samples: 1, settings, epoch: Number(index === 4), lightingRevision: 0}, true);
+  }
+  expect(history.canReusePost(0, 1)).toBe(true);
+  expect(history.canReusePost(2, 1)).toBe(true);
+  expect(history.canReusePost(0, 2)).toBe(false);
+  expect(history.canReusePost(2, 3)).toBe(false);
+  expect(history.epoch(0)).toBe(history.epoch(3));
+  expect(history.canReusePost(3, 4)).toBe(false);
+  engine.dispose();
+});
+
 it('bounds interactive metadata across long previews and preserves the oldest delayed stability tap', () => {
   const {engine} = renderFixture();
   const settings = engine.display._snapshotSettings();

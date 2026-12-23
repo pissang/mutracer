@@ -119,7 +119,7 @@ export interface TemporalWindowOverrides {
 export type TemporalDenoiserOptions = OfflineTemporalDenoiserOptions | InteractiveTemporalDenoiserOptions;
 
 export interface NormalizedTemporalOptions {
-  readonly highFrequencyRetention?: 'fixed' | 'adaptive';
+  readonly highFrequencyRetention?: 'baseline' | 'fixed' | 'adaptive';
   readonly mode: TemporalMode;
   readonly historyRadius: Readonly<{min: number; max: number}>;
   readonly taa?: true;
@@ -171,7 +171,7 @@ export function normalizeTemporalOptions(options: TemporalDenoiserOptions = {}, 
   const strength = value.strength;
   const derived = mode === 'offline' ? strengthSettings(strength ?? DEFAULT_TEMPORAL_STRENGTH) : undefined;
   const retention = windows?.highFrequencyRetention;
-  if (retention !== undefined && retention !== 'fixed' && retention !== 'adaptive') {
+  if (retention !== undefined && retention !== 'baseline' && retention !== 'fixed' && retention !== 'adaptive') {
     throw new Error('Unknown highFrequencyRetention mode.');
   }
   const requested = value.historyRadius ?? derived?.historyRadius ?? INTERACTIVE_DEFAULTS.historyRadius;

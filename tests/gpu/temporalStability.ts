@@ -15,7 +15,8 @@ export async function exerciseStability(engine: Engine, render: Render) {
   const previous = scene.lights;
   const light = new AmbientLight();
   scene.lights = [light];
-  const temporal = createTemporal(engine, {...options, denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+  const denoiser = {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'};
+  const temporal = createTemporal(engine, {...options, denoiser});
   temporal.attach(render);
   const frames: number[] = [];
   let isolated: Float32Array | undefined;
@@ -52,5 +53,38 @@ export async function exerciseStability(engine: Engine, render: Render) {
     temporal.dispose();
     scene.lights = previous;
     engine.update();
+  }
+
+  const exposure = engine.display.toneMappingExposure;
+  const sequence = createTemporal(engine, {...options, historyRadius: 1, denoiser});
+  sequence.attach(render);
+  const [base, tiny, jump] = schedule.offlineStability.exposures;
+  async function pair(second: number, cut = false, start = base) {
+    for (const [i, value] of [start, second].entries()) {
+      if (i && cut) sequence.cut();
+      engine.display.toneMappingExposure = value;
+      await render.converge({samples: 1, sampleSequenceOffset: 500 + i});
+      await sequence.push(render);
+    }
+    const result = [];
+    for await (const frame of sequence.flush()) result.push({
+      hdr: (await frame.readPixels('accumulated')).data, display: (await frame.readPixels()).data
+    });
+    return result;
+  }
+  try {
+    const [, fixed] = await pair(base), [first, varied] = await pair(jump);
+    const [other, gradual] = await pair(tiny), [, isolated] = await pair(jump, true);
+    const [, constant] = await pair(jump, false, jump);
+    check(varied.display.every((v, i) => v === constant.display[i]), 'Previous exposure changed stabilization');
+    const error = gradual.display.reduce((sum, v, i) => sum + Math.abs(v - fixed.display[i]), 0) / fixed.display.length;
+    check(error > 0 && error < .0002, 'Tiny exposure change lost post stabilization: ' + error);
+    check(first.display.every((v, i) => v === other.display[i]), 'Future exposure leaked into post history');
+    check(fixed.hdr.every((v, i) => v === varied.hdr[i]), 'Exposure reset HDR history');
+    check(isolated.hdr.some((v, i) => v !== varied.hdr[i]), 'Cut retained HDR history');
+    check(varied.display.some((v, i) => v > fixed.display[i]), 'Exposure did not brighten output');
+  } finally {
+    sequence.dispose();
+    engine.display.toneMappingExposure = exposure;
   }
 }

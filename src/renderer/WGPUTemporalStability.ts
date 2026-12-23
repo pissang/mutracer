@@ -1,3 +1,4 @@
+import type {FrameHistory} from '../temporal/frameHistory.js';
 import type {NormalizedTemporalOptions} from '../temporal/options.js';
 import type {TemporalAdaptiveF2GPU} from './WGPUTemporalAdaptiveF2.js';
 import {mat4} from '../math.js';
@@ -83,15 +84,15 @@ export class TemporalStabilityGPU {
       this.colors.createView(layer), this.low.createView(layer), this.keys.createView(layer)]);
   }
 
-  filter(frame: number, count: number, epochs: (frame: number) => number,
-    crop?: {width: number; height: number; x?: number; y?: number}, previous?: GPUBuffer) {
+  filter(frame: number, count: number, frames: FrameHistory,
+    sceneLinear: boolean, crop?: {width: number; height: number; x?: number; y?: number}, previous?: GPUBuffer) {
     const {device, width, height, bytes} = this.history;
     const center = this.cameras.get(frame)!;
     const slots = stabilitySlots(this.radius);
     const values = new Float32Array(slots * tapBytes / 4);
     let n = 0;
     const add = (j: number) => {
-      if (epochs(j) !== epochs(frame)) return;
+      if (!frames.canReusePost(j, frame)) return;
       const d = Math.abs(frame - j);
       const strength = Math.cos(.5 * Math.PI * d / (this.radius + 1)) ** 2 * this.lights.weight(frame, j, true);
       if (strength < .003) return;
@@ -99,7 +100,8 @@ export class TemporalStabilityGPU {
       const offset = n++ * tapBytes / 4;
       values.set(mat4.mul(new Float64Array(16), source.matrix, center.inverse), offset);
       const confidence = this.lights.weight(frame, j);
-      values.set([j % slots, Number(source.perspective), strength, .96 * (1 - confidence ** 2)], offset + 16);
+      const stationary = source.matrix.every((v, k) => v === center.matrix[k]);
+      values.set([j % slots, Number(source.perspective) + (stationary ? 2 : 0), strength, .96 * (1 - confidence ** 2)], offset + 16);
     };
     add(frame);
     for (let j = Math.max(0, frame - this.radius); j < Math.min(count, frame + this.radius + 1); j++) {
@@ -107,7 +109,7 @@ export class TemporalStabilityGPU {
     }
     this.cameras.delete(frame - this.radius);
     device.queue.writeBuffer(this.taps, 0, values);
-    device.queue.writeBuffer(this.params, 0, new Uint32Array([width, height, n, Number(center.perspective)]));
+    device.queue.writeBuffer(this.params, 0, new Uint32Array([width, height, n, Number(center.perspective) + (sceneLinear ? 0 : 2)]));
     this.dispatch(this.gather, [{buffer: this.taps}, this.colors.createView(), this.low.createView(),
       this.keys.createView(), this.sampler, {buffer: this.scratch}]);
     const output = device.createBuffer({label: 'Stabilized temporal output', size: bytes,
@@ -121,7 +123,7 @@ export class TemporalStabilityGPU {
       const left = crop?.x ?? Math.floor((width - w) / 2), top = crop?.y ?? Math.floor((height - h) / 2);
       const region = [w, h, top * width + left, width];
       if (this.adaptive) {
-        this.adaptive.push(this.scratch, previous, output, epochs(frame), region, this.colors.createView(layer), this.low.createView(layer));
+        this.adaptive.push(this.scratch, previous, output, frames.get(frame).postDistance, region, this.colors.createView(layer), this.low.createView(layer));
       } else if (this.fixedPasses) {
         device.queue.writeBuffer(this.params, 0, new Uint32Array(region));
         this.dispatch(this.fixedPasses[0], [{buffer: output}, {buffer: this.scratch}, this.colors.createView(layer), this.low.createView(layer)]);

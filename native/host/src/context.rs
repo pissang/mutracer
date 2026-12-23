@@ -514,7 +514,9 @@ pub(crate) fn depth_query(handle: u64) -> Result<Option<crate::depth::Query>> {
 }
 /// Borrow the current target's accumulated images. GPU commands retain these
 /// buffers if a later publication replaces the target at the same dimensions.
-pub(crate) fn denoise_buffers(handle: u64) -> crate::Result<([wgpu::Buffer; 3], [u32; 2], bool)> {
+pub(crate) fn denoise_buffers(
+    handle: u64,
+) -> crate::Result<([wgpu::Buffer; 3], [u32; 2], crate::display::Metadata)> {
     blocking(|| {
         with_registry(|registry| {
             let (state, linked) = with_scene(registry, handle)?;
@@ -530,11 +532,8 @@ pub(crate) fn denoise_buffers(handle: u64) -> crate::Result<([wgpu::Buffer; 3], 
             let buffers = [color?, albedo?, normal?];
             let size = [target.width, target.height];
             scene.gpu.loss.check()?;
-            Ok((
-                buffers,
-                size,
-                crate::display::Metadata::from_trace(&scene.display_trace).opaque_background(),
-            ))
+            let metadata = crate::display::Metadata::from_trace(&scene.display_trace);
+            Ok((buffers, size, metadata))
         })
     })
 }
