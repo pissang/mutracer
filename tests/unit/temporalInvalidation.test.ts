@@ -3,11 +3,11 @@ import {continuesTemporalFrame, invalidateTemporalHistory, type TemporalFrameMet
   type TemporalInvalidationConfig} from '../../src/temporal/invalidation.js';
 import type {ColorRGB} from '../../src/types.js';
 
-const scene = {}, camera = {};
+const scene = {};
 const lit = new Map<number, ColorRGB>([[1, [1, 1, 1]]]);
 const dark = new Map<number, ColorRGB>([[1, [0, 0, 0]]]);
 const frame = (overrides: Partial<TemporalFrameMetadata> = {}): TemporalFrameMetadata => ({frameSequence: 1, scene,
-  cameraSource: camera, sceneRevision: 3, lightingRevision: 5, sampleSequenceOffset: 0, jittered: false, ...overrides});
+  sceneRevision: 3, lightingRevision: 5, sampleSequenceOffset: 0, jittered: false, ...overrides});
 const interactive: TemporalInvalidationConfig = {mode: 'interactive', historyInvalidation: 'auto'};
 const offline: TemporalInvalidationConfig = {mode: 'offline', historyInvalidation: 'auto'};
 const manual: TemporalInvalidationConfig = {mode: 'interactive', historyInvalidation: 'manual'};
@@ -27,7 +27,6 @@ describe('temporal history invalidation', () => {
   it.each([
     ['a different scene object', {scene: {}}],
     ['a scene revision', {sceneRevision: 4}],
-    ['a different camera source', {cameraSource: {}}],
     ['a skipped frame', {frameSequence: 3}],
     ['a lighting revision', {lightingRevision: 6}],
   ])('cuts interactive history on %s', (_, change) => {
@@ -58,7 +57,7 @@ describe('temporal history invalidation', () => {
   });
 
   it('responds only to frame gaps under manual invalidation', () => {
-    for (const change of [{scene: {}}, {sceneRevision: 4}, {cameraSource: {}}, {lightingRevision: 6}, {emissions: dark}]) {
+    for (const change of [{scene: {}}, {sceneRevision: 4}, {lightingRevision: 6}, {emissions: dark}]) {
       expect(second(change, manual, {emissions: lit}).cut).toBe(false);
     }
     expect(second({frameSequence: 3}, manual).cut).toBe(true);
@@ -70,12 +69,12 @@ describe('temporal history invalidation', () => {
     expect(second({}).repeatedOffset).toBe(false);
   });
 
-  it('continues a frame only directly after it in the same scene, revision and camera', () => {
+  it('continues a frame only directly after it in the same scene and revision', () => {
     const previous = invalidateTemporalHistory(undefined, frame(), offline).next;
     expect(continuesTemporalFrame(undefined, frame())).toBe(false);
     expect(continuesTemporalFrame(previous, frame({frameSequence: 2}))).toBe(true);
     expect(continuesTemporalFrame(previous, frame({frameSequence: 3}))).toBe(false);
     expect(continuesTemporalFrame(previous, frame({frameSequence: 2, sceneRevision: 4}))).toBe(false);
-    expect(continuesTemporalFrame(previous, frame({frameSequence: 2, cameraSource: {}}))).toBe(false);
+    expect(continuesTemporalFrame(previous, frame({frameSequence: 2, scene: {}}))).toBe(false);
   });
 });

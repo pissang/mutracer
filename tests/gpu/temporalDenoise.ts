@@ -121,6 +121,7 @@ async function run() {
       const epochs = [];
       for (let i = 0; i < 4; i++) {
         sequenceCamera.lookAt(i < 2 ? [0, 0, 0] : [0, 0, 10]);
+        engine.camera = i === 1 ? sequenceCamera.clone() : sequenceCamera;
         engine.update();
         await render.converge({samples: 1, sampleSequenceOffset: 100 + i});
         const frame = await interactiveCut.denoise(render);

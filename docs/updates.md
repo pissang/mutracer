@@ -1,11 +1,12 @@
 # Scene updates and animation
 
-This page is the reference for editing a scene that is already rendering.
-Keep the same scene, arrays and resources and edit them in place. Call
-`engine.update()` once per frame to detect and commit changes. Every Render
-uses that committed snapshot until the next update; editing or replacing the
-external scene/camera without calling update has no effect on tracing.
-Changes restart each render at its next refine. See
+Edit the scene, arrays and resources in place. Call `engine.update()` once
+per frame to commit scene and camera edits. Each render uses the last committed
+values and restarts at its next refine when those values change.
+
+Replacing the camera with one that has the same transform, projection and
+lens settings preserves accumulated samples and temporal history. Use
+[`temporal.cut()`](./temporal-denoising.md) to start a new shot. See
 [progressive rendering](./progressive-rendering.md) for preview selection.
 
 ## What to do after a change

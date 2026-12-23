@@ -56,7 +56,10 @@ ${preserveCodes ? captureF2 : storeColor}  textureStore(keys,at,vec4u(token,id.z
 
 export const captureStability = createCaptureStability();
 
-export const gatherStability = /* wgsl */ `
+export const createGatherStability = (reconstructEdges = false) => /* wgsl */ `
+const reconstructEdges = ${reconstructEdges};
+const depthTolerance = .015;
+const edgeTolerance = 2.*depthTolerance;
 struct Params { size: vec2u, count: u32, perspective: u32 }
 // Projection bit 0 denotes perspective and bit 1 an unchanged camera.
 struct Tap { transform: mat4x4f, layer: f32, projection: f32, strength: f32, lighting: f32 }
@@ -72,6 +75,28 @@ fn chroma(rgb: vec3f) -> vec3f { return rgb - dot(rgb,vec3f(.299,.587,.114)); }
 fn fourth(x: f32) -> f32 { return x*x*x*x; }
 fn peak(x: vec3f) -> f32 { return max(abs(x.x),max(abs(x.y),abs(x.z))); }
 
+// Fraction of the projected footprint covered by the stationary surface.
+// Output alpha alone cannot distinguish two opaque surfaces.
+fn footprint(pixel: vec2f, slot: i32, anchor: vec3u, depth: f32) -> f32 {
+  let corner = vec2i(floor(pixel-.5));
+  var fraction = 0.;
+  for (var y = 0; y < 2; y++) { for (var x = 0; x < 2; x++) {
+    let q = corner+vec2i(x,y);
+    let k = textureLoad(keys,min(q,vec2i(p.size)-1),slot,0);
+    if (all(k.xyz == anchor) && abs(bitcast<f32>(k.w)-depth) <= edgeTolerance*depth) {
+      let tent = 1.-abs(pixel-.5-vec2f(q));
+      fraction += tent.x*tent.y;
+    }
+  }}
+  return fraction;
+}
+
+// Compensate for the phase-dependent contrast loss of linear interpolation.
+fn curvature(uv: vec2f, slot: i32, rgb: vec3f, step: vec2f) -> vec3f {
+  return 2.*rgb-textureSampleLevel(colors,linearSampler,uv-step,slot,0.).rgb
+               -textureSampleLevel(colors,linearSampler,uv+step,slot,0.).rgb;
+}
+
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy >= p.size)) { return; }
   let i = g.y*p.size.x+g.x;
@@ -82,7 +107,7 @@ fn peak(x: vec3f) -> f32 { return max(abs(x.x),max(abs(x.y),abs(x.z))); }
   let depth = bitcast<f32>(key.w);
   let size = vec2f(p.size);
   let ndc = ((vec2f(at)+.5)/size-.5)*vec2f(2,-2);
-  let point = vec4f(ndc*select(1.,depth,(p.perspective & 1u) != 0u),depth,1.);
+  var point = vec4f(ndc*select(1.,depth,(p.perspective & 1u) != 0u),depth,1.);
   let coverage = textureLoad(colors,at,layer,0).a;
   var alpha = vec2f(coverage,1);
   if (p.perspective < 2u && key.x != 0u && textureLoad(low,at,layer,0).a > .5) {
@@ -103,7 +128,7 @@ fn peak(x: vec3f) -> f32 { return max(abs(x.x),max(abs(x.y),abs(x.z))); }
         w *= exp(-dot(off,off)/.01);
         if (w < .01) {continue;}
         let z = bitcast<f32>(textureLoad(keys,landing,slot,0).w);
-        if (abs(z-pos.z)>.015*pos.z) {continue;}
+        if (abs(z-pos.z)>depthTolerance*pos.z) {continue;}
       }
       let other = textureLoad(keys,landing,slot,0);
       if (any(other.xyz != key.xyz)) {continue;}
@@ -114,7 +139,46 @@ fn peak(x: vec3f) -> f32 { return max(abs(x.x),max(abs(x.y),abs(x.z))); }
   // reserve the history alpha lanes for their own detail reconstruction.
   let stable = select(alpha.x / alpha.y, 1., p.perspective >= 2u);
   result[i] = vec4f(center,bitcast<f32>(pack2x16float(vec2f(0,stable))));
-  if (key.x == 0u || key.x == 0xffffffffu || !(depth > 0. && depth <= 65504.)) { return; }
+  if (key.x == 0u || !(depth > 0. && depth <= 65504.)) { return; }
+  var anchor = key;
+  var mean = vec3f(0);
+  var second = vec3f(0);
+  var near = 1./depth;
+  var far = near;
+  var slope = vec2f(0);
+  if (reconstructEdges && p.perspective == 1u) {
+    for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+      let q = clamp(at+vec2i(x,y),vec2i(0),vec2i(p.size)-1);
+      // The interpolation correction reaches beyond the bilinear footprint.
+      let k = textureLoad(keys,clamp(at+2*vec2i(x,y),vec2i(0),vec2i(p.size)-1),layer,0);
+      let z = bitcast<f32>(k.w);
+      let surface = k.x != 0xffffffffu && k.x != 0u && z > 0. && z <= 65504.;
+      let inv = select(0.,1./max(z,1e-8),surface);
+      slope += inv*vec2f(f32(x),f32(y));
+      near = max(near,inv);
+      far = min(far,inv);
+      // Only a background center lacks its own reliable motion.
+      if (key.x == 0xffffffffu && surface && (anchor.x == key.x || z < point.z)) {
+        anchor = k;
+        point = vec4f(ndc*z,z,1.);
+      }
+      let v = textureLoad(colors,q,layer,0).rgb;
+      mean += v/9.;
+      second += v*v/9.;
+    }}
+  }
+  // A straight depth step has a directional sum near three times the
+  // range. Opposing steps cancel on thin features and broken silhouettes.
+  let discontinuity = far < (1.-edgeTolerance)*near;
+  let edge = discontinuity && length(slope) < 2.6*(near-far);
+  let amount = select(1.,taps[0].strength,edge);
+  if (amount == 0. || anchor.x == 0xffffffffu || (!edge && key.x == 0xffffffffu)) { return; }
+  // In compressed HDR, a mixed pixel can vary by much more than the
+  // fixed residual limit. Keep the current sample inside its clip box.
+  let sigma = sqrt(max(second-mean*mean,vec3f(0)));
+  let spread = 1.+select(0.,min(3.,peak(sigma)/80.),edge);
+  let lo = min(center,mean-1.6*sigma);
+  let hi = max(center,mean+1.6*sigma);
   let base = textureLoad(low,at,layer,0).rgb;
   var guide = center;
   var support = 0.;
@@ -134,9 +198,30 @@ fn peak(x: vec3f) -> f32 { return max(abs(x.x),max(abs(x.y),abs(x.z))); }
       let pixel = uv*size;
       if (any(pixel < vec2f(.5)) || any(pixel > size-.5)) { continue; }
       let slot = i32(tap.layer);
-      let other = textureLoad(keys,vec2i(pixel),slot,0);
-      if (any(other.xyz != key.xyz) || abs(bitcast<f32>(other.w)-pos.z) > .015*pos.z) { continue; }
-      let rgb = textureSampleLevel(colors,linearSampler,uv,slot,0.).rgb;
+      var weight = 1.;
+      let movingEdge = edge && tap.projection == 1.;
+      let offset = fract(pixel)-.5;
+      if (discontinuity && tap.projection == 1.) {
+        // Divergent motion exposes a different background. Do not carry
+        // the old mixed color across a half-pixel of relative parallax.
+        let translation = tap.transform[3];
+        let parallax = (translation.xy-pos.xy/pos.z*translation.z)*size*.5*(near-far);
+        if (length(parallax) > .5) { continue; }
+      }
+      if (movingEdge) {
+        let fraction = footprint(pixel,slot,anchor.xyz,pos.z);
+        if (fraction < .1) { continue; }
+        weight = sqrt(fraction)*exp(-2.*dot(offset,offset));
+      } else {
+        let other = textureLoad(keys,vec2i(pixel),slot,0);
+        if (any(other.xyz != key.xyz) || abs(bitcast<f32>(other.w)-pos.z) > depthTolerance*pos.z) { continue; }
+      }
+      var rgb = textureSampleLevel(colors,linearSampler,uv,slot,0.).rgb;
+      if (movingEdge) {
+        let phase = abs(offset)*(1.-abs(offset));
+        rgb += phase.x*curvature(uv,slot,rgb,vec2f(1./size.x,0))
+             + phase.y*curvature(uv,slot,rgb,vec2f(0,1./size.y));
+      }
       let shift = textureSampleLevel(low,linearSampler,uv,slot,0.).rgb-base;
       // A changing local RGB pedestal should follow the current lighting
       // faster than high-frequency contrast. Large discrepancies still veto reuse.
@@ -150,13 +235,14 @@ fn peak(x: vec3f) -> f32 { return max(abs(x.x),max(abs(x.y),abs(x.z))); }
       }
       let bounded = clamp(shift,vec3f(-36),vec3f(36));
       let correction = bounded+clamp(chroma(shift-bounded),vec3f(-10),vec3f(10));
-      let adjusted = rgb + (trend-correction)*tap.lighting;
+      var adjusted = rgb + (trend-correction)*tap.lighting;
+      if (edge) { adjusted = clamp(adjusted,lo,hi); }
       let limit = select(55.,44.,iteration == 1);
-      let residual = peak(adjusted-guide);
-      let broad = peak(shift-.65*(guide-center));
+      let residual = peak(adjusted-guide)/spread;
+      let broad = peak(shift-.65*(guide-center)/spread)/sqrt(spread);
       let scale = mix(22.,47.,tap.lighting);
       let valid = (1.-smoothstep(40.,64.,broad))*(1.-smoothstep(55.,85.,residual));
-      let w = valid*select(tap.strength*tap.strength,tap.strength,iteration == 1) /
+      let w = weight*valid*select(tap.strength*tap.strength,tap.strength,iteration == 1) /
         (1.+fourth(residual/limit)+fourth(broad/scale));
       sum += vec4f(adjusted,1)*w;
       displacement = max(displacement,min(w*4.,1.)*length(pixel-vec2f(at)-.5));
@@ -166,9 +252,12 @@ fn peak(x: vec3f) -> f32 { return max(abs(x.x),max(abs(x.y),abs(x.z))); }
     guide = sum.rgb/sum.w;
     support = sum.w-1.;
   }
-  result[i] = vec4f(guide,bitcast<f32>(pack2x16float(vec2f(min(1.,support/6.)*min(1.,displacement/1.5),stable))));
+  let detail = amount*min(1.,support/6.)*min(1.,displacement/1.5);
+  result[i] = vec4f(mix(center,guide,amount),bitcast<f32>(pack2x16float(vec2f(detail,stable))));
 }
 `;
+
+export const gatherStability = createGatherStability();
 
 export const createResolveStability = (native = false) => /* wgsl */ `
 struct Params { size: vec2u, count: u32, perspective: u32${native ? ", flat: u32" : ""} }

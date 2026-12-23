@@ -34,14 +34,30 @@ ID and its revision, and keeps linear view depth beside the key. On the CPU,
 `StationarySurfaces` assigns a mesh a new token whenever its transform, geometry
 or geometry version changes, so the token also identifies the mesh. A mesh that
 moves and returns to its old pose starts a new history instead of reconnecting
-to the old one. Moving, instanced and hidden meshes have no token and keep the
-post output. A pixel also loses its token when a moving mesh lies within two
-pixels, which keeps antialiased silhouettes out of the window.
+to the old one. WebGPU tracks one interval per instance batch. A change to
+the count, transform or color arrays or their revisions ends that interval.
+Moving and hidden meshes have no token. A pixel also loses its token when a
+moving mesh lies within two pixels, which keeps antialiased silhouettes out
+of the window.
 
 The window reprojects each center pixel into every slot with the camera
 matrices. The projection uses linear depth instead of clip-space Z to avoid
-quantization at distance, and it supports camera motion. A tap is accepted only
-when the key matches and the stored depth is within 1.5% of the projected depth.
+quantization at distance, and it supports camera motion. The usual test matches
+the key and accepts depth within 1.5% of the projected depth.
+
+For perspective HDR on WebGPU, depth discontinuities reject taps when estimated
+foreground and background motion differ by more than half a pixel. Opposing
+depth steps distinguish broken silhouettes from straight edges. On broken
+silhouettes, motion follows the center surface, or a nearby stationary
+foreground surface if the center sees the background. Moving views estimate
+coverage from the bilinear weights of matching keys within 3% of projected
+depth. A phase-dependent second difference compensates for interpolation
+loss. The current 3×3 color variance bounds history and relaxes residual
+rejection at high-contrast edges. On broken silhouettes, the final history
+blend and detail support follow the output frame's sample count. They drop
+by 25 percentage points per doubling from 4 to 32 spp, hold at 25% through
+64 spp and fade to zero at 128 spp. Scaling the final blend preserves the
+interpolation correction on the history that remains.
 
 ## Gather
 

@@ -1,7 +1,7 @@
 import { specularAnisotropyModelIndex } from '../scene/anisotropyParameters.js';
 import { normalizeMaterialParams } from '../scene/openPbrSchema.js';
 import { thinFilmMapChannelIndex } from '../scene/thinFilmParameters.js';
-import { snapshotMaterialParameters, materialParametersEqual } from '../renderer/sceneChangeDetector.js';
+import { snapshotMaterialParameters, materialParametersEqual, snapshotsEqual, snapshotFields } from '../renderer/sceneChangeDetector.js';
 import InstancedMesh from '../scene/InstancedMesh.js';
 import Sync from '../Sync.js';
 import type Engine from '../Engine.js';
@@ -25,7 +25,7 @@ import type { Scene, SceneLight } from '../scene/Scene.js';
 import { mat4 } from '../math.js';
 import { generateVertexNormals, updateBoundingBox, updateDynamicTangents } from './geometry.js';
 import { THREEDeformation, isDeformingMesh } from './threeDeformation.js';
-import { snapshotsEqual, snapshotFields } from '../renderer/sceneChangeDetector.js';
+import { cameraParameters } from '../renderer/cameraSnapshot.js';
 export type { THREE };
 interface TextureRecord {
   texture: Texture;
@@ -1378,7 +1378,7 @@ export class THREESync extends Sync {
     if (sourceCamera) {
       sourceCamera.updateWorldMatrix(true, false);
       const next = fromTHREECamera(sourceCamera);
-      const state = snapshotFields(next).slice(1);
+      const state = cameraParameters(next);
       cameraChanged = this._cameraState.length > 0 && !snapshotsEqual(state, this._cameraState);
       this._cameraState = state;
       if (!this._camera) this._camera = next; else this._camera.copy(next);

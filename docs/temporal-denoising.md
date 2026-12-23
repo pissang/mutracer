@@ -149,9 +149,17 @@ allocations are additional. Inspect `latency` and, after the first `push`,
 `plan` for the effective strength, radii, reflection motion and GPU byte
 estimate.
 
-Above 0.5, strength adds a longer window for stationary surfaces under steady
-or gradually changing light. It needs the OIDN denoiser and automatic history
-invalidation, and it skips instanced and moving meshes.
+With `strength` above 0.5, the renderer can add a longer window for stationary
+surfaces under steady or gradually changing light. This requires OIDN and
+automatic history invalidation.
+Changing the count, transforms or colors of an instanced mesh restarts this
+longer history for the whole batch.
+
+With a perspective camera and HDR input to OIDN, the longer window can reduce
+flicker on fine edges but may soften them during motion. Its contribution to
+color on those edges decreases automatically above 4 samples per pixel, stays
+at 25% from 32 through 64 and reaches zero at 128. The shorter windows and
+OIDN remain active.
 [Stabilization design](technical/temporal-stability.md)
 
 Offline, smooth metals blend in more surface history as roughness increases. Near

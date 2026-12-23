@@ -10,8 +10,6 @@ export interface TemporalFrameMetadata {
   readonly frameSequence: number;
   /** Compared by identity. */
   readonly scene: unknown;
-  /** Compared by identity. */
-  readonly cameraSource: unknown;
   readonly sceneRevision: number;
   readonly lightingRevision: number;
   readonly sampleSequenceOffset: number | undefined;
@@ -24,7 +22,6 @@ export interface TemporalFrameMetadata {
 export interface PreviousTemporalFrame {
   readonly frameSequence: number;
   readonly scene: unknown;
-  readonly cameraSource: unknown;
   readonly sceneRevision: number;
   readonly sampleSequenceOffset: number | undefined;
   readonly jittered: boolean;
@@ -50,11 +47,10 @@ export interface TemporalInvalidation {
   readonly next: PreviousTemporalFrame;
 }
 
-/** True when the frame directly follows the previous one in the same scene, revision and camera. */
+/** True when the frame directly follows the previous one in the same scene and revision. Camera cuts use reprojected coverage. */
 export function continuesTemporalFrame(previous: PreviousTemporalFrame | undefined, current: TemporalFrameMetadata) {
   return previous !== undefined && previous.frameSequence === current.frameSequence - 1 &&
-    previous.sceneRevision === current.sceneRevision && previous.scene === current.scene &&
-    previous.cameraSource === current.cameraSource;
+    previous.sceneRevision === current.sceneRevision && previous.scene === current.scene;
 }
 
 /**
@@ -71,13 +67,12 @@ export function invalidateTemporalHistory(previous: PreviousTemporalFrame | unde
     (!!config.taa && previous.jittered !== current.jittered) ||
     hasTemporalFrameGap(previous.frameSequence, current.frameSequence) ||
     (auto && (current.scene !== previous.scene || current.sceneRevision !== previous.sceneRevision ||
-      current.cameraSource !== previous.cameraSource ||
       (!offline && (previous.lightingRevision !== current.lightingRevision || emissionStep)))));
   return {
     cut,
     repeatedOffset: previous?.sampleSequenceOffset === current.sampleSequenceOffset,
     next: {
-      frameSequence: current.frameSequence, scene: current.scene, cameraSource: current.cameraSource,
+      frameSequence: current.frameSequence, scene: current.scene,
       sceneRevision: current.sceneRevision, sampleSequenceOffset: current.sampleSequenceOffset, jittered: current.jittered,
       lightingRevision: auto ? current.lightingRevision + emissionRevision : 0,
       emissions: current.emissions ?? previous?.emissions, emissionRevision,

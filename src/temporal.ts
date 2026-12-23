@@ -269,7 +269,7 @@ export class TemporalDenoiser {
     const revisionEntries = auto ? this.engine._temporalMaterialRevisionEntries : [];
     const trackEmission = auto && this.interactiveWindow.trackEmission;
     const current: TemporalFrameMetadata = {frameSequence: metadata.frameSequence, scene: metadata.scene,
-      cameraSource: metadata.cameraSource, sceneRevision: metadata.sceneRevision, lightingRevision: metadata.lightingRevision,
+      sceneRevision: metadata.sceneRevision, lightingRevision: metadata.lightingRevision,
       sampleSequenceOffset: metadata.sampleSequenceOffset, jittered: !!metadata.jitter,
       emissions: trackEmission ? this.engine._temporalEmissions : undefined};
     await this.ensureResources(captureWidth, captureHeight, revisionEntries.length, metadata.samples);

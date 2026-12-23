@@ -451,7 +451,7 @@ export default class Render {
     return {camera, targetCamera, projection, jitter: this._lastPreviewJitter, aspect: width / height,
       captureWidth: memory?.width, captureHeight: memory?.height,
       sampleSequenceOffset: this._lastSequenceOffset, samples: this.samples, sampleTiles: this._lastSampleTiles,
-      frameSequence: this._temporalFrameSequence, scene: this._engine.scene, cameraSource: this._engine.camera,
+      frameSequence: this._temporalFrameSequence, scene: this._engine.scene,
       sceneRevision: this._engine._temporalRevision, lightingRevision: this._engine._temporalLightingRevision};
   }
   /** @deprecated Use refineUntil for custom frame loops; this will be removed in a later release. Latest WebGPU full beauty sample estimate in milliseconds, extrapolated from tile GPU time when tiled. Default undefined; also undefined for stale inputs, during converge or without GPU timestamps. */

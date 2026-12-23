@@ -2,21 +2,29 @@ import {adaptiveHorizontal, adaptiveResolve, adaptiveStatistics, adaptiveVertica
 import {normalizeTemporalOptions} from '../../src/temporal/options.js';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
 import {verticalF2, horizontalF2} from '../../src/renderer/temporalF2.js';
-import {captureStability, createCaptureStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
+import {captureStability, createCaptureStability, createGatherStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
 import {describe, expect, it, vi} from 'vitest';
-import {AmbientLight, Mesh, OpenPBRMaterial, RectLight, createPlaneGeometry} from '../../src/main.js';
+import {AmbientLight, InstancedMesh, Mesh, OpenPBRMaterial, RectLight, createPlaneGeometry} from '../../src/main.js';
 import {mat4} from '../../src/math.js';
 import {normalizeWithWindows} from '../temporalWindows';
 import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory} from '../../src/temporal/memoryPlan.js';
 import {readyThrough, temporalLatency} from '../../src/temporal/schedule.js';
-import {LightPath, StationarySurfaces, stabilityCamera, tapBytes} from '../../src/temporal/stability.js';
+import {edgeHistoryWeight, LightPath, StationarySurfaces, stabilityCamera, tapBytes} from '../../src/temporal/stability.js';
 
 describe('offline stability', () => {
+  it('fades fine-edge history with the output frame sample count', () => {
+    expect([1, 4, 8, 16, 32, 48, 64, 128, 256].map(edgeHistoryWeight)).toEqual([1, 1, .75, .5, .25, .25, .25, 0, 0]);
+    expect(edgeHistoryWeight(96)).toBeGreaterThan(0);
+    expect(edgeHistoryWeight(96)).toBeLessThan(edgeHistoryWeight(64));
+    expect(edgeHistoryWeight(12)).toBeGreaterThan(edgeHistoryWeight(16));
+    expect(edgeHistoryWeight(12)).toBeLessThan(edgeHistoryWeight(8));
+  });
+
   const limits = {maxBufferSize: 2 ** 30, maxStorageBufferBindingSize: 2 ** 27, maxTextureArrayLayers: 256, maxTextureDimension2D: 8192};
   it('matches the WebGPU tap layout and binding counts', () => {
     vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
     try {
-      for (const [code, bindings] of [[captureStability, 8], [gatherStability, 7], [resolveStability, 3],
+      for (const [code, bindings] of [[captureStability, 8], [gatherStability, 7], [createGatherStability(true), 7], [resolveStability, 3],
         [createCaptureStability(true), 8], [verticalF2, 5], [horizontalF2, 3]] as const) {
         const shader = makeShaderDataDefinitions(code);
         expect(shader.uniforms.p.size).toBe(16);
@@ -128,6 +136,29 @@ describe('offline stability', () => {
     mesh.geometry.markUpdated();
     expect(poses.capture([mesh])).toEqual([]);
     expect(poses.capture([mesh])).not.toEqual(stopped);
+  });
+
+  it('tracks stationary batches and breaks correspondence on instance edits', () => {
+    const poses = new StationarySurfaces();
+    const batch = new InstancedMesh(createPlaneGeometry(), new OpenPBRMaterial(), {count: 2, colors: new Float32Array(6)});
+    const capture = () => poses.capture([batch]);
+    let previous = capture();
+    expect(previous).toHaveLength(1);
+    for (const edit of [
+      () => { batch.transforms[12]++; batch.markTransformsUpdated(0, 1); },
+      () => { batch.colors![3]++; batch.markColorsUpdated(1, 1); },
+      () => { batch.transforms = batch.transforms.slice(); },
+      () => { batch.colors = undefined; },
+      () => { batch.count = 1; }
+    ]) {
+      expect(capture()).toEqual(previous);
+      edit();
+      expect(capture()).toEqual([]);
+      const stopped = capture();
+      expect(stopped).toHaveLength(1);
+      expect(stopped).not.toEqual(previous);
+      previous = stopped;
+    }
   });
 
   it('reprojects linear depth through translated perspective and orthographic cameras', () => {

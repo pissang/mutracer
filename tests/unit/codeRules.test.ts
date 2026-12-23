@@ -190,7 +190,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/renderer/bvhAccel.ts': 892,
     'native/host/src/scene_api/gltf/decode.rs': 868,
     'src/renderer/materialGraph/state.ts': 849,
-    'src/Engine.ts': 834,
+    'src/Engine.ts': 833,
     'native/host/src/api/engine.rs': 814
   };
 

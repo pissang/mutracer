@@ -7,7 +7,7 @@ import {createCanvas} from './util/canvas.js';
 import Camera from './scene/Camera.js';
 import {getRecommendedDeviceDescriptor, validateDevice} from './renderer/deviceRequirements.js';
 import {probeBindless, resourceTableFeature, type MaterialTextureSelection} from './renderer/wgpuBindless.js';
-import { cameraSnapshot } from './renderer/cameraSnapshot.js';
+import { cameraParameters, cameraSnapshot } from './renderer/cameraSnapshot.js';
 import type { Scene } from './scene/Scene.js';
 import type Mesh from './scene/Mesh.js';
 import type Geometry from './scene/Geometry.js';
@@ -16,7 +16,7 @@ import Display from './Display.js';
 import type {default as Render, Denoiser} from './Render.js';
 import { Events } from './util/events.js';
 import {packVolumes, type PackedVolumes} from './renderer/volumeData.js';
-import { SceneChangeDetector, snapshotFields, snapshotsEqual } from './renderer/sceneChangeDetector.js';
+import { SceneChangeDetector, snapshotsEqual } from './renderer/sceneChangeDetector.js';
 import { CommittedScene } from './renderer/committedScene.js';
 import { validateSceneLights } from './renderer/lightsUtil.js';
 import { ensureMeshGeometryAttributes, meshNeedsStaticBvh, getPreparedMeshGeometry } from './renderer/prepareMeshBVH.js';
@@ -166,7 +166,6 @@ export default class Engine {
   private _snapshot = new CommittedScene();
   private _sourceScene?: Scene;
   private _committedScene?: Scene;
-  private _sourceCamera?: Camera;
   private _committedCamera?: Camera;
   private _cameraFields: unknown[] = [];
   private _sceneRevision = 0;
@@ -247,9 +246,9 @@ export default class Engine {
     if (this._disposed) throw new Error('Engine is disposed.');
     this._lastError = this._pipelineInitError;
     let changed = false, resetTiming = false;
-    const cameraFields = this.camera ? snapshotFields(this.camera) : [];
-    if (this.camera !== this._sourceCamera || !snapshotsEqual(cameraFields, this._cameraFields)) {
-      this._sourceCamera = this.camera; this._cameraFields = cameraFields;
+    const cameraFields = this.camera ? cameraParameters(this.camera) : [];
+    if (!snapshotsEqual(cameraFields, this._cameraFields)) {
+      this._cameraFields = cameraFields;
       this._committedCamera = this.camera ? cameraSnapshot(this.camera) : undefined; this._cameraRevision++; changed = true;
     }
     const bvhSettings = engineSettingsKey(this, 'bvh');

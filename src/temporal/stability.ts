@@ -100,7 +100,7 @@ export class LightPath {
 }
 
 type Mesh = Scene['meshes'][number];
-type Pose = {geometry: Mesh['geometry']; version: number; transform: number[]; token: number};
+type Pose = {geometry: Mesh['geometry']; version: number; transform: number[]; token: number; instances: Mesh['instanceData']};
 
 // A new token marks a continuous stationary interval. Returning to a former
 // position must not reconnect a moving surface to its old history.
@@ -110,12 +110,19 @@ export class StationarySurfaces {
   capture(meshes: Scene['meshes']) {
     const entries: [number, number][] = [];
     for (const mesh of meshes) {
-      if (mesh.instanceData || !mesh.visible) continue;
+      if (!mesh.visible) continue;
       const pose = this.poses.get(mesh);
-      const {geometry, transform} = mesh;
+      const {geometry, transform, instanceData: batch} = mesh;
+      // One stationary interval per batch. Snapshot the counters, since
+      // InstancedMesh exposes a live view and can edit either array in place.
+      const old = pose?.instances;
       const moved = pose && (geometry !== pose.geometry || geometry.version !== pose.version ||
+        old?.count !== batch?.count || old?.transforms !== batch?.transforms || old?.colors !== batch?.colors ||
+        old?.transformsVersion !== batch?.transformsVersion || old?.colorsVersion !== batch?.colorsVersion ||
         pose.transform.some((v, k) => v !== transform[k]));
-      if (!pose || moved) this.poses.set(mesh, {geometry, transform: Array.from(transform), version: geometry.version, token: ++this.token});
+      if (!pose || moved) this.poses.set(mesh, {geometry, transform: Array.from(transform), version: geometry.version,
+        instances: batch && {count: batch.count, transforms: batch.transforms, colors: batch.colors,
+          transformsVersion: batch.transformsVersion, colorsVersion: batch.colorsVersion}, token: ++this.token});
       if (!moved) entries.push([mesh.aovId, this.poses.get(mesh)!.token]);
     }
     return entries.sort((a, b) => a[0] - b[0]);
@@ -134,6 +141,14 @@ export function stabilityCamera(projection: ArrayLike<number>, view: Float32Arra
   const inverse = mat4.invert(new Float64Array(16), matrix);
   if (!inverse) throw new Error('Stabilization requires an invertible camera.');
   return {matrix, inverse, perspective: projection[11] !== 0};
+}
+
+// Keep a quarter of the history through 32–64 spp. At 64 spp a full
+// cutoff still increased both edge error and temporal variation.
+export function edgeHistoryWeight(samples: number) {
+  const stops = Math.log2(samples / 4);
+  const fade = stops <= 3 ? stops : Math.max(3, stops - 1);
+  return Math.max(0, Math.min(1, 1 - .25 * fade));
 }
 
 export const stabilitySlots = (radius: number) => radius * 2 + 1;
