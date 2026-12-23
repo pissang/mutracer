@@ -1,5 +1,5 @@
 import {shadowBudget} from './chunks/transparentShadow.wgsl.js';
-import {activeCoordinates} from '../activeTiles.js';
+import {activeCoordinates} from './activeCoordinates.wgsl.js';
 import {pairedGuidesWgsl} from './chunks/pairedGuides.wgsl.js';
 import * as tail from './chunks/continuation.wgsl.js';
 import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
