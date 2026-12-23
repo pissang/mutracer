@@ -26,7 +26,11 @@ const cases = [
   {name: 'rough solid glass', thin: false, roughness: .35, behind: true, transmitted: true, distance: .3},
   {name: 'dark mirror metal behind glass', thin: true, roughness: .04, behind: true, transmitted: true, darkMirror: true},
   {name: 'scattering glass', thin: false, roughness: .04, behind: true, transmitted: false, scattering: true},
-  {name: 'background miss', thin: true, roughness: .04, behind: false, transmitted: false}
+  {name: 'background miss', thin: true, roughness: .04, behind: false, transmitted: false},
+  // A second visibility contribution or an extra random draw changes the raw
+  // lighting even if the two guide directions still reach the right receivers.
+  {name: 'lit glass with random sampling', thin: true, roughness: .15, behind: true, transmitted: true,
+    distance: .2, lit: true}
 ];
 
 function centerRGB(data: Float32Array): number[] {
@@ -131,12 +135,14 @@ async function checkPairs(engine: Engine, failures: string[]) {
   const red = card(8, new OpenPBRMaterial({baseColor: [1, 0, 0], doubleSided: true}));
   const blue = card(-1, new OpenPBRMaterial({baseColor: [0, 0, 1]}));
   const catcher = card(3, new OpenPBRMaterial({shadowCatcher: true, doubleSided: true}));
+  const cutout = card(4, new OpenPBRMaterial({alphaMode: 'mask', opacity: 0, alphaCutoff: .5, doubleSided: true}));
   // Index-matched boundaries consume guide depth without changing direction.
   const layers = Array.from({length: 5}, (_, i) => card(3 + i, new OpenPBRMaterial({
     transmissionWeight: 1, specularIor: 1, specularRoughness: 0, doubleSided: true
   })));
   const tests = [
     {name: 'thin pair', thin: true},
+    {name: 'reflection through a masked surface', thin: true, masked: true},
     {name: 'solid entrance', thin: false},
     {name: 'deferred receiver behind glass', thin: true, layered: true},
     {name: 'tinted thin pair', thin: true, tint: .25},
@@ -160,7 +166,8 @@ async function checkPairs(engine: Engine, failures: string[]) {
         thinWalled: test.thin, transmissionColor: test.tint ? [test.tint, test.tint, test.tint] : [1, 1, 1]
       }));
       const receiver = test.layered ? layeredReceiver(blue.materials[0]) : blue;
-      engine.scene = {meshes: [glass, receiver, ...test.miss ? [] : [test.catcher ? catcher : red], ...layers.slice(0, test.layers ?? 0)],
+      engine.scene = {meshes: [glass, receiver, ...test.masked ? [cutout] : [],
+        ...test.miss ? [] : [test.catcher ? catcher : red], ...layers.slice(0, test.layers ?? 0)],
         lights: [], background: [0, 0, 0, 1]};
       engine.update();
       if (test.offline) {
@@ -205,12 +212,16 @@ async function capture() {
     baseColor: [...color], specularRoughness: .55, emissionColor: [...color], emissionLuminance: .6
   }));
   const mirror = new Mesh(plane, new OpenPBRMaterial({baseColor: [...darkMetal], baseMetalness: 1, specularRoughness: .1}));
+  const light = new SphereLight({intensity: 5, radius: .4});
+  light.position = [.9, .2, 1.5];
   const failures: string[] = [];
   const results = [];
   try {
     const info = await engine.init();
     if (backend === 'webgpu') await checkSobolStream(engine, render, failures);
     for (const test of cases) {
+      if (test.lit && backend !== 'webgpu') continue;
+      render.samplingPattern = test.lit ? 'random' : 'sobol';
       const receiverScale = test.receiverScale ?? 1;
       const target = test.darkMirror ? mirror : receiver;
       mat4.fromYRotation(target.transform, Math.PI / 6);
@@ -221,7 +232,7 @@ async function capture() {
         ...test.scattering && {transmissionColor: [.8, .8, .8], transmissionDepth: .1, transmissionScatter: [.5, .5, .5]}
       }));
       if (!test.thin) glass.transform[10] = .15;
-      engine.scene = {meshes: test.behind ? [glass, target] : [glass], lights: [], background: [.1, .1, .1, 1]};
+      engine.scene = {meshes: test.behind ? [glass, target] : [glass], lights: test.lit ? [light] : [], background: [.1, .1, .1, 1]};
       engine.update();
       const captureGuides = async () => {
         await render.converge({samples, sampleSequenceOffset: 0});

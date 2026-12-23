@@ -31,3 +31,17 @@ export function normalizeProbabilitiesWgsl(paired: boolean) {
     }
 }`;
 }
+
+// Index-matched solid boundaries continue straight through. The microfacet
+// half vector is undefined here, including on a guide-only continuation.
+export function nullBoundaryTest(prepared: string, indent: string) {
+  return `!${prepared}.material.thinWalled &
+${indent}(abs(${prepared}.material.relativeIor - 1.0) <= 1e-6) &
+${indent}(${prepared}.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6)`;
+}
+
+export function nullBoundaryCosine(hasCoatNormals: boolean, direction: string) {
+  return hasCoatNormals
+    ? `select(-prepared.viewLocal.z, dot(prepared.coatBasis.normal, ${direction}), prepared.material.coatNormalEnabled)`
+    : '-prepared.viewLocal.z';
+}

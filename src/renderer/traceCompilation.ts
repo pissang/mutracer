@@ -1,0 +1,87 @@
+import {GraphCompileCalibration, GraphCompileClock, graphCompilerBackend} from './shaderCompilePolicy.js';
+import type {ShaderCompilationDiagnostics} from './RenderingPipeline.js';
+import type {WGPUShaderCache} from './WGPUShaderCache.js';
+
+/**
+ * WebGPU errors are Web IDL objects and are not required to inherit from the
+ * JavaScript Error class. In particular, GPUValidationError exposes a useful
+ * `message` while String(error) may only return "[object GPUValidationError]".
+ */
+export function getWebGPUErrorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (error && typeof error === 'object' && 'message' in error) {
+    const message = (error as { message?: unknown }).message;
+    if (typeof message === 'string' && message.length > 0) return message;
+  }
+  return String(error);
+}
+
+export function joinWebGPUErrors(...errors: unknown[]) {
+  return [
+    ...new Set(
+      errors
+        .filter((error) => error != null)
+        .map(getWebGPUErrorMessage)
+        .filter(Boolean)
+    )
+  ].join('\n');
+}
+
+export function isWebGPUPipelineSpecializationFailure(...errors: unknown[]) {
+  return errors.some((error) =>
+    /(?:compute )?library failed creation/i.test(
+      getWebGPUErrorMessage(error)
+    )
+  );
+}
+
+// Compile speed and compile overlap are properties of the device, shared by its passes.
+const deviceCompileProfiles = new WeakMap<GPUDevice, {calibration: GraphCompileCalibration; clock: GraphCompileClock}>();
+export function deviceCompileProfile(device: GPUDevice) {
+  let profile = deviceCompileProfiles.get(device);
+  if (!profile) deviceCompileProfiles.set(device, profile = {calibration: new GraphCompileCalibration(graphCompilerBackend()), clock: new GraphCompileClock()});
+  return profile;
+}
+
+export function shaderCompilationNow() {
+  return typeof performance === 'undefined' ? Date.now() : performance.now();
+}
+
+export function traceDiagnostics(split: boolean): ShaderCompilationDiagnostics {
+  const stages = [['Ray Trace', 'main']];
+  if (split) stages.push(['Paired Guide', 'pairedGuide']);
+  return {
+    status: 'compiling', sourceBytes: 0, sourceLines: 0, pipelineCount: stages.length,
+    completedPipelineCount: 0, sourceGenerationTimeMs: 0, moduleCreationTimeMs: 0,
+    modules: [], maximumConcurrentPipelineCount: stages.length, peakConcurrentPipelineCount: 0,
+    pipelines: stages.map(([label, entryPoint]) => ({label, entryPoint, firstFrameRequired: true, status: 'compiling'}))
+  };
+}
+
+// Submit both requests synchronously in the validation scope. Only the slowest
+// entry point gates the first dispatch. Keep using the same module and layout.
+export function requestTracePipelines(cache: WGPUShaderCache, layout: GPUPipelineLayout, compute: GPUProgrammableStage,
+  diagnostics: ShaderCompilationDiagnostics, start: number) {
+  return Promise.all(diagnostics.pipelines.map(async (stage, i) => {
+    const started = i ? shaderCompilationNow() - start : 0;
+    stage.startedAtMs = started;
+    stage.concurrentCompilationCount = i + 1;
+    diagnostics.peakConcurrentPipelineCount = i + 1;
+    try {
+      const pipeline = await cache.createComputePipelineAsync({
+        label: stage.label, layout, compute: {...compute, entryPoint: stage.entryPoint}
+      });
+      stage.status = 'ready';
+      diagnostics.completedPipelineCount++;
+      return pipeline;
+    } catch (e) {
+      stage.error = getWebGPUErrorMessage(e);
+      stage.status = 'failed';
+      throw e;
+    } finally {
+      stage.endedAtMs = shaderCompilationNow() - start;
+      stage.durationMs = stage.endedAtMs - started;
+    }
+  }));
+}

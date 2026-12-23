@@ -18,7 +18,7 @@
 
 import { OPENPBR_METAL_ENERGY_LUT_ROW, OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW } from '../../decodeOpenPbrEnergyLut.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
-import {filmWavelengthsWgsl, LOBE_INDICES, normalizeProbabilitiesWgsl} from './openPbrLobes.wgsl.js';
+import {filmWavelengthsWgsl, LOBE_INDICES, normalizeProbabilitiesWgsl, nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
 
 export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}, radianceOutputs = false, pairGuides = false) {
   // Preserve the existing member position: bit 0 is texture/rotation; bit 1 is MaterialX.
@@ -1688,15 +1688,13 @@ fn openpbr_sample_prepared(
     // half vector normalizes light + eta * view, which is zero for straight
     // transmission. Resolve the physically null boundary as a discrete,
     // unit-throughput continuation instead of losing the path to NaNs.
-    if (!prepared.material.thinWalled &
-        (abs(prepared.material.relativeIor - 1.0) <= 1e-6) &
-        (prepared.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6)) {
+    if (${nullBoundaryTest('prepared', '        ')}) {
         *lightDirection = openpbr_to_world(
             prepared.basis,
             -prepared.viewLocal
         );
         let nullBoundaryTint = openpbr_transmission_tint(prepared.material)
-            * openpbr_coat_base_scale(prepared, ${hasCoatNormals ? 'select(-prepared.viewLocal.z, dot(prepared.coatBasis.normal, *lightDirection), prepared.material.coatNormalEnabled)' : '-prepared.viewLocal.z'});
+            * openpbr_coat_base_scale(prepared, ${nullBoundaryCosine(hasCoatNormals, '*lightDirection')});
         *pdf = 1.0;
         *marginalPdf = 1.0;
         *fullResponse = nullBoundaryTint;

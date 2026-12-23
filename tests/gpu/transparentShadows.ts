@@ -1,4 +1,5 @@
 import {mat4} from 'gl-matrix';
+import {parseMaterialX} from '../../src/materialx.js';
 import {DirectionalLight, Engine, EnvironmentLight, Mesh, OpenPBRMaterial, RectLight, Render, SphereLight, Texture, createPlaneGeometry} from '../../src/main.js';
 
 // The camera at z=2 sees the diffuse receiver. Only light paths see the panes.
@@ -184,6 +185,28 @@ export async function checkTransparentShadows(engine: Engine, failures: string[]
     });
     await checkDirect('thin film', film);
     clear.thinFilmWeight = 0;
+    // A live graph can override otherwise eligible sheet parameters. Editing
+    // and removing it must switch the same material back to direct transmission.
+    const {graph} = parseMaterialX(`<materialx version="1.39">
+      <noise2d name="Grain" type="float">
+        <input name="amplitude" type="float" value="0.03"/>
+        <input name="pivot" type="float" value="0.1"/>
+      </noise2d>
+      <open_pbr_surface name="Panel" type="surfaceshader">
+        <input name="specular_roughness" type="float" nodename="Grain"/>
+      </open_pbr_surface>
+      <surfacematerial name="Window" type="material">
+        <input name="surfaceshader" type="surfaceshader" nodename="Panel"/>
+      </surfacematerial>
+    </materialx>`);
+    if (!graph) throw new Error('Expected a MaterialX roughness graph');
+    clear.graph = graph;
+    const frosted = await capture(shallow, first);
+    graph.setInput('Grain', 'pivot', {type: 'float', value: .38});
+    const edited = await capture(shallow, first);
+    if (edited.every((v, i) => v === frosted[i])) failures.push('MaterialX roughness edit left the pane unchanged');
+    clear.graph = undefined;
+    await checkDirect('clear glass after removing MaterialX', 12 / 13);
     clear.geometryThinWalled = false;
     await checkFallback('solid fallback');
   } finally {

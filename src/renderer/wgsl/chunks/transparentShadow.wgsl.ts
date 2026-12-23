@@ -1,3 +1,4 @@
+import {packedPaneThreshold, paneConditionsWgsl} from '../../straightPane.js';
 import {filmWavelengthsWgsl} from './openPbrLobes.wgsl.js';
 import {simpleTextureSample} from '../../materialTextureSlots.js';
 
@@ -7,7 +8,7 @@ export const shadowBudget = /* wgsl */ `shadowLimits = vec2i(eventLimit - event 
       select(eventLimit, bounceLimit - depth, isNotTransparent));
     `;
 
-export const transparentShadowWgsl = /* wgsl */ `
+export const transparentShadowWgsl = (packed: boolean) => /* wgsl */ `
 // Straight transmission skips roulette only at the current vertex.
 var<private> passedStraightPane: bool;
 var<private> shadowLimits: vec2i;
@@ -51,28 +52,15 @@ fn isStraightPane(id: i32) -> bool {
   if (SPECTRAL || rtUniform.lightWeightTotal <= 0.0) {
     return false;
   }
-  if (materialsBuffer[id].thin <= 0.5 || materialsBuffer[id].transmission <= 0.0 ||
+  if (${packed ? `materialsBuffer[id].thin < ${packedPaneThreshold}` : 'materialsBuffer[id].thin <= 0.5 || materialsBuffer[id].transmission <= 0.0'} ||
       materialsBuffer[id].roughness > 0.01) { return false; }
   let m = materialsBuffer[id];
   // A smooth coat on a fully transmitting substrate has no diffuse
   // darkening term. Other coated mixtures need the full layered BSDF.
   if (HAS_COAT && m.coatWeight > 0.0 && (m.coatRoughness > ROUGHNESS_MIN ||
       m.transmission != 1.0 || m.transmissionMapIndex >= 0.0)) { return false; }
-  // A graph, normal map or projected texture can change the local response.
-  return m._padding1 == 0.0 && m.anisotropyMapIndex < 0.0 && m.anisotropy == 0.0 &&
-      i32(m.matType) == STANDARD && m.ior >= 1.0 && m.doubleSided > 0.5 &&
-      smoothSheet(m.roughness, m.ior) && m.transmission <= 1.0 &&
-      m.alpha == 1.0 && m.metallic == 0.0 && m.bevel == 0.0 && m.dispersion == 0.0 &&
-      m.specularWeight == 1.0 && all(m.specularColor == vec3f(1)) &&
-      m.fuzzWeight == 0.0 && m.thinFilmMapIndex < 0.0 &&
-      m.subsurfaceWeight == 0.0 && all(m.emission == vec3f(0)) &&
-      all(m.mediumExtinction == vec3f(0)) && all(m.mediumScattering == vec3f(0)) &&
-      m.normalMapIndex < 0.0 && (m.transmissionMapIndex < 0.0 || m.uvProjection == 0.0) &&
-      m.diffuseMapIndex < 0.0 && m.coatNormalMapIndex < 0.0 && m.coatRoughnessMapIndex < 0.0 &&
-      m.alphaMapIndex < 0.0 && m.mrtMapIndex < 0.0 && m.emissiveMapIndex < 0.0 &&
-      m.metalnessMapIndex < 0.0 && m.specularWeightMapIndex < 0.0 &&
-      m.specularColorMapIndex < 0.0 && m.coatWeightMapIndex < 0.0 &&
-      m.displacementMapIndex < 0.0 && m.roughnessMapIndex < 0.0;
+  return ${packed ? '' : `${paneConditionsWgsl()} &&
+      `}smoothSheet(m.roughness, m.ior);
 }
 
 // Use the material sampler's UV set, transform and channel on visibility rays.

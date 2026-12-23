@@ -28,6 +28,7 @@ export interface WGPUShaderFeatures {
   transmissionDenoisingGuides?: boolean;
   /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
   pairedTransmissionGuides?: boolean;
+  splitGuide?: boolean;
   centerMaterialAov?: boolean;
   radianceOutputs?: boolean;
   radianceCache?: boolean;
@@ -42,6 +43,8 @@ export interface WGPUShaderFeatures {
   analyticLightStorage?: boolean;
   /** Sample direct lighting through smooth thin glass. Default false. */
   transparentShadows?: boolean;
+  /** Material uploads include the WebGPU straight-pane flag. Default false. */
+  packedPaneFlags?: boolean;
   /** Enable browser offline sampling controls. Default false. */
   offlineSampling?: boolean;
   /** Browser emissive records include an instance slot. Default false. */

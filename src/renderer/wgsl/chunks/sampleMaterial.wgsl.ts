@@ -1,10 +1,11 @@
+import {nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
 import {transparentShadowWgsl} from './transparentShadow.wgsl.js';
 import type {VolumeMode} from './volume.wgsl.js';
 import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false, packedPaneFlags = false) {
   const hasVolumes = volumeMode !== undefined;
   const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
@@ -16,18 +17,15 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   const state = queryState(queryPoints, 'MaterialQueryState', 'materialQueryState', continuation, queryPoints);
   const {originalFace, ndv1, ffnormal, mediumSampled} = state.refs;
   const prepared = earlyScattering ? 'prepared' : state.refs.prepared;
-  const discrete = `!${prepared}.material.thinWalled &
-      (abs(${prepared}.material.relativeIor - 1.0) <= 1e-6) &
-      (${prepared}.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6)`;
+  const discrete = nullBoundaryTest(prepared, '      ');
   const guideParam = pairGuides ? ', guides: ptr<function, RayTraceAuxiliary>' : '';
-  const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''}${pairGuides ? ', &guideDraw, &guideLobe' : ''})`;
+  const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''}${pairGuides ? ', (*path).fromEye & (*guides).pair.eligible, &guide' : ''})`;
   // Trace the missing guide outside the light candidate loop, before
-  // early editing queries release the prepared BSDF. Rejected, discrete and
-  // multiple-scattering draws leave guideLobe at zero, outside the pair.
-  const pairedScatter = pairGuides ? /* wgsl */ `  var guideDraw: vec3f; var guideLobe: u32;
+  // early editing queries release the prepared BSDF.
+  const pairedScatter = pairGuides ? /* wgsl */ `  var guide: GuideStart;
   let scattered = ${scatter};
-  if ((*path).fromEye & (*guides).pair.eligible) {
-    sampleMissingGuide(si, (*path).ray.o, ${prepared}, guideDraw, guideLobe, scattered, guides);
+  if (guide.valid) {
+    sampleMissingGuide(si, (*path).ray.o, ${prepared}, guide, guides);
   }
 ` : '';
   const visibility = transparentShadows ? /* wgsl */ `      if (valid) {
@@ -40,7 +38,7 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
         selected.contribution *= attenuation;${radianceOutputs ? '\n        selected.radianceSpecular *= attenuation;' : ''}
       }
       if (valid) {` : /* wgsl */ `      if (valid && !intersectSceneShadow(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex)) {`;
-  return state.declarations + (transparentShadows ? transparentShadowWgsl : '') + /* wgsl */ `
+  return state.declarations + (transparentShadows ? transparentShadowWgsl(packedPaneFlags) : '') + /* wgsl */ `
 
 struct ShadowRayWork {
   ray: Ray,
@@ -205,7 +203,7 @@ fn sampleScattering(
   prepared: OpenPbrPreparedBsdf,
   path: ptr<function, Path>,
   ffnormal: vec3f,
-  isSurface: bool${queryPoints ? ', resume: bool' : ''}${pairGuides ? ', guideDraw: ptr<function, vec3f>, guideLobe: ptr<function, u32>' : ''}
+  isSurface: bool${queryPoints ? ', resume: bool' : ''}${pairGuides ? ', pairEligible: bool, guide: ptr<function, GuideStart>' : ''}
 ) -> ScatteringWork {
   let candidateCount = neeCandidateCount();
   var selected: ShadowRayWork;${transparentShadows ? '\n  var selectedMesh = false;' : ''}
@@ -213,21 +211,25 @@ fn sampleScattering(
   var selectedTarget = 0.0;
   var scalarWeightSum = 0.0;
   var result: ScatteringWork;
-  // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
-  // Both proposals use one BSDF evaluation call site, avoiding a second inlined
+${pairGuides ? `  var matRnd: vec3f;
+  var guideLobe: u32;
+  // One optional event after the continuation evaluates the complementary
+  // camera lobe without repeating visibility or drawing another random sample.
+` : `  // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
+`}  // Both proposals use one BSDF evaluation call site, avoiding a second inlined
   // optical graph.${earlyScattering ? ` Structured BSDF/phase dimensions are independent of
   // traversal's hashed samples, so the continuation can finish before visibility.
   // Only its result survives the query; NEE is still accumulated on return.` : ` Keep all random draws and visibility queries in their
   // original order, including the short-circuit reservoir replacement draw.`}
-  for (var event = ${queryPoints && !earlyScattering ? 'select(0u, candidateCount, resume)' : '0u'}; event <= candidateCount; event++) {
-    let continuation = event == candidateCount;
+  for (var event = ${queryPoints && !earlyScattering ? 'select(0u, candidateCount, resume)' : '0u'}; event <= candidateCount${pairGuides ? ' + 1u' : ''}; event++) {
+    let continuation = event ${pairGuides ? '>=' : '=='} candidateCount;
     var lightSample: LightSampleRec;
     var lightDir: vec3f;
     var scatteringPdf = 0.0;
     var response = vec3f(0.0);
 ${radianceOutputs ? `    var responseSpecular = vec3f(0.0);
 ` : ''}    var discrete = false;
-    if (continuation) {
+    if (${pairGuides ? 'event == candidateCount' : 'continuation'}) {
       var candidateUCW = 1.0;
       var valid = selected.valid;
       if (candidateCount > 1u) {
@@ -265,14 +267,14 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
           dot(result.direction, -(*path).ray.d), (*si).mediumAnisotropy);
         return result;
       }
-      let matRnd = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
-      discrete = !prepared.material.thinWalled &
-        (abs(prepared.material.relativeIor - 1.0) <= 1e-6) &
-        (prepared.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6);
+      ${pairGuides ? '' : 'let '}matRnd = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
+${pairGuides ? `    }
+    if (continuation) {
+` : ''}      discrete = ${nullBoundaryTest('prepared', '        ')};
       if (discrete) {
         lightDir = openpbr_to_world(prepared.basis, -prepared.viewLocal);
         response = openpbr_transmission_tint(prepared.material) * openpbr_coat_base_scale(prepared,
-          ${hasCoatNormals ? 'select(-prepared.viewLocal.z, dot(prepared.coatBasis.normal, lightDir), prepared.material.coatNormalEnabled)' : '-prepared.viewLocal.z'});
+          ${nullBoundaryCosine(hasCoatNormals, 'lightDir')});
         scatteringPdf = 1.0;
         result.transmission = true;
       } else {
@@ -282,8 +284,15 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
         var transmission = false;${pairGuides ? ' var sampledMs: bool;' : ''}
         if (!openpbr_sample_direction(prepared, matRnd, &lightDir, &transmission,
             &roughness, &specular, &diffuse, &lobe${pairGuides ? ', &sampledMs' : ''})) { return result; }
-        result.transmission = transmission;
-${pairGuides ? '        *guideDraw = matRnd; *guideLobe = select(lobe, 0u, sampledMs);\n' : ''}      }
+${pairGuides ? /* wgsl */ `        if (event > candidateCount) {
+          if (transmission == result.transmission ||
+              lobe != select(u32(OPENPBR_LOBE_SPECULAR), u32(OPENPBR_LOBE_TRANSMISSION), transmission)) { return result; }
+          (*guide).transmit = transmission;
+        } else {
+          result.transmission = transmission;
+          guideLobe = select(lobe, 0u, sampledMs);
+        }
+` : '        result.transmission = transmission;\n'}      }
     } else {
       let lightRnd = ${sharedGraphEmission ? 'mx_nee_random(event)' : 'vec3f(sample2D(lightDim(event, 1u)), sample1D(lightDim(event, 0u)))'};
       sampleLightForNEECandidate((*si).position, lightRnd, event, candidateCount, &lightSample);
@@ -307,8 +316,17 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
       }
     }
     if (continuation) {
-      result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
+${pairGuides ? /* wgsl */ `      if (event > candidateCount) {
+        (*guide).direction = lightDir;
+        (*guide).valid = validGuideSample(lightDir, scatteringPdf, response);
+        return result;
+      }
+` : ''}      result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
 ${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
+` : ''}${pairGuides ? /* wgsl */ `      if (pairEligible && !discrete) {
+        matRnd.z = complementaryLobeDraw(prepared, matRnd, guideLobe, result);
+        if (matRnd.z >= 0.0) { continue; }
+      }
 ` : ''}      return result;
     }
     var candidate: ShadowRayWork;

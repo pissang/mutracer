@@ -1,3 +1,4 @@
+import {GUIDE_OFFSET_BINDING} from './guideTiles.js';
 import type {WGPUShaderCache} from './WGPUShaderCache.js';
 import {bindlessBindGroupLayouts} from './wgpuBindlessSource.js';
 import {rayTraceBindGroupLayouts} from './sceneLayoutSchema.js';
@@ -8,7 +9,7 @@ import {CONTINUATION_BINDING} from './volumeContinuation.js';
 /** Storage buffers per compute stage that the trace pass needs with reflection capture. */
 export function reflectionCaptureStorageBuffers(bindless: boolean) { return bindless ? 11 : 10; }
 
-export function tracePipelineLayout(cache: WGPUShaderCache, continuation: boolean, bindless: boolean, photonMapping: boolean, captureReflections: boolean, radianceCache: boolean) {
+export function tracePipelineLayout(cache: WGPUShaderCache, continuation: boolean, bindless: boolean, photonMapping: boolean, captureReflections: boolean, radianceCache: boolean, guide = false) {
   const descriptor = {
     label: 'Ray Trace Pipeline Layout',
     bindGroupLayouts: (bindless ? bindlessBindGroupLayouts() : rayTraceBindGroupLayouts()).map(
@@ -31,7 +32,12 @@ export function tracePipelineLayout(cache: WGPUShaderCache, continuation: boolea
               }))
             ]
           };
-        if (continuation && index === 3) {
+        if (guide && index === 3) {
+          layout = {...layout, entries: [...layout.entries, {
+            binding: GUIDE_OFFSET_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'uniform'}
+          }]};
+        }
+        if ((continuation || (guide && !captureReflections)) && index === 3) {
           layout = {...layout, entries: [...layout.entries, {
             binding: CONTINUATION_BINDING, visibility: GPUShaderStage.COMPUTE, buffer: {type: 'storage'}
           }]};

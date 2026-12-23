@@ -1,6 +1,6 @@
 import {shadowBudget} from './chunks/transparentShadow.wgsl.js';
 import {activeCoordinates} from './activeCoordinates.wgsl.js';
-import {pairedGuidesWgsl} from './chunks/pairedGuides.wgsl.js';
+import {pairedGuidesWgsl, accumulateGuide, accumulateReflection, guideEntry} from './chunks/pairedGuides.wgsl.js';
 import * as tail from './chunks/continuation.wgsl.js';
 import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
 import {previewJitterWGSL} from '../previewJitter.js';
@@ -71,6 +71,7 @@ export interface RayTraceShaderOptions {
   transmissionDenoisingGuides?: boolean;
   /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
   pairedTransmissionGuides?: boolean;
+  splitGuide?: boolean;
   centerMaterialAov?: boolean;
   /** Add path-radiance split writes to the beauty invocation. Default false. */
   radianceOutputs?: boolean;
@@ -85,7 +86,7 @@ export interface RayTraceShaderOptions {
   rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native. */
   analyticLightStorage?: boolean;
-  transparentShadows?: boolean; offlineSampling?: boolean;
+  transparentShadows?: boolean; packedPaneFlags?: boolean; offlineSampling?: boolean;
   /** Browser light records carry a GPU instance slot. Default false. */
   emissiveInstanceIndices?: boolean;
   compactVertices?: boolean;
@@ -167,6 +168,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
   const pairGuides = !!options.pairedTransmissionGuides && !!options.transmissionDenoisingGuides &&
     !hasVolumes && spectral !== true && hasTransmission;
+  const splitGuide = !!options.splitGuide && pairGuides;
   const transparentShadows = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && !cache && spectral !== true;
   const guideArg = pairGuides ? ', outAux' : '';
@@ -311,14 +313,14 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, transparentShadows)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, transparentShadows, options.packedPaneFlags)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
 ${continuation ? tail.declarations(continuation) + '\n' : ''}@group(3) @binding(0) var<storage, read_write> outColor: array<vec4f>;
 @group(3) @binding(1) var<storage, read_write> outNormal: array<vec4f>;
 @group(3) @binding(2) var<storage, read_write> outAlbedo: array<vec4f>;
-${radianceOutputs ? '@group(3) @binding(14) var<storage, read_write> outRadiance: array<vec4f>;\n' : ''}
+${radianceOutputs && splitGuide ? '@group(3) @binding(14) var<storage, read_write> outRadiance: array<vec4u>;\n' : radianceOutputs ? '@group(3) @binding(14) var<storage, read_write> outRadiance: array<vec4f>;\n' : ''}
 ${shadowCatcherAccumulationWGSL}
 @group(3) @binding(3) var<storage, read_write> outShadowCatcher: array<ShadowCatcherAccumulation>;
 
@@ -343,7 +345,7 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
   outShadowCatcher[pixelIndex].moments += vec4f(value, value * value, 0.0, 0.0);
 }
 
-${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals) : ''}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs) : ''}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -1143,8 +1145,8 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = accumulatedSpecu
 }
 `}
 
-${lensSamplingWgsl}${options.previewJitter ? previewJitterWGSL : ''}${options.samplingEntry ?? `@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
-fn main(@builtin(global_invocation_id) globalId: vec3u)`} {
+${lensSamplingWgsl}${options.previewJitter ? previewJitterWGSL : ''}${options.samplingEntry ? options.samplingEntry + ' {' : `@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
+fn main(${guideEntry(workgroupSize, splitGuide)}`}
   let outputSize = rtUniform.outputSize;
   let scaleOffset = rtUniform.scaleOffset;
   var jitter = rtUniform.jitter;
@@ -1156,7 +1158,7 @@ ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
     return;
   }
   let idx = coord.x + coord.y * u32(outputSize.x);
-
+${splitGuide ? '  clearTask(slotId); deferGuide = false;' : ''}
   if (
     rtUniform.adaptiveSampling ${options.offlineSampling ? '== 1' : '!= 0'} &&
     outNormal[idx].a >= textureLoad(
@@ -1250,17 +1252,9 @@ ${radianceOutputs ? '  let unclampedColor = liAndAlpha.rgb;\n' : ''}  if (rtUnif
       outShadowCatcher[idx].mask.g += liAndAlpha.a;
     }
     outColor[idx] += liAndAlpha;
-    outAlbedo[idx] += vec4f(outAux.albedo, select(1.0, 0.0, outAux.isBlank));
-    accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal);
-    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
+${accumulateGuide(splitGuide)}    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
   }
-${radianceOutputs ? `  if (!outAux.isShadowCatcher) {
-    // Apply the same per-channel sample clamp as beauty.
-    let denominator = select(vec3f(1.0), unclampedColor, abs(unclampedColor) > vec3f(1e-20));
-    let reflected = outAux.specularRadiance * (liAndAlpha.rgb / denominator);
-    outRadiance[idx] += vec4f(select(vec3f(0.0), reflected, all(abs(reflected) < vec3f(INF))), 0.0);
-  }
-` : ''}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
+${accumulateReflection(radianceOutputs, splitGuide)}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
   // Append the query and AOV entry points, then specialize scene feature flags.
   let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides));

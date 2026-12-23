@@ -1,3 +1,8 @@
+import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationFailure,
+  deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines} from './traceCompilation.js';
+export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
+import {samplingPatternCode} from './sampling.js';
+import {GuideTiles, guideBytes, canStoreGuides} from './guideTiles.js';
 import {tileDispatch, type AdaptiveTargets} from './activeTiles.js';
 import {LightHitTree} from './lightHitTree.js';
 import {jitteredProjection, PREVIEW_JITTER_BIT, type PreviewJitter} from './previewJitter.js';
@@ -7,13 +12,11 @@ import {RADIANCE_CACHE_BINDING, RADIANCE_CACHE_LIMIT_BINDING} from './wgsl/radia
 import type {RadianceCacheSettings} from '../Render.js';
 import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
-import {materialGraphConstants} from './materialGraph/lazy.js';
+import {packPaneFlags} from './straightPane.js';
 import {EDITING_MAP_CAPACITY, universalEditingConstants} from './wgpuEditingVariant.js';
 import type {GraphPlan} from './materialGraph/state.js';
-import {createMaterialGraphState, graphShaderKey, type GraphState} from './materialGraph/lazy.js';
-import {materialGraphShader} from './materialGraph/lazy.js';
-import {materialSurfaceAreas} from './materialGraph/lazy.js';
-import {GraphCompileCalibration, GraphCompileClock, graphCompilerBackend, nextGraphCompile, type GraphCompileRole as CompileRole} from './shaderCompilePolicy.js';
+import {createMaterialGraphState, graphShaderKey, materialGraphConstants, materialGraphShader, materialSurfaceAreas, type GraphState} from './materialGraph/lazy.js';
+import {graphCompilerBackend, nextGraphCompile, type GraphCompileRole as CompileRole} from './shaderCompilePolicy.js';
 import {invalidateInstanceTransformRanges, canSkipInstanceRefit} from './instanceTransformChanges.js';
 import {resolveSurfaceHit, type SurfaceHit} from './surfaceHit.js';
 import {compactVertexLayout, packCompactVertices, packTriangleMaterials} from './compactVertices.js';
@@ -101,7 +104,7 @@ import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
 import {
   lightShaderCapabilities,
   retainedShaderCapabilities,
-  ALL_MATERIAL_SHADER_CAPABILITIES,
+  ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES,
   LIGHT_SHADER_CAPABILITIES,
   type ShaderCapabilities
 } from './shaderCapabilities.js';
@@ -174,34 +177,9 @@ export interface WGPURayTraceTimingCapture {
   querySet: GPUQuerySet;
 }
 
-/**
- * WebGPU errors are Web IDL objects and are not required to inherit from the
- * JavaScript Error class. In particular, GPUValidationError exposes a useful
- * `message` while String(error) may only return "[object GPUValidationError]".
- */
-export function getWebGPUErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === 'string') return error;
-  if (error && typeof error === 'object' && 'message' in error) {
-    const message = (error as { message?: unknown }).message;
-    if (typeof message === 'string' && message.length > 0) return message;
-  }
-  return String(error);
-}
-
-function joinWebGPUErrors(...errors: unknown[]) {
-  return [
-    ...new Set(
-      errors
-        .filter((error) => error != null)
-        .map(getWebGPUErrorMessage)
-        .filter(Boolean)
-    )
-  ].join('\n');
-}
-
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 interface TraceVariant {
+  guidePipeline?: GPUComputePipeline;
   continuation?: VolumeContinuation;
   graphKey: string;
   graphRevision: number;
@@ -254,27 +232,7 @@ interface TraceRequest {
  * slots to compiles that render an edit correctly, which never wait behind them. */
 const EDIT_RESERVED_COMPILES = 1;
 const MAX_QUEUED_COMPILES = 4;
-// Compile speed and compile overlap are properties of the device, shared by its passes.
-const deviceCompileProfiles = new WeakMap<GPUDevice, {calibration: GraphCompileCalibration; clock: GraphCompileClock}>();
-function deviceCompileProfile(device: GPUDevice) {
-  let profile = deviceCompileProfiles.get(device);
-  if (!profile) deviceCompileProfiles.set(device, profile = {calibration: new GraphCompileCalibration(graphCompilerBackend()), clock: new GraphCompileClock()});
-  return profile;
-}
-
-function shaderCompilationNow() {
-  return typeof performance === 'undefined' ? Date.now() : performance.now();
-}
-
 export {shaderSourceFingerprint} from './wgpuShaderSource.js';
-
-export function isWebGPUPipelineSpecializationFailure(...errors: unknown[]) {
-  return errors.some((error) =>
-    /(?:compute )?library failed creation/i.test(
-      getWebGPUErrorMessage(error)
-    )
-  );
-}
 
 /** CPU-side views over the `RayTraceUniform` WGSL struct. */
 export { makeRayTraceUniform } from './wgpuSceneUniform.js';
@@ -362,7 +320,7 @@ class WGPURayTracePass {
   private _radianceCacheOption: RadianceCacheSettings = false;
   private _radianceCacheLimit?: GPUBuffer;
   private _radianceCacheLimitData?: Uint32Array;
-  private _targetOutputs = new Map<object, { buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; cache?: RadianceCacheTable; queue?: GPUBuffer }>();
+  private _targetOutputs = new Map<object, { guide?: GuideTiles; buffers: GPUBuffer[]; bindGroup?: GPUBindGroup; pipeline?: GPUComputePipeline; cache?: RadianceCacheTable; queue?: GPUBuffer }>();
 
   releaseTarget(target: object) {
     this._adaptiveByTarget?.get(target)?.dispose();
@@ -371,6 +329,7 @@ class WGPURayTracePass {
     if (this._activeTarget === target) this._radianceCache = undefined;
     const output = this._targetOutputs.get(target);
     if (!output) return;
+    for (const buffer of output.guide?.buffers ?? []) buffer.destroy();
     this._targetOutputs.delete(target);
     if (!this._targetOutputs.size) this._queues?.dispose();
     this._causticLight?.release(target);
@@ -385,6 +344,7 @@ class WGPURayTracePass {
   getTargetMemoryBytes(target: object) {
     return (
       (this._targetOutputs.get(target)?.buffers.reduce((sum, buffer) => sum + buffer.size, 0) ?? 0) +
+      (this._targetOutputs.get(target)?.guide?.buffers.reduce((n,b) => n + b.size, 0) ?? 0) +
       (target === this._activeTarget ? this._queues?.current?.bytes ?? 0 : 0) +
       (this._adaptiveByTarget?.get(target)?.bytes ?? 0) +
       (this._causticLight?.bytes(target) ?? 0) +
@@ -401,7 +361,7 @@ class WGPURayTracePass {
     [this._outColorBuffer, this._outNormalBuffer, this._outAlbedoBuffer, this._outShadowCatcherBuffer,
       this._outReflectedRadianceBuffer] =
       output?.buffers ?? [];
-    if (output?.bindGroup && output.pipeline === this._rayTracePipeline && output.queue === this._queues?.current?.buffer && this._rayTraceBindGroups) {
+    if (output?.bindGroup && output.pipeline === this._rayTracePipeline && output.queue === (this._activeVariant?.guidePipeline ? output.guide?.buffer : this._queues?.current?.buffer) && this._rayTraceBindGroups) {
       this._rayTraceBindGroups[this._bindless ? 2 : 3] = output.bindGroup;
       this._needsUpdateOutputBindGroup = false;
     } else {
@@ -1074,22 +1034,18 @@ class WGPURayTracePass {
     const causticGraphFlags = this._causticGraphFlags;
     const lightEmitter = lightTracing ? this._causticLight ??= new (getCausticsRuntime()!.WGPUCausticLightPass)(this._device) : undefined;
     const photonEmitter = photonMapping ? this._photonMap?.emission : undefined;
-    const pipelineDiagnostic: ShaderCompilationDiagnostics['pipelines'][number] = {
-      label: 'Ray Trace', entryPoint: 'main', firstFrameRequired: true, status: 'compiling',
-      startedAtMs: 0, concurrentCompilationCount: 1
-    };
     const continuation = shader.continuation && continuationMode(shader.continuation, this._device.limits, constants, WORKGROUP_SIZE,
       !!(bindless || captureReflections || radianceCache || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
+    const splitGuide = !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
+      !constants.HAS_VOLUMES && !constants.SPECTRAL && !continuation && !bindless && !radianceCache &&
+      !photonMapping && !lightTracing && !hasAlpha && !transport && constants.SAMPLING_PATTERN === samplingPatternCode('sobol') &&
+      canStoreGuides(this._device.limits) && this._device.limits.maxStorageBuffersPerShaderStage >= reflectionCaptureStorageBuffers(false);
     const variant: TraceVariant = {
       continuation,
       graphKey: graphShaderKey(shader.graphPlan), graphRevision: this.graphs.revision, baseSignature: shader.baseSignature,
       status: 'pending', capabilities: shader.capabilities, structureKey: shader.structureKey,
       settled: undefined!,
-      diagnostics: {
-        status: 'compiling', sourceBytes: 0, sourceLines: 0, pipelineCount: 1,
-        completedPipelineCount: 0, sourceGenerationTimeMs: 0, moduleCreationTimeMs: 0,
-        modules: [], pipelines: [{...pipelineDiagnostic}], maximumConcurrentPipelineCount: 1, peakConcurrentPipelineCount: 1
-      }
+      diagnostics: traceDiagnostics(splitGuide)
     };
     const device = this._device, groupIndices = bindless ? [0, 1] : [0, 1, 2];
     let startedAt = 0;
@@ -1111,7 +1067,7 @@ class WGPURayTracePass {
       };
       // Override values are not part of the WGSL unless they are baked, so a
       // quality edit can share the module that the driver has already parsed.
-      const moduleKey = JSON.stringify([graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
+      const moduleKey = JSON.stringify([splitGuide, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(radianceCache ? ['radiance-cache'] : [])]) + (continuation ?? '');
       let source = this._traceModules.get(moduleKey);
@@ -1119,7 +1075,7 @@ class WGPURayTracePass {
         let code = wgpuShaderSource(
           constants,
           {
-            materialHooks, continuation,
+            materialHooks, continuation, splitGuide,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
             emissiveInstanceIndices: true,
             hasDisplacement,
@@ -1145,7 +1101,7 @@ class WGPURayTracePass {
             unifiedEditingQueries,
             dynamicEnvironment: true,
             displayAovStorage: true,
-            analyticLightStorage: true, transparentShadows: true, offlineSampling: true,
+            analyticLightStorage: true, transparentShadows: true, packedPaneFlags: true, offlineSampling: true,
             ...(captureReflections ? {radianceOutputs: true} : {}),
             radianceCache, transmissionDenoisingGuides: true, pairedTransmissionGuides: true
           },
@@ -1170,7 +1126,7 @@ class WGPURayTracePass {
       if (captureReflections && device.limits.maxStorageBuffersPerShaderStage < reflectionCaptureStorageBuffers(!!bindless)) {
         throw new RangeError('Reflection motion exceeds the device storage-buffer binding limit.');
       }
-      const layout = tracePipelineLayout(this._shaderCache, !!continuation, !!bindless, photonMapping, captureReflections, !!radianceCache);
+      const layout = tracePipelineLayout(this._shaderCache, !!continuation, !!bindless, photonMapping, captureReflections, !!radianceCache, splitGuide);
       const pipelineConstants = !bake
         ? pipelineConstantsKeys.reduce(
             (obj, key) => {
@@ -1186,14 +1142,12 @@ class WGPURayTracePass {
       // await: frames presented meanwhile would be blamed on this pipeline.
       device.pushErrorScope('validation');
       const {clock} = deviceCompileProfile(device), timing = clock.start(shaderCompilationNow());
-      const request = this._shaderCache.createComputePipelineAsync({
-        label: 'Ray Trace', layout,
-        compute: {module, entryPoint: 'main', constants: pipelineConstants}
-      });
+      const request = requestTracePipelines(this._shaderCache, layout, {module, constants: pipelineConstants},
+        variant.diagnostics, startedAt);
       const scope = device.popErrorScope().catch(() => null);
       let pipeline: GPUComputePipeline;
       try {
-        pipeline = await request;
+        [pipeline, variant.guidePipeline] = await request;
         // Calibrates this device's compile speed (cache hits and queueing are detected there).
         const {ms, overlapMs} = clock.end(timing, shaderCompilationNow());
         this.graphs.observeCompile(shader.graphPlan, source.bytes, ms, overlapMs);
@@ -1228,9 +1182,7 @@ class WGPURayTracePass {
     const finishDiagnostics = (status: 'ready' | 'failed', error?: string) => {
       const totalTimeMs = shaderCompilationNow() - startedAt;
       Object.assign(variant.diagnostics, {
-        status, completedPipelineCount: status === 'ready' ? 1 : 0, error,
-        pipelines: [{...pipelineDiagnostic, status, error, endedAtMs: totalTimeMs, durationMs: totalTimeMs}],
-        pipelineCompilationTimeMs: totalTimeMs, totalTimeMs
+        status, error, pipelineCompilationTimeMs: totalTimeMs, totalTimeMs
       });
     };
     const run = () => compile().then(
@@ -1589,10 +1541,13 @@ class WGPURayTracePass {
     }
     const target = this._targetOutputs.get(this._activeTarget)!;
     const cache = this._radianceCache;
-    const queue = this._queues?.current?.buffer;
+    const guide = this._activeVariant?.guidePipeline
+      ? target.guide ??= new GuideTiles(_device, this._width, this._height, WORKGROUP_SIZE, !!this._outReflectedRadianceBuffer) : undefined;
+    const queue = guide?.buffer ?? this._queues?.current?.buffer;
+    const makeOutput = (d: GPUBindGroupDescriptor) => guide ? guide.bind(d) : _device.createBindGroup(d);
     const outputBindGroup =
       (target.queue === queue && target.pipeline === bindGroupPipeline && target.cache === cache && target.bindGroup) ||
-      _device.createBindGroup({
+      makeOutput({
         layout: bindGroupPipeline.getBindGroupLayout(this._bindless ? 2 : 3),
         entries: [
           ...(queue ? [{binding: CONTINUATION_BINDING, resource: {buffer: queue}}] : []),
@@ -1734,8 +1689,13 @@ class WGPURayTracePass {
     if (!this._rayTracePipeline || !this._rayTraceBindGroups) {
       throw new Error('WebGPU ray tracing pass was submitted before it was ready.');
     }
-    dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
-      this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this);
+    if (this._activeVariant?.guidePipeline) {
+      this._targetOutputs.get(this._activeTarget)!.guide!.dispatch(pass, this._rayTracePipeline,
+        this._activeVariant.guidePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight);
+    } else {
+      dispatchTrace(pass, this._rayTracePipeline, this._rayTraceBindGroups, dispatchWidth, dispatchHeight,
+        this._transport?.workgroupSize ?? WORKGROUP_SIZE, this._queues?.current, this);
+    }
     pass.end();
     if (updateCache) this._radianceCaches!.update(encoder, updateCache, querySet);
     if (this._lightTracing && this._causticLight) {
@@ -2764,7 +2724,9 @@ class WGPURayTracePass {
   }
 
   private _materialBufferArray() {
-    return packCausticGraphFlags(this._materialData!.getBufferArray(), this._preparedMeshData!.materials, this._graphTerminals);
+    const materials = this._preparedMeshData!.materials;
+    const buffer = packCausticGraphFlags(this._materialData!.getBufferArray(), materials, this._graphTerminals);
+    return packPaneFlags(buffer, materials.length);
   }
 
   private _updateMaterialData() {
@@ -3116,10 +3078,13 @@ class WGPURayTracePass {
     const buffers = [this._outColorBuffer, this._outNormalBuffer, this._outAlbedoBuffer, this._outShadowCatcherBuffer];
     if (this._outReflectedRadianceBuffer) previousBuffers.push(this._outReflectedRadianceBuffer);
     this._outReflectedRadianceBuffer = this._captureReflections ? this._device.createBuffer({
-      label: 'Reflected radiance accumulation', size: bufferSize,
+      // Reuse the radiance binding so reflection capture fits ten storage buffers.
+      label: 'Reflected radiance accumulation', size: bufferSize + (canStoreGuides(this._device.limits) ? guideBytes(width, height, WORKGROUP_SIZE) : 0),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC
     }) : undefined;
     if (this._outReflectedRadianceBuffer) buffers.push(this._outReflectedRadianceBuffer);
+    const oldGuide = this._targetOutputs.get(this._activeTarget)?.guide;
+    if (oldGuide) previousBuffers.push(...oldGuide.buffers);
     this._targetOutputs.set(this._activeTarget, {buffers});
     // A preview-resolution update can replace these buffers immediately after
     // an encoded ray-trace or output command was submitted. Retire every old
@@ -3191,7 +3156,7 @@ class WGPURayTracePass {
     this._shaderCache.clear();
     this._shaderCapabilities.clear();
     const buffers = new Set<GPUBuffer | undefined>([
-      ...Array.from(this._targetOutputs.values()).flatMap((target) => target.buffers),
+      ...Array.from(this._targetOutputs.values()).flatMap((target) => [...target.buffers, ...target.guide?.buffers ?? []]),
       this._mapInfoUniform,
       this._radianceCacheLimit,
       this._attrBuffers,
