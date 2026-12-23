@@ -14,6 +14,7 @@ fn intersectScene(ray: Ray, si: ptr<function, SurfaceInteraction>, bounces: i32,
 fn intersectSceneShadow(ray: Ray, lightDistance: f32, currTriangleIndex: i32,currInstanceIndex:i32) -> bool { return false; }
 fn intersectSceneBevel(ray: Ray, si: ptr<function, SurfaceInteraction>, instanceIndex: i32, maxDistance: f32) { (*si).hit = false; }
 `;
+  const panes = features.transparentShadows;
   const flat = !features.hasDisplacement && !diagnostic && indexed && !!features.compactVertices;
   return /* wgsl */ `
 ${diagnostic ? `var<private> mtWantedInstance: i32;
@@ -134,7 +135,13 @@ ${diagnostic ? `    if (instance == mtWantedInstance && record == mtWantedRecord
         && dot(normal, d) > 0.0) { continue; }
     // Primary/path alpha remains in the shared integrator, exactly as software:
     // filtering it here as well would square stochastic BLEND coverage.
-    if (shadow && HAS_ALPHA && !intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal${features.compactVertices ? ", record" : ""}${features.materialHooks?.graph?.opacity ? ", instance" : ""})) { continue; }
+    if (shadow && HAS_ALPHA && !intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal${features.compactVertices ? ", record" : ""}${features.materialHooks?.graph?.opacity ? ", instance" : ""})) {${panes ? '\n      shadowRemaining.x--;' : ''}
+      continue;
+    }${panes ? `
+    if (shadow) {
+      let pane = triangleMaterial(materialIndex, record);
+      if (shadowPaneEligible(pane) && transmitShadowPane(pane, index, barycentric, normal, w2l, ray.d)) { continue; }
+    }` : ''}
 ${diagnostic ? `    if (instance == mtWantedInstance && record == mtWantedRecord) { mtWantedConfirmed++; }` : ''}
     if (resolveTie) {
       var catcher = false;
@@ -214,6 +221,8 @@ fn intersectSceneBevel(ray: Ray, si: ptr<function, SurfaceInteraction>, instance
 // Flat indexed candidates already carry their distance and barycentrics. Fetch
 // triangle geometry only for side tests, non-opaque shadows or the hit we keep.
 function flatTriangleCandidate(features: WGPUShaderFeatures): string {
+  const panes = features.transparentShadows;
+  const checks = panes ? 'checkSide || checkAlpha || checkPane' : 'checkSide || checkAlpha';
   return /* wgsl */ `
     let t = candidate.t;
     if (!(t > 0.0 && t >= minimum && t <= maximum)) { continue; }
@@ -235,19 +244,24 @@ function flatTriangleCandidate(features: WGPUShaderFeatures): string {
     let checkSide = !shadow && !doubleSided && materialsBuffer[materialIndex].doubleSided <= 0.5;
     let checkAlpha = shadow && HAS_ALPHA &&
       i32(materialsBuffer[triangleMaterial(materialIndex, record)].alphaMode) != ${materialAlphaModeConstants.opaque};
-    var normal: vec3f;
-    if (checkSide || checkAlpha || resolveTie) {
+    ${panes ? `// Test eligibility before loading geometry for an otherwise opaque candidate.
+    let checkPane = shadow && shadowPaneEligible(triangleMaterial(materialIndex, record));
+    ` : ''}var normal: vec3f;
+    if (${checks} || resolveTie) {
       let index = mtIndices(instance, record);
       let tri = mtTriangle(index);
       normal = normalize(cross(tri.p1 - tri.p0, tri.p2 - tri.p0));
-      if (checkSide || checkAlpha) {
+      if (${checks}) {
         let w2l = mtWorldToLocal(instance);
         let d = (w2l * vec4f(ray.d, 0.0)).xyz;
         if (checkSide && dot(normal, d) > 0.0) { continue; }
         if (checkAlpha) {
           let o = (w2l * vec4f(ray.o, 1.0)).xyz;
-          if (!intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal, record${features.materialHooks?.graph?.opacity ? ', instance' : ''})) { continue; }
-        }
+          if (!intersectionAlphaPasses(materialIndex, index, barycentric, o + t * d, normal, record${features.materialHooks?.graph?.opacity ? ', instance' : ''})) {${panes ? '\n            shadowRemaining.x--;' : ''}
+            continue;
+          }
+        }${panes ? `
+        if (checkPane && transmitShadowPane(triangleMaterial(materialIndex, record), index, barycentric, normal, w2l, ray.d)) { continue; }` : ''}
       }
     }
     if (resolveTie) {

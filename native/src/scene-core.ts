@@ -120,7 +120,7 @@ function productionShader(id: number, shader: SceneShader): Uint8Array {
   const plan=shader.graphs;
   return nativeShaderVariant(id, constants, features, variantFlags, () => id === RESOURCE.HWRT_SHADER
     ? 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-        nativeIntersections(features, isEmpty, false, false, hardware, opaqueClosest))
+        transparentShadows => nativeIntersections({...features, transparentShadows}, isEmpty, false, false, hardware, opaqueClosest))
     : wgpuShaderSource(constants, features, true), plan?.key ?? '');
 }
 function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined): Parameters<typeof wgpuShaderSource>[1] {
@@ -273,7 +273,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     if (constants.HAS_VOLUMES && radianceCache) throw new Error('Scene volumes require radiance cache samples set to zero.');
     if (radianceCache) frameFeatures.radianceCache = true;
     const targetConstants: Record<string,boolean|number>={...constants, SAMPLING_PATTERN:configuration.sampling.code,BEVEL_SAMPLES:configuration.bevelSamples};
-    const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
+    const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, transparentShadows:false, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
     // Independently traced frame guides use the original PT scene bindings.
     // Their radiance estimate is separate from the merged beauty accumulation.
     let effectiveFlags = frameInputs ? 0 : configuration.causticFlags;
@@ -295,7 +295,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||radianceCache||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,frameFeatures,configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,frameFeatures,true,
-        shaderId===RESOURCE.HWRT_SHADER?nativeIntersections(frameFeatures,state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'',false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
+        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
     const shader = frameInputs ? frameShader() : variant ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
       constants: targetConstants}) : new Uint8Array(0);
@@ -684,7 +684,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
     USE_ENVMAP: !!environment, ...sceneTraversalConstants(Math.max(stacks.tlas, 32), stacks.blas), ...attributeLayout.constants,
     ...nativeMaterialConstants(prepared.materials, table, geometry, configuration.bevelSamples), SAMPLING_PATTERN: configuration.sampling.code};
   const independentTextures = table.atlas.independentTextures;
-  const features: Parameters<typeof wgpuShaderSource>[1] = {sampleIndexedRandomJitter: true, transmissionDenoisingGuides: true, independentTextures, analyticLightStorage: true, compactVertices: true, hasDisplacement: table.displacementMaps.length > 0,
+  const features: Parameters<typeof wgpuShaderSource>[1] = {sampleIndexedRandomJitter: true, transmissionDenoisingGuides: true, transparentShadows: true, independentTextures, analyticLightStorage: true, compactVertices: true, hasDisplacement: table.displacementMaps.length > 0,
     // Match the browser spectral reservoir even for one-wavelength previews.
     // Only three-wavelength targets replay RGB prefixes; the source feature is
     // part of nativeShaderVariant's key and the host caches the resulting WGSL.
@@ -775,20 +775,20 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   if (configuration.variants & 4) {
     shader(RESOURCE.SOFTWARE_HIT_SHADER, () => wgpuShaderSource(constants, features, true) + nativeHitDiagnostics(features, false, 'software'));
     shader(RESOURCE.HIT_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-      nativeIntersections(features, capacity === 0, true, false, !!hardware, opaqueClosest))
+      transparentShadows => nativeIntersections({...features, transparentShadows}, capacity === 0, true, false, !!hardware, opaqueClosest))
       + nativeHitDiagnostics(features, capacity === 0, hardware ? 'hardware' : 'both'));
   }
   if (configuration.variants & 8) {
     shader(RESOURCE.SOFTWARE_PATH_SHADER, () => wgpuShaderSource(constants, features, true,
-      nativePathIntersections(features, capacity === 0, false), true));
+      transparentShadows => nativePathIntersections({...features, transparentShadows}, capacity === 0, false), true));
     shader(RESOURCE.HWRT_PATH_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-      nativePathIntersections(features, capacity === 0, true, !!hardware, opaqueClosest), true));
+      transparentShadows => nativePathIntersections({...features, transparentShadows}, capacity === 0, true, !!hardware, opaqueClosest), true));
   }
   if (configuration.variants & 16) {
     shader(RESOURCE.SOFTWARE_FRAME_SHADER, () => wgpuShaderSource(constants, features, true,
-      '', false, nativeFrameInputHooks()));
+      undefined, false, nativeFrameInputHooks()));
     shader(RESOURCE.HWRT_FRAME_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-      nativeIntersections(features, capacity === 0, false, false, !!hardware, opaqueClosest), false, nativeFrameInputHooks()));
+      transparentShadows => nativeIntersections({...features, transparentShadows}, capacity === 0, false, false, !!hardware, opaqueClosest), false, nativeFrameInputHooks()));
   }
   // Both AS inputs remain explicitly indexed. Production retains source index
   // lookup; leaf-order regression diagnostics use sequence indices.

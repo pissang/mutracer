@@ -121,7 +121,7 @@ export interface RayTraceShaderOptions {
 }
 
 /** Generates the WebGPU megakernel path tracing compute shader. */
-export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
+export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
   const continuation = !pathDiagnostic && !inputHooks && (options.hasVolumes ? options.volumeMode === 'singleBox' || options.volumeMode === 'tracking' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
     ? tail.forIntegrator(options.continuation, !!options.hasVolumes) : undefined;
   const cache = options.radianceCache;
@@ -167,7 +167,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
   const pairGuides = !!options.pairedTransmissionGuides && !!options.transmissionDenoisingGuides &&
     !hasVolumes && spectral !== true && hasTransmission;
-  const transparentShadows = !!options.transparentShadows && hasTransmission && !sceneIntersections && !queryPoints &&
+  const transparentShadows = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && !cache && spectral !== true;
   const guideArg = pairGuides ? ', outAux' : '';
   const deterministicPrimaryAlpha = hasAlpha;
@@ -243,7 +243,7 @@ ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.indepen
   hasTransmission,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
-${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints, pairGuides, transparentShadows })}
+${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections: sceneIntersections?.(transparentShadows), queryPoints, pairGuides, transparentShadows })}
 ${randWgsl}
 ${rasterWindow ? /* wgsl */ `
 fn rasterSize(local: vec2f) -> vec2f {

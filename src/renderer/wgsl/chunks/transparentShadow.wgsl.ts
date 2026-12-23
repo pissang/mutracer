@@ -189,22 +189,31 @@ fn sampleStraightPane(si: ptr<function, SurfaceInteraction>, path: ptr<function,
   }
   return true;
 }
-`;
 
-// Any-hit traversal visits sheets in BVH order. Their attenuation commutes,
-// and every other accepted hit must still stop the connection.
-export const transparentShadowHit = /* wgsl */ `let material = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
-  let pane = triangleMaterial(material, triangleIndex);
-  if (any(shadowRemaining <= vec2i(0)) || !isStraightPane(pane)) { return true; }
+// Both BVH traversal and hardware ray queries can visit sheets out of order.
+// Only accepted straight transmissions commute, all other hits block light.
+fn shadowPaneEligible(pane: i32) -> bool {
+  return all(shadowRemaining > vec2i(0)) && isStraightPane(pane);
+}
+
+fn transmitShadowPane(pane: i32, index: vec3i, hitBarycentric: vec3f,
+    hitNormal: vec3f, w2l: mat4x4f, direction: vec3f) -> bool {
   let normalMatrix = transpose(mat3x3f(w2l[0].xyz, w2l[1].xyz, w2l[2].xyz));
   let face = normalize(normalMatrix * hitNormal);
   let shading = hitBarycentric.x * vertexNormal(index.x) +
     hitBarycentric.y * vertexNormal(index.y) + hitBarycentric.z * vertexNormal(index.z);
-  if (!flatPane(face, normalize(normalMatrix * normalize(shading)))) { return true; }
-  let cosine = min(1.0, abs(dot(ray.d, face)));
+  if (!flatPane(face, normalize(normalMatrix * normalize(shading)))) { return false; }
+  let cosine = min(1.0, abs(dot(direction, face)));
   let ior = materialsBuffer[pane].ior;
   let weight = paneWeight(pane, index, hitBarycentric);
-  if (weight <= 0.0) { return true; }
+  if (weight <= 0.0) { return false; }
   shadowThroughput *= weight * paneResponse(pane, cosine, ior).transmitted;
   shadowRemaining -= vec2i(1);
+  return true;
+}
+`;
+
+export const transparentShadowHit = /* wgsl */ `let material = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
+  let pane = triangleMaterial(material, triangleIndex);
+  if (!shadowPaneEligible(pane) || !transmitShadowPane(pane, index, hitBarycentric, hitNormal, w2l, ray.d)) { return true; }
   tMax = shadowRayTMax;`;

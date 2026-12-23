@@ -148,6 +148,10 @@ When `batch_offset` is nonzero, every mesh has one `mt_batch_v4`:
   and extensions override the basic fields. The
   [property header](../include/mutracer-material-properties.h) gives each ID's
   type and enum values.
+- For a flat window, set `thin_walled`, `transmission` and the
+  `MT_MAT_DOUBLE_SIDED` extension to 1 and `roughness` to 0. Both ray
+  tracing backends can sample lights directly through the pane. See
+  [glass settings and limitations](../../docs/materials.md#inputs).
 - Displacement: only the first material of a mesh supplies it. Active
   displacement needs a square power-of-two texture, a positive step size, and
   UVs when the projection is `none`. The offset is `height × scale + bias` in

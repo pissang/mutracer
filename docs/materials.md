@@ -101,10 +101,10 @@ the substrate through the attenuation term.
 to `0`. Use `transmissionColor` for tint. Lower `transmissionWeight` or
 use a UV-based `transmissionMap` for partial transmission.
 
-Browser WebGPU can sample lights and emissive surfaces directly through
-these panes, even without an environment light. This can reduce noise
-from small lights behind glass and let direct sunlight reach previously
-shadowed areas. The extra work may bring little benefit when indoor
+WebGPU and both native ray tracing backends can sample lights and emissive
+surfaces directly through these panes, even without an environment light.
+This can reduce noise from small lights behind glass and let direct sunlight
+reach previously shadowed areas. The extra work may bring little benefit when indoor
 lights dominate. Noise can increase under uniform lighting.
 
 This also works with uniform thin films and very low roughness. The limit
