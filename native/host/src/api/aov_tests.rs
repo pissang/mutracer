@@ -2260,6 +2260,87 @@ fn primary_surface_semantics_web_fixture() {
 
 #[test]
 #[ignore = "requires real GPU"]
+fn oidn_pairs_reflection_and_transmission_without_changing_beauty() {
+    use crate::scene_api::{Mesh, OpenPbrMaterial};
+
+    let _guard = crate::abi_test_lock();
+    let engine = aov_engine(aov_test_backend());
+    engine.display().set_size(16, 16).unwrap();
+    let (mut scene, pane, glass) = full_plane_scene();
+    let mut camera = Camera {
+        projection: 1,
+        left: -0.5,
+        right: 0.5,
+        top: 0.5,
+        bottom: -0.5,
+        ..Default::default()
+    };
+    camera.world_matrix[14] = 4.;
+    scene.set_default_camera(Some(camera));
+    let geometry = scene.mesh_mut(pane).unwrap().geometry;
+    // The camera sees a blue card through the pane and a red card in reflection.
+    // At one sample a single path can never obtain the expected mixture.
+    for (z, color) in [(8., [1., 0., 0.]), (-1., [0., 0., 1.])] {
+        let mut card = OpenPbrMaterial::default();
+        card.values.color = color;
+        card.values.double_sided = true;
+        card.values.emission = color;
+        card.values.emission_strength = 1.;
+        let material = scene.add_material(card).unwrap();
+        let id = scene.add_mesh(Mesh::new(geometry, material)).unwrap();
+        scene.mesh_mut(id).unwrap().transform = glam::Mat4::from_translation(glam::Vec3::Z * z);
+    }
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            max_samples: 1,
+            bounces: 6,
+            bevel: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for thin in [true, false] {
+        let material = &mut scene.material_mut(glass).unwrap().values;
+        material.transmission = 1.;
+        material.ior = 1.5;
+        material.roughness = 0.;
+        material.layers.thin_walled = thin;
+        engine.set_scene_object(&scene).unwrap();
+        engine.update().unwrap();
+        render.set_denoiser(None).unwrap();
+        render.converge(ConvergeOptions::new(1)).unwrap();
+        let beauty = render.read_pixels(PixelKind::Hdr).unwrap();
+        let unguided = render.read_pixels(PixelKind::Albedo).unwrap();
+        render
+            .set_denoiser(Some(DenoiserOptions {
+                backend: DENOISE_OIDN_WEBGPU,
+                schedule: DenoiseSchedule::Converged,
+                ..Default::default()
+            }))
+            .unwrap();
+        render.converge(ConvergeOptions::new(1)).unwrap();
+        assert_eq!(render.backend().unwrap().0, aov_test_backend());
+        assert_eq!(render.read_pixels(PixelKind::Hdr).unwrap(), beauty);
+        let albedo = render.read_pixels(PixelKind::Albedo).unwrap();
+        assert_ne!(albedo, unguided);
+        // Fresnel at normal incidence is 4%. A thin pane has two interfaces.
+        let f = 0.04_f32;
+        let p = if thin { 2. * f / (1. + f) } else { f };
+        let w = p.sqrt() / (p.sqrt() + (1. - p).sqrt());
+        for rgb in albedo.data.chunks_exact(4) {
+            assert!(
+                (rgb[0] - w).abs() < 0.001
+                    && rgb[1].abs() < 0.001
+                    && (rgb[2] - (1. - w)).abs() < 0.001,
+                "thin={thin}, expected red share {w}, got {rgb:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires real GPU"]
 fn offline_transmission_rejects_a_moving_card_but_keeps_matching_history() {
     use crate::scene_api::{Mesh, OpenPbrMaterial};
 
