@@ -1,11 +1,10 @@
 import {transparentShadowWgsl} from './transparentShadow.wgsl.js';
-import {transmissionGuideWgsl} from './transmissionGuide.wgsl.js';
 import type {VolumeMode} from './volume.wgsl.js';
 import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, guideTransmission = false, transparentShadows = false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false) {
   const hasVolumes = volumeMode !== undefined;
   const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
@@ -31,28 +30,22 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
     sampleMissingGuide(si, (*path).ray.o, ${prepared}, guideDraw, guideLobe, scattered, guides);
   }
 ` : '';
-  const visibility = guideTransmission ? /* wgsl */ `      var blocker = -1;
-      if (valid) {
-${transparentShadows ? `        let crossesMedium = HAS_MEDIUM && isSurface && !ma.thinWalled && ma.mediumType > 0 &&
+  const visibility = transparentShadows ? /* wgsl */ `      if (valid) {
+        let crossesMedium = HAS_MEDIUM && isSurface && !ma.thinWalled && ma.mediumType > 0 &&
             dot(ffnormal, selected.ray.d) < 0.0;
         beginShadowConnection((*si).mediumType, (*si).materialIndex, crossesMedium,
             dot((*si).faceNormal, (*path).ray.d) <= 0.0, selectedMesh);
-` : ''}        blocker = intersectSceneShadowBlocker(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex);
-${transparentShadows ? `        let attenuation = endShadowConnection();
+        valid = !intersectSceneShadow(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex);
+        let attenuation = endShadowConnection();
         selected.contribution *= attenuation;${radianceOutputs ? '\n        selected.radianceSpecular *= attenuation;' : ''}
-` : ''}        let diffuse = prepared.probabilities[OPENPBR_LOBE_DIFFUSE];
-        if (blocker >= 0 && diffuse > 0.0 && ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}ma.transmissionWeight == 0.0 &&
-            ma.subsurfaceWeight == 0.0 && canGuideTransmission(blocker, selected.guideSource, (*si).position)) {
-          guideShare = GUIDE_FRACTION * diffuse;
-        }
       }
-      if (valid && blocker < 0) {` : /* wgsl */ `      if (valid && !intersectSceneShadow(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex)) {`;
+      if (valid) {` : /* wgsl */ `      if (valid && !intersectSceneShadow(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex)) {`;
   return state.declarations + (transparentShadows ? transparentShadowWgsl : '') + /* wgsl */ `
 
 struct ShadowRayWork {
   ray: Ray,
   maxDistance: f32,
-  triangleIndex: i32,${guideTransmission ? '\n  guideSource: i32,' : ''}${tracking ? '\n  volumeSuppressed: bool,' : ''}
+  triangleIndex: i32,${tracking ? '\n  volumeSuppressed: bool,' : ''}
   contribution: vec3f,
 ${radianceOutputs ? `  radianceSpecular: vec3f,
 ` : ''}  // RIS target of the candidate. The discrete light-selection PMF is excluded
@@ -175,8 +168,7 @@ ${tracking ? '    (*shadowWork).volumeSuppressed = (*si).volumeSuppressed && !ex
       dot(max(unweightedContribution * lightSelectionPmf, vec3f(0.0)), ${channelIndependentRis ? 'select(luminance, vec3f(1.0 / 3.0), SPECTRAL && rtUniform.dispersionWavelengths != 1)' : 'luminance'}),
       0.0
     );
-    (*shadowWork).ray = lightRay;${guideTransmission ? `
-    (*shadowWork).guideSource = transmissionSource(lightSample);` : ''}
+    (*shadowWork).ray = lightRay;
     (*shadowWork).maxDistance = visibilityDistance;
     (*shadowWork).triangleIndex = (*si).triangleIndex;
     (*shadowWork).contribution = misWeight * unweightedContribution;${channelIndependentRis ? /* wgsl */ `
@@ -199,7 +191,7 @@ ${radianceOutputs ? `    if (isSurface && (*path).fromEye) {
   return false;
 }
 
-${guideTransmission ? transmissionGuideWgsl : ''}struct ScatteringWork {
+struct ScatteringWork {
   direction: vec3f,
   response: vec3f,
   pdf: f32,
@@ -220,10 +212,7 @@ fn sampleScattering(
   selected.valid = false;
   var selectedTarget = 0.0;
   var scalarWeightSum = 0.0;
-  var result: ScatteringWork;${guideTransmission ? `
-  var guidePdf = 0.0;
-  var guideShare = 0.0;
-  deferRoulette = deferRoulette && !(*path).fromEye && ma.thinWalled && ma.specularRoughness <= GUIDE_ROUGHNESS;` : ''}
+  var result: ScatteringWork;
   // The final iteration samples the continuation after NEE${earlyScattering ? '' : ' and its shadow ray'}.
   // Both proposals use one BSDF evaluation call site, avoiding a second inlined
   // optical graph.${earlyScattering ? ` Structured BSDF/phase dimensions are independent of
@@ -280,12 +269,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) { primarySpecularDirect += sel
       discrete = !prepared.material.thinWalled &
         (abs(prepared.material.relativeIor - 1.0) <= 1e-6) &
         (prepared.probabilities[OPENPBR_LOBE_TRANSMISSION] >= 1.0 - 1e-6);
-${guideTransmission ? `      // Diffuse is the last active interval on an opaque receiver without
-      // subsurface scattering. Split only its tail, leaving glossy draws intact.
-      if (guideShare > 0.0 && matRnd.z >= 1.0 - guideShare) {
-        lightDir = sampleTransmissionGuide(selected.guideSource, (*si).position, matRnd.xy, &guidePdf);
-        if (guidePdf <= 0.0 || dot(prepared.basis.normal, lightDir) <= 0.0) { return result; }
-      } else ` : '      '}if (discrete) {
+      if (discrete) {
         lightDir = openpbr_to_world(prepared.basis, -prepared.viewLocal);
         response = openpbr_transmission_tint(prepared.material) * openpbr_coat_base_scale(prepared,
           ${hasCoatNormals ? 'select(-prepared.viewLocal.z, dot(prepared.coatBasis.normal, lightDir), prepared.material.coatNormalEnabled)' : '-prepared.viewLocal.z'});
@@ -323,19 +307,7 @@ ${radianceOutputs ? `        if ((*path).fromEye) {
       }
     }
     if (continuation) {
-      result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;${guideTransmission ? `
-      deferRoulette = deferRoulette && result.transmission;
-      if (guideShare > 0.0) {
-        if (guidePdf == 0.0) { guidePdf = transmissionGuidePdf(selected.guideSource, (*si).position, lightDir); }
-        let diffusePdf = max(0.0, dot(prepared.basis.normal, lightDir)) * INVPI;
-        let density = scatteringPdf + guideShare * (guidePdf - diffusePdf);
-        // The actual draw is conditional on the NEE result. Change only
-        // throughput, retaining the complementary BSDF/NEE endpoint weights.
-        result.response *= scatteringPdf / max(density, 1e-20);
-        // A concentrated guide reduces beta before the emitter is reached.
-        // Keep it alive through smooth sheets, until reflection or scattering.
-        deferRoulette = guidePdf > INVPI;
-      }` : ''}
+      result.direction = lightDir; result.response = response; result.pdf = scatteringPdf;
 ${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / max(response, vec3f(1e-20)), vec3f(0.0), vec3f(1.0));
 ` : ''}      return result;
     }
@@ -405,7 +377,8 @@ fn SampleMaterial(
   ma: ptr<function, OpenPbrResolvedMaterial>,
   path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${radianceCache ? ', atBounceLimit: bool' : ''}${guideParam}
 ) {
-${transparentShadows ? `  let pane = straightPaneHit(si, path);
+${transparentShadows ? `  passedStraightPane = false;
+  let pane = straightPaneHit(si, path);
   if (pane && sampleStraightPane(si, path, (*ma).transmissionWeight)) { return; }
 ` : ''}${queryPoints ? `  var crossedBoundary = false;
   if (!resume) {\n` : ''}${surfaceFrame(state, hasCoatNormals, radianceCache)}${transparentShadows ? `  // Orient both sides as entering the sheet before evaluating the opaque branch.

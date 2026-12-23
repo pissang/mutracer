@@ -73,7 +73,14 @@ export async function checkTransparentShadows(engine: Engine, failures: string[]
       await checkSheets('mixed light');
       area.position = [0, 0, 2.5];
       await checkSheets('foreground area light');
-      lights.length = 1;
+      lights.length = 0;
+      await checkSheets('emissive mesh without sky', emitter);
+      area.position = [0, 0, 6];
+      lights.push(area, sphere);
+      await checkSheets('local lights without sky');
+      area.position = [0, 0, 2.5];
+      await checkSheets('foreground area light without sky');
+      lights.splice(0, lights.length, light);
     }
     area.position = [0, 0, 6];
     lights.push(area, sphere, sun);
@@ -111,10 +118,9 @@ export async function checkTransparentShadows(engine: Engine, failures: string[]
     const back = red(await capture(render, reversed));
     if (!(Math.abs(front / back - 1) < .005)) failures.push(`Sheet orientation changed reflectance: ${front}, ${back}`);
 
-    // With a nearly black environment the directional light isolates
-    // straight transmission. Ordinary BSDF sampling cannot hit a delta sun.
-    light.intensity = 1e-5;
-    lights.push(sun);
+    // A delta sun has no competing BSDF hit. With no environment this
+    // isolates straight transmission from every other light source.
+    lights.splice(0, lights.length, sun);
     clear.transmissionWeight = 1;
     const channelMean = (pixels: Float32Array, c: number) =>
       pixels.reduce((sum, v, i) => i % 4 === c ? sum + v : sum, 0) * 4 / pixels.length;

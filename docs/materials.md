@@ -101,18 +101,20 @@ the substrate through the attenuation term.
 to `0`. Use `transmissionColor` for tint. Lower `transmissionWeight` or
 use a UV-based `transmissionMap` for partial transmission.
 
-With environment lighting active, browser WebGPU can sample the sky, lamps
-and emissive surfaces directly through these panes. This can reduce noise
-in daylight interiors with the lights on. Previously shadowed areas can
-receive direct sunlight. The extra work may bring little benefit when
-indoor lights dominate and can increase noise under uniform lighting.
+Browser WebGPU can sample lights and emissive surfaces directly through
+these panes, even without an environment light. This can reduce noise
+from small lights behind glass and let direct sunlight reach previously
+shadowed areas. The extra work may bring little benefit when indoor
+lights dominate. Noise can increase under uniform lighting.
 
 This also works with uniform thin films and very low roughness. The limit
 depends on the IOR. At `specularIor: 1.5`, roughness `0.004` qualifies
 and `0.005` does not. For a coated pane, use a smooth coat, full transmission
-and no maps. Solid glass, material graphs, other texture maps and rough
-surfaces retain the usual sampling behavior, as do WebGL 2, spectral and
-volume rendering, and renders with the radiance cache enabled.
+and no maps. Rough glass can require substantially more samples when a
+small light shines through it. Rough or solid glass, material graphs and
+other texture maps use ordinary scattering. WebGL 2, spectral and volume
+rendering, and renders with the radiance cache enabled also use ordinary
+scattering.
 
 **Interior media.** Transmission describes a homogeneous volume:
 `transmissionColor` is the color that survives one `transmissionDepth`, and

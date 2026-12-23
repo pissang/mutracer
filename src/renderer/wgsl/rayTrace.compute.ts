@@ -85,7 +85,7 @@ export interface RayTraceShaderOptions {
   rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native. */
   analyticLightStorage?: boolean;
-  guideTransmission?: boolean; offlineSampling?: boolean;
+  transparentShadows?: boolean; offlineSampling?: boolean;
   /** Browser light records carry a GPU instance slot. Default false. */
   emissiveInstanceIndices?: boolean;
   compactVertices?: boolean;
@@ -167,9 +167,8 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
   const pairGuides = !!options.pairedTransmissionGuides && !!options.transmissionDenoisingGuides &&
     !hasVolumes && spectral !== true && hasTransmission;
-  const guideTransmission = !!options.guideTransmission && hasTransmission && !sceneIntersections && !queryPoints &&
-    !enabled && !lightTracing && !photonMapping && !hasVolumes;
-  const transparentShadows = guideTransmission && compactVertices && !cache && spectral !== true;
+  const transparentShadows = !!options.transparentShadows && hasTransmission && !sceneIntersections && !queryPoints &&
+    !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && !cache && spectral !== true;
   const guideArg = pairGuides ? ', outAux' : '';
   const deterministicPrimaryAlpha = hasAlpha;
   const rasterWindow = !!(options.rasterWindow || options.cameraProjectionInverse);
@@ -183,7 +182,6 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     aux: ['RayTraceAuxiliary', '*outAux'], depth: ['i32', 'depth'], event: ['i32', 'event'],
     ignored: ['bool', 'sampleIgnored'], opaque: ['bool', 'isNotTransparent'], ...prefixRandomBindings
   };
-  if (guideTransmission) surfacePrefix.roulette = ['bool', 'deferRoulette'];
   const flatPrefix: PrefixBindings = {
     ...surfacePrefix, si: ['SurfaceInteraction', 'si'], ma: ['OpenPbrResolvedMaterial', 'ma'],
     aux: ['RayTraceAuxiliary', 'wavelengthAux']
@@ -245,7 +243,7 @@ ${createMaterialBufferWgsl({ materialHooks, independentTextures: options.indepen
   hasTransmission,
   hasMetalness: (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.metal) !== 0 })}
 
-${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints, pairGuides, guideTransmission, transparentShadows })}
+${createIntersectionWgsl({ materialHooks, compactVertices, perInstanceBounds: options.perInstanceBounds, hasDisplacement, blasLayoutMask, hasAnisotropyDirections, hasCoatNormals, sceneIntersections, queryPoints, pairGuides, transparentShadows })}
 ${randWgsl}
 ${rasterWindow ? /* wgsl */ `
 fn rasterSize(local: vec2f) -> vec2f {
@@ -313,7 +311,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, guideTransmission, transparentShadows)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${cache ? radianceCacheWgsl(3, RADIANCE_CACHE_BINDING) : ''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, cache, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, transparentShadows)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -479,7 +477,7 @@ ${queryPoints ? /* wgsl */ `  }
   }
 
   // Russian roulette with throughput compensation.
-  if (USE_RR${guideTransmission ? ' && !deferRoulette' : ''}) {
+  if (USE_RR${transparentShadows ? ' && !passedStraightPane' : ''}) {
     if (*depth >= select(2, RR_MAX, (*path).scatteringMediumEntered) && !(*sampleIgnoredOut)) {
       let rouletteBeta = (*path).beta;
       // Max-component survival (pbrt-v4) avoids over-amplifying saturated paths.
@@ -886,7 +884,7 @@ ${radianceInstrumentation ? '  resetRadianceSplit();\n' : ''}${cacheBeginRgb}  l
   // The extra iteration completes the last ray query, as the legacy bounce
   // did before testing the event budget. Queries consume the preceding bounce's
   // random stream; shading advances samplingBounce only after hit completion.
-${continuation ? tail.restore(continuation, guideTransmission) : '  for (var event = 0; event <= eventLimit; event++) {'}
+${continuation ? tail.restore(continuation) : '  for (var event = 0; event <= eventLimit; event++) {'}
 ${queryPoints ? /* wgsl */ `
     ${pendingQuery}.ray = ${mainPath}.ray;
     ${pendingQuery}.maximum = RAY_MAX_DISTANCE;
@@ -920,7 +918,7 @@ ${primaryGuidesFor(mainSi, mainMaterial, mainPath, pathDeclaration)}
 ${queryPoints ? '      }' : ''}
     ${transparentShadows ? shadowBudget : ''}shadeVertex(uv, &${mainPath}, &depth, &${mainSi}, &${mainMaterial}, outAux, &sampleIgnored, isNotTransparent && depth > bounceLimit${queryPoints ? ', queryStage != 0u' : ''}${cacheTailLimit});
 ${queryPoints ? `      if (${pendingQuery}.pending) { continue; }` : ''}
-${continuation ? tail.enqueue(continuation, false, guideTransmission) + '\n' : ''}    if (${mainPath}.abort) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
+${continuation ? tail.enqueue(continuation) + '\n' : ''}    if (${mainPath}.abort) { ${queryPoints ? `${cache ? cacheFinish(mainPath) + ' ' : ''}${radianceInstrumentation ? `finalizeRadianceSplit(&${mainPath}, outAux);` : ''} return vec4f(${mainPath}.li, ${mainPath}.alpha);` : 'break;'} }
 ${queryPoints ? `      break;
     }` : ''}
   }

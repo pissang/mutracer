@@ -8,6 +8,8 @@ export const shadowBudget = /* wgsl */ `shadowLimits = vec2i(eventLimit - event 
     `;
 
 export const transparentShadowWgsl = /* wgsl */ `
+// Straight transmission skips roulette only at the current vertex.
+var<private> passedStraightPane: bool;
 var<private> shadowLimits: vec2i;
 var<private> shadowRemaining: vec2i;
 var<private> shadowThroughput: vec3f;
@@ -46,7 +48,7 @@ fn smoothSheet(roughness: f32, eta: f32) -> bool {
 }
 
 fn isStraightPane(id: i32) -> bool {
-  if (SPECTRAL || !USE_ENVMAP || rtUniform.envLightPmf <= 0.0) {
+  if (SPECTRAL || rtUniform.lightWeightTotal <= 0.0) {
     return false;
   }
   if (materialsBuffer[id].thin <= 0.5 || materialsBuffer[id].transmission <= 0.0 ||
@@ -172,7 +174,6 @@ fn sampleStraightPane(si: ptr<function, SurfaceInteraction>, path: ptr<function,
     (*path).scatteringIsDelta = true;
     (*path).scatteringPdf = 1.0;
     (*path).isNextRefraction = false;
-    deferRoulette = false;
   } else {
     if ((*path).hitLight) {
       (*path).beta *= weight * response.transmitted;
@@ -184,7 +185,7 @@ fn sampleStraightPane(si: ptr<function, SurfaceInteraction>, path: ptr<function,
     // grounded backgrounds. Advance only the segment start, including its
     // tie breaker, so analytic hits before the pane cannot be counted twice.
     (*path).ray = continueAlpha((*path).ray, *si);
-    deferRoulette = true;
+    passedStraightPane = true;
   }
   return true;
 }
@@ -192,21 +193,18 @@ fn sampleStraightPane(si: ptr<function, SurfaceInteraction>, path: ptr<function,
 
 // Any-hit traversal visits sheets in BVH order. Their attenuation commutes,
 // and every other accepted hit must still stop the connection.
-export function shadowBlockerHit(compactVertices: boolean, transparentShadows: boolean) {
-  const material = compactVertices ? 'triangleMaterial(blocker, triangleIndex)' : 'blocker';
-  if (!transparentShadows) return `return ${material};`;
-  return /* wgsl */ `let pane = ${material};
-  if (any(shadowRemaining <= vec2i(0)) || !isStraightPane(pane)) { return pane; }
+export const transparentShadowHit = /* wgsl */ `let material = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
+  let pane = triangleMaterial(material, triangleIndex);
+  if (any(shadowRemaining <= vec2i(0)) || !isStraightPane(pane)) { return true; }
   let normalMatrix = transpose(mat3x3f(w2l[0].xyz, w2l[1].xyz, w2l[2].xyz));
   let face = normalize(normalMatrix * hitNormal);
   let shading = hitBarycentric.x * vertexNormal(index.x) +
     hitBarycentric.y * vertexNormal(index.y) + hitBarycentric.z * vertexNormal(index.z);
-  if (!flatPane(face, normalize(normalMatrix * normalize(shading)))) { return pane; }
+  if (!flatPane(face, normalize(normalMatrix * normalize(shading)))) { return true; }
   let cosine = min(1.0, abs(dot(ray.d, face)));
   let ior = materialsBuffer[pane].ior;
   let weight = paneWeight(pane, index, hitBarycentric);
-  if (weight <= 0.0) { return pane; }
+  if (weight <= 0.0) { return true; }
   shadowThroughput *= weight * paneResponse(pane, cosine, ior).transmitted;
   shadowRemaining -= vec2i(1);
   tMax = shadowRayTMax;`;
-}
