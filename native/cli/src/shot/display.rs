@@ -19,6 +19,7 @@ pub struct Display {
     #[serde(alias = "toneMapping")]
     pub tonemap: Tonemap,
     pub exposure: Option<Channel<f32>>,
+    pub auto_exposure: Option<mutracer_native::api::AutoExposure>,
     pub tone_mapping_exposure: Option<Channel<f32>>,
     pub agx_contrast: Option<Channel<f32>>,
     pub contrast: Option<Channel<f32>>,
@@ -50,6 +51,13 @@ impl Display {
     }
 
     pub fn check(&self, duration: f64, pointer: &str) -> Result<()> {
+        if self.auto_exposure.is_some_and(|o| !o.is_valid()) {
+            return Err(Error::validation(
+                pointer,
+                "Invalid automatic exposure",
+                "Check limits, speeds, focus point and highlight protection.",
+            ));
+        }
         if self.exposure.is_some() && self.tone_mapping_exposure.is_some() {
             return Err(Error::validation(
                 pointer,
@@ -116,6 +124,10 @@ impl Display {
         use mutracer_native::api::{DisplaySettings, ToneMapping};
         let defaults = DisplaySettings::default();
         DisplaySettings {
+            auto_exposure: self.auto_exposure.map(|mut o| {
+                o.time = Some(t);
+                o
+            }),
             tone_mapping: match self.tonemap {
                 Tonemap::Agx => ToneMapping::Agx,
                 Tonemap::Aces => ToneMapping::Aces,

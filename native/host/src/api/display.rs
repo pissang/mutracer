@@ -1,6 +1,6 @@
 //! Display settings, presentation and export over the shared display composition.
 use super::engine::{Engine, State};
-use super::render::{Readiness, Render, readiness};
+use super::render::{Render, readiness};
 use super::{Result, Status, error};
 use crate::GpuDevice;
 
@@ -112,6 +112,8 @@ pub struct DisplaySettings {
     pub agx_contrast: f32,
     /// Linear exposure multiplier. Default 1.
     pub tone_mapping_exposure: f32,
+    /// Automatic exposure relative to tone_mapping_exposure. Default None.
+    pub auto_exposure: Option<super::AutoExposure>,
     /// Contrast multiplier. Default 1.
     pub contrast: f32,
     /// Saturation multiplier. Default 1.
@@ -147,6 +149,7 @@ impl Default for DisplaySettings {
             tone_mapping: ToneMapping::Agx,
             agx_contrast: 1.,
             tone_mapping_exposure: 1.,
+            auto_exposure: None,
             contrast: 1.,
             saturation: 1.,
             temperature: 0.,
@@ -166,6 +169,12 @@ impl Default for DisplaySettings {
 impl DisplaySettings {
     fn validate(&self) -> Result<()> {
         self.aov.validate()?;
+        if self.auto_exposure.is_some_and(|o| !o.is_valid()) {
+            return Err(error(
+                Status::InvalidArgument,
+                "Invalid automatic exposure settings",
+            ));
+        }
         let values = [
             self.tone_mapping_exposure,
             self.contrast,
@@ -236,46 +245,14 @@ pub struct Presented {
     pub samples: u32,
 }
 
-/// Which render to present: the browser `Display.present` rule. With the final
-/// channel and a fallback, the render must be presentable (denoising does not hide
-/// its first image); otherwise complete.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Selection {
-    Render,
-    Fallback,
-}
-pub(super) fn select(
-    final_channel: bool,
-    render: Readiness,
-    fallback: Option<Readiness>,
-) -> Option<Selection> {
-    let ready = |r: Readiness| {
-        if final_channel {
-            r.presentable
-        } else {
-            r.complete
-        }
-    };
-    let render_ready = if final_channel && fallback.is_some() {
-        render.presentable
-    } else {
-        render.complete
-    };
-    if render_ready {
-        Some(Selection::Render)
-    } else if fallback.is_some_and(ready) {
-        Some(Selection::Fallback)
-    } else {
-        None
-    }
-}
-
+pub(super) use super::selection::{Selection, select};
 struct Blit {
     pipeline: wgpu::ComputePipeline,
     straight: wgpu::ComputePipeline,
     sampler: wgpu::Sampler,
 }
 pub(super) struct DisplayState {
+    pub(super) meter: super::exposure::Meter,
     pub(super) size: [u32; 2],
     pub(super) settings: DisplaySettings,
     texture: Option<wgpu::Texture>,
@@ -295,6 +272,7 @@ impl Default for DisplayState {
     /// The browser's default canvas size.
     fn default() -> Self {
         Self {
+            meter: Default::default(),
             size: [300, 150],
             settings: DisplaySettings::default(),
             texture: None,
@@ -445,6 +423,9 @@ impl Display {
         }
         if state.display.settings.composition() != settings.composition() {
             super::render::invalidate_display_denoisers(&mut state);
+        }
+        if settings.auto_exposure.is_none() {
+            state.display.meter.reset();
         }
         state.display.settings = settings;
         Ok(())

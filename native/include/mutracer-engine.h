@@ -301,6 +301,27 @@ int32_t mt_display_set_settings(mt_display display, const mt_display_settings *s
 int32_t mt_display_reset_settings(mt_display display, char *error, size_t capacity);
 int32_t mt_display_get_settings(mt_display display, mt_display_settings *output, char *error, size_t capacity);
 
+/* Optional automatic exposure, off by default. Initialize with mt_auto_exposure_default. */
+typedef struct mt_auto_exposure {
+  uint32_t struct_size; /* sizeof(mt_auto_exposure) */
+  uint32_t metering; /* 0 average, 1 center weighted (default), 2 focus */
+  float focus_point[2]; /* Top-left origin, each in [0,1]. Default center. */
+  float compensation, min_ev, max_ev; /* Bias and ordered relative limits in stops. Defaults 0, -6, 6. */
+  float speed_up, speed_down; /* Nonnegative darkening and brightening EV/s. Defaults 3, 1.5. */
+  float highlight_protection; /* [0,1], default 0.5. */
+  uint32_t locked; /* 1 holds the initialized offset. Default 0. */
+  uint32_t timeline; /* 1 uses time. Default 0 uses elapsed time. */
+  double time; /* Frame time in seconds, default 0. */
+} mt_auto_exposure;
+int32_t mt_auto_exposure_default(mt_auto_exposure *output);
+/* Copies options or disables with NULL. Invalid options preserve settings and return
+ * MT_ERROR_INVALID_ARGUMENT. mt_display_set_settings preserves automatic exposure. */
+int32_t mt_display_set_auto_exposure(mt_display display, const mt_auto_exposure *options, char *error, size_t capacity);
+/* Writes the current linear multiplier. Null output returns MT_ERROR_INVALID_ARGUMENT. */
+int32_t mt_display_get_actual_exposure(mt_display display, float *output, char *error, size_t capacity);
+/* Initialize on the next presentation or export after a cut. */
+int32_t mt_display_reset_exposure(mt_display display, char *error, size_t capacity);
+
 /* SDR AgX contrast around 18% gray, clamped to 0.5–2. Default and non-finite
  * fallback 1. Takes effect on the next presentation or export. Other tone
  * mappers ignore it. mt_display_set_settings preserves this value. */

@@ -571,6 +571,20 @@
         "bloomThreshold": {"$ref": "#/$defs/nonnegativeChannel", "default": 1},
         "bloomRadius": {"$ref": "#/$defs/unitChannel", "default": 0.6},
         "agxContrast": {"$ref": "#/$defs/scalarChannel", "default": 1, "description": "AgX contrast around 18% gray, clamped to 0.5–2."},
+        "autoExposure": {
+          "type": "object", "additionalProperties": false,
+          "properties": {
+            "metering": {"enum": ["average", "centerWeighted", "focus"], "default": "centerWeighted"},
+            "focusPoint": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0, "maximum": 1}},
+            "compensation": {"type": "number", "default": 0},
+            "minEV": {"type": "number", "default": -6},
+            "maxEV": {"type": "number", "default": 6},
+            "speedUp": {"type": "number", "minimum": 0, "default": 3},
+            "speedDown": {"type": "number", "minimum": 0, "default": 1.5},
+            "highlightProtection": {"type": "number", "minimum": 0, "maximum": 1, "default": 0.5},
+            "locked": {"type": "boolean", "default": false}
+          }
+        },
         "toneMappingExposure": {"$ref": "#/$defs/nonnegativeChannel", "default": 1}
       },
       "allOf": [

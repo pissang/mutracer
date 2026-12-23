@@ -17,6 +17,8 @@ export class TemporalFrame {
   readonly width!: number;
   /** Frame height in pixels. */
   readonly height!: number;
+  /** Automatic exposure offset in stops for a metered temporal frame. */
+  readonly exposureEV?: number;
   /** @internal */ readonly _temporalFrame = true;
   private buffers!: Record<TemporalPixelKind, GPUBuffer>;
   private source!: TemporalFrameSource;
@@ -31,8 +33,8 @@ export class TemporalFrame {
 
   /** @internal */
   constructor(device: GPUDevice, presentation: Render, index: number, storageWidth: number, storageHeight: number,
-    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrameSource, displayLinear: boolean, encodedCodes: boolean, temporalCoverage = false) {
-    Object.assign(this, {device, presentation, index, width: presentation.width, height: presentation.height,
+    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrameSource, displayLinear: boolean, encodedCodes: boolean, temporalCoverage = false, exposureEV?:number) {
+    Object.assign(this, {exposureEV, device, presentation, index, width: presentation.width, height: presentation.height,
       storageWidth, storageHeight, buffers, source, displayLinear, encodedCodes, temporalCoverage});
   }
 
@@ -70,6 +72,7 @@ export class TemporalFrame {
     if (!this.valid) throw new Error('This temporal frame is no longer borrowed.');
     // Captured buffers include padding even when the exported image is cropped.
     const display = this.presentation.engine.display;
+    if (this.exposureEV!==undefined && display.autoExposure) display._frameExposure(this.exposureEV);
     const changed = JSON.stringify(display._snapshotSettings()) !== JSON.stringify(this.source.settings);
     const reuse = !changed && !!this.source.retained && interactiveReplayInputs.get(this.presentation) === this.source.retained;
     let baseline: GPUBuffer | undefined;

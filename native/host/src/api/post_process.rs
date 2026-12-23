@@ -241,7 +241,36 @@ impl Display {
             }
             id
         };
-        let settings = state.display.settings;
+        let mut settings = state.display.settings;
+        if settings.auto_exposure.is_some() && settings.channel == super::Channel::Final {
+            let state = &mut *state;
+            let render = state.renders.get_mut(&selected).unwrap();
+            let depth = if settings
+                .auto_exposure
+                .is_some_and(|o| o.metering == super::Metering::Focus)
+                && render.aov_samples_for_display() > 0
+                && render.aov_mask() & super::PixelKind::Depth.aov_mask() != 0
+            {
+                let camera = state
+                    .camera
+                    .as_ref()
+                    .and_then(|bytes| super::Camera::from_bytes(bytes));
+                let texture = context_result(render.aov.as_mut().unwrap().texture(0))?.0;
+                camera.map(|c| (texture, c.focus_distance))
+            } else {
+                None
+            };
+            let capture = render.capture.as_ref().unwrap();
+            context_result(state.display.meter.apply(
+                &self.engine.inner.gpu,
+                &mut settings,
+                capture.size,
+                &capture.linear,
+                capture.samples,
+                None,
+                depth,
+            ))?;
+        }
         let passes = if hdr {
             state.display.hdr_passes.clone()
         } else {

@@ -221,7 +221,7 @@ impl EasuPass {
             let tone = [
                 settings.tone_mapping as u32 as f32,
                 1.,
-                settings.tone_mapping_exposure,
+                ctx.render.engine().display().actual_exposure(),
                 0.,
             ];
             let grading = [

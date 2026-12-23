@@ -343,6 +343,7 @@ quality defaults to the browser encoder value.
 | `toneMapping` | `'agx'` for SDR. Other choices are `aces`, `cineon`, `reinhard` and `linear` |
 | [`agxContrast`](#agx-contrast) | `1` (Blender Base) |
 | `toneMappingExposure`, `contrast`, `saturation` | `1` |
+| [`autoExposure`](#automatic-exposure) | `undefined` (off) |
 | `temperature`, `tint`, `vignette` | `0` |
 | `bloomIntensity`, `bloomThreshold`, `bloomRadius` | `0`, `1`, `0.6` |
 | `hdrOutputEnabled` | `false`; WebGPU only |
@@ -379,6 +380,41 @@ result. Schedule-only edits keep inference running. See [denoising](./denoising.
 plus abort signal/schedule.
 The packed buffer formats, ownership, cancellation, device changes and display
 semantics are documented in [Custom denoisers](./denoising.md#custom-denoisers).
+
+### Automatic exposure
+
+```ts
+const display = engine.display;
+display.autoExposure = {metering: 'focus', focusPoint: [0.4, 0.5]};
+display.present(render);
+```
+
+Set `autoExposure = {}` for center weighting or `undefined` to return to manual
+exposure. `actualExposure` is the linear multiplier `toneMappingExposure * 2 ** EV`
+before tone mapping. A +1 EV offset doubles the multiplier and −1 halves it.
+Metering leaves scene-linear HDR samples and history intact.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `metering` | `'centerWeighted'` | `'average'` weights the whole image equally. `'focus'` favors a screen point while retaining surrounding light. |
+| `focusPoint` | `[0.5, 0.5]` | Pass the focus UI position in [0, 1] from the top left. Available depth and focus distance add weight near the focal plane. Glass can put the first hit in front of the subject. |
+| `compensation` | `0` | Bias in stops before limiting the automatic offset. |
+| `minEV`, `maxEV` | `-6`, `6` | Lower and upper offset limits. |
+| `speedUp`, `speedDown` | `3`, `1.5` | Maximum EV/s to darken as the scene brightens and to brighten as it darkens. Adaptation slows near the target. |
+| `highlightProtection` | `0.5` | Higher values in [0, 1] reduce exposure for broad highlights. Small bright areas can still clip. |
+| `locked` | `false` | Hold the first or current automatic offset independently of focus. |
+| `time` | elapsed seconds, or frame index / 24 for offline temporal output | Supply timeline seconds before each temporal push for other frame rates. |
+
+Repeated `present()` calls apply the latest completed reading. For same-frame
+offline output, await `display.updateExposure(render, index / fps)` before
+presenting or exporting each render. Call `display.resetExposure()` at a cut
+or to resume real-time metering. Temporal frames carry their own `exposureEV`
+through the output delay. Use the temporal denoiser’s `cut()` between shots.
+
+Metering uses scene-linear HDR, preferring filtered color where available.
+WebGL 2 reads a small grid back to the CPU. Focus with a depth AOV can require
+full image readback. Temporal output uses screen weighting without depth.
+Prefer HDR denoising because display-space filters can retain an earlier exposure.
 
 ### AgX contrast
 

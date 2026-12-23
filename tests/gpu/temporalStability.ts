@@ -68,7 +68,7 @@ export async function exerciseStability(engine: Engine, render: Render) {
     }
     const result = [];
     for await (const frame of sequence.flush()) result.push({
-      hdr: (await frame.readPixels('accumulated')).data, display: (await frame.readPixels()).data
+      ev: frame.exposureEV, hdr: (await frame.readPixels('accumulated')).data, display: (await frame.readPixels()).data
     });
     return result;
   }
@@ -83,7 +83,12 @@ export async function exerciseStability(engine: Engine, render: Render) {
     check(fixed.hdr.every((v, i) => v === varied.hdr[i]), 'Exposure reset HDR history');
     check(isolated.hdr.some((v, i) => v !== varied.hdr[i]), 'Cut retained HDR history');
     check(varied.display.some((v, i) => v > fixed.display[i]), 'Exposure did not brighten output');
+    engine.display.autoExposure = {minEV: 1, maxEV: 1};
+    const [, auto] = await pair(base);
+    check(auto.ev === 1 && auto.hdr.every((v, i) => v === fixed.hdr[i]), 'Automatic exposure changed HDR history');
+    check(auto.display.some((v, i) => v > fixed.display[i]), 'Automatic offset missed delayed composition');
   } finally {
+    engine.display.autoExposure = undefined;
     sequence.dispose();
     engine.display.toneMappingExposure = exposure;
   }

@@ -701,7 +701,8 @@ async function main() {
         // Auto reflections and budget reductions can depend on the first scene.
         // Without HDR stabilization, animated exposure accumulates a floating-point
         // distance from the last cut, used at a strict post-reuse threshold.
-        canTrim = !plan.temporal.reduced && settings.temporal?.reflectionMotion !== 'auto' &&
+        // Auto exposure also depends on readings before the temporal window.
+        canTrim = !settings.display?.autoExposure && !plan.temporal.reduced && settings.temporal?.reflectionMotion !== 'auto' &&
           (plan.temporal.selected.stabilizationRadius > 0 ||
             typeof (settings.display?.toneMappingExposure ?? settings.display?.exposure) !== 'object');
       };
@@ -718,14 +719,14 @@ async function main() {
           }
         }
         let expected = begin;
-        for await (const {frame:index,bytes} of worker.temporalFrames(inputs(),settings,checkWindow)) {
+        for await (const {frame:index,bytes,actualExposure} of worker.temporalFrames(inputs(),settings,checkWindow)) {
           if (index !== expected++) throw new NativeError(`Unexpected temporal frame ${index}.`);
           if (index<next || index>last) continue;
           const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
           await atomic(path,bytes);
           await atomic(path+'.json',JSON.stringify({source:sources.get(index),png:digest(bytes)}));
           sources.delete(index);
-          emit({event:'frame',frame:index,t:index/fps,path,samples:settings.spp});
+          emit({event:'frame',frame:index,t:index/fps,path,samples:settings.spp,actualExposure});
           next++;
         }
         if (expected !== end+1) throw new NativeError('Incomplete temporal sequence.');

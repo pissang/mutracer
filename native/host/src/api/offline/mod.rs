@@ -47,6 +47,8 @@ pub enum TemporalSpatial {
 /// Finished frame. Pixels and GPU buffers remain valid until the frame is dropped.
 pub struct OfflineFrame {
     pub index: u32,
+    /// Linear multiplier applied during OIDN display composition.
+    pub actual_exposure: f32,
     size: [u32; 2],
     region: Option<super::RenderRegion>,
     gpu: GpuDevice,
@@ -178,6 +180,7 @@ pub struct TemporalDenoiser {
     passes: Option<Passes>,
     raster_window: Option<super::RenderWindow>,
     oidn: Option<crate::oidn_webgpu::Denoiser>,
+    meter: super::exposure::Meter,
     display: Option<crate::display::Display>,
     frames: BTreeMap<u32, State>,
     finished: VecDeque<OfflineFrame>,
@@ -223,6 +226,7 @@ impl TemporalDenoiser {
             passes: None,
             raster_window: None,
             oidn: None,
+            meter: Default::default(),
             display: None,
             frames: Default::default(),
             finished: Default::default(),
@@ -609,7 +613,16 @@ impl TemporalDenoiser {
                 let hdr = replay_compute(&p.gpu, "temporal stabilization", || {
                     Ok(p.stabilize(i, self.post, &self.frames, &self.lights))
                 })?;
-                let frame = &self.frames[&i];
+                let frame = self.frames.get_mut(&i).unwrap();
+                self.meter.apply(
+                    &p.gpu,
+                    &mut frame.display,
+                    p.size,
+                    hdr.buffer(),
+                    1,
+                    Some((frame.epoch, frame.frame)),
+                    None,
+                )?;
                 self.display.as_mut().unwrap().compose_stabilized(
                     &frame.display.composition(),
                     frame.background,
@@ -627,6 +640,7 @@ impl TemporalDenoiser {
             let f = self.frames.get_mut(&i).unwrap();
             self.finished.push_back(OfflineFrame {
                 index: f.frame,
+                actual_exposure: f.display.tone_mapping_exposure,
                 size: p.size,
                 region: self.raster_window.map(|w| w.crop),
                 gpu: p.gpu.clone(),
@@ -682,6 +696,7 @@ impl TemporalDenoiser {
         self.epoch = 0;
         self.passes = None;
         self.raster_window = None;
+        self.meter.reset();
         self.display = None;
         self.oidn = None;
         Ok(None)

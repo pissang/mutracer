@@ -8,6 +8,7 @@ pub(crate) struct Sources {
     pub adaptive_windows: std::collections::BTreeMap<String, String>,
     pub reuse: [u32; 2],
     pub temporal: std::collections::BTreeMap<String, String>,
+    pub exposure: [String; 2],
     pub bloom: String,
     pub auxiliary: String,
     pub normalize: String,
@@ -68,6 +69,8 @@ fn shared_postprocess_sources_validate_and_match_js() {
     for source in [
         &sources.windows["windowGuides"],
         &sources.temporal["packGuides"],
+        &sources.exposure[0],
+        &sources.exposure[1],
         &sources.bloom,
         &sources.auxiliary,
         &sources.normalize,

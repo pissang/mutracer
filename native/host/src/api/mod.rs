@@ -54,6 +54,9 @@ pub use custom_gpu::{
 pub mod d3d12_export;
 mod depth;
 mod display;
+mod exposure;
+mod selection;
+pub use exposure::{AutoExposure, Metering};
 mod easu;
 mod engine;
 #[cfg(target_os = "macos")]
