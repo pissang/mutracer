@@ -45,6 +45,11 @@ be run against each example's scene and camera. HDR equivalence requires a
 separate fixed-resolution, fixed-spp `render.converge` / `render.readPixels('hdr')`
 comparison against pixels captured before a refactor.
 
+[`gpu/lightTree.html`](./gpu/lightTree.html) checks WebGPU selection frequencies
+against hit MIS probabilities for near and far receivers, dark sources and
+spotlight cones. It compares automatic selection with forced strategies on
+both sides of the threshold while switching lights on and off.
+
 Use small generated fixtures; do not commit models or images for tests.
 
 [`gpu/renderLoopEdits.html`](./gpu/renderLoopEdits.html) exposes

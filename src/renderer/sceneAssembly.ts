@@ -1,3 +1,4 @@
+import {writeTreeWeights} from './lightTree.js';
 import type {LightHitTree} from './lightHitTree.js';
 import type {AnalyticLightState} from './analyticLightState.js';
 import {retainedShaderCapacity} from './shaderCapacity.js';
@@ -5,7 +6,7 @@ import {makeRayTraceUniform, packWgpuAnalyticLights} from './wgpuSceneUniform.js
 import {normalizeBounces, MAX_PATH_EVENTS_WEBGL} from './pathLimits.js';
 import {normalizeDirectLightCandidates, DEFAULT_BEVEL_SAMPLES, DEFAULT_DIRECT_LIGHT_CANDIDATES} from './renderingLimits.js';
 import {samplingPatternCode, zSobolLog2SPP, type SamplingPattern} from './sampling.js';
-import {LightChoiceBuffer, buildLightAliasTable, buildShadowCatcherLightAliasTable, estimateAnalyticLightPower, packEmissiveTriangles, packIESProfiles,
+import {LightChoiceBuffer, buildLightAliasTable, filteredLightTable, lightProbabilities, buildShadowCatcherLightAliasTable, estimateAnalyticLightPower, packEmissiveTriangles, packIESProfiles,
   LIGHT_CHOICE_ENVIRONMENT, LIGHT_CHOICE_ANALYTIC, LIGHT_CHOICE_EMISSIVE_TRIANGLE,
   LIGHT_DOMAIN_ENVIRONMENT, LIGHT_DOMAIN_INFINITE, LIGHT_DOMAIN_LOCAL_AND_EMISSIVE,
   type EmissiveTriangle} from './lightSampling.js';
@@ -38,6 +39,19 @@ export function writeTraceSampling(views: TraceViews, sampling: ReturnType<typeo
   views.sequenceSeed[0] = sampling.seed; views.zSobolLogSPP[0] = sampling.logSPP;
 }
 
+// A continuous tree interval lets stratified candidates cover the distant
+// branch. Only the remaining environment and mesh choices need an alias
+// table. The catcher keeps its own original environment and analytic weights.
+function lightTables(choices: LightChoiceBuffer, spatial: boolean, scratch?: LightChoiceBuffer) {
+  const catcher = buildShadowCatcherLightAliasTable(choices, scratch);
+  if (spatial) {
+    const main = filteredLightTable(choices, LIGHT_CHOICE_ANALYTIC) ?? buildLightAliasTable(choices);
+    return {main, distribution: lightProbabilities(choices), catcherDistribution: catcher ?? buildLightAliasTable(choices)};
+  }
+  const main = buildLightAliasTable(choices);
+  return {main, distribution: main, catcherDistribution: catcher};
+}
+
 // The Web path may reuse its choice/texture scratch allocations. Native consumes
 // exactly the same assembly without a GPU device, canvas or browser light facade.
 export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive: EmissiveTriangle[], environmentPower: number,
@@ -47,13 +61,13 @@ export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive
   choices.push(LIGHT_CHOICE_ENVIRONMENT, 0, environmentPower);
   const beforeAnalytic = choices.count;
   for (let i = 0; i < lights.length; i++) choices.push(LIGHT_CHOICE_ANALYTIC, i, estimateAnalyticLightPower(lights[i]));
-  const inactive = lights.length - (choices.count - beforeAnalytic);
+  const active = choices.count - beforeAnalytic;
+  const inactive = lights.length - active;
   for (let i = 0; i < emissive.length; i++) choices.push(LIGHT_CHOICE_EMISSIVE_TRIANGLE, i, emissive[i].area * emissive[i].samplingLuminance);
-  const distribution = buildLightAliasTable(choices);
-  // Without emissive triangles the catcher shares the main table; otherwise
-  // its own table follows the main choices in the texture.
-  const catcherDistribution = buildShadowCatcherLightAliasTable(choices, catcherChoices);
-  const shadowCatcherChoiceOffset = catcherDistribution ? choices.count : 0;
+  const tree = hitTree?.update(lights, active);
+  const spatial = !!tree && !!hitTree?.spatial;
+  const {main, distribution, catcherDistribution} = lightTables(choices, spatial, catcherChoices);
+  const shadowCatcherChoiceOffset = catcherDistribution ? Math.max(main.pmfs.length, 1) : 0;
   const shadowCatcherChoiceCount = catcherDistribution ? catcherDistribution.pmfs.length : choices.count;
   const domains = {environment: {count: 0, weight: 0, pmf: 0}, infinite: {count: 0, weight: 0, pmf: 0}, localAndEmissive: {count: 0, weight: 0, pmf: 0}};
   const domainList = [domains.environment, domains.infinite, domains.localAndEmissive];
@@ -68,13 +82,12 @@ export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive
     else if (type === LIGHT_CHOICE_ANALYTIC) analyticPmfs[source] = pmf;
     else emissive[source].selectionPmf = pmf;
   }
-  const tree = hitTree?.update(lights);
   const emissiveTexels = emissive.length * (emissiveInstanceIndices ? 7 : 6);
   const choiceOffset = emissiveTexels + (tree ? tree.length / 4 : 0);
-  // Keep texture dimensions, tree addresses and IES offsets stable across
-  // light switches. Only the active entries participate in either alias table.
-  const reserved = tree ? inactive * (catcherDistribution ? 2 : 1) : 0;
-  const choiceTexels = Math.max(choices.count + (catcherDistribution ? shadowCatcherChoiceCount : 0) + reserved, 1);
+  // Keep texture dimensions, tree addresses and IES offsets stable within
+  // a selection mode. Only the active entries participate in either alias table.
+  const reserved = tree ? inactive * (catcherDistribution && !spatial ? 2 : 1) : 0;
+  const choiceTexels = Math.max((catcherDistribution ? shadowCatcherChoiceOffset + shadowCatcherChoiceCount : choices.count) + reserved, 1);
   const profileStart = choiceOffset + choiceTexels;
   const profiles = packIESProfiles(lights, profileStart), totalTexels = Math.max(profileStart + profiles.texelCount, 1);
   const width = Math.min(maxDimension, Math.max(16, Math.ceil(Math.sqrt(totalTexels) / 16) * 16));
@@ -84,9 +97,13 @@ export function prepareSceneLightSampling(lights: AnalyticLightState[], emissive
   lightData.fill(0);
   if (emissive.length) packEmissiveTriangles(emissive, lightData, emissiveInstanceIndices);
   if (tree) lightData.set(tree, emissiveTexels * 4);
-  new Uint32Array(lightData.buffer).set(distribution.choices, choiceOffset * 4);
+  if (spatial) {
+    const otherMass = distribution.totalWeight ? main.totalWeight / distribution.totalWeight : 0;
+    writeTreeWeights(lightData, emissiveTexels, choiceOffset, analyticPmfs, otherMass);
+  }
+  new Uint32Array(lightData.buffer).set(main.choices, choiceOffset * 4);
   if (catcherDistribution && shadowCatcherChoiceCount) {
-    new Uint32Array(lightData.buffer).set(catcherDistribution.choices, (choiceOffset + choices.count) * 4);
+    new Uint32Array(lightData.buffer).set(catcherDistribution.choices, (choiceOffset + shadowCatcherChoiceOffset) * 4);
   }
   lightData.set(profiles.data, profileStart * 4);
   return {lightData, lightWidth: width, lightHeight: height, analyticPmfs, profiles, environmentPmf,

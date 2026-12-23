@@ -21,7 +21,6 @@ import type { TargetPipeline } from './accumulationTarget.js';
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
-
 import type { SceneBackground } from '../scene/Scene.js';
 import Camera from '../scene/Camera.js';
 
@@ -54,6 +53,7 @@ import type { WGPUJNLMDenoisePass } from './WGPUJNLMDenoiser.js';
 export interface WGPURenderingPipelineOptions {
   presentationFormat?: GPUTextureFormat;
   materialTextures?: MaterialTextureSelection;
+  lightSampling?: import('./lightConstants.js').LightSamplingMode;
   shaderPrefetch?: 'off' | 'editing';
 }
 
@@ -1970,7 +1970,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 
 /** Independent render targets, without preview or presentation policy. */
 export function makeWGPURenderTargets(canvas: HTMLCanvasElement | OffscreenCanvas, device: GPUDevice, options: WGPURenderingPipelineOptions = {}): RenderPipeline {
-  const rayTracePass = new WGPURayTracePass(device, options.materialTextures);
+  const rayTracePass = new WGPURayTracePass(device, options.materialTextures, undefined, options.lightSampling);
   rayTracePass.shaderPrefetch = options.shaderPrefetch ?? 'off';
   rayTracePass.startEditingPrefetch();
   const traceQueue = new GPUTraceQueue(device.queue);

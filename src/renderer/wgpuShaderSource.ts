@@ -43,6 +43,7 @@ export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
   packedPaneFlags?: boolean;
   /** Enable browser offline sampling controls. Default false. */
   offlineSampling?: boolean;
+  lightTree?: boolean;
   /** Browser emissive records include an instance slot. Default false. */
   emissiveInstanceIndices?: boolean;
   compactVertices?: boolean;

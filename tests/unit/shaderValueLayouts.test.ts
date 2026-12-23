@@ -48,6 +48,11 @@ describe('megakernel value-layout contracts',()=>{
         expect(defs.RayTraceUniform.fields.volumeRecords.offset).toBe(336);
         expect(defs.RayTraceUniform.size).toBe(1104);
     });
+    it('retains the unoffset scattering vertex for spatial light MIS',()=>{
+        gpu();
+        const defs=valueDefinitions(rayTrace({hasDisplacement:false,lightTree:true})).structs;
+        expect([Object.keys(defs.Path.fields).length,defs.Path.size]).toEqual([12,112]);
+    });
     it('retains only a compact pair for eligible RGB guide kernels',()=>{
         gpu();
         const options={hasDisplacement:false,transmissionDenoisingGuides:true};

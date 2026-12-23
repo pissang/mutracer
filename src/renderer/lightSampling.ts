@@ -169,6 +169,14 @@ export class LightChoiceBuffer {
   }
 }
 
+export function lightProbabilities(active: LightChoiceBuffer) {
+  let totalWeight = 0;
+  for (let i = 0; i < active.count; i++) totalWeight += active.weights[i];
+  const pmfs = new Float32Array(active.count);
+  for (let i = 0; i < active.count; i++) pmfs[i] = active.weights[i] / totalWeight;
+  return {totalWeight, pmfs};
+}
+
 /** Builds a Walker alias table. Each 16-byte entry is probability/alias/type/index. */
 export function buildLightAliasTable(inputs: LightChoiceInput[] | LightChoiceBuffer): LightSamplingDistribution {
   let active: LightChoiceBuffer;
@@ -178,15 +186,12 @@ export function buildLightAliasTable(inputs: LightChoiceInput[] | LightChoiceBuf
     for (const input of inputs) active.push(input.sourceType, input.sourceIndex, input.weight);
   }
   const count = active.count;
-  let totalWeight = 0;
-  for (let i = 0; i < count; i++) totalWeight += active.weights[i];
-  if (!count || !(totalWeight > 0)) return { choices: new Uint32Array(4), pmfs: new Float32Array(0), totalWeight: 0 };
-  const pmfs = new Float32Array(count);
+  const {pmfs, totalWeight} = lightProbabilities(active);
+  if (!count) return {choices: new Uint32Array(4), pmfs, totalWeight};
   const scaled = new Float64Array(count);
   const small = new Uint32Array(count), large = new Uint32Array(count);
   let smallCount = 0, largeCount = 0;
   for (let i = 0; i < count; i++) {
-    pmfs[i] = active.weights[i] / totalWeight;
     scaled[i] = pmfs[i] * count;
     if (scaled[i] < 1) small[smallCount++] = i; else large[largeCount++] = i;
   }
@@ -216,14 +221,19 @@ export function buildShadowCatcherLightAliasTable(
   choices: LightChoiceBuffer,
   scratch = new LightChoiceBuffer()
 ): LightSamplingDistribution | undefined {
-  let emissive = 0;
+  return filteredLightTable(choices, LIGHT_CHOICE_EMISSIVE_TRIANGLE, scratch);
+}
+
+// Undefined means all entries survived, so the caller can reuse a full table.
+export function filteredLightTable(choices: LightChoiceBuffer, exclude: number, scratch = new LightChoiceBuffer()) {
+  let removed = 0;
   for (let i = 0; i < choices.count; i++) {
-    if (choices.sourceTypes[i] === LIGHT_CHOICE_EMISSIVE_TRIANGLE) emissive++;
+    if (choices.sourceTypes[i] === exclude) removed++;
   }
-  if (!emissive) return undefined;
-  scratch.reserve(choices.count - emissive);
+  if (!removed) return undefined;
+  scratch.reserve(choices.count - removed);
   for (let i = 0; i < choices.count; i++) {
-    if (choices.sourceTypes[i] !== LIGHT_CHOICE_EMISSIVE_TRIANGLE) {
+    if (choices.sourceTypes[i] !== exclude) {
       scratch.push(choices.sourceTypes[i], choices.sourceIndices[i], choices.weights[i]);
     }
   }

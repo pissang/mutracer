@@ -161,6 +161,8 @@ export interface RenderingDiagnostics {
   materialGraphs?: import('./materialGraph/state.js').MaterialGraphCompilationState;
   /** Light-selection table summary (WebGPU). */
   lightSampling?: {
+    /** Analytic light selection for the current scene. */
+    strategy?: 'alias' | 'tree';
     emissiveTriangles: number;
     activeChoices: number;
     totalWeight: number;

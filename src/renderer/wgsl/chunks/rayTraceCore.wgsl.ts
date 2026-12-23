@@ -16,6 +16,7 @@ import {
 export default function rayTraceCore({
   // Independent mapInfo starts with image width, height and binding-array index.
   materialHooks = {},
+  lightTree = false,
   independentTextures = false,
   compactVertices = false,
   runtimeVertexLayout = false,
@@ -32,6 +33,7 @@ export default function rayTraceCore({
   lightCapabilities = ALL_LIGHT_SHADER_CAPABILITIES
 }: {
   materialHooks?: MaterialShaderHooks;
+  lightTree?: boolean;
   independentTextures?: boolean;
   compactVertices?: boolean;
   runtimeVertexLayout?: boolean;
@@ -221,7 +223,7 @@ struct Path {${hasVolumes ? /* wgsl */ `
   abort: bool,
   scatteringPdf: f32,
   scatteringIsDelta: bool,
-  isNextRefraction: bool,${caustics ? /* wgsl */ `
+  isNextRefraction: bool,${lightTree ? '\n  lightTreeOrigin: vec3f,' : ''}${caustics ? /* wgsl */ `
   causticK: u32,
   causticSingleT: bool,
   causticReceiverPrimary: bool,

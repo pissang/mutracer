@@ -17,3 +17,11 @@ export const CONSTANT_CYLINDER_LIGHT = 6;
 // Below this count a linear scan avoids extra texture reads on every segment.
 export const LIGHT_HIT_TREE_MIN_COUNT = 32;
 export const POINT_LIGHT_HIT_RADIUS = 1e-4;
+
+export type LightSamplingMode = 'auto' | 'alias' | 'tree';
+// Sampling counts powered emitters. The hit tree counts all analytic surfaces.
+export const AUTO_LIGHT_TREE_MIN_COUNT = 32;
+
+// Spatial selection stores three texels per node before the hit tree.
+export const TREE_MIN_LIGHTS = 2;
+export const TREE_TEXELS = 3;

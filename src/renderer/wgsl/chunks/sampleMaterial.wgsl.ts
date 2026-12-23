@@ -5,7 +5,7 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false, packedPaneFlags = false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false, packedPaneFlags = false, lightTree = false) {
   const hasVolumes = volumeMode !== undefined;
   const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
@@ -205,7 +205,7 @@ fn sampleScattering(
   ffnormal: vec3f,
   isSurface: bool${queryPoints ? ', resume: bool' : ''}${pairGuides ? ', pairEligible: bool, guide: ptr<function, GuideStart>' : ''}
 ) -> ScatteringWork {
-  let candidateCount = neeCandidateCount();
+${lightTree ? '  (*path).lightTreeOrigin = (*si).position;\n' : ''}  let candidateCount = neeCandidateCount();
   var selected: ShadowRayWork;${transparentShadows ? '\n  var selectedMesh = false;' : ''}
   selected.valid = false;
   var selectedTarget = 0.0;

@@ -8,15 +8,16 @@ See [progressive rendering](./progressive-rendering.md) for complete examples.
 
 ## Engine
 
-`new Engine({canvas?, backend?, device?, textureBinding?, shaderPrefetch?})` manages the device and one GPU
+`new Engine({canvas?, backend?, device?, lightSampling?, textureBinding?, shaderPrefetch?})` manages the device and one GPU
 scene. `scene` and `camera` default to undefined. Assign them and call
-`update()` to commit edits before rendering; see [updates](./updates.md).
+[`update()`](./updates.md) to commit edits before rendering.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `canvas` | new HTML canvas, or OffscreenCanvas without document | Accepts either canvas type; default `engine.display.canvas` |
 | `device` | undefined | Caller-owned WebGPU device; see [requirements](#device-requirements) |
 | `backend` | `'auto'` | Automatic WebGPU/WebGL selection; `'webgpu'` requires WebGPU; `'webgl'` forces WebGL 2. WebGL code loads during `init()` only when selected; loading failures reject initialization |
+| `lightSampling` | `'auto'` | WebGPU uses spatial selection (`'tree'`) at 32 or more positive-power analytic lights and power sampling (`'alias'`) below that. Environment and emissive meshes do not count. WebGL 2 always uses `'alias'`. |
 | `textureBinding` | `'atlas'` | Constructor-only; `'auto'` tries experimental WebGPU bindless textures, with atlas fallback; see [texture bindings](#texture-bindings) |
 | `shaderPrefetch` | `'off'` | Constructor-only; `'editing'` prepares material/graph editing shaders in the background, starting at device initialization where supported; see [editing prefetch](./updates.md#editing-prefetch) for reuse, capacities and costs |
 | `bvhBuilder` | `'builtin'` | JavaScript or `'tinybvh'` WebAssembly |
@@ -24,6 +25,12 @@ scene. `scene` and `camera` default to undefined. Assign them and call
 | `bvhLayout` | `'bvh2'` | Static TinyBVH layout; see [BVH](./bvh.md) |
 | `bvhSpatialSplits` | `false` | TinyBVH spatial splits |
 | `textureAtlasBudgetBytes` | 384 MiB | Material texture budget |
+
+Spatial selection can reduce noise when many local lights compete with a directional light.
+For tightly grouped lights, `'alias'` can converge faster. To fix the strategy, set
+`lightSampling` to `'alias'` or `'tree'` at construction. The tree requires at least two
+analytic lights. In `'auto'` mode, switching lights on or off across the threshold can trigger
+shader compilation. Check `engine.getDiagnostics()?.lightSampling?.strategy` on WebGPU.
 
 | Method / property | Meaning |
 | --- | --- |

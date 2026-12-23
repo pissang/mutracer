@@ -1,4 +1,6 @@
+import {lightTreeWgsl, spatialChoiceWgsl} from './lightTree.wgsl.js';
 import {
+  TREE_MIN_LIGHTS,
   LIGHT_CHOICE_ANALYTIC,
   LIGHT_CHOICE_EMISSIVE_TRIANGLE,
   LIGHT_CHOICE_ENVIRONMENT
@@ -6,7 +8,7 @@ import {
 
 /** `sharedGraphEmission`: graph emission comes from the integrator's shared graph site
  * (`mx_vertex`), which evaluates each NEE candidate's light point in advance. */
-export function createSampleLightWgsl(instanceIndices=false, graphEmission=false, sharedGraphEmission=false) { return /*wgsl */ `
+export function createSampleLightWgsl(instanceIndices=false, graphEmission=false, sharedGraphEmission=false, lightTree=false) { return /*wgsl */ `
 fn light_sample_sphere(light: Light, scatterPos: vec3f, randomV2: vec2f, lightSample: ptr<function, LightSampleRec>) {
   let centerOffset = light.position - scatterPos;
   let centerDistance = length(centerOffset);
@@ -362,7 +364,7 @@ ${sharedGraphEmission ? `  (*lightSample).emission = mx_nee_lookup(i32(triangle.
     max(triangle.area * cosLight, 1e-8);
 }
 
-fn sampleLightChoiceTable(
+${lightTree ? lightTreeWgsl + spatialChoiceWgsl : ''}fn sampleLightChoiceTable(
   scatterPos: vec3f,
   rnd: vec3f,
   tableOffset: i32,
@@ -381,7 +383,12 @@ fn sampleLightChoiceTable(
     return;
   }
 
-  let scaledChoice = rnd.z * f32(choiceCount);
+${lightTree ? `  var choice = selectLightChoice(rnd.z, tableOffset, choiceCount);
+  if (choice.sourceIndex < 0) {
+    let header = loadLightSamplingTexel(rtUniform.lightChoiceTexelOffset - 1);
+    choice = traverseLightTree(scatterPos, choice.probability, -1, header);
+  }
+` : `  let scaledChoice = rnd.z * f32(choiceCount);
   let column = min(i32(scaledChoice), choiceCount - 1);
   let columnChoice = getLightChoiceFromTable(tableOffset, column);
   let selectedIndex = select(
@@ -390,7 +397,7 @@ fn sampleLightChoiceTable(
     fract(scaledChoice) < columnChoice.probability
   );
   let choice = getLightChoiceFromTable(tableOffset, selectedIndex);
-  if (USE_ENVMAP && choice.sourceType == ${LIGHT_CHOICE_ENVIRONMENT}) {
+`}  if (USE_ENVMAP && choice.sourceType == ${LIGHT_CHOICE_ENVIRONMENT}) {
     (*lightSample).sourceType = 0u;
     (*lightSample).sourceIndex = u32(choice.sourceIndex);
     sampleEnvLight(rnd.xy, lightSample);
@@ -402,8 +409,9 @@ fn sampleLightChoiceTable(
     (*lightSample).sourceIndex = u32(choice.sourceIndex);
     let light = analyticLights[choice.sourceIndex];
     sampleAnalyticLight(light, scatterPos, rnd.xy, lightSample);
-    (*lightSample).selectionPmf = light.selectionPmf;
-    (*lightSample).pdf *= light.selectionPmf;
+    (*lightSample).selectionPmf = ${lightTree ? `select(light.selectionPmf, choice.probability,
+      tableOffset == 0 && rtUniform.lightsCount >= ${TREE_MIN_LIGHTS})` : 'light.selectionPmf'};
+    (*lightSample).pdf *= ${lightTree ? '(*lightSample).selectionPmf' : 'light.selectionPmf'};
   }
   else if (HAS_SCENE_EMISSIVE_LIGHT && choice.sourceType == ${LIGHT_CHOICE_EMISSIVE_TRIANGLE}) {
     (*lightSample).sourceType = 1u;
@@ -461,11 +469,12 @@ fn neeGraphPoint(rnd: vec3f, candidateIndex: u32, candidateCount: u32, point: pt
   let choiceCount = rtUniform.lightChoiceCount;
   if (choiceCount <= 0) { return false; }
   let stratified = stratifyLightChoiceRandom(rnd, candidateIndex, candidateCount);
-  let scaledChoice = stratified.z * f32(choiceCount);
+${lightTree ? `  let choice = selectLightChoice(stratified.z, 0, choiceCount);
+` : `  let scaledChoice = stratified.z * f32(choiceCount);
   let column = min(i32(scaledChoice), choiceCount - 1);
   let columnChoice = getLightChoiceFromTable(0, column);
   let choice = getLightChoiceFromTable(0, select(columnChoice.aliasIndex, column, fract(scaledChoice) < columnChoice.probability));
-  if (!HAS_SCENE_EMISSIVE_LIGHT || choice.sourceType != ${LIGHT_CHOICE_EMISSIVE_TRIANGLE}) { return false; }
+`}  if (!HAS_SCENE_EMISSIVE_LIGHT || choice.sourceType != ${LIGHT_CHOICE_EMISSIVE_TRIANGLE}) { return false; }
   let triangle = getEmissiveTriangle(choice.sourceIndex);
   let sqrtU = sqrt(stratified.x);
   let b = vec3f(1.0 - sqrtU, sqrtU * (1.0 - stratified.y), sqrtU * stratified.y);

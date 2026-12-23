@@ -33,6 +33,10 @@ fit in `SurfaceInteraction` padding.
 | `SurfaceInteraction` | 23 / 192 | 28 / 272 |
 | `Path` | 11 / 96 | 11 / 96 |
 
+WebGPU spatial light selection adds the unoffset scattering position to
+`Path` (12 members, 112 bytes) for replaying the selection probability on a
+light hit. The ordinary power sampler keeps the layout above.
+
 The native fog variant stores one additional boolean in the padding of
 each of `SurfaceInteraction` and `Path`. Their byte sizes stay unchanged.
 Only scenes with active fog extend the trace uniform with a 16-byte

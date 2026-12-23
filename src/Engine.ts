@@ -32,7 +32,6 @@ import type { RenderingDiagnostics } from './renderer/RenderingPipeline.js';
 import type { TinyBvhLayout } from './tinybvh/TinyBvhBuilder.js';
 import type {OwnedDenoiser} from './renderer/ownedDenoiser.js';
 export type { DepthSampleArea } from './renderer/depthQuery.js';
-
 /** BLAS implementation; default builtin. */
 export type BVHBuilder = 'tinybvh' | 'builtin';
 /** Optional CPU preparation settings. */
@@ -56,6 +55,7 @@ export interface MaterialGraphWaitResult {
 export interface EngineParams {
   /** Default display canvas. Default a new HTML canvas, or OffscreenCanvas without document. */ canvas?: HTMLCanvasElement | OffscreenCanvas;
   /** Backend selection. Default auto, with WebGL fallback loaded during init only when selected. webgpu requires WebGPU. */ backend?: 'auto' | 'webgpu' | 'webgl';
+  /** Default 'auto' uses spatial sampling on WebGPU at 32 or more positive-power analytic lights. WebGL always uses 'alias'. */ lightSampling?: import('./renderer/lightConstants.js').LightSamplingMode;
   /** Caller-owned WebGPU device. Default undefined uses a shared device. Implies webgpu; incompatible with webgl. */ device?: GPUDevice;
   /** Material texture bindings. Default atlas; auto tries WebGPU bindless textures and falls back to atlas when unavailable. Fixed at construction. */ textureBinding?: 'atlas' | 'auto';
   /** WebGPU shader prefetch for interactive material editing. `editing` prepares every material lobe and a material graph interpreter in the background. On D3D12 and Metal, eligible work starts at device initialization and reuses prepared kernels across scenes within their supported capacities and render settings. A ready variant serves material/graph edits until the settled scene's lean variant replaces it. Costs background compiles and temporary slower sampling. Default off. Fixed at construction. */ shaderPrefetch?: 'off' | 'editing';
@@ -108,7 +108,6 @@ async function sharedDevice(gpu: GPU, mode: 'atlas' | 'auto'): Promise<SharedDev
   }
   return request;
 }
-
 /** Shared device, committed scene/camera, CPU preparation and denoiser ownership. */
 export default class Engine {
   /** Source scene, accepted only by update(). Default undefined. */ scene: Scene | undefined;
@@ -155,6 +154,7 @@ export default class Engine {
   private _webglAdapterName?: string;
   private _backendChoice: NonNullable<EngineParams['backend']>;
   private readonly _textureBinding: 'atlas' | 'auto';
+  private readonly _lightSampling: NonNullable<EngineParams['lightSampling']>;
   private readonly _shaderPrefetch: 'off' | 'editing';
   private _initPromise?: Promise<EngineInfo>;
   private _info?: EngineInfo;
@@ -205,11 +205,11 @@ export default class Engine {
   /** Most recent synchronous engine/render failure. Default undefined. */
   get lastError() { return this._lastError; }
   /** @internal */ _setRenderError(error?: Error) { this._lastError = error ?? this._pipelineInitError; }
-
   constructor(params: EngineParams = {}) {
     if (params.device && params.backend === 'webgl') throw new Error('A supplied GPUDevice cannot use the webgl backend.');
     this._suppliedDevice = params.device;
     this._textureBinding = params.textureBinding ?? 'atlas';
+    this._lightSampling = params.lightSampling ?? 'auto';
     this._shaderPrefetch = params.shaderPrefetch ?? 'off';
     this._ownsDeviceSelection = !params.device;
     this._backendChoice = params.device ? 'webgpu' : params.backend ?? 'auto';
@@ -473,7 +473,7 @@ export default class Engine {
           this._gpuAdapterInfo = gpuAdapterInfo ?? undefined;
           this._gpuDevice = gpuDevice;
           this._pipeline = makeWGPURenderTargets(this.display.canvas, gpuDevice, {
-            presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, shaderPrefetch: this._shaderPrefetch
+            presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, lightSampling: this._lightSampling, shaderPrefetch: this._shaderPrefetch
           });
           this._watchDevice(gpuDevice);
           gpuCreated = true;

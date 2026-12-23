@@ -1,6 +1,7 @@
 import {matrixStorage} from '../math/storage.js';
 import type {AnalyticLightState} from './analyticLightState.js';
-import {LIGHT_HIT_TREE_MIN_COUNT, POINT_LIGHT_HIT_RADIUS} from './lightConstants.js';
+import {buildLightTree} from './lightTree.js';
+import {type LightSamplingMode, AUTO_LIGHT_TREE_MIN_COUNT, LIGHT_HIT_TREE_MIN_COUNT, TREE_MIN_LIGHTS, POINT_LIGHT_HIT_RADIUS} from './lightConstants.js';
 import {getRectLightUOrV} from './lightsData.js';
 
 interface Item {
@@ -57,9 +58,26 @@ export class LightHitTree {
   private geometry = new Float64Array(0);
   private data = new Float32Array(0);
 
-  update(lights: AnalyticLightState[]) {
-    if (lights.length < LIGHT_HIT_TREE_MIN_COUNT) return undefined;
-    if (!this.geometryChanged(lights)) return this.data;
+  private sampling?: Float32Array;
+  private selected = false;
+
+  constructor(private readonly mode: LightSamplingMode = 'alias') {}
+
+  get spatial() { return this.selected; }
+
+  update(lights: AnalyticLightState[], active = lights.length) {
+    this.selected = lights.length >= TREE_MIN_LIGHTS &&
+      (this.mode === 'tree' || (this.mode === 'auto' && active >= AUTO_LIGHT_TREE_MIN_COUNT));
+    if (!this.selected && lights.length < LIGHT_HIT_TREE_MIN_COUNT) return undefined;
+    if (this.geometryChanged(lights)) {
+      this.data = this.buildBounds(lights);
+      this.sampling = undefined;
+    }
+    if (!this.selected) return this.data;
+    return this.sampling ??= buildLightTree(this.data, lights);
+  }
+
+  private buildBounds(lights: AnalyticLightState[]) {
     const items: Item[] = [];
     for (let i = 0; i < lights.length; i++) {
       const light = lights[i];
@@ -75,13 +93,12 @@ export class LightHitTree {
     const data = new Float32Array(nodes * 8 + 4);
     if (nodes) emit(data, 0, items);
     data[nodes * 8] = nodes;
-    this.data = data;
     return data;
   }
 
   private geometryChanged(lights: AnalyticLightState[]) {
     // Shape, two dimensions and the full transform, including in-place edits.
-    const stride = 19;
+    const stride = this.mode === 'alias' ? 19 : 21;
     let changed = this.geometry.length !== lights.length * stride;
     if (changed) this.geometry = new Float64Array(lights.length * stride);
     const g = this.geometry;
@@ -96,6 +113,14 @@ export class LightHitTree {
       g[at] = kind;
       g[at + 1] = a;
       g[at + 2] = b;
+      if (this.mode !== 'alias') {
+        // Distinguish shapes with equal hit bounds but different emission.
+        const inner = light.type === 'SpotLight' ? light.innerAngle : rect ? light.spread : -1;
+        const outer = light.type === 'SpotLight' ? light.outerAngle : light.type === 'DiskLight' ? -2 : -1;
+        if (g[at + 19] !== inner || g[at + 20] !== outer) changed = true;
+        g[at + 19] = inner;
+        g[at + 20] = outer;
+      }
       const transform = matrixStorage(light.transform);
       for (let k = 0; k < 16; k++) {
         const value = transform[k];

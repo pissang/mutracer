@@ -80,7 +80,7 @@ import {getGeometryBvh, setGeometryBvh} from './geometryBvh.js';
 import {packCameraUniform} from './cameraUniform.js';
 import {SHADOW_CATCHER_ACCUMULATION_BYTES} from './wgsl/chunks/shadowCatcherAccumulation.wgsl.js';
 import type {SamplingPattern} from './sampling.js';
-import {MAX_ANALYTIC_LIGHTS} from './lightConstants.js';
+import {MAX_ANALYTIC_LIGHTS, type LightSamplingMode} from './lightConstants.js';
 import {
   DEPTH_SAMPLE_COUNT,
   packDepthSampleArea,
@@ -223,7 +223,7 @@ interface TraceRequest {
   editingFamily?: string;
   constants: Record<string, boolean | number>; hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string;
   pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
-  continuation?: VolumeContinuation;
+  continuation?: VolumeContinuation; lightTree: boolean;
   signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
   captureReflections: boolean;
   radianceCache: boolean;
@@ -404,7 +404,7 @@ class WGPURayTracePass {
   private _bvhBuffer?: GPUBuffer;
   private _instancesBuffer?: GPUBuffer;
   private _emissiveCache = new EmissiveTriangleCache(material=>colorLuminance(this.graphs.emissionProposal(material as OpenPBRMaterial) ?? materialEmission(material)));
-  private readonly _lightHitTree = new LightHitTree();
+  private readonly _lightHitTree: LightHitTree;
   private _lightChoices = new LightChoiceBuffer();
   private _shadowCatcherLightChoices = new LightChoiceBuffer();
   private _lightSamplingData?: Float32Array;
@@ -514,13 +514,14 @@ class WGPURayTracePass {
 
   // Fold scene invariants before backend inlining; runtime edits use uniforms.
   private _bakePipelineConstants = true;
-
   private readonly _queues?: ContinuationResources;
-  // A regional render samples in full-frame coordinates but writes a local buffer.
-  private get _localContinuation() { return this._raster ? undefined : this._continuation; }
+  // Regional rays use full-frame coordinates. The tail queue also lacks the unoffset light-tree origin.
+  private get _spatialLights() { return this._lightHitTree?.spatial ?? false; }
+  private get _localContinuation() { return this._raster || this._spatialLights ? undefined : this._continuation; }
 
   constructor(device: GPUDevice, private _textureSelection: MaterialTextureSelection = {requested: 'atlas'},
-    private readonly _continuation?: VolumeContinuation) {
+    private readonly _continuation?: VolumeContinuation, lightSampling?: LightSamplingMode) {
+    this._lightHitTree = new LightHitTree(lightSampling);
     if (_continuation) this._queues = new ContinuationResources();
     this._device = device;
     this._shaderCache = new WGPUShaderCache(device);
@@ -740,7 +741,7 @@ class WGPURayTracePass {
       this.graphs.tick(this._activeCompiles + this._queuedCompiles.length);
       const geometry = this._preparedMeshData?.geometry;
       if (this._rtUniform.vertexLayout) packWgpuVertexLayout(this._constants, this._rtUniform.vertexLayout);
-      const fallbackSignature = JSON.stringify([this._constants, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : []), ...(this._radianceCache ? ['radiance-cache'] : [])]) + (this._localContinuation ?? '');
+      const fallbackSignature = JSON.stringify([this._constants, this._spatialLights, this._hasDisplacement, this._alphaBlendStrategy, this._blasLayoutMask, this._causticKey, !!this._bindless, ...(this._captureReflections ? ['reflections'] : []), ...(this._radianceCache ? ['radiance-cache'] : [])]) + (this._localContinuation ?? '');
       // A variant request: lean (what the scene needs) or, with editing prefetch, the
       // editing variant that also enables every lobe and code-adding structure flag.
       const request = (editing: boolean, plan: GraphPlan) => this._traceRequest(editing, plan, fallbackSignature);
@@ -772,7 +773,7 @@ class WGPURayTracePass {
       const pipelineInputs = JSON.stringify([
         graphPlan.key,
         graphShaderKey(graphPlan),
-        graphConstants,
+        graphConstants, this._spatialLights,
         Boolean(this._constants.SPECTRAL) && this._shareSpectralPrefix,
         this._hasDisplacement,
         this._alphaBlendStrategy,
@@ -827,11 +828,11 @@ class WGPURayTracePass {
           this._leanRequest = {...lean, since: performance.now()};
         }
       }
-      const {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature} = chosen;
+      const {constants, structureKey, baseSignature, signature} = chosen;
       const previousVariant = this._traceVariants.get(signature);
       if(previousVariant?.status === 'failed' && previousVariant.graphKey && previousVariant.graphRevision < this.graphs.revision) this._traceVariants.delete(signature);
       const variant = this._traceVariants.get(signature) ??
-        this._startTraceVariant(signature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, graphPlan: chosen.graphPlan, baseSignature:fallbackSignature, blasLayoutMask: chosen.blasLayoutMask, editingFamily: chosen.editingFamily, continuation: chosen.continuation, captureReflections: chosen.captureReflections, radianceCache: chosen.radianceCache}, this.graphs.compileRole(chosen.graphPlan));
+        this._startTraceVariant(signature, constants, {...chosen, baseSignature: fallbackSignature}, this.graphs.compileRole(chosen.graphPlan));
       this._requestedVariant = variant;
       this._canTraceOldGraph = !!this._activeVariant && this._activeVariant.baseSignature === fallbackSignature && this._activeVariant.graphKey !== variant.graphKey;
       // A gated upgrade or a structure edit that needs a new variant compiles while
@@ -860,7 +861,7 @@ class WGPURayTracePass {
         } else {
           const prefetchSignature = baseSignature + '\n' + graphShaderKey(prefetch);
           if (!this._traceVariants.has(prefetchSignature))
-            this._startTraceVariant(prefetchSignature, constants, {hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, capabilities, graphPlan: prefetch, baseSignature: fallbackSignature, continuation: chosen.continuation, captureReflections: chosen.captureReflections,
+            this._startTraceVariant(prefetchSignature, constants, {...chosen, graphPlan: prefetch, baseSignature: fallbackSignature,
               structureKey: JSON.stringify({...JSON.parse(structureKey), graph: graphShaderKey(prefetch)})}, 'prefetch');
         }
       }
@@ -890,7 +891,7 @@ class WGPURayTracePass {
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && this._shareSpectralPrefix,
       hasDisplacement: runtimeVertexLayout || this._hasDisplacement,
       ...(runtimeVertexLayout ? {runtimeVertexLayout: true} : {}),
-      continuation: this._localContinuation,
+      continuation: this._localContinuation, lightTree: this._spatialLights,
       caustics: this._causticKey,
       bindless: !!this._bindless,
       hasAlpha,
@@ -930,7 +931,7 @@ class WGPURayTracePass {
     // reuses the installed variant and only uploads programs.
     const signature = graphShaderKey(plan) ? baseSignature + '\n' + graphShaderKey(plan) : baseSignature;
     return {constants, hasAlpha, hasSceneAlpha, defineCode, pipelineConstantsKeys, structureKey, capabilities, baseSignature, signature, editingFamily,
-      graphPlan: plan, fallbackSignature, continuation: structure.continuation, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, radianceCache: !!this._radianceCache};
+      graphPlan: plan, fallbackSignature, continuation: structure.continuation, lightTree: structure.lightTree, blasLayoutMask: structure.blasLayoutMask, captureReflections: this._captureReflections, radianceCache: !!this._radianceCache};
   }
 
   /** Start scene-independent work as soon as the device/resources exist. */
@@ -1015,11 +1016,8 @@ class WGPURayTracePass {
   }
 
   /** Snapshots everything compilation needs. The task must not read mutable pass state afterwards. */
-  private _startTraceVariant(signature: string, constants: Record<string, boolean | number>, shader: {
-    continuation?: VolumeContinuation;
-    hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string; pipelineConstantsKeys: string[];
-    structureKey: string; capabilities: ShaderCapabilities; graphPlan: GraphPlan; baseSignature: string; blasLayoutMask?: number; editingFamily?: string; captureReflections: boolean; radianceCache?: boolean;
-  }, role: CompileRole = 'edit') {
+  private _startTraceVariant(signature: string, constants: Record<string, boolean | number>, shader: TraceRequest,
+    role: CompileRole = 'edit') {
     this._hasUniversalVariant ||= !!shader.graphPlan.shape?.universal;
     if (shader.editingFamily) this._acceptedEditingFamily = shader.editingFamily;
     const shareSpectralPrefix = Boolean(constants.SPECTRAL) && this._shareSpectralPrefix;
@@ -1067,7 +1065,7 @@ class WGPURayTracePass {
       };
       // Override values are not part of the WGSL unless they are baked, so a
       // quality edit can share the module that the driver has already parsed.
-      const moduleKey = JSON.stringify([splitGuide, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
+      const moduleKey = JSON.stringify([splitGuide, shader.lightTree, graphShaderKey(shader.graphPlan), causticKey, !!bindless, shareSpectralPrefix, Boolean(constants.SPECTRAL), hasAlpha, hasSceneAlpha, hasDisplacement, unifiedEditingQueries,
         constants.USE_ANISOTROPY_DIRECTIONS, constants.USE_COAT_NORMAL_FRAMES, blasLayoutMask, defineCode, pipelineConstantsKeys,
         bake && pipelineConstantsKeys.map((key) => constants[key]), ...(captureReflections ? ['reflections'] : []), ...(radianceCache ? ['radiance-cache'] : [])]) + (continuation ?? '');
       let source = this._traceModules.get(moduleKey);
@@ -1077,7 +1075,7 @@ class WGPURayTracePass {
           {
             materialHooks, continuation, splitGuide,
             maxPathEvents: MAX_PATH_EVENTS_WGPU,
-            emissiveInstanceIndices: true,
+            emissiveInstanceIndices: true, lightTree: shader.lightTree,
             hasDisplacement,
             channelIndependentRis: Boolean(constants.SPECTRAL),
             shareSpectralPrefix,
@@ -1769,6 +1767,7 @@ class WGPURayTracePass {
       shaderCompilation: this._requestedVariant?.diagnostics,
       materialGraphs,
       lightSampling: {
+        strategy: this._spatialLights ? 'tree' as const : 'alias' as const,
         emissiveTriangles: this._emissiveTriangles.length,
         activeChoices: this._rtUniform.views.lightChoiceCount[0],
         totalWeight: this._rtUniform.views.lightWeightTotal[0],
