@@ -1,3 +1,4 @@
+import type {DenoisingGuideFeatures} from './denoisingGuidePolicy.js';
 import {researchTransport} from './researchTransport.js';
 import rayTraceCompute, {type RayTraceInputHooks} from './wgsl/rayTrace.compute.js';
 import { WGPU_SCENE_FEATURE_BITS } from './WGPUSceneFeatures.js';
@@ -6,7 +7,7 @@ import { MATERIAL_TEXTURE_DEFINES } from './materialTextureSlots.js';
 import type {MaterialShaderHooks} from './wgsl/materialShaderHooks.js';
 import {WGPU_RUNTIME_VERTEX_CONSTANTS, runtimeVertexLayoutSource} from './wgpuVertexLayout.js';
 
-export interface WGPUShaderFeatures {
+export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
   samplingEntry?: string;
   continuation?: import('./continuationLayout.js').PathContinuation;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
@@ -24,11 +25,6 @@ export interface WGPUShaderFeatures {
   shareSpectralPrefix?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
-  /** Follow clear glass for OIDN guides. Default false. */
-  transmissionDenoisingGuides?: boolean;
-  /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
-  pairedTransmissionGuides?: boolean;
-  splitGuide?: boolean;
   centerMaterialAov?: boolean;
   radianceOutputs?: boolean;
   radianceCache?: boolean;

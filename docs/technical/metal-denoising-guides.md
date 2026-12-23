@@ -1,7 +1,7 @@
 # Metal denoising guides
 
 OIDN and JNLM read an albedo and a normal guide for each pixel. This note covers
-smooth metals, which show a sharp image of other surfaces.
+reflections on smooth metals and opaque dielectrics.
 
 ## Why reflected guides
 
@@ -60,6 +60,27 @@ coverage branches, spectral prefixes and the volume guide replay restore it
 together with them. The browser WebGPU kernel can also pair this guide with
 the one from the other glass lobe at the first camera hit.
 
+### Opaque reflections on WebGPU
+
+For OIDN in scenes without volumes, opaque dielectrics and mixed metals
+use the two transitions from the
+[Cycles 5.2 denoising pass](https://github.com/blender/blender/blob/v5.2.0/intern/cycles/kernel/film/denoising_passes.h).
+The first assigns an increasing share of glossy energy to the local surface
+as GGX alpha rises from 0 to 0.15. Alpha is the geometric mean of the two
+microfacet widths, or squared perceptual roughness for isotropic materials.
+The second increases the local guide share from zero to one as the local
+fraction of estimated reflected energy rises from zero to one half.
+Both transitions use smoothstep. The estimate uses the base shading normal
+for all lobes, including coat, and omits thin-film interference. Fuzz and
+subsurface scattering contribute to the local share.
+
+The local guide keeps the base texture. The remaining share follows the
+sampled path, including diffuse draws, with the sharp reflection estimate
+as its RGB tint. This avoids sampling a second direction and works inside
+either glass branch. MuTracer keeps its world-space normal convention and
+normalizes the blended direction. Cycles writes weighted camera-space
+normals. The guides are therefore not interchangeable.
+
 ### Glass over a metal
 
 For a fully covered RGB camera hit with just specular reflection and
@@ -115,10 +136,8 @@ was trained with noisy guides and does not show this.
 
 ## Limits
 
-- A path that ends before the next guide-setting hit (it reaches the
-  environment, Russian roulette ends it, or the depth limit marks the guide as
-  sampled) drops the shares blended so far and keeps the first-hit guide: the
-  primary surface's own, untinted base color and normal.
+- An unresolved walk at the guide depth limit retains the first-hit guide.
+  A miss or roulette inside a partial blend uses the finish described above.
 - Reflected guides change with the sampled reflection direction, so a rough
   metal at partial weight has a noisier guide than its own.
 - Where a metal reflects a surface facing back at it (a head-on view of a ball

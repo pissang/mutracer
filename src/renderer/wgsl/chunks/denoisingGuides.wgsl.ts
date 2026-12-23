@@ -1,10 +1,11 @@
 import {
   GLASS_GUIDE_ALBEDO_THRESHOLD, LEGACY_MIRROR_GUIDE_ROUGHNESS, MAX_DENOISING_GUIDE_DEPTH, MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES,
-  MIN_METALNESS_FOR_GUIDES, SPECULAR_GUIDE_ROUGHNESS_RANGE
+  MIN_METALNESS_FOR_GUIDES, OPAQUE_GUIDE_DIFFUSE_ALPHA, OPAQUE_GUIDE_DIFFUSE_FRACTION, SPECULAR_GUIDE_ROUGHNESS_RANGE
 } from '../../denoisingGuidePolicy.js';
 
-export function denoisingGuidesWgsl(transmissionGuides: boolean, radianceInstrumentation = false, pairGuides = false) {
+export function denoisingGuidesWgsl(transmissionGuides: boolean, radianceInstrumentation = false, pairGuides = false, opaqueGuides = false) {
   const [fullRoughness, zeroRoughness] = SPECULAR_GUIDE_ROUGHNESS_RANGE;
+  const metalTint = '(*ma).specularWeight * (*ma).baseWeight * (*ma).baseColor';
   return /* wgsl */ `
 struct RayTraceAuxiliary {
   // Denoising guides and auxiliary pixel classification.
@@ -74,18 +75,24 @@ ${transmissionGuides ? /* wgsl */ `fn isClearGuideDielectric(ma: ptr<function, O
   return (*ma).materialType == STANDARD && clearMedium && dielectricTransmission >= ${MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES};
 }
 
-` : ''}fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32)${pairGuides ? ' -> bool' : ''} {
+` : ''}${opaqueGuides ? opaqueReflectionWgsl : ''}fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32${opaqueGuides ? ', view: vec3f' : ''})${pairGuides ? ' -> bool' : ''} {
   let matType = (*ma).materialType;
   if (matType != STANDARD && matType != UNLIT) { return${pairGuides ? ' false' : ''}; }
   let glass = (*ma).transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
 ${transmissionGuides ? '  let specularGuides = rtUniform.reflectedMetalGuides != 0u;\n' : ''}  if (!glass${transmissionGuides ? ' || specularGuides' : ''}) {
     let ownNormal = denoisingGuideNormal(si);
     let ownAlbedo = ${transmissionGuides ? 'select((*ma).baseColor, vec3f(1.0), glass)' : '(*ma).baseColor'};
-    var w = metalGuideWeight((*ma).specularRoughness, (*ma).baseMetalness);
+${opaqueGuides ? `    var tint = ${metalTint};\n` : ''}    var w = metalGuideWeight((*ma).specularRoughness, (*ma).baseMetalness);
 ${transmissionGuides ? /* wgsl */ `    if (glass) {
       // Follow the sampled reflection or refraction of nearly pure glass at
       // any roughness; the sampled direction already spreads the guide.
       w = select(0.0, 1.0, isClearGuideDielectric(ma));
+    }
+` : ''}${opaqueGuides ? /* wgsl */ `    if (rtUniform.reflectedMetalGuides != 0u && matType == STANDARD &&
+        (*ma).baseMetalness <= ${MIN_METALNESS_FOR_GUIDES} && (*ma).transmissionWeight == 0.0) {
+      let reflection = opaqueGuideReflection(ma, abs(dot(ownNormal, view)));
+      w = reflection.w;
+      tint = reflection.rgb;
     }
 ` : ''}    if ((w <= 0.0) & ((*aux).guideRemain >= 1.0)) {
       (*aux).albedo = (*aux).guideTint * ownAlbedo;
@@ -102,7 +109,7 @@ ${transmissionGuides ? /* wgsl */ `    if (glass) {
       if (w > 0.0) {
         // The reflected guide sees a metal through its F0.
         if (${transmissionGuides ? '!glass && specularGuides' : 'rtUniform.reflectedMetalGuides != 0u'}) {
-          (*aux).guideTint *= (*ma).specularWeight * (*ma).baseWeight * (*ma).baseColor;
+          (*aux).guideTint *= ${opaqueGuides ? 'tint' : metalTint};
         }
       } else {
         let n = (*aux).guideBlendNormal;
@@ -119,3 +126,38 @@ ${pairGuides ? /* wgsl */ `  // Record a natural endpoint before the beauty dept
 ${pairGuides ? '  return complete;\n' : ''}}
 `;
 }
+
+// Use the Cycles 5.2 denoising pass's GGX-alpha and diffuse-fraction
+// transitions with OpenPBR directional estimates. Keep the receiver's
+// texture as the local guide, independent of its illumination and BSDF draw.
+const opaqueReflectionWgsl = /* wgsl */ `
+fn opaqueGuideReflection(ma: ptr<function, OpenPbrResolvedMaterial>, cosine: f32) -> vec4f {
+  let alpha = sqrt((*ma).alphaX * (*ma).alphaY);
+  let broad = smoothstep(0.0, ${OPAQUE_GUIDE_DIFFUSE_ALPHA}, alpha);
+  if (broad >= 1.0 && (*ma).coatWeight == 0.0) { return vec4f(0.0); }
+
+  let eta = openpbr_apply_specular_weight_to_ior((*ma).specularIor, (*ma).specularWeight);
+  let f = openpbr_dielectric_fresnel(cosine, 1.0 / eta);
+  let base = (*ma).baseWeight * (*ma).baseColor;
+  let metal = (*ma).specularWeight * openpbr_metal_fresnel(cosine, base, (*ma).specularColor);
+  let glossy = mix(f * (*ma).specularColor, metal, (*ma).baseMetalness);
+  let diffuse = mix(base, (*ma).subsurfaceColor, (*ma).subsurfaceWeight)
+    * (1.0 - (*ma).baseMetalness) * (1.0 - f);
+  var local = diffuse + broad * glossy;
+  var sharp = (1.0 - broad) * glossy;
+  if ((*ma).coatWeight > 0.0) {
+    let coat = (*ma).coatWeight * openpbr_coat_energy(*ma, cosine);
+    let coatBroad = smoothstep(0.0, ${OPAQUE_GUIDE_DIFFUSE_ALPHA}, (*ma).coatRoughness * (*ma).coatRoughness);
+    local = mix(local, vec3f(coatBroad), coat);
+    sharp = mix(sharp, vec3f(1.0 - coatBroad), coat);
+  }
+  if ((*ma).fuzzWeight > 0.0) {
+    local += (*ma).fuzzWeight * (*ma).fuzzColor * openpbr_fuzz_directional_albedo(cosine, (*ma).fuzzRoughness);
+  }
+  let total = dot(local + sharp, vec3f(1.0));
+  if (total <= 1e-6) { return vec4f(0.0); }
+  let fraction = dot(local, vec3f(1.0)) / total;
+  return vec4f(sharp, 1.0 - smoothstep(0.0, ${OPAQUE_GUIDE_DIFFUSE_FRACTION}, fraction));
+}
+
+`;

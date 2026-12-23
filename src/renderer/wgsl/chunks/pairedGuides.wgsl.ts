@@ -6,7 +6,7 @@ import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js'
 import {nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
 import {guideSurfaceWgsl} from './sampleMaterial.wgsl.js';
 
-export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean) {
+export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean, opaqueGuides = false) {
   return /* wgsl */ `
 ${guideSurfaceWgsl(anisotropy, coat)}
 
@@ -144,7 +144,7 @@ ${hasSceneAlpha ? `      if (alphaCoverageMaterial(ma.materialType, false) && ma
     }
     if (!accepted) { return false; }
 ` : ''}    if (ma.materialType != STANDARD && ma.materialType != UNLIT) { return false; }
-    if (updateDenoisingGuides(&si, &ma, extra, depth)) { return true; }
+    if (updateDenoisingGuides(&si, &ma, extra, depth${opaqueGuides ? ', -ray.d' : ''})) { return true; }
     if (depth == ${MAX_DENOISING_GUIDE_DEPTH}) { return false; }
     let prepared = prepareGuideSurface(&si, &ma, ray);
     incoming = ray.o;

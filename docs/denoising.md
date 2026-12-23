@@ -52,7 +52,13 @@ unfiltered and resolves; JNLM works on both backends. Loading failures of a
 through engine error events, as do inference failures. Replaced/disposed
 network prewarm results are discarded.
 
-## Glass and metal guides
+## Reflection and transmission guides
+
+WebGPU OIDN can preserve reflections on smooth opaque surfaces even at zero
+metalness. It gives more weight to the surface texture as diffuse shading
+increases or reflections broaden. This costs no extra rays, but reflected
+detail can look noisy at low sample counts. In scenes with volumes, opaque
+nonmetals keep their own surface guides.
 
 For fully covered clear glass at the first camera hit, WebGPU OIDN blends
 reflection and transmission guides when both are valid. This applies to thin

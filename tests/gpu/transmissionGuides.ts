@@ -124,6 +124,67 @@ function layeredReceiver(material: OpenPBRMaterial) {
   return new Mesh(new Geometry({position: new GeometryAttribute(new Float32Array(positions), 3)}), material);
 }
 
+// An emissive card behind the camera provides a known reflection at normal
+// incidence. The tilted normal distinguishes the two surfaces independently
+// of tint, including when the beauty draw selects the diffuse lobe.
+async function checkOpaqueReflections(engine: Engine, render: Render, failures: string[]) {
+  const card = new Mesh(plane, new OpenPBRMaterial({
+    baseColor: [...color], doubleSided: true, specularRoughness: .6,
+    emissionColor: [...color], emissionLuminance: 1
+  }));
+  mat4.fromYRotation(card.transform, Math.PI * 5 / 6);
+  mat4.scale(card.transform, card.transform, [64, 64, 1]);
+  card.position = [0, 0, 3];
+  const cases = [
+    {name: 'black dielectric', base: 0, roughness: .05, tint: .04},
+    {name: 'mixed metal', base: 0, roughness: .05, metalness: .5, tint: .02},
+    {name: 'partly rough dielectric', base: 0, roughness: .2, partial: true},
+    {name: 'rough dielectric', base: .002, roughness: .45},
+    {name: 'diffuse dominant', base: .5, roughness: .05},
+    {name: 'no specular', base: .002, roughness: .05, specular: 0},
+    {name: 'partial reflection', base: .01, roughness: .05, partial: true}
+  ];
+  const capture = async () => {
+    await render.converge({samples: 16, sampleSequenceOffset: 17});
+    return {
+      hdr: (await render.readPixels('hdr')).data,
+      albedo: centerRGB((await render.readPixels('albedo')).data),
+      normal: centerRGB((await render.readPixels('normal')).data)
+    };
+  };
+  for (const test of cases) {
+    const surface = new Mesh(plane, new OpenPBRMaterial({
+      baseColor: [test.base, test.base, test.base], specularRoughness: test.roughness,
+      baseMetalness: test.metalness ?? 0, specularWeight: test.specular ?? 1
+    }));
+    engine.scene = {meshes: [surface, card], lights: []};
+    engine.update();
+    await render.setDenoiser(null);
+    const original = await capture();
+    // The WebGL albedo attachment is RGBA8.
+    const tolerance = engine.backend === 'webgl' ? .5 / 255 + 1e-5 : .001;
+    if (original.albedo.some(v => !(Math.abs(v - test.base) < tolerance))) {
+      failures.push(test.name + ': unexpected unfiltered surface guide ' + original.albedo);
+    }
+    if (engine.backend !== 'webgpu') continue;
+    await render.setDenoiser(oidnOptions);
+    const guided = await capture();
+    if (test.tint !== undefined && !guided.hdr.some((v, i) => i % 4 !== 3 && v > 0)) {
+      failures.push(test.name + ': expected reflected radiance');
+    }
+    if (!guided.hdr.every((v, i) => v === original.hdr[i])) failures.push(test.name + ': changed raw HDR');
+    const x = guided.normal[0] * 2 - 1;
+    if (test.partial) {
+      if (!(guided.albedo[2] > test.base + .005 && guided.albedo[2] < .04 * color[2] - .002)) {
+        failures.push(test.name + ': expected a blend, got ' + guided.albedo);
+      }
+    } else if (guided.albedo.some((v, i) => !(Math.abs(v - (test.tint === undefined ? test.base : test.tint * color[i])) < .001))
+        || !(Math.abs(x - (test.tint === undefined ? 0 : .5)) < .02)) {
+      failures.push(test.name + ': unexpected guides ' + guided.albedo + ' / ' + guided.normal);
+    }
+  }
+}
+
 async function checkPairs(engine: Engine, failures: string[]) {
   const render = new Render(engine, {width: size, height: size, maxSamples: 1, bounces: 6, bevel: false});
   const temporal = new TemporalDenoiser(engine, {mode: 'offline', denoiser: oidnOptions});
@@ -219,6 +280,7 @@ async function capture() {
   try {
     const info = await engine.init();
     if (backend === 'webgpu') await checkSobolStream(engine, render, failures);
+    await checkOpaqueReflections(engine, render, failures);
     for (const test of cases) {
       if (test.lit && backend !== 'webgpu') continue;
       render.samplingPattern = test.lit ? 'random' : 'sobol';

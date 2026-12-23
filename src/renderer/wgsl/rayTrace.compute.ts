@@ -1,3 +1,4 @@
+import type {DenoisingGuideFeatures} from '../denoisingGuidePolicy.js';
 import {shadowBudget} from './chunks/transparentShadow.wgsl.js';
 import {activeCoordinates} from './activeCoordinates.wgsl.js';
 import {pairedGuidesWgsl, accumulateGuide, accumulateReflection, guideEntry} from './chunks/pairedGuides.wgsl.js';
@@ -50,7 +51,7 @@ export interface RayTraceInputHooks {
   end: string;
   uniformJitter: boolean;
 }
-export interface RayTraceShaderOptions {
+export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
   samplingEntry?: string;
   continuation?: import('../continuationLayout.js').PathContinuation;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
@@ -67,11 +68,6 @@ export interface RayTraceShaderOptions {
   independentTextures?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
-  /** Enable glass guides for OIDN. Default false. */
-  transmissionDenoisingGuides?: boolean;
-  /** Pair eligible first-hit OIDN guides in browser kernels. Default false. */
-  pairedTransmissionGuides?: boolean;
-  splitGuide?: boolean;
   centerMaterialAov?: boolean;
   /** Add path-radiance split writes to the beauty invocation. Default false. */
   radianceOutputs?: boolean;
@@ -168,6 +164,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const hasTransmission = (materialCapabilities & MATERIAL_SHADER_CAPABILITIES.transmission) !== 0;
   const pairGuides = !!options.pairedTransmissionGuides && !!options.transmissionDenoisingGuides &&
     !hasVolumes && spectral !== true && hasTransmission;
+  const opaqueGuides = !!options.opaqueReflectionGuides && !hasVolumes;
   const splitGuide = !!options.splitGuide && pairGuides;
   const transparentShadows = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && !cache && spectral !== true;
@@ -345,7 +342,7 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
   outShadowCatcher[pixelIndex].moments += vec4f(value, value * value, 0.0, 0.0);
 }
 
-${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs) : ''}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides) : ''}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -358,7 +355,7 @@ ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec
 // Split shading from hit completion so primary and secondary rays can share
 // one traversal/material-load call site in the common RGB integrator.
 fn shadeVertex(uv: vec2f, path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, outAux: ptr<function, RayTraceAuxiliary>, sampleIgnoredOut: ptr<function, bool>, exhausted: bool${queryPoints ? ', resume: bool' : ''}${cacheTailParameter}) {
-${queryPoints ? `  let matType = (*ma).materialType;
+${opaqueGuides ? '  let guideView = -(*path).ray.d;\n' : ''}${queryPoints ? `  let matType = (*ma).materialType;
   var shadeMaterial = false; if (!resume) {\n` : ''}  samplingBounce = u32(max(*depth, 0));
 ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
   // Alpha is stochastic coverage: accepted radiance keeps full weight. A null
@@ -475,7 +472,7 @@ ${queryPoints ? /* wgsl */ `  }
     if (${pendingQuery}.pending) { return; }
   }
 ` : ''}  if (!(*si).albedoSampled && !(*sampleIgnoredOut)) {
-    updateDenoisingGuides(si, ma, outAux, *depth);
+    updateDenoisingGuides(si, ma, outAux, *depth${opaqueGuides ? ', guideView' : ''});
   }
 
   // Russian roulette with throughput compensation.

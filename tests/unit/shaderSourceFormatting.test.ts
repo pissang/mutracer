@@ -32,7 +32,7 @@ describe('shader generation independent of source formatting', () => {
     const options = {hasDisplacement: false, hasAlpha: true, hasSceneAlpha: true, hasCoatNormals: true,
       transmissionDenoisingGuides: true, transparentShadows: true, compactVertices: true, radianceOutputs: true, cameraProjectionInverse: true, samplingPattern};
     const reference = makeShaderDataDefinitions(compactRayTrace(options));
-    const paired = {...options, pairedTransmissionGuides: true};
+    const paired = {...options, pairedTransmissionGuides: true, opaqueReflectionGuides: true};
     const compact = compactRayTrace(paired);
     expect(tokens(compact)).toEqual(tokens(rayTrace(paired)));
     expect(renameShaderIdentifiers(compact, shaderIdentifierMap)).toBe(compact);
