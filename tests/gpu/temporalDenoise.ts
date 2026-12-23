@@ -43,7 +43,12 @@ async function run() {
   const mesh=new THREE.Mesh(new THREE.PlaneGeometry(1.4,1.1),new THREE.MeshStandardMaterial({color:0x2a84bc,roughness:.4}));
   mesh.rotation.z=.24; threeScene.add(mesh,new THREE.AmbientLight(0xffffff,1));
   const threeCamera=new THREE.PerspectiveCamera(45,1,.1,100);threeCamera.position.z=3;threeCamera.updateMatrixWorld();
-  const sync=new THREESync(engine,{scene:threeScene});sync.update();const synced=sync.scene!;synced.background=[.13,.22,.36,1];engine.scene=synced;
+  const sync = new THREESync(engine, {scene: threeScene});
+  sync.update();
+  const synced = sync.scene!;
+  const sky = displayOrder.temporalPresentation.opaqueBackground;
+  synced.background = [sky[0], sky[1], sky[2], sky[3]];
+  engine.scene = synced;
   engine.camera=fromTHREECamera(threeCamera); engine.update();
   const render = new Render(engine, {width: 64, height: 64, maxSamples: 1});
   const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
@@ -250,6 +255,8 @@ async function run() {
       const read = await frame.readPixels();
       check(frame.width === 57 && frame.height === 51 && read.width === 57 && read.height === 51 &&
         read.data.length === builtIn.length, 'Temporal OIDN readback did not use the requested crop');
+      check(sky.slice(0, 3).every((v, c) => Math.abs(read.data[c] - v) < .005),
+        `Temporal OIDN changed the solid background: ${read.data.slice(0, 3)}`);
       temporalOIDN=read.data; check(engine.display.present(frame)===frame,'OIDN temporal frame was not presented');
       const clean=await blobPixels(await engine.display.toBlob(frame)); engine.display.vignette=.8;
       const vignette=await blobPixels(await engine.display.toBlob(frame)); engine.display.vignette=0;

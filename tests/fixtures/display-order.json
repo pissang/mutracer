@@ -15,6 +15,7 @@
   },
   "temporalPresentation": {
     "backend": "webgpu",
+    "opaqueBackground": [0.13, 0.22, 0.36, 1],
     "captureCompositions": {"offline": 1, "interactive": 1},
     "interactiveReplayCompositions": {"sameFrame": 0, "displayEdit": 1, "olderFrame": 1},
     "webgpuTaa": ["Atrous:SceneLinear", "TAA:SceneLinear"],

@@ -1,6 +1,16 @@
 //! Browser-style OIDN input composition and display-linear presentation.
-use super::{Display, Settings, effects::Effects, image};
+use super::{Display, Metadata, Settings, effects::Effects, image};
 use crate::{Result, postprocess};
+
+impl Metadata {
+    // Offline OIDN retains surface coverage but no separate catcher layer.
+    pub(crate) fn temporal_background(self) -> Self {
+        Self {
+            has_catcher: false,
+            ..self
+        }
+    }
+}
 
 pub(super) struct Filter {
     composed: wgpu::Texture,
@@ -139,10 +149,7 @@ impl Display {
         hdr: &wgpu::Buffer,
         mask: &wgpu::Buffer,
     ) -> Result<()> {
-        self.metadata = super::Metadata {
-            has_catcher: false,
-            ..background
-        };
+        self.metadata = background.temporal_background();
         self.image_revision += 1;
         self.original_samples = 1;
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());

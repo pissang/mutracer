@@ -122,7 +122,7 @@ impl TemporalDenoiser {
                         &p.gpu,
                         [color.buffer(), albedo.buffer(), normal.buffer()],
                         f.samples,
-                        plan.stabilization_radius > 0 && f.background.opaque_background(),
+                        f.background.opaque_background(),
                     )
                 })?;
                 if plan.stabilization_radius > 0 {
@@ -134,7 +134,7 @@ impl TemporalDenoiser {
                         normal.buffer(),
                         albedo.buffer(),
                         color.buffer(),
-                        Default::default(),
+                        f.background.temporal_background(),
                         f.samples,
                     );
                     let composed = p.alloc("Display-linear temporal OIDN", p.bytes);

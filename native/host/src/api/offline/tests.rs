@@ -1088,6 +1088,84 @@ fn gpu_test_engine() -> Engine {
 
 #[test]
 #[ignore = "requires a real GPU"]
+fn display_parity_offline_oidn_preserves_flat_background() {
+    use crate::api::{RenderSettings, RenderSize};
+    use crate::layout::header::BACKGROUND_COLOR;
+    let table: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/display-order.json"
+    ))
+    .unwrap();
+    let sky: [f32; 4] =
+        serde_json::from_value(table["temporalPresentation"]["opaqueBackground"].clone()).unwrap();
+    let engine = gpu_test_engine();
+    let mut scene = lighting_scene(1.);
+    scene[4 * BACKGROUND_COLOR..4 * (BACKGROUND_COLOR + 4)]
+        .copy_from_slice(bytemuck::bytes_of(&sky));
+    engine.set_scene(&scene).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            size: RenderSize::Fixed {
+                width: 64,
+                height: 48,
+            },
+            max_samples: 8,
+            aovs: TemporalDenoiser::AOVS,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // At zero exposure the geometry is black. Only background coverage can
+    // contribute to a mixed pixel, independent of the spatial filter.
+    engine
+        .display()
+        .set_settings(DisplaySettings {
+            tone_mapping_exposure: 0.,
+            ..Default::default()
+        })
+        .unwrap();
+    let single = |strength, history_invalidation| {
+        let options = TemporalRequest {
+            strength: Some(strength),
+            history_invalidation: Some(history_invalidation),
+            ..Default::default()
+        }
+        .resolve_for(&engine)
+        .unwrap();
+        let mut filter =
+            TemporalDenoiser::new(&engine, options, TemporalSpatial::Oidn(None)).unwrap();
+        filter.converge(&render, ConvergeOptions::new(8)).unwrap();
+        filter.push(0, &render).unwrap();
+        let image = filter.flush().unwrap().unwrap().read_pixels(false).unwrap();
+        for (actual, expected) in image.data[..3].iter().zip(sky) {
+            assert!(
+                (actual - expected).abs() < 0.005,
+                "sky {actual} expected {expected}"
+            );
+        }
+        image.data
+    };
+    // The fixture must exercise fractional coverage as well as pure sky.
+    let regular = single(DEFAULT_TEMPORAL_STRENGTH, HistoryInvalidation::Auto);
+    assert!(
+        regular
+            .chunks_exact(4)
+            .any(|p| p[2] > 0.01 && p[2] < sky[2] - 0.01)
+    );
+    let manual = single(DEFAULT_TEMPORAL_STRENGTH, HistoryInvalidation::Manual);
+    assert!(regular == manual, "manual cuts changed frame composition");
+    let stable = single(0.75, HistoryInvalidation::Auto);
+    let peak = regular
+        .iter()
+        .zip(stable)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    assert!(peak < 0.01, "single-frame edge mismatch {peak}");
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
 fn offline_post_preserves_scene_hdr_and_coverage() {
     let engine = gpu_test_engine();
     let mut filter =

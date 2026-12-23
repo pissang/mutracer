@@ -352,7 +352,11 @@ impl Metadata {
     ) -> crate::api::Result<Self> {
         use crate::api::{Status, error};
         if !auto {
-            return Ok(Self::default());
+            // Manual cuts skip revision tracking, not frame composition.
+            return Ok(Self {
+                background,
+                ..Default::default()
+            });
         }
         let scene = scene.ok_or_else(|| error(Status::InvalidState, "Missing temporal scene"))?;
         let (scene_key, lighting_key, revisions) = scene_revisions(scene);
