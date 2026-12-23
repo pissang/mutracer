@@ -34,14 +34,11 @@ Old and new resources coexist briefly. `mt_context_cancel_commit` stops it.
 
 ## Jobs
 
-Jobs request samples without blocking:
-
-1. `mt_context_submit` records a request; it does no GPU work.
+1. Call `mt_context_submit` to request samples without dispatching GPU work.
 2. Call `mt_job_poll` from any thread to submit bounded batches and observe
-   completion. Polling never waits for the GPU but still spends CPU time
-   preparing batches, so latency is not fixed.
-3. After `mt_job_cancel`, keep polling until the in-flight batch finishes and
-   the job reports cancelled or complete.
+   completion. Normal polls do not wait for the GPU. Recovery can block
+   while the renderer restores the last completed samples.
+3. After `mt_job_cancel`, keep polling until the job completes, cancels or fails.
 
 Completed samples stay accumulated, and a later job continues them. While a job
 is active, blocking render, reset, readback and destroy are rejected; a commit
@@ -49,22 +46,32 @@ can prepare alongside it and drains it on publication.
 [examples/job-host.c](../examples/job-host.c) shows polling from several
 threads, cancellation and resuming.
 
-A reported Metal execution error fails the sampling job, even during
-cancellation. This check is available on SDK-created queues and through
-`Engine::on_metal` or `mt_engine_create_metal`. A host-created wgpu queue
-passed to `Engine::on_device` does not expose Metal command-buffer errors.
-The host must forward device-loss notifications.
+Metal HWRT allows one retry per accumulation after a detected intersection
+miss or a reported tracing hang. On an observed Metal queue, sampling resumes
+after the last successful batch with the original sample sequence. The renderer
+can also repeat a dropped upload of sampling or caustic parameters. Keep
+polling with a positive sample budget. During blocking convergence, a hang
+confined to surface AOV tracing restarts only those AOVs. Both paths preserve
+earlier temporal frames.
 
-The SDK does not retry execution errors or credit the failed batch. Earlier
-counts remain available, but the image may contain partial writes. Commit the
-scene again with the Context API or create a new `Render` with the Engine API.
+On observed queues, the renderer saves completed samples before each
+subsequent batch. This uses GPU bandwidth and 96 extra bytes per pixel per
+render target. Light tracing adds 32 bytes per pixel, reflected radiance
+adds 16, and a private radiance cache adds 1.5 MiB. Recovery can clear a
+shared cache and slow other renders.
 
-During a [Metal HWRT restart](../README.md#ray-tracing-backends), keep polling
-with a positive sample budget. Progress can pause while the renderer rebuilds
-previous samples, including those from earlier jobs. A restart also clears the
-radiance cache, which can slow other renders sharing it. The retry allowance
-resets when a new accumulation starts. Cancelling before the previous samples
-have been restored fails the job. Discard the failed accumulation.
+Hang recovery requires a responsive device and an observed queue that still
+accepts work. Use an SDK-created queue or import one with `Engine::on_metal`
+or `mt_engine_create_metal`. An ordinary host-created wgpu queue passed to
+`Engine::on_device` does not expose these errors. A detected intersection
+miss on that queue restarts sampling from zero. Cancelling before the
+previous samples are rebuilt fails the job. Forward device-loss notifications
+when providing your own wgpu device.
+
+A failed shared upload, checkpoint or history copy fails the job, as do
+other execution errors and failures during cancellation or replay. Failed
+batches earn no samples. Discard the failed image and commit the scene again
+with the Context API or create a new `Render` with the Engine API.
 
 Device loss is terminal. On Windows D3D12/Vulkan, wgpu reports the loss through
 its callback and the job fails with `MT_ERROR_UNAVAILABLE`. Recreate the

@@ -210,7 +210,7 @@ pub(super) struct TargetCache {
     table: Arc<Table>,
     limit: wgpu::Buffer,
     pub samples: u32,
-    shared: bool,
+    pub(super) shared: bool,
     key: Key,
 }
 

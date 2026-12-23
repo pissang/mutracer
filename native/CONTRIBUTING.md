@@ -728,13 +728,12 @@ after each workgroup. Beauty and caustic emission share one sticky flag per
 target. A short miss between probes can escape detection. Surface AOVs,
 picking and independent frame guides do not run this probe.
 
-After successful execution, check the flag before crediting the batch. On the
-first miss, discard prepared commands, clear the accumulation and any radiance
-cache it trained, and restart at sample zero using the original frame records.
-This can also cool a shared cache. Polling uses the normal budget to rebuild
-the prefix. A second detection fails the frame. Run
-`a_missed_workgroup_restarts_the_whole_frame_only_once` to exercise both
-paths with a temporarily hidden probe triangle.
+Check the flag before crediting the batch. On observed queues, copy the
+committed sums at submission so a prepared batch cannot snapshot an unfinished
+one. Restore these sums and retry through normal sampling with the original
+frame records. Never roll back a shared cache across another render's writes.
+Run `a_missed_workgroup_retries_only_the_failed_batch_once` to exercise
+the normal and caustic paths with a temporarily hidden probe triangle.
 
 Run `changed_blas_and_tlas_are_ready_after_interleaved_retained_edits` to
 compare HDR, normal and albedo after each edit with a fresh scene. The test
@@ -745,7 +744,7 @@ For native Metal command-buffer status, set
 record status, NSError domain/code/description and the context/job/flight range
 for sampling submissions; retained raw TLAS updates are also checked. Status 4
 means Completed and 5 means Error. The option enables JSON status records;
-execution errors are returned regardless. This adds no GPU markers
+execution checks run regardless. This adds no GPU markers
 or readback, but logging and retaining buffers can perturb timing. It does not
 prove every pixel's correctness. `Engine::on_device` retains observation for
 queues created by `viewer_support::request_device`; other host-owned wgpu queues
@@ -763,8 +762,10 @@ batches. Batching changes no sample order or display scheduling. Timestamp
 pairs cover groups of dispatches while sample-time denominators retain the
 actual sample count. Other backends and caustics keep one sample per buffer.
 
-A reported Metal execution error bypasses the restart and fails the job
-without crediting that batch.
+Only retired tracing commands, their scratch clears and dedicated sample
+uploads can use the same retry after a Metal timeout or collateral discard.
+Reject failed checkpoints, shared uploads and history copies. Run `probe_tests`
+and `metal_hangs` for upload isolation, temporal output and retry limits.
 See [error handling and restarting](docs/context.md#jobs).
 
 To reproduce repeated full-preparation failures, run the ignored loop with the

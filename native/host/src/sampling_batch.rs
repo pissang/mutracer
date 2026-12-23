@@ -285,6 +285,12 @@ impl SharedBuffer {
     }
 }
 
+const FRAME_FIELDS: [(usize, usize); 3] = [
+    (0, layout::ray_uniform::SAMPLE_COUNT),
+    (4, layout::ray_uniform::BOUNCES),
+    (8, layout::ray_uniform::SEQUENCE_SEED),
+];
+
 struct Bindings {
     #[cfg(target_os = "macos")]
     shared: Option<SharedBuffer>,
@@ -369,25 +375,68 @@ impl Bindings {
         for (slot, frame) in frames.iter().enumerate() {
             let at = slot * self.stride;
             self.bytes[at..at + trace.len()].copy_from_slice(trace);
-            for (source, destination) in [
-                (0, layout::ray_uniform::SAMPLE_COUNT),
-                (4, layout::ray_uniform::BOUNCES),
-                (8, layout::ray_uniform::SEQUENCE_SEED),
-            ] {
+            for (source, destination) in FRAME_FIELDS {
                 self.bytes[at + destination..at + destination + 4]
                     .copy_from_slice(&frame[source..source + 4]);
             }
         }
     }
-    fn upload(&mut self, scene: &GpuScene, trace: &[u8], frames: &[[u8; 16]]) {
-        self.pack(trace, frames);
-        // Reusing the slots is safe: pending writes precede the next submission,
-        // after the previous submission's reads. Never overwrite one range for
-        // different dispatches within the same command buffer.
-        scene
+}
+
+// Queue writes can be coalesced with unrelated scene updates. Keep only
+// reproducible sampling inputs in a private command before the dispatch.
+pub(super) const UPLOAD_LABEL: &str = "MuTracer sample uniforms";
+pub(super) struct Uploads<'a> {
+    pub(super) gpu: &'a GpuDevice,
+    encoder: Option<wgpu::CommandEncoder>,
+}
+impl<'a> Uploads<'a> {
+    pub(super) fn new(gpu: &'a GpuDevice, target: &Target) -> Self {
+        let encoder = (target.probe.is_some() && gpu.queue.observed.available()).then(|| {
+            gpu.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some(UPLOAD_LABEL),
+                })
+        });
+        Self { gpu, encoder }
+    }
+
+    pub(super) fn write(&mut self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
+        use wgpu::util::DeviceExt;
+        let Some(encoder) = &mut self.encoder else {
+            return self.gpu.queue.write_buffer(buffer, offset, data);
+        };
+        // MAP_WRITE initializes the source directly, outside PendingWrites.
+        let source = self
             .gpu
-            .queue
-            .write_buffer(&self.uniform, 0, &self.bytes[..frames.len() * self.stride]);
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: data,
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+            });
+        encoder.copy_buffer_to_buffer(&source, 0, buffer, offset, data.len() as u64);
+    }
+
+    pub(super) fn commands(
+        self,
+        dispatch: wgpu::CommandBuffer,
+    ) -> impl Iterator<Item = wgpu::CommandBuffer> {
+        self.encoder
+            .into_iter()
+            .map(wgpu::CommandEncoder::finish)
+            .chain([dispatch])
+    }
+
+    pub(super) fn mirror(gpu: &'a GpuDevice, target: &Target) {
+        Self { gpu, encoder: None }.frame(target, target.samples - 1);
+    }
+    pub(super) fn frame(&mut self, target: &Target, sample: u32) {
+        let frame = &target.frames[sample as usize];
+        let original = &target.buffers[&layout::resource::TRACE_UNIFORM];
+        for (source, destination) in FRAME_FIELDS {
+            self.write(original, destination as u64, &frame[source..source + 4]);
+        }
     }
 }
 
@@ -421,24 +470,24 @@ impl Prepared {
         } = &mut *state;
         std::mem::swap(bindings, standby);
         state.mirror_pending = !self.mirrored;
-        (submit(scene, self.command, completion, begun), self.timer)
+        (
+            submit(scene, target, [self.command], completion, begun),
+            self.timer,
+        )
     }
 }
 
 fn submit(
     scene: &GpuScene,
-    command: wgpu::CommandBuffer,
+    target: &Target,
+    commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
     completion: native_completion::Recording,
     started: std::time::Instant,
 ) -> native_completion::Batch {
-    scene.gpu.queue.submit([command]);
-    let mut batch = completion.finish();
+    target.submit_sampling(&scene.gpu, target.samples, commands);
+    let mut batch = completion.finish_sampling(&scene.gpu, 1);
     batch.deadline = Some(started + std::time::Duration::from_secs(30));
     batch.sampling_started = Some(started);
-    #[cfg(test)]
-    {
-        scene.gpu.completion_test.lock().unwrap().submissions += 1;
-    }
     batch
 }
 
@@ -447,26 +496,13 @@ impl GpuScene {
         if let Some(state) = &target.sampling_batch {
             let mut state = state.lock().unwrap();
             if state.mirror_pending && target.samples > 0 {
-                self.write_last_sample(target, target.samples);
+                Uploads::mirror(&self.gpu, target);
                 state.mirror_pending = false;
             }
         }
     }
     pub(super) fn native_sampling_time(&self, target: &Target) -> bool {
         target.sampling_batch.is_some() && self.gpu.queue.observed.available()
-    }
-    pub(super) fn write_last_sample(&self, target: &Target, end: u32) {
-        let last = &target.frames[(end - 1) as usize];
-        let original = &target.buffers[&layout::resource::TRACE_UNIFORM];
-        for (source, destination) in [
-            (0, layout::ray_uniform::SAMPLE_COUNT),
-            (4, layout::ray_uniform::BOUNCES),
-            (8, layout::ray_uniform::SEQUENCE_SEED),
-        ] {
-            self.gpu
-                .queue
-                .write_buffer(original, destination as u64, &last[source..source + 4]);
-        }
     }
     pub(super) fn prepare_next(
         &self,
@@ -568,12 +604,24 @@ impl GpuScene {
         let completion = native_completion::Recording::new();
         // Preserve the original uniform's post-flight metadata for AOV/producer
         // passes. Sampling itself reads the immutable per-dispatch ranges below.
-        self.write_last_sample(target, end);
-        bindings.upload(self, trace, &target.frames[start as usize..end as usize]);
+        let mut uploads = Uploads::new(&self.gpu, target);
+        uploads.frame(target, end - 1);
+        bindings.pack(trace, &target.frames[start as usize..end as usize]);
+        uploads.write(
+            &bindings.uniform,
+            0,
+            &bindings.bytes[..additional as usize * bindings.stride],
+        );
         let (mut encoder, aov_encoded) =
             self.encode_samples(target, bindings, start, end, timer, aov);
         crate::aov_scheduled::ScheduledAov::finish_unmerged(aov, &mut encoder, aov_encoded);
-        Ok(submit(self, encoder.finish(), completion, started))
+        Ok(submit(
+            self,
+            target,
+            uploads.commands(encoder.finish()),
+            completion,
+            started,
+        ))
     }
 }
 

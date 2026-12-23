@@ -3052,11 +3052,11 @@ impl Render {
         })
     }
     /// Collects a finished batch without waiting for it, submits the next one and
-    /// starts due denoising. Preparation, shader compilation, target changes and
-    /// denoising input readback may block; the frame budget is not a hard deadline.
-    /// A detected silent Metal HWRT miss restarts the frame once. Execution errors
-    /// earn no samples for the failed batch. Render failures return `Ok(RenderStatus::Error)`
-    /// and an engine error event. Discard the failed render and create a new one.
+    /// starts due denoising. Preparation, shader compilation, target changes,
+    /// denoising input readback and recovery can exceed the frame budget.
+    /// Metal HWRT retries once per accumulation for a detected miss or
+    /// a reported tracing hang. Failed batches earn no samples. Render failures return
+    /// `Ok(RenderStatus::Error)` with an engine error event. Replace the failed render.
     /// Terminal device loss returns `Err(Status::Unavailable)`.
     pub fn refine(&self) -> Result<RenderStatus> {
         self.refine_with_options(RefineOptions::default())
@@ -3243,9 +3243,9 @@ impl Render {
     /// begins, waiting for preparation as needed. New input commits interrupt convergence.
     /// Entering or leaving OIDN during convergence returns [`Status::InvalidState`].
     /// Progress callbacks may use the API. Refinement on this render is rejected meanwhile.
-    /// On an observed Metal queue, a failed sampling, surface AOV, display capture
-    /// or GPU denoising submission returns [`Status::ContextFailed`]. A detected
-    /// silent Metal HWRT miss restarts the frame once. Execution errors are never retried.
+    /// Metal HWRT allows one retry per accumulation for a detected miss or reported
+    /// tracing hang. A separate surface AOV hang restarts only those AOVs. Unrecovered
+    /// execution errors on an observed Metal queue return [`Status::ContextFailed`].
     pub fn converge(&self, options: ConvergeOptions) -> Result<ConvergeResult> {
         self.converge_inner(options, None, None)
     }

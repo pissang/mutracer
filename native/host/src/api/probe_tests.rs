@@ -20,7 +20,7 @@ fn visible(gpu: &GpuDevice, visible: bool) {
 
 #[test]
 #[ignore = "requires real Metal ray queries"]
-fn a_missed_workgroup_restarts_the_whole_frame_only_once() {
+fn a_missed_workgroup_retries_only_the_failed_batch_once() {
     let _lock = crate::abi_test_lock();
     let (scene, camera) = crate::api::caustics_tests::caustic_plane();
     let engine = Engine::new(EngineOptions {
@@ -54,7 +54,17 @@ fn a_missed_workgroup_restarts_the_whole_frame_only_once() {
         .unwrap();
         let mut options = ConvergeOptions::new(8);
         options.sample_sequence_offset = 17;
+        gpu.completion_test
+            .lock()
+            .unwrap()
+            .hangs
+            .push_back(if caustics {
+                "sample clear"
+            } else {
+                "sample upload"
+            });
         render.converge(options).unwrap();
+        assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
         assert_eq!(render.backend().unwrap().0, Backend::Hardware);
         let handle = render.test_context_id().unwrap();
         let images = || [0, 1, 2].map(|kind| context::read_pixels(handle, kind).unwrap());
@@ -78,11 +88,11 @@ fn a_missed_workgroup_restarts_the_whole_frame_only_once() {
         poll_job(job, 0).unwrap();
         assert_eq!(job_info(job).unwrap().completed_samples, 0);
         assert!(context::read_hdr(handle).is_err());
-        // Only the first two samples of the previous job's prefix are back.
+        // The previous job is intact. One batch adds two new samples.
         poll_job(job, 2).unwrap();
         GpuDevice::wait(&gpu.device).unwrap();
         poll_job(job, 0).unwrap();
-        assert_eq!(job_info(job).unwrap().completed_samples, 0);
+        assert_eq!(job_info(job).unwrap().completed_samples, 2);
         finish(job);
         let info = job_info(job).unwrap();
         assert_eq!(
@@ -120,9 +130,9 @@ fn a_missed_workgroup_restarts_the_whole_frame_only_once() {
 
 #[test]
 #[ignore = "requires real Metal ray queries"]
-fn blocking_probe_failure_retries_once_but_execution_failure_never_retries() {
+fn only_recoverable_metal_failures_restart_sampling() {
     let _lock = crate::abi_test_lock();
-    for execution_failure in [false, true] {
+    for failure in ["probe", "cancel", "unknown", "shared upload", "checkpoint"] {
         let gpu = GpuDevice::with_backend(1).unwrap();
         let handle = context::create_with_gpu(gpu.clone(), 1).unwrap();
         let input = crate::scene::tests::translated_camera_input();
@@ -139,8 +149,44 @@ fn blocking_probe_failure_retries_once_but_execution_failure_never_retries() {
             },
             0
         );
-        visible(&gpu, false);
-        if execution_failure {
+        let mut blocking =
+            || unsafe { context::mt_context_render(handle, 2, error.as_mut_ptr(), error.len()) };
+        let hook = &gpu.completion_test;
+        if failure == "checkpoint" {
+            assert_eq!(blocking(), Status::Ok as i32);
+            hook.lock().unwrap().hangs.push_back("checkpoint");
+            assert_eq!(blocking(), Status::ContextFailed as i32);
+            assert_eq!(hook.lock().unwrap().submissions, 2);
+        } else if failure == "shared upload" {
+            let other = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4,
+                usage: wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            gpu.queue.write_buffer(&other, 0, &[1; 4]);
+            hook.lock().unwrap().hangs.push_back("shared upload");
+            assert_eq!(blocking(), Status::ContextFailed as i32);
+            assert_eq!(hook.lock().unwrap().submissions, 1);
+        } else if failure == "cancel" {
+            hook.lock().unwrap().hangs.push_back("sample upload");
+            assert_eq!(blocking(), Status::Ok as i32);
+            assert_eq!(gpu.completion_test.lock().unwrap().submissions, 2);
+            reset(handle).unwrap();
+            hook.lock().unwrap().hangs.push_back("sampling");
+            let job = submit(handle, 2).unwrap();
+            poll_job(job, 2).unwrap();
+            context::cancel_job(job).unwrap();
+            GpuDevice::wait(&gpu.device).unwrap();
+            assert!(
+                poll_job(job, 2)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("controlled Metal hang")
+            );
+            assert_eq!(hook.lock().unwrap().submissions, 3);
+        } else if failure == "unknown" {
+            visible(&gpu, false);
             let job = submit(handle, 2).unwrap();
             poll_job(job, 2).unwrap();
             assert!(context::inject_flight_failure(
@@ -156,9 +202,8 @@ fn blocking_probe_failure_retries_once_but_execution_failure_never_retries() {
             );
             assert_eq!(gpu.completion_test.lock().unwrap().submissions, 1);
         } else {
-            let status =
-                unsafe { context::mt_context_render(handle, 2, error.as_mut_ptr(), error.len()) };
-            assert_eq!(status, Status::ContextFailed as i32);
+            visible(&gpu, false);
+            assert_eq!(blocking(), Status::ContextFailed as i32);
             assert_eq!(gpu.completion_test.lock().unwrap().submissions, 2);
         }
         assert!(context::read_hdr(handle).is_err());

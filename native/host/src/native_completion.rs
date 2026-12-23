@@ -49,9 +49,10 @@ impl Wake {
 pub(crate) struct Batch {
     pub(crate) sampling_done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     sampling: Vec<usize>,
+    #[cfg(all(test, target_os = "macos"))]
+    injected_hang: Option<usize>,
     #[cfg(target_os = "macos")]
-    buffers:
-        Vec<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLCommandBuffer>>>,
+    buffers: Vec<(MetalBuffer, bool)>,
     #[cfg(test)]
     pub(crate) injected_error: Option<String>,
     pub(crate) deadline: Option<std::time::Instant>,
@@ -66,7 +67,7 @@ impl Batch {
             if self.sampling_started.is_none() || self.sampling.len() != 1 {
                 return None;
             }
-            let cb = &self.buffers[self.sampling[0]];
+            let (cb, _) = &self.buffers[self.sampling[0]];
             let start = cb.GPUStartTime();
             let end = cb.GPUEndTime();
             (cb.status() == MTLCommandBufferStatus::Completed && start > 0. && end > start)
@@ -98,6 +99,17 @@ impl Recording {
         RECORDINGS.with_borrow_mut(|stack| stack.push(Batch::default()));
         Self(std::marker::PhantomData)
     }
+    pub(crate) fn finish_sampling(self, _gpu: &crate::GpuDevice, _count: u32) -> Batch {
+        #[allow(unused_mut)]
+        let mut batch = self.finish();
+        #[cfg(test)]
+        {
+            let mut hook = _gpu.completion_test.lock().unwrap();
+            hook.submissions += _count;
+            batch.inject_hang(&mut hook, "sampling");
+        }
+        batch
+    }
     pub(crate) fn finish(self) -> Batch {
         #[cfg(target_os = "macos")]
         {
@@ -126,6 +138,9 @@ impl Drop for Recording {
 pub(crate) const METAL_COMMAND_BUFFER_CAPACITY: usize = 4096;
 
 #[cfg(target_os = "macos")]
+type MetalBuffer =
+    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLCommandBuffer>>;
+#[cfg(target_os = "macos")]
 type MetalQueue =
     objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLCommandQueue>>;
 
@@ -136,10 +151,10 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
     unsafe extern "C" {
         fn mt_native_observe_metal_queue(
             queue: *mut c_void,
-            record: extern "C" fn(*mut c_void, bool),
+            record: extern "C" fn(*mut c_void, bool, bool),
         ) -> *mut c_void;
     }
-    extern "C" fn record(buffer: *mut c_void, sampling: bool) {
+    extern "C" fn record(buffer: *mut c_void, sampling: bool, compute: bool) {
         RECORDINGS.with_borrow_mut(|stack| {
             if let Some(batch) = stack.last_mut() {
                 if sampling {
@@ -181,7 +196,7 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
                 }
                 batch
                     .buffers
-                    .push(unsafe { Retained::retain(buffer.cast()).unwrap() });
+                    .push((unsafe { Retained::retain(buffer.cast()).unwrap() }, compute));
             }
         });
     }
@@ -197,6 +212,7 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct TestState {
+    pub hangs: std::collections::VecDeque<&'static str>,
     pub failed_stage: Option<&'static str>,
     pub submissions: u32,
 }
@@ -272,6 +288,91 @@ pub(crate) fn request_device(
 }
 
 impl Batch {
+    #[cfg(test)]
+    fn inject_hang(&mut self, hook: &mut TestState, stage: &str) {
+        let Some(&fault) = hook.hangs.front() else {
+            return;
+        };
+        let _label = match (stage, fault) {
+            ("sampling", "sample upload") => Some(crate::sampling_batch::UPLOAD_LABEL),
+            ("sampling", "shared upload") => Some("(wgpu internal) PendingWrites"),
+            ("sampling", "sample clear") => Some("MuTracer path trace sample"),
+            ("sampling", "checkpoint") => Some("Sampling checkpoint"),
+            _ if stage == fault => None,
+            _ => return,
+        };
+        hook.hangs.pop_front();
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_metal::MTLCommandBuffer;
+            self.injected_hang = self
+                .buffers
+                .iter()
+                .position(|(buffer, trace)| match _label {
+                    Some(label) => buffer.label().is_some_and(|l| l.to_string() == label),
+                    None => *trace,
+                });
+            assert!(self.injected_hang.is_some(), "no command for {fault}");
+        }
+        self.injected_error = Some("controlled Metal hang".into());
+    }
+
+    // A failed shared upload or history copy leaves inputs untrustworthy.
+    pub(crate) fn claim_hang_replay(
+        &self,
+        retried: Option<&std::sync::atomic::AtomicBool>,
+    ) -> bool {
+        self.replayable_hang()
+            && retried.is_some_and(|flag| !flag.swap(true, std::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn replayable_command(&self, index: usize) -> bool {
+        use objc2_metal::MTLCommandBuffer;
+        let (buffer, compute) = &self.buffers[index];
+        // Single-sample encoders also clear caustic scratch buffers between
+        // passes. The sampling observer tracks these even after relabelling.
+        *compute
+            || self.sampling.contains(&index)
+            || (!self.sampling.is_empty()
+                && buffer
+                    .label()
+                    .is_some_and(|label| label.to_string() == crate::sampling_batch::UPLOAD_LABEL))
+    }
+
+    fn replayable_hang(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
+            #[cfg(test)]
+            if let Some(index) = self.injected_hang {
+                return self.is_retired() && self.replayable_command(index);
+            }
+            let mut failed = false;
+            for (index, (buffer, _)) in self.buffers.iter().enumerate() {
+                if buffer.status() == Status::Completed {
+                    continue;
+                }
+                if buffer.status() != Status::Error
+                    || !self.replayable_command(index)
+                    || !buffer.error().is_some_and(|e| {
+                        metal_hang(
+                            &e.domain().to_string(),
+                            e.code(),
+                            &e.localizedDescription().to_string(),
+                        )
+                    })
+                {
+                    return false;
+                }
+                failed = true;
+            }
+            return failed;
+        }
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
     pub(crate) fn check_deadline(&self) -> crate::Result<()> {
         if self
             .deadline
@@ -290,7 +391,7 @@ impl Batch {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            self.buffers.iter().all(|buffer| {
+            self.buffers.iter().all(|(buffer, _)| {
                 matches!(
                     buffer.status(),
                     MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
@@ -301,10 +402,14 @@ impl Batch {
         true
     }
     /// False means native execution is still pending, even if wgpu's callback
-    /// has run. Scan every buffer so a later error cannot hide behind a wait.
+    /// has run.
     pub(crate) fn check(&self, identity: &str) -> crate::Result<bool> {
         #[cfg(test)]
         if let Some(error) = &self.injected_error {
+            if self.deadline.is_some() && !self.is_retired() {
+                self.check_deadline()?;
+                return Ok(false);
+            }
             return Err(crate::status::fail(
                 crate::Status::ContextFailed,
                 format!("GPU execution failed ({identity}): {error}"),
@@ -325,7 +430,7 @@ impl Batch {
                     })
                 );
             }
-            for (index, buffer) in self.buffers.iter().enumerate() {
+            for (index, (buffer, _)) in self.buffers.iter().enumerate() {
                 let status = buffer.status();
                 let error = (diagnostic || status == MTLCommandBufferStatus::Error)
                     .then(|| {
@@ -355,15 +460,18 @@ impl Batch {
                     complete = false;
                 }
             }
+            // The sampling callback may precede collateral discards in the
+            // same submission. Wait for their statuses within the flight deadline.
+            if !complete && self.deadline.is_some() {
+                self.check_deadline()?;
+                return Ok(false);
+            }
             if !failures.is_empty() {
                 let error = failures.join("; ");
                 return Err(crate::status::fail(
                     crate::Status::ContextFailed,
                     format!("GPU execution failed ({identity}): {error}"),
                 ));
-            }
-            if !complete {
-                self.check_deadline()?;
             }
             return Ok(complete);
         }
@@ -376,9 +484,8 @@ impl Batch {
 
     /// Blocking frame boundaries can publish their CPU state only after their
     /// own observed command buffers succeed. Empty polls do not wait for the GPU.
-    #[allow(unused_mut)]
     pub(crate) fn verify_stage(
-        mut self,
+        &mut self,
         gpu: &crate::GpuDevice,
         stage: &'static str,
     ) -> crate::Result<()> {
@@ -389,6 +496,7 @@ impl Batch {
         #[cfg(test)]
         {
             let mut hook = gpu.completion_test.lock().unwrap();
+            self.inject_hang(&mut hook, stage);
             if hook.failed_stage == Some(stage) {
                 hook.failed_stage = None;
                 self.injected_error = Some("controlled Metal execution failure".into());
@@ -417,9 +525,30 @@ impl Batch {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn metal_hang(domain: &str, code: isize, description: &str) -> bool {
+    use objc2_metal::MTLCommandBufferError as Error;
+    domain == "MTLCommandBufferErrorDomain"
+        && (code == Error::Timeout.0 as isize
+            || (code == Error::Internal.0 as isize
+                && description.contains("kIOGPUCommandBufferCallbackErrorInnocentVictim")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn only_metal_timeouts_and_collateral_discards_are_hangs() {
+        let domain = "MTLCommandBufferErrorDomain";
+        let victim = "Discarded (00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim)";
+        assert!(metal_hang(domain, 2, "Caused GPU Hang Error"));
+        assert!(metal_hang(domain, 1, victim));
+        assert!(!metal_hang(domain, 1, "Internal error"));
+        assert!(!metal_hang(domain, 3, victim));
+        assert!(!metal_hang("other", 2, "Caused GPU Hang Error"));
+    }
 
     #[test]
     fn injected_execution_failure_is_context_failed_and_never_success() {
@@ -450,7 +579,7 @@ mod tests {
         let hal = unsafe { gpu.queue.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
         let buffer = hal.as_raw().commandBuffer().unwrap();
         let batch = Batch {
-            buffers: vec![buffer.clone()],
+            buffers: vec![(buffer.clone(), false)],
             ..Default::default()
         };
         assert!(!batch.is_retired());

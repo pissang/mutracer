@@ -482,6 +482,101 @@ fn cached_temporal_frames_survive_rejected_inputs_and_exclude_failed_outputs() {
     assert!(history.flush().unwrap().is_none());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn metal_hangs_replay_once_without_changing_temporal_output() {
+    use crate::api::{Camera, PixelKind};
+    let sequence = |inject| {
+        let (engine, render) = execution_fixture();
+        let mut shot = TemporalDenoiser::new(
+            &engine,
+            TemporalOptions {
+                history_radius: HistoryRadius::Fixed(2),
+                post_radius: 1,
+                ..Default::default()
+            },
+            TemporalSpatial::None,
+        )
+        .unwrap();
+        let mut images = Vec::new();
+        let mut output = Vec::new();
+        for i in 0..6 {
+            let mut camera = Camera::default();
+            camera.world_matrix[12] = i as f32 * 0.03;
+            camera.world_matrix[14] = 4.;
+            let mut options = ConvergeOptions::new(14);
+            options.camera = Some(camera);
+            options.sample_sequence_offset = i * 14;
+            options.samples_per_batch = 4;
+            let hook = engine.inner.gpu.completion_test.clone();
+            let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let events = progress.clone();
+            options.on_progress = Some(Box::new(move |p| {
+                events.lock().unwrap().push(p.samples);
+                if inject && p.samples == 4 && i > 0 {
+                    let stage = if i % 2 == 0 {
+                        "sampling"
+                    } else {
+                        "surface AOV"
+                    };
+                    hook.lock().unwrap().hangs.push_back(stage);
+                }
+            }));
+            shot.converge(&render, options).unwrap();
+            assert_eq!(*progress.lock().unwrap(), [4, 8, 12, 14]);
+            let hook = engine.inner.gpu.completion_test.lock().unwrap();
+            assert!(hook.hangs.is_empty());
+            drop(hook);
+            for kind in [PixelKind::Hdr, PixelKind::Motion, PixelKind::Roughness] {
+                images.push(render.read_pixels(kind).unwrap().data);
+            }
+            shot.push(i, &render).unwrap();
+            while let Some(frame) = shot.drain() {
+                output.push(frame);
+            }
+        }
+        while let Some(frame) = shot.flush().unwrap() {
+            output.push(frame);
+        }
+        assert_eq!(output.len(), 6);
+        for (i, frame) in output.into_iter().enumerate() {
+            assert_eq!(frame.index, i as u32);
+            images.push(frame.read_pixels(false).unwrap().data);
+        }
+        images
+    };
+    for (actual, expected) in sequence(true).iter().zip(sequence(false)) {
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(actual),
+            bytemuck::cast_slice::<_, u8>(&expected)
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn repeated_metal_hangs_fail_without_publishing() {
+    for stages in [
+        ["surface AOV"; 2],
+        ["sampling"; 2],
+        ["sampling", "surface AOV"],
+        ["sample upload", "surface AOV"],
+    ] {
+        let (engine, render) = execution_fixture();
+        let hook = &engine.inner.gpu.completion_test;
+        hook.lock().unwrap().hangs = stages.into();
+        let error = render.converge(ConvergeOptions::new(2)).unwrap_err();
+        assert_eq!(error.status, Status::ContextFailed);
+        assert!(error.message.contains("controlled Metal hang"));
+        assert!(hook.lock().unwrap().hangs.is_empty());
+        assert_eq!(render.samples(), 0);
+        assert!(!render.converged());
+        assert!(render.read_pixels(crate::api::PixelKind::Hdr).is_err());
+    }
+}
+
 /// Use the same moving footprint and packed guide inputs as exerciseForwardMotionSeed on Web.
 #[test]
 #[ignore = "requires a hardware ray-query GPU"]

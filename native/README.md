@@ -279,11 +279,10 @@ Acceleration structures add build time and memory; any speedup depends on the
 scene and hardware. Coplanar or overlapping surfaces can resolve to different
 triangles in the two backends.
 
-Metal HWRT can miss intersections even when the GPU reports success. If the
-SDK detects a miss during path tracing or caustics, it restarts the entire
-frame once with the same sampling sequence. A late restart can nearly double
-the rendering time. A second detection in the same accumulation or a reported
-GPU execution error, including a hang, [fails the render](docs/context.md#jobs).
+Metal HWRT can miss intersections even when the GPU reports success. The SDK
+allows [one retry per accumulation](docs/context.md#jobs) for a detected
+miss or a reported tracing hang. On observed Metal queues, saving completed
+samples for recovery uses additional GPU memory and bandwidth.
 
 Short bursts of misses can escape detection and produce incorrect images.
 For critical output, compare independent renders or use software BVH traversal.

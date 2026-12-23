@@ -47,23 +47,34 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
             }
             return result;
         }
-        // Native execution errors are terminal, even if the probe also fired.
-        if !flight.native.check(&format!(
+        let result = match flight.native.check(&format!(
             "context={} job={} flight={}..{}",
             context.id, job.id, flight.start, flight.end
-        ))? {
-            return Ok(());
-        }
-        if flight
-            .timer
-            .as_ref()
-            .is_some_and(|(_, rx)| matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)))
+        )) {
+            Ok(false) => return Ok(()),
+            Err(e) if job.cancelled => return Err(e),
+            result => result.map(|_| ()),
+        };
+        if result.is_ok()
+            && flight
+                .timer
+                .as_ref()
+                .is_some_and(|(_, rx)| matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)))
         {
             return flight.native.check_deadline();
         }
+        let restarted = target.restart_sampling(gpu, &flight.native, result)?;
         let flight = job.flight.take().unwrap();
         gpu.release_sampling(&flight.done);
-        job.collect(gpu, target, flight)?;
+        if restarted {
+            job.prepared = None;
+            if target.samples == 0 {
+                job.aov_merged = false;
+            }
+            job.gpu_ms = None;
+        } else {
+            job.collect(gpu, target, flight);
+        }
     }
     let scene = owner.or(context.scene.as_ref());
     if (job.following == 0 && job.completed == job.requested) || job.cancelled {
@@ -97,13 +108,7 @@ impl RenderJob {
         target.samples < self.base + self.completed
     }
 
-    fn collect(&mut self, gpu: &GpuDevice, target: &mut Target, flight: Flight) -> Result<()> {
-        if target.restart_if_missed(gpu)? {
-            self.prepared = None;
-            self.aov_merged = false;
-            self.gpu_ms = None;
-            return Ok(());
-        }
+    fn collect(&mut self, gpu: &GpuDevice, target: &mut Target, flight: Flight) {
         let measured = flight
             .timer
             .and_then(|(timer, _)| timer.mapped_milliseconds(&gpu.queue))
@@ -118,7 +123,6 @@ impl RenderJob {
         self.gpu_ms = self.gpu_ms.zip(measured).map(|(sum, ms)| sum + ms);
         target.samples = flight.end;
         self.completed = self.completed.max(flight.end.saturating_sub(self.base));
-        Ok(())
     }
 }
 

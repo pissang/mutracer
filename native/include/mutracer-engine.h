@@ -574,7 +574,7 @@ int32_t mt_render_set_custom_denoiser(mt_render render, const mt_custom_denoiser
 
 /* Collects a finished batch without waiting for it, submits the next one and
  * starts a due filter. Preparation, shader compilation, target changes and
- * denoising input readback may block; the frame budget is not a hard deadline.
+ * denoising input readback or recovery can exceed the frame budget.
  * status (optional) receives mt_render_status. A render failure returns MT_OK
  * with MT_RENDER_ERROR and an error event. */
 int32_t mt_render_refine(mt_render render, uint32_t *status, char *error, size_t capacity);
@@ -662,6 +662,9 @@ int32_t mt_converge_options_default(uint32_t samples, mt_converge_options *outpu
  * denoises when a denoiser is set. samples (optional) receives the count.
  * Uses the scene and camera committed by mt_engine_update when convergence begins.
  * Waits for preparation as needed. New input commits interrupt convergence.
+ * Metal HWRT allows one retry per accumulation for a detected miss or reported
+ * tracing hang. A separate surface AOV hang restarts only those AOVs.
+ * Unrecovered execution errors on observed Metal queues return MT_ERROR_CONTEXT_FAILED.
  * mt_render_cancel from another thread returns MT_ERROR_CANCELLED. refine on the
  * same render returns MT_ERROR_INVALID_STATE meanwhile. */
 int32_t mt_render_converge(mt_render render, const mt_converge_options *options, uint32_t *samples,

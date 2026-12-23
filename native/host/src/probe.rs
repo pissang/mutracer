@@ -1,6 +1,7 @@
 //! A known hit on an independent triangle brackets each Metal HWRT workgroup.
 use super::*;
 use layout::hwrt_binding as binding;
+use std::sync::atomic::{AtomicBool, Ordering};
 use wgpu::util::DeviceExt;
 
 pub(super) const ENTRY: &str = "mtChecked";
@@ -89,7 +90,9 @@ pub(super) struct Probe {
     flag: wgpu::Buffer,
     #[cfg(target_os = "macos")]
     shared: Option<sampling_batch::SharedBuffer>,
-    retried: bool,
+    checkpoint: std::sync::OnceLock<Vec<(wgpu::Buffer, wgpu::Buffer)>>,
+    // Shared with surface AOV snapshots so the whole accumulation gets one restart.
+    pub(super) retried: Arc<AtomicBool>,
 }
 
 impl Probe {
@@ -123,7 +126,8 @@ impl Probe {
             flag,
             #[cfg(target_os = "macos")]
             shared,
-            retried: false,
+            checkpoint: Default::default(),
+            retried: Default::default(),
         }))
     }
 
@@ -150,51 +154,130 @@ impl Probe {
 }
 
 impl Target {
-    // The target outlives individual jobs, refine calls and batch boundaries.
-    // A failed dispatch never earns credit. The normal sampling path repopulates
-    // the entire prefix using the original frame records and sequence offset.
-    pub(super) fn restart_if_missed(&mut self, gpu: &GpuDevice) -> Result<bool> {
-        let Some(probe) = &self.probe else {
-            return Ok(false);
-        };
-        if !probe.missed(gpu)? {
-            return Ok(false);
+    fn sums(&self) -> impl Iterator<Item = &wgpu::Buffer> {
+        (layout::resource::COLOR..=layout::resource::SHADOW_CATCHER)
+            .map(|id| &self.buffers[&id])
+            .chain(self.reflected_radiance.as_ref())
+    }
+
+    fn checkpoint(&self, gpu: &GpuDevice, start: u32) -> Option<wgpu::CommandBuffer> {
+        let probe = self.probe.as_ref()?;
+        // A caustic flight submits several samples. Save its prefix only once.
+        if start == 0
+            || start != self.samples
+            || !gpu.queue.observed.available()
+            || probe.retried.load(Ordering::Relaxed)
+        {
+            return None;
         }
-        // Even a terminal miss must not leave bad estimates for another target.
-        let retried = probe.retried;
-        self.clear_accumulation(gpu, true)?;
-        if retried {
+        let copies = probe.checkpoint.get_or_init(|| {
+            let cache = self.radiance_cache.as_ref().filter(|c| !c.shared);
+            self.sums()
+                .chain(self.caustics.iter().flat_map(|c| c.light_sums()))
+                .chain(cache.map(|c| c.buffer()))
+                .map(|original| {
+                    let copy = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("Sampling checkpoint"),
+                        size: original.size(),
+                        usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    });
+                    (original.clone(), copy)
+                })
+                .collect()
+        });
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Sampling checkpoint"),
+            });
+        for (original, copy) in copies {
+            encoder.copy_buffer_to_buffer(original, 0, copy, 0, original.size());
+        }
+        Some(encoder.finish())
+    }
+
+    // Capture at submit time, since preparation overlaps the previous flight.
+    // A failed checkpoint is a separate, non-replayable copy in the same batch.
+    pub(super) fn submit_sampling(
+        &self,
+        gpu: &GpuDevice,
+        start: u32,
+        commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+    ) {
+        let checkpoint = self.checkpoint(gpu, start);
+        gpu.queue.submit(checkpoint.into_iter().chain(commands));
+    }
+
+    pub(super) fn restart_sampling(
+        &mut self,
+        gpu: &GpuDevice,
+        batch: &native_completion::Batch,
+        result: Result<()>,
+    ) -> Result<bool> {
+        let Some(probe) = &self.probe else {
+            return result.map(|_| false);
+        };
+        if let Err(error) = result {
+            gpu.loss.check()?;
+            if !batch.claim_hang_replay(Some(&probe.retried)) {
+                return Err(error);
+            }
+            native_log!("{error}; retrying sampling at sample {}", self.samples);
+        } else if !probe.missed(gpu)? {
+            return Ok(false);
+        } else if probe.retried.swap(true, Ordering::Relaxed) {
+            self.reset_accumulation(gpu, true)?;
             return Err(fail(
                 Status::ContextFailed,
-                "Metal HWRT missed the probe again after restarting the frame",
+                "Metal HWRT missed the probe again after retry",
             ));
+        } else {
+            native_log!(
+                "Metal HWRT missed the probe; retrying sampling at sample {}",
+                self.samples
+            );
         }
-        native_log!("Metal HWRT missed the probe; restarting the frame from sample zero");
+        self.reset_accumulation(gpu, true)?;
         Ok(true)
     }
 
-    pub(super) fn clear_accumulation(&mut self, gpu: &GpuDevice, retry: bool) -> Result<()> {
+    pub(super) fn reset_accumulation(&mut self, gpu: &GpuDevice, retry: bool) -> Result<()> {
         let recording = native_completion::Recording::new();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for id in layout::resource::COLOR..=layout::resource::SHADOW_CATCHER {
-            encoder.clear_buffer(&self.buffers[&id], 0, None);
+        let saved = self
+            .probe
+            .as_mut()
+            .filter(|_| retry && self.samples > 0)
+            .and_then(|p| p.checkpoint.take());
+        if let Some(copies) = &saved {
+            for (original, copy) in copies {
+                encoder.copy_buffer_to_buffer(copy, 0, original, 0, original.size());
+            }
+            sampling_batch::Uploads::mirror(gpu, self);
+        } else {
+            for buffer in self.sums() {
+                encoder.clear_buffer(buffer, 0, None);
+            }
         }
-        if let Some(buffer) = &self.reflected_radiance {
-            encoder.clear_buffer(buffer, 0, None);
-        }
-        if let Some(probe) = &mut self.probe {
+        if let Some(probe) = &self.probe {
             encoder.clear_buffer(&probe.flag, 0, None);
-            probe.retried = retry;
+            probe.retried.store(retry, Ordering::Relaxed);
         }
-        // A missed path may have trained a shared table. Drop those estimates.
-        if retry && let Some(cache) = &self.radiance_cache {
+        // Rolling a shared table back could overwrite another render's training.
+        if retry
+            && let Some(cache) = self.cache_for_sample(self.samples)
+            && (cache.shared || saved.is_none())
+        {
             encoder.clear_buffer(cache.buffer(), 0, None);
         }
         // The caustic passes already clear their light sums at sample zero.
         gpu.queue.submit([encoder.finish()]);
         GpuDevice::wait(&gpu.device)?;
         recording.finish().require_success("render target reset")?;
-        self.samples = 0;
+        if saved.is_none() {
+            self.samples = 0;
+        }
         if let Some(state) = &self.sampling_batch {
             state.lock().unwrap().reset_accumulation();
         }

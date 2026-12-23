@@ -142,6 +142,9 @@ pub(super) fn update_aovs(render: &mut RenderState, merged: Option<(u64, u32, u3
         }
     }
     if let Err(error) = render_aovs(render, mask, samples) {
+        if matches!(error.status, Status::ContextFailed | Status::Unavailable) {
+            return Err(error);
+        }
         let size = render.published_size();
         if let Some(preview) = &mut render.denoise.interactive {
             preview.failed(size);
@@ -180,11 +183,26 @@ pub(super) fn aov_layout(render: &RenderState, mask: u32) -> crate::aov::Layout 
 
 pub(super) fn render_aovs(render: &mut RenderState, mask: u32, samples: u32) -> Result<()> {
     let query = context_result(context::aov_query(render.context))?;
-    if !render.busy {
+    let gpu = &query.gpu;
+    if !render.busy || !gpu.queue.observed.available() {
         return render_query_aovs(render, mask, samples, &query);
     }
-    let operation = || render_query_aovs(render, mask, samples, &query);
-    super::checked_gpu(&query.gpu, "surface AOV", operation)
+    let recording = crate::native_completion::Recording::new();
+    render_query_aovs(render, mask, samples, &query)?;
+    let mut batch = recording.finish();
+    let Err(error) = context_result(batch.verify_stage(gpu, "surface AOV")) else {
+        return Ok(());
+    };
+    if error.status != Status::ContextFailed || !batch.claim_hang_replay(query.retried.as_deref()) {
+        return Err(error);
+    }
+    // Sample zero overwrites partial sums. Keep the generation and motion
+    // source so replay never rotates the failed center into history.
+    native_log!("{error}; restarting surface AOVs from zero");
+    render.aov.as_mut().unwrap().samples = 0;
+    super::checked_gpu(gpu, "surface AOV", || {
+        render_query_aovs(render, mask, samples, &query)
+    })
 }
 
 fn sync_aov_output(

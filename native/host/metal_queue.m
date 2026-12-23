@@ -5,7 +5,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-typedef void (*MuTracerRecord)(void *buffer, bool sampling);
+typedef void (*MuTracerRecord)(void *buffer, bool sampling, bool compute);
 
 // objc2 checks Objective-C method signatures in debug builds before dispatch.
 // Register forwarding signatures from the public Metal protocols on our own
@@ -30,7 +30,7 @@ static void registerForwarders(Class cls, Protocol *protocol) {
 @interface MuTracerObservedCommandBuffer : NSObject {
     id<MTLCommandBuffer> _buffer;
     MuTracerRecord _record;
-    BOOL _sampling;
+    BOOL _sampling, _compute;
 }
 - (instancetype)initWithBuffer:(id<MTLCommandBuffer>)buffer record:(MuTracerRecord)record;
 @end
@@ -53,7 +53,17 @@ static void registerForwarders(Class cls, Protocol *protocol) {
         _sampling = YES;
     _buffer.label = label;
 }
-- (void)commit { _record((__bridge void *)_buffer, _sampling != NO); [_buffer commit]; }
+// wgpu can relabel the final pass for signalling. Record compute encoding
+// itself so replay never relies on a label to distinguish it from a copy.
+- (id<MTLComputeCommandEncoder>)computeCommandEncoder {
+    _compute = YES;
+    return [_buffer computeCommandEncoder];
+}
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)descriptor {
+    _compute = YES;
+    return [_buffer computeCommandEncoderWithDescriptor:descriptor];
+}
+- (void)commit { _record((__bridge void *)_buffer, _sampling != NO, _compute != NO); [_buffer commit]; }
 @end
 
 @interface MuTracerObservedQueue : NSObject {

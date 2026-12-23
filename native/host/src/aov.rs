@@ -64,6 +64,7 @@ pub(crate) struct Layout {
     pub reflections: bool,
 }
 pub(crate) struct Query {
+    pub retried: Option<Arc<std::sync::atomic::AtomicBool>>,
     pipelines: PipelineCache,
     pub(crate) gpu: GpuDevice,
     shader: wgpu::ShaderModule,
@@ -75,6 +76,7 @@ pub(crate) struct Query {
 impl Query {
     pub(crate) fn snapshot(scene: &GpuScene, target: &Target) -> Result<Self> {
         Ok(Self {
+            retried: target.probe.as_ref().map(|p| p.retried.clone()),
             pipelines: target.aov_pipelines.clone(),
             gpu: scene.gpu.clone(),
             shader: target.aov_shader.clone(),

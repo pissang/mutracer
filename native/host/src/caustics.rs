@@ -102,11 +102,12 @@ fn buffer(device: &wgpu::Device, size: u64, uniform: bool) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Caustic data"),
         size,
-        usage: if uniform {
-            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
-        } else {
-            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
-        },
+        usage: wgpu::BufferUsages::COPY_DST
+            | if uniform {
+                wgpu::BufferUsages::UNIFORM
+            } else {
+                wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC
+            },
         mapped_at_creation: false,
     })
 }
@@ -297,7 +298,7 @@ fn emitter(
     }
 }
 fn emit(
-    gpu: &GpuDevice,
+    uploads: &mut sampling_batch::Uploads,
     encoder: &mut wgpu::CommandEncoder,
     emission: &Emission,
     groups: [&wgpu::BindGroup; 3],
@@ -309,7 +310,7 @@ fn emit(
     let mut uniform = template.to_vec();
     uniform[80..84].copy_from_slice(&emission.count.to_le_bytes());
     uniform[84..88].copy_from_slice(&batch.to_le_bytes());
-    gpu.queue.write_buffer(&emission.uniform, 0, &uniform);
+    uploads.write(&emission.uniform, 0, &uniform);
     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
         label: Some("Caustic emission"),
         timestamp_writes: timer.map(|t| t.pass(pair)),
@@ -324,6 +325,10 @@ fn emit(
     pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
 }
 impl State {
+    pub(super) fn light_sums(&self) -> impl Iterator<Item = &wgpu::Buffer> {
+        let light = self.light.iter().map(|l| &l.accumulation);
+        self.pt_color.iter().chain(light)
+    }
     pub fn pass_count(&self) -> u32 {
         1 + if self.photons.is_some() { 5 } else { 0 } + if self.light.is_some() { 3 } else { 0 }
     }
@@ -656,11 +661,7 @@ impl State {
             entries: &emission_entries,
         });
         let accumulation_bytes = u64::from(pixels) * 16;
-        let pt_color = if m.flags & 2 != 0 {
-            Some(buffer(device, accumulation_bytes, false))
-        } else {
-            None
-        };
+        let pt_color = (m.flags & 2 != 0).then(|| buffer(device, accumulation_bytes, false));
         let light = if let Some(pt) = &pt_color {
             let splats = buffer(device, u64::from(pixels) * 12, false);
             let accumulation = buffer(device, accumulation_bytes, false);
@@ -735,7 +736,7 @@ impl State {
     }
     pub fn before(
         &self,
-        gpu: &GpuDevice,
+        uploads: &mut sampling_batch::Uploads,
         encoder: &mut wgpu::CommandEncoder,
         groups: [&wgpu::BindGroup; 3],
         sample: u32,
@@ -744,19 +745,17 @@ impl State {
         pair: u32,
     ) {
         if sample == 0 {
-            if let Some(light) = &self.light {
-                encoder.clear_buffer(&light.accumulation, 0, None);
-                encoder.clear_buffer(self.pt_color.as_ref().unwrap(), 0, None);
+            for sum in self.light_sums() {
+                encoder.clear_buffer(sum, 0, None);
             }
         }
         let Some(p) = &self.photons else { return };
-        let groups = [groups[0], &self.emission_textures, groups[2]];
         encoder.clear_buffer(&p.grid, 0, None);
         emit(
-            gpu,
+            uploads,
             encoder,
             &p.emit,
-            groups,
+            [groups[0], &self.emission_textures, groups[2]],
             &self.template,
             batch,
             timer,
@@ -787,7 +786,7 @@ impl State {
         };
         data[20..24].copy_from_slice(&fine_radius.to_le_bytes());
         data[24..28].copy_from_slice(&self.experiments.to_le_bytes());
-        gpu.queue.write_buffer(&p.uniform, 0, &data);
+        uploads.write(&p.uniform, 0, &data);
         let dispatch =
             |pass: &mut wgpu::ComputePass<'_>, i: usize, pipeline: &wgpu::ComputePipeline| {
                 pass.set_pipeline(pipeline);
@@ -829,7 +828,7 @@ impl State {
     }
     pub fn after(
         &self,
-        gpu: &GpuDevice,
+        uploads: &mut sampling_batch::Uploads,
         encoder: &mut wgpu::CommandEncoder,
         groups: [&wgpu::BindGroup; 3],
         batch: u32,
@@ -839,7 +838,7 @@ impl State {
         let Some(light) = &self.light else { return };
         encoder.clear_buffer(&light.splats, 0, None);
         emit(
-            gpu,
+            uploads,
             encoder,
             &light.emit,
             groups,
@@ -863,6 +862,7 @@ impl State {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             let workgroups = self.pixels.div_ceil(64);
+            let gpu = uploads.gpu;
             let columns = workgroups.min(gpu.device.limits().max_compute_workgroups_per_dimension);
             pass.dispatch_workgroups(columns, workgroups.div_ceil(columns), 1);
         }

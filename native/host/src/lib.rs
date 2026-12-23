@@ -1221,11 +1221,11 @@ impl GpuScene {
         }
         drop(admission);
         crate::GpuDevice::wait(&self.gpu.device)?;
-        completion.require_success("blocking render")?;
+        let result = completion.require_success("blocking render");
         if let Some(done) = &sampling_done {
             self.gpu.release_sampling(done);
         }
-        if target.restart_if_missed(&self.gpu)? {
+        if target.restart_sampling(&self.gpu, &completion, result)? {
             return Ok(());
         }
         let gpu_ms = timer
@@ -1427,7 +1427,8 @@ impl GpuScene {
                     .usage,
             )
             .ok_or("Invalid target buffer usage")?
-                | wgpu::BufferUsages::COPY_DST;
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC;
             let buffer = match reusable.remove(&id).filter(|b| b.size() == bytes) {
                 Some(buffer) => {
                     clear.push(id);
@@ -1710,8 +1711,6 @@ impl GpuScene {
         aov: Option<&aov_scheduled::ScheduledAov>,
     ) -> Result<native_completion::Batch> {
         let device = &self.gpu.device;
-        let queue = &self.gpu.queue;
-        let samples = start..end;
         let groups = [
             &self.groups[layout::group::SCENE],
             target
@@ -1722,22 +1721,12 @@ impl GpuScene {
             &target.groups[0],
             &target.groups[1],
         ];
-        let uniform = &target.buffers[&layout::resource::TRACE_UNIFORM];
         let pipeline = target.pipeline.as_ref().unwrap_or(&self.pipeline);
         let completion = native_completion::Recording::new();
-        for sample in samples {
+        for sample in start..end {
             let frame = &target.frames[sample as usize];
-            queue.write_buffer(
-                uniform,
-                layout::ray_uniform::SAMPLE_COUNT as u64,
-                &frame[0..4],
-            );
-            queue.write_buffer(uniform, layout::ray_uniform::BOUNCES as u64, &frame[4..8]);
-            queue.write_buffer(
-                uniform,
-                layout::ray_uniform::SEQUENCE_SEED as u64,
-                &frame[8..12],
-            );
+            let mut uploads = sampling_batch::Uploads::new(&self.gpu, target);
+            uploads.frame(target, sample);
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("MuTracer path trace sample"),
             });
@@ -1748,7 +1737,7 @@ impl GpuScene {
             let batch = caustics::emission_batch(sample_count, target.caustic_sequence_offset);
             if let Some(c) = &target.caustics {
                 c.before(
-                    &self.gpu,
+                    &mut uploads,
                     &mut encoder,
                     [groups[0], groups[1], groups[2]],
                     sample,
@@ -1798,7 +1787,7 @@ impl GpuScene {
             }
             if let Some(c) = &target.caustics {
                 c.after(
-                    &self.gpu,
+                    &mut uploads,
                     &mut encoder,
                     [groups[0], groups[1], groups[2]],
                     batch,
@@ -1812,13 +1801,9 @@ impl GpuScene {
                     t.resolve(&mut encoder);
                 }
             }
-            queue.submit([encoder.finish()]);
-            #[cfg(test)]
-            {
-                self.gpu.completion_test.lock().unwrap().submissions += 1;
-            }
+            target.submit_sampling(&self.gpu, sample, uploads.commands(encoder.finish()));
         }
-        Ok(completion.finish())
+        Ok(completion.finish_sampling(&self.gpu, end - start))
     }
     fn read_target(&self, target: &Target, kind: u32) -> Result<Vec<u8>> {
         if target.samples == 0 {
@@ -1834,7 +1819,7 @@ impl GpuScene {
         )
     }
     fn reset_target(&self, target: &mut Target) -> Result<()> {
-        target.clear_accumulation(&self.gpu, false)
+        target.reset_accumulation(&self.gpu, false)
     }
     fn validate_lighting(
         &self,
