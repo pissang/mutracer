@@ -1,16 +1,8 @@
 import {MATERIAL_FLOAT_COUNT, materialLayoutFields} from './materialLayoutSchema.js';
 
-// Use the *resolved* material records. A graph lowered to texture slots must
-// follow those slots, whereas an evaluated graph has a nonzero graph ID.
-// These groups also generate the checks for hosts without packed pane flags.
-const zero = ['_padding1', 'anisotropy', 'matType', 'metallic', 'bevel', 'dispersion', 'fuzzWeight', 'subsurfaceWeight'];
-const one = ['alpha', 'specularWeight'];
-const absent = [
-  'anisotropyMapIndex', 'thinFilmMapIndex', 'normalMapIndex', 'diffuseMapIndex', 'coatNormalMapIndex',
-  'coatRoughnessMapIndex', 'alphaMapIndex', 'mrtMapIndex', 'emissiveMapIndex', 'metalnessMapIndex',
-  'specularWeightMapIndex', 'specularColorMapIndex', 'coatWeightMapIndex', 'displacementMapIndex', 'roughnessMapIndex'
-];
-const black = ['emission', 'mediumExtinction', 'mediumScattering'];
+import {zero, one, absent, black, candidate} from './straightPanePolicy.js';
+export {packedPaneThreshold} from './straightPanePolicy.js';
+
 const fields = materialLayoutFields();
 function offset(name: string) {
   return fields.find(field => field.name === name)!.offset / 4;
@@ -37,23 +29,9 @@ function paneCandidate(data: Float32Array, base: number) {
 
 // WebGPU only. The regular thin-wall reader tests > 0.5, so both 1 and 2
 // preserve thin-wall shading. Do not scan appended graph parameter records.
-const candidate = 2;
 export function packPaneFlags(data: Float32Array, count: number) {
   for (let base = 0; base < count * MATERIAL_FLOAT_COUNT; base += MATERIAL_FLOAT_COUNT) {
     if (data[base + thin] > .5) data[base + thin] = paneCandidate(data, base) ? candidate : 1;
   }
   return data;
-}
-
-export const packedPaneThreshold = candidate - .5;
-export function paneConditionsWgsl() {
-  return [
-    'm.ior >= 1.0', 'm.doubleSided > 0.5', 'm.transmission <= 1.0',
-    '(m.transmissionMapIndex < 0.0 || m.uvProjection == 0.0)',
-    ...zero.map(name => `m.${name} == 0.0`),
-    ...one.map(name => `m.${name} == 1.0`),
-    ...absent.map(name => `m.${name} < 0.0`),
-    ...black.map(name => `all(m.${name} == vec3f(0))`),
-    'all(m.specularColor == vec3f(1))'
-  ].join(' &&\n      ');
 }

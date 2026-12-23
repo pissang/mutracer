@@ -1,8 +1,5 @@
-import { CONTINUATION_BINDING } from './continuationLayout.js';
+import {GUIDE_OFFSET_BINDING, guideTaskVectors} from './guideLayout.js';
 
-// The guide pass consumes a complete batch before the main pass reuses the slots.
-export const GUIDE_OFFSET_BINDING = CONTINUATION_BINDING + 1;
-export const guideTaskVectors = 5;
 export const taskBytes = guideTaskVectors * 16;
 const maxTasks = 640 * 640;
 

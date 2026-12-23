@@ -1,4 +1,4 @@
-import {packedPaneThreshold, paneConditionsWgsl} from '../../straightPane.js';
+import {packedPaneThreshold, paneConditionsWgsl} from '../../straightPanePolicy.js';
 import {filmWavelengthsWgsl} from './openPbrLobes.wgsl.js';
 import {simpleTextureSample} from '../../materialTextureSlots.js';
 

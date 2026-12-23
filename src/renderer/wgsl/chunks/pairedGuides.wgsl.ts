@@ -1,4 +1,4 @@
-import {GUIDE_OFFSET_BINDING, guideTaskVectors} from '../../guideTiles.js';
+import {GUIDE_OFFSET_BINDING, guideTaskVectors} from '../../guideLayout.js';
 import {CONTINUATION_BINDING} from '../../continuationLayout.js';
 import {activeCoordinates} from '../activeCoordinates.wgsl.js';
 import {MAX_DENOISING_GUIDE_DEPTH} from '../../denoisingGuidePolicy.js';

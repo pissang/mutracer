@@ -1,4 +1,4 @@
-import {GUIDE_OFFSET_BINDING} from './guideTiles.js';
+import {GUIDE_OFFSET_BINDING} from './guideLayout.js';
 import type {WGPUShaderCache} from './WGPUShaderCache.js';
 import {bindlessBindGroupLayouts} from './wgpuBindlessSource.js';
 import {rayTraceBindGroupLayouts} from './sceneLayoutSchema.js';
