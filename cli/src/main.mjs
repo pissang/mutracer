@@ -623,7 +623,7 @@ async function main() {
           return await operation();
         } catch (error) {
           if (!(error instanceof NativeError) || error.code !== 5 || attempt >= 2) throw error;
-          emit({event:'retry',frame:nextFrame(),attempt:attempt+1});
+          emit({event:'retry',frame:nextFrame(),attempt:attempt+1,message:error.message});
           await worker.close();
           worker = await openWorker();
         }
@@ -690,17 +690,25 @@ async function main() {
     if (settings.denoise === 'temporal') {
       // Submit the surrounding shot context even when only a subrange is exported.
       const latency = temporalLatency(settings);
-      const begin = Math.max(0,first-latency-1), end = Math.min(Math.ceil(duration*fps)-1,last+latency);
-      let next = first, windowKey;
+      const end = Math.min(Math.ceil(duration*fps)-1,last+latency);
+      let next = first, windowKey, begin, canTrim = false;
       const checkWindow = (index, {plan}) => {
         if (index !== begin) return;
         if (!plan?.temporal?.selected) throw new Error('Update the native CLI to verify the selected temporal windows.');
         const key = hashJson(plan.temporal.selected);
         if (next > first && key !== windowKey) throw new Error('Temporal radii changed during GPU retry. Restart the render.');
         windowKey = key;
+        // Auto reflections and budget reductions can depend on the first scene.
+        // Without HDR stabilization, animated exposure accumulates a floating-point
+        // distance from the last cut, used at a strict post-reuse threshold.
+        canTrim = !plan.temporal.reduced && settings.temporal?.reflectionMotion !== 'auto' &&
+          (plan.temporal.selected.stabilizationRadius > 0 ||
+            typeof (settings.display?.toneMappingExposure ?? settings.display?.exposure) !== 'object');
       };
       await retryGpu(() => Math.min(next,last), async () => {
-        // Replay the same shot prefix to reconstruct motion, cuts and all temporal windows.
+        // The three symmetric windows compose. Include the preceding input for
+        // motion, stationary intervals and lighting transitions at the left edge.
+        begin = Math.max(0,(canTrim ? next : first)-latency-1);
         const sources = new Map();
         async function* inputs() {
           for (let index=begin; index<=end; index++) {

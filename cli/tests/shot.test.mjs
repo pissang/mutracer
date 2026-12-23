@@ -3,7 +3,6 @@ import {execFile} from 'node:child_process';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createInterface} from 'node:readline';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
@@ -240,8 +239,11 @@ test('temporal retry rebuilds history and publishes each frame once', {
   try {
     const file = join(dir, 'shot.mjs');
     await writeFile(file, `
-      export const output = {size:[32,24],fps:10,duration:0.8,spp:2,denoise:'temporal',
-        sampleSequence:'frame',temporal:{strength:0.5625}};
+      import {readFileSync} from 'node:fs';
+      export const output = {size:[32,24],fps:10,duration:5.4,spp:2,denoise:'temporal',
+        display:{toneMappingExposure:{keys:[[0,1],[5,2]]}},
+        sampleSequence:'frame',temporal:{strength:0.5625,cuts:[16,{time:3.6}]}};
+      let retry = false;
       export function setup({THREE}) {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
         camera.position.z = 3;
@@ -249,34 +251,35 @@ test('temporal retry rebuilds history and publishes each frame once', {
         scene.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()));
         return {scene,camera};
       }
-      export function frame({scene,t}) { scene.children[0].rotation.y = t; }
+      export function frame({scene,camera,t,frame}) {
+        if (retry) {
+          // Next output 28 needs 21 past frames and their motion predecessor.
+          if (frame !== 6) throw Error('Unexpected restart at ' + frame);
+          retry = false;
+        } else if (process.env.MT_TEST_PID && frame === 49) {
+          const pid = Number(readFileSync(process.env.MT_TEST_PID,'utf8'));
+          delete process.env.MT_TEST_PID;
+          process.kill(pid, 'SIGKILL');
+          retry = true;
+        }
+        camera.position.x = 0.1*Math.sin(t);
+        scene.children[0].rotation.y = t;
+      }
     `);
     const render = (name, env) => run(process.execPath, [binary,'render',file,'-o',join(dir,name+'.mp4')], {env});
-    await render('reference', process.env);
+    await render('reference', {...process.env, MT_TEST_PID:undefined});
     const wrapper = join(dir, 'worker');
     await writeFile(wrapper, '#!/bin/sh\nif [ "$1" = serve ]; then echo $$ > "$MT_TEST_PID"; fi\nexec "$MT_TEST_NATIVE" "$@"\n', {mode:0o755});
     const pid = join(dir,'pid');
     const replay = render('replay', {...process.env, MUTRACER_BIN:wrapper, MT_TEST_NATIVE:native, MT_TEST_PID:pid});
-    const lines = createInterface({input:replay.child.stdout});
-    let killed = false;
-    const inspect = async () => {
-      for await (const line of lines) {
-        const event = JSON.parse(line);
-        if (!killed && event.event === 'frame' && event.frame === 1) {
-          process.kill(Number(await readFile(pid,'utf8')), 'SIGKILL');
-          killed = true;
-        }
-      }
-    };
-    const [{stdout}] = await Promise.all([replay, inspect()]);
+    const {stdout} = await replay;
     const events = stdout.trim().split('\n').map(line => JSON.parse(line));
-    assert.ok(killed);
     const plan = events.find(e => e.event === 'temporal');
     assert.equal(plan.latency, 21);
     assert.equal(plan.temporal.selected.stabilizationRadius, 2);
-    assert.equal(events.filter(e => e.event === 'retry').length, 1);
+    assert.deepEqual(events.filter(e => e.event === 'retry').map(e => e.frame), [28]);
     const published = events.filter(e => e.event === 'frame').map(e => e.frame);
-    assert.deepEqual(published, [0,1,2,3,4,5,6,7]);
+    assert.deepEqual(published, Array.from({length:54}, (_,i) => i));
     for (const i of published) {
       const name = 'frame_'+String(i).padStart(6,'0')+'.png';
       assert.deepEqual(await readFile(join(dir,'replay.mp4.frames',name)),
