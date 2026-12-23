@@ -11,6 +11,7 @@ import type Material from '../../src/scene/MaterialState.js';
 import type {EmissiveMeshBinding,EmissiveTriangle} from '../../src/renderer/lightSampling.js';
 import type {AnalyticLightState} from '../../src/scene/lightState.js';
 import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
+import {samplingEntry} from './sampling-probe.wgsl.js';
 import {decodeCamera} from './camera-core.js';
 export function nativeCausticTarget(input:{meshes:Mesh[];bindings:EmissiveMeshBinding[];materials:Material[];lights:AnalyticLightState[];emissive:EmissiveTriangle[];environmentPower:number;lighting:Float32Array;cacheKey:object},
  settings:{causticFlags:number;lightPhotons:number;photonMapPhotons:number;photonMapRadius:number},width:number,height:number,cameraRecord:Uint8Array,cameraUniform:Uint8Array,constants:Record<string,boolean|number>,features:WGPUShaderFeatures,intersections:string,hardware:boolean){
@@ -27,12 +28,13 @@ export function nativeCausticTarget(input:{meshes:Mesh[];bindings:EmissiveMeshBi
  const uniform=new Uint8Array(packCausticLightUniform({casterSphere:bounds,viewProjection:vp,photons:1,batch:0,cameraScale:Math.abs(projection[0]*projection[5])/4,casterCount:spheres.length,choiceCount:emission.count,orthographic:camera.projection==='orthographic'}));
  const preamble=hardware?'enable wgpu_ray_query;\n':'';
  const graphPlan=nativeGraphPlan(input.materials),materialHooks={...materialGraphShaderIR(graphPlan.key?graphPlan.structures:[],features.hasAnisotropyDirections||features.hasCoatNormals,undefined,false,false),causticGraphFlags:!!graphPlan.key};
+ const entry=hardware?samplingEntry(undefined,true):undefined;
  const metadata={flags,workgroupSize:features.workgroupSize??8,lightWidth,lightHeight,distributionWidth,distributionHeight,
   lightPhotons:settings.lightPhotons||Math.max(1,Math.round(width*height/4)),photonMapPhotons:settings.photonMapPhotons||defaultPhotonMapPhotons(width,height),
   initialRadius:settings.photonMapRadius||Math.max(bounds[3]*.03,1e-4),
   perCasterRadius:settings.photonMapRadius||Math.max(maximumCasterRadius*.03,1e-4),
-  lightShader:flags&2?preamble+causticLightCompute(constants,features.blasLayoutMask,features.hasDisplacement,'lightTracing',intersections,true,false,!!features.compactVertices,!!features.independentTextures,!!features.analyticLightStorage,materialHooks,true):'',
-  photonShader:flags&4?preamble+causticLightCompute(constants,features.blasLayoutMask,features.hasDisplacement,'photonMapping',intersections,true,false,!!features.compactVertices,!!features.independentTextures,!!features.analyticLightStorage,materialHooks,true):'',
+  lightShader:flags&2?preamble+causticLightCompute(constants,features.blasLayoutMask,features.hasDisplacement,'lightTracing',intersections,true,false,!!features.compactVertices,!!features.independentTextures,!!features.analyticLightStorage,materialHooks,true,entry):'',
+  photonShader:flags&4?preamble+causticLightCompute(constants,features.blasLayoutMask,features.hasDisplacement,'photonMapping',intersections,true,false,!!features.compactVertices,!!features.independentTextures,!!features.analyticLightStorage,materialHooks,true,entry):'',
   composeShader:causticBufferCompositeCompute,gridShader:flags&4?photonGridCompute:'',accumulateShader:causticAccumulateCompute};
  return {metadata,uniform,distribution:new Uint8Array(distribution.buffer),lighting:new Uint8Array(lighting.buffer)};
 }

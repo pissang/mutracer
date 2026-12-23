@@ -71,6 +71,7 @@ import { wgpuMaterialConstants } from '../../src/renderer/wgpuMaterialConstants.
 import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
 import { wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
+import { samplingEntry } from './sampling-probe.wgsl.js';
 import { wgpuShaderSource } from '../../src/renderer/wgpuShaderSource.js';
 import {volumeTarget, targetPacket} from './volume-target.js';
 import {readVolumes, sceneTraceUniform} from './volumes.js';
@@ -117,11 +118,10 @@ interface SceneShader {
 function productionShader(id: number, shader: SceneShader): Uint8Array {
   const {constants, variantFlags, isEmpty, hardware, opaqueClosest} = shader;
   const features = nativeGraphFeatures(shader.features, shader.graphs);
-  const plan=shader.graphs;
   return nativeShaderVariant(id, constants, features, variantFlags, () => id === RESOURCE.HWRT_SHADER
-    ? 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
+    ? 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, {...features, samplingEntry: samplingEntry(features.workgroupSize)}, true,
         transparentShadows => nativeIntersections({...features, transparentShadows}, isEmpty, false, false, hardware, opaqueClosest))
-    : wgpuShaderSource(constants, features, true), plan?.key ?? '');
+    : wgpuShaderSource(constants, features, true), shader.graphs?.key ?? '');
 }
 function nativeGraphFeatures(features: Parameters<typeof wgpuShaderSource>[1], plan: NativeGraphPlan | undefined): Parameters<typeof wgpuShaderSource>[1] {
   const caustics=!!features.lightTracing||!!features.photonMapping;

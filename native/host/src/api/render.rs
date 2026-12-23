@@ -2628,7 +2628,7 @@ impl Render {
         self.id
     }
     #[cfg(test)]
-    pub(crate) fn audit_context_id(&self) -> Option<u64> {
+    pub(crate) fn test_context_id(&self) -> Option<u64> {
         self.get(|_, render| render.context())
     }
     pub(super) fn engine(&self) -> &Engine {
@@ -3054,10 +3054,10 @@ impl Render {
     /// Collects a finished batch without waiting for it, submits the next one and
     /// starts due denoising. Preparation, shader compilation, target changes and
     /// denoising input readback may block; the frame budget is not a hard deadline.
-    /// Render failures return `Ok(RenderStatus::Error)` and an engine error event;
-    /// terminal device loss returns `Err(Status::Unavailable)`. Detected Metal
-    /// execution errors credit none of the in-flight batch; discard this render
-    /// and create a new one before continuing with a clean accumulation.
+    /// A detected silent Metal HWRT miss restarts the frame once. Execution errors
+    /// earn no samples for the failed batch. Render failures return `Ok(RenderStatus::Error)`
+    /// and an engine error event. Discard the failed render and create a new one.
+    /// Terminal device loss returns `Err(Status::Unavailable)`.
     pub fn refine(&self) -> Result<RenderStatus> {
         self.refine_with_options(RefineOptions::default())
     }
@@ -3243,9 +3243,9 @@ impl Render {
     /// begins, waiting for preparation as needed. New input commits interrupt convergence.
     /// Entering or leaving OIDN during convergence returns [`Status::InvalidState`].
     /// Progress callbacks may use the API. Refinement on this render is rejected meanwhile.
-    /// Sampling recovery follows [`Render::refine`]. On an observed Metal queue,
-    /// a failed surface AOV, display capture or GPU denoising submission returns
-    /// [`Status::ContextFailed`].
+    /// On an observed Metal queue, a failed sampling, surface AOV, display capture
+    /// or GPU denoising submission returns [`Status::ContextFailed`]. A detected
+    /// silent Metal HWRT miss restarts the frame once. Execution errors are never retried.
     pub fn converge(&self, options: ConvergeOptions) -> Result<ConvergeResult> {
         self.converge_inner(options, None, None)
     }

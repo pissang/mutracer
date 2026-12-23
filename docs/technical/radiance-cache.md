@@ -62,9 +62,6 @@ when rare bright paths carry much of the lighting. Bias from early cached
 samples can linger as full tracing takes over. Atomic slot claims and capped
 writes can make pixel values vary between runs with the same sampling sequence.
 
-During Metal replay, writes from another render target since the checkpoint
-cause the shared cache table to be cleared, so the replay loses the warmed cache.
-
 Using the cache at primary hits or for direct light, and other attempts to
 speed up the preview with it, are covered in
 [temporal preview performance](./preview-performance.md).

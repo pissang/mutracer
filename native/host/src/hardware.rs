@@ -100,7 +100,7 @@ pub struct Instance {
 // establish a driver-visible dependency. wgpu-hal 30's Metal AS barrier is empty.
 // Finish BLAS GPU work before even encoding the dependent TLAS, not merely before
 // submitting it. The exact submission fence includes all earlier queue work.
-fn wait_for_as(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<()> {
+pub(super) fn wait_for_as(device: &wgpu::Device, submission: wgpu::SubmissionIndex) -> Result<()> {
     device.poll(wgpu::PollType::Wait {
         submission_index: Some(submission),
         timeout: Some(Duration::from_secs(30)),

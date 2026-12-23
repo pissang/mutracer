@@ -43,5 +43,4 @@ limits. Usage stays in the [guides](../).
 - [Tile scheduling](./tiling.md): GPU-time tile prediction and unattainable budgets.
 - [WebGL 2 backend](./webgl.md): constraints and open issues.
 
-Native notes are in [`native/docs/technical/`](../../native/docs/technical/), such as the
-[Metal HWRT silent-miss guard](../../native/docs/technical/metal-silent-miss-guard.md).
+See also [Native Metal HWRT sample misses](../../native/CONTRIBUTING.md#metal-hwrt-sample-miss).

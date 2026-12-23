@@ -4,7 +4,6 @@
 #import <Metal/Metal.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
-#import <stdatomic.h>
 
 typedef void (*MuTracerRecord)(void *buffer, bool sampling);
 
@@ -59,59 +58,40 @@ static void registerForwarders(Class cls, Protocol *protocol) {
 
 @interface MuTracerObservedQueue : NSObject {
     MuTracerRecord _record;
-    _Atomic uint64_t _generation;
+    id<MTLCommandQueue> _queue;
 }
-@property (atomic, strong) id<MTLCommandQueue> live;
 - (instancetype)initWithQueue:(id<MTLCommandQueue>)queue record:(MuTracerRecord)record;
-- (BOOL)renewWithCapacity:(NSUInteger)capacity;
-- (uint64_t)generation;
 @end
 
 @implementation MuTracerObservedQueue
-// Existing command buffers retain their original queue and completion handlers.
-// Only future command buffers use the replacement, on the same Metal device.
-- (BOOL)renewWithCapacity:(NSUInteger)capacity {
-    @synchronized(self) {
-        id<MTLCommandQueue> next = [[self.live device] newCommandQueueWithMaxCommandBufferCount:capacity];
-        if (!next) return NO;
-        next.label = self.live.label;
-        self.live = next;
-        atomic_fetch_add_explicit(&_generation, 1, memory_order_release);
-        return YES;
-    }
-}
-- (uint64_t)generation {
-    return atomic_load_explicit(&_generation, memory_order_acquire);
-}
 + (void)initialize { registerForwarders(self, @protocol(MTLCommandQueue)); }
 - (instancetype)initWithQueue:(id<MTLCommandQueue>)queue record:(MuTracerRecord)record {
     self = [super init];
     if (self) {
-        self.live = queue;
+        _queue = queue;
         _record = record;
-        atomic_init(&_generation, 0);
     }
     return self;
 }
-- (id)forwardingTargetForSelector:(SEL)selector { return self.live; }
+- (id)forwardingTargetForSelector:(SEL)selector { return _queue; }
 - (BOOL)respondsToSelector:(SEL)selector {
-    return [self.live respondsToSelector:selector];
+    return [_queue respondsToSelector:selector];
 }
 - (BOOL)conformsToProtocol:(Protocol *)protocol {
-    return [self.live conformsToProtocol:protocol] || [super conformsToProtocol:protocol];
+    return [_queue conformsToProtocol:protocol] || [super conformsToProtocol:protocol];
 }
 - (id<MTLCommandBuffer>)commandBuffer {
-    id<MTLCommandBuffer> buffer = [self.live commandBuffer];
+    id<MTLCommandBuffer> buffer = [_queue commandBuffer];
     return buffer ? (id<MTLCommandBuffer>)[[MuTracerObservedCommandBuffer alloc]
         initWithBuffer:buffer record:_record] : nil;
 }
 - (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences {
-    id<MTLCommandBuffer> buffer = [self.live commandBufferWithUnretainedReferences];
+    id<MTLCommandBuffer> buffer = [_queue commandBufferWithUnretainedReferences];
     return buffer ? (id<MTLCommandBuffer>)[[MuTracerObservedCommandBuffer alloc]
         initWithBuffer:buffer record:_record] : nil;
 }
 - (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)descriptor {
-    id<MTLCommandBuffer> buffer = [self.live commandBufferWithDescriptor:descriptor];
+    id<MTLCommandBuffer> buffer = [_queue commandBufferWithDescriptor:descriptor];
     return buffer ? (id<MTLCommandBuffer>)[[MuTracerObservedCommandBuffer alloc]
         initWithBuffer:buffer record:_record] : nil;
 }
@@ -124,19 +104,9 @@ void *mt_native_observe_metal_queue(void *queue, MuTracerRecord record) {
         initWithQueue:(__bridge id<MTLCommandQueue>)queue record:record];
 }
 
-// The caller retains the wrapper stored in this particular wgpu queue; never
-// enumerate or replace queues belonging to another device or engine.
 __attribute__((visibility("hidden")))
 bool mt_native_is_observed_metal_queue(void *queue) {
     return [(__bridge id)queue isKindOfClass:[MuTracerObservedQueue class]];
-}
-__attribute__((visibility("hidden")))
-bool mt_native_renew_metal_queue(void *queue, NSUInteger capacity) {
-    return [(__bridge MuTracerObservedQueue *)queue renewWithCapacity:capacity];
-}
-__attribute__((visibility("hidden")))
-uint64_t mt_native_metal_queue_generation(void *queue) {
-    return [(__bridge MuTracerObservedQueue *)queue generation];
 }
 
 // Called by the commit observer before Metal commit. The block owns the notice

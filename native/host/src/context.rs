@@ -70,7 +70,7 @@ impl Drop for Completion {
 }
 #[derive(Clone, Copy, PartialEq)]
 #[repr(u32)]
-enum JobState {
+pub(super) enum JobState {
     Queued = 0,
     Running = 1,
     Complete = 2,
@@ -80,7 +80,6 @@ enum JobState {
 }
 struct Flight {
     start: u32,
-    repaired: bool,
     aov_merged: bool,
     native: crate::native_completion::Batch,
     end: u32,
@@ -104,7 +103,6 @@ struct RenderJob {
     cancelled: bool,
     flight: Option<Flight>,
     gpu_ms: Option<f64>,
-    gpu_samples: u32,
 }
 impl RenderJob {
     fn active(&self) -> bool {
@@ -133,10 +131,6 @@ static REGISTRY: std::sync::LazyLock<Mutex<Registry>> = std::sync::LazyLock::new
         contexts: HashMap::new(),
     })
 });
-/// Tests: install the per-sample primary-hit audit in hardware preparations.
-#[cfg(test)]
-pub(crate) static AUDIT_PREPARATIONS: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 /// Tests: the next scene candidate waits for this gate (or its sender's drop).
 #[cfg(test)]
 pub(crate) static PREPARATION_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
@@ -144,31 +138,6 @@ pub(crate) static PREPARATION_GATE: Mutex<Option<mpsc::Receiver<()>>> = Mutex::n
 pub(crate) fn with_registry_held<T>(operation: impl FnOnce() -> T) -> T {
     let _guard = REGISTRY.lock().unwrap();
     operation()
-}
-#[cfg(test)]
-pub(crate) static AUDIT_HISTORY_SAMPLES: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
-#[cfg(test)]
-pub(crate) fn audit_history(handle: u64, samples: u32) -> crate::sample_audit::History {
-    let slot = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    let scene = slot.contexts[&handle].scene.as_ref().unwrap();
-    crate::sample_audit::read_history(
-        scene,
-        slot.contexts[&handle].target.as_ref().unwrap(),
-        samples,
-    )
-    .unwrap()
-}
-/// Tests: primary hits, short and invalid pixels of a context's last traced
-/// sample (`sample` = its index), when the audit is installed.
-#[cfg(test)]
-pub(crate) fn audit_sample(handle: u64, sample: u32) -> Option<[usize; 3]> {
-    let slot = REGISTRY.lock().unwrap_or_else(|e| e.into_inner());
-    let scene = slot.contexts.get(&handle)?.scene.as_ref()?;
-    let target = slot.contexts.get(&handle)?.target.as_ref()?;
-    target.buffers.get(&layout::resource::QUERY_COUNTS)?;
-    let a = crate::sample_audit::read(scene, target, sample).ok()?;
-    Some([a.primary_hits, a.short_pixels, a.invalid_pixels])
 }
 // The context an ABI call resolved, and whether it was already failed then.
 thread_local! { static TOUCHED: std::cell::Cell<Option<(u64, bool)>> = const { std::cell::Cell::new(None) }; }
@@ -552,12 +521,11 @@ pub(crate) fn denoise_buffers(handle: u64) -> crate::Result<([wgpu::Buffer; 3], 
             if state
                 .target
                 .as_ref()
-                .is_some_and(|t| t.sampling_batch.is_some())
+                .is_some_and(|t| t.probe.is_some() || t.sampling_batch.is_some())
             {
                 idle(state)?;
             }
             let (scene, target) = render_parts(state, linked)?;
-            scene.verify_sampling_target(target, target.samples)?;
             let [color, albedo, normal] = [0, 2, 1].map(|kind| target.output(kind).cloned());
             let buffers = [color?, albedo?, normal?];
             let size = [target.width, target.height];
@@ -591,13 +559,12 @@ pub(crate) fn capture_display_filtered(
         if state
             .target
             .as_ref()
-            .is_some_and(|t| t.sampling_batch.is_some())
+            .is_some_and(|t| t.probe.is_some() || t.sampling_batch.is_some())
             && job_active(state)
         {
             return Ok(false);
         }
         let (scene, target) = render_parts(state, linked)?;
-        scene.verify_sampling_target(target, target.samples)?;
         let [color, normal, albedo, shadow] = [0, 1, 2, 3].map(|kind| target.output(kind).cloned());
         let outputs = [color?, normal?, albedo?, shadow?];
         let (samples, size) = (target.samples, [target.width, target.height]);
@@ -1050,14 +1017,6 @@ fn commit_inner(
                     Ok(capture) => {
                         scene.hwrt = Some(capture);
                         options.flags |= 4;
-                        #[cfg(test)]
-                        if AUDIT_PREPARATIONS.load(std::sync::atomic::Ordering::Relaxed) {
-                            crate::sample_audit::install_history(
-                                &mut scene,
-                                &mut assets,
-                                AUDIT_HISTORY_SAMPLES.load(std::sync::atomic::Ordering::Relaxed),
-                            )?;
-                        }
                     }
                     Err(error) => {
                         fallback_reason = error.to_string();
@@ -1991,7 +1950,6 @@ pub(crate) fn submit_chunk(
             cancelled: false,
             flight: None,
             gpu_ms: Some(0.),
-            gpu_samples: 0,
         });
         registry.next = next;
         Ok(id)
@@ -2012,335 +1970,16 @@ pub unsafe extern "C" fn mt_context_submit(
     };
     write_result(error, capacity, result)
 }
-/// GPU trace time per measured sample; repaired flights have neither a time nor
-/// a sample denominator. No readback waits, and no fabricated zero for all-repair jobs.
+/// GPU trace time per sample when timing is available for the entire job.
 pub(crate) fn job_gpu_sample_time(handle: u64) -> Option<f64> {
     let slot = REGISTRY.try_lock().ok()?;
     let job = slot.contexts.get(&handle)?.job.as_ref()?;
-    (job.gpu_samples > 0)
+    (job.completed > 0)
         .then_some(job.gpu_ms?)
-        .map(|ms| ms / f64::from(job.gpu_samples))
+        .map(|ms| ms / f64::from(job.completed))
 }
-#[cfg(test)]
-pub(crate) fn job_timing_sample_count(handle: u64) -> Option<u32> {
-    let slot = REGISTRY.try_lock().ok()?;
-    Some(slot.contexts.get(&handle)?.job.as_ref()?.gpu_samples)
-}
-/// `owner` is the scene a linked context renders; it is needed only to dispatch.
-fn advance_job(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Result<()> {
-    if let Err(error) = context.gpu.loss.check() {
-        if let Some(history) = context
-            .target
-            .as_mut()
-            .and_then(|t| t.frame_inputs.as_mut())
-        {
-            history.device_lost();
-        }
-        context.failed = true;
-        if let Some(job) = context.job.as_mut() {
-            job.state = JobState::Failed;
-            job.flight = None;
-        }
-        return Err(error);
-    }
-    let context_id = context.id;
-    let Context {
-        scene: own,
-        job,
-        target,
-        gpu,
-        failed,
-        ..
-    } = context;
-    let job = job.as_mut().ok_or("Missing render job")?;
-    if !job.active() {
-        return Ok(());
-    }
-    gpu.device.poll(wgpu::PollType::Poll)?;
-    gpu.retire_sampling();
-    gpu.loss.check()?;
-    if let Some(flight) = job
-        .flight
-        .as_ref()
-        .filter(|flight| !flight.done.load(Ordering::Acquire))
-    {
-        if let Err(error) = flight.native.check_deadline() {
-            if flight.native.is_retired() {
-                gpu.release_sampling(&flight.done);
-            }
-            *failed = true;
-            job.state = JobState::Failed;
-            return Err(error);
-        }
-    }
-    if job
-        .flight
-        .as_ref()
-        .is_some_and(|f| f.done.load(Ordering::Acquire))
-    {
-        let flight = job.flight.as_mut().unwrap();
-        if flight.native.health.is_none()
-            && (job.cancelled || (job.following == 0 && flight.end == job.base + job.requested))
-        {
-            flight.native.health = flight
-                .native
-                .checkpoint
-                .as_ref()
-                .and_then(|c| c.direct_receipt());
-        }
-        let mut checked = flight.native.check(&format!(
-            "context={context_id} job={} flight={}..{}",
-            job.id, flight.start, flight.end
-        ));
-        if let Err(error) = checked {
-            // Retirement can collect a linked target without borrowing its scene
-            // owner. If replay resources are unavailable, preserve the original
-            // execution failure and let the ordinary failed-job path handle it.
-            checked = match (owner.or(own.as_ref()), target.as_ref()) {
-                (Some(scene), Some(target)) => scene
-                    .repair_target(target, flight.start, flight.end, &flight.native, error)
-                    .map(|()| {
-                        let flight = job.flight.as_mut().unwrap();
-                        flight.timer = None;
-                        flight.repaired = true;
-                        true
-                    }),
-                _ => Err(error),
-            };
-        }
-        match checked {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
-            Err(error) => {
-                *failed = true;
-                job.state = JobState::Failed;
-                return Err(error);
-            }
-        }
-        if job
-            .flight
-            .as_ref()
-            .and_then(|f| f.timer.as_ref())
-            .is_some_and(|(_, rx)| matches!(rx.try_recv(), Err(mpsc::TryRecvError::Empty)))
-        {
-            if let Err(error) = job.flight.as_ref().unwrap().native.check_deadline() {
-                *failed = true;
-                job.state = JobState::Failed;
-                return Err(error);
-            }
-            return Ok(());
-        }
-        let flight = job.flight.take().unwrap();
-        if flight.repaired || flight.native.repaired_prefix {
-            job.prepared = None;
-        }
-        gpu.release_sampling(&flight.done);
-        let native_ms = (!flight.repaired && flight.native.checkpoint.is_some())
-            .then(|| flight.native.sampling_gpu_ms())
-            .flatten();
-        let measured = flight
-            .timer
-            .and_then(|(timer, _)| timer.mapped_milliseconds(&gpu.queue))
-            .or(native_ms);
-        if let Some(target) = target.as_ref() {
-            crate::sampling_batch::completed(
-                target,
-                flight.end - flight.start,
-                measured,
-                &flight.native,
-                flight.repaired,
-            );
-        }
-        if flight.native.repaired_prefix {
-            // Earlier timings in this job came from an unverified epoch.
-            job.gpu_samples = 0;
-            job.gpu_ms = Some(0.);
-        }
-        if flight.aov_merged && !flight.repaired && !flight.native.repaired_prefix {
-            job.aov_merged = true;
-        }
-        if !flight.repaired {
-            job.gpu_samples += flight.end - flight.start;
-            job.gpu_ms = job.gpu_ms.zip(measured).map(|(sum, ms)| sum + ms);
-        }
-        #[cfg(test)]
-        if std::env::var_os("MUTRACER_NATIVE_DISPATCH_AUDIT").as_deref()
-            == Some(std::ffi::OsStr::new("1"))
-        {
-            if let Some(scene) = owner.or(own.as_ref()) {
-                if let Some(target) = target.as_ref().filter(|t| t.dispatch_audit.is_some()) {
-                    let counts = scene.read_dispatch_audit(target, flight.start, flight.end)?;
-                    eprintln!(
-                        "NATIVE_DISPATCH_AUDIT {}",
-                        serde_json::json!({
-                            "contextId": context_id,
-                            "jobId": job.id,
-                            "flightStart": flight.start,
-                            "flightEnd": flight.end,
-                            "cpuTargetSamplesBefore": target.samples,
-                            "cpuTargetSamplesAfter": flight.end,
-                            "cpuJobCompletedBefore": job.completed,
-                            "cpuJobCompletedAfter": flight.end - job.base,
-                            "submissionCallback": "completed",
-                            "gpuTailCounts": counts,
-                        })
-                    );
-                    crate::query_guard::assert_audit_attempts(gpu, flight.start, &counts);
-                }
-            }
-        }
-        target.as_mut().ok_or("No render target")?.samples = flight.end;
-        job.completed = flight.end - job.base;
-    }
-    if job.flight.is_some() {
-        return Ok(());
-    }
-    if (job.following == 0 && job.completed == job.requested) || job.cancelled {
-        // Ownerless retirement discards a linked target; normal polling borrows
-        // its owner and verifies the epoch before publishing terminal output.
-        if let (Some(scene), Some(target)) = (owner.or(own.as_ref()), target.as_ref()) {
-            if scene.verify_sampling_target(target, target.samples)? {
-                job.gpu_samples = 0;
-                job.gpu_ms = None;
-            }
-        }
-    }
-    if job.completed == job.requested {
-        job.state = JobState::Complete;
-        return Ok(());
-    }
-    if job.cancelled {
-        job.state = JobState::Cancelled;
-        return Ok(());
-    }
-    if budget == 0 {
-        return Ok(());
-    }
-    // A Metal HWRT flight contains one native sampling buffer. Keep the next
-    // buffer unsubmitted until callback and native execution checks retire this
-    // one; normal polling never blocks to enforce that boundary.
-    let count = budget.min(job.requested - job.submitted);
-    let count = target
-        .as_ref()
-        .map_or(count, |t| t.sampling_flight_samples(count));
-    let mut admission = if target.as_ref().is_some_and(|t| t.sampling_batch.is_some()) {
-        let slot = match gpu.sampling_admission.flight.try_lock() {
-            Ok(slot) => slot,
-            Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err("Metal sampling admission is poisoned".into());
-            }
-        };
-        if let Some(batch) = slot.as_ref().filter(|batch| !batch.is_retired()) {
-            if let Err(error) = batch.check_deadline() {
-                *failed = true;
-                job.state = JobState::Failed;
-                return Err(error);
-            }
-            return Ok(());
-        }
-        Some(slot)
-    } else {
-        None
-    };
-    let start = job.base + job.submitted;
-    let scene = owner
-        .or(own.as_ref())
-        .ok_or("Missing render target scene")?;
-    let t = target.as_ref().ok_or("No render target")?;
-    let aov = (start == 0).then(|| job.aov.take()).flatten();
-    let had_aov = aov.is_some();
-    let (native, timer) = if let Some(next) = if aov.is_none() {
-        job.prepared
-            .take()
-            .filter(|p| {
-                #[cfg(test)]
-                if gpu.recovery_test.lock().unwrap().partial_sample.is_some()
-                    || crate::query_guard::injects(gpu, start, start + count)
-                {
-                    return false;
-                }
-                p.matches(scene, t, start, count)
-            })
-            .or_else(|| {
-                scene.prepare_next(
-                    t,
-                    start,
-                    count,
-                    job.following == 0 && job.submitted + count == job.requested,
-                )
-            })
-    } else {
-        None
-    } {
-        next.commit(scene, t)
-    } else {
-        let timer = if t.sampling_batch.is_some() && scene.native_sampling_time(t) {
-            None
-        } else {
-            crate::profiling::GpuTimer::realtime(&gpu.device, t.timer_pairs(count), false)
-        };
-        (
-            scene.dispatch_target_with_aov(t, start, count, timer.as_ref(), aov.as_ref())?,
-            timer,
-        )
-    };
-    // The native callback wakes the owner. Batch::check still verifies every
-    // submitted command and the checkpoint before publishing samples.
-    let done = if native.checkpoint.is_some() && native.sampling_done.is_some() {
-        native.sampling_done.clone().unwrap()
-    } else {
-        let done = Arc::new(AtomicBool::new(false));
-        let signal = done.clone();
-        gpu.queue.on_submitted_work_done(move || {
-            signal.store(true, Ordering::Release);
-        });
-        done
-    };
-    if let Some(slot) = admission.as_mut() {
-        **slot = Some(crate::sampling_batch::Pending::new(
-            native.clone(),
-            done.clone(),
-        ));
-    }
-    drop(admission);
-    job.submitted += count;
-    job.flight = Some(Flight {
-        start,
-        repaired: false,
-        aov_merged: had_aov,
-        native,
-        end: job.base + job.submitted,
-        done,
-        timer: timer.map(|timer| {
-            let rx = timer.map();
-            (timer, rx)
-        }),
-    });
-    let left = job.requested - job.submitted;
-    let next = if left > 0 {
-        left
-    } else if t
-        .sampling_batch
-        .as_ref()
-        .is_some_and(|s| s.lock().unwrap().long_flight())
-    {
-        0
-    } else {
-        job.following
-    };
-    if next > 0 && t.sampling_batch.is_some() && t.query_guard.is_some() {
-        let count = t.sampling_flight_samples(budget.min(next));
-        job.prepared = scene.prepare_next(
-            t,
-            job.base + job.submitted,
-            count,
-            job.following == 0 && job.submitted + count == job.requested,
-        );
-    }
-    job.state = JobState::Running;
-    Ok(())
-}
+mod sampling;
+use sampling::advance_job;
 pub(crate) fn poll_job(id: u64, budget: u32) -> Result<()> {
     with_registry(|registry| {
         if budget > 64 {
@@ -2366,13 +2005,9 @@ pub(crate) fn poll_job(id: u64, budget: u32) -> Result<()> {
             ));
         }
         context.failed = true;
-        let result = advance_job(context, owner.as_deref(), budget);
-        if result.is_err() {
-            context.job.as_mut().unwrap().state = JobState::Failed;
-        } else {
-            context.failed = false;
-        }
-        result
+        advance_job(context, owner.as_deref(), budget)?;
+        context.failed = false;
+        Ok(())
     })
 }
 #[unsafe(no_mangle)]
@@ -2430,11 +2065,12 @@ pub(crate) fn cancel_job(id: u64) -> Result<()> {
         }
         job.prepared = None;
         job.cancelled = true;
-        job.state = if job.flight.is_some() {
-            JobState::Cancelling
-        } else {
-            JobState::Cancelled
-        };
+        job.state =
+            if job.flight.is_some() || context.target.as_ref().is_some_and(|t| job.rebuilding(t)) {
+                JobState::Cancelling
+            } else {
+                JobState::Cancelled
+            };
         Ok(())
     })
 }
@@ -2444,7 +2080,7 @@ pub unsafe extern "C" fn mt_job_cancel(id: u64, error: *mut c_char, capacity: us
 }
 
 #[cfg(all(test, target_os = "macos"))]
-mod recovery_tests;
+mod sampling_tests;
 #[cfg(test)]
 mod target_tests;
 
@@ -2979,7 +2615,6 @@ mod tests {
                 )
                 .unwrap(),
             );
-            sample_audit::install(&mut scene, &mut assets).unwrap();
             let (mut result, target) = GpuScene::new(
                 scene,
                 &RenderOptions {
@@ -2994,152 +2629,111 @@ mod tests {
             result.retained = Some(retained);
             (result, target)
         };
-        'attempts: for attempt in 0..=3 {
-            for optional_refit in [false, true] {
-                #[cfg(not(target_os = "macos"))]
-                if optional_refit {
-                    continue;
-                }
-                let mut input = scene::tests::translated_camera_input();
-                let (mut state, mut state_target) = make(&input);
-                state.hardware.as_mut().unwrap().metal_refit_opt_in = optional_refit;
-                let mut transform = [0u32; 20];
-                transform[0] = 1;
-                for index in [0, 5, 10, 15] {
-                    transform[4 + index] = 1f32.to_bits();
-                }
-                transform[16] = 0.125f32.to_bits();
-                let bytes: Vec<_> = transform.iter().flat_map(|v| v.to_le_bytes()).collect();
-                let writes = state.retained.as_ref().unwrap().transform(&bytes).unwrap();
-                let plan = state
-                    .hardware
-                    .as_ref()
-                    .unwrap()
-                    .transform_plan(state.scene.hwrt.as_ref().unwrap(), &writes)
-                    .unwrap();
-                state
-                    .hardware
-                    .as_mut()
-                    .unwrap()
-                    .update_transforms(
-                        &state.gpu.device,
-                        &state.gpu.queue,
-                        plan,
-                        state.scene.hwrt.as_mut().unwrap(),
-                    )
-                    .unwrap();
+        for optional_refit in [false, true] {
+            #[cfg(not(target_os = "macos"))]
+            if optional_refit {
+                continue;
+            }
+            let mut input = scene::tests::translated_camera_input();
+            let (mut state, mut state_target) = make(&input);
+            state.hardware.as_mut().unwrap().metal_refit_opt_in = optional_refit;
+            let mut transform = [0u32; 20];
+            transform[0] = 1;
+            for index in [0, 5, 10, 15] {
+                transform[4 + index] = 1f32.to_bits();
+            }
+            transform[16] = 0.125f32.to_bits();
+            let bytes: Vec<_> = transform.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let writes = state.retained.as_ref().unwrap().transform(&bytes).unwrap();
+            let plan = state
+                .hardware
+                .as_ref()
+                .unwrap()
+                .transform_plan(state.scene.hwrt.as_ref().unwrap(), &writes)
+                .unwrap();
+            state
+                .hardware
+                .as_mut()
+                .unwrap()
+                .update_transforms(
+                    &state.gpu.device,
+                    &state.gpu.queue,
+                    plan,
+                    state.scene.hwrt.as_mut().unwrap(),
+                )
+                .unwrap();
+            state.update_lighting(&writes, Some(&state_target)).unwrap();
+            state.reset_target(&mut state_target).unwrap();
+            state.retained.as_ref().unwrap().accept_transform().unwrap();
+            // The full reference must include the accepted matrix edit too.
+            // Otherwise the two contexts query triangles at different x positions.
+            let mesh = u32::from_le_bytes(
+                input[layout::header::MESH_OFFSET * 4..layout::header::MESH_OFFSET * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let matrix = (mesh + layout::mesh::TRANSFORM) * 4;
+            input[matrix..matrix + 64].copy_from_slice(&bytes[16..80]);
+            let geometry = u32::from_le_bytes(
+                input[layout::header::GEOMETRY_OFFSET * 4..layout::header::GEOMETRY_OFFSET * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let position_word = u32::from_le_bytes(
+                input[(geometry + layout::geometry::POSITION) * 4
+                    ..(geometry + layout::geometry::POSITION) * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let changed_word = position_word + 2;
+            input[changed_word * 4..changed_word * 4 + 4].copy_from_slice(&0.125f32.to_le_bytes());
+            let original = f32::from_le_bytes(
+                input[changed_word * 4..changed_word * 4 + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            for (step, shift) in [0.05f32, 0.1, 0.0].into_iter().enumerate() {
+                input[changed_word * 4..changed_word * 4 + 4]
+                    .copy_from_slice(&(original + shift).to_le_bytes());
+                let mut bytes: Vec<_> = [1u32, 0, 3, 0]
+                    .iter()
+                    .flat_map(|v| v.to_le_bytes())
+                    .collect();
+                bytes.extend_from_slice(&input[position_word * 4..(position_word + 9) * 4]);
+                let writes = state.retained.as_ref().unwrap().geometry(&bytes).unwrap();
+                assert_eq!(writes.changed_blases.as_deref(), Some(&[0][..]));
+                let (resources, capture, group, attributes) =
+                    state.prepare_geometry_hardware(&writes).unwrap().unwrap();
+                assert!(attributes.is_none());
+                assert_eq!(resources.used_metal_refit, optional_refit);
+                state.hardware = Some(resources);
+                state.scene.hwrt = Some(capture);
+                state.groups[0] = group;
                 state.update_lighting(&writes, Some(&state_target)).unwrap();
                 state.reset_target(&mut state_target).unwrap();
-                state.retained.as_ref().unwrap().accept_transform().unwrap();
-                // The full reference must include the accepted matrix edit too.
-                // Otherwise the two contexts query triangles at different x positions.
-                let mesh = u32::from_le_bytes(
-                    input[layout::header::MESH_OFFSET * 4..layout::header::MESH_OFFSET * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let matrix = (mesh + layout::mesh::TRANSFORM) * 4;
-                input[matrix..matrix + 64].copy_from_slice(&bytes[16..80]);
-                let geometry = u32::from_le_bytes(
-                    input[layout::header::GEOMETRY_OFFSET * 4
-                        ..layout::header::GEOMETRY_OFFSET * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let position_word = u32::from_le_bytes(
-                    input[(geometry + layout::geometry::POSITION) * 4
-                        ..(geometry + layout::geometry::POSITION) * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                ) as usize;
-                let changed_word = position_word + 2;
-                input[changed_word * 4..changed_word * 4 + 4]
-                    .copy_from_slice(&0.125f32.to_le_bytes());
-                let original = f32::from_le_bytes(
-                    input[changed_word * 4..changed_word * 4 + 4]
-                        .try_into()
-                        .unwrap(),
-                );
-                for (step, shift) in [0.05f32, 0.1, 0.0].into_iter().enumerate() {
-                    input[changed_word * 4..changed_word * 4 + 4]
-                        .copy_from_slice(&(original + shift).to_le_bytes());
-                    let mut bytes: Vec<_> = [1u32, 0, 3, 0]
-                        .iter()
-                        .flat_map(|v| v.to_le_bytes())
-                        .collect();
-                    bytes.extend_from_slice(&input[position_word * 4..(position_word + 9) * 4]);
-                    let writes = state.retained.as_ref().unwrap().geometry(&bytes).unwrap();
-                    assert_eq!(writes.changed_blases.as_deref(), Some(&[0][..]));
-                    let (resources, capture, group, attributes) =
-                        state.prepare_geometry_hardware(&writes).unwrap().unwrap();
-                    assert!(attributes.is_none());
-                    assert_eq!(resources.used_metal_refit, optional_refit);
-                    state.hardware = Some(resources);
-                    state.scene.hwrt = Some(capture);
-                    state.groups[0] = group;
-                    state.update_lighting(&writes, Some(&state_target)).unwrap();
-                    state.reset_target(&mut state_target).unwrap();
-                    state
-                        .retained
-                        .as_ref()
-                        .unwrap()
-                        .accept_geometry(&writes)
-                        .unwrap();
-                    let (expected, mut expected_target) = make(&input);
-                    for (current, target) in
-                        [(&state, &state_target), (&expected, &expected_target)]
-                    {
-                        current.gpu.queue.write_buffer(
-                            &target.buffers[&layout::resource::QUERY_COUNTS],
-                            0,
-                            &vec![
-                                0;
-                                current.scene.width as usize * current.scene.height as usize * 16
-                            ],
-                        );
-                    }
-                    for sample in 0..8 {
-                        state.add_samples(&mut state_target, 1).unwrap();
-                        expected.add_samples(&mut expected_target, 1).unwrap();
-                        let a = sample_audit::read(&state, &state_target, sample).unwrap();
-                        let b = sample_audit::read(&expected, &expected_target, sample).unwrap();
-                        let evidence = sample_audit::evidence(&a, Some(&b));
-                        let invalid = a.invalid_pixels > 0 || b.invalid_pixels > 0;
-                        let mut changed = Vec::new();
-                        for kind in 0..3 {
-                            let actual = state.read_target(&state_target, kind).unwrap();
-                            let reference = expected.read_target(&expected_target, kind).unwrap();
-                            if actual != reference
-                                || !actual
+                state
+                    .retained
+                    .as_ref()
+                    .unwrap()
+                    .accept_geometry(&writes)
+                    .unwrap();
+                let (expected, mut expected_target) = make(&input);
+                for sample in 0..8 {
+                    state.add_samples(&mut state_target, 1).unwrap();
+                    expected.add_samples(&mut expected_target, 1).unwrap();
+                    for kind in 0..3 {
+                        let actual = state.read_target(&state_target, kind).unwrap();
+                        let reference = expected.read_target(&expected_target, kind).unwrap();
+                        assert!(
+                            actual == reference
+                                && actual
                                     .chunks_exact(4)
-                                    .chain(reference.chunks_exact(4))
-                                    .all(|v| f32::from_le_bytes(v.try_into().unwrap()).is_finite())
-                            {
-                                changed.push(kind);
-                            }
-                        }
-                        if invalid || evidence.is_some() || !changed.is_empty() {
-                            let test = format!("interleaved-retained-edits-refit{optional_refit}");
-                            let retry = sample_audit::retry_event(
-                                &test,
-                                attempt,
-                                step,
-                                sample,
-                                evidence.as_ref(),
-                                &input,
-                                [(&state, &state_target), (&expected, &expected_target)],
-                            )
-                            .unwrap();
-                            assert!(
-                                retry,
-                                "{test} step {step} sample {sample}: audit {a:?}/{b:?}, changed {changed:?}; no permitted rerun remains"
-                            );
-                            continue 'attempts;
-                        }
+                                    .all(|v| f32::from_le_bytes(v.try_into().unwrap()).is_finite()),
+                            "refit={optional_refit} step {step} sample {sample} output {kind} differs or is nonfinite"
+                        );
                     }
                 }
             }
-            break;
         }
     }
     #[test]

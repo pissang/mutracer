@@ -20,5 +20,5 @@
       atomicStore(&q.count, valid);
       q.resume = 1u;
       args[0] = (valid + 63u) / 64u;
-      args[1] = 2u; args[2] = 1;
+      args[1] = 1u; args[2] = 1;
     }

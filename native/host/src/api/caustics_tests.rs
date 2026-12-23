@@ -114,7 +114,7 @@ fn light_tracing_covers_images_beyond_one_dispatch_row() {
     }
 }
 
-fn caustic_plane() -> (Scene, Camera) {
+pub(super) fn caustic_plane() -> (Scene, Camera) {
     let mut scene = Scene::new();
     let geometry = plane_geometry();
     let geometry = scene.add_geometry(geometry.clone()).unwrap();
@@ -329,110 +329,6 @@ fn check_caustic_target(fog: bool) {
     assert!(guides.caustics.is_none());
     assert_eq!(guides.shader, plain.shader);
     assert_eq!(guides.trace, plain.trace);
-}
-
-#[test]
-#[cfg(target_os = "macos")]
-#[ignore = "requires a real Metal GPU"]
-fn partial_caustic_flights_match_clean_hdr_and_guides() {
-    crate::logging::stderr();
-    let (scene, camera) = caustic_plane();
-    let engine = Engine::new(EngineOptions {
-        backend: Backend::Hardware,
-    })
-    .unwrap();
-    engine.set_scene_object(&scene).unwrap();
-    engine.set_camera(Some(camera)).unwrap();
-    engine.update().unwrap();
-    for (light_photons, photon_mapping) in [(1, false), (16384, false), (16384, true)] {
-        let render = Render::new(
-            &engine,
-            RenderSettings {
-                size: RenderSize::Fixed {
-                    width: 64,
-                    height: 48,
-                },
-                bounces: 8,
-                max_samples: 8,
-                caustics: CausticSettings {
-                    light_tracing: true,
-                    photon_mapping,
-                    light_photons,
-                    photon_map_photons: 16384,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let run = || {
-            let mut options = ConvergeOptions::new(8);
-            options.samples_per_batch = 4;
-            options.sample_sequence_offset = 17;
-            render.converge(options).unwrap();
-            [PixelKind::Hdr, PixelKind::Normal, PixelKind::Albedo].map(|kind| {
-                render
-                    .read_pixels(kind)
-                    .unwrap()
-                    .data
-                    .into_iter()
-                    .map(f32::to_bits)
-                    .collect::<Vec<_>>()
-            })
-        };
-        let expected = run();
-        for partial in [None, Some(2), Some(6)] {
-            engine
-                .inner
-                .gpu
-                .recovery_test
-                .lock()
-                .unwrap()
-                .partial_sample = partial;
-            let actual = run();
-            for (plane, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
-                let differences = actual.iter().zip(expected).filter(|(a, b)| a != b).count();
-                let max_abs = actual
-                    .iter()
-                    .zip(expected)
-                    .map(|(a, b)| (f32::from_bits(*a) - f32::from_bits(*b)).abs())
-                    .fold(0f32, f32::max);
-                eprintln!(
-                    "photon_mapping={photon_mapping} partial={partial:?} plane={plane} differences={differences} max_abs={max_abs}"
-                );
-                if plane != 0 || light_photons == 1 {
-                    assert_eq!(differences, 0);
-                } else {
-                    // Concurrent light splats and photon insertion can change RGB sum order.
-                    assert!(
-                        actual
-                            .chunks_exact(4)
-                            .zip(expected.chunks_exact(4))
-                            .all(|(a, b)| a[3] == b[3])
-                    );
-                    assert!(
-                        actual
-                            .iter()
-                            .zip(expected)
-                            .all(|(a, b)| (f32::from_bits(*a) - f32::from_bits(*b)).abs() < 1e-5)
-                    );
-                }
-            }
-        }
-        let mut hook = engine.inner.gpu.recovery_test.lock().unwrap();
-        hook.partial_sample = Some(2);
-        hook.corrupt_caustic_replay = true;
-        drop(hook);
-        let error = render.converge(ConvergeOptions::new(8)).unwrap_err();
-        assert_eq!(error.status, crate::Status::ContextFailed);
-        assert!(
-            error
-                .message
-                .contains("Independent caustic replays disagree"),
-            "{error}"
-        );
-        assert!(!render.converged());
-    }
 }
 
 #[test]

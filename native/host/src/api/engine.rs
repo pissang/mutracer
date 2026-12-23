@@ -411,7 +411,7 @@ impl Engine {
     /// Forward device loss through [`Engine::device_loss_notifier`]; this constructor
     /// does not replace the host's wgpu device-loss callback. For a host-created
     /// Metal queue, this constructor cannot inspect native command-buffer execution
-    /// errors; SDK-created devices and `Engine::from_metal` provide that check.
+    /// errors. SDK-created devices and `Engine::on_metal` provide that check.
     pub fn on_device(
         adapter: &wgpu::Adapter,
         device: &wgpu::Device,

@@ -179,10 +179,8 @@ fn automatic_survey_selects_reuses_and_falls_back() {
         .target(request.packet(build).unwrap(), size, None)
         .unwrap();
     request.publish(&mut renderer, &probe);
-    gpu.recovery_test.lock().unwrap().silent_sample = Some(0);
     renderer.add_samples(&mut probe, 1).unwrap();
-    assert_eq!(gpu.recovery_test.lock().unwrap().repairs, 1);
-    assert_eq!(select(&renderer, Some(&probe), auto).mode, wire::PROBE);
+    assert_eq!(select(&renderer, Some(&probe), auto).mode, wire::ON);
     for kind in 0..4 {
         let read = |t: &Target| {
             gpu.queue
@@ -195,7 +193,7 @@ fn automatic_survey_selects_reuses_and_falls_back() {
 
 #[test]
 #[ignore = "requires a Metal ray query device"]
-fn refresh_keeps_dispatch_and_counts_each_verified_target_once() {
+fn refresh_keeps_dispatch_and_counts_each_credited_target_once() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     let gpu = GpuDevice::with_backend(1).unwrap();

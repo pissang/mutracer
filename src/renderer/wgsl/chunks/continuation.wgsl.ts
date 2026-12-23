@@ -1,4 +1,4 @@
-import {CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
+import {surveyLanes, CONTINUATION_BINDING, probeGroups, probeMasks, probeWords, queueHeaderFields, type PathContinuation} from '../../continuationLayout.js';
 
 const nextDepth = 3;
 function pathFlags(surface: boolean) {
@@ -53,10 +53,10 @@ var<private> primaryNormal: vec3f;
 `;
 }
 
-// A physical guarded workgroup is one 32-lane mask. Pick one complete
+// Each survey mask covers 32 lanes. Pick one complete
 // group per stratum, varying the locations with the sample sequence.
 function surveyCoordinates(edge: number) {
-  const rows = 32 / edge;
+  const rows = surveyLanes / edge;
   return /* wgsl */ `
   let coord = globalId.xy * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
   let grid = (vec2u(outputSize) + vec2u(${edge - 1}u, ${rows - 1}u)) / vec2u(${edge}u, ${rows}u);

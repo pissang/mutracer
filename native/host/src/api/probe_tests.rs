@@ -1,0 +1,170 @@
+use crate::api::{
+    Backend, CausticSettings, ConvergeOptions, Engine, EngineOptions, Render, RenderSettings,
+    RenderSize,
+};
+use crate::context::{JobState, job_info, poll_job, reset, submit};
+use crate::{
+    GpuDevice, context, hardware,
+    status::{Status, classify},
+};
+
+// Rebuild the *same* TLAS with a hidden instance. The production ray query
+// now genuinely misses. No test branch in the shader or completion path.
+fn visible(gpu: &GpuDevice, visible: bool) {
+    let mut tlas = gpu.probe_triangle.get().unwrap().clone();
+    tlas[0].as_mut().unwrap().mask = if visible { 255 } else { 0 };
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    encoder.build_acceleration_structures(std::iter::empty(), [&tlas]);
+    hardware::wait_for_as(&gpu.device, gpu.queue.submit([encoder.finish()])).unwrap();
+}
+
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn a_missed_workgroup_restarts_the_whole_frame_only_once() {
+    let _lock = crate::abi_test_lock();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    for caustics in [false, true] {
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                size: RenderSize::Fixed {
+                    width: 37,
+                    height: 25,
+                },
+                max_samples: 8,
+                bounces: 8,
+                caustics: CausticSettings {
+                    light_tracing: caustics,
+                    photon_mapping: caustics,
+                    light_photons: 4096,
+                    photon_map_photons: 4096,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut options = ConvergeOptions::new(8);
+        options.sample_sequence_offset = 17;
+        render.converge(options).unwrap();
+        assert_eq!(render.backend().unwrap().0, Backend::Hardware);
+        let handle = render.test_context_id().unwrap();
+        let images = || [0, 1, 2].map(|kind| context::read_pixels(handle, kind).unwrap());
+        let reference = images();
+        reset(handle).unwrap();
+        let finish = |job| {
+            for _ in 0..20 {
+                poll_job(job, 2).unwrap();
+                GpuDevice::wait(&gpu.device).unwrap();
+                if job_info(job).unwrap().state == JobState::Complete as u32 {
+                    return;
+                }
+            }
+            panic!("job did not finish");
+        };
+        finish(submit(handle, 4).unwrap());
+        let job = submit(handle, 4).unwrap();
+        visible(gpu, false);
+        poll_job(job, 2).unwrap();
+        visible(gpu, true);
+        poll_job(job, 0).unwrap();
+        assert_eq!(job_info(job).unwrap().completed_samples, 0);
+        assert!(context::read_hdr(handle).is_err());
+        // Only the first two samples of the previous job's prefix are back.
+        poll_job(job, 2).unwrap();
+        GpuDevice::wait(&gpu.device).unwrap();
+        poll_job(job, 0).unwrap();
+        assert_eq!(job_info(job).unwrap().completed_samples, 0);
+        finish(job);
+        let info = job_info(job).unwrap();
+        assert_eq!(
+            (
+                info.base_samples,
+                info.submitted_samples,
+                info.completed_samples
+            ),
+            (4, 4, 4)
+        );
+        for (i, (actual, expected)) in images().iter().zip(&reference).enumerate() {
+            for (channel, (a, b)) in actual.iter().zip(expected).enumerate() {
+                if caustics && i == 0 && channel % 4 != 3 {
+                    assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+                } else {
+                    assert_eq!(a, b);
+                }
+            }
+        }
+        // The retry budget follows the frame even across later jobs.
+        let next = submit(handle, 1).unwrap();
+        visible(gpu, false);
+        poll_job(next, 1).unwrap();
+        visible(gpu, true);
+        let error = poll_job(next, 0).unwrap_err();
+        assert_eq!(
+            classify(error.as_ref(), Status::Error),
+            Status::ContextFailed
+        );
+        assert!(error.to_string().contains("missed the probe again"));
+        assert_eq!(job_info(next).unwrap().completed_samples, 0);
+        assert!(context::read_hdr(handle).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn blocking_probe_failure_retries_once_but_execution_failure_never_retries() {
+    let _lock = crate::abi_test_lock();
+    for execution_failure in [false, true] {
+        let gpu = GpuDevice::with_backend(1).unwrap();
+        let handle = context::create_with_gpu(gpu.clone(), 1).unwrap();
+        let input = crate::scene::tests::translated_camera_input();
+        let mut error = [0i8; 1024];
+        assert_eq!(
+            unsafe {
+                context::mt_context_commit(
+                    handle,
+                    input.as_ptr(),
+                    input.len(),
+                    error.as_mut_ptr(),
+                    error.len(),
+                )
+            },
+            0
+        );
+        visible(&gpu, false);
+        if execution_failure {
+            let job = submit(handle, 2).unwrap();
+            poll_job(job, 2).unwrap();
+            assert!(context::inject_flight_failure(
+                handle,
+                "explicit Metal failure"
+            ));
+            GpuDevice::wait(&gpu.device).unwrap();
+            assert!(
+                poll_job(job, 0)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("explicit Metal failure")
+            );
+            assert_eq!(gpu.completion_test.lock().unwrap().submissions, 1);
+        } else {
+            let status =
+                unsafe { context::mt_context_render(handle, 2, error.as_mut_ptr(), error.len()) };
+            assert_eq!(status, Status::ContextFailed as i32);
+            assert_eq!(gpu.completion_test.lock().unwrap().submissions, 2);
+        }
+        assert!(context::read_hdr(handle).is_err());
+        assert_eq!(
+            unsafe { context::mt_context_destroy(handle, error.as_mut_ptr(), error.len()) },
+            0
+        );
+    }
+}

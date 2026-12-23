@@ -1,9 +1,9 @@
-//! Cost proxy in physical, guarded workgroups. Never use timing or scene IDs
+//! Cost proxy in 32-lane survey masks. Never use timing or scene IDs
 //! as inputs. Overflowing paths finish in place, so only discount their work.
 use super::wire;
 
 pub(super) const TIERS: [usize; 4] = [wire::DEFAULT_MIB, 128, 256, 512];
-const LANES: usize = wire::EDGE * wire::GUARDED_HEIGHT;
+const LANES: usize = wire::EDGE * wire::SURVEY_HEIGHT;
 const _: () = assert!(LANES == u32::BITS as usize);
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -22,7 +22,7 @@ pub(super) struct Survey {
 impl Survey {
     pub fn read(size: [u32; 2], masks: &[u32]) -> Option<Self> {
         let groups = (size[0] as usize).div_ceil(wire::EDGE)
-            * (size[1] as usize).div_ceil(wire::GUARDED_HEIGHT);
+            * (size[1] as usize).div_ceil(wire::SURVEY_HEIGHT);
         let sampled = groups.checked_div(groups.div_ceil(wire::PROBE_GROUPS))?;
         let mut result = Self {
             groups,

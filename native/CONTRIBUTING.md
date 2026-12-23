@@ -14,8 +14,7 @@ Rust doc comments); workflows, behavior across calls, costs and limits belong in
   shaders.
 - `include/`: public C headers; `schemas/`: frozen wire-property IDs and error
   codes.
-- `docs/`: user guides and the scene format reference; `docs/technical/`: design
-  notes for contributors.
+- `docs/`: user guides and the scene format reference.
 - `scripts/`: compiler lowering, contract generators, CI and viewer packaging.
 - `examples/`: C consumers and validation hosts; `tests/`: AOT fixtures and the
   C module test harness.
@@ -213,7 +212,7 @@ regressions.
 | `MUTRACER_AOT_ARCHIVE` | Archive for direct Cargo builds |
 | `MUTRACER_NATIVE_SAMPLES` | Fixture sample count; byte comparisons across stages need the same count and seed |
 | `MT_LOOP_ITERATIONS`, `MT_LOOP_BATCHED`, `MT_LOOP_L0`, `MT_LOOP_REAL_CAP` | [HWRT loop test](#metal-hwrt-sample-miss) |
-| `MUTRACER_TEST_CAPTURE` | Saves mismatching AOVs, descriptors and per-pixel audits |
+| `MUTRACER_TEST_CAPTURE` | Saves mismatching AOVs, scene descriptors and render settings |
 | `MUTRACER_TEST_ADAPTER` | Explicit adapter index for `scene-api-render.mjs` and Rust AOV GPU tests; enumerate with the `adapter-validation` host example |
 | `MUTRACER_VULKAN_INCLUDE` | Vulkan SDK include directory for `vulkan-render.mjs`; otherwise uses `VULKAN_SDK/Include` |
 | `MUTRACER_OIDN_LIBRARY` | Optional external OIDN for Rust SDK tests |
@@ -652,7 +651,7 @@ Set `MUTRACER_NATIVE_VOLUME_CONTINUATION` before starting the process.
 The host defaults to `off`. Only the CLI [multi-frame render](cli/guide.md#cost-progress-and-resume)
 worker defaults to `auto`. Retries and resumed runs use the requested output
 count, excluding temporal warm-up and look-ahead. An explicit mode overrides
-the default. These controls apply to guarded RGB Sobol beauty targets.
+the default. These controls apply to Metal HWRT RGB Sobol beauty targets.
 The automatic and forced modes require six bounces. Eligible scenes have
 one uniform axis-aligned fog box, any active volume with noise or positive
 edge fade, or no volumes and no alpha coverage or unified editing queries.
@@ -677,8 +676,8 @@ edge fade, or no volumes and no alpha coverage or unified editing queries.
 A scene remembers up to four recent views. A new size or distant camera
 needs its own survey. Structural edits clear all observations. Auto checks
 eligibility and budget on every target. A target counts toward refresh only
-once it has verified samples. Reconfiguration before sampling and additional
-batches do not advance the interval.
+once its first sampling batch completes successfully. Reconfiguration before
+sampling and additional batches do not advance the interval.
 
 Every 16 rendered targets, Auto retries a disabled view or checks queue demand
 asynchronously while continuing to compact. The latter uses a 32-byte readback
@@ -719,30 +718,34 @@ suite, and run performance comparisons separately from builds and other checks.
 
 ## Metal HWRT sample miss
 
-Metal HWRT can return no intersection for every ray query during a window of
-time while the command buffer still completes without an error. The guard in
-`query_guard.rs` checks a known-hit ray at workgroup completion and replays
-from a verified checkpoint; see
-[Metal HWRT silent-miss guard](docs/technical/metal-silent-miss-guard.md) for
-the failure shape, design, costs, limits and how to evaluate changes. The
-diagnostics below remain useful for unguarded paths and new investigations.
+Metal ray queries can miss every intersection for part of a dispatch or
+across consecutive dispatches while the command buffers report success.
+This has also occurred in a standalone Metal test with a single static
+triangle on an M4 Max. The cause is unknown.
 
-Run the interleaved geometry and full-commit diagnostic with the linked archive:
+The Metal HWRT sampling entry probes an independent triangle before and
+after each workgroup. Beauty and caustic emission share one sticky flag per
+target. A short miss between probes can escape detection. Surface AOVs,
+picking and independent frame guides do not run this probe.
 
-```sh
-cargo test --manifest-path native/host/Cargo.toml --lib \
-  changed_blas_and_tlas_are_ready_after_interleaved_retained_edits -- --nocapture
-```
+After successful execution, check the flag before crediting the batch. On the
+first miss, discard prepared commands, clear the accumulation and any radiance
+cache it trained, and restart at sample zero using the original frame records.
+This can also cool a shared cache. Polling uses the normal budget to rebuild
+the prefix. A second detection fails the frame. Run
+`a_missed_workgroup_restarts_the_whole_frame_only_once` to exercise both
+paths with a temporarily hidden probe triangle.
 
-It prints AOV and primary-hit coverage classifications and reports a mismatch
-separately from the other checks.
+Run `changed_blas_and_tlas_are_ready_after_interleaved_retained_edits` to
+compare HDR, normal and albedo after each edit with a fresh scene. The test
+uses the production shaders and fails on the first difference or nonfinite value.
 
 For native Metal command-buffer status, set
-`MUTRACER_NATIVE_COMMAND_STATUS=1`. SDK-created devices and `Engine::from_metal`
+`MUTRACER_NATIVE_COMMAND_STATUS=1`. SDK-created devices and `Engine::on_metal`
 record status, NSError domain/code/description and the context/job/flight range
 for sampling submissions; retained raw TLAS updates are also checked. Status 4
 means Completed and 5 means Error. The option enables JSON status records;
-unrecoverable execution errors are returned regardless. This adds no GPU markers
+execution errors are returned regardless. This adds no GPU markers
 or readback, but logging and retaining buffers can perturb timing. It does not
 prove every pixel's correctness. `Engine::on_device` retains observation for
 queues created by `viewer_support::request_device`; other host-owned wgpu queues
@@ -760,29 +763,9 @@ batches. Batching changes no sample order or display scheduling. Timestamp
 pairs cover groups of dispatches while sample-time denominators retain the
 actual sample count. Other backends and caustics keep one sample per buffer.
 
-Flights without a guard checkpoint repair retryable Metal execution errors
-before crediting their samples by replaying missing pixels with the original
-sample records, within the same 10-second, 12-retry bound. Repair blocks the
-polling/converge caller. A repaired flight contributes no GPU timing; previous
-valid flight timings are retained. `nativeFlightRecovery` log records include
-the flight range, checkpoint, retries, silent replays, queue replacement,
-elapsed time and original error.
-
-Device loss and other Metal error codes retain the existing failure path.
-Failed repair marks the context failed without crediting the flight; create a
-new render or recommit to recover. Pixel output stores are not atomic across
-buffers, so missing-pixel repair after a real driver reset is not exact; keep
-real-hang image comparisons separate from deterministic injection.
-
-For `api::Render` command-buffer diagnostics, set
-`MUTRACER_NATIVE_DISPATCH_AUDIT=1` when running a `cfg(test)` GPU test. Each
-sampling dispatch then appends a one-thread GPU marker in the same command
-buffer; after its completion callback, the test logs the marker count beside
-the flight range and CPU sample credits. The marker supports sample indices
-`0..16384` (at most 16,384 samples per target reset). A count of one proves the
-buffer reached that marker, not that every path-tracing invocation or pixel
-finished. The extra tail dispatch and readback can perturb timing. The option is
-absent from non-test builds and unset by default.
+A reported Metal execution error bypasses the restart and fails the job
+without crediting that batch.
+See [error handling and restarting](docs/context.md#jobs).
 
 To reproduce repeated full-preparation failures, run the ignored loop with the
 archive and a separate host Cargo target:
@@ -793,18 +776,14 @@ MT_LOOP_ITERATIONS=2000 MT_LOOP_BATCHED=1 cargo test \
   hardware_loop_against_fresh_l0_contexts -- --ignored --nocapture
 ```
 
-- It fails on HDR, normal or albedo mismatches and records each sample's primary
-  hits, missing writes and sequence counts on both sides, reading the history
-  after each render without changing the batch's GPU submissions.
-- `MT_LOOP_ITERATIONS` must be a positive safe integer (CI uses 200).
+- The loop compares HDR, normal and albedo against a fresh hardware context.
+  `MT_LOOP_ITERATIONS` must be a positive safe integer (CI uses 200).
   `MT_LOOP_L0=1 MT_LOOP_REAL_CAP=1` selects a direct L0 control with one sample
   per job poll and the real Sobol cap.
-- `MUTRACER_TEST_CAPTURE` saves mismatching AOVs, descriptors and per-pixel
-  audit records to a directory outside the checkout.
-- Use independent processes and keep hit classifications and per-sample query
-  parameters. A stop-at-first-failure count is not a failure rate, and a
-  zero-failure run does not establish a fix. Revisions from before incremental
-  commits reject the later padded transform packet; record any adaptation.
+- Set `MUTRACER_TEST_CAPTURE` to a directory outside the checkout to save
+  mismatching images, scene descriptors and settings.
+- Repeat runs in independent processes. A clean run cannot rule out intermittent
+  faults.
 
 For Hydra failures, set `MUTRACER_HYDRA_CAPTURE_SCENE=/absolute/scene.bin` to
 capture the resolved scene with the current camera and render dimensions. The

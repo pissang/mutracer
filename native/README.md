@@ -279,33 +279,14 @@ Acceleration structures add build time and memory; any speedup depends on the
 scene and hardware. Coplanar or overlapping surfaces can resolve to different
 triangles in the two backends.
 
-During standard Metal HWRT path tracing, a temporary run of missed intersections can
-corrupt an image even when the GPU reports success. When a sampling check
-detects a miss, the renderer restores the last verified checkpoint and replays
-the affected samples before returning the image. Recovery has a ten-second
-total deadline. Recoverable explicit GPU errors allow up to twelve retries.
-Automatic replay requires an SDK-observed Metal queue, such as the one used by
-an SDK-created device or `Engine::from_metal`. A detected miss on an unobserved
-host queue returns an error. If a beauty shader is incompatible with the
-sampling checks, the SDK logs a warning and renders that shader without
-silent-miss protection.
+Metal HWRT can miss intersections even when the GPU reports success. If the
+SDK detects a miss during path tracing or caustics, it restarts the entire
+frame once with the same sampling sequence. A late restart can nearly double
+the rendering time. A second detection in the same accumulation or a reported
+GPU execution error, including a hang, [fails the render](docs/context.md#jobs).
 
-On SDK-observed Metal queues, HWRT caustics check both camera and photon paths
-for silent misses. If a check fails or the GPU reports a recoverable error, the
-renderer replays the affected samples. After the first flight, checkpoints
-retain an extra 96 bytes per pixel, or 128 with light tracing. Recovery runs
-the flight twice and temporarily uses another 192 or 256 bytes per pixel to
-compare the results. Concurrent light splats and photon gathering can change
-the last bits of radiance and its moments. If the results disagree beyond
-rounding or verification exceeds the deadline, the render returns an error.
-
-Standard path tracing checkpoints can retain an extra copy of the four accumulation buffers.
-Budget about 2% additional render time for scenes on the scale of SanMiguel,
-based on a 64-sample render on an M4 Max. The cost varies with the scene and GPU.
-A fault can require replaying roughly a second of work, or more if a batch takes
-longer. A short run of misses between checks can still affect the output.
-For work that needs independent verification, render twice and compare the
-images. Software rendering can also lose samples during GPU recovery.
+Short bursts of misses can escape detection and produce incorrect images.
+For critical output, compare independent renders or use software BVH traversal.
 
 ## Limitations
 

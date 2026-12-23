@@ -44,7 +44,8 @@ export function causticLightCompute(
   independentTextures = false,
   analyticLightStorage = false,
   materialHooks: MaterialShaderHooks = {},
-  emissiveInstanceIndices = false
+  emissiveInstanceIndices = false,
+  samplingEntry?: string
 ) {
   const hasVolumes = !!constants.HAS_VOLUMES;
   const frames = !!constants.USE_ANISOTROPY_DIRECTIONS || !!constants.USE_COAT_NORMAL_FRAMES,
@@ -311,8 +312,8 @@ ${
 `
     : ''
 }
-  @compute @workgroup_size(64)
-  fn main(@builtin(global_invocation_id) id:vec3u) {
+  ${samplingEntry ?? `@compute @workgroup_size(64)
+  fn main(@builtin(global_invocation_id) id:vec3u)`} {
     let photonIndex=id.x+id.y*4194240u;
     if(photonIndex>=caustic.photonCount) {
       return;

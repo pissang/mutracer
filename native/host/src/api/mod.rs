@@ -19,13 +19,13 @@ mod aov_render;
 mod custom_denoise;
 mod interactive_preview;
 mod offline;
+#[doc(hidden)]
+pub use offline::TemporalWindows;
 pub use offline::{
     DEFAULT_TEMPORAL_STRENGTH, HistoryInvalidation, HistoryRadius, OfflineFrame,
     OfflineSpatialFilter, REFLECTION_MOTION_ROUGHNESS, ReflectionMotionRequest, SupplementNeed,
     TemporalDenoiser, TemporalOptions, TemporalPlan, TemporalRequest, TemporalSpatial,
 };
-#[doc(hidden)]
-pub use offline::TemporalWindows;
 #[doc(hidden)]
 pub struct OfflineGeometry {
     pub records: Vec<u8>,
@@ -181,6 +181,8 @@ mod aov_perf_tests;
 
 #[cfg(test)]
 mod caustics_tests;
+#[cfg(all(test, target_os = "macos"))]
+mod probe_tests;
 
 #[cfg(test)]
 mod upscale_tests;

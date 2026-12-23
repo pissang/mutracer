@@ -70,26 +70,11 @@ pub(super) struct Receipt {
 }
 
 impl Receipt {
-    const VERIFIED: u8 = 1;
-    const REPAIRED: u8 = 2;
-    const ABANDONED: u8 = 3;
+    const CREDITED: u8 = 1;
+    const ABANDONED: u8 = 2;
 
-    fn credit(&self, repaired: bool) {
-        // A later repair in the same epoch revokes a previously verified
-        // observation. Subsequent successes cannot restore that observation.
-        self.status.fetch_max(
-            if repaired {
-                Self::REPAIRED
-            } else {
-                Self::VERIFIED
-            },
-            Ordering::Release,
-        );
-    }
-
-    #[cfg(test)]
-    fn trusted(&self) -> bool {
-        self.status.load(Ordering::Acquire) == Self::VERIFIED
+    fn credit(&self) {
+        self.status.store(Self::CREDITED, Ordering::Release);
     }
 }
 
@@ -137,7 +122,7 @@ impl History {
         if let Some(h) = previous {
             let status = h.receipt.status.load(Ordering::Acquire);
             match (status, h.receipt.survey.get()) {
-                (Receipt::VERIFIED, Some(Some(s))) => {
+                (Receipt::CREDITED, Some(Some(s))) => {
                     let previous = if tiers.iter().any(|&(m, _)| m == h.mib) {
                         h.mib
                     } else {
@@ -168,7 +153,7 @@ impl History {
                         );
                     }
                 }
-                (Receipt::REPAIRED | Receipt::ABANDONED, _) | (_, Some(None)) => {}
+                (Receipt::ABANDONED, _) | (_, Some(None)) => {}
                 // Keep the pending receipt through either completion order, but
                 // let another context take over if its owner never renders.
                 _ if h.waits + 1 < REFRESH => {
@@ -194,7 +179,7 @@ impl History {
             },
         )
     }
-    // Only targets using a verified decision (including a decision to stay
+    // Only targets using a survey decision (including a decision to stay
     // off) consume its lifetime. The survey itself is input zero.
     pub(super) fn usage(&self, mode: usize) -> Option<Usage> {
         (mode != wire::PROBE && self.waits == 0 && self.check.is_none())
@@ -242,7 +227,7 @@ pub(super) struct Probe {
 }
 
 // An encoder can be discarded before submission. In that case the callback
-// itself is dropped, and a later checkpoint must not wait on it indefinitely.
+// itself is dropped. A subsequent target can then run a new survey.
 struct Mapping(Arc<Receipt>);
 
 impl Drop for Mapping {
@@ -253,8 +238,8 @@ impl Drop for Mapping {
 
 impl Drop for Probe {
     fn drop(&mut self) {
-        // The last producer disappeared before it could verify the checkpoint.
-        // A verified receipt can still be waiting for the mapping callback.
+        // The producer can disappear before its first flight completes.
+        // A credited receipt can still be waiting for the mapping callback.
         let _ = self.receipt.status.compare_exchange(
             0,
             Receipt::ABANDONED,
@@ -269,12 +254,12 @@ impl Probe {
         Arc::ptr_eq(&self.receipt, &history.receipt)
             && !self.receipt.encoded.load(Ordering::Acquire)
     }
-    pub fn credit(&self, repaired: bool) {
-        self.receipt.credit(repaired);
+    pub fn credit(&self) {
+        self.receipt.credit();
     }
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, paths: &wgpu::Buffer) {
         // Never map the same staging buffer twice during speculative encoding,
-        // cancellation or replay. A discarded first encoder simply loses a hint.
+        // or cancellation. A discarded first encoder simply loses a hint.
         if self.receipt.encoded.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -334,24 +319,22 @@ mod tests {
             if map_first {
                 h.receipt.survey.set(Some(measured())).unwrap();
             } else {
-                h.receipt.credit(false);
+                h.receipt.credit();
             }
             let (mode, next) = select(&pending);
             assert_eq!(mode, wire::BOX);
             assert!(next.usage(mode).is_none());
             assert!(Arc::ptr_eq(&h.receipt, &next.receipt));
             if map_first {
-                h.receipt.credit(false);
+                h.receipt.credit();
             } else {
                 h.receipt.survey.set(Some(measured())).unwrap();
             }
             assert_eq!(select(&next).0, wire::ON);
-            h.receipt.credit(true);
-            assert_eq!(select(&next).0, wire::PROBE);
         }
         let (_, h) = History::select(None, v.clone(), &[]);
         drop(Mapping(h.receipt.clone()));
-        h.receipt.credit(false);
+        h.receipt.credit();
         assert_eq!(select(&h).0, wire::PROBE);
     }
 
@@ -373,9 +356,9 @@ mod tests {
         assert!(!Arc::ptr_eq(&idle.receipt, &replacement.receipt));
         views.publish(replacement.clone());
         idle.receipt.survey.set(Some(measured())).unwrap();
-        idle.receipt.credit(false);
+        idle.receipt.credit();
         assert_eq!(views.select(v.clone(), &tiers).0, wire::BOX);
-        replacement.receipt.credit(false);
+        replacement.receipt.credit();
         replacement.receipt.survey.set(Some(measured())).unwrap();
         let (mode, next) = views.select(v, &tiers);
         assert_eq!((mode, next.waits), (wire::ON, 0));
@@ -403,7 +386,7 @@ mod tests {
         }
         for (v, r) in inputs.iter().zip(receipts) {
             r.survey.set(Some(measured())).unwrap();
-            r.credit(false);
+            r.credit();
             let (mode, h) = views.select(v.clone(), &tiers);
             assert_eq!(mode, wire::ON);
             assert!(Arc::ptr_eq(&r, &h.receipt));
@@ -427,7 +410,7 @@ mod tests {
         let tiers = [(64, wire::CAPACITY)];
         let (_, mut h) = History::select(None, v.clone(), &tiers);
         h.receipt.survey.set(Some(Survey::default())).unwrap();
-        h.receipt.credit(false);
+        h.receipt.credit();
         for _ in 1..REFRESH {
             let (mode, next) = History::select(Some(&h), v.clone(), &tiers);
             assert_eq!(mode, wire::BOX);
@@ -437,7 +420,7 @@ mod tests {
         let (mode, fresh) = History::select(Some(&h), v.clone(), &tiers);
         assert_eq!(mode, wire::PROBE);
         fresh.receipt.survey.set(Some(measured())).unwrap();
-        fresh.receipt.credit(false);
+        fresh.receipt.credit();
         assert_eq!(History::select(Some(&fresh), v, &tiers).0, wire::ON);
     }
 
@@ -454,14 +437,14 @@ mod tests {
                     .unwrap(),
             };
             h.receipt.survey.set(Some(data)).unwrap();
-            h.receipt.credit(false);
+            h.receipt.credit();
             if round > 0 {
                 let broken = History {
                     receipt: Arc::default(),
                     ..h.clone()
                 };
-                broken.receipt.survey.set(Some(data)).unwrap();
-                broken.receipt.credit(true);
+                broken.receipt.survey.set(None).unwrap();
+                broken.receipt.credit();
                 assert_eq!(select(Some(&broken)).0, wire::PROBE);
             }
             for _ in 1..REFRESH {
@@ -492,7 +475,7 @@ mod tests {
             ..measured()
         };
         h.receipt.survey.set(Some(marginal)).unwrap();
-        h.receipt.credit(false);
+        h.receipt.credit();
         h.mib = 128;
         let tiers = [(64, wire::CAPACITY), (128, 2 * wire::CAPACITY)];
         assert_eq!(History::select(Some(&h), v.clone(), &tiers).0, wire::ON);
@@ -512,17 +495,6 @@ mod tests {
         }
     }
     #[test]
-    fn later_epoch_repair_discards_a_completed_hint() {
-        let r = Receipt::default();
-        assert!(!r.trusted());
-        r.credit(false);
-        assert!(r.trusted());
-        r.credit(true);
-        r.credit(false);
-        assert!(!r.trusted());
-    }
-
-    #[test]
     fn require_a_credited_observation_and_refresh_on_drift_or_age() {
         let mut view = View {
             size: [960, 540],
@@ -536,7 +508,7 @@ mod tests {
         assert_eq!(mode, wire::PROBE);
         h.receipt.survey.set(Some(measured())).unwrap();
         assert_eq!(select(Some(&h), &view).0, wire::BOX);
-        h.receipt.credit(false);
+        h.receipt.credit();
         let mut moved = view.clone();
         moved.camera[cam::TRANSFORM + 12] = 0.5;
         for _ in 1..REFRESH {

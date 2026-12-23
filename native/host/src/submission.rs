@@ -95,9 +95,6 @@ impl GpuQueue {
             readbacks: Default::default(),
         }
     }
-    pub(crate) fn renew(&self) -> crate::Result<()> {
-        self.exclusive_submit(|_| self.observed.renew())
-    }
     // DownloadBuffer submits through the raw queue, so enter the same gate as submit.
     pub(crate) fn read_buffer(
         &self,

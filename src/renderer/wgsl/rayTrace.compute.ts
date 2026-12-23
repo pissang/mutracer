@@ -22,7 +22,6 @@ import {createDepthQueryWgsl} from './depthQuery.wgsl.js';
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
-
 import commonWgsl from './chunks/common.wgsl.js';
 import { SQRT_ROULETTE_BIT, WGPU_SCENE_FEATURE_BITS } from '../WGPUSceneFeatures.js';
 import {ALL_MATERIAL_SHADER_CAPABILITIES, MATERIAL_SHADER_CAPABILITIES} from '../shaderCapabilities.js';
@@ -40,7 +39,8 @@ import {createQueryPointsWgsl, pendingSceneQueryRef} from './chunks/queryPoints.
 import {createSampleShadowCatcherWgsl, SHADOW_CATCHER_LIGHT_SAMPLES} from './chunks/sampleShadowCatcher.wgsl.js';
 import envMapWgsl from './chunks/envMap.wgsl.js';
 import uvProjectionWgsl from './chunks/uvProjection.wgsl.js';
-export const WORKGROUP_SIZE = 8;
+import {WORKGROUP_SIZE} from '../continuationLayout.js';
+export {WORKGROUP_SIZE};
 /** Native input instrumentation; omitted hooks preserve the production source. */
 export interface RayTraceInputHooks {
   declarations: string;
@@ -50,8 +50,8 @@ export interface RayTraceInputHooks {
   end: string;
   uniformJitter: boolean;
 }
-
 export interface RayTraceShaderOptions {
+  samplingEntry?: string;
   continuation?: import('../continuationLayout.js').PathContinuation;
   /** Generate Random camera jitter from the GPU sample index. Default false uses the trace uniform. */
   sampleIndexedRandomJitter?: boolean;
@@ -1143,8 +1143,8 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = accumulatedSpecu
 }
 `}
 
-${lensSamplingWgsl}${options.previewJitter ? previewJitterWGSL : ''}@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
-fn main(@builtin(global_invocation_id) globalId: vec3u) {
+${lensSamplingWgsl}${options.previewJitter ? previewJitterWGSL : ''}${options.samplingEntry ?? `@compute @workgroup_size(${workgroupSize}, ${workgroupSize}, 1)
+fn main(@builtin(global_invocation_id) globalId: vec3u)`} {
   let outputSize = rtUniform.outputSize;
   let scaleOffset = rtUniform.scaleOffset;
   var jitter = rtUniform.jitter;

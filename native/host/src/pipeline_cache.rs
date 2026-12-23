@@ -9,15 +9,9 @@ pub(crate) struct PipelineKey {
     pub(crate) entry: String,
     pub(crate) layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
     pub(crate) hardware: bool,
-    guard: Guard,
-    #[cfg(test)]
-    pub(crate) query_window: bool,
 }
 #[derive(Clone)]
 pub(crate) struct CachedPipeline {
-    // Specializations share the beauty source and layout. A checkpoint can expire
-    // without discarding the PSOs already compiled for its target.
-    pub(crate) guard_pipelines: Option<query_guard::Pipelines>,
     pub(crate) aov_pipelines: aov::PipelineCache,
     pub(crate) _shader: wgpu::ShaderModule,
     pub(crate) layouts: Vec<wgpu::BindGroupLayout>,
@@ -101,34 +95,23 @@ pub(crate) fn caustic_pipeline(
     cached
 }
 
-#[derive(Clone, Copy, Hash, PartialEq, Eq)]
-pub(super) enum Guard {
-    None,
-    Sampling,
-    Caustics,
-}
-
 /// Returns the pipeline and whether the device cache already held it.
 pub(super) fn compile_pipeline(
     gpu: &GpuDevice,
     scene: &Scene,
     source: String,
     hardware: bool,
-    guard: Guard,
+    checked: bool,
 ) -> Result<(CachedPipeline, bool)> {
-    let guard = match guard {
-        Guard::Sampling if !query_guard::enabled(gpu, hardware, scene) => Guard::None,
-        other => other,
-    };
-    let protected = guard == Guard::Sampling;
     let key = PipelineKey {
         source,
-        entry: scene.entry_point.clone(),
+        entry: if checked {
+            probe::ENTRY.into()
+        } else {
+            scene.entry_point.clone()
+        },
         layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
         hardware,
-        guard,
-        #[cfg(test)]
-        query_window: protected && gpu.recovery_test.lock().unwrap().query_window,
     };
     #[cfg(test)]
     let injected = key.source.contains("fn mx_eval")
@@ -155,27 +138,7 @@ pub(super) fn compile_pipeline(
     let source = invalid_source.as_deref().unwrap_or(&key.source);
     #[cfg(not(test))]
     let source = key.source.as_str();
-    let (compiled, warning) = if protected {
-        let guarded = query_guard::instrument(source).and_then(|wgsl| {
-            #[cfg(test)]
-            let wgsl = query_guard::inject_misses(wgsl, key.query_window);
-            build_pipeline(gpu, scene, &key, &wgsl, true)
-        });
-        match guarded {
-            Ok(compiled) => (compiled, None),
-            Err(error) => (
-                build_pipeline(gpu, scene, &key, source, false)?,
-                Some(error),
-            ),
-        }
-    } else if guard == Guard::Caustics {
-        // The AOV pipeline needs the original module in the cache key.
-        // Only the beauty dispatch uses the caustic workgroup checks.
-        let wgsl = query_guard::instrument_caustic(source, false)?;
-        (build_pipeline(gpu, scene, &key, &wgsl, false)?, None)
-    } else {
-        (build_pipeline(gpu, scene, &key, source, false)?, None)
-    };
+    let compiled = build_pipeline(gpu, scene, &key, source)?;
     if cache.len() >= 32 {
         cache.clear();
     }
@@ -183,11 +146,80 @@ pub(super) fn compile_pipeline(
     gpu.compilation
         .cached
         .store(cache.len(), std::sync::atomic::Ordering::Release);
-    drop(cache);
-    if let Some(error) = warning {
-        native_log!(
-            "Warning: Metal HWRT silent-miss protection is unavailable for this shader; rendering without protection: {error}"
-        );
-    }
     Ok((compiled, false))
+}
+
+fn build_pipeline(
+    gpu: &GpuDevice,
+    scene: &Scene,
+    key: &PipelineKey,
+    shader_source: &str,
+) -> Result<CachedPipeline> {
+    let device = &gpu.device;
+    let layouts: Vec<_> = scene
+        .bind_groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            let mut entries: Vec<_> = group.layout.clone();
+            if index == layout::group::SCENE && key.hardware {
+                entries.extend([
+                    wgpu::BindGroupLayoutEntry {
+                        binding: layout::hwrt_binding::ACCELERATION as u32,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::AccelerationStructure {
+                            vertex_return: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: layout::hwrt_binding::INDICES as u32,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                ]);
+            }
+            if index == layout::group::OUTPUT && key.entry == probe::ENTRY {
+                entries.extend(probe::layout_entries());
+            }
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("MuTracer capture layout"),
+                entries: &entries,
+            })
+        })
+        .collect();
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("MuTracer capture pipeline layout"),
+        bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
+        ..Default::default()
+    });
+    with_error_scopes(
+        device,
+        || {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("MuTracer path tracer"),
+                source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+            });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("MuTracer native path tracer"),
+                layout: Some(&layout),
+                module: &shader,
+                entry_point: Some(&key.entry),
+                compilation_options: Default::default(),
+                cache: gpu.pipeline_cache.as_ref(),
+            });
+            Ok(CachedPipeline {
+                aov_pipelines: aov::pipeline_cache(&key.source),
+                pipeline,
+                _shader: shader,
+                layouts,
+            })
+        },
+        |error| format!("Shader pipeline compilation failed: {error}").into(),
+    )
 }

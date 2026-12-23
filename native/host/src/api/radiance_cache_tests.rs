@@ -23,7 +23,7 @@ fn refine_to(engine: &Engine, render: &Render, samples: u32) {
 }
 
 fn table(render: &Render) -> Option<wgpu::Buffer> {
-    render.audit_context_id().and_then(|id| {
+    render.test_context_id().and_then(|id| {
         crate::context::blocking(|| crate::context::radiance_cache_buffer(id)).unwrap()
     })
 }
@@ -100,28 +100,9 @@ fn radiance_cache_shares_across_targets_and_stops_at_cutoff() {
             },
         )
         .unwrap();
-        let inject_replay = backend == Backend::Hardware
-            && gpu.info.backend == wgpu::Backend::Metal
-            && gpu.queue.observed.available();
-        let repairs_before = gpu.recovery_test.lock().unwrap().repairs;
-        if inject_replay {
-            gpu.recovery_test.lock().unwrap().silent_sample = Some(0);
-        }
         refine_to(&engine, &final_render, 1);
         final_render.read_pixels(PixelKind::Hdr).unwrap();
         assert_eq!(table(&final_render).unwrap(), warm);
-        if inject_replay {
-            assert!(gpu.recovery_test.lock().unwrap().repairs > repairs_before);
-            let replayed = bytes();
-            for (before, after) in trained
-                .chunks_exact(cell_bytes)
-                .zip(replayed.chunks_exact(cell_bytes))
-            {
-                if before[4..8] != [0; 4] {
-                    assert_eq!(before[4..8], after[4..8], "replay lost a trained cache key");
-                }
-            }
-        }
 
         let isolated = Render::new(
             &engine,

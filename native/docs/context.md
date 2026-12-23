@@ -49,21 +49,26 @@ can prepare alongside it and drains it on publication.
 [examples/job-host.c](../examples/job-host.c) shows polling from several
 threads, cancellation and resuming.
 
-On SDK-created devices and devices imported through `Engine::from_metal` /
-`mt_engine_create_metal`, a Metal execution error during sampling fails the job
-without crediting its
-in-flight batch, including when cancellation is pending. Earlier completed
-counts remain available, but the image may contain partial writes. With the
-Context API, commit the scene again to restart accumulation before reading or
-rendering. With the Engine API, discard the failed `Render` and create a new one.
-On Windows D3D12/Vulkan devices, wgpu reports device loss through its callback:
-the job becomes failed and its in-flight batch is not credited. Device loss is
-terminal and returns `MT_ERROR_UNAVAILABLE`; recreate the device and engine or
-context. A scene commit cannot repair a lost device. No path retries failed
-batches automatically. A host-created wgpu device shared through
-`Engine::on_device` cannot provide the Metal command-buffer status check; the
-host must forward device-loss notifications. A successful command buffer still does not rule out the
-[known HWRT image inconsistencies](../README.md#ray-tracing-backends).
+A reported Metal execution error fails the sampling job, even during
+cancellation. This check is available on SDK-created queues and through
+`Engine::on_metal` or `mt_engine_create_metal`. A host-created wgpu queue
+passed to `Engine::on_device` does not expose Metal command-buffer errors.
+The host must forward device-loss notifications.
+
+The SDK does not retry execution errors or credit the failed batch. Earlier
+counts remain available, but the image may contain partial writes. Commit the
+scene again with the Context API or create a new `Render` with the Engine API.
+
+During a [Metal HWRT restart](../README.md#ray-tracing-backends), keep polling
+with a positive sample budget. Progress can pause while the renderer rebuilds
+previous samples, including those from earlier jobs. A restart also clears the
+radiance cache, which can slow other renders sharing it. The retry allowance
+resets when a new accumulation starts. Cancelling before the previous samples
+have been restored fails the job. Discard the failed accumulation.
+
+Device loss is terminal. On Windows D3D12/Vulkan, wgpu reports the loss through
+its callback and the job fails with `MT_ERROR_UNAVAILABLE`. Recreate the
+device and engine or context before rendering again.
 
 Large blocking batches use more temporary memory on Metal. Polling with smaller
 batches bounds this cost.

@@ -584,7 +584,7 @@ mod tests {
                 super::super::gpu_tests::wait_for_commit(&render);
                 render.converge(ConvergeOptions::new(2)).unwrap();
                 assert_eq!(render.settings().unwrap().radiance_cache_samples, 2);
-                let id = render.audit_context_id().unwrap();
+                let id = render.test_context_id().unwrap();
                 let table =
                     crate::context::blocking(|| crate::context::radiance_cache_buffer(id)).unwrap();
                 assert_eq!(

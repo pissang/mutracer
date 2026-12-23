@@ -85,21 +85,9 @@ pub(super) fn trace_layout() -> [wgpu::BindGroupLayoutEntry; 2] {
     ]
 }
 
-#[derive(Default)]
-struct Writer {
-    owner: Weak<()>,
-    epoch: u64,
-}
-
 struct Table {
     buffer: wgpu::Buffer,
     update: wgpu::BindGroup,
-    writer: Mutex<Writer>,
-}
-
-pub(super) struct Snapshot {
-    buffer: wgpu::Buffer,
-    epoch: u64,
 }
 
 struct SharedTable {
@@ -167,8 +155,8 @@ impl Pool {
                 label: Some("Radiance cache cells"),
                 size: TABLE_BYTES,
                 usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_DST
-                    | wgpu::BufferUsages::COPY_SRC,
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
             let update = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -179,11 +167,7 @@ impl Pool {
                     resource: buffer.as_entire_binding(),
                 }],
             });
-            Arc::new(Table {
-                buffer,
-                update,
-                writer: Default::default(),
-            })
+            Arc::new(Table { buffer, update })
         };
         let table = if request.options.shared {
             let mut shared = self.tables.lock().unwrap();
@@ -212,7 +196,6 @@ impl Pool {
             pipeline: pipeline.clone(),
             generation,
             table,
-            writer: Arc::new(()),
             limit,
             samples: request.options.samples,
             shared: request.options.shared,
@@ -225,7 +208,6 @@ pub(super) struct TargetCache {
     pipeline: wgpu::ComputePipeline,
     generation: Weak<Mutex<SharedTables>>,
     table: Arc<Table>,
-    writer: Arc<()>,
     limit: wgpu::Buffer,
     pub samples: u32,
     shared: bool,
@@ -253,7 +235,6 @@ impl Drop for TargetCache {
 }
 
 impl TargetCache {
-    #[cfg(test)]
     pub(super) fn buffer(&self) -> &wgpu::Buffer {
         &self.table.buffer
     }
@@ -283,55 +264,6 @@ impl TargetCache {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.table.update, &[]);
         pass.dispatch_workgroups((wire::CAPACITY / wire::UPDATE_WORKGROUP_SIZE) as u32, 1, 1);
-    }
-
-    // Track ownership at submission because a speculative command can be
-    // encoded before other renders use the shared table.
-    pub(super) fn record_submission(&self) -> u64 {
-        let mut writer = self.table.writer.lock().unwrap();
-        let owner = Arc::downgrade(&self.writer);
-        if !writer.owner.ptr_eq(&owner) {
-            writer.owner = owner;
-            writer.epoch += 1;
-        }
-        writer.epoch
-    }
-
-    pub(super) fn snapshot(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-    ) -> Snapshot {
-        let epoch = self.record_submission();
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Radiance cache checkpoint"),
-            size: TABLE_BYTES,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        encoder.copy_buffer_to_buffer(&self.table.buffer, 0, &buffer, 0, TABLE_BYTES);
-        Snapshot { buffer, epoch }
-    }
-
-    pub(super) fn restore(&self, snapshot: &Snapshot, encoder: &mut wgpu::CommandEncoder) {
-        if self.record_submission() == snapshot.epoch {
-            encoder.copy_buffer_to_buffer(&snapshot.buffer, 0, &self.table.buffer, 0, TABLE_BYTES);
-        } else {
-            // Interleaved writes make the snapshot stale. The failed flight
-            // may also have changed the current table, so discard it.
-            encoder.clear_buffer(&self.table.buffer, 0, None);
-        }
-    }
-
-    pub(super) fn clear(&self, gpu: &GpuDevice) {
-        self.record_submission();
-        let mut encoder = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Clear radiance cache after failed samples"),
-            });
-        encoder.clear_buffer(&self.table.buffer, 0, None);
-        gpu.queue.submit([encoder.finish()]);
     }
 }
 

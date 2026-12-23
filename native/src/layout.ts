@@ -386,6 +386,8 @@ export const UNIFORM_SIZE = {
 export const HWRT_BINDING = {
   "ACCELERATION": 4,
   "INDICES": 5,
+  "PROBE": 4,
+  "MISS": 5,
   "DIAGNOSTIC": 7,
   "PATH_PARAMETERS": 8
 } as const;
@@ -421,7 +423,7 @@ export const CONTINUATION = {
   "DEFAULT_MIB": 64,
   "CAPACITY": 524287,
   "EDGE": 8,
-  "GUARDED_HEIGHT": 4
+  "SURVEY_HEIGHT": 4
 } as const;
 export const GROUP = {
   "SCENE": 0,

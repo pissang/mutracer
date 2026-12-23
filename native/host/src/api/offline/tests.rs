@@ -341,7 +341,7 @@ fn render_offline_sequence() {
 }
 
 #[cfg(target_os = "macos")]
-fn recovery_fixture() -> (Engine, Render) {
+fn execution_fixture() -> (Engine, Render) {
     use crate::api::{Backend, RenderSettings, RenderSize};
     let engine = super::super::aov_tests::aov_engine(Backend::Hardware);
     engine.set_scene(&super::super::tests::lit_scene()).unwrap();
@@ -373,7 +373,7 @@ fn converge_rejects_failed_auxiliary_submissions() {
         "converge denoising",
         "display readback",
     ] {
-        let (engine, render) = recovery_fixture();
+        let (engine, render) = execution_fixture();
         if stage == "converge denoising" {
             render
                 .set_viewer_denoiser(Some(DenoiserOptions {
@@ -382,7 +382,13 @@ fn converge_rejects_failed_auxiliary_submissions() {
                 }))
                 .unwrap();
         }
-        engine.inner.gpu.recovery_test.lock().unwrap().failed_stage = Some(stage);
+        engine
+            .inner
+            .gpu
+            .completion_test
+            .lock()
+            .unwrap()
+            .failed_stage = Some(stage);
         let result = render
             .converge(ConvergeOptions::new(2))
             .and_then(|_| engine.display().encode_png(&render));
@@ -401,7 +407,7 @@ fn converge_rejects_failed_auxiliary_submissions() {
 #[ignore = "requires a real Metal GPU"]
 fn cached_temporal_frames_survive_rejected_inputs_and_exclude_failed_outputs() {
     use crate::api::ConvergeOptions;
-    let (engine, render) = recovery_fixture();
+    let (engine, render) = execution_fixture();
     let shot = || {
         TemporalDenoiser::new(
             &engine,
@@ -423,7 +429,15 @@ fn cached_temporal_frames_survive_rejected_inputs_and_exclude_failed_outputs() {
             denoiser.push(i, &render).unwrap();
         }
     }
-    let fail = |stage| engine.inner.gpu.recovery_test.lock().unwrap().failed_stage = Some(stage);
+    let fail = |stage| {
+        engine
+            .inner
+            .gpu
+            .completion_test
+            .lock()
+            .unwrap()
+            .failed_stage = Some(stage)
+    };
     fail("temporal input capture");
     assert!(
         history
@@ -446,11 +460,7 @@ fn cached_temporal_frames_survive_rejected_inputs_and_exclude_failed_outputs() {
     assert!(tail.flush().is_err());
     assert!(tail.drain().is_none());
 
-    {
-        let mut hook = engine.inner.gpu.recovery_test.lock().unwrap();
-        hook.partial_sample = Some(0);
-        hook.repair_failures = 13;
-    }
+    fail("surface AOV");
     assert!(render.converge(ConvergeOptions::new(2)).is_err());
     assert!(history.push(3, &render).is_err());
     for i in 0..3 {
@@ -1100,7 +1110,7 @@ fn offline_sample_tiles_count_each_pixel_and_reset_for_uniform_convergence() {
     .unwrap();
     let counts = || {
         let ([_, _, normal], _, _) =
-            crate::context::denoise_buffers(render.audit_context_id().unwrap()).unwrap();
+            crate::context::denoise_buffers(render.test_context_id().unwrap()).unwrap();
         let gpu = &engine.inner.gpu;
         let bytes = gpu
             .queue

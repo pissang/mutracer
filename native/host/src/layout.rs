@@ -386,6 +386,8 @@ pub mod uniform_size {
 pub mod hwrt_binding {
     pub const ACCELERATION: usize = 4;
     pub const INDICES: usize = 5;
+    pub const PROBE: usize = 4;
+    pub const MISS: usize = 5;
     pub const DIAGNOSTIC: usize = 7;
     pub const PATH_PARAMETERS: usize = 8;
 }
@@ -421,7 +423,7 @@ pub(crate) mod continuation {
     pub const DEFAULT_MIB: usize = 64;
     pub const CAPACITY: usize = 524287;
     pub const EDGE: usize = 8;
-    pub const GUARDED_HEIGHT: usize = 4;
+    pub const SURVEY_HEIGHT: usize = 4;
 }
 pub mod group {
     pub const SCENE: usize = 0;

@@ -188,9 +188,8 @@ each for roughness and cosine. The distance code reserves distinct values for
 invalid paths and environment endpoints.
 
 At 720p and radius 16, the 33 slots add 729,907,200 bytes. The window sum,
-center capture tail and beauty output add 64 bytes per pixel on WebGPU,
-for 788,889,600 bytes total. Native accounts for a further 16 bytes per
-pixel for the sampling checkpoint, for 803,635,200 bytes total.
+center capture tail and beauty output add 64 bytes per pixel, for a total
+of 788,889,600 bytes on both WebGPU and Native.
 
 The native window dump can record per-pixel virtual acceptance and the first
 failed check. A planar mirror with camera motion should have high support in

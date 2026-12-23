@@ -54,7 +54,7 @@ fn temporal_admission_times_out_before_encoding_and_can_resume() {
 #[cfg(target_os = "macos")]
 #[test]
 #[ignore = "requires a real Metal GPU"]
-fn tiled_clean_aux_matches_the_same_input_after_queue_renewal() {
+fn tiled_clean_aux_matches_the_same_input_on_reuse() {
     // Keep the test runner responsive if finish() ever blocks in Metal again.
     let (send, result) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -85,8 +85,7 @@ fn tiled_clean_aux_matches_the_same_input_after_queue_renewal() {
             gpu.queue.read_buffer(&gpu.device, out.slice(..)).unwrap()
         };
         let reference = denoise();
-        gpu.queue.renew().unwrap();
-        assert!(reference == denoise(), "Tiled output changed after renewal");
+        assert!(reference == denoise(), "Tiled output changed on reuse");
         send.send(()).unwrap();
     });
     result

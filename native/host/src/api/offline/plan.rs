@@ -295,8 +295,8 @@ impl TemporalOptions {
             plan.bytes = history * (px * 44 + 80)
                 + overflow
                 // Specular RGB, endpoint records and half-precision motion per history
-                // slot. Include the window sum, center capture and beauty/checkpoint sums.
-                + if reflection_motion { px * (24 * history + 80) } else { 0 }
+                // slot. Include the window sum, center capture and beauty sum.
+                + if reflection_motion { px * (24 * history + 64) } else { 0 }
                 + guides * px * 8
                 + 32
                 + px * if accumulate_guides { 64 } else { 32 }
@@ -413,7 +413,7 @@ mod tests {
         let original = legacy.estimate(size, 0).unwrap();
         let reflected = options.estimate(size, 0).unwrap();
         assert_eq!(reflected.max, 16);
-        assert_eq!(reflected.bytes - original.bytes, 803_635_200);
+        assert_eq!(reflected.bytes - original.bytes, 788_889_600);
         let constrained = TemporalOptions {
             memory_budget: Some(original.bytes),
             ..options

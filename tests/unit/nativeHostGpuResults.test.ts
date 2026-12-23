@@ -5,7 +5,7 @@ const metal = {hardware: true, backend: 'Metal'};
 const shared = 'api::tests::hardware_shared_scene_renders_match_fresh_l0_contexts';
 const loop = 'api::tests::hardware_loop_against_fresh_l0_contexts';
 const imageMismatch = 'restart: render 1: hdr differs at float Some(200): Some(2.5) vs Some(1.6666666)';
-const loopMismatch = '2 HWRT image mismatches; see per-sample history above';
+const loopMismatch = '2 HWRT image mismatches; see differing floats above';
 const failed = (test = shared, message = imageMismatch) => ({
  status: 101,
  output: `running 1 test

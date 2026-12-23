@@ -1,4 +1,4 @@
-//! Internal opt-in for a guarded Metal beauty target. AOT confirms eligibility
+//! Internal opt-in for a Metal HWRT beauty target. AOT confirms eligibility
 //! from the packed volume, sampler and baked shader features.
 use super::*;
 use layout::continuation as wire;
@@ -205,7 +205,7 @@ pub(super) fn request(
 }
 
 // Use the current Metal working set, including still-live previous targets.
-// Leave space for other target and checkpoint resources. This is an admission
+// Leave space for other target resources. This is an admission
 // heuristic; allocations still run in an OOM scope.
 #[cfg(target_os = "macos")]
 fn headroom(device: &wgpu::Device) -> usize {
@@ -372,7 +372,6 @@ fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: b
     scene.hwrt_shader
         && scene.hardware.is_some()
         && scene.gpu.info.backend == wgpu::Backend::Metal
-        && scene.query_guard.is_some()
         && !reflected
         && options.window.is_none()
         && !options.pixel_list
@@ -447,9 +446,9 @@ impl Queue {
             p.encode(encoder, &self.paths);
         }
     }
-    pub(super) fn credit(&self, repaired: bool) {
+    pub(super) fn credit(&self) {
         if let Some(p) = &self.probe {
-            p.credit(repaired);
+            p.credit();
         }
     }
     fn new(device: &wgpu::Device, mode: usize, size: usize, controls: Option<&Controls>) -> Self {
@@ -538,22 +537,13 @@ impl Dispatch {
     }
 }
 
-pub(super) fn prepare(
-    volume: usize,
-    guard: Option<&query_guard::Guard>,
-    scratch: Option<Queue>,
-) -> Result<Option<Queue>> {
-    if volume != 0 && guard.is_none() {
-        return Err("Continuation requires a guarded Metal pipeline".into());
-    }
+pub(super) fn prepare(volume: usize, scratch: Option<Queue>) -> Result<Option<Queue>> {
     if scratch.as_ref().map_or(0, |q| q.mode) != (if volume == wire::BOX { 0 } else { volume }) {
         return Err("Mismatched continuation resources".into());
     }
     Ok(scratch)
 }
 
-// Both the ordinary output group and the checkpoint rebind these same resources.
-// Queue contents are sample-local scratch, never part of the saved prefix.
 pub(super) fn append_outputs<'a>(
     entries: &mut Vec<wgpu::BindGroupEntry<'a>>,
     queue: &'a Option<Queue>,

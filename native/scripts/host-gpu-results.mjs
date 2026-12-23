@@ -5,7 +5,7 @@ const imageMismatch = /^.+: (?:hdr|normal|albedo) differs at float Some\(\d+\): 
 const knownAssertions = new Map([
  ['api::tests::hardware_renders_match_fresh_l0_contexts', imageMismatch],
  ['api::tests::hardware_shared_scene_renders_match_fresh_l0_contexts', imageMismatch],
- ['api::tests::hardware_loop_against_fresh_l0_contexts', /^[1-9]\d* HWRT image mismatches; see per-sample history above$/],
+ ['api::tests::hardware_loop_against_fresh_l0_contexts', /^[1-9]\d* HWRT image mismatches; see differing floats above$/],
 ]);
 
 // Manual tools that replay captured inputs. The gate runs them only when every

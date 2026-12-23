@@ -281,32 +281,31 @@ fn make_renderer(
         gpu.clone(),
     )
     .unwrap();
-    assert!(renderer.query_guard.is_some());
     (renderer, retained, input[offset..offset + 128].to_vec())
 }
 
 #[test]
 #[ignore = "requires a Metal ray query device"]
-fn guarded_queue_replays_a_nonzero_prefix_and_reuses_scratch() {
+fn fog_queue_accumulates_a_nonzero_prefix_and_reuses_scratch() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     let gpu = GpuDevice::with_backend(1).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
-    replay(&gpu, fog(&[1.0]), wire::BOX, wire::COUNT);
+    compare_batches(&gpu, fog(&[1.0]), wire::BOX, wire::COUNT);
 }
 
 #[test]
 #[ignore = "requires a Metal ray query device"]
-fn tracked_queue_replays_camera_guides_and_scattering() {
+fn tracked_queue_preserves_camera_guides_and_scattering() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     let gpu = GpuDevice::with_backend(1).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
-    replay(&gpu, tracked_fog(), 0, wire::COUNT);
+    compare_batches(&gpu, tracked_fog(), 0, wire::COUNT);
 }
 
 fn tracked_fog() -> (Vec<u8>, usize) {
@@ -325,17 +324,17 @@ fn tracked_fog() -> (Vec<u8>, usize) {
 
 #[test]
 #[ignore = "requires a Metal ray query device"]
-fn surface_replays_a_nonzero_prefix_and_reuses_scratch() {
+fn surface_accumulates_a_nonzero_prefix_and_reuses_scratch() {
     let _test = crate::abi_test_lock();
     let _entry = crate::entry_lock();
     let gpu = GpuDevice::with_backend(1).unwrap();
     if gpu.info.backend != wgpu::Backend::Metal {
         return;
     }
-    replay(&gpu, room(), 0, wire::SURFACE);
+    compare_batches(&gpu, room(), 0, wire::SURFACE);
 }
 
-fn replay(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode: usize) {
+fn compare_batches(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode: usize) {
     let (renderer, retained, camera) = make_renderer(gpu, input);
     let make = |size, mode, previous| {
         let packet = target(&retained, &camera, size, mode, 0);
@@ -359,7 +358,7 @@ fn replay(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode: usize) {
     options.pixel_list = false;
     options.radiance_cache.samples = 1;
     assert!(!eligible(&renderer, &options, false));
-    assert!(prepare(wire::COMPACT, None, None).is_err());
+    assert!(prepare(wire::COMPACT, None).is_err());
     let mut normal = make(size, plain, None);
     assert!(normal.continuation.is_none());
     renderer.add_samples(&mut normal, 8).unwrap();
@@ -370,8 +369,8 @@ fn replay(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode: usize) {
                 .chunks_exact(16)
                 .any(|p| f32::from_le_bytes(p[..4].try_into().unwrap()) > 0.)
         );
-        // A clean X run is the bit-exact reference for X recovery, including
-        // all auxiliary channels. Compare ordinary versus X separately.
+        // Compare surface continuation against ordinary tracing with tolerance,
+        // then require identical outputs when splitting the same eight samples.
         let mut clean = make(size, mode, None);
         renderer.add_samples(&mut clean, 8).unwrap();
         let reference = read(&clean);
@@ -381,7 +380,6 @@ fn replay(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode: usize) {
         expected = reference;
     }
     let mut queued = make(size, mode, Some(normal));
-    assert!(queued.query_guard.is_some());
     renderer.add_samples(&mut queued, 4).unwrap();
     let scratch = queued.continuation.as_ref().unwrap().paths.clone();
     let header: Vec<u32> = bytemuck::pod_collect_to_vec(
@@ -393,42 +391,12 @@ fn replay(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode: usize) {
     if mode == wire::COUNT {
         assert_eq!(header[0], header[5]);
     }
-    // Force a verified rotation before the silent-miss injection.
-    queued
-        .sampling_batch
-        .as_ref()
-        .unwrap()
-        .lock()
-        .unwrap()
-        .reset_accumulation();
-    gpu.recovery_test.lock().unwrap().silent_sample = Some(6);
     renderer.add_samples(&mut queued, 4).unwrap();
-    let hook = gpu.recovery_test.lock().unwrap();
-    assert_eq!(hook.repairs, 1);
-    assert_eq!(
-        hook.replayed_ranges
-            .iter()
-            .cloned()
-            .flatten()
-            .collect::<Vec<_>>(),
-        (4..8).collect::<Vec<_>>()
-    );
-    drop(hook);
-    assert_eq!(
-        queued
-            .sampling_batch
-            .as_ref()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .checkpoint
-            .as_ref()
-            .unwrap()
-            .start,
-        4
-    );
     for (actual, reference) in read(&queued).iter().zip(expected) {
-        assert!(actual == &reference, "replay changed a sampling plane");
+        assert!(
+            actual == &reference,
+            "continuation changed a sampling plane"
+        );
     }
     let resized = make([63, 31], mode, Some(queued));
     assert_eq!(resized.continuation.unwrap().paths, scratch);
@@ -553,14 +521,7 @@ fn check_queue(gpu: &GpuDevice, target: &Target, layout: (usize, usize, usize)) 
     }
     let args: Vec<u32> =
         bytemuck::pod_collect_to_vec(&read(&q.dispatch().unwrap().args, wire::ARGS));
-    assert_eq!(
-        args,
-        [
-            valid.div_ceil(wire::EDGE * wire::EDGE) as u32,
-            (wire::EDGE / wire::GUARDED_HEIGHT) as u32,
-            1
-        ]
-    );
+    assert_eq!(args, [valid.div_ceil(wire::EDGE * wire::EDGE) as u32, 1, 1]);
     let mut seen = vec![false; (target.width * target.height) as usize];
     let data = read(&q.paths, start + valid * stride);
     for slot in data[start..].chunks_exact(stride) {

@@ -1,5 +1,7 @@
 export type VolumeContinuation = 'compact' | 'count';
 export type PathContinuation = VolumeContinuation | 'surface' | 'probeSurface' | 'probeBox';
+export const WORKGROUP_SIZE = 8;
+export const surveyLanes = 32;
 export const probeGroups = 2048;
 export const probeMasks = {LIVE: 0, ELIGIBLE: 1, MEDIUM: 2, TAIL: 3};
 export const probeWords = Object.keys(probeMasks).length;
@@ -17,8 +19,7 @@ const budget = defaultMiB * 1024 * 1024;
 export const continuationCapacity = Math.floor((budget - CONTINUATION_HEADER_BYTES - argsBytes) / CONTINUATION_BYTES);
 export const bufferBytes = CONTINUATION_HEADER_BYTES + CONTINUATION_BYTES * continuationCapacity;
 
-// Metal's guarded 8x4 entry covers a logical square in two rows of groups.
-export function continuationDispatch(edge: number, rows = 1) {
+export function continuationDispatch(edge: number) {
   const lanes = edge * edge;
   return /* wgsl */ `
     struct Header {${queueHeaderFields}
@@ -39,6 +40,6 @@ export function continuationDispatch(edge: number, rows = 1) {
       atomicStore(&q.count, valid);
       q.resume = 1u;
       args[0] = (valid + ${lanes - 1}u) / ${lanes}u;
-      args[1] = ${rows}u; args[2] = 1;
+      args[1] = 1u; args[2] = 1;
     }`;
 }

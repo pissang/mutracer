@@ -82,43 +82,10 @@ impl RadiusScaling {
         (radius * (f64::from(photons.max(1)) / 262144.).powf(exponent)) as f32
     }
 }
-pub(super) struct QueryCheck {
-    resources: Arc<query_guard::Resources>,
-    pub flag: wgpu::Buffer,
-}
-impl QueryCheck {
-    pub(super) fn for_scene(scene: &GpuScene) -> Result<Option<Self>> {
-        let gpu = &scene.gpu;
-        if !gpu.queue.observed.available()
-            || !query_guard::enabled(gpu, scene.hwrt_shader, &scene.scene)
-        {
-            return Ok(None);
-        }
-        let resources = match &scene.query_guard {
-            Some(guard) => guard.resources.clone(),
-            None => Arc::new(query_guard::Resources::new(gpu)?),
-        };
-        let flag = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Caustic flight query status"),
-            size: 4,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        Ok(Some(Self { resources, flag }))
-    }
-
-    pub(super) fn entries(&self) -> [wgpu::BindGroupEntry<'_>; 2] {
-        self.resources.canary_entries(&self.flag)
-    }
-}
-
 pub(crate) struct State {
     pub(crate) material_graphs: Vec<crate::api::MaterialGraphDiagnostic>,
     pub textures: wgpu::BindGroup,
     emission_textures: wgpu::BindGroup,
-    pub(super) query_check: Option<QueryCheck>,
     pub pt_color: Option<wgpu::Buffer>,
     light: Option<Light>,
     photons: Option<Photons>,
@@ -140,16 +107,6 @@ fn buffer(device: &wgpu::Device, size: u64, uniform: bool) -> wgpu::Buffer {
         } else {
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST
         },
-        mapped_at_creation: false,
-    })
-}
-fn accumulation_buffer(device: &wgpu::Device, pixels: u32) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Caustic accumulation"),
-        size: u64::from(pixels) * 16,
-        usage: wgpu::BufferUsages::STORAGE
-            | wgpu::BufferUsages::COPY_DST
-            | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
@@ -229,8 +186,8 @@ fn emitter(
     photon_texture: Option<&wgpu::Texture>,
     photon_directions: Option<&wgpu::Texture>,
     count: u32,
-    guard: Option<&QueryCheck>,
-) -> Result<Emission> {
+    probe: Option<&probe::Probe>,
+) -> Emission {
     let device = &gpu.device;
     let mut layout_entries = vec![
         wgpu::BindGroupLayoutEntry {
@@ -280,23 +237,17 @@ fn emitter(
             count: None,
         });
     }
-    if guard.is_some() {
-        layout_entries.extend(query_guard::layout_entries(
-            #[cfg(test)]
-            false,
-        ));
+    if probe.is_some() {
+        layout_entries.extend(probe::layout_entries());
     }
-    let guarded;
-    let source = if guard.is_some() {
-        guarded = query_guard::instrument_caustic(source, true)?;
-        &guarded
-    } else {
-        source
-    };
     let CausticPipeline { pipeline, layout } = pipeline(
         gpu,
         source,
-        "main",
+        if probe.is_some() {
+            probe::ENTRY
+        } else {
+            "main"
+        },
         &[&layouts[0], &layouts[1], &layouts[2]],
         Some(&layout_entries),
         "Caustic emission",
@@ -330,20 +281,20 @@ fn emitter(
             resource: wgpu::BindingResource::TextureView(view),
         });
     }
-    if let Some(guard) = guard {
-        entries.extend(guard.entries());
+    if let Some(p) = probe {
+        entries.extend(p.entries());
     }
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Caustic emission"),
         layout: &layout,
         entries: &entries,
     });
-    Ok(Emission {
+    Emission {
         pipeline,
         group,
         uniform,
         count,
-    })
+    }
 }
 fn emit(
     gpu: &GpuDevice,
@@ -409,7 +360,7 @@ impl State {
         samplers: &HashMap<usize, wgpu::Sampler>,
         target_buffers: &HashMap<usize, wgpu::Buffer>,
         size: [u32; 2],
-        query_check: Option<QueryCheck>,
+        probe: Option<&probe::Probe>,
     ) -> Result<Self> {
         #[cfg(test)]
         if let Ok(out) = std::env::var("MUTRACER_CAUSTICS_EVIDENCE") {
@@ -602,8 +553,8 @@ impl State {
                     Some(&data),
                     Some(&headers),
                     n,
-                    query_check.as_ref(),
-                )?,
+                    probe,
+                ),
                 buckets,
                 grid,
                 uniform,
@@ -704,14 +655,15 @@ impl State {
             layout: &layouts[layout::group::TEXTURES],
             entries: &emission_entries,
         });
+        let accumulation_bytes = u64::from(pixels) * 16;
         let pt_color = if m.flags & 2 != 0 {
-            Some(accumulation_buffer(device, pixels))
+            Some(buffer(device, accumulation_bytes, false))
         } else {
             None
         };
         let light = if let Some(pt) = &pt_color {
             let splats = buffer(device, u64::from(pixels) * 12, false);
-            let accumulation = accumulation_buffer(device, pixels);
+            let accumulation = buffer(device, accumulation_bytes, false);
             let resolve = pipeline(
                 gpu,
                 &m.accumulate_shader,
@@ -748,8 +700,8 @@ impl State {
                     None,
                     None,
                     m.light_photons.min(4_194_240),
-                    query_check.as_ref(),
-                )?,
+                    probe,
+                ),
                 splats,
                 accumulation,
                 resolve,
@@ -765,7 +717,6 @@ impl State {
             textures: texture_group,
             emission_textures,
             pt_color,
-            query_check,
             light,
             photons,
             template: packet.uniform,
@@ -782,12 +733,6 @@ impl State {
             _lighting: lighting,
         })
     }
-    pub(super) fn light_accumulations(&self) -> impl Iterator<Item = &wgpu::Buffer> {
-        self.pt_color
-            .iter()
-            .chain(self.light.iter().map(|l| &l.accumulation))
-    }
-
     pub fn before(
         &self,
         gpu: &GpuDevice,

@@ -1,13 +1,8 @@
 //! Group short Metal HWRT dispatches without adding a normal CPU wait. Each
 //! dispatch reads its own uniform range; uploads are ordered before its buffer.
 //! Callers retire each buffer before submitting another sampling flight.
-#[cfg(test)]
-#[path = "sampling_batch_audit.rs"]
-mod audit;
 mod encode;
 use crate::{GpuDevice, GpuScene, Mutex, Result, Target, layout, native_completion, profiling};
-#[cfg(test)]
-use audit::AuditBindings;
 const DEFAULT_DISPATCHES: u32 = 4;
 
 // Hosts can wrap the same wgpu device in more than one engine. Hold a weak
@@ -78,8 +73,6 @@ pub(super) struct State {
     adaptive: bool,
     sample_ms: Option<f64>,
     upshift_streak: u8,
-    pub(super) checkpoint: Option<std::sync::Arc<crate::query_guard::Checkpoint>>,
-    pub(super) verified: u32,
     pub(super) mirror_pending: bool,
     continuous: bool,
 }
@@ -94,18 +87,8 @@ impl State {
             adaptive: true,
             sample_ms: None,
             upshift_streak: 0,
-            checkpoint: None,
-            verified: 0,
             mirror_pending: false,
             continuous: false,
-        }
-    }
-    pub(super) fn verify(&mut self, end: u32) {
-        self.verified = end;
-        if end > 0
-            && let Some(usage) = self.continuation.take()
-        {
-            usage.finish();
         }
     }
     pub(super) fn continuous(&mut self, enabled: bool) {
@@ -128,21 +111,6 @@ impl State {
     pub(super) fn limit(&self) -> u32 {
         self.limit
     }
-    pub(super) fn replay_limit(&self, execution_error: bool, flight_samples: u32) -> u32 {
-        if !execution_error {
-            return self.limit;
-        }
-        // After an explicit GPU execution error (such as a Metal Hang), keep
-        // replay command buffers short so slow scenes do not trip the watchdog
-        // again by packing multiple heavy samples into one buffer.
-        let conservative = match self.sample_ms {
-            Some(ms) if ms.is_finite() && ms > 0. => {
-                ((200. / ms).floor() as u32).clamp(1, DEFAULT_DISPATCHES)
-            }
-            _ => flight_samples.clamp(1, DEFAULT_DISPATCHES),
-        };
-        conservative.min(self.limit).max(1)
-    }
     #[cfg(test)]
     pub(super) fn set_limit(&mut self, limit: u32) {
         assert!([4, 8, 32].contains(&limit));
@@ -154,15 +122,11 @@ impl State {
         self.upshift_streak = 0;
     }
     pub(super) fn write_trace(&mut self, offset: usize, bytes: &[u8]) {
-        self.checkpoint = None;
-        self.verified = 0;
         self.mirror_pending = false;
         self.trace[offset..offset + bytes.len()].copy_from_slice(bytes);
         self.reset_adaptation();
     }
     pub(super) fn reset_accumulation(&mut self) {
-        self.checkpoint = None;
-        self.verified = 0;
         self.mirror_pending = false;
         self.reset_adaptation();
     }
@@ -179,13 +143,8 @@ impl State {
         samples: u32,
         gpu_ms: Option<f64>,
         elapsed: Option<std::time::Duration>,
-        repaired: bool,
     ) {
         if !self.adaptive {
-            return;
-        }
-        if repaired {
-            self.reset_adaptation();
             return;
         }
         if samples == 0 {
@@ -247,37 +206,92 @@ pub(super) fn completed(
     samples: u32,
     gpu_ms: Option<f64>,
     batch: &native_completion::Batch,
-    repaired: bool,
 ) {
-    if (repaired || batch.health.is_some())
-        && batch.checkpoint.as_ref().is_some_and(|c| c.start == 0)
+    if target.samples == 0
         && let Some(queue) = &target.continuation
     {
-        queue.credit(repaired);
+        queue.credit();
     }
     if let Some(state) = &target.sampling_batch {
         let mut state = state.lock().unwrap();
-        if batch.health.is_some() {
-            state.verify(target.samples + samples);
+        if let Some(usage) = state.continuation.take() {
+            usage.finish();
         }
         state.observe(
             samples,
             gpu_ms,
             batch.sampling_started.map(|start| start.elapsed()),
-            repaired,
         );
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(super) struct SharedBuffer(
+    objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLBuffer>>,
+);
+// The object is retained exactly like wgpu-hal's Metal Buffer. Its only host
+// access after initialization occurs under registry ownership after completion.
+#[cfg(target_os = "macos")]
+unsafe impl Send for SharedBuffer {}
+#[cfg(target_os = "macos")]
+unsafe impl Sync for SharedBuffer {}
+#[cfg(target_os = "macos")]
+impl SharedBuffer {
+    pub(super) fn allocate(
+        device: &wgpu::Device,
+        desc: &wgpu::BufferDescriptor,
+    ) -> Option<(wgpu::Buffer, Self)> {
+        use objc2_metal::{MTLBuffer, MTLDevice, MTLResourceOptions};
+        let raw = {
+            let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }?;
+            let raw = hal.raw_device();
+            if !raw.hasUnifiedMemory() {
+                return None;
+            }
+            raw.newBufferWithLength_options(
+                desc.size.try_into().ok()?,
+                MTLResourceOptions::StorageModeShared,
+            )?
+        };
+        unsafe {
+            raw.contents()
+                .cast::<u8>()
+                .as_ptr()
+                .write_bytes(0, desc.size as usize);
+        }
+        let buffer = unsafe {
+            device.create_buffer_from_hal::<wgpu::hal::api::Metal>(
+                wgpu::hal::metal::Device::buffer_from_raw(raw.clone(), desc.size),
+                desc,
+            )
+        };
+        Some((buffer, Self(raw)))
+    }
+    // Called only after the submission and Metal status checks complete.
+    pub(super) fn flag(&self) -> bool {
+        use objc2_metal::MTLBuffer;
+        unsafe { self.0.contents().cast::<u32>().as_ptr().read_volatile() != 0 }
+    }
+    fn fill_idle(&mut self, bytes: &[u8]) {
+        use objc2_metal::MTLBuffer;
+        assert!(bytes.len() <= self.0.length());
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                self.0.contents().cast::<u8>().as_ptr(),
+                bytes.len(),
+            );
+        }
     }
 }
 
 struct Bindings {
     #[cfg(target_os = "macos")]
-    shared: Option<crate::query_guard::SharedFlag>,
+    shared: Option<SharedBuffer>,
     uniform: wgpu::Buffer,
     groups: Vec<wgpu::BindGroup>,
     bytes: Vec<u8>,
     stride: usize,
-    #[cfg(test)]
-    audit: Option<AuditBindings>,
 }
 impl Bindings {
     fn new(scene: &GpuScene, target: &Target, capacity: u32, shared_uniform: bool) -> Self {
@@ -297,7 +311,7 @@ impl Bindings {
         };
         #[cfg(target_os = "macos")]
         let (uniform, shared) = shared_uniform
-            .then(|| crate::query_guard::SharedFlag::allocate(device, &descriptor))
+            .then(|| SharedBuffer::allocate(device, &descriptor))
             .flatten()
             .map(|(b, r)| (b, Some(r)))
             .unwrap_or_else(|| (device.create_buffer(&descriptor), None));
@@ -339,8 +353,6 @@ impl Bindings {
             groups,
             bytes,
             stride,
-            #[cfg(test)]
-            audit: None,
         }
     }
     fn can_prepare(&self) -> bool {
@@ -382,33 +394,18 @@ impl Bindings {
 pub(super) struct Prepared {
     command: wgpu::CommandBuffer,
     mirrored: bool,
-    checkpoint: std::sync::Arc<crate::query_guard::Checkpoint>,
     start: u32,
     count: u32,
     limit: u32,
-    queue_generation: u64,
     timer: Option<profiling::GpuTimer>,
-    receipt: Option<crate::query_guard::Receipt>,
 }
 impl Prepared {
-    pub(super) fn matches(
-        &self,
-        scene: &GpuScene,
-        target: &Target,
-        start: u32,
-        count: u32,
-    ) -> bool {
+    pub(super) fn matches(&self, target: &Target, start: u32, count: u32) -> bool {
         self.start == start
             && self.count == count
-            && self.queue_generation == scene.gpu.queue.observed.generation()
-            && self.checkpoint.captured.elapsed() < crate::query_guard::INTERVAL
             && target.sampling_batch.as_ref().is_some_and(|state| {
                 let s = state.lock().unwrap();
-                s.limit == self.limit
-                    && s.bindings.is_some()
-                    && s.checkpoint
-                        .as_ref()
-                        .is_some_and(|c| std::sync::Arc::ptr_eq(c, &self.checkpoint))
+                s.limit == self.limit && s.bindings.is_some()
             })
     }
     pub(super) fn commit(
@@ -424,28 +421,39 @@ impl Prepared {
         } = &mut *state;
         std::mem::swap(bindings, standby);
         state.mirror_pending = !self.mirrored;
-        if let Some(cache) = target.cache_for_sample(self.start) {
-            cache.record_submission();
-        }
-        scene.gpu.queue.submit([self.command]);
-        let mut batch = completion.finish();
-        batch.deadline = Some(begun + std::time::Duration::from_secs(30));
-        batch.sampling_started = Some(begun);
-        batch.checkpoint = Some(self.checkpoint);
-        if let Some(r) = self.receipt {
-            r.map();
-            batch.health = Some(r);
-        }
-        #[cfg(test)]
-        {
-            scene.gpu.recovery_test.lock().unwrap().submissions += 1;
-        }
-        (batch, self.timer)
+        (submit(scene, self.command, completion, begun), self.timer)
     }
 }
+
+fn submit(
+    scene: &GpuScene,
+    command: wgpu::CommandBuffer,
+    completion: native_completion::Recording,
+    started: std::time::Instant,
+) -> native_completion::Batch {
+    scene.gpu.queue.submit([command]);
+    let mut batch = completion.finish();
+    batch.deadline = Some(started + std::time::Duration::from_secs(30));
+    batch.sampling_started = Some(started);
+    #[cfg(test)]
+    {
+        scene.gpu.completion_test.lock().unwrap().submissions += 1;
+    }
+    batch
+}
+
 impl GpuScene {
+    pub(super) fn flush_sample_uniform(&self, target: &Target) {
+        if let Some(state) = &target.sampling_batch {
+            let mut state = state.lock().unwrap();
+            if state.mirror_pending && target.samples > 0 {
+                self.write_last_sample(target, target.samples);
+                state.mirror_pending = false;
+            }
+        }
+    }
     pub(super) fn native_sampling_time(&self, target: &Target) -> bool {
-        target.query_guard.is_some() && self.gpu.queue.observed.available()
+        target.sampling_batch.is_some() && self.gpu.queue.observed.available()
     }
     pub(super) fn write_last_sample(&self, target: &Target, end: u32) {
         let last = &target.frames[(end - 1) as usize];
@@ -467,29 +475,11 @@ impl GpuScene {
         count: u32,
         terminal: bool,
     ) -> Option<Prepared> {
-        if count == 0 {
-            return None;
-        }
-        #[cfg(test)]
-        if target.dispatch_audit.is_some()
-            || self
-                .gpu
-                .recovery_test
-                .lock()
-                .unwrap()
-                .partial_sample
-                .is_some()
-            || crate::query_guard::injects(&self.gpu, start, start + count)
-        {
+        if start == 0 || count == 0 {
             return None;
         }
         let mut state = target.sampling_batch.as_ref()?.lock().unwrap();
-        let checkpoint = state.checkpoint.clone()?;
-        #[cfg(target_os = "macos")]
-        if checkpoint.shared.is_none() {
-            return None;
-        }
-        if checkpoint.captured.elapsed() >= crate::query_guard::INTERVAL || count > state.limit {
+        if count > state.limit {
             return None;
         }
         let limit = state.limit;
@@ -521,23 +511,9 @@ impl GpuScene {
         } else {
             profiling::GpuTimer::realtime(&self.gpu.device, 1, false)
         };
-        let pipeline = target.pipeline.as_ref().unwrap_or(&self.pipeline);
-        let (mut encoder, _) = self.encode_samples(
-            target,
-            pipeline,
-            &checkpoint.group,
-            bindings,
-            start,
-            start + count,
-            timer.as_ref(),
-            0,
-            true,
-            None,
-            #[cfg(test)]
-            None,
-        );
-        // Updating the frame uniform in a long sampling buffer costs one blit and
-        // avoids scheduling a separate upload when a checkpoint becomes due.
+        let (mut encoder, _) =
+            self.encode_samples(target, bindings, start, start + count, timer.as_ref(), None);
+        // Keep the final sample metadata available to AOV and producer passes.
         let mirror = terminal || state_is_slow;
         if mirror {
             encoder.copy_buffer_to_buffer(
@@ -548,23 +524,14 @@ impl GpuScene {
                 trace.len() as u64,
             );
         }
-        let receipt = terminal.then(|| {
-            checkpoint.direct_receipt().unwrap_or_else(|| {
-                crate::query_guard::Receipt::copy(&self.gpu, &checkpoint.flag, &mut encoder)
-            })
-        });
-        let queue_generation = self.gpu.queue.observed.generation();
         let command = encoder.finish();
         Some(Prepared {
             mirrored: mirror,
             command,
-            checkpoint: checkpoint.clone(),
             start,
             count,
             limit: state.limit,
-            queue_generation,
             timer,
-            receipt,
         })
     }
 }
@@ -577,64 +544,9 @@ impl GpuScene {
         timer: Option<&profiling::GpuTimer>,
         aov: Option<&crate::aov_scheduled::ScheduledAov>,
     ) -> Result<native_completion::Batch> {
-        self.dispatch_target_checkpointed_with_aov(target, start, additional, timer, None, aov)
-    }
-    pub(super) fn dispatch_target_checkpointed(
-        &self,
-        target: &Target,
-        start: u32,
-        additional: u32,
-        timer: Option<&profiling::GpuTimer>,
-        checkpoint: Option<std::sync::Arc<crate::query_guard::Checkpoint>>,
-    ) -> Result<native_completion::Batch> {
-        self.dispatch_target_checkpointed_with_aov(
-            target, start, additional, timer, checkpoint, None,
-        )
-    }
-    pub(super) fn dispatch_target_checkpointed_with_aov(
-        &self,
-        target: &Target,
-        start: u32,
-        additional: u32,
-        timer: Option<&profiling::GpuTimer>,
-        checkpoint: Option<std::sync::Arc<crate::query_guard::Checkpoint>>,
-        aov: Option<&crate::aov_scheduled::ScheduledAov>,
-    ) -> Result<native_completion::Batch> {
         let started = std::time::Instant::now();
         let end = start + additional;
-        let replay = checkpoint.is_some();
-        let refresh = if checkpoint.is_none() && target.query_guard.is_some() {
-            target
-                .sampling_batch
-                .as_ref()
-                .unwrap()
-                .lock()
-                .unwrap()
-                .checkpoint
-                .as_ref()
-                .is_none_or(|saved| {
-                    saved.start > start || saved.captured.elapsed() >= crate::query_guard::INTERVAL
-                })
-        } else {
-            false
-        };
-        let repaired_prefix = if refresh {
-            self.verify_sampling_target(target, start)?
-        } else {
-            false
-        };
         let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
-        let checkpoint = checkpoint.or_else(|| {
-            target.query_guard.as_ref().map(|_| {
-                if refresh {
-                    state.checkpoint = Some(std::sync::Arc::new(
-                        crate::query_guard::Checkpoint::capture(self, target, start),
-                    ));
-                    state.verified = start;
-                }
-                state.checkpoint.as_ref().unwrap().clone()
-            })
-        });
         state.mirror_pending = false;
         let State {
             trace,
@@ -653,84 +565,15 @@ impl GpuScene {
             *bindings = Some(Bindings::new(self, target, limit, false));
         }
         let bindings = bindings.as_mut().unwrap();
-        #[cfg(test)]
-        bindings.prepare_audit(self, target);
-        #[cfg(test)]
-        let partial = {
-            let mut hook = self.gpu.recovery_test.lock().unwrap();
-            hook.partial_sample
-                .filter(|s| (start..end).contains(s))
-                .inspect(|_| hook.partial_sample = None)
-        };
-        let pipeline = if replay {
-            target.query_guard.as_ref().unwrap().pipelines.replay()
-        } else {
-            target.pipeline.as_ref().unwrap_or(&self.pipeline)
-        };
         let completion = native_completion::Recording::new();
         // Preserve the original uniform's post-flight metadata for AOV/producer
         // passes. Sampling itself reads the immutable per-dispatch ranges below.
         self.write_last_sample(target, end);
-        for (pair, first) in (start..end).step_by(limit as usize).enumerate() {
-            let until = (first + limit).min(end);
-            bindings.upload(self, trace, &target.frames[first as usize..until as usize]);
-            #[cfg(test)]
-            bindings.upload_audit(self, first, until);
-            let output = checkpoint.as_ref().map_or(&target.groups[1], |c| &c.group);
-            // Force every ray (including the canary) to miss during this physical batch.
-            #[cfg(test)]
-            let pipeline = match &target.query_guard {
-                Some(guard) if crate::query_guard::injects(&self.gpu, first, until) => {
-                    guard.pipelines.miss()
-                }
-                _ => pipeline,
-            };
-            let aov_for_batch = (first == 0).then_some(aov).flatten();
-            let (mut encoder, aov_encoded) = self.encode_samples(
-                target,
-                pipeline,
-                output,
-                bindings,
-                first,
-                until,
-                timer,
-                pair as u32,
-                until == end,
-                aov_for_batch,
-                #[cfg(test)]
-                partial,
-            );
-            crate::aov_scheduled::ScheduledAov::finish_unmerged(
-                aov_for_batch,
-                &mut encoder,
-                aov_encoded,
-            );
-            let command = encoder.finish();
-            if let Some(cache) = target.cache_for_sample(first) {
-                cache.record_submission();
-            }
-            self.gpu.queue.submit([command]);
-            #[cfg(test)]
-            {
-                self.gpu.recovery_test.lock().unwrap().submissions += 1;
-            }
-        }
-        #[allow(unused_mut)]
-        let mut batch = completion.finish();
-        {
-            if checkpoint.is_some() {
-                batch.sampling_started = Some(started);
-                batch.deadline = Some(started + std::time::Duration::from_secs(30));
-            }
-            batch.checkpoint = checkpoint;
-            batch.repaired_prefix = repaired_prefix;
-        }
-        #[cfg(test)]
-        if partial.is_some() {
-            batch.injected_error = Some("controlled partial flight failure".into());
-            batch.injected_kind = Some(native_completion::FailureKind::Retry);
-        }
-        Ok(batch)
+        bindings.upload(self, trace, &target.frames[start as usize..end as usize]);
+        let (mut encoder, aov_encoded) =
+            self.encode_samples(target, bindings, start, end, timer, aov);
+        crate::aov_scheduled::ScheduledAov::finish_unmerged(aov, &mut encoder, aov_encoded);
+        Ok(submit(self, encoder.finish(), completion, started))
     }
 }
 

@@ -54,14 +54,8 @@ pub(crate) struct Batch {
         Vec<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_metal::MTLCommandBuffer>>>,
     #[cfg(test)]
     pub(crate) injected_error: Option<String>,
-    pub(crate) health: Option<crate::query_guard::Receipt>,
-    pub(crate) caustic_checkpoint: Option<Box<crate::recovery::CausticCheckpoint>>,
-    pub(crate) repaired_prefix: bool,
     pub(crate) deadline: Option<std::time::Instant>,
     pub(crate) sampling_started: Option<std::time::Instant>,
-    pub(crate) checkpoint: Option<std::sync::Arc<crate::query_guard::Checkpoint>>,
-    #[cfg(test)]
-    pub(crate) injected_kind: Option<FailureKind>,
 }
 
 impl Batch {
@@ -69,7 +63,7 @@ impl Batch {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            if self.sampling.len() != 1 {
+            if self.sampling_started.is_none() || self.sampling.len() != 1 {
                 return None;
             }
             let cb = &self.buffers[self.sampling[0]];
@@ -127,7 +121,7 @@ impl Drop for Recording {
 }
 
 // wgpu-hal 30's Metal encoder uses this budget for not-yet-submitted
-// command buffers. A replacement must support the same multi-pass encoders.
+// command buffers. Imported devices use the same multi-pass encoder budget.
 #[cfg(target_os = "macos")]
 pub(crate) const METAL_COMMAND_BUFFER_CAPACITY: usize = 4096;
 
@@ -200,17 +194,19 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
     }
 }
 
-/// Retained with GpuQueue, including queues cloned into an embedding viewer.
-#[derive(Clone, Default)]
-pub(crate) struct ObservedQueue {
-    #[cfg(target_os = "macos")]
-    queue: Option<MetalQueue>,
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct TestState {
+    pub failed_stage: Option<&'static str>,
+    pub submissions: u32,
 }
+
+#[derive(Clone, Default)]
+pub(crate) struct ObservedQueue(bool);
 impl ObservedQueue {
     pub(crate) fn new(queue: &wgpu::Queue) -> Self {
         #[cfg(target_os = "macos")]
         if let Some(hal) = unsafe { queue.as_hal::<wgpu::hal::api::Metal>() } {
-            use objc2::Message;
             unsafe extern "C" {
                 fn mt_native_is_observed_metal_queue(queue: *mut std::ffi::c_void) -> bool;
             }
@@ -224,62 +220,15 @@ impl ObservedQueue {
                         .cast(),
                 )
             } {
-                return Self {
-                    queue: Some(raw.retain()),
-                };
+                return Self(true);
             }
         }
         let _ = queue;
         Self::default()
     }
     pub(crate) fn available(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        return self.queue.is_some();
-        #[cfg(not(target_os = "macos"))]
-        false
+        self.0
     }
-    pub(crate) fn generation(&self) -> u64 {
-        #[cfg(target_os = "macos")]
-        if let Some(queue) = &self.queue {
-            unsafe extern "C" {
-                fn mt_native_metal_queue_generation(queue: *mut std::ffi::c_void) -> u64;
-            }
-            return unsafe {
-                mt_native_metal_queue_generation(
-                    objc2::rc::Retained::as_ptr(queue).cast_mut().cast(),
-                )
-            };
-        }
-        0
-    }
-    pub(crate) fn renew(&self) -> crate::Result<()> {
-        #[cfg(target_os = "macos")]
-        if let Some(queue) = &self.queue {
-            unsafe extern "C" {
-                fn mt_native_renew_metal_queue(
-                    queue: *mut std::ffi::c_void,
-                    capacity: usize,
-                ) -> bool;
-            }
-            if unsafe {
-                mt_native_renew_metal_queue(
-                    objc2::rc::Retained::as_ptr(queue).cast_mut().cast(),
-                    METAL_COMMAND_BUFFER_CAPACITY,
-                )
-            } {
-                return Ok(());
-            }
-        }
-        Err("Cannot replace this Metal command queue".into())
-    }
-}
-
-// In a mixed batch a permanent failure wins, followed by queue replacement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum FailureKind {
-    Retry,
-    SubmissionsIgnored,
-    Unrecoverable,
 }
 
 pub(crate) fn request_device(
@@ -351,102 +300,6 @@ impl Batch {
         #[cfg(not(target_os = "macos"))]
         true
     }
-    pub(crate) fn is_injected(&self) -> bool {
-        #[cfg(test)]
-        {
-            self.injected_error.is_some()
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
-    }
-    pub(crate) fn is_silent_miss_only(&self) -> bool {
-        if self.is_injected() {
-            return false;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            self.health.as_ref().is_some_and(|health| health.failed())
-                && !self
-                    .buffers
-                    .iter()
-                    .any(|buffer| buffer.status() == MTLCommandBufferStatus::Error)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            self.health.as_ref().is_some_and(|health| health.failed())
-        }
-    }
-    /// Renewing on real Metal GPU Hang/Timeout (code 2) as well as
-    /// SubmissionsIgnored (code 4) avoids hitting macOS's two-hang queue ban
-    /// and skips a doomed submission when a queue has already been banned.
-    pub(crate) fn needs_queue_renewal(&self) -> bool {
-        let kind = self.failure_kind();
-        if kind == FailureKind::Unrecoverable {
-            return false;
-        }
-        if kind == FailureKind::SubmissionsIgnored {
-            return true;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if self.is_injected() {
-                return false;
-            }
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            return self.buffers.iter().any(|buffer| {
-                buffer.status() == MTLCommandBufferStatus::Error
-                    && buffer.error().is_some_and(|error| {
-                        metal_error_renews_queue(&error.domain().to_string(), error.code())
-                    })
-            });
-        }
-        #[cfg(not(target_os = "macos"))]
-        false
-    }
-    /// NSError domain/code, independent of localized descriptions and logging.
-    /// An unrelated failure in the same batch always prevents replay.
-    pub(crate) fn failure_kind(&self) -> FailureKind {
-        #[cfg(test)]
-        if self.injected_error.is_some() {
-            return self.injected_kind.unwrap_or(FailureKind::Unrecoverable);
-        }
-        if self
-            .checkpoint
-            .as_ref()
-            .is_some_and(|checkpoint| checkpoint.is_invalid())
-        {
-            return FailureKind::Unrecoverable;
-        }
-        #[cfg(target_os = "macos")]
-        if self.health.as_ref().is_some_and(|health| health.failed())
-            && !self.buffers.iter().any(|buffer| {
-                use objc2_metal::MTLCommandBuffer;
-                buffer.status() == objc2_metal::MTLCommandBufferStatus::Error
-            })
-        {
-            return FailureKind::Retry;
-        }
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            return batch_failure(
-                self.buffers
-                    .iter()
-                    .filter(|buffer| buffer.status() == MTLCommandBufferStatus::Error)
-                    .map(|buffer| {
-                        buffer.error().map_or(FailureKind::Unrecoverable, |error| {
-                            classify_metal_error(&error.domain().to_string(), error.code())
-                        })
-                    }),
-            );
-        }
-        #[cfg(not(target_os = "macos"))]
-        FailureKind::Unrecoverable
-    }
-
     /// False means native execution is still pending, even if wgpu's callback
     /// has run. Scan every buffer so a later error cannot hide behind a wait.
     pub(crate) fn check(&self, identity: &str) -> crate::Result<bool> {
@@ -509,26 +362,6 @@ impl Batch {
                     format!("GPU execution failed ({identity}): {error}"),
                 ));
             }
-            if complete {
-                if let Some(checkpoint) = &self.caustic_checkpoint {
-                    if !checkpoint.proof.check("caustic checkpoint")? {
-                        return Ok(false);
-                    }
-                }
-                if let Some(checkpoint) = &self.checkpoint {
-                    if !checkpoint.check()? {
-                        self.check_deadline()?;
-                        return Ok(false);
-                    }
-                }
-                if let Some(health) = &self.health {
-                    let checked = health.check()?;
-                    if !checked {
-                        self.check_deadline()?;
-                    }
-                    return Ok(checked);
-                }
-            }
             if !complete {
                 self.check_deadline()?;
             }
@@ -555,11 +388,10 @@ impl Batch {
         }
         #[cfg(test)]
         {
-            let mut hook = gpu.recovery_test.lock().unwrap();
+            let mut hook = gpu.completion_test.lock().unwrap();
             if hook.failed_stage == Some(stage) {
                 hook.failed_stage = None;
                 self.injected_error = Some("controlled Metal execution failure".into());
-                self.injected_kind = Some(FailureKind::Retry);
             }
         }
         if !self.is_retired() {
@@ -585,34 +417,6 @@ impl Batch {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
-fn batch_failure(errors: impl Iterator<Item = FailureKind>) -> FailureKind {
-    errors.max().unwrap_or(FailureKind::Unrecoverable)
-}
-
-#[cfg(test)]
-pub(super) fn injected_metal_errors(codes: &[isize]) -> FailureKind {
-    batch_failure(
-        codes
-            .iter()
-            .map(|&code| classify_metal_error("MTLCommandBufferErrorDomain", code)),
-    )
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn classify_metal_error(domain: &str, code: isize) -> FailureKind {
-    match (domain, code) {
-        ("MTLCommandBufferErrorDomain", 1 | 2) => FailureKind::Retry,
-        ("MTLCommandBufferErrorDomain", 4) => FailureKind::SubmissionsIgnored,
-        _ => FailureKind::Unrecoverable,
-    }
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn metal_error_renews_queue(domain: &str, code: isize) -> bool {
-    matches!((domain, code), ("MTLCommandBufferErrorDomain", 2 | 4))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -620,18 +424,8 @@ mod tests {
     #[test]
     fn injected_execution_failure_is_context_failed_and_never_success() {
         let batch = Batch {
-            #[cfg(target_os = "macos")]
-            buffers: Vec::new(),
-            sampling_done: None,
-            sampling: Vec::new(),
-            health: None,
-            caustic_checkpoint: None,
-            repaired_prefix: false,
-            deadline: None,
-            sampling_started: None,
-            checkpoint: None,
             injected_error: Some("VK_ERROR_DEVICE_LOST".into()),
-            injected_kind: None,
+            ..Default::default()
         };
         let error = batch.check("windows test flight").unwrap_err();
         assert_eq!(
@@ -642,103 +436,9 @@ mod tests {
     }
 
     #[test]
-    fn metal_error_classification_uses_domain_and_code() {
-        for codes in [[1, 2], [2, 1]] {
-            assert_eq!(injected_metal_errors(&codes), FailureKind::Retry);
-        }
-        assert_eq!(
-            injected_metal_errors(&[2, 4, 1]),
-            FailureKind::SubmissionsIgnored
-        );
-        assert_eq!(
-            injected_metal_errors(&[3, 2, 1]),
-            FailureKind::Unrecoverable
-        );
-        assert_eq!(
-            classify_metal_error("MTLCommandBufferErrorDomain", 4),
-            FailureKind::SubmissionsIgnored
-        );
-        assert_eq!(
-            classify_metal_error("MTLCommandBufferErrorDomain", 2),
-            FailureKind::Retry
-        );
-        assert_eq!(
-            classify_metal_error("MTLCommandBufferErrorDomain", 3),
-            FailureKind::Unrecoverable
-        );
-        assert_eq!(
-            classify_metal_error("OtherDomain", 4),
-            FailureKind::Unrecoverable
-        );
-        assert!(metal_error_renews_queue("MTLCommandBufferErrorDomain", 2));
-        assert!(metal_error_renews_queue("MTLCommandBufferErrorDomain", 4));
-        assert!(!metal_error_renews_queue("MTLCommandBufferErrorDomain", 1));
-        assert!(!metal_error_renews_queue("MTLCommandBufferErrorDomain", 3));
-        assert!(!metal_error_renews_queue("OtherDomain", 2));
-    }
-
-    #[test]
     fn an_empty_completed_batch_is_successful() {
         let batch = Batch::default();
         assert!(batch.check("completed test flight").unwrap());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    #[ignore = "requires a real GPU; run npm run native:ci:gpu"]
-    fn renewal_preserves_inflight_callbacks_and_only_replaces_one_queue() {
-        use objc2::rc::Retained;
-        use objc2_metal::MTLCommandBuffer;
-        let first = crate::GpuDevice::with_backend(0).unwrap();
-        let second = crate::GpuDevice::with_backend(0).unwrap();
-        let submit = |gpu: &crate::GpuDevice| {
-            let recording = Recording::new();
-            gpu.queue.submit([]);
-            recording.finish()
-        };
-        let old = submit(&first);
-        let other = submit(&second);
-        let (tx, rx) = std::sync::mpsc::channel();
-        first.queue.on_submitted_work_done(move || {
-            tx.send(()).unwrap();
-        });
-        let first_gen = first.queue.observed.generation();
-        let second_gen = second.queue.observed.generation();
-        first.queue.renew().unwrap();
-        assert_eq!(first.queue.observed.generation(), first_gen + 1);
-        assert_eq!(second.queue.observed.generation(), second_gen);
-        let new = submit(&first);
-        let other_after = submit(&second);
-        crate::GpuDevice::wait(&first.device).unwrap();
-        crate::GpuDevice::wait(&second.device).unwrap();
-        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-        for batch in [&old, &new, &other, &other_after] {
-            batch.require_success("queue renewal").unwrap();
-        }
-        assert_ne!(
-            Retained::as_ptr(&old.buffers[0].commandQueue()),
-            Retained::as_ptr(&new.buffers[0].commandQueue())
-        );
-        assert_eq!(
-            Retained::as_ptr(&other.buffers[0].commandQueue()),
-            Retained::as_ptr(&other_after.buffers[0].commandQueue())
-        );
-        let failed = Batch {
-            health: None,
-            repaired_prefix: false,
-            deadline: None,
-            sampling_started: None,
-            checkpoint: None,
-            injected_error: Some("post-renewal observed failure".into()),
-            ..new
-        };
-        assert!(
-            failed
-                .check("renewed queue")
-                .unwrap_err()
-                .to_string()
-                .contains("post-renewal observed failure")
-        );
     }
 
     #[cfg(target_os = "macos")]
@@ -764,15 +464,13 @@ mod tests {
         let other = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
         gpu.release_sampling(&other);
         assert!(gpu.sampling_admission.flight.lock().unwrap().is_some());
-        // Successful repair may abandon a buffer that the native queue ignored.
-        // Only the owner of that repaired flight may clear its admission slot.
-        gpu.release_sampling(&done);
-        assert!(gpu.sampling_admission.flight.lock().unwrap().is_none());
         // Empty raw buffer solely controls status; no rendering or wgpu-owned
         // resource is encoded through this test's native object.
         buffer.commit();
         buffer.waitUntilCompleted();
         assert!(batch.is_retired());
+        gpu.retire_sampling();
+        assert!(gpu.sampling_admission.flight.lock().unwrap().is_none());
         batch
             .require_success("retired empty native buffer")
             .unwrap();

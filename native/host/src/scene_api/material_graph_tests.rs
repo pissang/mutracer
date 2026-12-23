@@ -310,7 +310,6 @@ fn software_and_hwrt_material_graph_sources_validate_through_aot() {
             let source = std::str::from_utf8(&assets[&scene.shader]).unwrap();
             if hardware && custom_coverage {
                 assert!(source.contains("fn mx_eval"));
-                crate::query_guard::template_tests::assert_instrumented(source);
             }
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
