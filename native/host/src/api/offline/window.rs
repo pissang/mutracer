@@ -122,7 +122,6 @@ impl TemporalDenoiser {
                         &p.gpu,
                         [color.buffer(), albedo.buffer(), normal.buffer()],
                         f.samples,
-                        f.background.opaque_background(),
                     )
                 })?;
                 if plan.stabilization_radius > 0 {

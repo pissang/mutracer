@@ -85,11 +85,34 @@ fn decode(@builtin(global_invocation_id) id: vec3u) {
 }
 
 import {nativeDisplayEffectsShader} from './display-shader.js';
-import {linearToSrgbDefine, createCompositeDenoiseDisplayMain, hdrResolveWGSL} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
+import {linearToSrgbDefine, createCompositeDenoiseDisplayMain, foregroundWGSL, hdrResolveWGSL} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
+const offlineResolve = `${foregroundWGSL}
+// Convert bottom-first native sample sums to top-first history inputs.
+struct ResolveParams { size: vec2u, sky: vec4f }
+@group(0) @binding(0) var<uniform> params: ResolveParams;
+@group(0) @binding(1) var<storage,read> colors: array<vec4f>;
+@group(0) @binding(2) var<storage,read> albedos: array<vec4f>;
+@group(0) @binding(3) var<storage,read> normals: array<vec4f>;
+@group(0) @binding(4) var<storage,read_write> hdr: array<vec4f>;
+@group(0) @binding(5) var<storage,read_write> albedo: array<vec4f>;
+@group(0) @binding(6) var<storage,read_write> normal: array<vec4f>;
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+    let size=params.size;
+    if (any(g.xy>=size)) { return; }
+    let dst=g.y*size.x+g.x;
+    let src=(size.y-1u-g.y)*size.x+g.x;
+    let c=colors[src]; let n=normals[src]; let a=albedos[src];
+    let total=max(n.w,1.0);
+    hdr[dst]=vec4f(foreground_sum(c.rgb,total,a.w,params.sky.rgb)/select(total,a.w,a.w>0.0),c.a/total);
+    albedo[dst]=vec4f(a.rgb/total,clamp(a.w/total,0.0,1.0));
+    normal[dst]=select(vec4f(0),vec4f(n.rgb/total*0.5+0.5,1),dot(n.rgb,n.rgb)>0.1);
+}
+`;
+
 const nativeOidnNormalizeShader = `// Generated native bindings around the shared HDR resolve equations.
 ${hdrResolveWGSL}
 ${oidnHighlightWGSL}
-struct Params { size: vec2u, samples: u32, flat: u32 }
+struct Params { size: vec2u, samples: u32, flat: u32, sky: vec4f }
 @group(0) @binding(0) var<storage, read> color: array<vec4f>;
 @group(0) @binding(1) var<storage, read> albedo: array<vec4f>;
 @group(0) @binding(2) var<storage, read> normal: array<vec4f>;
@@ -99,7 +122,8 @@ struct Params { size: vec2u, samples: u32, flat: u32 }
 @group(0) @binding(6) var<uniform> params: Params;
 
 fn resolveColor(i: u32, samples: f32) -> vec4f {
-    let col = color[i] / samples;
+    let sum = foreground_sum(color[i].rgb, normal[i].a, albedo[i].a, params.sky.rgb);
+    let col = vec4f(sum, color[i].a) / samples;
     let nor = normal[i] / samples;
     let alb = albedo[i] / samples;
     if (nor.a <= 0.0) { return vec4f(0.0); }
@@ -262,7 +286,7 @@ export function postprocessParameters(): Uint8Array {
   const displayTrace = (callable: boolean) => createAovTraceDisplayWgsl({}, false, false, false, false, true, callable);
   return new TextEncoder().encode(JSON.stringify({
     windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
-    temporal: {capture:captureWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
+    temporal: {resolve:offlineResolve, capture:captureWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
       interactiveCapture: captureNativeAovRecordsWGSL,
       interactiveGuides: captureNativeAovGuidesWGSL,
       // Match the Web viewer preview's causal window and OIDN guide history.

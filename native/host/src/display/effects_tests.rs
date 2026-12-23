@@ -57,6 +57,31 @@ fn close(bytes: &[u8], expected: [f64; 4]) {
     }
 }
 #[test]
+#[ignore = "requires a real GPU"]
+fn display_parity_flat_sky_is_not_exposed_as_foreground() {
+    let gpu = GpuDevice::with_backend(0).unwrap();
+    let sky = [0.125, 0.25, 0.5];
+    let surface = [0.25, 0.125, 0.0625];
+    for hits in [0, 1, 16, 32] {
+        let f = hits as f64 / 32.;
+        let blend = |i: usize| surface[i] * f + sky[i] * (1. - f);
+        let mut display = snapshot(&gpu, [1, 1], 32, &[[blend(0), blend(1), blend(2), 1.]]);
+        display.metadata.flat_background = [sky[0] as f32, sky[1] as f32, sky[2] as f32, 1.];
+        put(&gpu, &display.albedo, &[0., 0., 0., hits as f32]);
+        let settings = Settings {
+            tone_mapping: 4,
+            exposure: 2.,
+            ..Default::default()
+        };
+        let channel = |i: usize| srgb(2. * surface[i]) * f + srgb(sky[i]) * (1. - f);
+        close(
+            &display.read_rgba(&settings).unwrap(),
+            [channel(0), channel(1), channel(2), 1.],
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires a real GPU; run npm run native:ci:gpu"]
 fn display_effects_vignette_and_disjoint_catcher_layers_match_reference() {
     let gpu = GpuDevice::with_backend(0).unwrap();

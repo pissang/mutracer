@@ -44,12 +44,11 @@ export function writeTraceSampling(views: TraceViews, sampling: ReturnType<typeo
 // table. The catcher keeps its own original environment and analytic weights.
 function lightTables(choices: LightChoiceBuffer, spatial: boolean, scratch?: LightChoiceBuffer) {
   const catcher = buildShadowCatcherLightAliasTable(choices, scratch);
-  if (spatial) {
-    const main = filteredLightTable(choices, LIGHT_CHOICE_ANALYTIC) ?? buildLightAliasTable(choices);
-    return {main, distribution: lightProbabilities(choices), catcherDistribution: catcher ?? buildLightAliasTable(choices)};
-  }
-  const main = buildLightAliasTable(choices);
-  return {main, distribution: main, catcherDistribution: catcher};
+  const filtered = spatial ? filteredLightTable(choices, LIGHT_CHOICE_ANALYTIC) : undefined;
+  const main = filtered ?? buildLightAliasTable(choices);
+  const distribution = spatial ? lightProbabilities(choices) : {totalWeight: main.totalWeight, pmfs: main.pmfs};
+  const catcherDistribution = spatial && !catcher ? buildLightAliasTable(choices) : catcher;
+  return {main, distribution, catcherDistribution};
 }
 
 // The Web path may reuse its choice/texture scratch allocations. Native consumes

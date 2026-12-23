@@ -76,6 +76,18 @@ export async function capture() {
         }
       }
     }
+    // A two-sided opaque sheet has the same air interface on both sides.
+    // Grazing incidence exposes the spurious total internal reflection.
+    const sheet = new OpenPBRMaterial({baseColor: [.06, .225, .09], specularRoughness: .6, doubleSided: true});
+    const up = new Mesh(fronts.flat, sheet);
+    const down = new Mesh(quad([[-1, 0, -1], [1, 0, -1], [-1, 0, 1], [1, 0, 1]], [0, -1, 0]), sheet);
+    camera.position = [4, 1, 0]; camera.lookAt([0, 0, 0], [0, 1, 0]);
+    light.position = [-4, 1, 0]; light.lookAt([0, 0, 0]);
+    const a = (await frame([up])).hdr, b = (await frame([down])).hdr;
+    const center = (8 * 16 + 8) * 4;
+    if (!(a[center] > .01 && Math.abs(a[center] - b[center]) < .001)) {
+      failures.push(`Opaque sheet radiance: front ${a[center]}, back ${b[center]}`);
+    }
     return {backend: engine.backend, adapter: info.adapterName, failures};
   } finally {
     render.dispose(); engine.dispose(); canvas.remove();

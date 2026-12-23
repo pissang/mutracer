@@ -87,7 +87,7 @@ const mocks = vi.hoisted(() => {
       if (!this.outputs.has(label)) this.outputs.set(label, { ...this.texture });
       return this.outputs.get(label)!;
     }
-    setSampleCount() {}
+    setSampleCount(_count: number, _sky?: readonly number[]) {}
     setSampleTileGrid() {}
   }
   return { Pass, TracePass, OutputPass };
@@ -370,11 +370,11 @@ describe('WebGPU realtime sampling', () => {
     pipeline.setRealtimeDeferPostProcess!(true); pipeline.trace(camera, 128);
     const first = pipeline.getTotalSamplesRendered(); expect(resolved).not.toHaveBeenCalled();
     pipeline.getOutputTexture!('hdr'); pipeline.getOutputTexture!('hdr');
-    expect(resolved.mock.calls).toEqual([[first]]);
+    expect(resolved.mock.calls.map(call => call[0])).toEqual([first]);
     await pipeline.flushDiagnostics(); pipeline.trace(camera, 128);
     const second = pipeline.getTotalSamplesRendered(); expect(second).toBeGreaterThan(first);
     pipeline.setRealtimeDeferPostProcess!(false); pipeline.drawPostProcess(); pipeline.drawPostProcess();
-    expect(resolved.mock.calls).toEqual([[first], [second]]);
+    expect(resolved.mock.calls.map(call => call[0])).toEqual([first, second]);
     await pipeline.flushDiagnostics(); pipeline.manager.dispose();
   });
 

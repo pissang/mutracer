@@ -2202,11 +2202,11 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 .gpu_filter
                 .as_mut()
                 .unwrap()
-                .submit_hdr(
+                .submit_scene(
                     &state.gpu,
                     [&sources[0], &sources[1], &sources[2]],
                     render.samples,
-                    flat.opaque_background(),
+                    flat,
                     render.denoise.domain == DenoiseDomain::GuardedSceneLinear,
                 )
                 .map_err(|e| format!("{e:#}"))?;

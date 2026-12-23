@@ -3,6 +3,10 @@ use super::{Display, Metadata, Settings, effects::Effects, image};
 use crate::{Result, postprocess};
 
 impl Metadata {
+    pub(crate) fn backdrop(self) -> [f32; 4] {
+        self.flat_background
+    }
+
     // Offline OIDN retains surface coverage but no separate catcher layer.
     pub(crate) fn temporal_background(self) -> Self {
         Self {

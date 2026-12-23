@@ -14,7 +14,7 @@ ${shadowCatcherAccumulationWGSL}
 @group(0) @binding(3) var<storage, read> shadowCatcherBuffer: array<ShadowCatcherAccumulation>;
 
 ${caustics ? /* wgsl */ `@group(0) @binding(4) var<storage, read> causticBuffer: array<vec4f>;
-` : ''}@group(1) @binding(0) var<uniform> sampleCount: f32;
+` : ''}@group(1) @binding(0) var<uniform> sampleAndSky: vec4f;
 @group(1) @binding(1) var<uniform> sampleTileGrid: vec2u;
 
 override outputWidth: f32;
@@ -35,7 +35,7 @@ fn main(@builtin(position) coord: vec4f) -> FSOutput {
   // tile samples (0, 0) of every grid cell across the current camera image.
   // Reconstruct only pixels not yet sampled, until the first sweep completes;
   // never write these display estimates back into the accumulated ray buffers.
-  if (sampleCount < 1.0 && normalBuffer[idx].a <= 0.0) {
+  if (sampleAndSky.x < 1.0 && normalBuffer[idx].a <= 0.0) {
     let grid = max(sampleTileGrid, vec2u(1u));
     let nearest = min(
       ((pixel + grid / 2u) / grid) * grid,
@@ -75,14 +75,9 @@ fn main(@builtin(position) coord: vec4f) -> FSOutput {
     clamp((color.a - shadow.mask.g) / total, 0.0, 1.0)
   );
   output.catcherBackground = shadow.background / total;
-  ` : `output.color = vec4f(
-    // average the color by hit count.
-    // So the antialised edge color will be correct when having transparent background
-    vec3f(hdr_resolve_component(color.r,normal.a,hit,1.0,true),
-      hdr_resolve_component(color.g,normal.a,hit,1.0,true),
-      hdr_resolve_component(color.b,normal.a,hit,1.0,true)),
-    hdr_resolve_component(color.a,normal.a,hit,1.0,false)
-  );
+  ` : `// Fully blank pixels retain their per-sample sky in temporal HDR history.
+  let surface = select(color.rgb, foreground_sum(color.rgb, total, hit, sampleAndSky.yzw), hit > 0.0);
+  output.color = vec4f(surface / select(total, hit, hit > 0.0), color.a / total);
 
   output.normal = vec4f(0.0);
   // Normalize to 0 - 1
@@ -147,7 +142,7 @@ export class WGPURayTraceOutputPass {
     this._device = device;
     this._uniformsBuffers = {
       sampleCount: device.createBuffer({
-        size: 4,
+        size: 16,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
       }),
       sampleTileGrid: device.createBuffer({
@@ -328,11 +323,11 @@ export class WGPURayTraceOutputPass {
     }
   }
 
-  setSampleCount(sampleCount: number) {
+  setSampleCount(sampleCount: number, sky: readonly number[] = [0, 0, 0]) {
     this._device.queue.writeBuffer(
       this._uniformsBuffers.sampleCount,
       0,
-      new Float32Array([sampleCount])
+      new Float32Array([sampleCount, sky[0], sky[1], sky[2]])
     );
   }
 

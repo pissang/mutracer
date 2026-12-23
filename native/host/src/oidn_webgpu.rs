@@ -352,12 +352,12 @@ impl Denoiser {
         gpu: &GpuDevice,
         sources: [&wgpu::Buffer; 3],
         samples: u32,
-        flat: bool,
     ) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
         if gpu.info.backend == wgpu::Backend::Metal {
             wait_for_temporal_inputs(gpu, std::time::Duration::from_secs(30))?;
         }
-        self.submit_hdr(gpu, sources, samples, flat, true)
+        // The temporal resolve has separated primary misses before reprojection.
+        self.submit_hdr(gpu, sources, samples, false, true)
     }
 
     pub(crate) fn submit_hdr(
@@ -368,12 +368,44 @@ impl Denoiser {
         flat: bool,
         guard_highlights: bool,
     ) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
+        self.submit_sums(gpu, sources, samples, flat, guard_highlights, [0.; 4])
+    }
+
+    pub(crate) fn submit_scene(
+        &mut self,
+        gpu: &GpuDevice,
+        sources: [&wgpu::Buffer; 3],
+        samples: u32,
+        scene: crate::display::Metadata,
+        guard_highlights: bool,
+    ) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
+        self.submit_sums(
+            gpu,
+            sources,
+            samples,
+            false,
+            guard_highlights,
+            scene.backdrop(),
+        )
+    }
+
+    fn submit_sums(
+        &mut self,
+        gpu: &GpuDevice,
+        sources: [&wgpu::Buffer; 3],
+        samples: u32,
+        flat: bool,
+        guard_highlights: bool,
+        sky: [f32; 4],
+    ) -> Result<(wgpu::Buffer, wgpu::Buffer)> {
         if samples == 0 {
             return Err("OIDN needs complete samples".into());
         }
         gpu.loss.check()?;
         let flags = u32::from(flat) | (u32::from(guard_highlights) << 1);
-        let params = [self.size[0], self.size[1], samples, flags];
+        let mut params = [0; 8];
+        params[..4].copy_from_slice(&[self.size[0], self.size[1], samples, flags]);
+        params[4..].copy_from_slice(&sky.map(f32::to_bits));
         let params = gpu.uniform("OIDN image resolve parameters", &params);
         let normalize = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("OIDN accumulation resolve"),

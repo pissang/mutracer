@@ -243,16 +243,12 @@ impl Passes {
             names.extend(variants);
         }
         for name in names {
-            let source = if name == "resolve" {
-                include_str!("resolve.wgsl")
-            } else {
-                sources
-                    .temporal
-                    .get(name)
-                    .or_else(|| windows.get(name))
-                    .ok_or_else(|| format!("Missing shared temporal kernel {name}"))?
-                    .as_str()
-            };
+            let source = sources
+                .temporal
+                .get(name)
+                .or_else(|| windows.get(name))
+                .ok_or_else(|| format!("Missing shared temporal kernel {name}"))?
+                .as_str();
             let device = &pass.gpu.device;
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(name),

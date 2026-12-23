@@ -131,12 +131,23 @@ fn gradeColor(inputColor: vec3f) -> vec3f {
   return max(mix(vec3f(luminance), color, saturation), vec3f(0.0));
 }
 
+
+fn foreground_sum(rgb: vec3f, total: f32, hit: f32, sky: vec3f) -> vec3f {
+  if (hit >= total || all(sky == vec3f(0.0))) { return rgb; }
+  if (hit <= 0.0) { return vec3f(0.0); }
+  return max(rgb - (total - hit) * sky, vec3f(0.0));
+}
+
 fn indexOf(uv: vec2i) -> u32 { return (params.size.y - 1u - u32(uv.y)) * params.size.x + u32(uv.x); }
 fn colorTexRegion() -> vec2u { return params.size; }
 fn load_colorTex(uv: vec2i, level: i32) -> vec4f {
   let i = indexOf(uv);
   var rgba = filtered[i] / params.samples;
   let coverage = albedos[i].a / params.originalSamples;
+  // Filtered previews already contain the coverage-weighted foreground.
+  if (params.scene.y == 0u) {
+    rgba = vec4f(foreground_sum(rgba.rgb, 1.0, coverage, params.background.rgb), rgba.a);
+  }
   if (coverage > 0.0) { rgba = vec4f(rgba.rgb / coverage, rgba.a); }
   return rgba;
 }

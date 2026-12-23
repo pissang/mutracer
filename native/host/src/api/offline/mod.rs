@@ -401,9 +401,11 @@ impl TemporalDenoiser {
             .then(|| Resource::Buffer(guides[3].buffer().clone()));
         if capture.raw {
             let [hdr, albedo, normal] = ["Color", "Albedo", "Normal"].map(|s| p.alloc(s, p.bytes));
+            let [w, h] = p.size;
+            let sky = metadata.background.backdrop().map(f32::to_bits);
             p.image_pass(
                 "resolve",
-                &p.size,
+                &[w, h, 0, 0, sky[0], sky[1], sky[2], sky[3]],
                 &[&guides[4], &guides[3], &guides[7], &hdr, &albedo, &normal],
             );
             guides[4] = hdr;

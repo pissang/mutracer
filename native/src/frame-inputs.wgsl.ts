@@ -43,7 +43,8 @@ fn mtFrameSurface(si: SurfaceInteraction, material: OpenPbrResolvedMaterial, ray
   let eye = cameraUniform.viewInv[3].xyz;
   let forward = -normalize(cameraUniform.viewInv[2].xyz);
   let depth = dot(si.position - eye, forward);
-  let outside = (cosine > 0.0) | material.thinWalled;
+  let entering = (cosine > 0.0) | opaqueSheet(si.materialIndex, material.transmissionWeight, material.subsurfaceWeight);
+  let outside = entering | material.thinWalled;
   let eta = openpbr_apply_specular_weight_to_ior(material.specularIor, material.specularWeight);
   var flags = 1u;
   // Surface data can be inspected even when complete temporal/RR inputs have
@@ -58,8 +59,8 @@ fn mtFrameSurface(si: SurfaceInteraction, material: OpenPbrResolvedMaterial, ray
     var resolved = material;
     // The same entering/exiting convention used by SampleMaterial. Do not
     // modify the production material or add draws to its random stream.
-    resolved.inside = (cosine <= 0.0) & !material.thinWalled;
-    resolved.relativeIor = select(material.specularIor, 1.0 / material.specularIor, cosine > 0.0);
+    resolved.inside = !outside;
+    resolved.relativeIor = select(material.specularIor, 1.0 / material.specularIor, entering);
     let prepared = openpbr_prepare(si.tangent, resolved, -ray.d, oriented);
     let reflectance = mtFrameReflectance(prepared);
     mtFramePixels[mtFrameIndex].diffuseAlbedo = vec4f(reflectance.diffuse, 0.0);

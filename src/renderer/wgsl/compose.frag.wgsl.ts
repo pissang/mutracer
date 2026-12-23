@@ -231,7 +231,17 @@ output.color = vec4f(select(vec3f(0.0), encoded, alpha > 0.0), alpha);
 export const compositeDenoiseDisplayMain = createCompositeDenoiseDisplayMain();
 
 // Shared hit normalization; CPU readback retains its f32 reference path.
-export const hdrResolveWGSL = /* wgsl */ `
+// A solid backdrop is composited in display space. Remove only primary
+// misses from the sample sum before averaging the surface and filtering it.
+export const foregroundWGSL = /* wgsl */ `
+fn foreground_sum(rgb: vec3f, total: f32, hit: f32, sky: vec3f) -> vec3f {
+  if (hit >= total || all(sky == vec3f(0.0))) { return rgb; }
+  if (hit <= 0.0) { return vec3f(0.0); }
+  return max(rgb - (total - hit) * sky, vec3f(0.0));
+}
+`;
+
+export const hdrResolveWGSL = /* wgsl */ `${foregroundWGSL}
 fn hdr_resolve_component(color: f32, count: f32, hit: f32, minimum_count: f32, rgb: bool) -> f32 {
 if (count <= 0.0) {
 return 0.0;

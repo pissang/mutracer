@@ -390,6 +390,10 @@ fn coat_frame_normal(input: vec3f, face: vec3f, view: vec3f) -> vec3f {
   return ffInput;
 }
 ` : ''}
+// The back of an opaque two-sided sheet is another exterior interface.
+fn opaqueSheet(index: i32, transmission: f32, subsurface: f32) -> bool {
+  return transmission == 0.0 && subsurface == 0.0 && materialsBuffer[index].doubleSided > 0.5;
+}
 fn SampleMaterial(
   si: ptr<function, SurfaceInteraction>,
   ma: ptr<function, OpenPbrResolvedMaterial>,
@@ -593,9 +597,9 @@ function surfaceFrame(state: ReturnType<typeof queryState>, hasCoatNormals: bool
   var ndv: f32 = select(ndv2, ${ndv1}, useFaceN);
   var N: vec3f = select((*si).normal, (*si).faceNormal, useFaceN);
 
-  (*ma).inside = (ndv <= 0.0) & !(*ma).thinWalled;
-  // In or out
-  (*ma).relativeIor = select((*ma).specularIor, (1.0 / (*ma).specularIor), ndv > 0.0);
+  let sheet = opaqueSheet((*si).materialIndex, (*ma).transmissionWeight, (*ma).subsurfaceWeight);
+  (*ma).inside = (ndv <= 0.0) & !(*ma).thinWalled & !sheet;
+  (*ma).relativeIor = select((*ma).specularIor, 1.0 / (*ma).specularIor, (ndv > 0.0) | sheet);
   ${state.init('ffnormal', 'select(-N, N, ndv >= 0.0)', false, false)}
 ${hasCoatNormals ? /* wgsl */ `
   if ((*ma).coatNormalEnabled) {
@@ -604,8 +608,8 @@ ${hasCoatNormals ? /* wgsl */ `
     (*ma).geometricNormal = select(-${originalFace}, ${originalFace}, geometricView >= 0.0);
     ${ffnormal} = coat_frame_normal(originalNormal, ${originalFace}, view);
     (*ma).coatNormal = coat_frame_normal((*si).coatNormal, ${originalFace}, view);
-    (*ma).inside = (geometricView <= 0.0) & !(*ma).thinWalled;
-    (*ma).relativeIor = select((*ma).specularIor, 1.0 / (*ma).specularIor, (geometricView > 0.0) | (*ma).thinWalled);
+    (*ma).inside = (geometricView <= 0.0) & !(*ma).thinWalled & !sheet;
+    (*ma).relativeIor = select((*ma).specularIor, 1.0 / (*ma).specularIor, (geometricView > 0.0) | (*ma).thinWalled | sheet);
   }
 ` : ''}
 

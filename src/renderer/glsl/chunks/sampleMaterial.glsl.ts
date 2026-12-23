@@ -157,9 +157,11 @@ void SampleMaterial(inout SurfaceInteraction si, OpenPbrResolvedMaterial mat, in
   float ndv = useFaceN ? ndv1 : ndv2;
   vec3 normal = useFaceN ? si.faceNormal : si.normal;
 
-  mat.inside = ndv <= 0.0 && !mat.thinWalled;
-  // In or out
-  mat.relativeIor = ndv > 0.0 ? (1.0 / mat.specularIor) : mat.specularIor;
+  // Match the exterior IOR on both faces of an opaque two-sided sheet.
+  bool sheet = mat.transmissionWeight == 0.0 && mat.subsurfaceWeight == 0.0 &&
+    fetchMatData(si.materialIndex * MAT_DATA_SIZE + MAT_ROW_ALPHA).z > 0.5;
+  mat.inside = ndv <= 0.0 && !mat.thinWalled && !sheet;
+  mat.relativeIor = (ndv > 0.0 || sheet) ? (1.0 / mat.specularIor) : mat.specularIor;
   vec3 ffnormal = ndv >= 0.0 ? normal : -normal;
 #ifdef USE_COAT_NORMAL_FRAMES
   if (mat.coatNormalEnabled) {
@@ -168,8 +170,8 @@ void SampleMaterial(inout SurfaceInteraction si, OpenPbrResolvedMaterial mat, in
     mat.geometricNormal = geometricView >= 0.0 ? originalFace : -originalFace;
     ffnormal = coat_frame_normal(originalNormal, originalFace, view);
     mat.coatNormal = coat_frame_normal(si.coatNormal, originalFace, view);
-    mat.inside = geometricView <= 0.0 && !mat.thinWalled;
-    mat.relativeIor = (geometricView > 0.0 || mat.thinWalled) ? 1.0 / mat.specularIor : mat.specularIor;
+    mat.inside = geometricView <= 0.0 && !mat.thinWalled && !sheet;
+    mat.relativeIor = (geometricView > 0.0 || mat.thinWalled || sheet) ? 1.0 / mat.specularIor : mat.specularIor;
   }
 #endif
 

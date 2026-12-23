@@ -1,5 +1,5 @@
 // Native presentation reuses the Web display functions without changing Web code.
-import {composeDefine} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
+import {composeDefine, foregroundWGSL} from '../../src/renderer/wgsl/compose.frag.wgsl.js';
 export function nativeDisplayShader(): string {
   return `
 struct Params {
@@ -69,12 +69,17 @@ var<private> toneMappingParams: vec4f;
 var<private> colorGradingParams: vec4f;
 var<private> agxParams: vec2f;
 ${composeDefine}
+${foregroundWGSL}
 fn indexOf(uv: vec2i) -> u32 { return (params.size.y - 1u - u32(uv.y)) * params.size.x + u32(uv.x); }
 fn colorTexRegion() -> vec2u { return params.size; }
 fn load_colorTex(uv: vec2i, level: i32) -> vec4f {
   let i = indexOf(uv);
   var rgba = filtered[i] / params.samples;
   let coverage = albedos[i].a / params.originalSamples;
+  // Filtered previews already contain the coverage-weighted foreground.
+  if (params.scene.y == 0u) {
+    rgba = vec4f(foreground_sum(rgba.rgb, 1.0, coverage, params.background.rgb), rgba.a);
+  }
   if (coverage > 0.0) { rgba = vec4f(rgba.rgb / coverage, rgba.a); }
   return rgba;
 }

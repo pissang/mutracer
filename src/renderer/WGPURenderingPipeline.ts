@@ -244,23 +244,17 @@ query, getMemoryBytes: () => query ? query.resolveBuffer.size + query.resultBuff
     rayTraceOutputPass.getOutput(label);
   let bloomPass: WGPUBloomPass | undefined;
 
-  // Primary misses on a flat colour background are blank: they add the
-  // background radiance but no surface hit, and the normalized colour divides
-  // by hits only. Raw readback restores the per-sample average, as on WebGL.
-  // Fully blank pixels are already divided by the sample count.
   const rawOutputPass = scratch.get('rawOutputPass', () => new WGPUFullQuadPass('raw output', device, {
     textureWillBeRead: true,
     inputs: ['colorTex', 'coverageTex'],
     outputs: ['color'],
     uniforms: [{ label: 'flatBackgroundColor', type: 'vec4f', data: [0, 0, 0, 0] }],
-    fsDefine: hdrResolveWGSL,
     fsMain: /* wgsl */ `
 var color = load_colorTex(uv, 0);
-let coverage = clamp(load_coverageTex(uv, 0).a, 0.0, 1.0);
-color = vec4f(
-  hdr_flat_component(color.r, coverage, flatBackgroundColor.a > 0.5, true),
-  hdr_flat_component(color.g, coverage, flatBackgroundColor.a > 0.5, true),
-  hdr_flat_component(color.b, coverage, flatBackgroundColor.a > 0.5, true), color.a);
+if (flatBackgroundColor.a > 0.5 && color.a > 0.0) {
+  let coverage = clamp(load_coverageTex(uv, 0).a, 0.0, 1.0);
+  color = vec4f(mix(flatBackgroundColor.rgb, color.rgb, coverage), color.a);
+}
 output.color = color;
 `
   }));
@@ -578,7 +572,8 @@ output.color = color;
     const caustic = temporal ? undefined : buffers.caustic;
     const pass = scratch.get('OIDN HDR color', () => new WGPUComputePass('OIDN HDR color', device, {
       inputs: ['resolved', 'raw', 'albedo', 'normal', 'caustic'], outputs: ['color'],
-      uniforms: [...auxiliaryPassUniforms, {label: 'useCaustic', type: 'f32', data: 0}],
+      uniforms: [...auxiliaryPassUniforms, {label: 'useCaustic', type: 'f32', data: 0},
+        {label: 'sky', type: 'vec4f', data: [0, 0, 0, 0]}],
       csDefine: hdrResolveWGSL + oidnHighlightWGSL + `
 fn resolveOIDNColor(at: vec2i) -> vec4f {
   let resolved = textureLoad(in_resolved, at, 0);
@@ -590,8 +585,7 @@ fn resolveOIDNColor(at: vec2i) -> vec4f {
   let total = in_normal[index].a;
   let hit = in_albedo[index].a;
   if (total <= 0.0) { return vec4f(0.0); }
-  var rgb = vec3f(hdr_resolve_component(color.r,total,hit,1.0,true),
-    hdr_resolve_component(color.g,total,hit,1.0,true), hdr_resolve_component(color.b,total,hit,1.0,true));
+  var rgb = foreground_sum(color.rgb, total, hit, sky.rgb) / select(total, hit, hit > 0.0);
   if (useCaustic > 0.0) {
     let photons = in_caustic[index];
     rgb += photons.rgb / max(photons.a, 1.0);
@@ -619,6 +613,7 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
     pass.setOutputParams({color: {channels: 4}}); pass.setSize(renderWidth, renderHeight);
     pass.setUniform('imageSize', [renderWidth, renderHeight]);
     pass.setUniform('useCaustic', +!!caustic);
+    pass.setUniform('sky', temporal ? [0, 0, 0, 0] : resolvedFlatBackground);
     // A temporal frame can compose while a render's denoise still reads its own input.
     const output = scratch.get(temporal ? 'Temporal OIDN HDR color buffer' : 'OIDN HDR color buffer', () => new WGPUScratchBuffer(device)).get(renderWidth * renderHeight * 16, true);
     const encoder = device.createCommandEncoder({label: 'Guard OIDN HDR highlights'});
@@ -661,7 +656,6 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
     }
     composePass.setUniform('useTemporalCoverage', Number(denoiseValid && denoisedHDR && temporalCoverageOutput));
     composePass.setUniform('flatBackgroundColor', resolvedFlatBackground);
-    rawOutputPass.setUniform('flatBackgroundColor', resolvedFlatBackground);
     const aovKind = displayAovKind(output);
     if (aovKind && sampleCount === 0) {
       if (!execution?.aovs?.includes(aovKind)) throw new Error(`AOV ${aovKind} is not enabled`);
@@ -677,7 +671,7 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
       denoisedTexture
     );
     if (resolve) {
-      rayTraceOutputPass.setSampleCount(sampleCount);
+      rayTraceOutputPass.setSampleCount(sampleCount, resolvedFlatBackground);
       rayTraceOutputPass.createPass(encoder, sampledOutput ?? rayTracePass.getOutputBuffer(), resolvedHasShadowCatcher);
     }
 
@@ -1284,8 +1278,10 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     const bytes = input.width * input.height * 16;
     for (const key of ['color', 'albedo', 'normal'] as const) encoder.copyBufferToBuffer(input[key], 0, buffers[key], 0, bytes);
     encoder.clearBuffer(buffers.shadowCatcher);
-    finishParityInput(encoder, buffers, input.samples, false);
-    drawPostProcess(device.createCommandEncoder(), false, true);
+    // Temporal samples are already foreground-only at mixed edges.
+    resolvedFlatBackground = pendingFlatBackground.slice();
+    finishParityInput(encoder, buffers, input.samples, false, true);
+    drawPostProcess(device.createCommandEncoder());
     if (sceneLinear) {
       return {color: guardedOIDNInput(true),
         albedo: copyGuide('Temporal composed albedo', composePass.getOutput('denoiseAlbedo'), true),
@@ -1616,11 +1612,11 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     return sampledOutput = rayTracePass.getOutputBuffer();
   }
 
-  function finishParityInput(encoder: GPUCommandEncoder, buffers: ReturnType<typeof prepareParityInput>, samples: number, catcher: boolean) {
+  function finishParityInput(encoder: GPUCommandEncoder, buffers: ReturnType<typeof prepareParityInput>, samples: number, catcher: boolean, foreground = false) {
     sampleCount = resolvedSamples = samples;
     resolvedHasShadowCatcher = catcher;
     isFirstFrame = false; postProcessPending = false; bloomSamples = 0;
-    rayTraceOutputPass.setSampleCount(sampleCount);
+    rayTraceOutputPass.setSampleCount(sampleCount, foreground ? undefined : resolvedFlatBackground);
     rayTraceOutputPass.setSampleTileGrid(1, 1);
     rayTraceOutputPass.createPass(encoder, buffers, resolvedHasShadowCatcher);
     device.queue.submit([encoder.finish()]);
