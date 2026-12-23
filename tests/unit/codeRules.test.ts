@@ -186,7 +186,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/api/render_loop.rs': 905,
     'src/renderer/openPbrEnergyLut.ts': 937,
     'native/host/src/scene_api/encoder.rs': 929,
-    'native/host/src/commit_plan.rs': 817,
+    'native/host/src/commit_plan.rs': 809,
     'src/renderer/bvhAccel.ts': 892,
     'native/host/src/scene_api/gltf/decode.rs': 868,
     'src/renderer/materialGraph/state.ts': 849,

@@ -34,8 +34,9 @@ ID and its revision, and keeps linear view depth beside the key. On the CPU,
 `StationarySurfaces` assigns a mesh a new token whenever its transform, geometry
 or geometry version changes, so the token also identifies the mesh. A mesh that
 moves and returns to its old pose starts a new history instead of reconnecting
-to the old one. WebGPU tracks one interval per instance batch. A change to
-the count, transform or color arrays or their revisions ends that interval.
+to the old one. WebGPU and Native track one interval per instance batch.
+WebGPU checks the count, array identities and revisions. Native compares the
+count and the transform and color data, matching meshes by ID across repacks.
 Moving and hidden meshes have no token. A pixel also loses its token when a
 moving mesh lies within two pixels, which keeps antialiased silhouettes out
 of the window.
@@ -45,7 +46,7 @@ matrices. The projection uses linear depth instead of clip-space Z to avoid
 quantization at distance, and it supports camera motion. The usual test matches
 the key and accepts depth within 1.5% of the projected depth.
 
-For perspective HDR on WebGPU, depth discontinuities reject taps when estimated
+For perspective HDR on WebGPU and Native, depth discontinuities reject taps when estimated
 foreground and background motion differ by more than half a pixel. Opposing
 depth steps distinguish broken silhouettes from straight edges. On broken
 silhouettes, motion follows the center surface, or a nearby stationary

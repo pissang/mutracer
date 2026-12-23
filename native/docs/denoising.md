@@ -211,9 +211,13 @@ At 720p, 0.75 adds eight frames of latency and about 690 MB of estimated GPU mem
 Call `estimate_scene` on the resolved options with the material and mesh counts
 to check what fits your budget.
 
-The extra window follows camera motion on stationary surfaces. Moving
-meshes, instances and pixels within two pixels of moving silhouettes keep
-the short post result. A display settings change breaks history. Gradual
+The extra window follows camera motion on stationary surfaces, including
+unchanged instances. Changing the instance count, transforms or colors
+restarts this history for the whole batch. Moving meshes and pixels within
+two pixels of moving silhouettes keep the short post result. In perspective
+views, [fine edges use less history at higher sample counts](../../docs/temporal-denoising.md#strength).
+
+A display settings change breaks history. Gradual
 changes to directional lights, untextured rectangles and spots without
 IES profiles can retain history. Other light types can interrupt reuse
 on every lighting edit. Moving reflections and shadows on stationary

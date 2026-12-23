@@ -3,9 +3,9 @@ import type {NormalizedTemporalOptions} from '../temporal/options.js';
 import type {TemporalAdaptiveF2GPU} from './WGPUTemporalAdaptiveF2.js';
 import {mat4} from '../math.js';
 import type {Scene} from '../scene/Scene.js';
-import {edgeHistoryWeight, LightPath, StationarySurfaces, stabilityCamera, stabilitySlots, tapBytes} from '../temporal/stability.js';
+import {LightPath, StationarySurfaces, stabilityCamera, stabilitySlots, tapBytes} from '../temporal/stability.js';
 import {horizontalF2, verticalF2} from './temporalF2.js';
-import {createCaptureStability, createGatherStability, resolveStability} from './temporalStabilityShader.js';
+import {createCaptureStability, gatherStability, resolveStability} from './temporalStabilityShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
 
@@ -34,7 +34,7 @@ export class TemporalStabilityGPU {
     // Avoid generating or compiling the experimental shaders on the regular path.
     const adaptive = highFrequencyRetention === 'adaptive' ? (await import('./WGPUTemporalAdaptiveF2.js')).TemporalAdaptiveF2GPU : undefined;
     return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', createCaptureStability(!!highFrequencyRetention)),
-      await compile('Static surface reconstruction', createGatherStability(true)), await compile('Static detail resolve', resolveStability),
+      await compile('Static surface reconstruction', gatherStability), await compile('Static detail resolve', resolveStability),
       highFrequencyRetention === 'fixed' ? [await compile('F2 vertical', verticalF2), await compile('F2 horizontal', horizontalF2)] : undefined,
       await adaptive?.create(history, scratch));
   }
@@ -101,8 +101,8 @@ export class TemporalStabilityGPU {
       values.set(mat4.mul(new Float64Array(16), source.matrix, center.inverse), offset);
       const confidence = this.lights.weight(frame, j);
       const stationary = source.matrix.every((v, k) => v === center.matrix[k]);
-      // Tap zero is the output frame. Only neighbors use strength as a vote.
-      const weight = j === frame ? edgeHistoryWeight(frames.get(frame).samples) : strength;
+      // The center tap carries the output frame sample count.
+      const weight = j === frame ? frames.get(frame).samples : strength;
       values.set([j % slots, Number(source.perspective) + (stationary ? 2 : 0), weight, .96 * (1 - confidence ** 2)], offset + 16);
     };
     add(frame);

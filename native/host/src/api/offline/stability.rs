@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     Result,
-    layout::{batch, header as h, mesh},
+    layout::{header as h, mesh},
 };
 use glam::{DMat4, DVec4, Mat4};
 
@@ -34,6 +34,7 @@ impl Camera {
 }
 
 struct Pose {
+    index: usize,
     geometry: usize,
     transform: [u32; 16],
     token: u32,
@@ -50,14 +51,11 @@ impl Surfaces {
         let u = |i| word(&scene, i);
         let mut rows = Vec::new();
         let ids = u(h::MESH_AOV_IDS);
-        let batches = u(h::BATCH_OFFSET);
         let mut same = BTreeMap::new();
         let mut poses = BTreeMap::new();
         for i in 0..u(h::MESH_COUNT) {
             let at = u(h::MESH_OFFSET) + i * mesh::WORDS;
-            if u(at + mesh::FLAGS) & 1 != 0
-                || batches != 0 && u(batches + i * batch::WORDS + batch::COUNT) != u32::MAX as usize
-            {
+            if u(at + mesh::FLAGS) & 1 != 0 {
                 continue;
             }
             let id = if ids == 0 { i } else { u(ids + i) } as u32;
@@ -65,15 +63,16 @@ impl Surfaces {
             let transform = std::array::from_fn(|k| u(at + mesh::TRANSFORM + k) as u32);
             let old = self.poses.get(&id);
             let moved = old.is_some_and(|pose| {
+                let prev = self.previous.as_ref().unwrap();
                 pose.geometry != geometry
                     || pose.transform != transform
-                    || !*same.entry(geometry).or_insert_with(|| {
-                        let prev = self.previous.as_ref().unwrap();
-                        Arc::ptr_eq(prev, &scene)
-                            || crate::commit_plan::geometry_unchanged_payload(
-                                prev, &scene, geometry,
-                            ) == Some(true)
-                    })
+                    || !Arc::ptr_eq(prev, &scene)
+                        && (!crate::commit_plan::batch_unchanged_payload(
+                            prev, pose.index, &scene, i,
+                        ) || !*same.entry(geometry).or_insert_with(|| {
+                            crate::commit_plan::geometry_unchanged_payload(prev, &scene, geometry)
+                                == Some(true)
+                        }))
             });
             let token = match old {
                 Some(pose) if !moved => pose.token,
@@ -85,6 +84,7 @@ impl Surfaces {
             poses.insert(
                 id,
                 Pose {
+                    index: i,
                     geometry,
                     transform,
                     token,
@@ -164,7 +164,12 @@ impl Passes {
                     } else {
                         0.
                     },
-                strength as f32,
+                // The center tap carries the output frame sample count.
+                if j == i {
+                    frames[&i].samples as f32
+                } else {
+                    strength as f32
+                },
                 (0.96 * (1. - lights.weight(i, j, false).powi(2))) as f32,
             ]);
             taps.push(tap);

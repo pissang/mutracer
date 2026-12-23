@@ -1413,6 +1413,44 @@ fn stationary_intervals_exclude_motion_and_geometry_edits() {
 }
 
 #[test]
+fn stationary_batch_tracks_payloads_across_repacking() {
+    use crate::layout::{batch, header as h};
+    let scene = |padding: usize, x: f32, red: f32, count: u32| {
+        let mut w = bytemuck::cast_slice::<u8, u32>(&lighting_scene(1.)).to_vec();
+        let at = w.len() + padding;
+        let transforms = at + 2 * batch::WORDS;
+        w.resize(transforms, 0);
+        w[h::BATCH_OFFSET] = at as u32;
+        w[at + batch::WORDS + batch::COUNT] = u32::MAX;
+        w[at + batch::COUNT] = count;
+        if count > 0 {
+            w[at + batch::TRANSFORMS] = transforms as u32;
+            let mut matrix = glam::Mat4::IDENTITY.to_cols_array();
+            matrix[12] = x;
+            w.extend(matrix.map(f32::to_bits));
+            w[at + batch::COLORS] = w.len() as u32;
+            w.extend([red, 1., 1.].map(f32::to_bits));
+        }
+        w[h::LENGTH] = w.len() as u32;
+        Arc::new(bytemuck::cast_slice(&w).to_vec())
+    };
+    let mut surfaces = stability::Surfaces::default();
+    let first = surfaces.capture(scene(0, 0., 1., 1));
+    assert_eq!(first.len(), 2);
+    assert_eq!(surfaces.capture(scene(3, 0., 1., 1)), first);
+    for edit in [
+        scene(0, 1., 1., 1),
+        scene(0, 1., 0., 1),
+        scene(0, 1., 0., 0),
+    ] {
+        assert_eq!(surfaces.capture(edit.clone()), first[1..]);
+        let settled = surfaces.capture(edit);
+        assert_ne!(settled[0], first[0]);
+        assert_eq!(settled[1], first[1]);
+    }
+}
+
+#[test]
 #[ignore = "requires a real GPU"]
 fn offline_stability_uses_shared_schedule_and_isolates_flash() {
     use crate::api::{RenderSettings, RenderSize};

@@ -143,14 +143,6 @@ export function stabilityCamera(projection: ArrayLike<number>, view: Float32Arra
   return {matrix, inverse, perspective: projection[11] !== 0};
 }
 
-// Keep a quarter of the history through 32–64 spp. At 64 spp a full
-// cutoff still increased both edge error and temporal variation.
-export function edgeHistoryWeight(samples: number) {
-  const stops = Math.log2(samples / 4);
-  const fade = stops <= 3 ? stops : Math.max(3, stops - 1);
-  return Math.max(0, Math.min(1, 1 - .25 * fade));
-}
-
 export const stabilitySlots = (radius: number) => radius * 2 + 1;
 export const tapBytes = 80; // reprojection matrix and four scalar parameters
 // The other four F2 planes borrow dead post scratch. These three survive

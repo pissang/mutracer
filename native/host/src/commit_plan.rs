@@ -450,6 +450,27 @@ fn mesh_id(w: &Words, index: usize) -> usize {
     if ids == 0 { index } else { w.u(ids + index) }
 }
 
+// Mesh IDs survive reordering. Compare the corresponding batch records and
+// their payloads even if scene packing moved the tables.
+fn batch_unchanged(a: &Words, oi: usize, b: &Words, ni: usize) -> Option<bool> {
+    let batch = |w: &Words, i| {
+        let base = w.u(h::BATCH_OFFSET);
+        let at = base + i * bt::WORDS;
+        (base != 0 && w.u(at + bt::COUNT) != u32::MAX as usize).then_some(at)
+    };
+    let (old, new) = (batch(a, oi), batch(b, ni));
+    let (Some(x), Some(y)) = (old, new) else {
+        return Some(old == new);
+    };
+    let count = b.u(y + bt::COUNT);
+    let same = |field, size| same_span(a, a.u(x + field), b, b.u(y + field), count * size);
+    Some(a.u(x + bt::COUNT) == count && same(bt::TRANSFORMS, 16)? && same(bt::COLORS, 3)?)
+}
+
+pub(crate) fn batch_unchanged_payload(a: &[u8], oi: usize, b: &[u8], ni: usize) -> bool {
+    batch_unchanged(&Words(a), oi, &Words(b), ni) == Some(true)
+}
+
 /// Membership-only changes retain every surviving mesh byte-for-byte. New
 /// meshes may only refer to already resident geometry and material records.
 fn membership_step(a: &Words, b: &Words) -> Option<Step> {
@@ -484,37 +505,8 @@ fn membership_step(a: &Words, b: &Words) -> Option<Step> {
         )? {
             return None;
         }
-        let (ab, bb) = (a.u(h::BATCH_OFFSET), b.u(h::BATCH_OFFSET));
-        if ab == 0 && bb != 0 {
-            if b.u(bb + ni * bt::WORDS + bt::COUNT) != u32::MAX as usize {
-                return None;
-            }
-        } else if ab != 0 && bb == 0 {
-            if a.u(ab + oi * bt::WORDS + bt::COUNT) != u32::MAX as usize {
-                return None;
-            }
-        } else if ab != 0 {
-            let (ab, bb) = (ab + oi * bt::WORDS, bb + ni * bt::WORDS);
-            let count = b.u(bb + bt::COUNT);
-            if a.u(ab + bt::COUNT) != count
-                || (0..bt::WORDS).any(|k| {
-                    !matches!(k, bt::TRANSFORMS | bt::COLORS) && a.u(ab + k) != b.u(bb + k)
-                })
-            {
-                return None;
-            }
-            if count != u32::MAX as usize {
-                if !same_span(
-                    a,
-                    a.u(ab + bt::TRANSFORMS),
-                    b,
-                    b.u(bb + bt::TRANSFORMS),
-                    count * 16,
-                )? || !same_span(a, a.u(ab + bt::COLORS), b, b.u(bb + bt::COLORS), count * 3)?
-                {
-                    return None;
-                }
-            }
+        if !batch_unchanged(a, oi, b, ni)? {
+            return None;
         }
     }
     if appended_geometry {

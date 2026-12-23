@@ -56,8 +56,18 @@ ${preserveCodes ? captureF2 : storeColor}  textureStore(keys,at,vec4u(token,id.z
 
 export const captureStability = createCaptureStability();
 
-export const createGatherStability = (reconstructEdges = false) => /* wgsl */ `
-const reconstructEdges = ${reconstructEdges};
+export const stabilityEdgeWeight = /* wgsl */ `
+// Keep a quarter of the history through 32–64 spp. At 64 spp a full
+// cutoff still increased both edge error and temporal variation.
+fn edgeHistoryWeight(samples: f32) -> f32 {
+  let stops = log2(max(samples / 4., 1.));
+  let fade = select(max(3., stops - 1.), stops, stops <= 3.);
+  return max(0., 1. - .25 * fade);
+}
+`;
+
+export const gatherStability = /* wgsl */ `
+${stabilityEdgeWeight}
 const depthTolerance = .015;
 const edgeTolerance = 2.*depthTolerance;
 struct Params { size: vec2u, count: u32, perspective: u32 }
@@ -146,7 +156,7 @@ fn curvature(uv: vec2f, slot: i32, rgb: vec3f, step: vec2f) -> vec3f {
   var near = 1./depth;
   var far = near;
   var slope = vec2f(0);
-  if (reconstructEdges && p.perspective == 1u) {
+  if (p.perspective == 1u) {
     for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
       let q = clamp(at+vec2i(x,y),vec2i(0),vec2i(p.size)-1);
       // The interpolation correction reaches beyond the bilinear footprint.
@@ -171,7 +181,7 @@ fn curvature(uv: vec2f, slot: i32, rgb: vec3f, step: vec2f) -> vec3f {
   // range. Opposing steps cancel on thin features and broken silhouettes.
   let discontinuity = far < (1.-edgeTolerance)*near;
   let edge = discontinuity && length(slope) < 2.6*(near-far);
-  let amount = select(1.,taps[0].strength,edge);
+  let amount = select(1.,edgeHistoryWeight(taps[0].strength),edge);
   if (amount == 0. || anchor.x == 0xffffffffu || (!edge && key.x == 0xffffffffu)) { return; }
   // In compressed HDR, a mixed pixel can vary by much more than the
   // fixed residual limit. Keep the current sample inside its clip box.
@@ -256,8 +266,6 @@ fn curvature(uv: vec2f, slot: i32, rgb: vec3f, step: vec2f) -> vec3f {
   result[i] = vec4f(mix(center,guide,amount),bitcast<f32>(pack2x16float(vec2f(detail,stable))));
 }
 `;
-
-export const gatherStability = createGatherStability();
 
 export const createResolveStability = (native = false) => /* wgsl */ `
 struct Params { size: vec2u, count: u32, perspective: u32${native ? ", flat: u32" : ""} }
