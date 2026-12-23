@@ -138,6 +138,15 @@ impl TemporalDenoiser {
                         f.samples,
                     );
                     let composed = p.alloc("Display-linear temporal OIDN", p.bytes);
+                    self.meter.apply(
+                        &p.gpu,
+                        &mut f.display,
+                        p.size,
+                        &preview,
+                        1,
+                        Some((f.epoch, f.frame)),
+                        None,
+                    )?;
                     display.compose_oidn_output(
                         &f.display.composition(),
                         &preview,

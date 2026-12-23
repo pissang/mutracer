@@ -99,3 +99,18 @@ fn image_and_sequence_limits_are_checked() {
     assert_eq!(frame_count(1., 24).unwrap(), 24);
     assert_eq!(frame_count(0.1, 24).unwrap(), 3);
 }
+
+#[test]
+fn auto_exposure_uses_shot_time_and_validates_limits() {
+    let display: Display = serde_json::from_str(
+        r#"{"autoExposure":{"maxEV":2,"metering":"focus","focusPoint":[0.2,0.5]}}"#,
+    )
+    .unwrap();
+    display.check(2., "/output/display").unwrap();
+    let o = display.at(1.25).auto_exposure.unwrap();
+    assert_eq!(o.time, Some(1.25));
+    assert_eq!(o.max_ev, 2.);
+    assert_eq!(o.focus_point, [0.2, 0.5]);
+    let invalid: Display = serde_json::from_str(r#"{"autoExposure":{"minEV":8}}"#).unwrap();
+    assert!(invalid.check(2., "/output/display").is_err());
+}

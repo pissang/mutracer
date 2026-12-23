@@ -225,6 +225,8 @@ export interface RenderPasses {
   /** Apply display-only passes to the last composed image; absent on WebGL. */
   applyPostProcesses?(passes: readonly PostProcess[], render: Render, options?: readonly import('../Display.js').PostProcessOptions[], crop?: OutputCrop): void;
   getAovTexture?(kind: 'diffuseColor' | 'specularColor' | 'depth'): GPUTexture | undefined;
+  getMeterTexture?(): GPUTexture | undefined;
+  readMeterGrid?(size: number): {width:number; height:number; data: Float32Array};
   getOutputTexture?(kind: 'hdr' | 'display'): GPUTexture | undefined;
   /** Configure deterministic headless batches used by offline frame export. */
   setOfflineRenderOptions(options: {

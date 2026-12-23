@@ -104,7 +104,7 @@ export function createEasuPassImpl(options: EasuTuning = {}, separate = false, s
       // tabulated once per display setting.
       const display = render._engine.display, extended = output.format === 'rgba16float';
       const {toneMappingMode, agxParams} = toneUniforms(display);
-      const tone = [toneMappingMode, extended ? 16 : 1, display.toneMappingExposure, extended ? 1 : 0];
+      const tone = [toneMappingMode, extended ? 16 : 1, display.actualExposure, extended ? 1 : 0];
       const grading = [display.contrast, display.saturation, display.temperature, display.tint];
       const toneKey = [...tone, ...grading, ...agxParams].join(',');
       state.tone ??= device.createTexture({label:'EASU tone table',size:[TONE_LUT_SIZE,2],format:'rgba32float',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT});

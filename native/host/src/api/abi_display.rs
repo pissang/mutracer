@@ -151,6 +151,7 @@ pub unsafe extern "C" fn mt_display_set_settings(
         display_of(handle)?.update_settings(|current| {
             settings.aov = current.aov;
             settings.agx_contrast = current.agx_contrast;
+            settings.auto_exposure = current.auto_exposure;
             *current = settings;
         })
     })
@@ -161,7 +162,9 @@ pub unsafe extern "C" fn mt_display_reset_settings(
     error_out: *mut c_char,
     capacity: usize,
 ) -> i32 {
-    call(error_out, capacity, || display_of(handle)?.set_settings(DisplaySettings::default()))
+    call(error_out, capacity, || {
+        display_of(handle)?.set_settings(DisplaySettings::default())
+    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_display_get_settings(
@@ -287,7 +290,10 @@ fn concurrent_display_settings_preserve_independent_fields() {
         unsafe { mt_engine_display(engine, &mut display, null_mut(), 0) },
         0
     );
-    assert_eq!(unsafe { mt_display_set_size(display, 64, 48, null_mut(), 0) }, 0);
+    assert_eq!(
+        unsafe { mt_display_set_size(display, 64, 48, null_mut(), 0) },
+        0
+    );
     for i in 1..=64 {
         let value = 1. + i as f32 / 128.;
         let expected = DisplaySettings {
@@ -326,8 +332,112 @@ fn concurrent_display_settings_preserve_independent_fields() {
         assert_eq!(display_of(display).unwrap().settings(), expected);
     }
     let size = display_of(display).unwrap().size();
-    assert_eq!(unsafe { mt_display_reset_settings(display, null_mut(), 0) }, 0);
-    assert_eq!(display_of(display).unwrap().settings(), DisplaySettings::default());
+    assert_eq!(
+        unsafe { mt_display_reset_settings(display, null_mut(), 0) },
+        0
+    );
+    assert_eq!(
+        display_of(display).unwrap().settings(),
+        DisplaySettings::default()
+    );
     assert_eq!(display_of(display).unwrap().size(), size);
     assert_eq!(unsafe { mt_engine_destroy(engine, null_mut(), 0) }, 0);
+}
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MtAutoExposure {
+    struct_size: u32,
+    metering: u32,
+    focus_point: [f32; 2],
+    compensation: f32,
+    min_ev: f32,
+    max_ev: f32,
+    speed_up: f32,
+    speed_down: f32,
+    highlight_protection: f32,
+    locked: u32,
+    timeline: u32,
+    time: f64,
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_auto_exposure_default(output: *mut MtAutoExposure) -> i32 {
+    if output.is_null() {
+        return Status::InvalidArgument as i32;
+    }
+    let o = AutoExposure::default();
+    unsafe {
+        output.write(MtAutoExposure {
+            struct_size: std::mem::size_of::<MtAutoExposure>() as u32,
+            metering: o.metering as u32,
+            focus_point: o.focus_point,
+            compensation: o.compensation,
+            min_ev: o.min_ev,
+            max_ev: o.max_ev,
+            speed_up: o.speed_up,
+            speed_down: o.speed_down,
+            highlight_protection: o.highlight_protection,
+            locked: o.locked as u32,
+            timeline: 0,
+            time: 0.,
+        })
+    };
+    0
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_display_set_auto_exposure(
+    handle: u64,
+    options: *const MtAutoExposure,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || {
+        let value = if options.is_null() {
+            None
+        } else {
+            let o = unsafe { record(options)? };
+            if o.timeline > 1 || o.locked > 1 {
+                return Err(invalid("Invalid automatic exposure flags"));
+            }
+            Some(AutoExposure {
+                metering: match o.metering {
+                    0 => Metering::Average,
+                    1 => Metering::CenterWeighted,
+                    2 => Metering::Focus,
+                    _ => return Err(invalid("Unknown metering mode")),
+                },
+                focus_point: o.focus_point,
+                compensation: o.compensation,
+                min_ev: o.min_ev,
+                max_ev: o.max_ev,
+                speed_up: o.speed_up,
+                speed_down: o.speed_down,
+                highlight_protection: o.highlight_protection,
+                locked: o.locked != 0,
+                time: (o.timeline != 0).then_some(o.time),
+            })
+        };
+        display_of(handle)?.update_settings(|current| current.auto_exposure = value)
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_display_get_actual_exposure(
+    handle: u64,
+    output: *mut f32,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || unsafe {
+        write_required(output, display_of(handle)?.actual_exposure())
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn mt_display_reset_exposure(
+    handle: u64,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || {
+        display_of(handle)?.reset_exposure();
+        Ok(())
+    })
 }

@@ -1,9 +1,9 @@
 import type Display from '../Display.js';
-import type { DisplaySettings } from '../Display.js';
+import type { DisplayFields } from '../Display.js';
 import type { RenderTarget } from '../renderer/renderPipeline.js';
 import type { ToneMappingParams } from '../renderer/RenderingPipeline.js';
 
-type Descriptor<K extends keyof DisplaySettings> = {
+type Descriptor<K extends keyof DisplayFields> = {
   key: K; default: Display[K]; kind: 'display'; backends: readonly ('webgpu' | 'webgl')[];
   group: 'toneMapping' | 'bloom' | 'hdr' | 'channel' | 'catcher' | 'aov'; parameter: string;
 };
@@ -28,9 +28,9 @@ export const displaySchema = {
   channel: {key: 'channel', default: 'final', kind: 'display', backends: both, group: 'channel', parameter: 'channel'},
   shadowCatcherColor: {key: 'shadowCatcherColor', default: [0, 0, 0], kind: 'display', backends: both, group: 'catcher', parameter: 'color'},
   shadowCatcherAlpha: {key: 'shadowCatcherAlpha', default: 1, kind: 'display', backends: both, group: 'catcher', parameter: 'alpha'},
-} satisfies {[K in keyof DisplaySettings]-?: Descriptor<K>};
+} satisfies {[K in keyof DisplayFields]-?: Descriptor<K>};
 const fields = Object.values(displaySchema);
-export function displaySettingsKey(display: Display) { return JSON.stringify(fields.map(field => display[field.key])); }
+export function displaySettingsKey(display: Display) { return JSON.stringify([display.autoExposure,display.actualExposure,...fields.map(field => display[field.key])]); }
 const filterFields = fields.filter(field => field.group !== 'channel' && field.group !== 'aov');
 export function displayFilterSettingsKey(display: Display) { return JSON.stringify(filterFields.map(field => display[field.key])); }
 export function applyDisplaySettings(display: Display, target: RenderTarget) {
@@ -38,7 +38,7 @@ export function applyDisplaySettings(display: Display, target: RenderTarget) {
   for (const field of fields) {
     let values = groups.get(field.group);
     if (!values) groups.set(field.group, values = {});
-    values[field.parameter] = display[field.key];
+    values[field.parameter] = field.key === 'toneMappingExposure' ? display.actualExposure : display[field.key];
   }
   target.setToneMappingParams(groups.get('toneMapping') as unknown as ToneMappingParams);
   target.setBloomParams(groups.get('bloom') as {intensity: number; threshold: number; radius: number});

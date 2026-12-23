@@ -1,3 +1,4 @@
+import {exposureOptions, meterCPU, meterGPU, type AutoExposureOptions} from './renderer/exposure.js';
 import {displayAovKind, validateAovDisplay, type AovIdComponent} from './renderer/aovDisplay.js';
 export type {AovIdComponent} from './renderer/aovDisplay.js';
 import {createCanvas} from './util/canvas.js';
@@ -16,7 +17,10 @@ export interface BlobOptions {
   /** Encoder quality in 0–1. Default undefined uses the browser default. */ quality?: number;
 }
 /** Optional shared display settings; defaults match Display. */
-export interface DisplaySettings {
+export interface DisplaySettings extends DisplayFields {
+  /** Automatic exposure relative to toneMappingExposure. Default undefined (off). */ autoExposure?: AutoExposureOptions;
+}
+export interface DisplayFields {
   /** SDR transform. Default agx, approximating Blender’s AgX sRGB view. */ toneMapping?: ToneMapping;
   /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast?: number;
   /** Linear exposure multiplier. Default 1. */ toneMappingExposure?: number;
@@ -60,6 +64,66 @@ export default class Display {
   /** SDR transform. Default agx, approximating Blender’s AgX sRGB view. */ toneMapping: ToneMapping = 'agx';
   /** AgX contrast around 18% gray with automatic saturation compensation. Clamped to 0.5–2. Default 1 (Base). */ agxContrast = 1;
   /** Linear exposure multiplier. Default 1. */ toneMappingExposure = 1;
+  private _auto?: AutoExposureOptions;
+  private _ev?: number;
+  private _time?: number;
+  private _pending?: Promise<number>;
+  private _offline = false;
+
+  /** @internal Apply the offset associated with a delayed image. */
+  _frameExposure(ev: number) {
+    this._ev=ev;
+    this._offline=true;
+    this._pending=undefined;
+  }
+  /** Automatic exposure. Default undefined (off). Assign {} for center weighting. */
+  get autoExposure() { return this._auto; }
+  set autoExposure(value: AutoExposureOptions | undefined) {
+    if (value) exposureOptions(value);
+    this._auto=value;
+    if (!value) this.resetExposure();
+  }
+  /** Current linear multiplier including the automatic offset. */
+  get actualExposure() { return this.toneMappingExposure * 2 ** (this._ev ?? 0); }
+  /** Initialize from the next complete frame after a cut. Resumes wall-clock adaptation. */
+  resetExposure() {
+    this._pending=undefined;
+    this._time=this._ev=undefined;
+    this._offline=false;
+  }
+  /** Meter before presenting or exporting an offline frame. Pass its timeline time in seconds. A rewind resets adaptation. */
+  async updateExposure(frame: Render, time: number): Promise<number> {
+    if (!Number.isFinite(time)) throw new RangeError('Expected finite frame time.');
+    if (!this._auto) return this.actualExposure;
+    if (!this._offline || time < (this._time ?? time)) this.resetExposure();
+    this._offline=true;
+    if (this._pending) await this._pending;
+    return this._meter(frame,time);
+  }
+  private async _meter(render: Render, time: number) {
+    if (render._engine!==this.engine) throw new Error('Render belongs to another engine.');
+    if (!this._auto || !render._output?.presentationComplete) return this.actualExposure;
+    const o=exposureOptions(this._auto);
+    const previous=time<(this._time??time)?undefined:this._ev, dt=Math.max(0,time-(this._time??time));
+    this._time=time;
+    if (previous!==undefined && o.locked) return this.actualExposure;
+    const target=render._output;
+    target.activate();
+    const focus=o.focus && render.aovs.includes('depth') && render.aovSamplesRendered>0;
+    const distance=this.engine._inputs.value?.focusDistance;
+    const image=target.getMeterTexture?.();
+    const {width,height}=target.getMemory();
+    const reading=image && this.engine.device
+      ? meterGPU(this.engine.device,image,width,height,o,previous,dt,focus?render.getAovTexture('depth'):undefined,distance)
+      : Promise.all([(!focus && target.readMeterGrid?.(64)) || render.readPixels('hdr'),focus?render.readPixels('depth'):undefined])
+        .then(([hdr,depth])=>meterCPU(hdr,o,previous,dt,depth?.width===hdr.width && depth.height===hdr.height?depth.data:undefined,distance));
+    const task=reading.then(ev=>{
+      if (this._pending===task) this._ev=ev;
+      return this.actualExposure;
+    });
+    this._pending=task;
+    try { return await task; } finally { if (this._pending===task) this._pending=undefined; }
+  }
   /** Contrast multiplier. Default 1. */ contrast = 1;
   /** Saturation multiplier. Default 1. */ saturation = 1;
   /** White balance temperature shift in -1–1. Default 0. */ temperature = 0;
@@ -78,17 +142,25 @@ export default class Display {
   /** Shadow-catcher opacity multiplier. Default 1. */ shadowCatcherAlpha = 1;
   private constructor(private readonly engine: Engine, canvas: HTMLCanvasElement | OffscreenCanvas) { this.canvas = canvas; }
   /** @internal */ static _create(engine: Engine, canvas: HTMLCanvasElement | OffscreenCanvas) { return new Display(engine, canvas); }
-  /** @internal */ _snapshotSettings(): Required<DisplaySettings> {
+  /** @internal Snapshot the point and timestamp before a temporal window delays composition. */
+  _captureExposure(interactive: boolean) {
+    if (!this._auto) return;
+    return {...exposureOptions(this._auto), time:this._auto.time ?? (interactive ? performance.now()/1000 : undefined)};
+  }
+  /** @internal */ _snapshotSettings(toneMappingExposure = this.actualExposure): Required<DisplayFields> {
     return {agxContrast:this.agxContrast,
-      toneMapping:this.toneMapping,toneMappingExposure:this.toneMappingExposure,contrast:this.contrast,saturation:this.saturation,
+      toneMapping:this.toneMapping,toneMappingExposure,contrast:this.contrast,saturation:this.saturation,
       temperature:this.temperature,tint:this.tint,vignette:this.vignette,bloomIntensity:this.bloomIntensity,bloomThreshold:this.bloomThreshold,
       bloomRadius:this.bloomRadius,hdrOutputEnabled:this.hdrOutputEnabled,channel:this.channel,aovDepthRange:[...this.aovDepthRange],
       aovPositionScale:this.aovPositionScale,aovMotionScale:this.aovMotionScale,aovIdComponent:this.aovIdComponent,
       shadowCatcherColor:[...this.shadowCatcherColor],shadowCatcherAlpha:this.shadowCatcherAlpha};
   }
-  /** @internal */ _withSettings<T>(settings: Required<DisplaySettings>, callback: () => T): T {
-    const restore=this._snapshotSettings(); Object.assign(this,settings);
-    try{return callback();}finally{Object.assign(this,restore);}
+  /** @internal */ _withSettings<T>(settings: Required<DisplayFields>, callback: () => T): T {
+    const restore=this._snapshotSettings(this.toneMappingExposure);
+    const offset=this._ev;
+    this._ev=undefined;
+    Object.assign(this,settings);
+    try{return callback();}finally{Object.assign(this,restore);this._ev=offset;}
   }
   /** Resizes the drawing buffer; scale-based renders resize at their next refine. */
   setSize(width: number, height: number) {
@@ -142,6 +214,8 @@ export default class Display {
     if (kind && target.aovReady && !target.aovReady(kind)) return;
     this._configure(render);
     target.drawPostProcess();
+    if (!exporting && this._auto && !this._offline && !this._pending && this.channel==='final')
+      void this._meter(render,this._auto.time ?? performance.now()/1000).catch(error=>this.engine._notifyError(error));
     if (this._postProcesses.length && this.engine.backend === 'webgl') this.warnPostProcess();
     try { target.applyPostProcesses?.(this._postProcesses.map(entry => entry.pass), render, this._postProcesses.map(entry => entry.options), exporting ? render._exportCrop : render._regionCrop); }
     catch (error) {
@@ -188,6 +262,10 @@ export default class Display {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');
       return render._withPresentation(presentation => this.toBlob(presentation, options));
+    }
+    if (this._auto && !this._offline && this.channel==='final') {
+      if (this._pending) await this._pending;
+      await this._meter(render,this._auto.time ?? performance.now()/1000);
     }
     const target = this.compose(render, true);
     if (!target) throw new Error('Render has no complete image.');

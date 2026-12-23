@@ -1679,8 +1679,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       device.queue.submit([encoder.finish()]);
     },
     getMemory() {
-      return {
-width: renderWidth, height: renderHeight,
+      return {width: renderWidth, height: renderHeight,
         bytes: aov.bytes + rayTracePass.getTargetMemoryBytes(targetKey) + rayTraceOutputPass.getMemoryBytes() + textureBytes(presentationTexture) + displayPostProcess.getMemoryBytes() + (denoisedBuffer?.size ?? 0)
 };
     },
@@ -1705,6 +1704,7 @@ width: renderWidth, height: renderHeight,
     },
 
     getAovTexture(kind) {return execution?.aovs?.includes(kind) ? aov.texture(kind) : undefined;},
+    getMeterTexture() { flushPostProcess(); return denoiseValid && denoisedHDR ? denoisedTexture : getFrameInput('color'); },
     getOutputTexture(kind) {
       flushPostProcess();
       if (kind === 'hdr') return resolvedSamples > 0 ? getFrameInput('color') : undefined;

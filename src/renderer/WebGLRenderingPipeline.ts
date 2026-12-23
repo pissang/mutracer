@@ -593,6 +593,10 @@ function makeWebGLAccumulationTarget(renderer: WebGLDevice, rayTracePass: WebGLR
       }
       return aov.read(kind);
     },
+    readMeterGrid(size) {
+      copy.sampleGrid(rayTraceOutputPass.getOutput('color'),size);
+      return {width:size,height:size,data:readRgbaPixels(renderer.gl,size,size,false)};
+    },
     async readOutput(kind) {
       if (kind === 'denoised' && (!denoisedTexture || !denoiseValid)) kind = 'hdr';
       const texture = kind === 'denoised' ? denoisedTexture! : rayTraceOutputPass.getOutput(kind === 'hdr' ? 'color' : kind);

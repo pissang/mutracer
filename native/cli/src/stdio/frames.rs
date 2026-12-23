@@ -28,7 +28,7 @@ pub(super) fn temporal_reply(
             ));
         }
         header["frames"] =
-            json!([{"frame":frame.index,"offset":0,"bytes":bytes.len(),"format":format}]);
+            json!([{"frame":frame.index,"actualExposure":frame.actual_exposure,"offset":0,"bytes":bytes.len(),"format":format}]);
         header["bytes"] = json!(bytes.len());
         reply(writer, header, Some(&bytes))
     } else {

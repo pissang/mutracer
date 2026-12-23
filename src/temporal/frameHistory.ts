@@ -1,12 +1,15 @@
-import type {DisplaySettings} from '../Display.js';
+import {type exposureOptions, meterGPU} from '../renderer/exposure.js';
+import type {DisplayFields} from '../Display.js';
 import {temporalHistorySlots} from './memoryPlan.js';
 import type {NormalizedTemporalOptions} from './options.js';
 import {temporalLatency} from './schedule.js';
 
 interface FrameInfo {
   index: number;
+  auto?: ReturnType<typeof exposureOptions> & {time?: number};
+  ev?: number;
   samples: number;
-  settings: Required<DisplaySettings>;
+  settings: Required<DisplayFields>;
   epoch: number;
   lightingRevision: number;
   flatBackground?: boolean;
@@ -21,6 +24,8 @@ export function frameInfoSlots(options: NormalizedTemporalOptions) {
 // Bound total exposure travel across a display window, including reversals.
 // One 8-bit code relative to white is a reuse budget, not a bound after tone mapping.
 function displayStep(previous: FrameInfo, current: FrameInfo) {
+  // Display-space filtering cannot combine frames before their offsets are known.
+  if (previous.auto || current.auto) return 1;
   const {toneMappingExposure: a, ...left} = previous.settings;
   const {toneMappingExposure: b, ...right} = current.settings;
   if (JSON.stringify(left) !== JSON.stringify(right)) return 1;
@@ -45,11 +50,22 @@ export class FrameHistory {
     return info;
   }
 
+  private exposure?: {index:number; epoch:number; time:number; ev:number};
+  async meter(frame:number,device:GPUDevice,hdr:GPUBuffer,size:{width:number;height:number}) {
+    const info=this.get(frame);
+    const options=info.auto!;
+    const time=options.time ?? info.index/24;
+    const last=this.exposure?.epoch===info.epoch && this.exposure.index+1===info.index && this.exposure.time<=time ? this.exposure : undefined;
+    const ev=last && options.locked ? last.ev : await meterGPU(device,hdr,size.width,size.height,options,last?.ev,time-(last?.time??time));
+    info.ev=ev;
+    info.settings.toneMappingExposure*=2**ev;
+    this.exposure={index:info.index,epoch:info.epoch,time,ev};
+  }
   readonly epoch = (frame: number) => this.get(frame).epoch;
   canReusePost(i: number, j: number) {
     return Math.abs(this.get(i).postDistance - this.get(j).postDistance) < 1 / 255;
   }
   readonly lightingRevision = (frame: number) => this.get(frame).lightingRevision;
   get size() { return this.slots.length; }
-  clear() { this.slots.length = 0; }
+  clear() { this.exposure=undefined; this.slots.length = 0; }
 }

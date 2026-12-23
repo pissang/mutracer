@@ -1,5 +1,5 @@
 import type Render from '../Render.js';
-import type {DisplaySettings} from '../Display.js';
+import type {DisplayFields} from '../Display.js';
 import {createComposePackWGSL} from '../renderer/temporalComposeShader.js';
 import {temporalGuideBytes, temporalGuideFormat} from '../renderer/temporalKernels.js';
 
@@ -8,7 +8,7 @@ export interface PresentationInputs { color: GPUBuffer; albedo: GPUBuffer; norma
 /** What a finished frame needs to compose its presentation again. */
 export interface TemporalFrameSource {
   readonly samples: number;
-  readonly settings: Required<DisplaySettings>;
+  readonly settings: Required<DisplayFields>;
   /** Packed inputs; shared repacked inputs stay valid until the next call. */
   inputs(): PresentationInputs;
   /** Retained color an interactive replay may already hold. */
@@ -85,7 +85,7 @@ export class PresentationPacker {
 
   /** A finished frame source that packs again from its accumulated HDR and a copy of its guide layer. */
   repackedSource(accumulated: GPUBuffer, guides: GPUTexture, guideSlot: number, samples: number,
-    settings: Required<DisplaySettings>): TemporalFrameSource {
+    settings: Required<DisplayFields>): TemporalFrameSource {
     const {device} = this;
     const guide = device.createTexture({label: 'Temporal finished guide', size: [this.width, this.height, 1], format: temporalGuideFormat,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
@@ -99,7 +99,7 @@ export class PresentationPacker {
 }
 
 /** A finished frame source that retains its packed inputs. */
-export function retainedSource(inputs: PresentationInputs, samples: number, settings: Required<DisplaySettings>): TemporalFrameSource {
+export function retainedSource(inputs: PresentationInputs, samples: number, settings: Required<DisplayFields>): TemporalFrameSource {
   return {samples, settings, retained: inputs.color, inputs: () => inputs, bytes: inputs.color.size * 3,
     release: () => { for (const buffer of Object.values(inputs)) buffer.destroy(); }};
 }

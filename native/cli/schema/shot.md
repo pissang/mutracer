@@ -36,6 +36,11 @@ of 2 doubles the exposure. For AgX, set `output.display.agxContrast` to a
 number or a keyframe track. See [AgX contrast](../../../docs/api.md#agx-contrast)
 for the Blender settings.
 
+Set `output.display.autoExposure` to `{}` to adapt to scene brightness or omit
+it to keep manual exposure. The [automatic exposure options](../../../docs/api.md#automatic-exposure)
+are constant for the shot. The CLI supplies frame time. For consistent adaptation,
+render the shot in order from the start. A partial render can begin with a different exposure.
+
 Use these additional `output.display` fields for color and lens effects.
 Each accepts a number or a keyframe track in a JSON shot.
 

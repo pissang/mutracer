@@ -231,7 +231,7 @@ test('MaterialX distinguishes located validation errors from file failures', {sk
   }
 });
 
-test('temporal retry rebuilds history and publishes each frame once', {
+for (const auto of [false, true]) test(`temporal retry rebuilds history and publishes each frame once (autoExposure=${auto})`, {
   skip: !native || process.platform === 'win32',
   timeout: 120_000,
 }, async () => {
@@ -241,7 +241,7 @@ test('temporal retry rebuilds history and publishes each frame once', {
     await writeFile(file, `
       import {readFileSync} from 'node:fs';
       export const output = {size:[32,24],fps:10,duration:5.4,spp:2,denoise:'temporal',
-        display:{toneMappingExposure:{keys:[[0,1],[5,2]]}},
+        display:{${auto ? 'autoExposure:{},' : ''}toneMappingExposure:{keys:[[0,1],[5,2]]}},
         sampleSequence:'frame',temporal:{strength:0.5625,cuts:[16,{time:3.6}]}};
       let retry = false;
       export function setup({THREE}) {
@@ -254,7 +254,8 @@ test('temporal retry rebuilds history and publishes each frame once', {
       export function frame({scene,camera,t,frame}) {
         if (retry) {
           // Next output 28 needs 21 past frames and their motion predecessor.
-          if (frame !== 6) throw Error('Unexpected restart at ' + frame);
+          // Adaptive exposure needs the entire prefix.
+          if (frame !== ${auto ? 0 : 6}) throw Error('Unexpected restart at ' + frame);
           retry = false;
         } else if (process.env.MT_TEST_PID && frame === 49) {
           const pid = Number(readFileSync(process.env.MT_TEST_PID,'utf8'));

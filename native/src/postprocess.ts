@@ -1,3 +1,4 @@
+import {exposureShader} from '../../src/renderer/wgsl/exposure.wgsl.js';
 import {BLOOM_LEVELS, BLOOM_PLAN, bloomBlurSize, bloomBlendWeight, bloomBrightDefine, bloomBrightMain, bloomDownDefine, bloomDownMain,
   bloomBlurDefine, bloomBlurMain, bloomBlendMain} from '../../src/renderer/wgsl/bloom.wgsl.js';
 import {oidnHighlightWGSL} from '../../src/renderer/wgsl/oidnHighlight.wgsl.js';
@@ -273,7 +274,7 @@ export function postprocessParameters(): Uint8Array {
       captureStability: captureStability, gatherStability: gatherStability, resolveStability: createResolveStability(true), packGuides: createComposePackWGSL(true),
       sparkleScan: createVetoShader(true),
       idSnapshot: idSnapshot, guideSnapshot: guideSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
-    bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
+    exposure: [exposureShader(true, false), exposureShader(true, true)], bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
     normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve,
     oidn_composition: [nativeDisplayEffectsShader(false, 'linear'), nativeDisplayEffectsShader(false, 'albedo')],
     region_display: [nativeDisplayEffectsShader(false, 'display', true), nativeDisplayEffectsShader(true, 'display', true)],

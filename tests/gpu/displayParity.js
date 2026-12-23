@@ -1,3 +1,4 @@
+import {exposureOptions, meterGPU, meterCPU} from '/src/renderer/exposure.ts';
 import {checkAgX} from './agxParity.js';
 import {initOpenPbrEnergyLut} from '/src/renderer/openPbrEnergyLut.browser.ts';
 await initOpenPbrEnergyLut();
@@ -64,6 +65,26 @@ window.runBenchmark=async()=>{
   pipeline.releaseTarget(target);
  }
  if(errors.length)throw Error(errors.slice(0,2).join(' '));
+ const meter=pipeline.createTarget('exposure');
+ meter.activate();
+ meter.setOutput('final');
+ let ev, time=0;
+ for(const row of table.autoExposure){
+   const input=accumulation(false);
+   input.color=repeat([row.gray*samples,row.gray*samples,row.gray*samples,samples]);
+   meter._displayParity().load(input);
+   meter.drawPostProcess();
+   if(row.cut)ev=undefined;
+   const options=exposureOptions({});
+   if(!row.locked)ev=device
+     ? await meterGPU(device,meter.getMeterTexture(),size,size,options,ev,row.seconds-time)
+     : meterCPU(meter.readMeterGrid(64),options,ev,row.seconds-time);
+   if(!(Math.abs(ev-row.ev)<.003))throw Error('Exposure EV '+ev+' expected '+row.ev);
+   meter.setToneMappingParams({exposure:2**ev});
+   meter.drawPostProcess();
+   time=row.seconds;
+ }
+ pipeline.releaseTarget(meter);
  await checkAgX(pipeline, accumulation(false), table.agx, save);
  if(device)await device.queue.onSubmittedWorkDone();
  if(errors.length)throw Error(errors.join('\n'));if(renderer?.gl.getError())throw Error('WebGL error');
