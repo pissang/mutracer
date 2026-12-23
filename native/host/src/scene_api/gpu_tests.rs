@@ -2557,3 +2557,100 @@ fn first_use_of_unresident_texture_matches_full_preparation() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires a real GPU with ray queries"]
+fn thin_glass_shadow_connections_preserve_tint_and_occlusion() {
+    let _guard = crate::abi_test_lock();
+    for backend in [Backend::Software, Backend::Hardware] {
+        let engine = Engine::new(EngineOptions { backend }).unwrap();
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                size: RenderSize::Fixed {
+                    width: 16,
+                    height: 16,
+                },
+                bounces: 2,
+                max_samples: 32,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut scene = Scene::new();
+        let mut camera = Camera {
+            projection: 1,
+            left: -0.1,
+            right: 0.1,
+            top: 0.1,
+            bottom: -0.1,
+            ..Default::default()
+        };
+        camera.world_matrix[14] = 2.;
+        scene.set_default_camera(Some(camera));
+        let geometry = scene
+            .add_geometry(Geometry::new(
+                vec![-10., 10., 0., 10., 10., 0., -10., -10., 0., 10., -10., 0.],
+                vec![0, 2, 1, 2, 3, 1],
+            ))
+            .unwrap();
+        let mut diffuse = OpenPbrMaterial::default();
+        diffuse.values.layers.specular_weight = 0.;
+        let receiver = scene.add_material(diffuse).unwrap();
+        scene.add_mesh(Mesh::new(geometry, receiver)).unwrap();
+        // No sky. Only a direct connection can reach this delta light.
+        scene
+            .add_light(Light::Directional {
+                color: [1.; 3],
+                intensity: 3.,
+                transform: Mat4::IDENTITY,
+            })
+            .unwrap();
+        let capture = |s: &Scene| {
+            engine.set_scene_object(s).unwrap();
+            engine.update().unwrap();
+            render.converge(ConvergeOptions::new(32)).unwrap();
+            let image = render.read_pixels(PixelKind::Hdr).unwrap();
+            assert!(image.data.iter().all(|v| v.is_finite()));
+            let mut rgb = [0.; 3];
+            for pixel in image.data.chunks_exact(4) {
+                for c in 0..3 {
+                    rgb[c] += pixel[c] / (image.width * image.height) as f32;
+                }
+            }
+            rgb
+        };
+        let open = capture(&scene);
+        assert!(open.iter().all(|v| *v > 0.1));
+        let tint = [1., 0.6, 0.3];
+        let mut glass = OpenPbrMaterial::default();
+        glass.values.double_sided = true;
+        glass.values.transmission = 1.;
+        glass.values.roughness = 0.;
+        glass.values.ior = 1.5;
+        glass.values.layers.thin_walled = true;
+        glass.values.layers.transmission_color = tint;
+        let pane = scene.add_material(glass).unwrap();
+        // Put both sheets behind the camera, in reverse distance order.
+        for z in [4., 3.] {
+            let mut mesh = Mesh::new(geometry, pane);
+            mesh.transform = Mat4::from_translation(Vec3::Z * z);
+            scene.add_mesh(mesh).unwrap();
+        }
+        let through = capture(&scene);
+        for c in 0..3 {
+            let expected = (tint[c] * 12. / 13.).powi(2);
+            assert!(
+                (through[c] / open[c] - expected).abs() < 0.003,
+                "{backend:?} open {open:?}, through {through:?}"
+            );
+        }
+        // A material-only update must stop the very same shadow query.
+        scene.material_mut(pane).unwrap().values.transmission = 0.;
+        let blocked = capture(&scene);
+        assert!(
+            blocked.iter().all(|v| v.abs() < 0.001),
+            "{backend:?} {blocked:?}"
+        );
+    }
+}

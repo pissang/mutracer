@@ -96,6 +96,26 @@ the approximate coat model. Dispersion adjusts the base IOR before these rules.
 material using its white directional albedo, so colored fuzz does not tint
 the substrate through the attenuation term.
 
+**Windows.** For a flat, single-surface pane, set `geometryThinWalled` and
+`doubleSided` to `true`, `transmissionWeight` to `1` and `specularRoughness`
+to `0`. Use `transmissionColor` for tint. Lower `transmissionWeight` or
+use a UV-based `transmissionMap` for partial transmission.
+
+WebGPU and both native ray tracing backends can sample lights and emissive
+surfaces directly through these panes, even without an environment light.
+This can reduce noise from small lights behind glass and let direct sunlight
+reach previously shadowed areas. The extra work may bring little benefit when indoor
+lights dominate. Noise can increase under uniform lighting.
+
+This also works with uniform thin films and very low roughness. The limit
+depends on the IOR. At `specularIor: 1.5`, roughness `0.004` qualifies
+and `0.005` does not. For a coated pane, use a smooth coat, full transmission
+and no maps. Rough glass can require substantially more samples when a
+small light shines through it. Rough or solid glass, material graphs and
+other texture maps use ordinary scattering. WebGL 2, spectral and volume
+rendering, and renders with the radiance cache enabled also use ordinary
+scattering.
+
 **Interior media.** Transmission describes a homogeneous volume:
 `transmissionColor` is the color that survives one `transmissionDepth`, and
 `transmissionScatter` is the scattering albedo. With `transmissionDepth = 0`

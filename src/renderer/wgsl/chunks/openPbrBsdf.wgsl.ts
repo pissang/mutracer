@@ -18,7 +18,7 @@
 
 import { OPENPBR_METAL_ENERGY_LUT_ROW, OPENPBR_METAL_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW, OPENPBR_DIELECTRIC_ENERGY_LUT_AVERAGE_ROW, OPENPBR_DIELECTRIC_REFLECTION_RATIO_LUT_ROW } from '../../decodeOpenPbrEnergyLut.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
-import {LOBE_INDICES, normalizeProbabilitiesWgsl} from './openPbrLobes.wgsl.js';
+import {filmWavelengthsWgsl, LOBE_INDICES, normalizeProbabilitiesWgsl} from './openPbrLobes.wgsl.js';
 
 export function createOpenPbrBsdfWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, materialHooks: MaterialShaderHooks = {}, radianceOutputs = false, pairGuides = false) {
   // Preserve the existing member position: bit 0 is texture/rotation; bit 1 is MaterialX.
@@ -1134,7 +1134,7 @@ ${hasCoatNormals ? /* wgsl */ `
         fresnels[1] = openpbr_metal_fresnel(viewHalf, material.baseWeight * material.baseColor, material.specularColor);
     }
     if (HAS_THIN_FILM & (material.thinFilmWeight > 0.0)) {
-        let wavelengths = vec3f(620.0, 540.0, 450.0);
+        let wavelengths = ${filmWavelengthsWgsl};
         // Dielectric and conductor substrates share one complete optical graph.
         for (var substrate = 0u; substrate < (rtUniform.loopUnrollGuard >> 1u); substrate++) {
             if (!select(evaluateDielectric, evaluateMetal, substrate == 1u)) { continue; }

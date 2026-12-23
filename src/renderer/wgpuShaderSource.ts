@@ -39,8 +39,8 @@ export interface WGPUShaderFeatures {
   rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native generation. */
   analyticLightStorage?: boolean;
-  /** Guide diffuse continuations toward light behind thin glass. Default false. */
-  guideTransmission?: boolean;
+  /** Sample direct lighting through smooth thin glass. Default false. */
+  transparentShadows?: boolean;
   /** Enable browser offline sampling controls. Default false. */
   offlineSampling?: boolean;
   /** Browser emissive records include an instance slot. Default false. */
@@ -88,7 +88,7 @@ export function volumeShaderMode(constants: Record<string, boolean | number>) {
   if (constants.HAS_VOLUME_NOISE) return 'tracking';
   return constants.SINGLE_VOLUME_BOX ? 'singleBox' : 'analytic';
 }
-export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections = '', pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
+export function wgpuShaderSource(constants: Record<string, boolean | number>, features: WGPUShaderFeatures, bake = false, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks): string {
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;
   const source = rayTraceCompute({
     ...features,
