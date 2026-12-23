@@ -7,6 +7,7 @@ mod request;
 mod revisions;
 mod stability;
 mod supplement;
+mod window;
 use self::gpu::{Passes, Resource};
 pub use self::plan::{HistoryInvalidation, HistoryRadius, TemporalOptions, TemporalPlan};
 pub use self::request::{
@@ -21,6 +22,7 @@ use std::{
     path::PathBuf,
     sync::Arc,
 };
+use window::replay_compute;
 
 /// Optional GPU spatial filter for the windowed scene-linear color and current-frame guides.
 /// All buffers are top row first, RGBA32F. Write the result before returning.
@@ -528,119 +530,7 @@ impl TemporalDenoiser {
         let capacity = if flush { 1 } else { 4 };
         while self.window < ready && self.finished.len() < capacity {
             let i = self.window;
-            let neighbors = self.neighbors(i, self.count, plan.max);
-            let p = self.passes.as_ref().unwrap();
-            p.clear("rejects", 0, 64);
-            let profile = std::env::var_os("MUTRACER_TEMPORAL_WINDOW_TIMING").is_some();
-            if profile {
-                GpuDevice::wait(&p.gpu.device)?;
-            }
-            let start = std::time::Instant::now();
-            p.window(i, i, 0, true, false);
-            for j in neighbors {
-                p.window_pass(
-                    i,
-                    j,
-                    1,
-                    true,
-                    self.frames[&i].lighting_revision != self.frames[&j].lighting_revision,
-                    false,
-                    self.reuse(i, j),
-                );
-            }
-            if self.supplement {
-                p.dump_supplement(
-                    self.frames[&i].frame,
-                    i,
-                    self.frames[&i].base,
-                    self.supplement_cap,
-                    self.supplement_goal,
-                    self.supplement_radius,
-                )?;
-            }
-            if let Some((entries, count)) = self.frames.get_mut(&i).unwrap().supplement.take() {
-                p.supplement_blend(&entries, count);
-            }
-            p.window(i, i, 2, true, false);
-            if profile {
-                GpuDevice::wait(&p.gpu.device)?;
-                eprintln!(
-                    "temporal window frame {} ms {:.3}",
-                    self.frames[&i].frame,
-                    start.elapsed().as_secs_f64() * 1000.
-                );
-            }
-            p.dump_window(self.frames[&i].frame)?;
-            let f = self.frames.get_mut(&i).unwrap();
-            let acc = p.alloc("Accumulated temporal frame", p.bytes);
-            p.copy(&p["window"], &acc);
-            let mut coverage = None;
-            let spatial = match &mut self.spatial {
-                TemporalSpatial::None => Resource::Buffer(acc.buffer().clone()),
-                TemporalSpatial::Custom(filter) => {
-                    let [alb, nrm] = f.custom.take().unwrap();
-                    let out = p.alloc("Custom temporal output", p.bytes);
-                    filter.denoise(
-                        &p.gpu.device,
-                        &p.gpu.queue,
-                        p.size,
-                        acc.buffer(),
-                        alb.buffer(),
-                        nrm.buffer(),
-                        out.buffer(),
-                    )?;
-                    out
-                }
-                TemporalSpatial::Oidn(_) => {
-                    let packed = ["color", "albedo", "normal"].map(|name| p.alloc(name, p.bytes));
-                    p.pack(i, f.samples, &acc, &packed);
-                    let [color, albedo, normal] = packed;
-                    let display = self.display.as_mut().unwrap();
-                    display.set_window(self.raster_window);
-                    #[cfg(test)]
-                    crate::display::effects_tests::record_order("Denoise:SceneLinear");
-                    let (hdr, preview) = self.oidn.as_mut().unwrap().submit_offline(
-                        &p.gpu,
-                        [color.buffer(), albedo.buffer(), normal.buffer()],
-                        f.samples,
-                        plan.stabilization_radius > 0 && f.background.opaque_background(),
-                    )?;
-                    if plan.stabilization_radius > 0 {
-                        coverage = Some(albedo);
-                        Resource::Buffer(hdr)
-                    } else {
-                        display.capture(
-                            color.buffer(),
-                            normal.buffer(),
-                            albedo.buffer(),
-                            color.buffer(),
-                            Default::default(),
-                            f.samples,
-                        );
-                        let composed = p.alloc("Display-linear temporal OIDN", p.bytes);
-                        display.compose_oidn_output(
-                            &f.display.composition(),
-                            &preview,
-                            composed.buffer(),
-                        )?;
-                        composed
-                    }
-                }
-            };
-            f.accumulated = Some(acc);
-            if plan.post_radius == 0 {
-                f.spatial = Some(spatial)
-            } else {
-                p.store_post_input(
-                    i,
-                    &spatial,
-                    match coverage.as_ref() {
-                        Some(albedo) => PostInput::BottomUpHdr(albedo, f.samples),
-                        None if self.oidn.is_some() => PostInput::Display,
-                        None => PostInput::Scene,
-                    },
-                );
-            }
+            self.process_window(i, plan)?;
             self.window += 1;
             self.publish(
                 self.window.saturating_sub(plan.post_radius),
@@ -653,7 +543,7 @@ impl TemporalDenoiser {
         }
         Ok(())
     }
-    fn reconstruct(&mut self, i: u32) -> Result<()> {
+    fn reconstruct(&self, i: u32) -> Result<()> {
         let p = self.passes.as_ref().unwrap();
         let current = &self.frames[&i].revisions;
         let neighbors = self
@@ -691,10 +581,7 @@ impl TemporalDenoiser {
             self.frames[&i].frame,
         )?;
         if p.plan.stabilization_radius > 0 {
-            p.store_stability(
-                i,
-                &std::mem::take(&mut self.frames.get_mut(&i).unwrap().intervals),
-            );
+            p.store_stability(i, &self.frames[&i].intervals);
         }
         Ok(())
     }
@@ -705,7 +592,10 @@ impl TemporalDenoiser {
         {
             if self.post < ready {
                 if plan.post_radius > 0 {
-                    self.reconstruct(self.post)?;
+                    replay_compute(&self.engine.inner.gpu, "temporal post", || {
+                        self.reconstruct(self.post)
+                    })?;
+                    self.frames.get_mut(&self.post).unwrap().intervals = Vec::new();
                 }
                 self.post += 1;
             }
@@ -716,7 +606,9 @@ impl TemporalDenoiser {
             let p = self.passes.as_ref().unwrap();
             let i = self.output;
             let denoised = if plan.stabilization_radius > 0 {
-                let hdr = p.stabilize(i, self.post, &self.frames, &self.lights);
+                let hdr = replay_compute(&p.gpu, "temporal stabilization", || {
+                    Ok(p.stabilize(i, self.post, &self.frames, &self.lights))
+                })?;
                 let frame = &self.frames[&i];
                 self.display.as_mut().unwrap().compose_stabilized(
                     &frame.display.composition(),

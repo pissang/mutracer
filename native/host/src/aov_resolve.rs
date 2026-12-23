@@ -35,18 +35,15 @@ impl Output {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
-            let bytes: Vec<_> = bytemuck::cast_slice(&[
-                self.size[0],
-                self.size[1],
-                self.samples,
-                index | (u32::from(top_first) << 8),
-            ])
-            .to_vec();
-            let parameters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: &bytes,
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+            let parameters = self.gpu.uniform(
+                "AOV resolve",
+                &[
+                    self.size[0],
+                    self.size[1],
+                    self.samples,
+                    index | (u32::from(top_first) << 8),
+                ],
+            );
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &pipeline.get_bind_group_layout(0),

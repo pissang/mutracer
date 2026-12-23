@@ -1693,3 +1693,102 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
         pixels[..32].iter().map(|v| v[0]).collect::<Vec<_>>()
     );
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn temporal_compute_replays_preserve_history_and_stop_after_one_retry() {
+    let (engine, render) = execution_fixture();
+    let hook = &engine.inner.gpu.completion_test;
+    let shot = || {
+        let weights = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../oidn/weights/rt_hdr_calb_cnrm_large.tza");
+        TemporalDenoiser::new(
+            &engine,
+            TemporalOptions {
+                history_radius: HistoryRadius::Fixed(2),
+                post_radius: 1,
+                stabilization_radius: 1,
+                ..Default::default()
+            },
+            TemporalSpatial::Oidn(Some(weights)),
+        )
+        .unwrap()
+    };
+    let (mut reference, mut retry) = (shot(), shot());
+    let compare = |a: OfflineFrame, b: OfflineFrame| {
+        assert_eq!(a.index, b.index);
+        for accumulated in [true, false] {
+            let left = a.read_pixels(accumulated).unwrap().data;
+            let right = b.read_pixels(accumulated).unwrap().data;
+            assert_eq!(
+                bytemuck::cast_slice::<_, u8>(&left),
+                bytemuck::cast_slice::<_, u8>(&right)
+            );
+        }
+    };
+    // Include any shared uploads in the injected faults. All four
+    // stages must succeed with their own inputs isolated.
+    hook.lock().unwrap().discard_pending_writes = true;
+    let stages = [
+        "temporal accumulation",
+        "temporal OIDN",
+        "temporal post",
+        "temporal stabilization",
+    ];
+    for i in 0..9 {
+        let mut options = ConvergeOptions::new(2);
+        options.sample_sequence_offset = 2 * i;
+        let mut camera = crate::api::Camera::default();
+        camera.world_matrix[12] = i as f32 * 0.03;
+        camera.world_matrix[14] = 4.;
+        options.camera = Some(camera);
+        reference.converge(&render, options).unwrap();
+        reference.push(i, &render).unwrap();
+        if i >= 5 {
+            hook.lock()
+                .unwrap()
+                .hangs
+                .push_back(stages[(i - 5) as usize]);
+        }
+        retry.push(i, &render).unwrap();
+        assert!(hook.lock().unwrap().hangs.is_empty());
+        if let Some(frame) = reference.drain() {
+            compare(frame, retry.drain().unwrap());
+        }
+        assert!(retry.drain().is_none());
+    }
+    let expected = reference.flush().unwrap().unwrap();
+    hook.lock().unwrap().hangs = stages.into();
+    compare(expected, retry.flush().unwrap().unwrap());
+    assert!(hook.lock().unwrap().hangs.is_empty());
+    hook.lock().unwrap().hangs = ["temporal OIDN"; 2].into();
+    assert!(
+        retry
+            .flush()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("controlled Metal hang")
+    );
+    assert!(hook.lock().unwrap().hangs.is_empty());
+    assert!(retry.drain().is_none());
+    assert!(retry.flush().is_err());
+
+    // Another producer's queued write is not owned by this stream.
+    let gpu = &engine.inner.gpu;
+    let other = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 4,
+        usage: wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    gpu.queue.write_buffer(&other, 0, &[1; 4]);
+    hook.lock()
+        .unwrap()
+        .hangs
+        .push_back("temporal accumulation");
+    assert!(reference.flush().is_err());
+    assert!(hook.lock().unwrap().hangs.is_empty());
+    assert!(reference.drain().is_none());
+}

@@ -115,7 +115,7 @@ impl Passes {
                 ..Default::default()
             }))
         };
-        self.write("intervals", 0, rows);
+        let intervals = self.table("intervals", rows);
         self.image_pass(
             "captureStability",
             &[w, h, i % self.plan.slots(), rows.len() as u32],
@@ -123,7 +123,7 @@ impl Passes {
                 &self["postOutput"],
                 &self["surface"],
                 &self["id"],
-                &self["intervals"],
+                &intervals,
                 &layer("colors"),
                 &layer("low"),
                 &layer("keys"),
@@ -169,7 +169,6 @@ impl Passes {
             ]);
             taps.push(tap);
         }
-        self.write("taps", 0, &taps);
         let flat = frames[&i].background.opaque_background();
         let params = [
             w,
@@ -178,11 +177,14 @@ impl Passes {
             center.perspective.into(),
             flat.into(),
         ];
+        // The shader uses the binding length for circular frame distances.
+        taps.resize(slots as usize, [0.; 20]);
+        let taps = self.table("taps", &taps);
         self.image_pass(
             "gatherStability",
             &params,
             &[
-                &self["taps"],
+                &taps,
                 &self["colors"],
                 &self["low"],
                 &self["keys"],

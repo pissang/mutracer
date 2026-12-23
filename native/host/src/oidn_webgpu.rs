@@ -374,13 +374,7 @@ impl Denoiser {
         gpu.loss.check()?;
         let flags = u32::from(flat) | (u32::from(guard_highlights) << 1);
         let params = [self.size[0], self.size[1], samples, flags];
-        let params = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("OIDN image resolve parameters"),
-                contents: bytemuck::cast_slice(&params),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+        let params = gpu.uniform("OIDN image resolve parameters", &params);
         let normalize = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("OIDN accumulation resolve"),
             layout: &self.normalize.get_bind_group_layout(0),

@@ -2,7 +2,6 @@
 use super::plan::TemporalPlan;
 use crate::{GpuDevice, Result};
 use std::collections::HashMap;
-use wgpu::util::DeviceExt;
 
 pub(super) enum Resource {
     Buffer(wgpu::Buffer),
@@ -119,7 +118,6 @@ impl Passes {
                 "rejects",
                 64 + if pass.scan.is_some() { pixels * 48 } else { 0 },
             ),
-            ("revision", u64::from(pass.material_capacity) * 8),
             ("coverage", pixels.div_ceil(64) * 4),
         ] {
             pass.buffer(name, bytes);
@@ -201,10 +199,6 @@ impl Passes {
                 ("paths", pixels * 4),
                 ("counts", 80),
                 ("empty", 8),
-                (
-                    "changes",
-                    u64::from(post) * u64::from(pass.material_capacity + 1) * 4,
-                ),
             ] {
                 pass.buffer(name, length);
             }
@@ -306,9 +300,7 @@ impl Passes {
         ] {
             self.texture(name, self.plan.stability_slots(), self.size, format);
         }
-        self.buffer("taps", self.plan.tap_bytes());
         self.buffer("scratch", self.bytes);
-        self.buffer("intervals", u64::from(self.mesh_capacity) * 8);
         self.resources.insert(
             "linear",
             Resource::Sampler(self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -368,6 +360,7 @@ impl Passes {
         e.clear_buffer(self[name].buffer(), start, Some(bytes));
         self.gpu.queue.submit([e.finish()]);
     }
+    #[cfg(test)]
     pub fn write<T: bytemuck::Pod>(&self, name: &str, offset: u64, data: &[T]) {
         if !data.is_empty() {
             self.gpu
@@ -386,14 +379,7 @@ impl Passes {
     fn dispatch(&self, name: &str, params: &[u32], resources: &[&Resource], groups: [u32; 2]) {
         let mut words = [0; 12];
         words[..params.len()].copy_from_slice(params);
-        let uniform = self
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(name),
-                contents: bytemuck::cast_slice(&words),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+        let uniform = self.gpu.uniform(name, &words);
         let bindings = (!params.is_empty())
             .then(|| uniform.as_entire_binding())
             .into_iter()
@@ -447,7 +433,19 @@ impl Passes {
             guide_normal,
             _,
         ] = guides;
-        self.clear("overflow", u64::from(s) * 131072, 131072);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.clear_buffer(
+            self["overflow"].buffer(),
+            u64::from(s) * 131072,
+            Some(131072),
+        );
+        self.gpu.stage_copy(
+            &mut encoder,
+            self["meta"].buffer(),
+            u64::from(s) * 80,
+            bytemuck::cast_slice(meta),
+        );
+        self.gpu.queue.submit([encoder.finish()]);
         self.image_pass(
             "capture",
             &[w, h, s, raw.into(), self.reflection_motion.into()],
@@ -465,18 +463,16 @@ impl Passes {
                 &self["material"],
             ],
         );
-        self.write("revision", 0, revisions);
         self.image_pass(
             "idSnapshot",
             &[w, h, s, 0, 0, 0, 0, revisions.len() as u32],
-            &[id, &self["revision"], &self["id"], motion],
+            &[id, &self.table("revision", revisions), &self["id"], motion],
         );
         self.image_pass(
             "guideSnapshot",
             &[w, h, g],
             &[albedo, guide_normal, &self["guides"]],
         );
-        self.write("meta", u64::from(s) * 80, meta);
     }
     pub fn capture_reflections(
         &self,
@@ -548,29 +544,32 @@ impl Passes {
         Ok(())
     }
     pub fn resize_tables(&mut self, count: u32, meshes: u32) {
-        if self.plan.stabilization_radius > 0 && meshes > self.mesh_capacity {
-            self.mesh_capacity = meshes;
-            self.buffer("intervals", u64::from(meshes) * 8);
-        }
-        if count <= self.material_capacity {
-            return;
-        }
-        self.material_capacity = count;
-        self.buffer("revision", u64::from(count) * 8);
-        if self.plan.post_radius > 0 {
-            self.buffer(
-                "changes",
-                u64::from(count + 1) * u64::from(self.plan.post_slots()) * 4,
-            );
-        }
+        self.mesh_capacity = self.mesh_capacity.max(meshes);
+        self.material_capacity = self.material_capacity.max(count);
+    }
+    pub(super) fn table<T: bytemuck::Pod>(&self, name: &str, data: &[T]) -> Resource {
+        // Empty lookup tables still need one bindable element. The shader
+        // receives the logical row count separately.
+        let empty = [T::zeroed()];
+        let data = if data.is_empty() { &empty } else { data };
+        Resource::Buffer(self.gpu.input_buffer(
+            name,
+            wgpu::BufferUsages::STORAGE,
+            bytemuck::cast_slice(data),
+        ))
     }
     fn guide_slot(&self, index: u32) -> u32 {
         index % self.plan.guide_slots(self.accumulate_guides)
     }
     pub fn store_sample_tiles(&self, index: u32, base: u32, tiles: &[u32]) {
         let offset = u64::from(index % self.plan.slots()) * (tiles.len() as u64 + 1) * 4;
-        self.write("sampleTiles", offset, &[base]);
-        self.write("sampleTiles", offset + 4, tiles);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        let dst = self["sampleTiles"].buffer();
+        self.gpu
+            .stage_copy(&mut encoder, dst, offset, bytemuck::bytes_of(&base));
+        self.gpu
+            .stage_copy(&mut encoder, dst, offset + 4, bytemuck::cast_slice(tiles));
+        self.gpu.queue.submit([encoder.finish()]);
     }
 
     pub fn window(&self, i: u32, j: u32, stage: u32, revisions: bool, check_lighting: bool) {
@@ -788,7 +787,7 @@ impl Passes {
             changes[offset] = changed.len() as u32;
             changes[offset + 1..offset + 1 + changed.len()].copy_from_slice(changed);
         }
-        self.write("changes", 0, &changes);
+        let changes = self.table("changes", &changes);
         let sum = [&self["display"], &self["postSum"], &self["postOutput"]];
         self.image_pass("accumulate", &self.post_params(i, i, 0, 0), &sum);
         let mut past = 0;
@@ -817,7 +816,7 @@ impl Passes {
                     &self["paths"],
                     &self["reverse"],
                     &self["id"],
-                    &self["changes"],
+                    &changes,
                 ],
             );
         }
@@ -838,7 +837,7 @@ impl Passes {
                     &self["meta"],
                     &self["postOutput"],
                     &self["motion"],
-                    &self["changes"],
+                    &changes,
                 ],
             );
             self.scan_dump(frame, "sparkle.f32", "postOutput", self.bytes)?;

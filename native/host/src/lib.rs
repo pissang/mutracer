@@ -525,21 +525,21 @@ impl GpuDevice {
             info.backend,
             info.device_type
         );
-        let hardware_ray_query = adapter
-            .features()
-            .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+        let supported = adapter.features();
+        let hardware_ray_query = supported.contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
         let use_hwrt = mode != 0 && hardware_ray_query;
-        let profile_features = adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+        let profile_features = supported & wgpu::Features::TIMESTAMP_QUERY
             | if profiling::gpu_enabled() {
-                adapter.features() & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                supported & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
             } else {
                 wgpu::Features::empty()
             };
-        let cache_feature = if info.backend == wgpu::Backend::Vulkan {
-            adapter.features() & wgpu::Features::PIPELINE_CACHE
-        } else {
-            wgpu::Features::empty()
-        };
+        let backend_features = supported
+            & match info.backend {
+                wgpu::Backend::Vulkan => wgpu::Features::PIPELINE_CACHE,
+                wgpu::Backend::Metal => wgpu::Features::MAPPABLE_PRIMARY_BUFFERS,
+                _ => wgpu::Features::empty(),
+            };
         let denoise_features = oidn_webgpu::required_features()
             | oidn_webgpu::recommended_features(adapter)
             | oidn_webgpu::experimental_features(adapter);
@@ -553,8 +553,8 @@ impl GpuDevice {
             },
             required_features: profile_features
                 | denoise_features
-                | cache_feature
-                | if adapter.features().contains(INDEPENDENT_TEXTURE_FEATURES) {
+                | backend_features
+                | if supported.contains(INDEPENDENT_TEXTURE_FEATURES) {
                     INDEPENDENT_TEXTURE_FEATURES
                 } else {
                     wgpu::Features::empty()
@@ -581,7 +581,7 @@ impl GpuDevice {
             );
         }
         // No external cache bytes are accepted; wgpu owns the cache's lifetime.
-        let pipeline_cache = if cache_feature.is_empty() {
+        let pipeline_cache = if !backend_features.contains(wgpu::Features::PIPELINE_CACHE) {
             None
         } else {
             Some(unsafe {

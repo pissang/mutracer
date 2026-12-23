@@ -213,6 +213,8 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
 #[derive(Default)]
 pub(crate) struct TestState {
     pub hangs: std::collections::VecDeque<&'static str>,
+    #[cfg(target_os = "macos")]
+    pub discard_pending_writes: bool,
     pub failed_stage: Option<&'static str>,
     pub submissions: u32,
 }
@@ -293,9 +295,10 @@ impl Batch {
         let Some(&fault) = hook.hangs.front() else {
             return;
         };
+        const SHARED: &str = "(wgpu internal) PendingWrites";
         let _label = match (stage, fault) {
             ("sampling", "sample upload") => Some(crate::sampling_batch::UPLOAD_LABEL),
-            ("sampling", "shared upload") => Some("(wgpu internal) PendingWrites"),
+            ("sampling", "shared upload") => Some(SHARED),
             ("sampling", "sample clear") => Some("MuTracer path trace sample"),
             ("sampling", "checkpoint") => Some("Sampling checkpoint"),
             _ if stage == fault => None,
@@ -305,12 +308,20 @@ impl Batch {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::MTLCommandBuffer;
-            self.injected_hang = self
-                .buffers
-                .iter()
-                .position(|(buffer, trace)| match _label {
-                    Some(label) => buffer.label().is_some_and(|l| l.to_string() == label),
-                    None => *trace,
+            // A collateral discard that includes a shared write takes
+            // precedence over an otherwise recoverable compute failure.
+            let named = |name: &str| {
+                self.buffers
+                    .iter()
+                    .position(|(buffer, _)| buffer.label().is_some_and(|l| l.to_string() == name))
+            };
+            self.injected_hang = hook
+                .discard_pending_writes
+                .then(|| named(SHARED))
+                .flatten()
+                .or_else(|| match _label {
+                    Some(label) => named(label),
+                    None => self.buffers.iter().position(|(_, compute)| *compute),
                 });
             assert!(self.injected_hang.is_some(), "no command for {fault}");
         }
@@ -340,7 +351,7 @@ impl Batch {
                     .is_some_and(|label| label.to_string() == crate::sampling_batch::UPLOAD_LABEL))
     }
 
-    fn replayable_hang(&self) -> bool {
+    pub(crate) fn replayable_hang(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
@@ -430,7 +441,7 @@ impl Batch {
                     })
                 );
             }
-            for (index, (buffer, _)) in self.buffers.iter().enumerate() {
+            for (index, (buffer, compute)) in self.buffers.iter().enumerate() {
                 let status = buffer.status();
                 let error = (diagnostic || status == MTLCommandBufferStatus::Error)
                     .then(|| {
@@ -447,14 +458,14 @@ impl Batch {
                         "NATIVE_COMMAND_STATUS {}",
                         serde_json::json!({
                             "flight": identity, "buffer": index, "status": status.0,
-                            "error": error, "label": buffer.label().map(|label| label.to_string()),
+                            "error": error, "compute": compute, "label": buffer.label().map(|label| label.to_string()),
                         })
                     );
                 }
                 if status == MTLCommandBufferStatus::Error {
                     failures.push(format!(
-                        "Metal buffer {index} status={} error={error:?}",
-                        status.0
+                        "Metal buffer {index} status={} compute={compute} label={:?} error={error:?}",
+                        status.0, buffer.label().map(|label| label.to_string())
                     ));
                 } else if status != MTLCommandBufferStatus::Completed {
                     complete = false;

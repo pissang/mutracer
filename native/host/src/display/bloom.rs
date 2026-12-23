@@ -123,8 +123,8 @@ impl Bloom {
                     b: &wgpu::Texture,
                     out: &wgpu::Texture,
                     dir: [f32; 2]| {
-            let params = super::effects::uniform(
-                &gpu.device,
+            let params = gpu.uniform(
+                "Display pass parameters",
                 &[
                     settings.bloom_threshold,
                     size,

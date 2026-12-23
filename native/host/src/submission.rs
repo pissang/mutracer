@@ -71,6 +71,60 @@ impl Drop for Submission<'_> {
     }
 }
 
+impl crate::GpuDevice {
+    pub(crate) fn uniform(&self, label: &str, words: &[u32]) -> wgpu::Buffer {
+        self.input_buffer(
+            label,
+            wgpu::BufferUsages::UNIFORM,
+            bytemuck::cast_slice(words),
+        )
+    }
+
+    // For a subrange of a persistent buffer, put the copy in the caller's
+    // encoder so another submission cannot absorb the write.
+    pub(crate) fn stage_copy(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        buffer: &wgpu::Buffer,
+        offset: u64,
+        data: &[u8],
+    ) {
+        if !data.is_empty() {
+            let source = self.input_buffer(
+                "Upload",
+                wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                data,
+            );
+            encoder.copy_buffer_to_buffer(&source, 0, buffer, offset, data.len() as u64);
+        }
+    }
+
+    // A mapped primary buffer receives its bytes directly. Without MAP_WRITE,
+    // even create_buffer_init stages a copy on the queue's shared PendingWrites.
+    pub(crate) fn input_buffer(
+        &self,
+        label: &str,
+        mut usage: wgpu::BufferUsages,
+        contents: &[u8],
+    ) -> wgpu::Buffer {
+        use wgpu::util::DeviceExt;
+        if self.queue.observed.available()
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+        {
+            usage |= wgpu::BufferUsages::MAP_WRITE;
+        }
+        self.device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                usage,
+                contents,
+            })
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct GpuQueue {
     queue: wgpu::Queue,

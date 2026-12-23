@@ -241,7 +241,8 @@ impl Engine {
         let supported = adapter.features();
         let mut features = crate::oidn_webgpu::required_features()
             | crate::oidn_webgpu::recommended_features(&adapter)
-            | (supported & wgpu::Features::TIMESTAMP_QUERY);
+            | (supported & wgpu::Features::TIMESTAMP_QUERY)
+            | (supported & wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
         if supported.contains(crate::INDEPENDENT_TEXTURE_FEATURES) {
             features |= crate::INDEPENDENT_TEXTURE_FEATURES;
         }

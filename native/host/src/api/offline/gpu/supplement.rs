@@ -154,13 +154,7 @@ impl Passes {
         let mut words = Vec::with_capacity(list.len() + 1);
         words.push(count);
         words.extend_from_slice(list);
-        let upload = Resource::Buffer(self.gpu.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("Supplement list"),
-                contents: bytemuck::cast_slice(&words),
-                usage: wgpu::BufferUsages::STORAGE,
-            },
-        ));
+        let upload = self.table("Supplement list", &words);
         let entries = self.alloc("Supplement entries", u64::from(count.max(1)) * 32);
         let [color, albedo, normal] = raw.clone().map(Resource::Buffer);
         let reflected = Resource::Buffer(

@@ -1,19 +1,5 @@
 use super::{Display, Settings, bloom::Bloom, image};
 use crate::Result;
-pub(super) fn uniform(device: &wgpu::Device, words: &[u32]) -> wgpu::Buffer {
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Display pass parameters"),
-        size: (words.len() * 4) as u64,
-        usage: wgpu::BufferUsages::UNIFORM,
-        mapped_at_creation: true,
-    });
-    buffer
-        .get_mapped_range_mut(..)
-        .unwrap()
-        .copy_from_slice(bytemuck::cast_slice(words));
-    buffer.unmap();
-    buffer
-}
 pub(super) struct Effects {
     region: bool,
     pipeline: wgpu::ComputePipeline,
@@ -245,7 +231,7 @@ impl Effects {
                     .map(|value| (value as f32).to_bits()),
             );
         }
-        let params = uniform(device, &words);
+        let params = gpu.uniform("Display pass parameters", &words);
         let mut encoder = device.create_command_encoder(&Default::default());
         if enabled {
             let key = (

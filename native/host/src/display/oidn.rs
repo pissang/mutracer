@@ -55,8 +55,8 @@ impl Filter {
             return false;
         }
         let device = &display.gpu.device;
-        let params = super::effects::uniform(
-            device,
+        let params = display.gpu.uniform(
+            "Display pass parameters",
             &[
                 display.size[0],
                 display.size[1],

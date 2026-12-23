@@ -402,20 +402,11 @@ impl<'a> Uploads<'a> {
     }
 
     pub(super) fn write(&mut self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
-        use wgpu::util::DeviceExt;
-        let Some(encoder) = &mut self.encoder else {
-            return self.gpu.queue.write_buffer(buffer, offset, data);
-        };
-        // MAP_WRITE initializes the source directly, outside PendingWrites.
-        let source = self
-            .gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: None,
-                contents: data,
-                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
-            });
-        encoder.copy_buffer_to_buffer(&source, 0, buffer, offset, data.len() as u64);
+        if let Some(encoder) = &mut self.encoder {
+            self.gpu.stage_copy(encoder, buffer, offset, data);
+        } else {
+            self.gpu.queue.write_buffer(buffer, offset, data);
+        }
     }
 
     pub(super) fn commands(
