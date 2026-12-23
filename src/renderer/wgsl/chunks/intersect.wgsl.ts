@@ -3,6 +3,7 @@
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 import {directBlasLoop, directBlasChildren} from './binaryTraversal.wgsl.js';
 import {POINT_LIGHT_HIT_RADIUS} from '../../lightConstants.js';
+import {shadowBlockerHit} from './transparentShadow.wgsl.js';
 import {hitOrderWGSL} from './hitOrder.wgsl.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
 import { uvProjectionConstants } from '../../materialConstants.js';
@@ -744,12 +745,11 @@ fn querySceneSoftware(ray: Ray) -> SceneQueryHit {
 
 export function createSceneIntersectionsWgsl({
   perInstanceBounds = false, compactVertices = false, hasDisplacement, hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
-  materialHooks = {}, guideTransmission = false, pairGuides = false,
+  materialHooks = {}, guideTransmission = false, transparentShadows = false, pairGuides = false,
   closestName = 'intersectScene', shadowName = 'intersectSceneShadow', bevelName = 'intersectSceneBevel', closestHitHook = ''
 }: {
   perInstanceBounds?: boolean; compactVertices?: boolean; hasDisplacement: boolean; hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean;
-  materialHooks?: MaterialShaderHooks;
-  pairGuides?: boolean; guideTransmission?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
+  materialHooks?: MaterialShaderHooks; pairGuides?: boolean; guideTransmission?: boolean; transparentShadows?: boolean; blasLayoutMask?: number; closestName?: string; shadowName?: string; bevelName?: string; closestHitHook?: string;
 }) {
   const miss = guideTransmission ? '-1' : 'false';
   const directBvh2 = pairGuides && blasLayoutMask === 1;
@@ -924,13 +924,13 @@ if (isOccluded) {
     )) {
       // Continue looking for an opaque hit, but never traverse beyond the light.
       tMax = shadowRayTMax;
-      isOccluded = false;
+      isOccluded = false;${transparentShadows ? '\n      shadowRemaining.x--;' : ''}
     }
   }
 }
 if (isOccluded) {${guideTransmission ? `
   let blocker = i32(unpackMaterialIndex(bitcast<i32>(insData.z)).x);
-  return ${compactVertices ? 'triangleMaterial(blocker, triangleIndex)' : 'blocker'};` : '\n  return true;'}
+  ${shadowBlockerHit(compactVertices, transparentShadows)}` : '\n  return true;'}
 }
     `,
     hasDisplacement,
@@ -949,14 +949,14 @@ export default function getIntersectCode({
   perInstanceBounds = false, compactVertices = false, hasDisplacement,
   hasAnisotropyDirections = true, hasCoatNormals = false, blasLayoutMask = 1,
   sceneIntersections = '', materialHooks = {},
-  queryPoints = false, pairGuides = false, guideTransmission = false
+  queryPoints = false, pairGuides = false, guideTransmission = false, transparentShadows = false
 }: {
   perInstanceBounds?: boolean; hasDisplacement: boolean;
   hasAnisotropyDirections?: boolean; hasCoatNormals?: boolean; blasLayoutMask?: number;
   sceneIntersections?: string;
   materialHooks?: MaterialShaderHooks;
   compactVertices?: boolean;
-  queryPoints?: boolean; pairGuides?: boolean; guideTransmission?: boolean;
+  queryPoints?: boolean; pairGuides?: boolean; guideTransmission?: boolean; transparentShadows?: boolean;
 }) {
   return /*wgsl*/ `
 
@@ -1662,5 +1662,5 @@ ${createIntersectionAlphaWgsl(hasAnisotropyDirections, compactVertices, material
 
 
 
-${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, pairGuides, guideTransmission})}`;
+${queryPoints ? createUnifiedSceneQuery(hasDisplacement, hasAnisotropyDirections, perInstanceBounds, compactVertices) + '\n' : ''}${sceneIntersections || createSceneIntersectionsWgsl({materialHooks, perInstanceBounds, compactVertices, hasDisplacement, hasAnisotropyDirections, hasCoatNormals, blasLayoutMask, pairGuides, guideTransmission, transparentShadows})}`;
 }

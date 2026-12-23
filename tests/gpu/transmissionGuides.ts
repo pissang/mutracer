@@ -1,3 +1,4 @@
+import {checkTransparentShadows} from './transparentShadows.js';
 import {DEFAULT_BEVEL_SAMPLES} from '../../src/renderer/renderingLimits.js';
 import {getOpenPbrEnergyLutData, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} from '../../src/renderer/openPbrEnergyLut.js';
 import {referenceSample} from '../unit/sobolReference.js';
@@ -259,7 +260,10 @@ async function capture() {
         results.push({name: test.name, albedo: legacy.albedo, normal: legacy.normal});
       }
     }
-    if (backend === 'webgpu') await checkPairs(engine, failures);
+    if (backend === 'webgpu') {
+      await checkPairs(engine, failures);
+      await checkTransparentShadows(engine, failures);
+    }
     return {backend, adapter: info.adapterName, failures, results};
   } finally {
     render.dispose();

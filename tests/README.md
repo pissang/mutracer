@@ -95,9 +95,13 @@ denoising guide albedo and normal against both
 WebGL 2. It checks fixed-sequence HDR equality with and without OIDN on
 WebGPU, reflected and transmitted guide weights at one sample per pixel,
 dark metals behind glass, rough and scattering glass, and the original
-WebGL guides. The depth cases distinguish a receiver or miss on the fifth
-bounce from an unfinished walk. The page reports failures in
-`window.transmissionGuideResult`.
+WebGL guides. On WebGPU it also checks sky, lamp and mesh lighting
+through two thin panes, lights in front of the panes, tint, Fresnel
+attenuation, blockers and bounce limits. Directional light tests cover
+partial transmission, UV masks, smooth coatings, thin films and fallback
+to ordinary scattering on rough and solid glass. The depth cases distinguish
+a receiver or miss on the fifth bounce from an unfinished walk. The page
+reports failures in `window.transmissionGuideResult`.
 
 [`gpu/shaderSource.html`](./gpu/shaderSource.html) exposes
 `shaderSourceTests.capture(layout, postProcess)` for before/after comparisons.

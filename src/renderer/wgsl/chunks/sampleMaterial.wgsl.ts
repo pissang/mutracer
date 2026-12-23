@@ -1,10 +1,11 @@
+import {transparentShadowWgsl} from './transparentShadow.wgsl.js';
 import {transmissionGuideWgsl} from './transmissionGuide.wgsl.js';
 import type {VolumeMode} from './volume.wgsl.js';
 import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, guideTransmission = false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, guideTransmission = false, transparentShadows = false) {
   const hasVolumes = volumeMode !== undefined;
   const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
@@ -32,15 +33,21 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
 ` : '';
   const visibility = guideTransmission ? /* wgsl */ `      var blocker = -1;
       if (valid) {
-        blocker = intersectSceneShadowBlocker(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex);
-        let diffuse = prepared.probabilities[OPENPBR_LOBE_DIFFUSE];
+${transparentShadows ? `        let crossesMedium = HAS_MEDIUM && isSurface && !ma.thinWalled && ma.mediumType > 0 &&
+            dot(ffnormal, selected.ray.d) < 0.0;
+        beginShadowConnection((*si).mediumType, (*si).materialIndex, crossesMedium,
+            dot((*si).faceNormal, (*path).ray.d) <= 0.0, selectedMesh);
+` : ''}        blocker = intersectSceneShadowBlocker(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex);
+${transparentShadows ? `        let attenuation = endShadowConnection();
+        selected.contribution *= attenuation;${radianceOutputs ? '\n        selected.radianceSpecular *= attenuation;' : ''}
+` : ''}        let diffuse = prepared.probabilities[OPENPBR_LOBE_DIFFUSE];
         if (blocker >= 0 && diffuse > 0.0 && ${hasCoatNormals ? '!ma.coatNormalEnabled && ' : ''}ma.transmissionWeight == 0.0 &&
             ma.subsurfaceWeight == 0.0 && canGuideTransmission(blocker, selected.guideSource, (*si).position)) {
           guideShare = GUIDE_FRACTION * diffuse;
         }
       }
       if (valid && blocker < 0) {` : /* wgsl */ `      if (valid && !intersectSceneShadow(selected.ray, selected.maxDistance, selected.triangleIndex, (*si).instanceIndex)) {`;
-  return state.declarations + /* wgsl */ `
+  return state.declarations + (transparentShadows ? transparentShadowWgsl : '') + /* wgsl */ `
 
 struct ShadowRayWork {
   ray: Ray,
@@ -209,7 +216,7 @@ fn sampleScattering(
   isSurface: bool${queryPoints ? ', resume: bool' : ''}${pairGuides ? ', guideDraw: ptr<function, vec3f>, guideLobe: ptr<function, u32>' : ''}
 ) -> ScatteringWork {
   let candidateCount = neeCandidateCount();
-  var selected: ShadowRayWork;
+  var selected: ShadowRayWork;${transparentShadows ? '\n  var selectedMesh = false;' : ''}
   selected.valid = false;
   var selectedTarget = 0.0;
   var scalarWeightSum = 0.0;
@@ -337,7 +344,7 @@ ${radianceOutputs ? `      result.specularFraction = clamp(responseSpecular / ma
       lightSample, response, ${radianceOutputs ? `responseSpecular, ` : ''}scatteringPdf, &candidate);
     if (!candidateValid) { continue; }
     if (candidateCount == 1u) {
-      selected = candidate;
+      selected = candidate;${transparentShadows ? '\n      selectedMesh = lightSample.sourceType == 1u;' : ''}
       continue;
     }
 ${tracking ? /* wgsl */ `    // Keep proposal support even when a dense majorant hides mostly empty space.
@@ -349,7 +356,7 @@ ${tracking ? /* wgsl */ `    // Keep proposal support even when a dense majorant
     scalarWeightSum += scalarWeight;
     if (!selected.valid ||
         lightCandidateRandom(event) * scalarWeightSum <= scalarWeight) {
-      selected = candidate;
+      selected = candidate;${transparentShadows ? '\n      selectedMesh = lightSample.sourceType == 1u;' : ''}
       selectedTarget = candidate.risTarget;
     }
   }
@@ -365,7 +372,7 @@ fn emissiveHitMisWeight(
   // emitter still radiates only into its front hemisphere.
   let cosLight = dot((*si).faceNormal, -(*path).ray.d);
   if (cosLight <= 0.0 && materialsBuffer[(*si).materialIndex].doubleSided < 0.5) { return 0.0; }
-  if ((*path).fromEye | (rtUniform.lightWeightTotal <= 0.0) |
+  if ((*path).fromEye |${transparentShadows ? ' (*path).scatteringIsDelta |' : ''} (rtUniform.lightWeightTotal <= 0.0) |
       (i32(materialsBuffer[(*si).materialIndex].matType) == UNLIT)) {
     return 1.0;
   }
@@ -398,8 +405,12 @@ fn SampleMaterial(
   ma: ptr<function, OpenPbrResolvedMaterial>,
   path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${radianceCache ? ', atBounceLimit: bool' : ''}${guideParam}
 ) {
-${queryPoints ? `  var crossedBoundary = false;
-  if (!resume) {\n` : ''}${surfaceFrame(state, hasCoatNormals, radianceCache)}  (*path).scatteringIsDelta = false;
+${transparentShadows ? `  let pane = straightPaneHit(si, path);
+  if (pane && sampleStraightPane(si, path, (*ma).transmissionWeight)) { return; }
+` : ''}${queryPoints ? `  var crossedBoundary = false;
+  if (!resume) {\n` : ''}${surfaceFrame(state, hasCoatNormals, radianceCache)}${transparentShadows ? `  // Orient both sides as entering the sheet before evaluating the opaque branch.
+  if (pane) { (*ma).transmissionWeight = 0.0; }
+` : ''}  (*path).scatteringIsDelta = false;
   ${state.init('mediumSampled', 'false', false, false)}
 ${queryPoints ? '' : '  var crossedBoundary = false;'}
   let mediumType = (*si).mediumType;

@@ -5,7 +5,7 @@ export function analyticHitInSegmentWgsl(distance: string, ray: string, maximum:
   return `${distance} != INF && ${distance} > ${ray}.tMin && ${distance} <= ${maximum}`;
 }
 
-export function analyticHitsWgsl(caustics: boolean) {
+export function analyticHitsWgsl(caustics: boolean, transparentShadows = false) {
   return /* wgsl */ `
 fn accumulateAnalyticHits(path: ptr<function, Path>, channel: i32, maximum: f32) {
   // Each segment owns (tMin, end]. A light terminates shading, but null
@@ -42,7 +42,9 @@ fn accumulateAnalyticHits(path: ptr<function, Path>, channel: i32, maximum: f32)
     let d = intersectLight(emitter, light, &lightSample);
     lightSample.pdf *= light.selectionPmf;
     if (${analyticHitInSegmentWgsl('d', 'emitter', 'maximum')}) {
-      let misWeight = bsdfMISWeight((*path).scatteringPdf, lightSample.pdf);
+      let misWeight = ${transparentShadows
+        ? 'select(bsdfMISWeight((*path).scatteringPdf, lightSample.pdf), 1.0, (*path).scatteringIsDelta)'
+        : 'bsdfMISWeight((*path).scatteringPdf, lightSample.pdf)'};
       if (SPECTRAL) {
         lightSample.emission = sampling_spectral_rgb_filter(lightSample.emission, channel);
       }

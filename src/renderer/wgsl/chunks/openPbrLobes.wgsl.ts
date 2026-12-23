@@ -1,3 +1,6 @@
+// RGB wavelengths in nanometers for the substrate and straight-sheet Airy solves.
+export const filmWavelengthsWgsl = 'vec3f(620.0, 540.0, 450.0)';
+
 export const LOBE_INDICES = [0, 1, 2, 3, 4, 5, 6] as const;
 
 // Both variants sum the same values in index order. With two BSDF
