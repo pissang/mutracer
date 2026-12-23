@@ -1,3 +1,4 @@
+import {LightHitTree} from '../../src/renderer/lightHitTree.js';
 import {prepareNativeLightSampling} from './scene-light-sampling.js';
 import {windowProjection, type RasterProjection} from '../../src/renderer/rasterWindow.js';
 import {attachGraphFallbacks,seedGraphFallbacks,releaseGraphFallbacks,nativeGraphPlan,nativeGraphTextures,nativeGraphAffectsCausticCaster,graphHasTerminal,packNativeGraphs,inheritNativeGraph,swapNativeGraphTextures,type NativeGraphPlan} from './material-graph.js';
@@ -101,7 +102,7 @@ export function configureSceneParameters(bytes: Uint8Array, token: number): Uint
   } catch (error) { return sceneErrorPacket(ERROR_CODE.CONFIGURE, error);}
 }
 const retainedScenes = new Map<number, {source: MaterialState[]; ordered: MaterialState[]; table: MaterialData;
-  lights: AnalyticLightState[]; emissive: EmissiveTriangle[]; rt: ArrayBuffer; autoCandidates: number;
+  hitTree: LightHitTree; lights: AnalyticLightState[]; emissive: EmissiveTriangle[]; rt: ArrayBuffer; autoCandidates: number;
   environmentWidth: number; environmentHeight: number; backgroundWidth: number; backgroundHeight: number;
   qualityFlags: number; environmentPower: number; meshes: MeshState[];
   textureIds: Map<TextureState, number>; nativeLayout: NativeLayout; hardware?: HardwareScene; prepared: PreparedScene; instances: MeshInstances; tlas: FlattendBVH; emissiveCache: EmissiveTriangleCache;
@@ -279,7 +280,7 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     let effectiveFlags = frameInputs ? 0 : configuration.causticFlags;
     if((effectiveFlags&6)&&hasStochasticCausticCaster(state.meshes,m=>!nativeGraphAffectsCausticCaster(m)&&isCausticSpecular(m)))effectiveFlags&=~6;
     const causticConfiguration={...configuration,causticFlags:effectiveFlags};
-    const light=effectiveFlags?prepareNativeLightSampling(state.lights,state.table,state.emissive,state.environmentPower):undefined;
+    const light=effectiveFlags?prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, state.emissive, state.environmentPower):undefined;
     const caustics=light?nativeCausticTarget({meshes:state.meshes,bindings:state.prepared.instanceBindings,materials:state.prepared.materials,lights:state.lights,emissive:state.emissive,environmentPower:state.environmentPower,lighting:light.lightData,cacheKey:state.prepared},causticConfiguration,width,height,bytes.subarray(settingsBytes+8*WORD_BYTES),camera,targetConstants,frameFeatures,nativeHits,shaderId===RESOURCE.HWRT_SHADER):undefined;
     if(caustics){
       frameFeatures.workgroupSize=caustics.metadata.workgroupSize;
@@ -414,7 +415,7 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
       }));
       emissive = state.emissiveCache.collect(bindings, ordered).map(triangle => ({...triangle}));
       preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
       autoCandidates = lighting.autoCandidates;
       packLightingUniform(rt, lighting, token);
@@ -704,7 +705,9 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   constants.LIGHT_CAPABILITIES = ALL_LIGHT_SHADER_CAPABILITIES;
   updateSceneShaderCapabilities(constants);
   constants.SCENE_CAPABILITIES = retainedShaderCapabilities(constants).SCENE_CAPABILITIES;
-  const lighting = prepareNativeLightSampling(lights, table, emissive, estimateEnvironmentPower(environment));
+  const hitTree = new LightHitTree(configuration.lightSampling);
+  const lighting = prepareNativeLightSampling(hitTree, lights, table.lightTexturesIndices, emissive, estimateEnvironmentPower(environment));
+  features.lightTree = lighting.spatial;
   const {lightData, lightWidth, lightHeight, lightUniform} = lighting;
   const rt = sceneTraceUniform(input.volumes, constants);
   writeEnvironmentSettings(rt, environmentSettings);
@@ -815,7 +818,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   if (hardware) {
     add(RESOURCE.DISPLACEMENT_BOUNDS, KIND.METADATA, new Uint8Array(hardware.bounds.buffer), 0, 0, 0, 0);
   }
-  if (token) retainedScenes.set(token, {source: materials, ordered: prepared.materials, table, lights, emissive,
+  if (token) retainedScenes.set(token, {source: materials, ordered: prepared.materials, table, hitTree, lights, emissive,
     rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentWidth: environment?.width ?? 0, environmentHeight: environment?.height ?? 0,
     backgroundWidth: background?.width ?? 0, backgroundHeight: background?.height ?? 0, qualityFlags, environmentPower: estimateEnvironmentPower(environment),
     textureIds: input.textureIds, nativeLayout, hardware, prepared, instances: prepared.instances, tlas, emissiveCache, meshes, bindings: prepared.instanceBindings, blases, geometries, tlasStack: Number(constants.TLAS_STACK_SIZE), blasStack: Number(constants.BLAS_STACK_SIZE),
@@ -1008,7 +1011,7 @@ function incrementalInstanceWrites(stage: TransformStage, dirty: ReadonlySet<num
     });
     emissive = state.emissiveCache.collect(bindings, state.ordered).map(triangle => ({...triangle}));
     preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
     const uniform = copyTraceUniform(state.rt);
     packLightingUniform(uniform, lighting, token); rt = uniform.buffer; autoCandidates = lighting.autoCandidates;
@@ -1048,7 +1051,7 @@ export function sceneEnvironmentParameters(bytes: Uint8Array, token: number): Ui
   const background = u[8] * u[9] ? {width: u[8], height: u[9], data: f.slice(header + envLength)} : undefined;
   const distribution = environment ? envMapDistribution(environment) : undefined;
   const environmentPower = estimateEnvironmentPower(environment);
-  const lighting = prepareNativeLightSampling(state.lights, state.table, state.emissive, environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, state.emissive, environmentPower);
   const rt = copyTraceUniform(state.rt);
   writeEnvironmentSettings(rt, settings);
   if (u[0] === 3) writeGroundedSettings(rt, f.slice(16, 22));
@@ -1085,10 +1088,19 @@ export function sceneLightParameters(bytes: Uint8Array, token: number): Uint8Arr
   const light = lightFromRecord(u, f, 4, previous.type === 'RectLight' ? previous.texture : undefined);
   if (light.type === 'SpotLight' && previous.type === 'SpotLight') light.iesProfile = previous.iesProfile;
   const lights = state.lights.slice(); lights[u[1]] = light;
-  const lighting = prepareNativeLightSampling(lights, state.table, state.emissive, state.environmentPower);
+  return stageLightEdit(token, state, lights);
+}
+
+function stageLightEdit(token: number, state: NonNullable<ReturnType<typeof retainedScenes.get>>,
+  lights: AnalyticLightState[], lightTextures?: number[]) {
+  const lighting = prepareNativeLightSampling(state.hitTree, lights, lightTextures ?? state.table.lightTexturesIndices, state.emissive, state.environmentPower);
+  // A different selection strategy changes the shader and the texture layout.
+  // Request a full commit before publishing either part of the edit.
+  if (lighting.spatial !== state.shader.features.lightTree) return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
   const rt = copyTraceUniform(state.rt);
   packLightingUniform(rt, lighting, token);
-  pendingLighting.set(token, {lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower});
+  rt.views.lightsCount[0] = lights.length;
+  pendingLighting.set(token, {lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower, lightTextures});
   return updatePacket([
     [7, 0, rt.buffer.byteLength, 0, 0, 0, 0, 0],
     [8, 0, lighting.lightUniform.byteLength, 0, 0, 0, 0, 0],
@@ -1116,19 +1128,7 @@ export function sceneLightListParameters(bytes: Uint8Array, token: number): Uint
       if (texture && atlasIndex < 0) return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
       lights.push(light); lightTextures.push(atlasIndex);
     }
-    const table = state.table, committedTextures = table.lightTexturesIndices;
-    table.lightTexturesIndices = lightTextures;
-    const lighting = prepareNativeLightSampling(lights, table, state.emissive, state.environmentPower);
-    table.lightTexturesIndices = committedTextures;
-    const rt = copyTraceUniform(state.rt);
-    rt.views.lightsCount[0] = lights.length;
-    packLightingUniform(rt, lighting, token);
-    pendingLighting.set(token, {lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower, lightTextures});
-    return updatePacket([
-      [7, 0, rt.buffer.byteLength, 0, 0, 0, 0, 0],
-      [8, 0, lighting.lightUniform.byteLength, 0, 0, 0, 0, 0],
-      [24, 1, lighting.lightData.byteLength, lighting.lightWidth, lighting.lightHeight, 1, 2, 0]
-    ], [new Uint8Array(rt.buffer), new Uint8Array(lighting.lightUniform.buffer), new Uint8Array(lighting.lightData.buffer)]);
+    return stageLightEdit(token, state, lights, lightTextures);
   } catch (error) { return sceneErrorPacket(ERROR_CODE.RETAINED_SCENE, error); }
 }
 
@@ -1342,7 +1342,7 @@ export function sceneAtlasParameters(bytes: Uint8Array, token: number): Uint8Arr
       swapSceneTextures(state, restore);
       return new Uint8Array(new Uint32Array([2, 2, 0, 0]).buffer);
     }
-    const lighting = prepareNativeLightSampling(state.lights, table, state.emissive, state.environmentPower);
+    const lighting = prepareNativeLightSampling(state.hitTree, state.lights, table.lightTexturesIndices, state.emissive, state.environmentPower);
     const rt = copyTraceUniform(state.rt);
     packLightingUniform(rt, lighting, token);
     pendingLighting.set(token, {lights: state.lights, rt: rt.buffer, autoCandidates: lighting.autoCandidates, environmentPower: state.environmentPower, atlas: {table, textureIds}});
@@ -1416,7 +1416,7 @@ function packTransformUpdate(stage: TransformStage, tlas: FlattendBVH, token: nu
   preparationMark('update.emissive.begin');
   const emissive = state.emissiveCache.collect(stage.prepared?.emissiveBindings ?? bindings, state.ordered).map(triangle => ({...triangle}));
   preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
   const rt = copyTraceUniform(state.rt);
   rt.views.blasOffset[0] = tlas.buffer.byteLength / 16;
@@ -1668,7 +1668,7 @@ function packGeometryUpdate(stage: GeometryStage, tlas: FlattendBVH, token: numb
   const {attributes} = packNativeAttributes(prepared, tlas, state.hardware);
   const emissive = new EmissiveTriangleCache().collect(prepared.emissiveBindings, state.ordered);
   preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
   const rt = copyTraceUniform(state.rt);
   rt.views.blasOffset[0] = tlas.buffer.byteLength / 16; rt.views.isEmpty[0] = Number(meshInstancesLength(instances) === 0);
@@ -1871,7 +1871,7 @@ function prepareNativeHardwareAppend(state: NonNullable<ReturnType<typeof retain
   preparationMark('append.emissive.end');
   phase = 'lighting';
   preparationMark('update.emissive.end');
-  const lighting = prepareNativeLightSampling(state.lights, state.table, emissive, state.environmentPower);
+  const lighting = prepareNativeLightSampling(state.hitTree, state.lights, state.table.lightTexturesIndices, emissive, state.environmentPower);
   preparationMark('update.lighting.end');
   const rt = copyTraceUniform(state.rt);
   rt.views.isEmpty[0] = Number(instanceCount === 0); packLightingUniform(rt, lighting, token);

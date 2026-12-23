@@ -28,6 +28,18 @@ Engines keep submitted snapshots, so a scene can be edited or destroyed after
 `set_scene_object` returns. Rust geometry, image and instance arrays are `Arc`s
 that scenes can share (`Arc::make_mut` edits one); C copies every input.
 
+## Light sampling
+
+Both traversal backends use spatial light sampling at 32 or more positive-power
+analytic lights and power sampling below that threshold. Environment lighting
+and emissive meshes do not count. Spatial sampling can reduce noise when many
+local lights compete with a directional light. Power sampling can converge
+faster for tightly grouped lights.
+
+To override the default, set `MUTRACER_NATIVE_LIGHT_SAMPLING` before starting
+the process. Use `alias` for power sampling, `tree` for spatial sampling with
+at least two analytic lights, or `auto` for the default.
+
 ## Environment lighting and background
 
 Set RGBA32F maps with `set_environment` / `mt_scene_set_environment`. Adjust
@@ -86,14 +98,16 @@ These edits commit incrementally:
   map pixels and sizes, while the texture atlas still fits.
 - Changing a material texture reference when the destination is already in the
   retained atlas and the committed shader supports it.
-- Adding, removing and changing lights while the scene has at most 64 analytic
-  lights; background color; environment/background strength and rotation.
+- Adding, removing or changing lights with up to 64 analytic lights if the
+  [sampling strategy](#light-sampling) stays the same.
+- Background color and the strength and rotation of environment and background maps.
 
 These edits need full preparation, which runs on a library thread while the
 previous image stays visible ([engine updates](engine.md#updates)):
 
 - Adding, changing or removing [fog volumes](#fog-and-smoke).
-- Growing past 64 analytic lights, which reallocates the light array.
+- Growing past 64 analytic lights or switching sampling strategies, including
+  when turning a light on or off crosses the automatic threshold.
 - Texture-reference changes that need an atlas resize or new shader support,
   including the first use of a previously unused scene texture; UV projection
   or displacement-reference changes.

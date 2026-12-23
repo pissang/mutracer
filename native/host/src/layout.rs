@@ -401,6 +401,10 @@ pub mod radiance_cache {
     pub const CELL_BYTES: usize = 48;
     pub const UPDATE_WORKGROUP_SIZE: usize = 64;
 }
+pub(crate) mod light_sampling {
+    pub const ALIAS: usize = 4096;
+    pub const TREE: usize = 8192;
+}
 pub(crate) mod continuation {
     pub const TARGET_PACKET: usize = 5;
     pub const BOX: usize = 64;

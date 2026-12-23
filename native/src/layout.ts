@@ -401,6 +401,10 @@ export const RADIANCE_CACHE = {
   "CELL_BYTES": 48,
   "UPDATE_WORKGROUP_SIZE": 64
 } as const;
+export const LIGHT_SAMPLING = {
+  "ALIAS": 4096,
+  "TREE": 8192
+} as const;
 export const CONTINUATION = {
   "TARGET_PACKET": 5,
   "BOX": 64,

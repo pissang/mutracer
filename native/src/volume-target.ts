@@ -5,7 +5,8 @@ import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 // Resolve generic requests here, after normalizing zero-density volumes.
 export function volumeTarget(variants: number, constants: Record<string, boolean | number>,
   features: WGPUShaderFeatures, bounces: number, singleBox: boolean | undefined, eligible: boolean) {
-  if (!eligible || constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return 0;
+  // The compact continuation record cannot store the spatial MIS origin.
+  if (!eligible || features.lightTree || constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return 0;
   const request = variants & (V.BOX | V.COMPACT | V.COUNT | V.SURFACE | V.ON | V.PROBE);
   const probe = request === V.PROBE;
   let mode = request;

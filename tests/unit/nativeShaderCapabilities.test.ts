@@ -1,9 +1,11 @@
+import {AUTO_LIGHT_TREE_MIN_COUNT} from '../../src/renderer/lightConstants';
+import {volumeTarget} from '../../native/src/volume-target';
 import {expect, it, vi} from 'vitest';
-import {retainedSceneParameters, sceneMaterialParameters, sceneLightListParameters, acceptSceneLighting, releaseSceneParameters, sceneTargetParameters} from '../../native/src/scene-core';
+import {configureSceneParameters, retainedSceneParameters, sceneLightParameters, sceneMaterialParameters, sceneLightListParameters, acceptSceneLighting, releaseSceneParameters, sceneTargetParameters} from '../../native/src/scene-core';
 import {HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, CAMERA as C, LIGHT as L, VERSION, SETTINGS as S, EXTENSION as E} from '../../native/src/layout';
 import * as shaderSource from '../../src/renderer/wgpuShaderSource';
 import {MATERIAL_SHADER_CAPABILITIES, LIGHT_SHADER_CAPABILITIES} from '../../src/renderer/shaderCapabilities';
-import {PACKET_ENTRY as PE, PACKET_HEADER as PH, WRITE_ENTRY as WE, RESOURCE} from '../../native/src/layout';
+import {PACKET_ENTRY as PE, PACKET_HEADER as PH, WRITE_ENTRY as WE, RESOURCE, LIGHT_SAMPLING, RAY_UNIFORM, CONTINUATION} from '../../native/src/layout';
 import {materialLayoutFields} from '../../src/renderer/materialLayoutSchema';
 
 function triangleScene() {
@@ -161,4 +163,68 @@ it('selects spectral prefix variants per target, including previews and frame in
     target();
     expect(generate.mock.calls.at(-1)![1]).toMatchObject({channelIndependentRis: true, shareSpectralPrefix: false});
   } finally {releaseSceneParameters(token); vi.restoreAllMocks();}
+});
+
+it('keeps native light tables and both shader variants in sync across powered-light edits', () => {
+  const count = AUTO_LIGHT_TREE_MIN_COUNT;
+  const base = triangleScene(), offset = base.length / 4;
+  const scene = new Uint8Array(base.length + count * L.WORDS * 4);
+  scene.set(base);
+  const u = new Uint32Array(scene.buffer), f = new Float32Array(scene.buffer);
+  u[H.LENGTH] = scene.length; u[H.LIGHT_COUNT] = count; u[H.LIGHT_OFFSET] = offset;
+  for (let i = 0; i < count; i++) {
+    const p = offset + i * L.WORDS;
+    u[p + L.TYPE] = i ? 1 : 2;
+    f.set([1, 1, 1], p + L.COLOR);
+    f[p + L.INTENSITY] = 1;
+    f.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, i, 0, 3, 1], p + L.TRANSFORM);
+  }
+  const prepare = (token: number, flags: number) => {
+    const settings = new Uint32Array(S.WORDS);
+    settings[S.STRUCT_SIZE] = settings.byteLength;
+    settings[S.VARIANTS] = 3 | flags;
+    configureSceneParameters(new Uint8Array(settings.buffer), token);
+    return retainedSceneParameters(scene, token);
+  };
+  const change = (token: number, intensity: number) => {
+    const patch = new Uint32Array(4 + L.WORDS);
+    patch[0] = 1;
+    patch.set(u.subarray(offset, offset + L.WORDS), 4);
+    new Float32Array(patch.buffer)[4 + L.INTENSITY] = intensity;
+    return new Uint32Array(sceneLightParameters(new Uint8Array(patch.buffer), token).buffer);
+  };
+  const tableOffset = (packet: Uint8Array) =>
+    new DataView(packetResource(packet, RESOURCE.TRACE_UNIFORM)!.buffer).getUint32(RAY_UNIFORM.LIGHT_CHOICE_TEXEL_OFFSET, true);
+  try {
+    const auto = prepare(4900, 0), alias = prepare(4901, LIGHT_SAMPLING.ALIAS), tree = prepare(4902, LIGHT_SAMPLING.TREE);
+    expect(tableOffset(auto)).toBeGreaterThan(tableOffset(alias));
+    const compare = (a: Uint8Array, b: Uint8Array) => {
+      for (const id of [RESOURCE.LIGHT_SAMPLING, RESOURCE.SOFTWARE_SHADER, RESOURCE.HWRT_SHADER]) {
+        const data = packetResource(a, id)!;
+        expect(data.length).toBeGreaterThan(0);
+        expect(Buffer.from(data).equals(Buffer.from(packetResource(b, id)!))).toBe(true);
+      }
+    };
+    compare(auto, tree);
+    expect(change(4900, 0).slice(0, 2)).toEqual(new Uint32Array([2, 2]));
+    expect(change(4900, 2)[0]).toBe(VERSION.RESOURCE_WRITES);
+    acceptSceneLighting(4900);
+    expect(change(4901, 0)[0]).toBe(VERSION.RESOURCE_WRITES);
+    expect(change(4902, 0)[0]).toBe(VERSION.RESOURCE_WRITES);
+    f[offset + L.INTENSITY] = 0;
+    const below = prepare(4903, 0);
+    compare(below, prepare(4904, LIGHT_SAMPLING.ALIAS));
+    expect(change(4903, 1).slice(0, 2)).toEqual(new Uint32Array([2, 2]));
+    expect(new Uint32Array(sceneLightListParameters(scene, 4900).buffer, 0, 2)).toEqual(new Uint32Array([2, 2]));
+    expect(new Uint32Array(sceneLightListParameters(scene, 4903).buffer)[0]).toBe(VERSION.RESOURCE_WRITES);
+  } finally {
+    for (let id = 4900; id <= 4904; id++) releaseSceneParameters(id);
+  }
+});
+
+it('keeps the spatial MIS origin out of compact native continuation records', () => {
+  const request = (lightTree: boolean) => volumeTarget(CONTINUATION.SURFACE, {SAMPLING_PATTERN: 0},
+    {lightTree, hasDisplacement: false}, 6, false, true);
+  expect(request(false)).toBe(CONTINUATION.SURFACE);
+  expect(request(true)).toBe(0);
 });

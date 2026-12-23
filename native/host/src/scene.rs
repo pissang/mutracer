@@ -2132,7 +2132,7 @@ fn prepare_impl_with_kernels_inner(
     init_core();
     let configured = native_step(
         mt_core_scene_configure,
-        &settings.wire_with_textures(variants, texture_limits)?,
+        &settings.wire_with_textures(settings::scene_variants(variants), texture_limits)?,
         token,
     )?;
     if configured[..4] != 1u32.to_le_bytes() {

@@ -2,6 +2,17 @@
 use super::*;
 use crate::layout::{WORD_BYTES, settings as wire};
 
+// Scene-only bits on the private wire. Targets share the scene's light tables.
+pub(super) fn scene_variants(variants: u32) -> u32 {
+    use crate::layout::light_sampling;
+    variants
+        | match std::env::var("MUTRACER_NATIVE_LIGHT_SAMPLING").as_deref() {
+            Ok("alias") => light_sampling::ALIAS as u32,
+            Ok("tree") => light_sampling::TREE as u32,
+            _ => 0,
+        }
+}
+
 /// Context render flag selecting 1, 4 or 8 candidates from the sampled lights.
 /// Combine with the caustic bits in [`RenderSettings::caustic_flags`]. Default off.
 pub const AUTO_DIRECT_LIGHT_CANDIDATES: u32 = 32;
