@@ -1,3 +1,4 @@
+import { temporalDenoiseEnabled } from './denoiserSettings';
 import Engine, { type EngineInfo, type EngineDiagnostics, type WaitForMaterialGraphsOptions } from '../../../src/Engine';
 import Render, { type RenderOptions, type DenoiserOptions, type RenderStatus, type SampleEvent, type ConvergeOptions, type ConvergeResult } from '../../../src/Render';
 import RenderLoop, { type RenderLoopOptions, type RenderLoopStatus } from '../../../src/RenderLoop';
@@ -473,16 +474,16 @@ export class NativeRender extends Render {
     }
     configuration() {
         const {settings, nativeRayReconstruction} = useViewer.getState();
-        const dlss = this.remoteDenoiser && !this.fixedSize && nativeRayReconstruction && settings.fStop <= 0;
+        const dlss = settings.denoise && this.remoteDenoiser && !this.fixedSize && nativeRayReconstruction && settings.fStop <= 0;
         const temporal = this.id === this.host.previewId && settings.previewEnabled &&
-            settings.temporalPreview && settings.output === 'final';
+            settings.temporalPreview && temporalDenoiseEnabled(settings);
         const denoiser = dlss ? {type: 'dlss'} : temporal ? {
             type: 'temporal',
             oidn: settings.denoise && settings.denoiseWhileConverging,
             // Temporal preview always denoises the whole image in one pass.
             maxTileSize: 0,
             cut: this.host.temporalCut,
-        } : this.remoteDenoiser;
+        } : settings.denoise ? this.remoteDenoiser : null;
         return {
             id: this.id,
             settings: Object.fromEntries(renderKeys.map(k => [k, this[k]])),

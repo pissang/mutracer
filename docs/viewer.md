@@ -64,8 +64,9 @@ changing the tracing or output resolution starts fresh.
 
 OIDN 3 downloads about 1.8 MB of weights on first use. The regular preview
 takes over while weights load or if OIDN 3 cannot run, for example when GPU
-memory is insufficient. The Denoiser switch controls final rendering. Final
-renders and image exports use their own resolution and denoiser settings.
+memory is insufficient. Turning off Denoise also disables temporal filtering
+and shows raw preview samples on WebGPU and Native. Final renders and image
+exports use their own resolution and denoiser settings.
 
 After motion stops, WebGPU holds the last temporal image while the final render
 accumulates. Set **Render → Viewport → Final handoff samples** to choose how

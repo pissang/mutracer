@@ -1,3 +1,4 @@
+import { temporalDenoiseEnabled } from '../src/engine/denoiserSettings';
 import { expect, it } from 'vitest';
 import { TemporalPreviewResolution, temporalMotion } from '../src/engine/temporalPreviewPolicy';
 
@@ -92,4 +93,10 @@ it('gives scene edits the full idle delay, including edits with a camera change'
   const next = temporalMotion(first.change, 249, 150, true, false, false);
   expect(temporalMotion(next.change, 398, 150, false, false, false).moving).toBe(true);
   expect(temporalMotion(next.change, 399, 150, false, false, false).moving).toBe(false);
+});
+
+it('respects the master denoiser switch for temporal previews', () => {
+  expect(temporalDenoiseEnabled({denoise: false, output: 'final'})).toBe(false);
+  expect(temporalDenoiseEnabled({denoise: true, output: 'final'})).toBe(true);
+  expect(temporalDenoiseEnabled({denoise: true, output: 'normal'})).toBe(false);
 });

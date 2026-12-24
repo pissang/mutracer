@@ -9,9 +9,12 @@ import { cameraWords,NativeSceneEncoder } from '../src/engine/nativeScene';
 import { NativeRenderHost, NativeRender } from '../src/engine/NativeRenderHost';
 import { createCameraTargetReader } from '../src/engine/modelCamera';
 import { changeNativeDevice, nativeWindowAction, notifyNativeViewportLayout } from '../src/engine/nativeCapabilities';
-vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { }, getState: () => ({ ui: {debug: true}, nativeRayReconstruction: false }) } }));
+const viewerState = vi.hoisted(() => ({ settings: {denoise: false, denoiseWhileConverging: false,
+    output: 'final', fStop: 0, previewEnabled: true, temporalPreview: true, previewHandoffSamples: 4} }));
+vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { },
+    getState: () => ({ ui: {debug: true}, nativeRayReconstruction: false, settings: viewerState.settings }) } }));
 const hosts: NativeRenderHost[] = [];
-afterEach(() => { hosts.splice(0).forEach(h => h.dispose()); vi.unstubAllGlobals(); });
+afterEach(() => { viewerState.settings.denoise = false; hosts.splice(0).forEach(h => h.dispose()); vi.unstubAllGlobals(); });
 function setup(responses:Record<string,unknown>={}) {
     const commands: {
         command: string;
@@ -43,6 +46,14 @@ function setup(responses:Record<string,unknown>={}) {
     return { host, canvas, commands, uploads, gpu, setFailure: (fail: boolean) => { failCommit = fail; } };
 }
 describe('native Engine boundary', () => {
+    it('disables temporal inference when both denoising controls are off', () => {
+        const {host} = setup();
+        const preview = new NativeRender(host);
+        host.previewId = preview.id;
+        expect(preview.configuration().denoiser).toBeNull();
+        viewerState.settings.denoise = true;
+        expect(preview.configuration().denoiser).toMatchObject({type: 'temporal'});
+    });
     it('forwards split viewport coordinates and Alt selection to the shared viewer', () => {
         const { host } = setup();
         const click = vi.fn();

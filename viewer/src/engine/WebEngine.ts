@@ -47,7 +47,7 @@ import { pushHistory, recordGroup } from '../history';
 import {hostMaterials,hostThreeGeometries} from './nativeResources';
 import { groundModel } from './modelGrounding';
 import type { SelectionOutline } from './selectionOutline';
-import { DENOISER_FIELDS, getDenoiserOptions } from './denoiserSettings';
+import { DENOISER_FIELDS, getDenoiserOptions, temporalDenoiseEnabled } from './denoiserSettings';
 import { buildStudioRig, createStudioAmbient, findStudioPreset } from './studio';
 import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from './areaFocus';
 import { formatForAgent, generateCode } from './codeSnippet';
@@ -2305,7 +2305,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private get temporalEnabled() {
-    return OIDN3_PREVIEW_AVAILABLE && this.interactivePreviewEnabled && this.settings.output === 'final' &&
+    return OIDN3_PREVIEW_AVAILABLE && this.interactivePreviewEnabled && temporalDenoiseEnabled(this.settings) &&
       this.engine.backend === 'webgpu' && !this.host.isNative;
   }
 

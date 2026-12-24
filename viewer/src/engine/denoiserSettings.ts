@@ -5,6 +5,11 @@ export const DENOISER_FIELDS = [
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize'
 ] as const satisfies readonly (keyof Settings)[];
+/** Allow GPU temporal reconstruction only while the master denoiser is enabled. */
+export function temporalDenoiseEnabled(s: Pick<Settings, 'denoise' | 'output'>) {
+  return s.denoise && s.output === 'final';
+}
+
 /** Per-output schedules and networks. */
 export function getDenoiserOptions(s: Settings, weightsBaseUrl: string, preview = false, native = false): DenoiserOptions | null {
   if (!s.denoise || (preview && !s.denoiseWhileConverging)) return null;
