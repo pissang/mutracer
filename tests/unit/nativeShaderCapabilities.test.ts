@@ -224,7 +224,8 @@ it('keeps native light tables and both shader variants in sync across powered-li
 
 it('keeps the spatial MIS origin out of compact native continuation records', () => {
   const request = (lightTree: boolean) => volumeTarget(CONTINUATION.SURFACE, {SAMPLING_PATTERN: 0},
-    {lightTree, hasDisplacement: false}, 6, false, true);
+    {lightTree, hasDisplacement: false, hasAlpha: false, hasSceneAlpha: false,
+      hasAnisotropyDirections: false, hasCoatNormals: false, blasLayoutMask: 1}, 6, false, true);
   expect(request(false)).toBe(CONTINUATION.SURFACE);
   expect(request(true)).toBe(0);
 });
