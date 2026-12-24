@@ -70,7 +70,7 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - [Scene updates](docs/updates.md): what to call after each kind of edit, animation, update costs
 - [API reference](docs/api.md): Engine, Display, Render, RenderLoop and Sync options and defaults, methods, statuses, scene types, helpers
 - [Materials](docs/materials.md): OpenPBR inputs, textures, alpha, bevel, displacement
-- [Material graphs](docs/material-graphs.md): node graphs, JSON exchange, supported nodes, terminals, backend fallback
+- [Material graphs](docs/material-graphs.md): node graphs, JSON exchange, supported nodes, terminals, compilation fallback
 - [MaterialX parsing](docs/materialx.md): import `parseMaterialX` from `@meimu/mutracer/materialx` to read `.mtlx` text and resolve its image references in your application.
 - [InstancedMesh](docs/updates.md#instanced-meshes): shared geometry/materials, active count, local Float32 transforms/colors; markUpdated notifies both arrays, markTransformsUpdated/markColorsUpdated avoids unrelated work; then engine.update.
 - [Three.js](docs/threejs.md): `THREESync`, conversions, skinning, instancing, `userData` keys

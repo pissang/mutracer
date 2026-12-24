@@ -46,9 +46,9 @@ shader compilation. Check `engine.getDiagnostics()?.lightSampling?.strategy` on 
 | `on(name, listener)` | Subscribe; returns unsubscribe |
 | `dispose()` | Release renders, GPU resources, Workers and owned denoisers |
 
-`init()` is optional: `update()` and `refine()` initialize lazily. Concurrent
-calls share a promise. `EngineInfo` includes backend, adapterName, optional
-webgpuFallbackReason and limits for texture layers/dimensions.
+`init()` is optional. `update()` and `refine()` initialize lazily. Concurrent
+calls share a promise. `EngineInfo` includes `backend`, `adapterName` and
+limits for texture layers and dimensions.
 Events are `progress` (`{stage: 'device' | 'bvh' | 'shaders', progress}`),
 `error` (`Error`), and `devicelost` (`{reason, recovering}`). Each error object
 is reported once; console errors are deduplicated by message. Invalid light

@@ -28,7 +28,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 ### Removed
 
-- **Breaking:** Removed the WebGL 2 backend and `backend: "webgl"`. The browser library requires WebGPU.
+- **Breaking:** Removed the WebGL 2 backend, `backend: "webgl"`, and `webgpuFallbackReason` from `EngineInfo` and `EngineDiagnostics`. The browser library requires WebGPU.
 
 ### Fixed
 

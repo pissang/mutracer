@@ -145,7 +145,8 @@ async function capture(source, directory) {
   return manifest;
 }
 export function compareFiles(reference, current) {
-  const names = new Set([...files(reference), ...files(current)]);
+  // Older reference archives may include outputs from the removed WebGL backend.
+  const names = new Set([...files(reference).filter(name => !name.startsWith('webgl-')), ...files(current)]);
   return [...names].sort().map(name => {
     const a = existsSync(resolve(reference, name)) ? readFileSync(resolve(reference, name)) : undefined;
     const b = existsSync(resolve(current, name)) ? readFileSync(resolve(current, name)) : undefined;

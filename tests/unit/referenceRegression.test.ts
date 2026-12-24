@@ -50,6 +50,30 @@ it('compares the union of files, locating byte and f32 differences', () => {
   } finally {rmSync(directory, {recursive: true, force: true});}
 });
 
+it('reuses legacy WebGL reference archives and still checks WebGPU and native outputs', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'mutracer-legacy-reference-'));
+  const base = join(directory, 'base'), current = join(directory, 'current');
+  try {
+    for (const path of [base, current]) {
+      mkdirSync(join(path, 'native'), {recursive: true});
+      writeFileSync(join(path, 'webgpu-hdr.f32'), Buffer.alloc(4));
+      writeFileSync(join(path, 'native', 'display.png'), 'same');
+    }
+    for (const name of ['hdr.f32', 'normal.f32', 'albedo.f32', 'display.png', 'jnlm.f32', 'jnlm.png']) {
+      writeFileSync(join(base, 'webgl-' + name), 'legacy');
+    }
+    const result = compareFiles(base, current);
+    expect(result.map(row => row.file)).toEqual(['native/display.png', 'webgpu-hdr.f32']);
+    expect(result.every(row => row.identical)).toBe(true);
+    rmSync(join(current, 'webgpu-hdr.f32'));
+    writeFileSync(join(current, 'native', 'display.png'), 'different');
+    expect(compareFiles(base, current)).toMatchObject([
+      {file: 'native/display.png', identical: false},
+      {file: 'webgpu-hdr.f32', identical: false, missing: 'current'}
+    ]);
+  } finally {rmSync(directory, {recursive: true, force: true});}
+});
+
 it('compares only available AgX charts in archives and requires all charts for a fresh run', () => {
   const directory = mkdtempSync(join(tmpdir(), 'mutracer-agx-test-'));
   const compare = (...args: string[]) => spawnSync(process.execPath,

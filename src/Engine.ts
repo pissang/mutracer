@@ -208,10 +208,12 @@ export default class Engine {
   }
   /** Initializes once; concurrent/repeated calls share the result. Loads the energy table. Initialization failures reject and emit an error. */
   init(): Promise<EngineInfo> {
-    return this._initPromise ??= (async () => {
+    const revision = this._deviceRevision;
+    // Assign the shared promise before initialization can notify listeners.
+    return this._initPromise ??= Promise.resolve().then(async () => {
       if (this._disposed) throw new Error('Engine is disposed.');
+      if (revision !== this._deviceRevision) throw this._deviceLossError;
       if (this._pipelineInitError && !this._ownsDeviceSelection) throw this._pipelineInitError;
-      const revision = this._deviceRevision;
       await this._initPipeline();
       if (revision !== this._deviceRevision) throw this._deviceLossError;
       if (this._pipelineInitError) throw this._pipelineInitError;
@@ -221,7 +223,7 @@ export default class Engine {
         limits: {maxTextureArrayLayers: limits.maxTextureArrayLayers, maxTextureDimension2D: limits.maxTextureDimension2D} };
       this._upload();
       return this._info;
-    })();
+    });
   }
   /** Initialization info. Default undefined until init resolves. */ get info() { return this._info; }
   /** Active backend. Default undefined until initialization completes. */ get backend() { return this._info?.backend; }

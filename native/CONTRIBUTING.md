@@ -194,7 +194,8 @@ always leave `validated` false. Run the complete gate once at final review.
 
 `node tests/scripts/reference-capture.mjs capture COMMIT` caches fixed inputs and
 browser/native outputs by commit; `compare COMMIT` captures the current checkout
-and reports byte and float differences. Set `MUTRACER_REFERENCE_CACHE` outside the
+and reports byte and float differences. Comparisons skip WebGL outputs in older
+reference archives. Set `MUTRACER_REFERENCE_CACHE` outside the
 checkout and `MUTRACER_OIDN_DISPLAY_INPUT` to the frozen HDR/guide directory.
 `node tests/scripts/reference-performance.mjs COMMIT` measures active CPU frames and
 live JS heap after forced GC. It expands from one to three rounds when active
@@ -552,7 +553,7 @@ the repository.
 
 ### GPU output
 
-Compare fixed-seed HDR, normal and albedo on real GPUs for both browser backends.
+Compare fixed-seed HDR, normal and albedo on real WebGPU devices.
 Use the independent high-sample Software reference for image statistics. When
 statistics exceed the gate, find the first differing hit and path event; report
 edge and tie cases and reject unexplained differences. Displacement random
