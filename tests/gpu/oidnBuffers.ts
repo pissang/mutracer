@@ -161,12 +161,6 @@ async function run() {
     device.destroy();
     replacement?.destroy();
   }
-  const webgl = new Engine({canvas: document.createElement('canvas'), backend: 'webgl'});
-  try {
-    await rejects(createOIDNFilter(webgl), /requires a WebGPU engine/);
-    check(webgl.backend === 'webgl', 'WebGL engine did not initialize');
-    results.push({webgl: 'rejected'});
-  } finally { webgl.dispose(); }
   return results;
 }
 

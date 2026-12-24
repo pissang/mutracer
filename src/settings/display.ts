@@ -4,30 +4,30 @@ import type { RenderTarget } from '../renderer/renderPipeline.js';
 import type { ToneMappingParams } from '../renderer/RenderingPipeline.js';
 
 type Descriptor<K extends keyof DisplayFields> = {
-  key: K; default: Display[K]; kind: 'display'; backends: readonly ('webgpu' | 'webgl')[];
+  key: K; default: Display[K]; kind: 'display'; backends: readonly 'webgpu'[];
   group: 'toneMapping' | 'bloom' | 'hdr' | 'channel' | 'catcher' | 'aov'; parameter: string;
 };
-const both = ['webgpu', 'webgl'] as const;
+const webgpu = ['webgpu'] as const;
 export const displaySchema = {
-  toneMapping: {key: 'toneMapping', default: 'agx', kind: 'display', backends: both, group: 'toneMapping', parameter: 'toneMapping'},
-  agxContrast: {key: 'agxContrast', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'agxContrast'},
-  toneMappingExposure: {key: 'toneMappingExposure', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'exposure'},
-  contrast: {key: 'contrast', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'contrast'},
-  saturation: {key: 'saturation', default: 1, kind: 'display', backends: both, group: 'toneMapping', parameter: 'saturation'},
-  temperature: {key: 'temperature', default: 0, kind: 'display', backends: both, group: 'toneMapping', parameter: 'temperature'},
-  tint: {key: 'tint', default: 0, kind: 'display', backends: both, group: 'toneMapping', parameter: 'tint'},
-  vignette: {key: 'vignette', default: 0, kind: 'display', backends: both, group: 'toneMapping', parameter: 'vignette'},
-  bloomIntensity: {key: 'bloomIntensity', default: 0, kind: 'display', backends: both, group: 'bloom', parameter: 'intensity'},
-  bloomThreshold: {key: 'bloomThreshold', default: 1, kind: 'display', backends: both, group: 'bloom', parameter: 'threshold'},
-  bloomRadius: {key: 'bloomRadius', default: .6, kind: 'display', backends: both, group: 'bloom', parameter: 'radius'},
+  toneMapping: {key: 'toneMapping', default: 'agx', kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'toneMapping'},
+  agxContrast: {key: 'agxContrast', default: 1, kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'agxContrast'},
+  toneMappingExposure: {key: 'toneMappingExposure', default: 1, kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'exposure'},
+  contrast: {key: 'contrast', default: 1, kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'contrast'},
+  saturation: {key: 'saturation', default: 1, kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'saturation'},
+  temperature: {key: 'temperature', default: 0, kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'temperature'},
+  tint: {key: 'tint', default: 0, kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'tint'},
+  vignette: {key: 'vignette', default: 0, kind: 'display', backends: webgpu, group: 'toneMapping', parameter: 'vignette'},
+  bloomIntensity: {key: 'bloomIntensity', default: 0, kind: 'display', backends: webgpu, group: 'bloom', parameter: 'intensity'},
+  bloomThreshold: {key: 'bloomThreshold', default: 1, kind: 'display', backends: webgpu, group: 'bloom', parameter: 'threshold'},
+  bloomRadius: {key: 'bloomRadius', default: .6, kind: 'display', backends: webgpu, group: 'bloom', parameter: 'radius'},
   hdrOutputEnabled: {key: 'hdrOutputEnabled', default: false, kind: 'display', backends: ['webgpu'], group: 'hdr', parameter: 'enabled'},
-  aovDepthRange: {key:'aovDepthRange',default:[0,10],kind:'display',backends:both,group:'aov',parameter:'depthRange'},
-  aovPositionScale: {key:'aovPositionScale',default:1,kind:'display',backends:both,group:'aov',parameter:'positionScale'},
-  aovMotionScale: {key:'aovMotionScale',default:16,kind:'display',backends:both,group:'aov',parameter:'motionScale'},
-  aovIdComponent: {key:'aovIdComponent',default:'object',kind:'display',backends:both,group:'aov',parameter:'idComponent'},
-  channel: {key: 'channel', default: 'final', kind: 'display', backends: both, group: 'channel', parameter: 'channel'},
-  shadowCatcherColor: {key: 'shadowCatcherColor', default: [0, 0, 0], kind: 'display', backends: both, group: 'catcher', parameter: 'color'},
-  shadowCatcherAlpha: {key: 'shadowCatcherAlpha', default: 1, kind: 'display', backends: both, group: 'catcher', parameter: 'alpha'},
+  aovDepthRange: {key:'aovDepthRange',default:[0,10],kind:'display',backends:webgpu,group:'aov',parameter:'depthRange'},
+  aovPositionScale: {key:'aovPositionScale',default:1,kind:'display',backends:webgpu,group:'aov',parameter:'positionScale'},
+  aovMotionScale: {key:'aovMotionScale',default:16,kind:'display',backends:webgpu,group:'aov',parameter:'motionScale'},
+  aovIdComponent: {key:'aovIdComponent',default:'object',kind:'display',backends:webgpu,group:'aov',parameter:'idComponent'},
+  channel: {key: 'channel', default: 'final', kind: 'display', backends: webgpu, group: 'channel', parameter: 'channel'},
+  shadowCatcherColor: {key: 'shadowCatcherColor', default: [0, 0, 0], kind: 'display', backends: webgpu, group: 'catcher', parameter: 'color'},
+  shadowCatcherAlpha: {key: 'shadowCatcherAlpha', default: 1, kind: 'display', backends: webgpu, group: 'catcher', parameter: 'alpha'},
 } satisfies {[K in keyof DisplayFields]-?: Descriptor<K>};
 const fields = Object.values(displaySchema);
 export function displaySettingsKey(display: Display) { return JSON.stringify([display.autoExposure,display.actualExposure,...fields.map(field => display[field.key])]); }

@@ -5,7 +5,7 @@ import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js'
 import {prefixCheckpoint, prefixSave, prefixRestore, prefixRandomBindings, type PrefixBindings} from './spectralPrefix.wgsl.js';
 import {volumeNoiseWgsl} from './volumeNoise.wgsl.js';
 import {volumeTrackingWgsl} from './volumeTracking.wgsl.js';
-import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
+import {MAX_PATH_EVENTS_NATIVE, PATH_EVENTS_PER_BOUNCE} from '../../pathLimits.js';
 // Volume-only source. The no-volumes generator never includes these declarations.
 export type VolumeMode = 'analytic' | 'singleBox' | 'tracking';
 
@@ -267,7 +267,7 @@ ${caustics ? '  causticAdvance(path, material, false, false);\n' : ''}  let scat
 // Camera query for the volume integrator, before primary guide setup. Skip
 // null sheets but advance only the query lower bound: free flight still starts at
 // the camera. Like the surface camera ray, the sheets are single-sided.
-export function createVolumePrimaryWgsl(maxPathEvents = MAX_PATH_EVENTS_WEBGL, materialHooks: MaterialShaderHooks = {}) { return /* wgsl */ `
+export function createVolumePrimaryWgsl(maxPathEvents = MAX_PATH_EVENTS_NATIVE, materialHooks: MaterialShaderHooks = {}) { return /* wgsl */ `
 fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) {
   (*si).triangleIndex = -1; (*si).instanceIndex = -1;
   var queryRay = ray;
@@ -280,7 +280,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 }
 `; }
 
-export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_WEBGL, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation) {
+export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_NATIVE, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation) {
   const resume = continuation !== undefined && !tail.probing(continuation);
   const singleBox = mode === 'singleBox';
   const tracking = mode === 'tracking';

@@ -21,9 +21,6 @@ describe('metal guide rule', () => {
     render.setDenoiser({type: 'custom', denoiser: custom}); expect(render._reflectedMetalGuides()).toBe(false);
     render.setDenoiser(null); expect(render._reflectedMetalGuides()).toBe(false);
     engine.dispose();
-    const webgl = renderFixture({backend: 'webgl'});
-    expect(new Render(webgl.engine, {denoiser: {type: 'oidn'}})._reflectedMetalGuides()).toBe(false);
-    webgl.engine.dispose();
   });
   it('follows an attached temporal denoiser instead of the render denoiser', () => {
     const {engine} = renderFixture();

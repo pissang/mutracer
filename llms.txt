@@ -1,6 +1,6 @@
 # MuTracer
 
-> MuTracer is a progressive, physically based path tracer for the browser. npm package `@meimu/mutracer`. WebGPU with a WebGL 2 fallback, OpenPBR 1.1 materials, BVH acceleration (JavaScript or TinyBVH WebAssembly), and denoising with a built-in JNLM filter or Intel Open Image Denoise (OIDN). MIT licensed.
+> MuTracer is a progressive, physically based path tracer for the browser. npm package `@meimu/mutracer`. WebGPU, OpenPBR 1.1 materials, BVH acceleration (JavaScript or TinyBVH WebAssembly), and denoising with a built-in JNLM filter or Intel Open Image Denoise (OIDN). MIT licensed.
 
 A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an experimental Rust/C SDK, desktop viewer and video CLI; see [native/llms.txt](native/llms.txt).
 
@@ -16,7 +16,7 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - Caustics: `render.caustics = {lightTracing:true, photonMapping:true}`; off by default and WebGPU only. [Guide](docs/caustics.md), [options](docs/api.md#caustics).
 - Batch settings: `Object.assign(render, settings)` / `Object.assign(engine.display, settings)` with `RenderSettings` / `DisplaySettings`; constructor options configure Render. [Defaults](docs/api.md).
 - Ownership: Engine owns shared scene/device/BVH/atlas; Display owns tone mapping, bloom, HDR and channel; Render owns resolution, quality, samples, fallback and denoiser. `transmissiveOutputAlphaMin` is a Render option; [API](docs/api.md).
-- Initialization: optional `await engine.init()` gives backend, adapter and limits; `backend: 'auto'` defaults to WebGPU with WebGL fallback. `webgpu` requires WebGPU and `webgl` forces WebGL 2.
+- Initialization: optional `await engine.init()` gives backend, adapter and limits; WebGPU is required; initialization rejects if unavailable.
 - Material editors: `new Engine({shaderPrefetch:'editing'})`; call `engine.init()` to start eligible WebGPU prefetch while models load. Ready kernels serve material/graph edits across compatible scenes; [capacities and costs](docs/updates.md#editing-prefetch).
 - Texture bindings: `new Engine({textureBinding:'auto'})` tries experimental WebGPU bindless textures with atlas fallback; default `'atlas'`. [Requirements and budget](docs/api.md#texture-bindings).
 - Material graphs: discover nodes with `materialGraphCategories` / `describeMaterialGraphNode`, build a `MaterialGraph`, `validate()`, set `material.graph`, `engine.update()`, then optionally `await engine.waitForMaterialGraphs()`; [guide](docs/material-graphs.md), [API](docs/api.md#materialgraph), [edit costs](docs/updates.md#material-graph-edits).
@@ -29,7 +29,7 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - [Viewer sketches](docs/sketches.md): `.mjs` scene modules with camera choices, controls and click scripts; `mutracer-node` renders the same file.
 - Preview: explicit `new Render(engine, {resolutionScale:.5, adaptiveResolution:{targetFrameMs:20,minScale:.25},bounces:2,bevel:false,dispersionWavelengths:1,directLightCandidates:2})`. Give the final render `fallback: preview`; [fallback rules](docs/progressive-rendering.md#caveats).
 - Radiance cache: set `radianceCache:true` on WebGPU preview and final to reuse indirect lighting. [Usage and limits](docs/progressive-rendering.md#reuse-indirect-lighting).
-- Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` (both backends) or `{type:'oidn',model:'standard'}` (WebGPU, ignored with a warning on WebGL). Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).
+- Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` or `{type:'oidn',model:'standard'}`. Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).
 - Use the WebGPU-only `TemporalDenoiser` from `@meimu/mutracer/temporal` with offline lookahead or interactive past history; offline renders push and drain each frame and flush each shot; interactive previews call `prepare(render)` once, then converge and `denoise(render)` each frame. [Usage and memory](docs/temporal-denoising.md).
 - Interactive previews can use `denoiser: {type:'atrous'}` with optional `taa: true` for smoother edges. [Options](docs/temporal-denoising.md#interactive-à-trous-filter).
 - Sampling: `render.samplingPattern` is sobol (default), zsobol or random; [sampling](docs/sampling.md).

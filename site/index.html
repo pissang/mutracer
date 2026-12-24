@@ -4,14 +4,14 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="description" content="MuTracer is an open-source, physically based path tracer for browsers (WebGPU, WebGL 2) and native applications (Metal, Vulkan, DirectX 12), with OpenPBR materials, MaterialX graphs, Three.js sync and OIDN denoising." />
+    <meta name="description" content="MuTracer is an open-source, physically based path tracer for browsers (WebGPU) and native applications (Metal, Vulkan, DirectX 12), with OpenPBR materials, MaterialX graphs, Three.js sync and OIDN denoising." />
     <title>MuTracer · Path tracer for browsers and native applications</title>
     <link rel="canonical" href="https://mutracer.meimu-studio.com/" />
     <link rel="icon" href="./mutracer-icon.png" type="image/png" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="MuTracer" />
     <meta property="og:title" content="MuTracer · WebGPU path tracer for the browser" />
-    <meta property="og:description" content="Physically based path tracer for browsers and native applications: WebGPU, WebGL 2, Metal, Vulkan and DirectX 12. OpenPBR materials, MaterialX graphs, Three.js sync and OIDN denoising." />
+    <meta property="og:description" content="Physically based path tracer for browsers and native applications: WebGPU, Metal, Vulkan and DirectX 12. OpenPBR materials, MaterialX graphs, Three.js sync and OIDN denoising." />
     <meta property="og:url" content="https://mutracer.meimu-studio.com/" />
     <meta property="og:image" content="https://mutracer.meimu-studio.com/og-image.jpg" />
     <meta property="og:image:width" content="1200" />
@@ -23,11 +23,11 @@
         "@context": "https://schema.org",
         "@type": "SoftwareSourceCode",
         "name": "MuTracer",
-        "description": "A physically based path tracer for the browser (WebGPU, WebGL 2) and native apps (Metal, Vulkan, DirectX 12) with OpenPBR materials, MaterialX material graphs, TinyBVH acceleration and Intel Open Image Denoise.",
+        "description": "A physically based path tracer for the browser (WebGPU) and native apps (Metal, Vulkan, DirectX 12) with OpenPBR materials, MaterialX material graphs, TinyBVH acceleration and Intel Open Image Denoise.",
         "url": "https://mutracer.meimu-studio.com/",
         "codeRepository": "https://github.com/pissang/mutracer",
-        "programmingLanguage": ["TypeScript", "WGSL", "GLSL"],
-        "runtimePlatform": "Web browser (WebGPU, WebGL 2)",
+        "programmingLanguage": ["TypeScript", "WGSL"],
+        "runtimePlatform": "Web browser (WebGPU)",
         "license": "https://opensource.org/licenses/MIT",
         "author": { "@type": "Person", "name": "Yi Shen" },
         "image": "https://mutracer.meimu-studio.com/og-image.jpg"
@@ -62,7 +62,7 @@
           <h1 id="hero-title">Physically based path tracing<br />for the web and native</h1>
           <p class="hero__lede">
             Open-source path tracing with OpenPBR, MaterialX and OIDN denoising. One API and consistent
-            output across WebGPU, WebGL 2, Metal, Vulkan and DirectX 12.
+            output across WebGPU, Metal, Vulkan and DirectX 12.
           </p>
           <div class="hero__actions">
             <a class="btn btn--primary btn--lg" href="./viewer/">Open the viewer</a>
@@ -114,7 +114,7 @@
         </div>
         <ul class="features features--four">
           <li>
-            <h3>Browser <span class="badge">WebGPU · WebGL 2</span></h3>
+            <h3>Browser <span class="badge">WebGPU</span></h3>
             <p>npm package with Three.js scene sync.</p>
           </li>
           <li>
@@ -137,8 +137,7 @@
           <h2 id="materials-title">Procedural materials from node graphs</h2>
           <p>
             <code>MaterialGraph</code> drives every OpenPBR input from a network of MaterialX nodes:
-            noise, patterns, ramps, math and images. WebGPU compiles procedural graphs into the path tracer;
-            both backends render image graphs. Read <code>.mtlx</code> files with <code>parseMaterialX</code>.
+            noise, patterns, ramps, math and images. Procedural graphs and image graphs render in WebGPU. Read <code>.mtlx</code> files with <code>parseMaterialX</code>.
           </p>
         </div>
         <div class="materials__layout">

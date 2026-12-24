@@ -18,7 +18,7 @@ function box(y: number, height: number, width: number, material: OpenPBRMaterial
 }
 
 export async function captureMedium({overlap = true, absorption = true, caustics = 'lt', backend = 'webgpu', samples = 512, cameraMedium = false}:
-  {overlap?: boolean; absorption?: boolean; caustics?: 'lt' | 'pm' | 'off'; backend?: 'webgpu' | 'webgl'; samples?: number; cameraMedium?: boolean} = {}) {
+  {overlap?: boolean; absorption?: boolean; caustics?: 'lt' | 'pm' | 'off'; backend?: 'webgpu'; samples?: number; cameraMedium?: boolean} = {}) {
   const engine = new Engine({canvas: document.createElement('canvas'), backend, textureBinding: 'atlas'});
   const render = new Render(engine, {bounces: 12, bevel: false, batchSamples: false, caustics: {
     lightTracing: caustics === 'lt' ? {photonsPerSample: 32768} : false,

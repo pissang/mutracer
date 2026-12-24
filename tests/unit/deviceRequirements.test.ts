@@ -14,9 +14,7 @@ it('rejects every missing limit with required and actual values through the same
   for (const [key,value] of Object.entries(minimumDeviceLimits)) expect(engine.lastError!.message).toContain(`${key}: requires ${value}, actual -1`);
   expect(listener).toHaveBeenCalledWith(engine.lastError);expect(makeWGPURenderTargets).not.toHaveBeenCalled();engine.dispose();
 });
-it('rejects a supplied device with webgl before initialization', () => {
-  expect(() => new Engine({canvas, device: device(), backend: 'webgl'})).toThrow('webgl');
-});
+
 it('uses a supplied device without navigator and never destroys it', async () => {
   vi.stubGlobal('navigator', undefined); const gpu = device();const engine = new Engine({canvas, device: gpu});
   const info = await engine.init();expect(info.backend).toBe('webgpu');expect(info.adapterName).toBe('WebGPU');
@@ -25,4 +23,8 @@ it('uses a supplied device without navigator and never destroys it', async () =>
 it('requests only supported optional features and preserves the existing adapter-limit selection', () => {
   const descriptor = getRecommendedDeviceDescriptor({features: new Set(['shader-f16', 'unrelated']), limits: {maxBufferSize: 123}} as unknown as GPUAdapter);
   expect(descriptor.requiredFeatures).toEqual(['shader-f16']);expect(descriptor.requiredLimits?.maxBufferSize).toBe(123);
+});
+
+it('rejects the removed backend selection', () => {
+  expect(() => new Engine({canvas, backend: 'webgl' as never})).toThrow('requires WebGPU');
 });

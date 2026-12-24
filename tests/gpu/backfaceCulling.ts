@@ -1,4 +1,4 @@
-// Open backfaceCulling.html on a real GPU, with ?webgl for WebGL 2.
+// Open backfaceCulling.html on a real GPU.
 import {
   Camera, DirectionalLight, Engine, Geometry, GeometryAttribute as Attribute, Mesh, OpenPBRMaterial, Render
 } from '../../src/main.js';
@@ -35,7 +35,7 @@ const wall = quad([[-3, -1, 1.5], [3, -1, 1.5], [-3, 4, 1.5], [3, 4, 1.5]], [0, 
 export async function capture() {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const render = new Render(engine, {width: 16, height: 16, bounces: 1, bevel: false});
   render.aovs = ['depth'];
   const camera = new Camera({projection: 'orthographic', left: -.5, right: .5, bottom: -.5, top: .5});

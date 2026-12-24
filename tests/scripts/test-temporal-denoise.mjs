@@ -8,7 +8,7 @@ const server = await createServer({root, server: {host: '127.0.0.1', port: 0}});
 let chrome;
 try {
   await server.listen(); chrome = await launchChrome();
-  for (const query of ['', '?webgl']) {
+  for (const query of ['']) {
     const page = await chrome.page(`http://127.0.0.1:${server.httpServer.address().port}/tests/gpu/temporalDenoise.html${query}`);
     try {
       for (let i = 0; i < 300; i++) { if (await page.tab.evaluate(`typeof window.${run} === 'function'`)) break; await delay(100); }

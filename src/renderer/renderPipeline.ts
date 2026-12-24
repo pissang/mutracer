@@ -53,14 +53,11 @@ export function makeRenderPipeline(
     setCamera(camera: Camera): void;
     readDepthSamples(area: Parameters<SceneResources['readDepthSamples']>[0], aspect?: number): ReturnType<SceneResources['readDepthSamples']>;
     pickSurface?: SceneResources['pickSurface'];
-    setBounce(bounces: number): boolean;
   },
   create: () => TargetPipeline,
-  webgl = false,
   scratch?: ScratchPool
 ): RenderPipeline {
   const targets = new Set<RenderTarget>();
-  const settings = new Map<RenderTarget, TraceSettings>();
   let latest: RenderTarget | undefined;
   let background: Scene['background'];
   return {
@@ -72,10 +69,8 @@ export function makeRenderPipeline(
         get presentationComplete() { return backend.presentationComplete; },
         get presentationDenoised() { return backend.presentationDenoised; },
         label,
-        configure(options) { settings.set(target, { ...options }); backend.configure(options); },
         activate() {
           latest = target;
-          if (webgl) scene.setBounce(Math.max(1, ...Array.from(settings.values(), s => s.bounces)));
           backend.activate();
         }
       };
@@ -83,7 +78,7 @@ export function makeRenderPipeline(
       targets.add(target);
       return target;
     },
-    releaseTarget(target) { if (targets.delete(target)) { settings.delete(target); target.dispose(); } },
+    releaseTarget(target) { if (targets.delete(target)) { target.dispose(); } },
     setMeshes: (meshes, update) => scene.setMeshes(meshes, update),
     setLights: lights => scene.setLights(lights),
     setSceneVolumes: scene.setSceneVolumes?.bind(scene),
@@ -97,6 +92,6 @@ export function makeRenderPipeline(
     getDiagnostics() {
       return { ...scene.getDiagnostics(), ...latest?.getDiagnostics(), targets: Array.from(targets, t => ({label: t.label, ...t.getMemory()})) };
     },
-    dispose() { for (const target of targets) target.dispose(); targets.clear(); settings.clear(); scene.dispose(); scratch?.dispose(); }
+    dispose() { for (const target of targets) target.dispose(); targets.clear(); scene.dispose(); scratch?.dispose(); }
   };
 }

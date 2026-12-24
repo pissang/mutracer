@@ -104,6 +104,9 @@ export function createShaderIdentifierMap(files) {
           // assembled dynamically. Preserve every matching concrete name.
           for (const match of text.matchAll(/(?:[A-Za-z_]\w*|\0)+(?:\w|\0)*/g)) {
             if (match[0].includes('\0') && match[0].replaceAll('\0', '')) {
+              // A literal fragment can itself be discovered as a declaration.
+              // Renaming it would break names assembled across template spans.
+              reserveText(match[0]);
               generated.push(new RegExp('^' + match[0].split('\0')
                 .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\w*') + '$'));
             }

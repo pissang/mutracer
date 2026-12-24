@@ -45,8 +45,7 @@ and engine.update. THREESync sends resource notifications for you. See
 
 ## Update costs
 
-What `engine.update()` and the next refine redo for each kind of edit, on both
-WebGPU and WebGL 2. Detection visits every mesh and distinct material, even
+What `engine.update()` and the next refine redo for each kind of edit. Detection visits every mesh and distinct material, even
 when only one object changed.
 
 | Edit | Work |
@@ -63,7 +62,7 @@ when only one object changed.
 ## Transforms
 
 Edit `mesh.transform` in place while retaining the mesh objects and the
-`scene.meshes` array. Both WebGPU and WebGL 2 refit the top-level BVH over the
+`scene.meshes` array. MuTracer refits the top-level BVH over the
 changed instances. Small edits upload only the affected instance ranges; large
 edits can upload the whole top-level BVH and instance buffer. Geometry and BLAS
 data stay resident.
@@ -292,8 +291,8 @@ geometry.markVerticesUpdated();
   notifying the renderer.
 - `markUpdated()` is valid for vertex edits too, but it can rebuild the BLAS
   unnecessarily.
-- Keep the attribute arrays, their lengths and item sizes. Then both backends
-  update only the edited geometry's ranges and BLAS, and refit every instance
+- Keep the attribute arrays, their lengths and item sizes. Then MuTracer
+  updates only the edited geometry's ranges and BLAS, and refit every instance
   that shares it. Deforming geometry shared by many instances can therefore cost
   more than updating the same vertex count on a single mesh. Vertex, transform and
   material edits can be combined in one frame.

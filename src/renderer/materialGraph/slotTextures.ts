@@ -8,90 +8,34 @@ import {planDirectMaterial, type DirectMap} from './lower.js';
 import {slotSources} from './slotSources.js';
 export {slotTextureSource, slotTextureSources} from './slotSources.js';
 
-/** GPU channel copies keep DOM images off the synchronous CPU readback path.
- * A batch uploads each source once, and releases its temporary GL resources. */
+/** A batch reads each opaque source once in the atlas's canvas color space. */
 class ChannelCopy {
-    private canvas = createCanvas(1, 1, true) as OffscreenCanvas;
-    private gl = this.canvas.getContext('webgl2', {premultipliedAlpha: false, antialias: false}) as WebGL2RenderingContext | null;
-    private sources = new Map<Texture['image'], WebGLTexture>();
-    private program: WebGLProgram;
-    private opacityProgram: WebGLProgram;
-    private opaque = new Set<Texture['image']>();
-    constructor() {
-        const gl = this.gl;
-        if (!gl) throw new Error('Texture channel copies require WebGL 2.');
-        const compile = (type: number, source: string) => {
-            const shader = gl.createShader(type)!;
-            gl.shaderSource(shader, source); gl.compileShader(shader);
-            if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader) ?? 'Channel shader compilation failed');
-            return shader;
-        };
-        const program = (vertexSource: string, fragmentSource: string) => {
-            const vertex = compile(gl.VERTEX_SHADER, vertexSource), fragment = compile(gl.FRAGMENT_SHADER, fragmentSource);
-            const result = gl.createProgram()!;
-            gl.attachShader(result, vertex); gl.attachShader(result, fragment); gl.linkProgram(result);
-            gl.deleteShader(vertex); gl.deleteShader(fragment);
-            if (!gl.getProgramParameter(result, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(result) ?? 'Channel program link failed');
-            return result;
-        };
-        this.program = program(`#version 300 es
-        void main(){vec2 p=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(p*2.0-1.0,0,1);}`, `#version 300 es
-        precision highp float; uniform sampler2D image; uniform ivec4 channels; out vec4 color;
-        float pick(vec4 p,int c){return c==-2?1.0:c==-1?0.0:p[c];}
-        void main(){ivec2 uv=ivec2(gl_FragCoord.xy);uv.y=textureSize(image,0).y-1-uv.y;vec4 p=texelFetch(image,uv,0);color=vec4(pick(p,channels.x),pick(p,channels.y),pick(p,channels.z),pick(p,channels.w));}`);
-        // A one-pixel MIN reduction proves opacity without reading image-sized
-        // buffers. Premultiplied Canvas resizing is not channel-linear for alpha
-        // images, so those keep their graph instead of approximating it.
-        this.opacityProgram = program(`#version 300 es
-        precision highp float; uniform sampler2D image; out float alpha;
-        void main(){ivec2 size=textureSize(image,0);alpha=texelFetch(image,ivec2(gl_VertexID%size.x,gl_VertexID/size.x),0).a;gl_Position=vec4(0,0,0,1);gl_PointSize=1.0;}`, `#version 300 es
-        precision highp float; in float alpha;out vec4 color;void main(){color=vec4(alpha);}`);
-    }
+    private sources = new Map<Texture['image'], ImageData>();
     copy(source: Texture['image'], channels: number[]) {
-        const gl = this.gl!;
-        this.canvas.width = source.width; this.canvas.height = source.height;
-        let texture = this.sources.get(source);
-        if (!texture) {
-            texture = gl.createTexture()!; gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-            gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
-            // Match the atlas's Canvas color conversion before permuting data
-            // channels, including display-P3 images. This blit has no readback.
-            const canonical = createCanvas(source.width, source.height, true) as OffscreenCanvas;
-            const context = canonical.getContext('2d');
+        let input = this.sources.get(source);
+        if (!input) {
+            const canvas = createCanvas(source.width, source.height, true) as OffscreenCanvas;
+            const context = canvas.getContext('2d', {willReadFrequently: true});
             if (!context) throw new Error('Texture channel copies require a 2D canvas.');
             context.drawImage(source as CanvasImageSource, 0, 0);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canonical);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-            this.sources.set(source, texture);
+            input = context.getImageData(0, 0, source.width, source.height);
+            this.sources.set(source, input);
         }
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        if (!this.opaque.has(source)) {
-            this.canvas.width = 1; this.canvas.height = 1;
-            gl.viewport(0, 0, 1, 1); gl.clearColor(1,1,1,1); gl.clear(gl.COLOR_BUFFER_BIT);
-            gl.useProgram(this.opacityProgram); gl.enable(gl.BLEND); gl.blendEquation(gl.MIN); gl.blendFunc(gl.ONE, gl.ONE);
-            gl.drawArrays(gl.POINTS, 0, source.width * source.height);
-            const minimum = new Uint8Array(4); gl.readPixels(0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,minimum);
-            gl.disable(gl.BLEND);
-            if (minimum[0] !== 255) throw new Error('Alpha image channel copies retain the graph');
-            this.opaque.add(source);
-            this.canvas.width = source.width; this.canvas.height = source.height;
-        }
-        gl.useProgram(this.program);
-        gl.uniform4iv(gl.getUniformLocation(this.program, 'channels'), channels);
-        gl.viewport(0, 0, source.width, source.height); gl.disable(gl.DITHER); gl.drawArrays(gl.TRIANGLES, 0, 3);
-        if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) throw new Error('Texture channel copy failed');
-        const output = createCanvas(source.width, source.height, true);
-        const context = output.getContext('2d') as OffscreenCanvasRenderingContext2D | null;
+        const output = createCanvas(source.width, source.height, true) as OffscreenCanvas;
+        const context = output.getContext('2d');
         if (!context) throw new Error('Texture channel copies require a 2D canvas.');
-        context.drawImage(this.canvas, 0, 0);
+        const image = context.createImageData(source.width, source.height);
+        for (let i = 0; i < input.data.length; i += 4) {
+            // Resizing premultiplied images is not channel-linear. Keep alpha
+            // images in the graph to avoid changing how they are filtered.
+            if (input.data[i + 3] !== 255) throw new Error('Alpha image channel copies retain the graph');
+            for (let c = 0; c < 4; c++) {
+                const channel = channels[c];
+                image.data[i + c] = channel === -2 ? 255 : channel === -1 ? 0 : input.data[i + channel];
+            }
+        }
+        context.putImageData(image, 0, 0);
         return output;
-    }
-    dispose() {
-        const gl = this.gl!;
-        for (const texture of this.sources.values()) gl.deleteTexture(texture);
-        gl.deleteProgram(this.program); gl.deleteProgram(this.opacityProgram); gl.getExtension('WEBGL_lose_context')?.loseContext();
     }
 }
 
@@ -111,7 +55,7 @@ export class SlotTextures {
         return result;
     }
     getCapabilities(material: OpenPBRMaterial) { return this.capabilities.get(material) ?? material; }
-    finish() { this.copier?.dispose(); this.copier = undefined; }
+    finish() { this.copier = undefined; }
     private texture(source: Texture, map: DirectMap) {
         let cached = this.cache.get(source);
         if (!cached || cached.image !== source.image || cached.version !== source.version) {

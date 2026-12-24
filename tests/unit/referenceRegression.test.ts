@@ -58,8 +58,8 @@ it('compares only available AgX charts in archives and requires all charts for a
   const charts = () => JSON.parse(readFileSync(join(directory, 'comparison.json'), 'utf8'))
     .results.filter((row: {case: string}) => row.case === 'agx');
   try {
-    for (const backend of ['native', 'webgpu', 'webgl'] as const) {
-      const rows = displayOrder.cases.filter(row => backend !== 'webgl' || (!row.hdr && row.webgl !== false));
+    for (const backend of ['native', 'webgpu'] as const) {
+      const rows = displayOrder.cases;
       const traces = rows.map(row => {
         writeFileSync(join(directory, backend + '-' + row.name + (row.hdr ? '.f32' : '.rgba8')), Buffer.alloc(4));
         return {name: row.name, trace: Reflect.get(row, backend + 'Trace') ?? row.trace};
@@ -69,12 +69,13 @@ it('compares only available AgX charts in archives and requires all charts for a
     writeFileSync(join(directory, 'webgpu-agx.rgba8'), Buffer.from([0, 0, 0, 255]));
     expect(compare().status).toBe(0);
     expect(charts()).toEqual([]);
-    writeFileSync(join(directory, 'webgl-agx.rgba8'), Buffer.from([0, 1, 0, 255]));
-    expect(compare().status).toBe(0);
-    expect(charts()).toMatchObject([{pair: ['webgpu', 'webgl'], maxDifference: 1}]);
     expect(compare('--require-agx').status).toBe(1);
+    writeFileSync(join(directory, 'native-agx.rgba8'), Buffer.from([0, 1, 0, 255]));
+    expect(compare().status).toBe(0);
+    expect(charts()).toMatchObject([{pair: ['native', 'webgpu'], maxDifference: 1}]);
+    expect(compare('--require-agx').status).toBe(0);
     writeFileSync(join(directory, 'native-agx.rgba8'), Buffer.from([255, 0, 0, 255]));
     expect(compare().status).toBe(1);
-    expect(charts()).toHaveLength(3);
+    expect(charts()).toHaveLength(1);
   } finally {rmSync(directory, {recursive: true, force: true});}
 });

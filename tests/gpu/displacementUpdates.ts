@@ -6,7 +6,6 @@ import { Engine, Render, Texture } from '../../src/main.js';
 import { THREESync } from '../../src/three.js';
 
 const parameters = new URLSearchParams(location.search);
-const webgl = parameters.has('webgl');
 const builder = parameters.get('builder') === 'tinybvh' ? 'tinybvh' : 'builtin';
 const captures: { label: string; data: Float32Array }[] = [];
 
@@ -27,7 +26,7 @@ async function fixture(scale = 1, objectScale = false, baseOffset = 0) {
   if (objectScale) root.scale.setScalar(scale);
   const scene = new THREE.Scene(); scene.add(root);
   const canvas = document.createElement('canvas');
-  const engine = new Engine({ canvas, backend: webgl ? 'webgl' : 'webgpu' });
+  const engine = new Engine({ canvas, backend: 'webgpu' });
   engine.display.setSize(64, 64);
   engine.bvhBuilder = builder;
   const camera = new THREE.PerspectiveCamera(40, 1, .1 * scale, 10 * scale);
@@ -92,8 +91,7 @@ async function run() {
       removed: difference(baseline, removed), fresh: difference(scaled, fresh)
     };
     const passed = Object.values(comparisons).every((value) => Number.isFinite(value.meanAbsolute)) &&
-      (webgl ? comparisons.added.changedValues === 0 && comparisons.scaled.changedValues === 0 :
-        comparisons.added.changedValues > 100 && comparisons.scaled.changedValues > 100 && comparisons.replaced.changedValues > 100) &&
+      (comparisons.added.changedValues > 100 && comparisons.scaled.changedValues > 100 && comparisons.replaced.changedValues > 100) &&
       comparisons.removed.changedValues === 0 && comparisons.fresh.changedValues === 0;
     document.getElementById('result')!.textContent = JSON.stringify({ passed, backend: f.engine.backend, builder,
       adapter: f.info.adapterName, comparisons }, null, 2);
@@ -126,10 +124,10 @@ async function runDefaultScales() {
     }
   }
   document.getElementById('result')!.textContent = JSON.stringify({
-    passed: Object.values(comparisons).every(value => value.meanAbsolute < .0001), webgl, builder, comparisons
+    passed: Object.values(comparisons).every(value => value.meanAbsolute < .0001), builder, comparisons
   }, null, 2);
   const download = document.createElement('a'); download.textContent = 'Download HDR evidence';
-  download.download = `displacement-default-scales-${webgl ? 'webgl' : 'webgpu'}-${builder}.json`;
+  download.download = `displacement-default-scales-${'webgpu'}-${builder}.json`;
   download.href = URL.createObjectURL(new Blob([JSON.stringify(captures.map(({ label, data }) => ({ label, data: Array.from(data) })))]));
   document.body.append(download);
 }
@@ -148,21 +146,21 @@ async function runBias() {
       f.material.displacementScale = height; f.material.displacementBias = bias;
       const actual = await capture(f, `Height ${height}, bias ${bias}`);
       comparisons[`effect-${height}-${bias}`] = difference(height === 0 ? baseline : unbiased, actual);
-      if (!webgl) {
+
         const reference = await fixture(1, false, bias);
         try {
           reference.material.displacementMap = heightTexture(); reference.material.displacementScale = height;
           const expected = await capture(reference, `Baked bias ${bias}, height ${height}`);
           comparisons[`reference-${height}-${bias}`] = difference(expected, actual);
         } finally { reference.render.dispose(); reference.sync.dispose(); reference.engine.dispose(); }
-      }
+
     }
     f.material.displacementBias = 0; f.material.displacementScale = .2;
     comparisons.restored = difference(unbiased, await capture(f, 'Restored bias 0'));
     const passed = comparisons.noMap.changedValues === 0 && comparisons.restored.changedValues === 0 &&
       Object.entries(comparisons).every(([key, value]) => Number.isFinite(value.meanAbsolute) &&
         (key.startsWith('reference-') ? value.meanAbsolute < .0001 :
-          key.startsWith('effect-') ? (webgl ? value.changedValues === 0 : value.changedValues > 100) : true));
+          key.startsWith('effect-') ? (value.changedValues > 100) : true));
     document.getElementById('result')!.textContent = JSON.stringify({passed, backend: f.engine.backend, builder, comparisons}, null, 2);
     const download = document.createElement('a'); download.textContent = 'Download HDR evidence';
     download.download = `displacement-bias-${f.engine.backend}-${builder}.json`;

@@ -6,7 +6,7 @@
 
 **A physically based path tracer for browsers and native applications.**
 
-The same API and consistent output on WebGPU, WebGL 2, Metal, Vulkan and DirectX 12<br />
+The same API and consistent output on WebGPU, Metal, Vulkan and DirectX 12<br />
 OpenPBR 1.1 materials · MaterialX node graphs · OIDN denoising
 
 [![npm version](https://img.shields.io/npm/v/@meimu/mutracer)](https://www.npmjs.com/package/@meimu/mutracer)
@@ -64,7 +64,7 @@ applications.
 
 | Runtime | Platforms | Get it |
 | --- | --- | --- |
-| Browser library | WebGPU, WebGL 2 | `npm install @meimu/mutracer` |
+| Browser library | WebGPU | `npm install @meimu/mutracer` |
 | [Native viewer](./native/webview-viewer/README.md) | macOS arm64 (Metal), Linux x64 (Vulkan), Windows x64 (DirectX 12) | [Native releases](https://github.com/pissang/mutracer/releases) |
 | [Video CLI](./native/cli/README.md) | macOS, Linux, Windows, [GPU container](./native/cli/README.md#run-in-a-linux-gpu-container) | Native releases, `ghcr.io/pissang/mutracer-cli` |
 | [Native SDK](./native/README.md) (Rust, C) | Metal, Vulkan, DirectX 12 | Native releases |
@@ -77,10 +77,10 @@ The native SDK is experimental and implements a subset of the browser API. See
 - **Light transport.** Progressive unidirectional path tracing with next-event estimation and MIS over rect, disk, cylinder, sphere, IES spot, directional and HDR environment lights. Continuous-wavelength dispersion. [Caustics](./docs/caustics.md) on WebGPU.
 - **Materials.** The [OpenPBR 1.1](./docs/materials.md) surface: F82 metals, anisotropic specular and coat, fuzz, thin film, dispersive transmission with volume scattering, subsurface scattering and displacement. Drive any input from [material graphs](./docs/material-graphs.md) or [MaterialX documents](./docs/materialx.md).
 - **Large scenes.** Two-level BVH with binned-SAH BLASes built in parallel Workers (JavaScript or TinyBVH WebAssembly). Moving instances only refits the TLAS; new meshes upload only their geometry. See [performance](#performance).
-- **Clean images.** Owen-scrambled Sobol or blue-noise ZSobol samples, variance-driven adaptive sampling, and albedo- and normal-guided [denoising](./docs/denoising.md) with Intel OIDN (WebGPU) or JNLM (both backends).
+- **Clean images.** Owen-scrambled Sobol or blue-noise ZSobol samples, variance-driven adaptive sampling, and albedo- and normal-guided [denoising](./docs/denoising.md) with Intel OIDN or JNLM.
 - **Temporal denoising.** [Stabilize WebGPU animation](./docs/temporal-denoising.md) with offline or interactive history.
 - **Output.** Deterministic `converge()`, AgX, ACES and other tone mappers, bloom, thin-lens depth of field, shadow catchers, transparent backgrounds, AOVs, HDR output and PNG export.
-- **Integration.** Incremental [Three.js sync](./docs/threejs.md), your own `GPUDevice`, OffscreenCanvas workers and display [post-processing passes](./docs/post-processing.md). Without WebGPU, the same code renders on WebGL 2; the [native SDK](./native/README.md) brings the renderer to Rust and C apps.
+- **Integration.** Incremental [Three.js sync](./docs/threejs.md), your own `GPUDevice`, OffscreenCanvas workers and display [post-processing passes](./docs/post-processing.md). The [native SDK](./native/README.md) brings the renderer to Rust and C apps.
 
 ## New in 0.5
 
@@ -212,9 +212,7 @@ The package is ESM with TypeScript declarations. A UMD build with a `MuTracer`
 global is at `dist/mutracer.umd.js`; deploy its `dist/assets/` alongside it. See
 [loading and deployment](./docs/getting-started.md#loading-and-deployment).
 
-**Browsers:** WebGPU (current Chrome, Edge and Safari) is recommended and required
-for OIDN, caustics, HDR output and options marked WebGPU in the
-[API reference](./docs/api.md). The WebGL 2 fallback needs `EXT_color_buffer_float`.
+**Browsers:** A browser with WebGPU support is required.
 The first frame compiles large shaders, which can take several seconds.
 
 ## Documentation

@@ -1,7 +1,7 @@
 import { MATERIAL_TEXTURE_NAMES, type MaterialTextureName } from '../scene/materialTextureNames.js';
 export { MATERIAL_TEXTURE_NAMES };
 export type { MaterialTextureName };
-import { MATERIAL_LAYOUT, materialLayoutFields } from './materialLayoutSchema.js';
+import { materialLayoutFields } from './materialLayoutSchema.js';
 
 // Internal slots only. Order is the legacy atlas/index contract. Color spaces
 // describe decoding at the sample site; textures share the same stored atlas.
@@ -160,9 +160,7 @@ export const MATERIAL_TEXTURE_SLOTS = descriptors.map(slot => {
     channel: slot.channel, colorSpace: slot.colorSpace, operation: slot.operation,
     define: slot.define, feature: slot.feature, featureBit: slot.featureBit,
     sampling: slot.sampling, packed: {
-    row: field.row, component: field.component, wgslField: field.name,
-    glslRow: `MAT_ROW_${MATERIAL_LAYOUT[field.row].name}`,
-    glslComponent: 'xyzw'[field.component]
+    row: field.row, component: field.component, wgslField: field.name
   } };
 });
 export const MATERIAL_TEXTURE_FEATURE_BITS: Record<string, number> = {};
@@ -181,13 +179,12 @@ export function materialTextureFeatures(defines: Record<string, string | number>
 
 // Call at each original sample site: alpha resolution and combined maps must
 // keep their existing order. The scalar factors use raw linear channels; film ranges resolve explicitly.
-export function simpleTextureSample(property: MaterialTextureName, backend: 'wgsl' | 'glsl'): string {
+export function simpleTextureSample(property: MaterialTextureName): string {
   const slot = MATERIAL_TEXTURE_SLOTS.find(slot => slot.property === property);
   if (!slot || slot.sampling !== 'multiply') throw new Error(`Handwritten texture slot: ${property}`);
   const index = slot.index;
   const sample = (expression: string) => slot.colorSpace === 'srgb' ? `decodeMapColor(${index}, ${expression})` : expression;
-  if (backend === 'wgsl') {
-    return `
+  return `
   if (${slot.feature}) {
     let ${index} = i32(matData.${slot.packed.wgslField});
     if (${index} >= 0) {
@@ -197,23 +194,12 @@ export function simpleTextureSample(property: MaterialTextureName, backend: 'wgs
     }
   }
 `;
-  }
-  return `
-  #ifdef ${slot.define}
-    int ${index} = int(fetchMatData(i + ${slot.packed.glslRow}).${slot.packed.glslComponent});
-    if (${index} >= 0) {
-      mat.${slot.target} *= ${sample(`sampleMap(
-        ${index}, getMapUvSet(${index}, uv, uv1)
-      ).${slot.channel}`)};
-    }
-  #endif
-`;
 }
 
 // Multi-parameter slots retain explicit resolution and their original sample site.
-export function thinFilmTextureSample(backend: 'wgsl' | 'glsl'): string {
+export function thinFilmTextureSample(): string {
   const slot = MATERIAL_TEXTURE_SLOTS.find(slot => slot.property === 'thinFilmMap')!;
-  if (backend === 'wgsl') return `
+  return `
   if (${slot.feature}) {
     let thinFilmMapIndex = i32(matData.${slot.packed.wgslField});
     if (thinFilmMapIndex >= 0) {
@@ -227,20 +213,5 @@ export function thinFilmTextureSample(backend: 'wgsl' | 'glsl'): string {
       }
     }
   }
-`;
-  return `
-  #ifdef ${slot.define}
-    int thinFilmMapIndex = int(fetchMatData(i + ${slot.packed.glslRow}).${slot.packed.glslComponent});
-    if (thinFilmMapIndex >= 0) {
-      vec4 filmTexel = sampleMap(thinFilmMapIndex, getMapUvSet(thinFilmMapIndex, uv, uv1));
-      vec4 filmTextureParams = fetchMatData(i + MAT_ROW_FILM_TEXTURE);
-      if (filmTextureParams.z == 0.0 && filmTextureParams.w == 0.0) {
-        mat.thinFilmThickness *= filmTexel.r;
-      } else {
-        mat.thinFilmThickness = mix(filmTextureParams.z, misc.b,
-          filmTexel[int(filmTextureParams.w)]) * 1000.0;
-      }
-    }
-  #endif
 `;
 }

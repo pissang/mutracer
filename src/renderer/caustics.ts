@@ -24,7 +24,7 @@ export function graphAffectsCausticCaster<M extends GraphMaterial>(m: M, termina
 
 // WebGPU-only metadata: the low half-unit bit of the graph parameter address.
 // All graph readers convert the address to i32, preserving its integer record
-// index. This leaves the shared 416-byte material layout and native/GLSL intact.
+// index. This leaves the shared 416-byte material layout and native layout intact.
 const graphParameterOffset = materialLayoutFields().find(f => f.name === '_padding2')!.offset / 4;
 export function packCausticGraphFlags<M extends GraphMaterial>(buffer: Float32Array, materials: readonly M[], terminals: CausticGraphTerminals<M> = authoredTerminals) {
   materials.forEach((material, i) => {

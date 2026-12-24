@@ -1,8 +1,7 @@
 /// <reference types="@webgpu/types" preserve="true" />
 
 /**
- * MuTracer: a physically based WebGPU path tracer with a
- * WebGL 2 fallback.
+ * MuTracer: a physically based WebGPU path tracer.
  *
  * Build a {@link Scene} from {@link Mesh}es and lights, then call {@link Engine.update} and {@link Render.refine} once
  * per animation frame.

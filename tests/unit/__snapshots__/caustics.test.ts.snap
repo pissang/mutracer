@@ -14,6 +14,4 @@ exports[`caustic contracts > preserves published light and photon transport sour
 
 exports[`caustic contracts > preserves the PM source through the internal opt-out > photon-direct-subset disabled 1`] = `"7c638b7de920eb187d68f19bb67471e2961bf421f35f52e980eeefdc4a4ef480"`;
 
-exports[`caustic contracts > preserves the disabled shader across caustic switch settings > GLSL off 1`] = `"9025bdb1c404d2ba8187afd7257633cc8b0f1293ffb42cc290cb37ddabe23934"`;
-
 exports[`caustic contracts > preserves the disabled shader across caustic switch settings > WGSL off 1`] = `"48a3b823f513f2b7ec40b6b0e44d3689d443cd88237223f1adc4b74a125dd15c"`;

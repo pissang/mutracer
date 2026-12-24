@@ -8,7 +8,7 @@ export interface ConvergeOptions {
   /**
    * On WebGPU, true keeps the requested average spp. An object sets error
    * targets unless fixedBudget is true. False or omitted uses uniform spp.
-   * WebGL always uses uniform spp. Default undefined.
+   * Default undefined.
    */
   adaptiveSampling?: boolean | Omit<OfflineAdaptiveSamplingOptions, 'maxSamples'>;
   /** WebGPU path survival. 'sqrt' keeps more indirect paths at extra cost. Default 'standard'. */ roulette?: 'standard' | 'sqrt';

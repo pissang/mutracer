@@ -49,17 +49,7 @@ describe('radiance cache settings', () => {
     } finally {engine.dispose();}
   });
 
-  it('ignores valid cache options on WebGL 2', () => {
-    const {engine, targets} = renderFixture({backend: 'webgl'});
-    const render = new Render(engine, {radianceCache: undefined});
-    try {
-      expect(render.radianceCache).toBe(false);
-      render.refine();
-      render.radianceCache = true; render.refine();
-      expect(targets[0].restartSamples).toHaveBeenCalledOnce();
-      expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({radianceCache: false}));
-    } finally {engine.dispose();}
-  });
+
 });
 
 describe('radiance cache resources', () => {

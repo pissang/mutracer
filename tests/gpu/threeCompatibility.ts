@@ -1,10 +1,10 @@
-// Compare fixed-sequence HDR pixels to Three.js on a real GPU; add ?webgl for WebGL 2.
+// Compare fixed-sequence HDR pixels to Three.js on a real GPU.
 import * as THREE from 'three';
 import { Engine, Render } from '../../src/main.js';
 import { THREESync } from '../../src/three.js';
 
 async function run() {
-  const webgl = location.search.includes('webgl');
+
   const reference = new THREE.WebGLRenderer();
   reference.outputColorSpace = THREE.LinearSRGBColorSpace;
   const target = new THREE.WebGLRenderTarget(16, 16, { type: THREE.FloatType, depthBuffer: false });
@@ -14,7 +14,7 @@ async function run() {
   const geometry = new THREE.PlaneGeometry(8, 8);
   const material = new THREE.MeshBasicMaterial({ toneMapped: false });
   const mesh = new THREE.Mesh(geometry, material); scene.add(mesh);
-  const engine = new Engine({canvas: document.createElement('canvas'), backend: webgl ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu'});
   engine.display.setSize(16, 16);
   const render = new Render(engine), sync = new THREESync(engine, {scene, camera});
   const results: { name: string; maxError?: number; error?: string; expected?: number[]; actual?: number[]; lengths?: number[] }[] = [];
@@ -72,7 +72,7 @@ async function run() {
     await capture('RedFormat', new THREE.DataTexture(new Uint8Array([255]), 1, 1, THREE.RedFormat));
     await capture('RGFormat', new THREE.DataTexture(new Uint8Array([255, 255]), 1, 1, THREE.RGFormat));
     }
-    document.querySelector('#summary')!.textContent = JSON.stringify({backend: webgl ? 'webgl' : 'webgpu',
+    document.querySelector('#summary')!.textContent = JSON.stringify({backend: 'webgpu',
       passed: results.every(r => r.maxError !== undefined && Number.isFinite(r.maxError) && r.maxError < .002)});
   } finally { render.dispose(); sync.dispose(); engine.dispose(); reference.dispose(); target.dispose(); geometry.dispose(); material.dispose(); }
 }

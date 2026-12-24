@@ -11,7 +11,7 @@ async function run() {
     const params = new URLSearchParams(location.search);
     const samples = Number(params.get("spp") ?? 16);
     if (!Number.isInteger(samples) || samples < 1 || samples > 16384) throw Error("SPP must be 1..16384");
-    const backend = params.has("webgl") ? "webgl" : "webgpu";
+    const backend = "webgpu";
     const canvas = document.querySelector('canvas')!;
     canvas.width = 96;
     canvas.height = 64;

@@ -111,7 +111,7 @@ export interface OIDNFilterCallOptions {
   signal?: AbortSignal;
 }
 
-/** Loads a reusable filter for caller-owned buffers. Rejects on WebGL. Default options select the standard model. */
+/** Loads a reusable filter for caller-owned buffers. Default options select the standard model. */
 export async function createOIDNFilter(
   engine: import('./Engine.js').default,
   options: import('./oidnOptions.js').OIDNFilterOptions = {}

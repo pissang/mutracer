@@ -96,8 +96,8 @@ async function capture(source, directory) {
   let chrome;
   try {
     chrome = await launchChrome();
-    for (const backend of ['webgpu', 'webgl']) {
-      const page = await chrome.page(server.url + (backend === 'webgl' ? '?webgl' : ''));
+    for (const backend of ['webgpu']) {
+      const page = await chrome.page(server.url);
       try {
         await ready(page.tab);
         console.log(await page.tab.evaluate('window.runBenchmark()'));

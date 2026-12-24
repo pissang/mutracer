@@ -99,11 +99,11 @@ ${independentTextures ? `  let halfTexel = 0.5 / getMapSize(idx);
     }
   }
 
-  ${simpleTextureSample('alphaMap', 'wgsl')}
+  ${simpleTextureSample('alphaMap')}
 
   ${alphaModeResolution}
 
-  ${simpleTextureSample('transmissionMap', 'wgsl')}
+  ${simpleTextureSample('transmissionMap')}
 
   if (USE_METALLIC_ROUGHNESS_MAPS) {
     // Metallic roughness transmission map index
@@ -117,28 +117,28 @@ ${independentTextures ? `  let halfTexel = 0.5 / getMapSize(idx);
     }
   }
 
-  ${simpleTextureSample('roughnessMap', 'wgsl')}
+  ${simpleTextureSample('roughnessMap')}
 
-  ${simpleTextureSample('metalnessMap', 'wgsl')}
+  ${simpleTextureSample('metalnessMap')}
 
-  ${thinFilmTextureSample('wgsl')}
+  ${thinFilmTextureSample()}
 
-  ${simpleTextureSample('coatWeightMap', 'wgsl')}
+  ${simpleTextureSample('coatWeightMap')}
 
 ${hasCoatNormals ? /* wgsl */ `
   // Independent coat shading also applies when the coat has no normal map.
   (*ma).coatNormalEnabled = (*ma).coatWeight > 0.0 && (matData.normalMapIndex >= 0.0 || matData.coatNormalMapIndex >= 0.0);
 ` : ''}
 
-  ${simpleTextureSample('coatRoughnessMap', 'wgsl')}
+  ${simpleTextureSample('coatRoughnessMap')}
 
-  ${simpleTextureSample('fuzzColorMap', 'wgsl')}
+  ${simpleTextureSample('fuzzColorMap')}
 
-  ${simpleTextureSample('fuzzRoughnessMap', 'wgsl')}
+  ${simpleTextureSample('fuzzRoughnessMap')}
 
-  ${simpleTextureSample('specularWeightMap', 'wgsl')}
+  ${simpleTextureSample('specularWeightMap')}
 
-  ${simpleTextureSample('specularColorMap', 'wgsl')}
+  ${simpleTextureSample('specularColorMap')}
 
 ${hasAnisotropyDirections ? /* wgsl */ `
   (*ma).anisotropyDirection = vec2f(1.0, 0.0);

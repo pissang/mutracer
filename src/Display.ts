@@ -32,7 +32,7 @@ export interface DisplayFields {
   /** Bloom intensity; 0 disables it. Default 0. */ bloomIntensity?: number;
   /** Bloom luminance threshold. Default 1. */ bloomThreshold?: number;
   /** Bloom radius in 0–1. Default 0.6. */ bloomRadius?: number;
-  /** Extended-range WebGPU presentation, ignored on WebGL. Default false. */ hdrOutputEnabled?: boolean;
+  /** Extended-range WebGPU presentation. Default false. */ hdrOutputEnabled?: boolean;
   /** Display image channel. Default final. AOV channels require explicit Render.aovs. */ channel?: DisplayChannel;
   /** Finite float32 scene-unit depths mapped to black/white; 0 <= near < far. Default [0, 10]. */ aovDepthRange?: readonly [number, number];
   /** Finite positive float32 scene-unit half-range around the origin for position RGB. Default 1. */ aovPositionScale?: number;
@@ -115,7 +115,7 @@ export default class Display {
     const {width,height}=target.getMemory();
     const reading=image && this.engine.device
       ? meterGPU(this.engine.device,image,width,height,o,previous,dt,focus?render.getAovTexture('depth'):undefined,distance)
-      : Promise.all([(!focus && target.readMeterGrid?.(64)) || render.readPixels('hdr'),focus?render.readPixels('depth'):undefined])
+      : Promise.all([render.readPixels('hdr'),focus?render.readPixels('depth'):undefined])
         .then(([hdr,depth])=>meterCPU(hdr,o,previous,dt,depth?.width===hdr.width && depth.height===hdr.height?depth.data:undefined,distance));
     const task=reading.then(ev=>{
       if (this._pending===task) this._ev=ev;
@@ -132,7 +132,7 @@ export default class Display {
   /** Bloom intensity; 0 disables it. Default 0. */ bloomIntensity = 0;
   /** Bloom luminance threshold. Default 1. */ bloomThreshold = 1;
   /** Bloom radius in 0–1. Default 0.6. */ bloomRadius = 0.6;
-  /** Extended-range WebGPU presentation, ignored on WebGL. Default false. */ hdrOutputEnabled = false;
+  /** Extended-range WebGPU presentation. Default false. */ hdrOutputEnabled = false;
   /** Display image channel. Default final. AOV channels require explicit Render.aovs. */ channel: DisplayChannel = 'final';
   /** Finite float32 scene-unit depths mapped to black/white; 0 <= near < far. Default [0, 10]. */ aovDepthRange: readonly [number, number] = [0, 10];
   /** Finite positive float32 scene-unit half-range around the origin for position RGB. Default 1. */ aovPositionScale = 1;
@@ -193,16 +193,11 @@ export default class Display {
   private readonly _postProcesses: {pass: PostProcess; options: PostProcessOptions}[] = [];
   /** @internal Observes successful canvas submissions. */
   _onPresent?: (render: Render | TemporalFrame) => void;
-  private _warnedPostProcess = false;
-  /** Registers a display pass in order and returns an idempotent removal function. Default no passes. WebGPU only; WebGL skips passes with one warning. Runs after composition on every present/toBlob, without tracing or invalidating denoising. A thrown error discards the whole chain, presents the original image and emits engine error. */
+  /** Registers a display pass in order and returns an idempotent removal function. Default no passes. Runs after composition on every present/toBlob, without tracing or invalidating denoising. A thrown error discards the whole chain, presents the original image and emits engine error. */
   addPostProcess(pass: PostProcess, options: PostProcessOptions = {}): () => void {
     const entry = {pass, options: {...options}};
     this._postProcesses.push(entry);
-    if (this.engine.backend === 'webgl') this.warnPostProcess();
     return () => { const index = this._postProcesses.indexOf(entry); if (index >= 0) this._postProcesses.splice(index, 1); };
-  }
-  private warnPostProcess() {
-    if (!this._warnedPostProcess) { this._warnedPostProcess = true; console.warn('Display post-processing requires WebGPU; passes are ignored on WebGL.'); }
   }
   private compose(render: Render, exporting = false) {
     if (render._engine !== this.engine) throw new Error('Render belongs to another engine.');
@@ -216,7 +211,6 @@ export default class Display {
     target.drawPostProcess();
     if (!exporting && this._auto && !this._offline && !this._pending && this.channel==='final')
       void this._meter(render,this._auto.time ?? performance.now()/1000).catch(error=>this.engine._notifyError(error));
-    if (this._postProcesses.length && this.engine.backend === 'webgl') this.warnPostProcess();
     try { target.applyPostProcesses?.(this._postProcesses.map(entry => entry.pass), render, this._postProcesses.map(entry => entry.options), exporting ? render._exportCrop : render._regionCrop); }
     catch (error) {
       // Preserve the pre-chain export crop even when a callback or size fails.
@@ -269,8 +263,7 @@ export default class Display {
     }
     const target = this.compose(render, true);
     if (!target) throw new Error('Render has no complete image.');
-    const presentation = await target.readPresentation();
-    const image = this.engine.backend === 'webgpu' ? presentation : render._cropOutput(presentation);
+    const image = await target.readPresentation();
     const canvas = createCanvas(image.width, image.height, 'convertToBlob' in this.canvas);
     const context = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context) throw new Error('The image encoding context is not available.');

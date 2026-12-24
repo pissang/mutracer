@@ -68,7 +68,7 @@ export default class IESProfile {
     return lerp(lerp(a, b, vf), lerp(c, d, vf), hf) / this.peakCandela;
   }
 
-  /** CPU reference for the manual bilinear lookup used by the WebGL/WGSL paths. */
+  /** CPU reference for the manual bilinear lookup used by the WGSL path. */
   sampleBaked(
     verticalRadians: number,
     horizontalRadians: number,

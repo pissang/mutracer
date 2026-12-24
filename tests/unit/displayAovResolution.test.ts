@@ -17,13 +17,7 @@ it('forwards display mode while preserving independent beauty dimensions',()=>{
   expect(targets[0].configure).toHaveBeenCalledWith(expect.objectContaining({aovResolution:'display',aovSamples:16}));
   expect(targets[0].setSize).toHaveBeenCalledWith(400,300);engine.dispose();
 });
-it('falls back to render resolution and warns once on WebGL',()=>{
-  const warn=vi.spyOn(console,'warn').mockImplementation(()=>{});
-  const {engine,targets}=renderFixture({backend:'webgl'});
-  const render=new Render(engine,{aovResolution:'display',aovs:['depth']});render.refine();render.refine();
-  expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({aovResolution:'render'}));
-  expect(warn).toHaveBeenCalledOnce();expect(render.getAovTexture('depth')).toBeUndefined();engine.dispose();
-});
+
 it('borrows only enabled, current AOVs and invalidates them on restart and disposal',()=>{
   const {engine,targets}=renderFixture();const render=new Render(engine,{aovs:['depth'],aovResolution:'display'});
   expect(render.getAovTexture('depth')).toBeUndefined();render.refine();

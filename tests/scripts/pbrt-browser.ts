@@ -26,7 +26,7 @@ async function run(sequenceOffset = 0, prefix = '') {
   const parsed = await buildScene(new URL('/asset/' + q.get('scene'), location.href).href, resolver);
   if (parsed.film) for (const [name, value] of [['xresolution', width], ['yresolution', height]] as const) parsed.film.params[name] = { type: 'integer', name, values: [value], loc: parsed.film.loc };
   await checkpoint('convert');
-  const model = await convert(parsed, resolver, decodeImage, undefined, undefined, q.has('webgl') ? 'webgl' : 'webgpu');
+  const model = await convert(parsed, resolver, decodeImage, undefined, undefined, 'webgpu');
   await save(prefix + 'import.json', JSON.stringify({ settings: model.settings, warnings: parsed.warnings, downloadBytes, elapsedMs: performance.now() - started }));
   const scene = new THREE.Scene(); scene.add(model.root);
   if (model.environment) {
@@ -38,7 +38,7 @@ async function run(sequenceOffset = 0, prefix = '') {
   model.root.traverse(o => { if ((o as THREE.Camera).isCamera) camera = o as typeof camera; });
   if (!camera) throw new Error('Scene has no camera');
   const approximate = new Set<number>();
-  const engine = new Engine({ canvas: document.querySelector('canvas')!, backend: q.has('webgl') ? 'webgl' : 'webgpu' });
+  const engine = new Engine({ canvas: document.querySelector('canvas')!, backend: 'webgpu' });
   engine.display.setSize(width, height); engine.display.toneMappingExposure = 1; engine.display.bloomIntensity = 0; engine.display.toneMapping = 'reinhard';
   const render = new Render(engine, { width, height, maxSamples: samples, bounces: model.settings.bounces, bevel: false, aovs: ['id'] });
   const sync = new THREESync(engine, { scene, camera, onMeshConverted(mesh, source) {
@@ -59,7 +59,7 @@ async function run(sequenceOffset = 0, prefix = '') {
     await save(prefix + 'mutracer.f32', hdr.data as unknown as BodyInit); await save(prefix + 'ids.u32', ids.data as unknown as BodyInit);
     await save(prefix + 'mutracer.png', await engine.display.toBlob(render));
     let oidnMs: number | undefined;
-    if (q.has('oidn') && !q.has('webgl')) {
+    if (q.has('oidn')) {
       await checkpoint('oidn');
       const start = performance.now();
       await render.setDenoiser({ type: 'oidn', model: 'standard', weightsBaseUrl: new URL('/oidn/weights/', location.href).href });

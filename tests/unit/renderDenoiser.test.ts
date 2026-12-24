@@ -105,12 +105,7 @@ describe('per-render denoising', () => {
     gpuDone(); await rejection; expect(await next).toBe(7);
     engine.dispose();
   });
-  it('fails soft for OIDN on WebGL', async () => {
-    const {engine} = renderFixture({backend: 'webgl'}); const error = vi.fn(); engine.on('error', error);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {const render = new Render(engine, {maxSamples: 1, denoiser: {type: 'oidn'}}); await settle(); expect(render.refine()).toBe('finished'); expect(error).not.toHaveBeenCalled(); expect(loadOIDNNetwork).not.toHaveBeenCalled(); expect(warn).toHaveBeenCalledOnce();}
-    finally {engine.dispose(); warn.mockRestore();}
-  });
+
 });
 
 it('composes an invisible render with current display settings before convergence denoising', async () => {

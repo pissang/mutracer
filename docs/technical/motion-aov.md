@@ -8,8 +8,7 @@ chains it across frames; see [temporal denoising](./temporal-denoising.md).
 
 ## Correspondence
 
-The center pass (`aovTraceCenter` in `aovTrace.wgsl.ts`, `aovTrace.frag.ts` on
-WebGL) normally traces the unjittered pixel-center ray without depth of field. It finds
+The center pass (`aovTraceCenter` in `aovTrace.wgsl.ts`) normally traces the unjittered pixel-center ray without depth of field. It finds
 the hit's previous world position, projects it with the previous
 view-projection, and validates it against the previous frame's center buffer.
 [Interactive preview TAA](./preview-taa.md) shifts both grids by their frame jitter.
@@ -84,8 +83,7 @@ are needed.
   `packAovScene` appends the previous object-space positions after the
   primitive tail. The instance record stores their offset and the previous
   world matrix instead of the current-to-previous one. Adding no binding keeps
-  the storage-binding count unchanged. WebGL reads the same data from its scene
-  texture.
+  the storage-binding count unchanged.
 - **Shader.**
   - The pass reads the three vertex indices of the hit triangle from its BVH
     record, in the stored corner order.

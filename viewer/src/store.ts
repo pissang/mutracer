@@ -273,8 +273,6 @@ export interface SelectedMaterial {
     inputs: GraphInputSummary[];
     /** `thumb` is a thumbnail URL; `''` when it cannot be drawn. */
     images: (Omit<GraphImageSummary, 'texture'> & { thumb: string })[];
-    /** Whether WebGL 2 renders the graph; otherwise it renders the material values. */
-    webgl: boolean;
   } | null;
   /** Suggested local-unit slider range for the selected mesh, without limiting typed values. */
   displacementRange: { min: number; max: number; step: number };
@@ -313,7 +311,7 @@ export interface ViewerState {
   nativeRayReconstruction?:boolean;
   settings: Settings;
   stats: Stats;
-  backend: { name: 'WebGPU' | 'WebGL 2' | 'Native' | null; adapter: string };
+  backend: { name: 'WebGPU' | 'Native' | null; adapter: string };
   model: { name: string; presetId: string | null; credit: string | null; sourceUrl: string | null } | null;
   tree: TreeNode[];
   sceneInfo: { meshes: number; triangles: number; materials: number };

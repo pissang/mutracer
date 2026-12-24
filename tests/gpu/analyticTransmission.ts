@@ -5,7 +5,7 @@ import {
 
 // A light below a thin sheet must retain its analytic identity, so transmission
 // uses its radiance rather than substituting the separately displayed background.
-export async function captureAnalyticTransmission(backend: 'webgpu' | 'webgl', kind = 'sphere') {
+export async function captureAnalyticTransmission(backend: 'webgpu', kind = 'sphere') {
   const engine = new Engine({canvas: document.createElement('canvas'), backend});
   const render = new Render(engine, {width: 16, height: 16, bounces: 1, bevel: false,
     samplingPattern: 'sobol', directLightCandidates: 1});

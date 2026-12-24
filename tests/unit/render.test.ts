@@ -158,7 +158,7 @@ describe('independent Render', () => {
     a.refine(); expect(a.samples).toBe(4); expect(() => c.refine()).toThrow('disposed');
     engine.dispose();
   });
-  it.each(['webgpu', 'webgl'] as const)('publishes only complete tiled samples across repeated refines (%s)', backend => {
+  it.each(['webgpu'] as const)('publishes only complete tiled samples across repeated refines (%s)', backend => {
     const {engine, targets} = renderFixture({tiles: 3, backend}); const render = new Render(engine);
     render.refine(); render.refine(); expect(render.samples).toBe(0);
     expect(engine.display.present(render)).toBeUndefined();
@@ -261,10 +261,7 @@ describe('independent Render', () => {
     expect(render.gpuSampleTimeMs).toBe(2); expect(await render.whenReadyToRefine()).toBe(true);
     render.dispose(); expect(() => render.whenReadyToRefine()).toThrow('disposed'); engine.dispose();
   });
-  it('returns false on WebGL without waiting for display or denoising work', async () => {
-    const {engine} = renderFixture({backend: 'webgl'}); const render = new Render(engine);
-    render.refine(); expect(await render._whenReadyToRefine()).toBe(false); engine.dispose();
-  });
+
 
   it.each([0, -1, NaN, Infinity])('rejects an invalid realtime queue budget (%s) and restores subsequent calls', targetBatchTimeMs => {
     const {engine} = renderFixture(); const render = new Render(engine);
@@ -353,16 +350,15 @@ describe('converge selects one render', () => {
     await expect(a.converge({samples: 4, onProgress: () => {camera.position = [3, 2, 1]; engine.update();}})).rejects.toThrow('inputs changed');
     expect(a.status).toBe('error'); b.refine(); expect(b.samples).toBe(1); engine.dispose();
   });
-  it('honors abort, timeout and WebGL adaptive fail-soft', async () => {
-    const {engine} = renderFixture({backend: 'webgl'}); const render = new Render(engine);
+
+  it('honors abort and timeout', async () => {
+    const {engine} = renderFixture(); const render = new Render(engine);
     const controller = new AbortController(); const reason = new Error('cancel'); controller.abort(reason);
     await expect(render.converge({samples: 4, signal: controller.signal})).rejects.toBe(reason);
-    for (const adaptiveSampling of [true, {pilotSamples: 8}]) {
-      const result = await render.converge({samples: 2, adaptiveSampling});
-      expect(result).toMatchObject({adaptiveSampling: false, samples: 2, pilotSamples: 0});
-    }
     engine.dispose();
-    const f = renderFixture({tiles: Infinity}); const r = new Render(f.engine); await expect(r.converge({samples: 1, timeoutMs: 1})).rejects.toThrow('Timed out'); f.engine.dispose();
+    const f = renderFixture({tiles: Infinity}); const r = new Render(f.engine);
+    await expect(r.converge({samples: 1, timeoutMs: 1})).rejects.toThrow('Timed out');
+    f.engine.dispose();
   });
   it('uses uniform samples when adaptive sampling is explicitly disabled', async () => {
     const {engine, targets} = renderFixture();

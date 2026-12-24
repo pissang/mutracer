@@ -13,7 +13,7 @@ type Quality = Partial<Pick<Render, 'samplingPattern' | 'bounces' | 'dispersionW
 export async function capture(layout: Engine['bvhLayout'] = 'bvh2', names?: readonly string[], samples = 8, sampleSequenceOffset = 17, radianceCache = false) {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   engine.bvhLayout = layout;
   engine.bvhBuilder = layout === 'bvh2' ? 'builtin' : 'tinybvh';
   engine.display.setSize(32, 24);

@@ -155,7 +155,7 @@ async function checkPrimaryOutputs(engine: Engine, render: Render) {
   } finally {sync.dispose();}
 }
 
-export async function captureCoincidentFaces(backend: 'webgpu' | 'webgl', verify = true) {
+export async function captureCoincidentFaces(backend: 'webgpu', verify = true) {
   const engine = new Engine({canvas: document.createElement('canvas'), backend});
   const render = new Render(engine, {width, height, bounces: 5, bevel: false, denoiser: null});
   const results = [];

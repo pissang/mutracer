@@ -5,7 +5,7 @@ import {Camera, Engine, Mesh, OpenPBRMaterial, Render, SpotLight, createPlaneGeo
 // emitter above its horizon, so its irradiance is identical for every radius.
 async function capture() {
   const canvas = document.createElement('canvas'); document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const render = new Render(engine, {bounces: 1, bevel: false});
   try {
     const info = await engine.init(); engine.display.setSize(128, 96);

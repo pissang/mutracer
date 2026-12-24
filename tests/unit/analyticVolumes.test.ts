@@ -7,7 +7,6 @@ import {packVolumes, VOLUME_FLOATS} from '../../src/renderer/volumeData';
 import {makeRayTraceUniform, makeVolumeTraceUniform, withSceneVolumes} from '../../src/renderer/wgpuSceneUniform';
 import {volumeShaderMode, wgpuPipelineConstantKeys, wgpuShaderSource} from '../../src/renderer/wgpuShaderSource';
 import {causticLightCompute} from '../../src/renderer/wgsl/causticLight.compute';
-import fragment from '../../src/renderer/glsl/rayTrace.frag';
 import {compactRayTrace, gpu, rayTrace, tokens} from './shaderSourceFormattingFixture';
 
 const box: SceneVolume = {density: .125, bounds: {min: [-1, -4, -2], max: [3, 4, 0]}};
@@ -107,7 +106,6 @@ it.each([0, .25])('keeps trace and emitter bindings compatible with edgeFade %s'
     expect(defs.entryPoints.main.stage).toBe(GPUShaderStage.COMPUTE);
     expect(defs.uniforms.rtUniform.size).toBe(uniform.buffer.byteLength);
   }
-  expect(fragment(options).main).toBe(fragment({shareSpectralPrefix: true}).main);
 });
 
 it('commits noise edits in place and recovers from invalid fields', () => {

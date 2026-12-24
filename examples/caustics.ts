@@ -4,7 +4,7 @@ import {Engine,RenderLoop,Mesh,OpenPBRMaterial,SpotLight,createPlaneGeometry,cre
 import { THREESync } from '@meimu/mutracer/three';
 import {showStatus} from './shared/status';
 const canvas=document.querySelector<HTMLCanvasElement>('#main')!;
-const engine=new Engine({canvas,backend:location.search.includes('webgl')?'webgl':'auto'});
+const engine=new Engine({canvas});
 const floor=new Mesh(createPlaneGeometry(),new OpenPBRMaterial({baseColor:[.6,.6,.6]}));
 floor.transform[0]=floor.transform[10]=6;
 const glass=new Mesh(createSphereGeometry(64,32),new OpenPBRMaterial({transmissionWeight:1,specularRoughness:0,specularIor:1.5}));

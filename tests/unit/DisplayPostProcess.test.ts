@@ -74,10 +74,10 @@ describe('display GPU passes', () => {
   });
 });
 describe('Display pass registration', () => {
-  function setup(backend: 'webgpu' | 'webgl' = 'webgpu') {
+  function setup(backend: 'webgpu' = 'webgpu') {
     const value = renderFixture({backend}); const render = new Render(value.engine);render.refine();
     const {chain, input} = fixture();
-    value.targets[0].applyPostProcesses = vi.fn((passes, selected, options, crop) => {if (backend === 'webgpu') chain.run(input, passes, selected, value.engine.display.canvas, options, crop);});
+    value.targets[0].applyPostProcesses = vi.fn((passes, selected, options, crop) => {chain.run(input, passes, selected, value.engine.display.canvas, options, crop);});
     value.targets[0].getOutputTexture = vi.fn(() => chain.output ?? input);
     return {...value, render, chain, input};
   }
@@ -123,12 +123,7 @@ describe('Display pass registration', () => {
     expect(engine.display.present(render)).toBe(render);expect(listener).toHaveBeenCalledWith(error);
     expect(last).not.toHaveBeenCalled();expect(chain.output).toBeUndefined();expect(targets[0].present).toHaveBeenCalledOnce();engine.dispose();
   });
-  it('warns once on WebGL, skips callbacks and exposes no GPU textures', () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}); const {engine, render} = setup('webgl');
-    const pass = vi.fn();engine.display.addPostProcess(pass);engine.display.addPostProcess(pass);
-    engine.display.present(render);engine.display.present(render);
-    expect(warn).toHaveBeenCalledOnce();expect(pass).not.toHaveBeenCalled();expect(render.getOutputTexture('hdr')).toBeUndefined();engine.dispose();
-  });
+
   it('returns no texture before a complete target or after disposal and forwards both kinds', () => {
     const {engine, render, targets, input} = setup(); const untouched = new Render(engine);
     expect(untouched.getOutputTexture('hdr')).toBeUndefined();expect(render.getOutputTexture('hdr')).toBe(input);

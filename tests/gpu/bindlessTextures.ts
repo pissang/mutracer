@@ -14,7 +14,7 @@ function compare(a: ArrayLike<number>, b: ArrayLike<number>) {
 }
 
 /** Real-GPU behavioral comparison; invoke from a module page served by npm run dev. */
-export async function runBindlessTextures(backend: 'webgpu' | 'webgl' = 'webgpu', samples = 16, expectedActive = backend === 'webgpu' ? 'bindless' : 'atlas', onCase?: (name: string) => void) {
+export async function runBindlessTextures(backend: 'webgpu' = 'webgpu', samples = 16, expectedActive = 'bindless', onCase?: (name: string) => void) {
   const engines = (['atlas', 'auto'] as const).map(textureBinding => {
     const canvas = document.createElement('canvas'); document.body.append(canvas);
     const engine = new Engine({canvas, backend, textureBinding}); engine.display.setSize(96,64); engine.bvhWorkerCount = 1;

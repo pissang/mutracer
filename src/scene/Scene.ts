@@ -71,7 +71,7 @@ export interface Scene {
   meshes: (Mesh | InstancedMesh)[];
   /** Required lights; use an empty array for an unlit scene. */
   lights: SceneLight[];
-  /** Bounded participating media on WebGPU. Default none. WebGL 2 ignores volumes. */
+  /** Bounded participating media on WebGPU. Default none. */
   volumes?: readonly import('./SceneVolume.js').SceneVolume[];
   /** Camera-ray background; defaults to the environment light when omitted. */
   background?: SceneBackground;

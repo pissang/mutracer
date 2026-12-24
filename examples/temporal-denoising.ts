@@ -29,7 +29,7 @@ const fill = new SphereLight({ color: [.57, .74, 1], intensity: 14, radius: .65 
 fill.position = [2.4, 2.3, -1.7];
 
 const engine = new Engine({
-  canvas, backend: new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'auto'
+  canvas
 });
 engine.camera = camera;
 engine.scene = { meshes: [floor, sphere], lights: [key, fill], background: [.035, .05, .07, 1] };

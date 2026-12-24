@@ -161,8 +161,7 @@ async function checkOpaqueReflections(engine: Engine, render: Render, failures: 
     engine.update();
     await render.setDenoiser(null);
     const original = await capture();
-    // The WebGL albedo attachment is RGBA8.
-    const tolerance = engine.backend === 'webgl' ? .5 / 255 + 1e-5 : .001;
+    const tolerance = .001;
     if (original.albedo.some(v => !(Math.abs(v - test.base) < tolerance))) {
       failures.push(test.name + ': unexpected unfiltered surface guide ' + original.albedo);
     }
@@ -262,7 +261,7 @@ async function checkPairs(engine: Engine, failures: string[]) {
 }
 
 async function capture() {
-  const backend = new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'webgpu';
+  const backend = 'webgpu';
   const engine = new Engine({canvas: document.createElement('canvas'), backend});
   const render = new Render(engine, {width: size, height: size, bounces: 6, bevel: false});
   const camera = new Camera({projection: 'orthographic', left: -.25, right: .25, bottom: -.25, top: .25});
@@ -279,7 +278,7 @@ async function capture() {
   const results = [];
   try {
     const info = await engine.init();
-    if (backend === 'webgpu') await checkSobolStream(engine, render, failures);
+    await checkSobolStream(engine, render, failures);
     await checkOpaqueReflections(engine, render, failures);
     for (const test of cases) {
       if (test.lit && backend !== 'webgpu') continue;
@@ -308,7 +307,7 @@ async function capture() {
       if (Math.abs(legacy.albedo[0] - 1) > .005 || Math.abs(legacy.normal[0]) > .01) {
         failures.push(`${test.name}: expected the glass surface guides without OIDN`);
       }
-      if (backend === 'webgpu') {
+
         await render.setDenoiser(oidnOptions);
         const oidn = await captureGuides();
         const receiverColor = test.darkMirror ? darkMetal : color;
@@ -329,14 +328,12 @@ async function capture() {
           failures.push(`${test.name}: changing the guide rule changed the raw HDR samples`);
         }
         results.push({name: test.name, albedo: oidn.albedo, normal: oidn.normal});
-      } else {
-        results.push({name: test.name, albedo: legacy.albedo, normal: legacy.normal});
-      }
+
     }
-    if (backend === 'webgpu') {
+
       await checkPairs(engine, failures);
       await checkTransparentShadows(engine, failures);
-    }
+
     return {backend, adapter: info.adapterName, failures, results};
   } finally {
     render.dispose();

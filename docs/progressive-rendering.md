@@ -143,7 +143,7 @@ Prefer RenderLoop for between-frame refilling. For a custom loop, use
 `refineUntil(deadline, {signal})`. It synchronously calls `refine()` once, so
 `present()` belongs immediately after the call. On WebGPU it then refills short
 batches until the deadline, cancellation, a hidden page or sampling/display
-conditions prevent more work. WebGL performs only the synchronous call.
+conditions prevent more work.
 
 This example assumes `engine` and `render` are created with
 `render.batchSamples = true` and the final beauty channel selected. Adjust the
@@ -224,14 +224,12 @@ const png = await engine.display.toBlob(detail);
 
 The camera keeps its full-frame framing and depth of field. With the same
 render settings and sample sequence, raw HDR matches the corresponding
-full-frame pixels on WebGPU and WebGL 2. Dimensions, pixel readback, presentation,
+full-frame pixels. Dimensions, pixel readback, presentation,
 export and WebGPU temporal frame output use the region. Display passes may
 resize the cropped image.
 
 Regions require fixed dimensions and render-resolution AOVs. Offline adaptive
-sampling and caustic estimators are incompatible with a region. WebGPU allocates
-regional render buffers. WebGL 2 keeps full-frame buffers and limits tracing to
-the region and its filter context.
+sampling and caustic estimators are incompatible with a region. Regional render buffers are allocated.
 
 Denoising, temporal accumulation and bloom can differ from a crop of a filtered
 full-frame render. OIDN results can depend on its input extent, and motion can
@@ -271,8 +269,7 @@ configuration. The schedules are `converged` (default), `progressive` (first
 sample, then doubling counts at least 500 ms apart; see [scheduling](./denoising.md#scheduling)),
 and `every-sample`. Same-engine
 renders share equal filter configurations and OIDN weight downloads. The engine
-releases a network when its last render lease is released. OIDN is ignored with
-a warning on WebGL; JNLM works on both backends.
+releases a network when its last render lease is released.
 
 ## Caveats
 

@@ -38,7 +38,7 @@ export interface ModelSource {
   base: string;
 }
 
-export type ModelBackend = 'webgpu' | 'webgl' | (() => Promise<'webgpu' | 'webgl'>);
+export type ModelBackend = 'webgpu' | (() => Promise<'webgpu'>);
 
 export type LoadProgress = (stage: 'download' | 'parse', loaded?: number, total?: number) => void;
 

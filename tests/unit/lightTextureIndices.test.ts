@@ -6,7 +6,7 @@ import { packLightsToBuffer } from '../../src/renderer/lightsUtil';
 import { packAnalyticsLightsToBuffer } from '../../src/renderer/WGPURayTracePass';
 
 describe.each([
-  { backend: 'WebGL', pack: packLightsToBuffer },
+  { backend: 'Packed CPU reference', pack: packLightsToBuffer },
   { backend: 'WebGPU', pack: packAnalyticsLightsToBuffer }
 ])('$backend light texture indices', ({ pack }) => {
   it.each([0, 1])('packs a newly added untextured light after %i existing lights', (initialCount) => {

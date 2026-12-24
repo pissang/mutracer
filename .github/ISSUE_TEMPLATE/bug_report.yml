@@ -27,7 +27,6 @@ body:
       label: Rendering backend
       options:
         - WebGPU
-        - WebGL 2
         - Unknown
     validations:
       required: true

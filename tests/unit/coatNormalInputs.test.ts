@@ -10,7 +10,6 @@ import {materialTextureFeatures} from '../../src/renderer/materialTextureSlots';
 import {wgpuSceneFeatureFlags} from '../../src/renderer/WGPUSceneFeatures';
 import {fromTHREEScene, THREESync} from '../../src/util/fromTHREE';
 import Engine from '../../src/Engine';
-import WebGLRayTracePass from '../../src/renderer/WebGLRayTracePass';
 import WGPURayTracePass from '../../src/renderer/WGPURayTracePass';
 import {createPlaneGeometry} from '../../src/util/commonGeometry';
 
@@ -25,19 +24,19 @@ function convert(source: THREE.MeshPhysicalMaterial) {
 }
 
 describe('independent coat normal inputs', () => {
-  it.each(['webgpu', 'webgl'] as const)('%s retains independent coat frames without a coat normal texture', backend => {
+  it.each(['webgpu'] as const)('%s retains independent coat frames without a coat normal texture', backend => {
     const geometry = createPlaneGeometry();
     const plain = new Material(), coated = new Material({normalMap: image(), coatWeight: 1});
-    const pass = Object.create((backend === 'webgpu' ? WGPURayTracePass : WebGLRayTracePass).prototype) as any;
+    const pass = Object.create((WGPURayTracePass).prototype) as any;
     const setDefines = vi.fn();
     pass._constants = {}; pass._tracePasses = [{setDefines, setUniforms: vi.fn()}];
     const update = (materials: Material[]) => {
       const table = new MaterialTable(materials, []);
       // Texture sampling is independent of the coat shading frame contract.
       expect(materialTextureFeatures(table.defines).USE_COAT_NORMAL_MAPS).toBe(false);
-      if (backend === 'webgl') table.setToPass = vi.fn();
+
       pass._updateMaterialConstants(materials, table, geometry);
-      return backend === 'webgpu' ? pass._constants : setDefines.mock.lastCall![0];
+      return pass._constants;
     };
     expect(update([plain]).USE_COAT_NORMAL_FRAMES).toBe(false);
     expect(update([plain, coated]).USE_COAT_NORMAL_FRAMES).toBe(true);

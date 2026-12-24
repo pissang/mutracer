@@ -11,7 +11,6 @@ import {makeShaderDataDefinitions} from 'webgpu-utils';
 import {hasStochasticCausticCaster,causticCasterSpheres,casterDirectionPdf,causticCasterSphere,isCausticSpecular} from '../../src/renderer/caustics';
 import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
 import rayTrace from '../../src/renderer/wgsl/rayTrace.compute';
-import fragment from '../../src/renderer/glsl/rayTrace.frag';
 import {makeRayTraceUniform, makeVolumeTraceUniform} from '../../src/renderer/wgpuSceneUniform';
 import {gpu} from './shaderSourceFormattingFixture';
 registerMnee();
@@ -19,9 +18,7 @@ const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 describe('caustic contracts', () => {
   it('preserves the disabled shader across caustic switch settings', () => {
     expect(hash(rayTrace({hasDisplacement: false}))).toMatchSnapshot('WGSL off');
-    expect(hash(fragment().main)).toMatchSnapshot('GLSL off');
     expect(rayTrace({hasDisplacement: false, mnee: false, lightTracing: false})).toBe(rayTrace({hasDisplacement: false}));
-    expect(fragment(false).main).toBe(fragment().main);
   });
   it('preserves published light and photon transport sources', () => {
     for (const lightTracing of [false,true]) for (const photonMapping of [false,true]) {

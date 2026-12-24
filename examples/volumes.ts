@@ -6,7 +6,7 @@ import {Engine, RenderLoop, Mesh, OpenPBRMaterial, SpotLight, AmbientLight,
 import {showStatus} from './shared/status';
 
 const canvas = document.querySelector<HTMLCanvasElement>('#main')!;
-const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'auto'});
+const engine = new Engine({canvas});
 const floor = new Mesh(createPlaneGeometry(), new OpenPBRMaterial({baseColor: [.18, .2, .24], specularRoughness: .65}));
 floor.transform[0] = floor.transform[10] = 12;
 const meshes = [floor];

@@ -20,10 +20,9 @@ at roughness 0.04 still had a flat guide.
 
 The rule below applies when OIDN filters the render: the render's own OIDN
 denoiser, or the spatial OIDN of an attached temporal denoiser. JNLM, custom
-denoisers, no denoiser and WebGL keep the original rule: a metal up to
+denoisers and no denoiser keep the original rule: a metal up to
 roughness 0.02 passes the next guide through untinted, rougher metals keep their
-own (see [JNLM](#jnlm)). `RayTraceUniform.reflectedMetalGuides` (a WebGL uniform
-of the same name) selects the rule at run time, so switching does not compile a
+own (see [JNLM](#jnlm)). `RayTraceUniform.reflectedMetalGuides` selects the rule at run time, so switching does not compile a
 shader. Zero selects the original rule. The native SDK sets the same field
 from its built-in or offline temporal spatial denoiser. A render restarts
 accumulation when its rule changes, since the guides use the beauty's sample
@@ -125,7 +124,7 @@ small.
 ## JNLM
 
 JNLM keeps the original rule. On the chrome ball of the promotional shot, the
-reflected guides made JNLM clearly worse at 16 and 3 spp on both backends: the
+reflected guides made JNLM clearly worse at 16 and 3 spp in the original browser backend comparisons: the
 frame-to-frame difference inside the ball rose by several code values (most at
 3 spp, where the display error against the reference also rose by about a
 sixth), and only the silhouette improved. JNLM weighs neighbors by relative albedo
@@ -149,4 +148,4 @@ was trained with noisy guides and does not show this.
   had no affected pixels, but other scenes can.
 
 `tests/gpu/metalGuides.html` checks the guide albedo through the transition, the
-F0 tint and mirror normals on both backends.
+F0 tint and mirror normals.

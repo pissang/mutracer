@@ -112,7 +112,7 @@ depends on the IOR. At `specularIor: 1.5`, roughness `0.004` qualifies
 and `0.005` does not. For a coated pane, use a smooth coat, full transmission
 and no maps. Rough glass can require substantially more samples when a
 small light shines through it. Rough or solid glass, material graphs and
-other texture maps use ordinary scattering. WebGL 2, spectral and volume
+other texture maps use ordinary scattering. Spectral and volume
 rendering, and renders with the radiance cache enabled also use ordinary
 scattering.
 
@@ -214,7 +214,7 @@ tile sizes are resampled to the largest width and height, and mixing byte and
 float/integer tiles promotes the set to float storage.
 
 Each tile is filtered only within its own boundary, so missing or adjacent tiles
-do not bleed into it. Material textures currently sample LOD 0 on both backends;
+do not bleed into it. Material textures currently sample LOD 0;
 UDIM follows the same filtering rule and does not create a mip chain.
 
 Construction allocates a full 10×10 image in CPU memory, including missing
@@ -233,7 +233,7 @@ composite while the previous one is still allocated. Replace the
 `'mask'` (alpha test against `alphaCutoff`) or `'blend'`. `mapAlphaUsage`
 selects how `map`'s alpha channel is used:
 `'opaque'` (default), `'alpha'` or `'transmission'`. Blended primary rays follow
-`render.alphaBlendStrategy`. Both WebGPU and WebGL 2 apply these modes to
+`render.alphaBlendStrategy`. These modes apply to
 surface hits and shadow rays: `opaque` ignores opacity and alpha textures;
 `mask` resolves coverage to 0 below `alphaCutoff` and 1 at or above it;
 `blend` retains fractional coverage. In `auto`, a positive cutoff selects
@@ -266,9 +266,7 @@ Assign a `displacementMap` and adjust `displacementScale` (height) and
 `displacementBias`. The red channel supplies linear height; the offset along
 the normal is `red × displacementScale + displacementBias`. Bias defaults to
 `0`, so black leaves the surface in place and white uses the full height.
-For centered displacement, use a bias of `-displacementScale / 2`. Displacement
-requires WebGPU; WebGL 2 renders the original surface. No extra triangles are
-generated.
+For centered displacement, use a bias of `-displacementScale / 2`. No extra triangles are generated.
 
 `displacementScale` defaults to `0.1`; both height and bias use mesh-local
 units. Height `0` removes map variation while bias still offsets the surface;
@@ -291,10 +289,6 @@ physical units or resize the model. Changing displacement settings can trigger
 an expensive [full mesh update](updates.md#full-mesh-updates).
 
 ## Known limitations
-
-Data-backed material atlases require RGBA8 `Uint8Array` sources. WebGL 2 can
-currently resolve zero for data-backed material maps; use DOM image or canvas
-sources on that backend. Float data remains supported for environments.
 
 Rough thin-wall glass can appear too dark because its reflection/transmission
 model includes only single microfacet scattering. Adobe's reference has no

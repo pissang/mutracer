@@ -57,7 +57,7 @@ export async function meterGPU(device: GPUDevice, image: GPUTexture | GPUBuffer,
   } finally { params.destroy(); result.destroy(); }
 }
 
-// WebGL 2 lacks compute. Use the same grid, log histogram and time response.
+// CPU reference for the grid, log histogram and time response.
 export function meterCPU({data,width,height}:{data:Float32Array;width:number;height:number},o:Options,
   previous:number|undefined,seconds:number,depth?:Float32Array,distance=0) {
   const bins=new Float64Array(256);

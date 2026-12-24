@@ -1,4 +1,3 @@
-import {createCanvas} from '../util/canvas.js';
 // Portions adapted from ray-tracing-renderer@0.10.15
 // (https://github.com/hoverinc/ray-tracing-renderer).
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
@@ -32,27 +31,6 @@ export function numberArraysEqual(
 
   return true;
 }
-export const isMac =
-  typeof navigator !== 'undefined' && navigator.userAgent.match('Macintosh');
-
-let cachedIntelMac: boolean | undefined;
-
-/** Detect the WebGL workaround platform only when the WebGL backend needs it. */
-export function isIntelMac() {
-  if (cachedIntelMac !== undefined) return cachedIntelMac;
-  cachedIntelMac = false;
-  if (isMac) {
-    try {
-      const ctx = createCanvas().getContext('webgl') as WebGLRenderingContext | null;
-      const d = ctx && ctx.getExtension('WEBGL_debug_renderer_info');
-      const g = (d && ctx.getParameter(d.UNMASKED_RENDERER_WEBGL)) || '';
-      if (!(g.match(/Apple M/) || g.match(/Apple GPU/))) cachedIntelMac = true;
-    } catch (e) {}
-  }
-  return cachedIntelMac;
-}
-
-/** Lowest resolution scale interactive preview adapts down to. */
 export const MIN_PREVIEW_SCALE = 0.125;
 
 /**

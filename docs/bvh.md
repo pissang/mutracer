@@ -62,9 +62,7 @@ geometry builds on one Worker. Pools are reused and released by dispose().
 Progress counts completed tasks, including failed/stale tasks, rather than
 triangles or elapsed time. Engine `progress` events cover device (0/1),
 BVH tasks and shader pipelines only during preparing/compiling. Explicit
-background prebuilds use their own `onProgress` callback. Shader progress is
-measured on both backends; WebGL diagnostics aggregate compiled programs
-for the engine lifetime.
+background prebuilds use their own `onProgress` callback.
 Stale results are discarded. Without Worker support, construction runs on
 the calling thread. More Workers increase simultaneous memory use, and
 summed builder time can exceed wall time. Disposal cancels active and queued
@@ -102,8 +100,7 @@ automatically when a refit would trace too slowly.
 
 ## Layouts
 
-`engine.bvhLayout` applies to static TinyBVH BLASes, rebuilding them automatically when changed. All four
-layouts work on WebGPU and WebGL 2.
+`engine.bvhLayout` applies to static TinyBVH BLASes, rebuilding them automatically when changed.
 
 | Layout | Notes |
 | --- | --- |

@@ -10,8 +10,8 @@ if (!compareOnly) {
   let chrome;
   try {
     chrome = await launchChrome();
-    for (const backend of ['webgpu', 'webgl']) {
-      const page = await chrome.page(server.url + (backend === 'webgl' ? '?webgl' : ''));
+    for (const backend of ['webgpu']) {
+      const page = await chrome.page(server.url);
       try {
         await ready(page.tab);
         console.log(await page.tab.evaluate('window.runBenchmark()'));
@@ -27,7 +27,7 @@ if (!compareOnly) {
 
 const results = [];
 const browserOnly = process.argv.includes('--browser-only');
-const backends = browserOnly ? ['webgpu', 'webgl'] : ['native', 'webgpu', 'webgl'];
+const backends = browserOnly ? ['webgpu'] : ['native', 'webgpu'];
 // Fresh runs require all charts. Archives can predate AgX on individual backends.
 const allowMissing = compareOnly && !process.argv.includes('--require-agx');
 const agxBackends = backends.filter(backend => {
@@ -38,7 +38,7 @@ const agxBackends = backends.filter(backend => {
 const traces=[];
 if (!browserOnly) for(const backend of backends){
  const rows=JSON.parse(readFileSync(resolve(out,backend+'-trace.json')));
- const expectedNames=table.cases.filter(r=>backend!=='webgl'||!r.hdr&&r.webgl!==false).map(r=>r.name);
+ const expectedNames=table.cases.map(r=>r.name);
  if(JSON.stringify(rows.map(r=>r.name))!==JSON.stringify(expectedNames))throw Error(backend+' scenario coverage differs');
  for(const row of table.cases)if(row[backend+'Trace']&&(!row[backend+'TraceExceptions']?.length||row[backend+'TraceExceptions'].some(name=>!table.exceptions[name])))throw Error('Trace override needs named exceptions: '+row.name);
  for(const row of rows){const expected=table.cases.find(r=>r.name===row.name);traces.push({backend,case:row.name,actual:row.trace,expected:expected[backend+'Trace']??expected.trace,passed:JSON.stringify(row.trace)===JSON.stringify(expected[backend+'Trace']??expected.trace)});}
@@ -46,7 +46,7 @@ if (!browserOnly) for(const backend of backends){
 const cases = browserOnly ? [] : [...table.cases];
 if (agxBackends.length >= 2) cases.push({name: 'agx'});
 for(const row of cases){
- const names=row.name==='agx'?agxBackends:row.hdr||row.webgl===false?['native','webgpu']:backends;
+ const names=row.name==='agx'?agxBackends:backends;
  for(let i=0;i<names.length;i++)for(let j=i+1;j<names.length;j++){
   const path=b=>resolve(out,b+'-'+row.name+(row.hdr?'.f32':'.rgba8'));
   const a=readFileSync(path(names[i])),b=readFileSync(path(names[j]));if(!a.length||a.length!==b.length)throw Error('Image sizes differ');

@@ -5,10 +5,9 @@ import {GLTFLoader} from '/node_modules/three/examples/jsm/loaders/GLTFLoader.js
 import {Engine, Render} from '/lib/main.js';
 import { THREESync } from '/lib/util/fromTHREE.js';
 import {WGPUJNLMDenoisePass} from '/lib/renderer/WGPUJNLMDenoiser.js';
-import {WebGLJNLMDenoisePass} from '/lib/renderer/WebGLJNLMDenoiser.js';
 import {createJNLMDenoiser} from '/lib/renderer/jnlm.js';
 
-const backend = new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'webgpu';
+const backend = 'webgpu';
 const save = async (name, body) => {
   const response = await fetch('/evidence/' + backend + '-' + name, {method: 'POST', body});
   if (!response.ok) throw new Error('Failed to save ' + name);
@@ -60,8 +59,8 @@ export async function run() {
     await save('jnlm.f32', (await render.readPixels('denoised')).data);
     await save('jnlm.png', await engine.display.toBlob(render));
     if (new URLSearchParams(location.search).has('diagnostics')) {
-      const prototype = backend === 'webgl' ? WebGLJNLMDenoisePass.prototype : WGPUJNLMDenoisePass.prototype;
-      const method = backend === 'webgl' ? 'render' : 'encode', original = prototype[method];
+      const prototype = WGPUJNLMDenoisePass.prototype;
+      const method = 'encode', original = prototype[method];
       let calls = 0;
       prototype[method] = function(...args) { calls++; return original.apply(this, args); };
       try {

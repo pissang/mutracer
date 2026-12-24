@@ -184,9 +184,3 @@ export function materialBufferWgsl(): string {
   }
   return `struct MaterialBuffer {\n${declarations.join('\n')}\n};`;
 }
-
-export function materialRowsGlsl(): string {
-  return [`const int MAT_DATA_SIZE = ${MATERIAL_ROW_COUNT};`,
-    ...MATERIAL_LAYOUT.map((row, index) => `const int MAT_ROW_${row.name} = ${index};`)
-  ].join('\n');
-}

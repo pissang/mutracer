@@ -11,8 +11,8 @@ async function run(){
         const graph=new MaterialGraph({nodes:[{id:'uv',category:'texcoord',type:'vector2',inputs:{index:{type:'integer',value:1}}},{id:'i',category:'image',type:'vector3',inputs:{file:{type:'filename',value:texture},texcoord:{type:'vector2',connection:{node:'uv'}}}},{id:'n',category:'normalmap',type:'vector3',inputs:{in:{type:'vector3',connection:{node:'i'}},scale:{type:'vector2',value:[.6,.8]}}}],terminal:{normal:{node:'n'}}});
         const forced=new MaterialGraph({nodes:[...graph.nodes,{id:'force',category:'add',type:'vector3',inputs:{in1:{type:'vector3',connection:{node:'n'}},in2:{type:'vector3',value:[0,0,0]}}}],terminal:{normal:{node:'force'}}});
         const outputs:Record<string,{hdr:Float32Array;normal:Float32Array}>={};
-        for(const mode of ['graph','webgpu','webgl'] as const){
-            const engine=new Engine({canvas:document.createElement('canvas'),backend:mode==='webgl'?'webgl':'webgpu'});engine.display.setSize(16,16);
+        for(const mode of ['graph','webgpu'] as const){
+            const engine=new Engine({canvas:document.createElement('canvas'),backend:'webgpu'});engine.display.setSize(16,16);
             const material=new OpenPBRMaterial({baseColor:[.7,.4,.2],specularRoughness:.4,coatWeight:.3,coatRoughness:.2,normalScale:[.6,.8],graph:mode==='graph'?forced:graph});
             const mesh=new Mesh(geometry,material);mesh.transform[0]=mirror?-1.2:1.2;mesh.transform[5]=.8;mesh.transform[10]=.7;mesh.transform[4]=.2;
             const light=new DirectionalLight({intensity:1});light.position=[1,2,4];light.lookAt([0,0,0]);
@@ -30,7 +30,7 @@ async function run(){
                 }
             }finally{render.dispose();engine.dispose();}
         }
-        for(const backend of ['webgpu','webgl']){
+        for(const backend of ['webgpu']){
             let maxHdr=0,maxNormal=0;
             for(let i=0;i<outputs.graph.hdr.length;i++){
                 maxHdr=Math.max(maxHdr,Math.abs(outputs.graph.hdr[i]-outputs[backend].hdr[i]));maxNormal=Math.max(maxNormal,Math.abs(outputs.graph.normal[i]-outputs[backend].normal[i]));

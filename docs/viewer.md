@@ -87,8 +87,7 @@ existing material.
 
 The **MaterialX** preset category holds 55 procedural samples, from
 car paint, woods, stones, metals and leathers to textiles, tiles, glass and seven
-emissive materials. They use only graph nodes, so their patterns need WebGPU;
-WebGL 2 renders their constant fallback. Natural materials such as wood, stone,
+emissive materials. They use graph nodes. Natural materials such as wood, stone,
 metal and glass use object-space position and scale with the model; woven,
 tiled, plated and other repeating patterns use UV0 and expose a repeat count.
 Default repeats assume square UV units; on a UV sphere, halve the V repeat.
@@ -102,7 +101,7 @@ the library's [MaterialX parser](materialx.md), which lists the supported surfac
 models. The material panel shows when a graph compiles or falls back, and the
 browser console lists each unsupported node and port. When a
 network can also be baked into ordinary maps, those maps are the fallback during
-compilation, after a failure and on WebGL 2. Missing images use the node default
+compilation and after a failure. Missing images use the node default
 with a warning. Imported graphs, images and maps are saved with the cached model
 and take part in undo and reset.
 
@@ -201,13 +200,12 @@ Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.
 Explicit defaults such as `hdrOutputEnabled=false` remain in the link so they
 can override a recipient's different preference. When the viewer updates the
-address, settings move into the hash; unrelated query parameters, including
-`?webgl`, are preserved.
+address, settings move into the hash; unrelated query parameters are preserved.
 
 ### Caveats
 
 HDR output requires WebGPU, an HDR display and a compatible browser. Unsupported
-devices fall back to SDR. `?webgl` forces WebGL 2, which does not support HDR output.
+devices fall back to SDR.
 
 Links do not include uploaded models or environments, camera state, material
 edits, object visibility or panel layout. Camera state continues to follow the

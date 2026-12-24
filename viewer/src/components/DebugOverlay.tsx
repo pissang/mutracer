@@ -101,8 +101,8 @@ function FrameGraph() {
 
 function DebugControls() {
   const s = useViewer((state) => state.settings);
-  const webgl = useViewer((state) => state.backend.name === 'WebGL 2');
-  const jnlm = webgl || s.denoiseModel === 'jnlm';
+
+  const jnlm = s.denoiseModel === 'jnlm';
   const webgpu = useViewer((state) => state.backend.name === 'WebGPU');
   const temporal = webgpu && s.previewEnabled && s.temporalPreview;
   return (
@@ -141,7 +141,7 @@ function Diagnostics() {
   const shader = diagnostics.shaderCompilation;
   const graphs = diagnostics.materialGraphs;
   const rows: [string, string][] = [
-    ['Backend', `${diagnostics.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2'} · ${diagnostics.adapterName || 'unknown'}`],
+    ['Backend', `WebGPU · ${diagnostics.adapterName || 'unknown'}`],
     ['Drawing buffer', `${diagnostics.width} × ${diagnostics.height}`],
     ['Shader compile', shader ? `${Math.round(shader.totalTimeMs ?? 0)} ms · ${shader.sourceLines ?? '?'} lines` : '–'],
     ...(graphs && graphs.status !== 'idle' ? [['Material graphs', `${graphs.status} · ${graphs.topologyCount} structures`] as [string,string], ...graphs.diagnostics.map(d=>[`${d.materialId??''} ${d.node??''}${d.port?'.'+d.port:''}`,d.message] as [string,string])] : []),

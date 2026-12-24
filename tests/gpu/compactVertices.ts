@@ -5,7 +5,7 @@ import { THREESync } from '../../src/three.js';
 /** Small real-GPU check for compact material records, color fallback and region updates. */
 export async function captureCompactVertices() {
   const canvas = document.createElement('canvas'); document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   engine.display.setSize(32, 32);
   const render = new Render(engine, {width: 32, height: 32, bounces: 1, bevel: false});
   const scene = new THREE.Scene(); scene.background = new THREE.Color(.1, .2, .3);

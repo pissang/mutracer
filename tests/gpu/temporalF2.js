@@ -23,13 +23,12 @@ async function snapshot(device, buffer, render, width, height) {
 }
 
 window.runBenchmark = async variant => {
-  const webgl = variant === 'webgl';
-  const adapter = webgl ? null : await navigator.gpu.requestAdapter();
+  const adapter = await navigator.gpu.requestAdapter();
   const device = await adapter?.requestDevice(getRecommendedDeviceDescriptor(adapter));
-  check(webgl || device && !adapter.info.isFallbackAdapter, 'Hardware WebGPU required');
+  check(device && !adapter.info.isFallbackAdapter, 'Hardware WebGPU required');
   const errors = [];
   device?.addEventListener('uncapturederror', e => errors.push(e.error.message));
-  const engine = new Engine({canvas:document.querySelector('canvas'), ...(webgl ? {backend:'webgl'} : {device})});
+  const engine = new Engine({canvas:document.querySelector('canvas'), device});
   const {scene, camera} = studio(THREE);
   const key = scene.children.find(m => m.isRectAreaLight);
   const ball = new THREE.Mesh(new THREE.SphereGeometry(.78,48,32),
@@ -55,7 +54,7 @@ window.runBenchmark = async variant => {
     memoryBudget: budget ? 55200000 : undefined,
     reflectionMotion:true, denoiser:{type:'oidn',model:'cleanAuxLarge',weightsBaseUrl:'/oidn/weights/'}});
   const highFrequencyRetention = variant.startsWith('adaptive') ? 'adaptive' : variant === 'fixed' ? 'fixed' : 'baseline';
-  const count = webgl || variant === 'adaptiveOne' || variant === 'oneLong' ? 1
+  const count = variant === 'adaptiveOne' || variant === 'oneLong' ? 1
     : half || budget || variant === 'adaptiveShort' || variant === 'shortLong' ? 3 : 48;
   const data = {variant, width,height,samples, gpu:adapter?.info.vendor, architecture:adapter?.info.architecture,
     count, epochs:[], spatial:0, frames:0};
@@ -97,12 +96,6 @@ window.runBenchmark = async variant => {
       engine.update();
       await render.converge({samples, sampleSequenceOffset:5000+i*samples});
       await save(i+'.hdr',(await render.readPixels('hdr')).data);
-      if (webgl) {
-        let rejected = false;
-        try {await temporal.push(render);} catch(e) {rejected = /requires WebGPU/.test(String(e));}
-        check(rejected,'Temporal on WebGL');
-        return data;
-      }
       await temporal.push(render);
       if (!i) {
         data.plan = temporal.plan;

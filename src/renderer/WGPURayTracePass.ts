@@ -67,7 +67,6 @@ import {wgpuMaterialConstants} from './wgpuMaterialConstants.js';
 import {shaderSourceFingerprint, shaderSourceLineCount, wgpuShaderSource, wgpuPipelineConstantKeys, WGPU_SHADER_DEFINE_KEYS} from './wgpuShaderSource.js';
 import {packWgpuVertexLayout} from './wgpuVertexLayout.js';
 import {makeRayTraceUniform, withSceneVolumes, WGPU_SCENE_BUFFER_MIN_BYTES} from './wgpuSceneUniform.js';
-import {constants} from './textureData.js';
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
 import {normalizeBounces, MAX_PATH_EVENTS_WGPU} from './pathLimits.js';
 import {updateMeshInstanceColors} from './prepareMeshBVH.js';
@@ -2909,7 +2908,7 @@ class WGPURayTracePass {
     this._device.queue.writeBuffer(mapInfoUniform, 0, mapInfoData);
     const texture = materialData.texture;
     const maps = this._maps;
-    const textureFormat = texture?.storageType === constants.HALF_FLOAT ? 'rgba16float' : 'rgba8unorm';
+    const textureFormat = texture?.format ?? 'rgba8unorm';
     const bytesPerPixel = textureFormat === 'rgba16float' ? 8 : 4;
     const textureWidth = Math.max(texture?.width ?? 1, 1);
     const textureHeight = Math.max(texture?.height ?? 1, 1);
@@ -2948,7 +2947,7 @@ class WGPURayTracePass {
       this._needsUpdateBindGroups = true;
     }
     // Upload the textures
-    texture?.source!.forEach((img: TexImageSource & { width: number; height: number }, idx: number) => {
+    texture?.source!.forEach((img, idx) => {
       if (isTextureDataSource(img)) {
         if (!(img.data instanceof Uint8Array) && !(img.data instanceof Uint16Array)) {
           throw new Error('Material texture atlas GPU upload requires RGBA8 or RGBA16F data.');
@@ -2963,9 +2962,7 @@ class WGPURayTracePass {
       }
       this._device.queue.copyExternalImageToTexture(
         {
-          source: img as HTMLImageElement | HTMLCanvasElement | OffscreenCanvas | ImageBitmap,
-          // @ts-ignore WebGPU support different flipY for each layer.
-          flipY: texture.flipYArray[idx]
+          source: img as HTMLCanvasElement | OffscreenCanvas
         },
         { texture: this._maps!, origin: [0, 0, idx] },
         [img.width, img.height]
