@@ -109,42 +109,49 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
   };
   const denoiser = { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' } as const;
   const temporal = options.mode === 'off' ? undefined : new TemporalDenoiser(engine,
-    {reflectionMotion: options.reflectionMotion, denoiser});
+    {reflectionMotion: options.reflectionMotion, spatial: denoiser});
   // Development page: explicit offline windows through the internal seam.
   if (temporal) temporal._setWindows({...windows, accumulateGuides: options.accumulateGuides});
   if (planning) temporal!._configureOfflineSampling({tileSize: offlineSampleTileSize});
-  const detach = temporal?.attach(render);
   render.maxSamples = options.spp;
-  try {
-    for (let i = start; i < end && !stopped(); i++) {
-      const startFrame = performance.now();
-      shot.setTime(i / temporalStressTiming.fps, { depthOfField: options.depthOfField });
-      engine.update();
-      const plan = planning?.plans[i - start];
-      const sampleSequenceOffset = i * (options.sampleStride ?? (planning ? 32 : options.spp));
-      let average = options.spp;
-      if (plan) {
-        render.maxSamples = plan.targets.reduce((cap, target) => Math.max(cap, target), options.spp);
-        const result = await render._convergeWithSampleTiles({samples: offlineSampleCap, sampleSequenceOffset}, plan);
-        average = result.averageSamplesPerPixel;
-        await temporal!.push(render);
-      } else {
-        await render.converge({samples: options.spp, sampleSequenceOffset});
-        await temporal?.push(render);
-      }
-      if (captureTiming === timing) {
-        timing.renderMs.push(performance.now() - startFrame);
-        timing.beautySamples.push(average);
-        timing.belowMinimum.push(plan?.belowMinimum ?? 0);
-      }
-      if (!temporal) { yield { image: render as Render | TemporalFrame, index: i }; continue; }
-      for await (const frame of temporal.drain()) yield { image: frame, index: start + frame.index };
+  const renderFrame = async (i: number) => {
+    const startFrame = performance.now();
+    shot.setTime(i / temporalStressTiming.fps, { depthOfField: options.depthOfField });
+    engine.update();
+    const plan = planning?.plans[i - start];
+    const sampleSequenceOffset = i * (options.sampleStride ?? (planning ? 32 : options.spp));
+    let average = options.spp;
+    if (plan) {
+      render.maxSamples = plan.targets.reduce((cap, target) => Math.max(cap, target), options.spp);
+      const result = await render._convergeWithSampleTiles({samples: offlineSampleCap, sampleSequenceOffset}, plan);
+      average = result.averageSamplesPerPixel;
+    } else await render.converge({samples: options.spp, sampleSequenceOffset});
+    if (captureTiming === timing) {
+      timing.renderMs.push(performance.now() - startFrame);
+      timing.beautySamples.push(average);
+      timing.belowMinimum.push(plan?.belowMinimum ?? 0);
     }
-    if (temporal) for await (const frame of temporal.flush()) yield { image: frame, index: start + frame.index };
-  } finally {
-    detach?.();
-    temporal?.dispose();
-  }
+  };
+  try {
+    if (temporal) {
+      const controller = new AbortController();
+      try {
+        for await (const frame of temporal.denoiseFrames(render, {
+          frameCount: end - start, signal: controller.signal,
+          async renderFrame(index) {
+            if (stopped()) { controller.abort(); return; }
+            await renderFrame(start + index);
+            if (stopped()) controller.abort();
+          }
+        })) { if (stopped()) break; yield {image: frame, index: start + frame.index}; }
+      } catch (error) { if (!controller.signal.aborted) throw error; }
+    } else {
+      for (let i = start; i < end && !stopped(); i++) {
+        await renderFrame(i);
+        yield {image: render as Render | TemporalFrame, index: i};
+      }
+    }
+  } finally { temporal?.dispose(); }
 }
 
 // Interactive playback. Every restart begins a new history at the next frame.

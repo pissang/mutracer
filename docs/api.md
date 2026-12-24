@@ -272,12 +272,12 @@ rendering cost and image-quality limitations.
 
 ## TemporalDenoiser
 
-Use `TemporalDenoiser` in offline mode (default) with `push()`, `drain()` and
-`flush()` to stabilize WebGPU animation frames. For immediate OIDN 3 Temporal
-output, select `mode: 'interactive'` with a model or loader, then call
-`denoise(render, {upscale})` for each converged frame. Both produce frames that
-`Display.present()` and `Display.toBlob()` accept. See [temporal denoising](./temporal-denoising.md)
-for the workflows, options and memory costs.
+`TemporalDenoiser` supports `type: 'builtin'` (default), `'oidn'` and `'custom'`.
+Use `denoiseFrames(render, {frameCount, renderFrame})` to filter an animation.
+OIDN and custom also support attached single-frame `denoise(render, {upscale})`
+for immediate reconstruction. Both workflows return frames accepted by
+`Display.present()` and `Display.toBlob()`. See [temporal denoising](./temporal-denoising.md)
+for options, borrowing and memory costs.
 
 ## RenderLoop and Sync
 
@@ -400,7 +400,7 @@ Repeated `present()` calls apply the latest completed reading. For same-frame
 offline output, await `display.updateExposure(render, index / fps)` before
 presenting or exporting each render. Call `display.resetExposure()` at a cut
 or to resume real-time metering. Temporal frames carry their own `exposureEV`
-through the output delay. Use the temporal denoiser’s `cut()` between shots.
+through the output delay. Use the temporal denoiser’s `reset()` between shots.
 
 Metering uses scene-linear HDR, preferring filtered color where available.
 Focus with a depth AOV can require

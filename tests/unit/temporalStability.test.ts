@@ -32,8 +32,8 @@ describe('offline stability', () => {
   });
 
   it('adds one adaptive lookahead only for internal strength-one windows with live stabilization', () => {
-    expect(() => normalizeTemporalOptions({strength: 1, highFrequencyRetention: 'adaptive'} as never)).toThrow(/Unknown offline/);
-    expect(() => normalizeTemporalOptions({mode: 'interactive'} as never, {highFrequencyRetention: 'adaptive'})).toThrow(/offline mode/);
+    expect(() => normalizeTemporalOptions({strength: 1, highFrequencyRetention: 'adaptive'} as never)).toThrow(/Unknown builtin/);
+    expect(() => normalizeTemporalOptions({type: 'oidn'} as never, {highFrequencyRetention: 'adaptive'})).toThrow(/builtin/);
     expect(() => normalizeWithWindows({strength: 1, highFrequencyRetention: 'unknown'})).toThrow(/highFrequencyRetention/);
     for (const strength of [0, .5, .75]) {
       expect(normalizeWithWindows({strength, highFrequencyRetention: 'adaptive'})).toEqual(normalizeWithWindows({strength}));
@@ -48,7 +48,7 @@ describe('offline stability', () => {
   });
 
   it('requires automatic offline OIDN with post stabilization', () => {
-    for (const option of [{denoiser: null}, {postRadius: 0}, {historyInvalidation: 'manual'}]) {
+    for (const option of [{spatial: null}, {postRadius: 0}, {historyInvalidation: 'manual'}]) {
       expect(() => normalizeWithWindows({...option, stabilizationRadius: 2, stabilizeSparkle: false} as never)).toThrow(/stabilizationRadius/);
     }
     for (const stabilizationRadius of [-1, .5, 33, NaN]) {

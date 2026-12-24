@@ -19,13 +19,18 @@ vi.mock('@meimu/mutracer/temporal', () => ({
   TemporalDenoiser: class {
     latency = 2;
     plan = plan;
-    pending: number[] = [];
-    count = 0;
     constructor(_: unknown, options: unknown) { calls.init(options); }
-    attach() { return calls.detach; }
-    push() { this.pending.push(this.count++); }
-    async *drain() { if (this.pending.length > 2) yield {index: this.pending.shift()}; }
-    async *flush() { while (this.pending.length) yield {index: this.pending.shift()}; }
+    async *denoiseFrames(_: unknown, options: {frameCount: number; signal: AbortSignal; renderFrame(index: number, signal: AbortSignal): Promise<void>}) {
+      let next = 0;
+      try {
+        for (let i = 0; i < options.frameCount; i++) {
+          options.signal.throwIfAborted();
+          await options.renderFrame(i, options.signal);
+          if (i >= this.latency) yield {index: next++};
+        }
+        while (next < options.frameCount) yield {index: next++};
+      } finally { calls.detach(); }
+    }
     dispose = calls.dispose;
   }
 }));
@@ -55,7 +60,7 @@ it('uses separate sample sequences and appends the delayed tail in order', async
   expect(filtering.mock.calls.flat()).toEqual([0,1,2,3]);
   expect(encoded.mock.calls.flat()).toEqual([1,2,3,4]);
   expect(calls.init).toHaveBeenCalledWith({...DEFAULT_TEMPORAL_EXPORT,
-    denoiser: {type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/weights/', signal: expect.any(AbortSignal)}});
+    spatial: {type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/weights/', signal: expect.any(AbortSignal)}});
 });
 
 it('releases the filter when cancelled while consuming a delayed output', async () => {

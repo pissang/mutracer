@@ -19,7 +19,7 @@ export async function exerciseAnalyticReflection(engine: Engine, device: GPUDevi
   const previous = {scene: engine.scene, camera: engine.camera};
   const render = new Render(engine, {width: size, height: size, maxSamples: samples, bounces: 2});
   const temporal = createTemporal(engine, {reflectionMotion: true, historyRadius: 1,
-    postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    postRadius: 0, stabilizeSparkle: false, spatial: null});
   const raw: number[] = [], accumulated: number[] = [];
   const pixel = (size / 2 * size + size / 2 + 4) * 4;
   try {

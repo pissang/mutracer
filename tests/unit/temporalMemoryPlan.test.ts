@@ -80,15 +80,15 @@ describe('temporal memory planner', () => {
     expect(estimateTemporalMemory(w, h, windowed) - budget)
       .toBe(w * h * ((33 - 20) * 8 + 32 + 3 * 48 + 4 * 80 - (4 * (32 + 8) + 48)));
     expect(planTemporalMemory(w, h, {...windowed, memoryBudget: budget}, limits).historyRadius.max).toBe(8);
-    for (const override of [{historyRadius: 0}, {denoiser: null}] as const) {
+    for (const override of [{historyRadius: 0}, {spatial: null}] as const) {
       const options = normalizeWithWindows({...override, accumulateGuides: true});
       expect(estimateTemporalMemory(w, h, options)).toBe(estimateTemporalMemory(w, h, {...options, accumulateGuides: false}));
     }
   });
 
   it('budgets retained custom AOV copies for the offline look-ahead', () => {
-    const plain = normalizeWithWindows({denoiser: null});
-    const custom = normalizeWithWindows({denoiser: {type: 'custom', denoiser: {async denoise() {}}, aovs: ['roughness', 'motion']}});
+    const plain = normalizeWithWindows({spatial: null});
+    const custom = normalizeWithWindows({spatial: {type: 'custom', denoiser: {async denoise() {}}, aovs: ['roughness', 'motion']}});
     expect(estimateTemporalMemory(32, 24, custom)).toBeGreaterThan(estimateTemporalMemory(32, 24, plain));
   });
 

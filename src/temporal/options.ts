@@ -1,8 +1,8 @@
 import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
-import type {InteractiveTemporalModel} from './interactiveModel.js';
+import type {OIDNTemporalModel, CustomTemporalFilter} from './interactiveModel.js';
 import {DEFAULT_TEMPORAL_STRENGTH, strengthSettings} from './strength.js';
 
-export type TemporalMode = 'offline' | 'interactive';
+export type TemporalDenoiserType = 'builtin' | 'oidn' | 'custom';
 export type TemporalHistoryRadius = number | Readonly<{min: number; max: number}>;
 
 export type TemporalSpatialDenoiser = Omit<OIDNDenoiserOptions, 'schedule'> |
@@ -21,9 +21,11 @@ export interface TemporalDenoiserBaseOptions {
 }
 
 /** Symmetric window over earlier and later frames. */
-export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOptions {
-  /** Offline animation mode. Default `'offline'`. */
-  mode?: 'offline';
+export interface BuiltinTemporalDenoiserOptions extends TemporalDenoiserBaseOptions {
+  /** MuTracer's bidirectional temporal window. Default `'builtin'`. */
+  type?: 'builtin';
+  model?: never;
+  denoiser?: never;
   /**
    * How much history to trust, from 0 through 1. Higher values flicker less
    * on still surfaces and under steady lighting, and add latency, GPU memory
@@ -33,13 +35,13 @@ export interface OfflineTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
    */
   strength?: number;
   /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
-  denoiser?: TemporalSpatialDenoiser;
+  spatial?: TemporalSpatialDenoiser;
   /**
    * Follow apparent reflection motion in the WebGPU window. Curvature
    * correction is available in perspective views. Changing reflections and
    * uncertain motion can leave more noise. `'auto'` enables it when the scene
    * has a visible smooth reflector and the device supports it, decided at
-   * `attach()`; a memory budget drops it first. `true` fails on devices
+   * the beginning of a sequence; a memory budget drops it first. `true` fails on devices
    * without enough storage buffers. Default `'auto'`.
    */
   reflectionMotion?: boolean | 'auto';
@@ -58,22 +60,40 @@ export interface TemporalWindowOverrides {
   accumulateGuides?: boolean;
 }
 
-/** Past-only OIDN 3 Temporal reconstruction, with no future-frame latency. */
-export interface InteractiveTemporalDenoiserOptions {
-  mode: 'interactive';
-  /** Existing model on the engine's device (MuTracer creates and owns a separate history), or a loader returning a model owned by MuTracer. Required. */
-  model: InteractiveTemporalModel | ((device: GPUDevice) => InteractiveTemporalModel | Promise<InteractiveTemporalModel>);
+/** Past-only OIDN 3 Temporal reconstruction, with zero future-frame latency. */
+export interface OIDNTemporalDenoiserOptions {
+  type: 'oidn';
+  /** Existing model on the engine's device (MuTracer owns a separate instance), or a loader returning a model owned by MuTracer. Required. */
+  model: OIDNTemporalModel | ((device: GPUDevice) => OIDNTemporalModel | Promise<OIDNTemporalModel>);
   /** Automatic scene, lighting and frame-gap cuts, or explicit cuts and frame gaps only. Default 'auto'. */
   historyInvalidation?: 'auto' | 'manual';
+  spatial?: never;
+  denoiser?: never;
 }
 
-export type TemporalDenoiserOptions = (OfflineTemporalDenoiserOptions & {model?: never}) | InteractiveTemporalDenoiserOptions;
+/** Caller-owned GPU filter with independent, past-only temporal history. */
+export interface CustomTemporalDenoiserOptions {
+  type: 'custom';
+  /** Custom filter instance. MuTracer calls reset at history boundaries; the caller owns its resources. Required. */
+  denoiser: CustomTemporalFilter;
+  /** Automatic scene, lighting and frame-gap cuts, or explicit cuts and frame gaps only. Default 'auto'. */
+  historyInvalidation?: 'auto' | 'manual';
+  model?: never;
+  spatial?: never;
+}
 
-export function normalizeInteractiveOptions(options: InteractiveTemporalDenoiserOptions): Readonly<Required<InteractiveTemporalDenoiserOptions>> {
-  const keys = new Set(['mode', 'model', 'historyInvalidation']);
-  for (const key of Object.keys(options)) if (!keys.has(key)) throw new Error(`Unknown interactive temporal denoiser option ${key}.`);
-  if (!options.model || (typeof options.model !== 'function' && typeof options.model.createInstance !== 'function')) {
-    throw new TypeError('Interactive temporal denoising requires an OIDN 3 Temporal model or loader.');
+export type TemporalDenoiserOptions = BuiltinTemporalDenoiserOptions | OIDNTemporalDenoiserOptions | CustomTemporalDenoiserOptions;
+export type RealtimeTemporalDenoiserOptions = OIDNTemporalDenoiserOptions | CustomTemporalDenoiserOptions;
+
+export function normalizeRealtimeOptions(options: RealtimeTemporalDenoiserOptions) {
+  const keys = new Set(['type', options.type === 'oidn' ? 'model' : 'denoiser', 'historyInvalidation']);
+  for (const key of Object.keys(options)) if (!keys.has(key)) throw new Error(`Unknown ${options.type} temporal denoiser option ${key}.`);
+  if (options.type === 'oidn') {
+    if (!options.model || (typeof options.model !== 'function' && typeof options.model.createInstance !== 'function')) {
+      throw new TypeError('OIDN temporal denoising requires an OIDN 3 Temporal model or loader.');
+    }
+  } else if (!options.denoiser || typeof options.denoiser.denoise !== 'function' || typeof options.denoiser.reset !== 'function') {
+    throw new TypeError('Custom temporal denoising requires a denoiser with denoise() and reset().');
   }
   const historyInvalidation = options.historyInvalidation ?? 'auto';
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
@@ -82,11 +102,11 @@ export function normalizeInteractiveOptions(options: InteractiveTemporalDenoiser
 
 export interface NormalizedTemporalOptions {
   readonly highFrequencyRetention?: 'baseline' | 'fixed' | 'adaptive';
-  readonly mode: 'offline';
+  readonly type: 'builtin';
   readonly historyRadius: Readonly<{min: number; max: number}>;
   readonly postRadius: number;
   readonly stabilizeSparkle: boolean;
-  readonly denoiser: TemporalSpatialDenoiser;
+  readonly spatial: TemporalSpatialDenoiser;
   readonly accumulateGuides: boolean;
   /** Effective value; `reflectionMotionAuto` resolves it when attaching. */
   readonly reflectionMotion: boolean;
@@ -105,16 +125,16 @@ function integer(value: number, name: string, min: number, max: number) {
 
 // Offline windows come from `strength`; see strength.ts.
 const OFFLINE_DEFAULTS = Object.freeze({stabilizeSparkle: true,
-  denoiser: Object.freeze({type: 'oidn' as const, model: 'cleanAuxLarge' as const})});
-const OFFLINE_KEYS = new Set(['mode', 'denoiser', 'historyInvalidation', 'memoryBudget', 'strength', 'reflectionMotion']);
+  spatial: Object.freeze({type: 'oidn' as const, model: 'cleanAuxLarge' as const})});
+const OFFLINE_KEYS = new Set(['type', 'spatial', 'historyInvalidation', 'memoryBudget', 'strength', 'reflectionMotion']);
 const WINDOW_KEYS = new Set(['highFrequencyRetention', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides']);
 
 /** @internal Resolves public options and test window overrides into one internal form. */
-export function normalizeTemporalOptions(options: OfflineTemporalDenoiserOptions = {}, windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
+export function normalizeTemporalOptions(options: BuiltinTemporalDenoiserOptions = {}, windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
   if (!options || typeof options !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
-  const mode = options.mode ?? 'offline';
-  if (mode !== 'offline') throw new Error("Temporal denoising requires offline mode.");
-  for (const key of Object.keys(options)) if (!OFFLINE_KEYS.has(key)) throw new Error(`Unknown offline temporal denoiser option ${key}.`);
+  const type = options.type ?? 'builtin';
+  if (type !== 'builtin') throw new Error('Expected the builtin temporal denoiser.');
+  for (const key of Object.keys(options)) if (!OFFLINE_KEYS.has(key)) throw new Error(`Unknown builtin temporal denoiser option ${key}.`);
   for (const key of Object.keys(windows ?? {})) if (!WINDOW_KEYS.has(key)) throw new Error(`Unknown temporal window ${key}.`);
   const strength = options.strength ?? DEFAULT_TEMPORAL_STRENGTH;
   const derived = strengthSettings(strength);
@@ -137,7 +157,7 @@ export function normalizeTemporalOptions(options: OfflineTemporalDenoiserOptions
   const stabilizeSparkle = windows?.stabilizeSparkle ?? OFFLINE_DEFAULTS.stabilizeSparkle;
   if (typeof stabilizeSparkle !== 'boolean') throw new TypeError('stabilizeSparkle must be a boolean.');
   if (stabilizeSparkle && postRadius === 0) throw new Error('stabilizeSparkle requires postRadius greater than zero.');
-  const denoiser = options.denoiser === undefined ? OFFLINE_DEFAULTS.denoiser : options.denoiser;
+  const denoiser = options.spatial === undefined ? OFFLINE_DEFAULTS.spatial : options.spatial;
   if (denoiser && (denoiser as {type: string}).type === 'jnlm') throw new Error('JNLM cannot denoise a temporal window.');
   if (denoiser && denoiser.type !== 'oidn' && denoiser.type !== 'custom') {
     throw new Error('Temporal spatial denoising requires an OIDN or custom denoiser.');
@@ -161,8 +181,8 @@ export function normalizeTemporalOptions(options: OfflineTemporalDenoiserOptions
       : 'stabilizationRadius requires offline OIDN with positive postRadius and automatic history invalidation.');
   }
   const highFrequencyRetention = stabilizationRadius && (retention === 'fixed' || strength === 1) ? retention : undefined;
-  return Object.freeze({mode, ...(highFrequencyRetention ? {highFrequencyRetention} : {}),
+  return Object.freeze({type, ...(highFrequencyRetention ? {highFrequencyRetention} : {}),
     ...(stabilizationRadius ? {stabilizationRadius} : {}), historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
-    denoiser: spatial, accumulateGuides, reflectionMotion, ...(reflectionMotionAuto ? {reflectionMotionAuto: true as const} : {}),
+    spatial, accumulateGuides, reflectionMotion, ...(reflectionMotionAuto ? {reflectionMotionAuto: true as const} : {}),
     strength, historyInvalidation, memoryBudget: options.memoryBudget});
 }

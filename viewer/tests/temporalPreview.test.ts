@@ -56,7 +56,7 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
   const frame = preview.directPresentationRender as unknown as InteractiveTemporalFrame;
   const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(frame)
     .mockImplementationOnce(() => new Promise<InteractiveTemporalFrame>(resolve => { finish = () => resolve(frame); begin(); }));
-  const cut = vi.spyOn(TemporalDenoiser.prototype, 'cut');
+  const cut = vi.spyOn(TemporalDenoiser.prototype, 'reset');
   const present = vi.spyOn(engine.display, 'present').mockReturnValue(preview.directPresentationRender);
   try {
     await preview.prepare(config);
@@ -125,7 +125,7 @@ it('cuts history when the preview bounce count changes without rebuilding the se
     clamping: 0, caustics: undefined, radianceCache: false};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
   const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(preview.directPresentationRender as unknown as InteractiveTemporalFrame);
-  const cut = vi.spyOn(TemporalDenoiser.prototype, 'cut');
+  const cut = vi.spyOn(TemporalDenoiser.prototype, 'reset');
   try {
     await preview.prepare(config);
     await preview.step(config);

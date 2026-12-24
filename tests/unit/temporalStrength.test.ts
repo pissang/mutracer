@@ -36,10 +36,10 @@ describe('temporal strength', () => {
     for (const strength of [-0.1, 1.1, NaN, '0.5']) {
       expect(() => normalizeWithWindows({strength: strength as number})).toThrow(/strength/);
     }
-    expect(() => normalizeWithWindows({mode: 'interactive', strength: 0.5} as never)).toThrow(/offline mode/);
-    expect(() => normalizeWithWindows({strength: 0.75, denoiser: null})).toThrow(/strength 0.75/);
+    expect(() => normalizeWithWindows({type: 'oidn', strength: 0.5} as never)).toThrow(/builtin/);
+    expect(() => normalizeWithWindows({strength: 0.75, spatial: null})).toThrow(/strength 0.75/);
     expect(() => normalizeWithWindows({strength: 0.75, historyInvalidation: 'manual'})).toThrow(/strength/);
-    expect(normalizeWithWindows({strength: 0.75, denoiser: null, stabilizationRadius: 0}).denoiser).toBeNull();
+    expect(normalizeWithWindows({strength: 0.75, spatial: null, stabilizationRadius: 0}).spatial).toBeNull();
   });
 
   it('reports the effective strength of the selected plan', () => {

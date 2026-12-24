@@ -13,6 +13,7 @@ import {exerciseTemporalSpatial} from './temporalSpatial';
 import {exerciseAnalyticReflection} from './temporalAnalyticReflection';
 import {exerciseTransmission} from './temporalTransmission';
 import {runPreviewReconstructionTests} from './previewReconstruction';
+import {exercisePublicTemporalSequences} from './publicTemporalSequence';
 import displayOrder from '../fixtures/display-order.json';
 import * as THREE from 'three';
 
@@ -42,7 +43,7 @@ async function run() {
   engine.scene = synced;
   engine.camera=fromTHREECamera(threeCamera); engine.update();
   const render = new Render(engine, {width: 64, height: 64, maxSamples: 1});
-  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
   temporal.attach(render);
   try {
     await render.converge({samples: 1}); const source = (await render.readPixels('hdr')).data; await temporal.push(render);
@@ -56,14 +57,14 @@ async function run() {
     temporal.dispose();
     await exerciseTemporalSpatial(engine, render);
     await exerciseStability(engine, render);
-    const transactional = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    const transactional = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
     transactional.attach(render); await render.converge({samples: 1});
     const captureTemporal = render._captureTemporal.bind(render); (render as any)._captureTemporal = async () => { throw new Error('synthetic capture failure'); };
     await rejects(transactional.push(render), /synthetic capture failure/); (render as any)._captureTemporal = captureTemporal;
     await transactional.push(render);
     for await (const frame of transactional.flush()) check(frame.index === 0, 'Failed capture consumed a public frame index');
     transactional.dispose();
-    const sequence = createTemporal(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, denoiser: null});
+    const sequence = createTemporal(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, spatial: null});
     const detachSequence = sequence.attach(render); let outputs = 0;
     // Replay presents the captured camera even after later camera commits.
     const sequenceCamera = engine.camera!, sequenceStart = [...sequenceCamera.position] as [number, number, number];
@@ -101,11 +102,11 @@ async function run() {
       check(!released.deref(), 'Live device retained a disposed temporal denoiser');
     }
     await exerciseOperationLock(engine, render);
-    const budgetBase = normalizeWithWindows({denoiser: null, stabilizeSparkle: false});
+    const budgetBase = normalizeWithWindows({spatial: null, stabilizeSparkle: false});
     const materialCount = engine._temporalMaterialRevisionEntries.length;
     const reducedTier = temporalMemoryTiers(budgetBase)[2];
     const reducedBudget = estimateTemporalMemory(64, 64, {...budgetBase, ...reducedTier}, materialCount);
-    const reduced = createTemporal(engine, {denoiser: null, stabilizeSparkle: false, memoryBudget: reducedBudget});
+    const reduced = createTemporal(engine, {spatial: null, stabilizeSparkle: false, memoryBudget: reducedBudget});
     reduced.attach(render); let reducedOutputs = 0;
     for (let i = 0; i < 12; i++) {
       await render.converge({samples: 1, sampleSequenceOffset: 200 + i}); await reduced.push(render);
@@ -123,7 +124,7 @@ async function run() {
     reduced.dispose();
     const oom = createTemporal(engine, {
       accumulateGuides: true,
-      denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'},
+      spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'},
     });
     oom.attach(render);
     await render.converge({samples: 1, sampleSequenceOffset: 250});
@@ -153,7 +154,7 @@ async function run() {
     const oidnRender = new Render(engine, {width: 57, height: 51, maxSamples: 3,
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     const oidnTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
-      denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+      spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     oidnTemporal.attach(oidnRender); await oidnRender.converge({samples: 3});
     const builtIn = (await oidnRender.readPixels('denoised')).data;
     const baseline=await blobPixels(await engine.display.toBlob(oidnRender));
@@ -198,7 +199,7 @@ async function run() {
     check(presentationIdentity<=1,`OIDN presentation identity failed: ${presentationIdentity} at ${presentationDifference}`);check(vignetteChange>0,'Vignette did not affect temporal presentation');
     oidnTemporal.dispose();
     const postReadTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 1, stabilizeSparkle: false,
-      denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+      spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     postReadTemporal.attach(oidnRender); await oidnRender.converge({samples: 3, sampleSequenceOffset: 1});
     const postReadBaseline = (await oidnRender.readPixels('denoised')).data;
     await postReadTemporal.push(oidnRender);
@@ -218,12 +219,12 @@ async function run() {
       input.device.queue.submit([encoder.finish()]);
     }};
     const customTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
-      denoiser: {type: 'custom', denoiser: custom, aovs: ['roughness']}});
+      spatial: {type: 'custom', denoiser: custom, aovs: ['roughness']}});
     customTemporal.attach(render); await render.converge({samples: 1, sampleSequenceOffset: 99}); await customTemporal.push(render);
     for await (const frame of customTemporal.flush()) { check(engine.display.present(frame)===frame,'Custom temporal frame was not presented');await engine.display.toBlob(frame); }
     check(receivedRoughness, 'Custom temporal denoiser did not receive its declared AOV'); customTemporal.dispose();
     const narrowRender=new Render(engine,{width:31,height:16,maxSamples:1});
-    const narrowTemporal=createTemporal(engine,{historyRadius:0,postRadius:0,stabilizeSparkle:false,denoiser:null});
+    const narrowTemporal=createTemporal(engine,{historyRadius:0,postRadius:0,stabilizeSparkle:false,spatial:null});
     narrowTemporal.attach(narrowRender);await narrowRender.converge({samples:1});await narrowTemporal.push(narrowRender);
     const narrowHDR = (await narrowRender.readPixels('hdr')).data;
     for await (const frame of narrowTemporal.flush()) {
@@ -233,7 +234,7 @@ async function run() {
     }
     narrowTemporal.dispose(); narrowRender.dispose();
     const displayAovRender = new Render(engine, {resolutionScale: .5, aovResolution: 'display', maxSamples: 1});
-    const displayAovTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    const displayAovTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
     displayAovTemporal.attach(displayAovRender);
     await displayAovRender.converge({samples: 1});
     await rejects(displayAovTemporal.push(displayAovRender), /AOVs at the render resolution/);
@@ -254,15 +255,16 @@ async function run() {
     const forwardSeed = await exerciseForwardMotionSeed(device);
     const analyticReflection = await exerciseAnalyticReflection(engine, device);
     const reflectionMotion = await exerciseReflectionMotion(engine, device);
+    const publicSequences = await exercisePublicTemporalSequences(device);
     await device.queue.onSubmittedWorkDone();
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
-    return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, analyticReflection, uncapturedErrors: uncaptured.length, plan: temporal.plan};
+    return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, analyticReflection, publicSequences, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
 }
 
 /** Push and flush exclude other work until the active step settles. */
 async function exerciseOperationLock(engine: Engine, render: Render) {
-  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
   try {
     temporal.attach(render);
     await render.converge({samples: 1, sampleSequenceOffset: 400});
@@ -282,7 +284,7 @@ async function exerciseOperationLock(engine: Engine, render: Render) {
 }
 
 async function exerciseDisposeDuringWork(engine: Engine, render: Render) {
-  const options = {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
+  const options = {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null} as const;
   const temporal = createTemporal(engine, options);
   try {
     temporal.attach(render);
@@ -324,7 +326,7 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
   const plain = new Render(engine, {width: size, height: size, maxSamples: 1});
   const temporal = createTemporal(engine, {reflectionMotion: true, accumulateGuides: true,
     historyRadius: 1, postRadius: 0, stabilizeSparkle: false,
-    denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+    spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
   const detach = temporal.attach(render);
   const plainHdr = async () => {
     await plain.converge({samples: 1, sampleSequenceOffset: 5});
@@ -383,7 +385,7 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
 }
 
 async function exerciseReflectionEndpointEligibility(engine: Engine, render: Render) {
-  const options = {reflectionMotion: true, historyRadius: 1, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
+  const options = {reflectionMotion: true, historyRadius: 1, postRadius: 0, stabilizeSparkle: false, spatial: null} as const;
   const temporal = createTemporal(engine, options);
   const tileSize = 16, width = render.width, height = render.height, baseSamples = 16;
   temporal._configureOfflineSampling({tileSize});
@@ -439,7 +441,7 @@ async function exercisePaddedPresentation(engine: Engine) {
   const width = 64, height = 56;
   const render = new Render(engine, {width, height, maxSamples: 1});
   const temporal = createTemporal(engine, {historyRadius: 2, postRadius: 1,
-    denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+    spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
   const canvas = engine.display.canvas;
   const context = new OffscreenCanvas(width, height).getContext('2d', {willReadFrequently: true})!;
   temporal.attach(render);

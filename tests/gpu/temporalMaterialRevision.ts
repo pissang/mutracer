@@ -38,7 +38,7 @@ async function exerciseColdMaterialGraph(device: GPUDevice) {
   const samples = 3, options = {width: 32, height: 32, bounces: 1, maxSamples: samples};
   const render = new Render(engine, options);
   const preview = new Render(engine, {...options, aovs: ['centerPosition', 'centerDepth', 'centerNormal', 'roughness', 'motion', 'id']});
-  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
   temporal.attach(render);
   const releaseGraph = () => fetch('/__release_material_graph');
   const sampleStatuses: string[] = [];
@@ -119,7 +119,7 @@ async function run(){
   camera.position=[0,0,3];camera.lookAt([0,0,0]);
   engine.scene={meshes:[left,right],lights:[new AmbientLight({intensity:1})],background:[.1,.1,.1,1]};engine.camera=camera;engine.update();
   const render=new Render(engine,{width:64,height:32,maxSamples:1});
-  const temporal=createTemporal(engine,{historyRadius:0,postRadius:1,denoiser:null,stabilizeSparkle:true});
+  const temporal=createTemporal(engine,{historyRadius:0,postRadius:1,spatial:null,stabilizeSparkle:true});
   temporal.attach(render);
   try{
     const originalGlobal=engine._temporalRevision;

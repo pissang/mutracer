@@ -46,7 +46,7 @@ function sameShot(a: HistoryShot, b: HistoryShot) {
  */
 export class TemporalPreview {
   private readonly render: Render;
-  private temporal?: TemporalDenoiser;
+  private temporal?: TemporalDenoiser<'oidn'>;
   /** The live history's shot; undefined once it is reset. */
   private shot?: HistoryShot;
   private frame = 0;
@@ -88,7 +88,7 @@ export class TemporalPreview {
       return;
     }
     if (!this.temporal) {
-      this.temporal = new TemporalDenoiser(this.engine, {mode: 'interactive', model: async device => {
+      this.temporal = new TemporalDenoiser(this.engine, {type: 'oidn', model: async device => {
         const {loadTemporalDenoiser} = await import('./oidn3Runtime');
         return loadTemporalDenoiser(WEIGHTS, {device, priority: 'throughput'});
       }});
@@ -121,7 +121,7 @@ export class TemporalPreview {
     const temporal = this.temporal;
     this.apply(config);
     if (this.cutPending) {
-      temporal.cut();
+      temporal.reset();
       this.cutPending = false;
     }
     this.current = 'running';

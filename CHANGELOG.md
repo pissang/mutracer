@@ -9,7 +9,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 ### Added
 
-- `TemporalDenoiser` from `@meimu/mutracer/temporal` stabilizes WebGPU animation. Offline mode uses a lookahead window, `strength` and automatic reflection motion. Interactive mode uses an OIDN 3 Temporal model with `prepare(render, {upscale})` and `denoise(render, {upscale})` for immediate output at 1–3× scale. See [temporal denoising](docs/temporal-denoising.md).
+- `TemporalDenoiser` from `@meimu/mutracer/temporal` supports `type: 'builtin'` (default), `'oidn'` for OIDN 3 Temporal, and `'custom'` for caller-owned GPU filters. `denoiseFrames()` processes animations in order, with `spatial` denoising and lookahead for builtin, or optional 1–3× reconstruction for OIDN and custom. The latter also support single-frame `denoise()`. See [temporal denoising](docs/temporal-denoising.md).
 - `radianceCache` render option reuses indirect lighting on WebGPU, shared between compatible renders such as a preview and its final render. See [reuse indirect lighting](docs/progressive-rendering.md#reuse-indirect-lighting).
 - `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
 - `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
@@ -29,7 +29,6 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 ### Removed
 
-- **Development API:** Interactive temporal denoising now requires an OIDN 3 Temporal model or loader. The previous interactive spatial `denoiser`, `historyRadius`, post filtering and TAA options have been removed.
 - **Breaking:** Removed the WebGL 2 backend, `backend: "webgl"`, and `webgpuFallbackReason` from `EngineInfo` and `EngineDiagnostics`. The browser library requires WebGPU.
 
 ### Fixed

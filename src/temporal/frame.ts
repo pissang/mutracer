@@ -5,10 +5,10 @@ import type {TemporalFrameSource} from './presentation.js';
 export type TemporalPixelKind = 'denoised' | 'accumulated';
 
 /**
- * A borrowed finished frame. A frame from `drain()` or `flush()` remains valid until its iterator advances.
+ * A borrowed builtin frame, valid until the animation iterator advances or closes.
  */
 export class TemporalFrame {
-  /** Push index within this denoiser, starting at zero. */
+  /** Input frame index in the animation, starting at zero. */
   readonly index!: number;
   /** Frame width in pixels. */
   readonly width!: number;

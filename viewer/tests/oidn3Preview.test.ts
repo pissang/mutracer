@@ -51,7 +51,7 @@ it('keeps aligned trace sizes within the reconstruction range at either adaptive
 it('presents reconstructed OIDN frames, resets history on a cut and reuses weights at a new scale', async () => {
   const {engine, targets} = renderFixture({backend: 'webgpu'});
   vi.stubGlobal('GPUBufferUsage', {STORAGE: 1, COPY_SRC: 2, UNIFORM: 4, COPY_DST: 8});
-  vi.stubGlobal('GPUTextureUsage', {STORAGE_BINDING: 1, TEXTURE_BINDING: 2, COPY_SRC: 4});
+  vi.stubGlobal('GPUTextureUsage', {STORAGE_BINDING: 1, TEXTURE_BINDING: 2, COPY_SRC: 4, COPY_DST: 8});
   const pass = {setPipeline: vi.fn(), setBindGroup: vi.fn(), dispatchWorkgroups: vi.fn(), end: vi.fn()};
   const copyBufferToTexture = vi.fn();
   const device = {
@@ -97,10 +97,10 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
       roughness: {...input, channels: 1, data: expect.objectContaining({label: 'OIDN 3 roughness'})},
       depth: {...input, channels: 1, data: expect.objectContaining({label: 'OIDN 3 depth'})},
       motion: {...input, channels: 3, data: expect.objectContaining({label: 'OIDN 3 motion'})}
-    }, {jitter: expect.any(Array), output});
+    }, {jitter: expect.any(Array), output, signal: expect.any(AbortSignal)});
     expect(output).toMatchObject({label: 'OIDN 3 reconstruction', width: 800, height: 600});
     expect(device.createTexture).toHaveBeenCalledWith(expect.objectContaining({label: 'OIDN 3 reconstruction',
-      format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC}));
+      format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST}));
     expect(copyBufferToTexture).not.toHaveBeenCalled();
     expect(targets[0].setReconstructedHDR).toHaveBeenCalledWith(output);
 

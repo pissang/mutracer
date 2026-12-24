@@ -1,44 +1,71 @@
-// Compiled by typecheck:examples; these assertions validate both temporal modes.
-import {TemporalDenoiser, type TemporalDenoiserOptions, type TemporalMode} from '../src/temporal.js';
+// Compiled by typecheck:examples; validates the discriminant and inferred capabilities.
+import {TemporalDenoiser, type CustomTemporalFilter, type TemporalDenoiserOptions, type TemporalDenoiserType} from '../src/temporal.js';
 import {loadTemporalDenoiser} from 'oidn-viewport';
 import type Engine from '../src/Engine.js';
 import type Render from '../src/Render.js';
 
-// Existing valid configurations keep compiling.
-const offlineDefault: TemporalDenoiserOptions = {};
-const offline: TemporalDenoiserOptions = {mode: 'offline', strength: 0.75, reflectionMotion: 'auto',
-  denoiser: {type: 'oidn', model: 'small'}, memoryBudget: 2 ** 30};
-void offlineDefault; void offline;
-const interactive: TemporalDenoiserOptions = {mode: 'interactive', model: device => loadTemporalDenoiser('model.tza', {device})};
-// @ts-expect-error The model requires an explicit interactive mode.
-const missingMode: TemporalDenoiserOptions = {model: interactive.model};
-void missingMode;
-// @ts-expect-error An interactive model or loader is required.
-const missingModel: TemporalDenoiserOptions = {mode: 'interactive'};
-// @ts-expect-error Spatial denoising is an offline option.
-const interactiveSpatial: TemporalDenoiserOptions = {mode: 'interactive', model: interactive.model, denoiser: null};
-// @ts-expect-error Offline strength is not a Temporal OIDN option.
-const interactiveStrength: TemporalDenoiserOptions = {mode: 'interactive', model: interactive.model, strength: .5};
-// @ts-expect-error The OIDN model belongs to interactive mode.
-const offlineModel: TemporalDenoiserOptions = {mode: 'offline', model: interactive.model};
-void missingModel; void interactiveSpatial; void interactiveStrength; void offlineModel;
-
-async function useInteractive(engine: Engine, render: Render) {
-  const model = await loadTemporalDenoiser('model.tza', {device: engine.device!});
-  const filter = new TemporalDenoiser(engine, {mode: 'interactive', model});
-  filter.attach(render);
-  await filter.prepare(render, {upscale: 1.5});
-  await render.converge({samples: 1});
-  const frame = await filter.denoise(render, {upscale: {width: 640, height: 384}});
-  engine.display.present(frame); await engine.display.toBlob(frame);
-  await frame.readPixels('denoised'); filter.reset(); filter.dispose(); model.dispose();
-}
-void useInteractive;
-// @ts-expect-error Offline temporal windows follow strength.
-const offlineWindows: TemporalDenoiserOptions = {mode: 'offline', historyRadius: 4};
-// @ts-expect-error The legacy preview filter has been removed.
-const atrous: TemporalDenoiserOptions = {denoiser: {type: 'atrous'}};
-// @ts-expect-error The old TAA resolve has been removed.
+const builtinDefault: TemporalDenoiserOptions = {};
+const builtin: TemporalDenoiserOptions = {type: 'builtin', strength: .75, reflectionMotion: 'auto',
+  spatial: {type: 'oidn', model: 'small'}, memoryBudget: 2 ** 30};
+const model = (device: GPUDevice) => loadTemporalDenoiser('model.tza', {device});
+const oidn: TemporalDenoiserOptions = {type: 'oidn', model};
+const denoiser: CustomTemporalFilter = {reset() {}, async denoise() {}};
+const custom: TemporalDenoiserOptions = {type: 'custom', denoiser};
+// @ts-expect-error The model requires an explicit implementation type.
+const missingType: TemporalDenoiserOptions = {model};
+// @ts-expect-error OIDN requires a model or loader.
+const missingModel: TemporalDenoiserOptions = {type: 'oidn'};
+// @ts-expect-error Custom requires a real filter.
+const missingCustom: TemporalDenoiserOptions = {type: 'custom'};
+// @ts-expect-error Spatial denoising is a builtin option.
+const oidnSpatial: TemporalDenoiserOptions = {type: 'oidn', model, spatial: null};
+// @ts-expect-error Builtin strength is not an OIDN option.
+const oidnStrength: TemporalDenoiserOptions = {type: 'oidn', model, strength: .5};
+// @ts-expect-error An OIDN model cannot configure builtin.
+const builtinModel: TemporalDenoiserOptions = {type: 'builtin', model};
+// @ts-expect-error The old API has no aliases.
+const legacy: TemporalDenoiserOptions = {mode: 'offline', denoiser: null};
+// @ts-expect-error Explicit window radius is internal.
+const windowRadius: TemporalDenoiserOptions = {type: 'builtin', historyRadius: 4};
+// @ts-expect-error Atrous and TAA are removed.
+const atrous: TemporalDenoiserOptions = {spatial: {type: 'atrous'}};
+// @ts-expect-error TAA is removed.
 const taa: TemporalDenoiserOptions = {taa: true};
-const mode: TemporalMode = 'offline';
-void interactive; void offlineWindows; void atrous; void taa; void mode;
+const type: TemporalDenoiserType = 'builtin';
+void builtinDefault; void builtin; void oidn; void custom; void missingType; void missingModel; void missingCustom;
+void oidnSpatial; void oidnStrength; void builtinModel; void legacy; void windowRadius; void atrous; void taa; void type;
+
+async function useTemporal(engine: Engine, render: Render) {
+  const defaultFilter = new TemporalDenoiser(engine);
+  const builtinType: 'builtin' = defaultFilter.type; void builtinType;
+  const oidnFilter = new TemporalDenoiser(engine, {type: 'oidn', model});
+  const oidnType: 'oidn' = oidnFilter.type; void oidnType;
+  const customFilter = new TemporalDenoiser(engine, {type: 'custom', denoiser});
+  const customType: 'custom' = customFilter.type; void customType;
+  // @ts-expect-error Single-frame denoising is unavailable for builtin.
+  await defaultFilter.denoise(render);
+  // @ts-expect-error Builtin has its own sequence attachment.
+  defaultFilter.attach(render);
+  // @ts-expect-error Builtin does not accept upscale.
+  defaultFilter.denoiseFrames(render, {frameCount: 1, renderFrame() {}, upscale: 2});
+  // @ts-expect-error Push/drain/flush are internal.
+  defaultFilter.push(render);
+  // @ts-expect-error No mode compatibility alias.
+  new TemporalDenoiser(engine, {mode: 'interactive', model});
+  // @ts-expect-error An explicit OIDN type parameter needs its options.
+  new TemporalDenoiser<'oidn'>(engine);
+  const detach = oidnFilter.attach(render);
+  await oidnFilter.prepare(render, {upscale: 1.5});
+  await render.converge({samples: 1});
+  const frame = await oidnFilter.denoise(render, {upscale: {width: 640, height: 384}});
+  engine.display.present(frame); await engine.display.toBlob(frame);
+  detach();
+  for await (const frame of defaultFilter.denoiseFrames(render, {frameCount: 2, async renderFrame() {await render.converge({samples: 1});}})) {
+    await engine.display.toBlob(frame);
+  }
+  for await (const frame of customFilter.denoiseFrames(render, {frameCount: 2, upscale: 2, async renderFrame() {await render.converge({samples: 1});}})) {
+    await frame.readPixels();
+  }
+  defaultFilter.reset(); oidnFilter.dispose(); defaultFilter.dispose(); customFilter.dispose();
+}
+void useTemporal;

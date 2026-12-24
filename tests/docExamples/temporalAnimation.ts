@@ -1,50 +1,35 @@
-// A compiled copy of the docs/temporal-denoising.md animation example. Keep it identical to the guide.
+// Compiled copy of the builtin animation example.
 import type { Engine } from '@meimu/mutracer';
-
 declare const engine: Engine;
-declare const shots: { width: number; height: number; frameCount: number; pose(frame: number): void }[];
+interface Shot { width: number; height: number; frameCount: number; pose(frame: number): void; }
+declare const shots: Shot[];
 declare function writeFrame(index: number, png: Blob): Promise<void>;
 
 import { Render } from '@meimu/mutracer';
-import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
-
-interface Shot {
-  width: number;
-  height: number;
-  frameCount: number;
-  /** Poses the scene and camera for one frame of the shot. */
-  pose(frame: number): void;
-}
+import { TemporalDenoiser } from '@meimu/mutracer/temporal';
 
 const SAMPLES = 32;
-const temporal = new TemporalDenoiser(engine);
-
-async function save(frame: TemporalFrame) {
-  await writeFrame(frame.index, await engine.display.toBlob(frame));
-}
+const temporal = new TemporalDenoiser(engine, { type: 'builtin' });
+let outputIndex = 0;
 
 async function renderShot(shot: Shot) {
   const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
-  const detach = temporal.attach(render);
   try {
-    for (let i = 0; i < shot.frameCount; i++) {
-      shot.pose(i);
-      engine.update();
-      await render.converge({ samples: SAMPLES, sampleSequenceOffset: i * SAMPLES });
-      await temporal.push(render);
-      for await (const frame of temporal.drain()) await save(frame);
+    for await (const frame of temporal.denoiseFrames(render, {
+      frameCount: shot.frameCount,
+      async renderFrame(i, signal) {
+        shot.pose(i);
+        engine.update();
+        await render.converge({ samples: SAMPLES, sampleSequenceOffset: i * SAMPLES, signal });
+      }
+    })) {
+      await writeFrame(outputIndex++, await engine.display.toBlob(frame));
     }
-    for await (const frame of temporal.flush()) await save(frame);
-  } finally {
-    detach();
-    render.dispose();
-  }
+  } finally { render.dispose(); }
 }
 
 try {
   for (const shot of shots) await renderShot(shot);
-} finally {
-  temporal.dispose();
-}
+} finally { temporal.dispose(); }
 
 export {};

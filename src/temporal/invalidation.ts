@@ -54,7 +54,7 @@ export function continuesTemporalFrame(previous: PreviousTemporalFrame | undefin
 
 /**
  * Decides whether a captured frame cuts history. Manual invalidation responds only to frame gaps and the
- * sample jitter switch; `TemporalDenoiser.cut()` covers the rest.
+ * sample jitter switch; `TemporalDenoiser.reset()` covers the rest.
  */
 export function invalidateTemporalHistory(previous: PreviousTemporalFrame | undefined, current: TemporalFrameMetadata,
   config: TemporalInvalidationConfig): TemporalInvalidation {

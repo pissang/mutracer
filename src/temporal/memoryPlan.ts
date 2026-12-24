@@ -53,7 +53,7 @@ export function temporalHistorySlots(options: NormalizedTemporalOptions) {
 
 export function usesTemporalGuideWindow(options: NormalizedTemporalOptions) {
   return options.accumulateGuides &&
-    options.denoiser?.type === 'oidn' && options.historyRadius.max > 0;
+    options.spatial?.type === 'oidn' && options.historyRadius.max > 0;
 }
 
 export function usesReflectionEndpointEligibility(options: NormalizedTemporalOptions, samples: number) {
@@ -67,7 +67,7 @@ export function usesReflectionEndpointEligibility(options: NormalizedTemporalOpt
  * the copies.
  */
 export function repacksPresentationInputs(options: NormalizedTemporalOptions) {
-  return !usesTemporalGuideWindow(options) && options.denoiser?.type !== 'custom';
+  return !usesTemporalGuideWindow(options) && options.spatial?.type !== 'custom';
 }
 
 export function temporalGuideSlots(options: NormalizedTemporalOptions) {
@@ -98,7 +98,7 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   // A waiting frame keeps its accumulated HDR and, without repacking, its packed presentation inputs.
   const pendingBytes = repack ? 16 : 64;
   const pendingAndTransient = pixels * (postPending * pendingBytes + 32);
-  const customAovs = options.denoiser?.type === 'custom' ? guideSlots * ((options.denoiser.aovs?.length ?? 0) + 2) * pixels * 16 : 0;
+  const customAovs = options.spatial?.type === 'custom' ? guideSlots * ((options.spatial.aovs?.length ?? 0) + 2) * pixels * 16 : 0;
   const materialRevisionTable = Math.max(8, materialCount * 8);
   const changedMaterialIds = options.postRadius > 0 ? postSlots * Math.max(8, (materialCount + 1) * 4) : 0;
   // Two history textures, one window sum, the extended center AOV and the beauty sum.

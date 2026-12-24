@@ -20,7 +20,7 @@ async function run() {
   engine.scene = sync.scene!; engine.camera = fromTHREECamera(camera3d); engine.update();
   const render = new Render(engine, {width, height, maxSamples: 1,
     denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
-  const temporal = createTemporal(engine, {denoiser: {type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/'}});
+  const temporal = createTemporal(engine, {spatial: {type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/'}});
   temporal.attach(render);
   try {
     for (let index = 0; index < 23; index++) {

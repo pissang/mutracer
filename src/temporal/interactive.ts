@@ -3,16 +3,18 @@ import type Render from '../Render.js';
 import {invalidateTemporalHistory, type PreviousTemporalFrame} from './invalidation.js';
 import {GUIDE_GROUP_SIZE, interactiveGuides, oidnJitter, VIEWPORT_IMAGES, type Jitter} from './interactiveGuides.js';
 import {interactiveResolution, sameExtent, type InteractiveResolution} from './interactiveResolution.js';
-import type {InteractiveTemporalFrameOptions, InteractiveTemporalModel} from './interactiveModel.js';
+import type {TemporalFrameOptions, OIDNTemporalModel, TemporalModelInputs} from './interactiveModel.js';
 import {InteractiveTemporalFrame} from './interactiveFrame.js';
-import {normalizeInteractiveOptions, type InteractiveTemporalDenoiserOptions} from './options.js';
+import {normalizeRealtimeOptions, type RealtimeTemporalDenoiserOptions} from './options.js';
 
-/** @internal Owns the past-only OIDN workspace and the packed guides needed by it. */
-export class InteractiveTemporalDenoiser {
+/** @internal Past-only GPU capture and reconstruction shared by OIDN and custom filters. */
+export class RealtimeTemporalDenoiser {
   private readonly options;
   private attached?: Render;
   private detachRender?: () => void;
-  private model?: InteractiveTemporalModel;
+  private model?: OIDNTemporalModel;
+  private device?: GPUDevice;
+  private readonly lifetime = new AbortController();
   private output?: GPUTexture;
   private coveredColor?: GPUTexture;
   private pipeline?: GPUComputePipeline;
@@ -24,16 +26,17 @@ export class InteractiveTemporalDenoiser {
   private busy = false;
   private disposed = false;
 
-  constructor(private readonly engine: Engine, options: InteractiveTemporalDenoiserOptions) {
-    this.options = normalizeInteractiveOptions(options);
+  constructor(private readonly engine: Engine, options: RealtimeTemporalDenoiserOptions) {
+    this.options = normalizeRealtimeOptions(options);
   }
 
   attach(render: Render) {
     this.assertIdle();
     if (render.engine !== this.engine) throw new Error('Temporal denoiser and render must use the same engine.');
     if (this.attached) throw new Error('A temporal denoiser can attach to only one render at a time.');
-    if (render.region) throw new Error('Interactive temporal denoising requires a full-frame render.');
-    if (render.denoiser) throw new Error('Interactive temporal denoising requires a render without a spatial denoiser.');
+    if (render.region) throw new Error('Past-only temporal denoising requires a full-frame render.');
+    if (render.denoiser) throw new Error('Past-only temporal denoising requires a render without a spatial denoiser.');
+    if (this.options.type === 'custom') this.clearHistory();
     const detach = render._attachTemporal(['centerDepth', 'centerNormal', 'motion', 'roughness', 'diffuseAlbedo', 'specularAlbedo'],
       {jitter: true, viewportGuides: true});
     this.attached = render;
@@ -45,25 +48,27 @@ export class InteractiveTemporalDenoiser {
     };
   }
 
-  async prepare(render: Render, options: InteractiveTemporalFrameOptions = {}) {
+  async prepare(render: Render, options: TemporalFrameOptions = {}) {
     this.begin(render);
     try {
-      await this.ensurePrepared(render, options);
+      const signal = this.signal(options);
+      await this.ensurePrepared(render, options, signal);
     } catch (error) {
-      this.clearHistory();
-      this.discardPreparation();
+      try { this.clearHistory(); } finally { this.discardPreparation(); }
       throw error;
     } finally { this.end(); }
   }
 
-  async denoise(render: Render, options: InteractiveTemporalFrameOptions = {}) {
+  async denoise(render: Render, options: TemporalFrameOptions = {}) {
     this.begin(render);
     try {
+      const signal = this.signal(options);
+      signal.throwIfAborted();
       this.invalidateFrame();
       const metadata = render._temporalMetadata;
       if (!metadata.camera || !render.converged) throw new Error('Temporal denoise requires a completed Render.converge() call.');
-      const resolution = await this.ensurePrepared(render, options);
-      const device = this.engine.device!, model = this.model!, output = this.output!;
+      const resolution = await this.ensurePrepared(render, options, signal);
+      const device = this.engine.device!, output = this.output!;
       const {cut, next} = invalidateTemporalHistory(this.previous?.frame, {...metadata, jittered: !!metadata.jitter,
         emissions: this.options.historyInvalidation === 'auto' ? this.engine._temporalEmissions : undefined},
         {mode: 'viewport', historyInvalidation: this.options.historyInvalidation, cutOnJitterChange: true});
@@ -72,7 +77,7 @@ export class InteractiveTemporalDenoiser {
       const [diffuseAlbedo, specularAlbedo, normal, roughness, depth, motion, params] = this.buffers;
       const pipeline = this.pipeline!, coveredColor = this.coveredColor!;
       await render._captureTemporal(async input => {
-        if (!('records' in input)) throw new Error('Missing OIDN 3 guide records.');
+        if (!('records' in input)) throw new Error('Missing temporal guide records.');
         const {width, height, records, color, albedo} = input;
         if (!sameExtent(resolution.input, input)) throw new Error('Temporal render dimensions changed during capture.');
         const flatBackground = !!input.flatBackground;
@@ -92,20 +97,23 @@ export class InteractiveTemporalDenoiser {
           pass.end(); device.queue.submit([encoder.finish()]);
         });
         this.assertAlive();
+        signal.throwIfAborted();
         const guide = (data: GPUBuffer, channels: number) => ({data, width, height, channels, format: 'float32' as const});
-        await model.denoise({color: flatBackground ? coveredColor : color,
+        const images: TemporalModelInputs = {color: flatBackground ? coveredColor : color,
           diffuseAlbedo: guide(diffuseAlbedo, 3), specularAlbedo: guide(specularAlbedo, 3),
-          normal: guide(normal, 3), roughness: guide(roughness, 1), depth: guide(depth, 1), motion: guide(motion, 3)}, {jitter, output});
+          normal: guide(normal, 3), roughness: guide(roughness, 1), depth: guide(depth, 1), motion: guide(motion, 3)};
+        if (this.options.type === 'oidn') await this.model!.denoise(images, {jitter, output, signal});
+        else await this.options.denoiser.denoise(images, {device, inputSize: resolution.input, outputSize: resolution.output, jitter, output, signal});
       }, metadata.frameSequence, true);
       this.assertAlive();
+      signal.throwIfAborted();
       if (this.engine.device !== device || !render._temporalMetadata.camera || render._temporalMetadata.frameSequence !== metadata.frameSequence) {
         throw new Error('Temporal render or device changed during denoising.');
       }
       this.previous = {jitter, frame: next};
       return this.frame = new InteractiveTemporalFrame(render, output, metadata.frameSequence, this.index++, resolution.frame);
     } catch (error) {
-      this.clearHistory();
-      if (!this.prepared) this.discardPreparation();
+      try { this.clearHistory(); } finally { if (!this.prepared) this.discardPreparation(); }
       throw error;
     } finally { this.end(); }
   }
@@ -113,29 +121,35 @@ export class InteractiveTemporalDenoiser {
   /** Known camera or scene cut. Existing borrowed output remains valid. */
   reset() { this.assertIdle(); this.clearHistory(); }
 
+  beginSequence() { this.assertIdle(); this.index = 0; }
+
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.lifetime.abort(new Error('Temporal denoiser is disposed.'));
     this.invalidateFrame();
     if (!this.busy) this.release();
   }
 
-  private async ensurePrepared(render: Render, options: InteractiveTemporalFrameOptions) {
+  private async ensurePrepared(render: Render, options: TemporalFrameOptions, signal: AbortSignal) {
+    signal.throwIfAborted();
     await this.engine.init();
     this.assertAlive();
     const device = this.engine.device;
-    if (this.engine.backend !== 'webgpu' || !device) throw new Error('Interactive temporal denoising requires WebGPU.');
-    if (this.model && this.model.getDevice() !== device) this.releaseModel();
+    if (this.engine.backend !== 'webgpu' || !device) throw new Error('Past-only temporal denoising requires WebGPU.');
+    if (this.device && this.device !== device) { this.clearHistory(); this.releaseModel(); }
+    this.device = device;
     const resolution = interactiveResolution(render, options.upscale);
     if (this.prepared && sameExtent(this.prepared.input, resolution.input) &&
         sameExtent(this.prepared.output, resolution.output) && sameExtent(this.prepared.frame, resolution.frame)) return resolution;
     this.invalidateFrame();
     if (this.previous) this.clearHistory();
     this.prepared = undefined;
-    if (!this.model) await this.loadModel(device);
+    if (this.options.type === 'oidn' && !this.model) await this.loadModel(device);
     this.pipeline ??= await device.createComputePipelineAsync({label: 'MuTracer OIDN 3 guides', layout: 'auto',
       compute: {module: device.createShaderModule({code: interactiveGuides}), entryPoint: 'main'}});
     this.assertAlive();
+    signal.throwIfAborted();
     const {input, output} = resolution;
     await checkedGPU(device, () => {
       if (!sameExtent(this.coveredColor, input)) {
@@ -151,17 +165,21 @@ export class InteractiveTemporalDenoiser {
       if (!sameExtent(this.output, output)) {
         this.output?.destroy();
         this.output = device.createTexture({label: 'OIDN 3 reconstruction', size: output, format: 'rgba32float',
-          usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC});
+          usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST});
       }
     });
     this.assertAlive();
-    await this.model!.prepareForImage(input.width, input.height, {upscale: output});
+    signal.throwIfAborted();
+    if (this.options.type === 'oidn') await this.model!.prepareForImage(input.width, input.height, {upscale: output});
+    else await this.options.denoiser.prepare?.({device, inputSize: input, outputSize: output, signal});
     this.assertAlive();
+    signal.throwIfAborted();
     this.prepared = resolution;
     return resolution;
   }
 
   private async loadModel(device: GPUDevice) {
+    if (this.options.type !== 'oidn') throw new Error('Expected an OIDN temporal model.');
     const source = this.options.model;
     if (typeof source !== 'function' && source.getDevice() !== device) throw new Error('OIDN 3 model belongs to a different WebGPU device.');
     this.model = typeof source === 'function' ? await source(device) : source.createInstance();
@@ -177,12 +195,19 @@ export class InteractiveTemporalDenoiser {
   private begin(render: Render) {
     this.assertIdle();
     if (render !== this.attached) throw new Error('Temporal denoise requires the attached render.');
-    if (render.denoiser) throw new Error('Interactive temporal denoising requires a render without a spatial denoiser.');
+    if (render.denoiser) throw new Error('Past-only temporal denoising requires a render without a spatial denoiser.');
     this.busy = true;
   }
   private end() { this.busy = false; if (this.disposed) this.release(); }
   private invalidateFrame() { this.frame?._release(); this.frame = undefined; }
-  private clearHistory() { this.previous = undefined; this.model?.reset(); }
+  private clearHistory() {
+    this.previous = undefined;
+    if (this.options.type === 'custom') this.options.denoiser.reset();
+    else this.model?.reset();
+  }
+  private signal(options: TemporalFrameOptions) {
+    return options.signal ? AbortSignal.any([options.signal, this.lifetime.signal]) : this.lifetime.signal;
+  }
   private detach() {
     this.invalidateFrame();
     this.detachRender?.(); this.detachRender = undefined; this.attached = undefined;
@@ -196,10 +221,10 @@ export class InteractiveTemporalDenoiser {
     this.releaseGuides();
   }
   private releaseModel() {
-    this.discardPreparation(); this.pipeline = undefined;
+    this.discardPreparation(); this.pipeline = undefined; this.device = undefined;
     this.model?.dispose(); this.model = undefined;
   }
-  private release() { this.detach(); this.releaseModel(); }
+  private release() { try { this.detach(); } finally { this.releaseModel(); } }
   private releaseGuides() {
     this.coveredColor?.destroy(); this.coveredColor = undefined;
     for (const buffer of this.buffers) buffer.destroy();

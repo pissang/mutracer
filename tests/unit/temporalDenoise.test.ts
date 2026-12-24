@@ -2,13 +2,13 @@ import {expect, it} from 'vitest';
 import {FrameHistory, frameInfoSlots} from '../../src/temporal/frameHistory';
 import {normalizeTemporalOptions} from '../../src/temporal/options';
 import {Render} from '../../src/main';
-import {TemporalDenoiser} from '../../src/temporal';
+import {BuiltinTemporalDenoiser} from '../../src/temporal/builtin';
 import {renderFixture} from '../helpers/renderPipeline';
 
 it('rejects new work after dispose', async () => {
   const {engine} = renderFixture();
   const render = new Render(engine);
-  const temporal = new TemporalDenoiser(engine, {denoiser: null});
+  const temporal = new BuiltinTemporalDenoiser(engine, {spatial: null});
   temporal.attach(render);
   temporal.dispose();
   expect(() => temporal.dispose()).not.toThrow();
@@ -20,7 +20,7 @@ it('rejects new work after dispose', async () => {
 it('gives the operation lock to the first call of a turn', async () => {
   const {engine} = renderFixture();
   const render = new Render(engine);
-  const temporal = new TemporalDenoiser(engine, {denoiser: null});
+  const temporal = new BuiltinTemporalDenoiser(engine, {spatial: null});
   temporal.attach(render);
   const first = (start: () => Promise<unknown>) => start().then(() => 'ok', (error: Error) => error.message);
   for (const [start, later] of [

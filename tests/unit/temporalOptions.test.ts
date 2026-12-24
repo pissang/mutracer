@@ -8,8 +8,8 @@ import {historyNeighbors, readyThrough, temporalLatency} from '../../src/tempora
 describe('temporal denoiser options', () => {
   it('freezes the offline adopted defaults', () => {
     const options = normalizeWithWindows();
-    expect(options).toEqual({mode: 'offline', historyRadius: {min: 8, max: 16}, postRadius: 3,
-      stabilizeSparkle: true, denoiser: {type: 'oidn', model: 'cleanAuxLarge'}, accumulateGuides: false, reflectionMotion: false, reflectionMotionAuto: true, strength: 0.5, historyInvalidation: 'auto', memoryBudget: undefined});
+    expect(options).toEqual({type: 'builtin', historyRadius: {min: 8, max: 16}, postRadius: 3,
+      stabilizeSparkle: true, spatial: {type: 'oidn', model: 'cleanAuxLarge'}, accumulateGuides: false, reflectionMotion: false, reflectionMotionAuto: true, strength: 0.5, historyInvalidation: 'auto', memoryBudget: undefined});
     expect(Object.isFrozen(options)).toBe(true);
     expect(Object.isFrozen(options.historyRadius)).toBe(true);
   });
@@ -22,10 +22,10 @@ describe('temporal denoiser options', () => {
   });
 
   it('rejects removed realtime options and denoisers', () => {
-    expect(() => normalizeTemporalOptions({mode: 'interactive'} as never)).toThrow(/offline mode/);
-    expect(() => normalizeTemporalOptions({denoiser: {type: 'atrous'}} as never)).toThrow(/OIDN or custom/);
+    expect(() => normalizeTemporalOptions({type: 'oidn'} as never)).toThrow(/builtin/);
+    expect(() => normalizeTemporalOptions({spatial: {type: 'atrous'}} as never)).toThrow(/OIDN or custom/);
     for (const option of ['historyRadius', 'postRadius', 'stabilizeSparkle', 'taa', 'stabilizationRadius', 'accumulateGuides']) {
-      expect(() => normalizeTemporalOptions({[option]: 1} as never)).toThrow(/Unknown offline/);
+      expect(() => normalizeTemporalOptions({[option]: 1} as never)).toThrow(/Unknown builtin/);
     }
   });
 

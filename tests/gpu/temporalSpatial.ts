@@ -25,9 +25,9 @@ export async function exerciseTemporalSpatial(engine: Engine, render: Render) {
       input.device.queue.writeBuffer(input.output, 0, Float32Array.of(4, 2, .2, 0));
     }};
     const cases: TemporalTestOptions[] = [
-      {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null},
-      {historyRadius: 0, postRadius: 1, stabilizeSparkle: false, denoiser: null},
-      {historyRadius: 0, postRadius: 1, stabilizeSparkle: false, denoiser: {type: 'custom', denoiser: custom}},
+      {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null},
+      {historyRadius: 0, postRadius: 1, stabilizeSparkle: false, spatial: null},
+      {historyRadius: 0, postRadius: 1, stabilizeSparkle: false, spatial: {type: 'custom', denoiser: custom}},
     ];
     for (const settings of cases) {
       const filter = createTemporal(engine, settings);
@@ -69,7 +69,7 @@ async function exerciseCustomAbort(engine: Engine, render: Render) {
     filter.dispose();
     aborted = context.signal.aborted;
   }};
-  const filter = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: {type: 'custom', denoiser: custom}});
+  const filter = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: {type: 'custom', denoiser: custom}});
   filter.attach(render);
   try {
     await render.converge({samples: 1});

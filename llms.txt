@@ -30,7 +30,7 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - Preview: explicit `new Render(engine, {resolutionScale:.5, adaptiveResolution:{targetFrameMs:20,minScale:.25},bounces:2,bevel:false,dispersionWavelengths:1,directLightCandidates:2})`. Give the final render `fallback: preview`; [fallback rules](docs/progressive-rendering.md#caveats).
 - Radiance cache: set `radianceCache:true` on WebGPU preview and final to reuse indirect lighting. [Usage and limits](docs/progressive-rendering.md#reuse-indirect-lighting).
 - Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` or `{type:'oidn',model:'standard'}`. Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).
-- WebGPU `TemporalDenoiser` from `@meimu/mutracer/temporal`: offline push/drain/flush, or `mode:'interactive'` with an OIDN 3 Temporal model and `denoise(render,{upscale})` for immediate reconstruction. [Usage and memory](docs/temporal-denoising.md).
+- WebGPU `TemporalDenoiser` from `@meimu/mutracer/temporal`: `type:'builtin'` (default), `'oidn'` or `'custom'`; `denoiseFrames(render,{frameCount,renderFrame})` for animation; OIDN/custom also support `attach` and `denoise(render,{upscale})`. [Usage and memory](docs/temporal-denoising.md).
 - Sampling: `render.samplingPattern` is sobol (default), zsobol or random; [sampling](docs/sampling.md).
 - GPU output/overlays: `render.getOutputTexture('hdr'|'display')` and `display.addPostProcess(pass)` are WebGPU-only; present/export run display passes, raw readbacks do not. [Formats and lifetime](docs/post-processing.md).
 - Export: `await final.converge({samples:64,sampleSequenceOffset:0,camera?})`, `await final.readPixels('hdr')`, `await engine.display.toBlob(final)`. Fixed width/height are constructor-only; Blob uses render dimensions and leaves canvas unchanged.
@@ -75,7 +75,7 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - [Three.js](docs/threejs.md): `THREESync`, conversions, skinning, instancing, `userData` keys
 - [Progressive rendering](docs/progressive-rendering.md): independent renders, sample batching, fallbacks, radiance cache, regions
 - [Denoising](docs/denoising.md): JNLM and OIDN, options, weight hosting, denoising while converging
-- [Temporal denoising](docs/temporal-denoising.md): offline and interactive `TemporalDenoiser`, options, memory
+- [Temporal denoising](docs/temporal-denoising.md): builtin, OIDN and custom temporal denoising, options, memory
 - [Caustics](docs/caustics.md): light tracing and photon mapping (WebGPU)
 - [Post-processing](docs/post-processing.md): display passes, GPU output textures, upscaling
 - [Sampling](docs/sampling.md): choosing a sampling pattern

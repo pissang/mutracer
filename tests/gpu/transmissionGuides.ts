@@ -2,7 +2,7 @@ import {checkTransparentShadows} from './transparentShadows.js';
 import {DEFAULT_BEVEL_SAMPLES} from '../../src/renderer/renderingLimits.js';
 import {getOpenPbrEnergyLutData, OPENPBR_DIELECTRIC_ENERGY_LUT_ROW} from '../../src/renderer/openPbrEnergyLut.js';
 import {referenceSample} from '../unit/sobolReference.js';
-import {TemporalDenoiser} from '../../src/temporal.js';
+import {BuiltinTemporalDenoiser} from '../../src/temporal/builtin.js';
 import {mat4} from 'gl-matrix';
 import {
   Camera, Engine, Geometry, GeometryAttribute, Mesh, OpenPBRMaterial, Render, SphereLight, createCubeGeometry, createPlaneGeometry
@@ -186,7 +186,7 @@ async function checkOpaqueReflections(engine: Engine, render: Render, failures: 
 
 async function checkPairs(engine: Engine, failures: string[]) {
   const render = new Render(engine, {width: size, height: size, maxSamples: 1, bounces: 6, bevel: false});
-  const temporal = new TemporalDenoiser(engine, {mode: 'offline', denoiser: oidnOptions});
+  const temporal = new BuiltinTemporalDenoiser(engine, {spatial: oidnOptions});
   const card = (z: number, material: OpenPBRMaterial) => {
     const mesh = new Mesh(plane, material);
     mesh.position = [0, 0, z];
