@@ -21,6 +21,7 @@ vi.mock('../src/engine/environment', async (importOriginal) => ({
 }));
 import { loaders, setupSketch } from '../src/engine/sketchModule';
 import { WebEngine } from '../src/engine/WebEngine';
+import { TemporalPreviewResolution } from '../src/engine/temporalPreviewPolicy';
 import type { ViewerHostAdapter } from '../src/engine/viewerHostAdapter';
 import { Environment, loadHDR, type EquirectData } from '../src/engine/environment';
 import { DEFAULT_SETTINGS, VIEWER_AOVS, setSettings, useViewer, type Settings } from '../src/store';
@@ -42,6 +43,7 @@ function engine() {
     materials: { flush: vi.fn(), setModel: vi.fn() }, lights: { setModel: vi.fn() },
     loop: { removeSync: vi.fn(), addSync: vi.fn() }, sync: { dispose: vi.fn() },
     handoff: { cancel: vi.fn(), settingsChanged: vi.fn() },
+    temporalResolution: new TemporalPreviewResolution(),
     createSync: () => ({ dispose: vi.fn() }),
     applyStudioRig: vi.fn(), applyBackground: vi.fn(), requestAutofocus: vi.fn(),
     saveCamera: vi.fn(), restoreCamera: vi.fn(() => false)

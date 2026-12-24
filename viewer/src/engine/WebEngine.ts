@@ -967,6 +967,8 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
+    if ((['previewBounces', 'radianceCache', 'samplingPattern', 'caustics', 'causticLightTracing', 'causticPhotonMapping', 'denoise', 'output'] as const).some(changed))
+      this.temporalResolution.resetMeasurements();
     if (!prev || (Object.keys(s) as (keyof Settings)[]).some(key => key !== 'previewHandoffSamples' && changed(key))) {
       this.handoff.settingsChanged();
     }
@@ -2387,6 +2389,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private cutTemporalPreview() {
+    this.temporalResolution.resetMeasurements();
     this.temporal?.cut();
     this.host.cutTemporalPreview();
   }
@@ -2526,7 +2529,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private handleTemporalError = (error: unknown) => {
-    if (this.disposed) return;
+    if (this.disposed || this.temporalResolution.rejectPendingTrial()) return;
     const message = error instanceof Error ? error.message : String(error);
     showToast(`Temporal preview paused until the size or preview settings change: ${message}`, 'error');
   };

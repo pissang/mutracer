@@ -1,11 +1,12 @@
 import { temporalDenoiseEnabled } from '../src/engine/denoiserSettings';
 import { expect, it } from 'vitest';
-import { TemporalPreviewResolution, temporalMotion } from '../src/engine/temporalPreviewPolicy';
+import { TemporalPreviewResolution, temporalMotion, PREVIEW_TARGET_FRAME_MS } from '../src/engine/temporalPreviewPolicy';
 import type { GpuFrameTiming } from '../src/engine/frameGpuTimer';
+import { pixels, type PreviewResolution } from '../src/engine/oidn3Resolution';
 
-function setup() {
+function setup(viewport = {width: 1608, height: 1296}) {
   const resolution = new TemporalPreviewResolution();
-  resolution.setViewport({width: 1608, height: 1296});
+  resolution.setViewport(viewport);
   resolution.setMoving(true);
   return resolution;
 }
@@ -14,10 +15,20 @@ function frames(resolution: TemporalPreviewResolution, count: number, time: numb
   for (let i = 0; i < count; i++) resolution.record(time, gpu);
 }
 
+function simulate(resolution: TemporalPreviewResolution, count: number, timing: (pair: PreviewResolution) => number) {
+  const visited = new Set<PreviewResolution>();
+  for (let i = 0; i < count; i++) {
+    const pair = resolution.resolution!;
+    visited.add(pair);
+    resolution.record(timing(pair));
+  }
+  return visited;
+}
+
 it('reduces OIDN output when its work dominates instead of only reducing trace resolution', () => {
   const resolution = setup();
   const first = resolution.resolution!;
-  frames(resolution, 2, 155, {totalMs: 145, pathTraceMs: 12, denoiseMs: 130, presentMs: 3});
+  frames(resolution, 9, 155, {totalMs: 145, pathTraceMs: 12, denoiseMs: 130, presentMs: 3});
   expect(resolution.resolution!.output.width).toBeLessThan(first.output.width);
   expect(resolution.resolution!.input.width).toBe(first.input.width);
 });
@@ -25,36 +36,113 @@ it('reduces OIDN output when its work dominates instead of only reducing trace r
 it('reduces tracing when tracing dominates', () => {
   const resolution = setup();
   const first = resolution.resolution!;
-  frames(resolution, 3, 85, {totalMs: 80, pathTraceMs: 65, denoiseMs: 12, presentMs: 3});
+  frames(resolution, 23, 85, {totalMs: 80, pathTraceMs: 65, denoiseMs: 12, presentMs: 3});
   expect(resolution.resolution!.input.width).toBeLessThan(first.input.width);
   expect(resolution.resolution!.output.width).toBe(first.output.width);
 });
 
-it('allows both resolutions to drop below the former trace floor without timestamps', () => {
+it('can reach below the former trace floor when a lower resolution actually saves time', () => {
   const resolution = setup();
-  frames(resolution, 30, 100);
+  const initial = resolution.resolution!;
+  const timing = (pair: PreviewResolution) => 5 + 180 * pixels(pair.input) / pixels(initial.input) + 180 * pixels(pair.output) / pixels(initial.output);
+  simulate(resolution, 160, timing);
   const pair = resolution.resolution!;
   expect(pair.input.width).toBeLessThan(1608 / 3);
   expect(pair.output.width).toBeLessThan(1608);
   expect(pair.output.width).toBeLessThanOrEqual(pair.input.width * 3);
   expect(pair.output.height).toBeLessThanOrEqual(pair.input.height * 3);
+  expect(timing(pair)).toBeLessThan(PREVIEW_TARGET_FRAME_MS * 1.05);
+  expect(simulate(resolution, 100, timing)).toEqual(new Set([pair]));
 });
 
-it('does not jump to minimum quality when large fixed overhead makes the budget unreachable', () => {
+it('rolls back an ineffective downshift and holds quality under a persistent unscalable bottleneck', () => {
   const resolution = setup();
-  frames(resolution, 2, 200, {totalMs: 40, denoiseMs: 20, presentMs: 2});
-  expect(resolution.resolution!.input.width).toBeGreaterThan(1608 * .125);
-  expect(resolution.resolution!.output.width).toBeGreaterThan(1608 * .125);
+  const first = resolution.resolution;
+  frames(resolution, 23, 100); // Even without GPU timing we can try reducing pixel work.
+  expect(resolution.resolution).not.toBe(first);
+  frames(resolution, 16, 100); // The actual duration did not improve.
+  expect(resolution.resolution).toBe(first);
+  expect(simulate(resolution, 500, () => 100)).toEqual(new Set([first]));
 });
 
-it('waits for sustained headroom before increasing quality', () => {
+it('holds steady when large fixed overhead leaves too little adjustable work', () => {
   const resolution = setup();
-  frames(resolution, 30, 100);
-  const low = resolution.resolution;
-  frames(resolution, 17, 15);
-  expect(resolution.resolution).toBe(low);
-  frames(resolution, 18, 15);
-  expect(resolution.resolution).not.toBe(low);
+  const first = resolution.resolution;
+  frames(resolution, 200, 200, {totalMs: 40, denoiseMs: 20, presentMs: 2});
+  expect(resolution.resolution).toBe(first);
+});
+
+it('rejects a failed upshift once, holds the tested tier, and retries only after sustained faster work', () => {
+  const resolution = setup({width: 32, height: 32});
+  const initial = resolution.resolution!;
+  expect(initial.input.width).toBe(16);
+  // The measured cost at the higher tier is much larger than the pixel prediction.
+  const visited = simulate(resolution, 120, pair => pair === initial ? 25 : 105);
+  expect(visited.size).toBe(2);
+  expect(resolution.resolution).toBe(initial);
+  expect(simulate(resolution, 500, pair => pair === initial ? 25 : 105)).toEqual(new Set([initial]));
+  // The scene has become cheaper and the returned-to tier now has sustained headroom.
+  simulate(resolution, 180, pair => pair === initial ? 15 : 40);
+  const higher = resolution.resolution!;
+  expect(higher.input.width).toBe(32);
+  expect(simulate(resolution, 100, pair => pair === initial ? 15 : 40)).toEqual(new Set([higher]));
+});
+
+it('does not keep revisiting a high tier that became too slow after an accepted upshift', () => {
+  const resolution = setup({width: 32, height: 32});
+  const initial = resolution.resolution!;
+  simulate(resolution, 100, pair => pair === initial ? 15 : 40);
+  const higher = resolution.resolution!;
+  expect(higher.input.width).toBe(32);
+  // A load increase makes the higher tier unsuitable. The controller can check recovery
+  // once, but must then keep the measured lower tier for this workload.
+  simulate(resolution, 220, pair => pair.input.width === 16 ? 15 : 105);
+  expect(resolution.resolution).toBe(initial);
+  expect(simulate(resolution, 500, pair => pair.input.width === 16 ? 15 : 105)).toEqual(new Set([initial]));
+});
+
+it('reopens a blocked downshift when adjustable work materially increases', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  simulate(resolution, 150, () => 100);
+  expect(resolution.resolution).toBe(initial);
+  const timing = (pair: PreviewResolution) => 6 + 110 * pixels(pair.input) / pixels(initial.input) + 80 * pixels(pair.output) / pixels(initial.output);
+  simulate(resolution, 250, timing);
+  const reduced = resolution.resolution!;
+  expect(reduced).not.toBe(initial);
+  expect(timing(reduced)).toBeLessThan(PREVIEW_TARGET_FRAME_MS * 1.05);
+});
+
+it('ignores initialization, isolated slow frames, and small variations around the target', () => {
+  const resolution = setup();
+  const initial = resolution.resolution;
+  frames(resolution, 1, 1500);
+  frames(resolution, 1, 200);
+  for (let i = 0; i < 60; i++) {
+    frames(resolution, 4, 66);
+    frames(resolution, 3, 140);
+  }
+  expect(resolution.resolution).toBe(initial);
+});
+
+it('keeps a previously settled tier through a single window of pacing stalls', () => {
+  const resolution = setup();
+  const pair = resolution.resolution;
+  frames(resolution, 16, 65);
+  frames(resolution, 7, 85);
+  frames(resolution, 35, 65);
+  expect(resolution.resolution).toBe(pair);
+});
+
+it('returns to the measured size when a trial cannot prepare or render', () => {
+  const resolution = setup({width: 32, height: 32});
+  const initial = resolution.resolution!;
+  frames(resolution, 23, 25);
+  expect(resolution.resolution).not.toBe(initial);
+  expect(resolution.rejectPendingTrial()).toBe(true);
+  expect(resolution.resolution).toBe(initial);
+  expect(resolution.rejectPendingTrial()).toBe(false);
+  expect(simulate(resolution, 100, () => 25)).toEqual(new Set([initial]));
 });
 
 it('uses the initial trace estimate once and replans for a changed viewport', () => {
@@ -74,29 +162,37 @@ it('uses the initial trace estimate once and replans for a changed viewport', ()
   expect(resolution.resolution).toBeUndefined();
 });
 
-it('clears noisy streaks on a new interaction and ignores incomplete timings', () => {
-  const resolution = setup();
-  const pair = resolution.resolution;
-  frames(resolution, 2, 80);
-  resolution.setMoving(false);
-  resolution.record(150);
-  resolution.setMoving(true);
-  frames(resolution, 1, NaN);
-  frames(resolution, 2, 80);
-  expect(resolution.resolution).toBe(pair);
-  frames(resolution, 1, 80);
-  expect(resolution.resolution).not.toBe(pair);
-});
-
-it('uses sustained presentation intervals but ignores resource preparation gaps after a size change', () => {
+it('keeps observations across short input gaps without counting time spent idle', () => {
   const resolution = setup();
   const initial = resolution.resolution;
-  for (let i = 0; i < 4; i++) resolution.record(45, undefined, 80);
+  for (let i = 0; i < 23; i++) {
+    resolution.setMoving(false);
+    resolution.record(2000);
+    resolution.setMoving(true);
+    resolution.record(90, undefined, 2000); // The interval spans an input gap.
+  }
+  expect(resolution.resolution).not.toBe(initial);
+});
+
+it('uses settled presentation intervals as well as fenced frame times', () => {
+  const resolution = setup();
+  const initial = resolution.resolution;
+  for (let i = 0; i < 23; i++) resolution.record(45, undefined, 90);
   const reduced = resolution.resolution;
   expect(reduced).not.toBe(initial);
-  resolution.record(45, undefined, 1000);
-  frames(resolution, 2, 45);
+  resolution.record(45, undefined, 1000); // The size changed; this could be resource preparation.
+  frames(resolution, 15, 45);
   expect(resolution.resolution).toBe(reduced);
+});
+
+it('re-evaluates rejected tiers on an explicit camera or scene cut', () => {
+  const resolution = setup({width: 32, height: 32});
+  const initial = resolution.resolution!;
+  simulate(resolution, 120, pair => pair === initial ? 25 : 105);
+  expect(resolution.resolution).toBe(initial);
+  resolution.resetMeasurements();
+  simulate(resolution, 150, pair => pair === initial ? 25 : 45);
+  expect(resolution.resolution!.input.width).toBe(32);
 });
 
 it('ends preview as soon as camera and explicit sync activity settle', () => {
