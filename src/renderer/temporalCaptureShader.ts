@@ -9,13 +9,6 @@ fn sourceIndex(at: vec2u) -> u32 {
   return (p.size.y - 1u - at.y) * p.size.x + at.x;
 }`;
 
-const captureRecordsInput = /* wgsl */ `${recordParams}
-@group(0) @binding(1) var<storage, read> center: array<AovResolvedCenter>;
-@group(0) @binding(2) var<storage, read> accumulation: array<AovResolvedAccumulation>;
-@group(0) @binding(3) var albedo: texture_2d<f32>;
-@group(0) @binding(4) var color: texture_2d<f32>;
-`;
-
 const nativeRecordsInput = /* wgsl */ `${recordParams}
 @group(0) @binding(1) var<storage, read> center: array<AovResolvedCenter>;
 @group(0) @binding(2) var<storage, read> accumulation: array<AovResolvedAccumulation>;
@@ -36,9 +29,9 @@ struct Params { size: vec2u, slot: u32, centerRecords: u32, reflections: u32 }
 @group(0) @binding(6) var<storage, read> motion: array<vec4f>;
 `;
 
-function createCaptureWGSL(records: boolean, native = false) {
+function createCaptureWGSL(records: boolean) {
   const output = records ? 5 : 7;
-  return /* wgsl */ `${native ? nativeRecordsInput : records ? captureRecordsInput : captureSnapshotInput}@group(0) @binding(${output}) var surfaceOut: texture_storage_2d_array<rgba16float, write>;
+  return /* wgsl */ `${records ? nativeRecordsInput : captureSnapshotInput}@group(0) @binding(${output}) var surfaceOut: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(${output + 1}) var hdrOut: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(${output + 2}) var motionOut: texture_storage_2d_array<${temporalMotionFormat}, write>;
 ${temporalOverflowWGSL}
@@ -92,7 +85,7 @@ ${records ? /* wgsl */ `  let pixel = accumulation[source];
   let scale = select(0.0, 1.0 / max(hits, 1.0), hits > 0.0);
   let r = vec4f(pixel.geometry.yzw * scale, hits / f32(max(p.samples, 1u)));
   textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, 0u, false), 0, 0, 0));
-  let guideAlbedo = ${native ? 'albedo[source] / f32(p.samples)' : 'textureLoad(albedo, at, 0)'};
+  let guideAlbedo = albedo[source] / f32(p.samples);
   let peak = max(guideAlbedo.x, max(guideAlbedo.y, guideAlbedo.z));` : /* wgsl */ `  let r = roughness[i];
   textureStore(materialOut, at, layer, vec4u(packSurfaceMaterial(r.xy, gloss, p.centerRecords != 0u && p.reflections != 0u), 0, 0, 0));
   let peak = max(albedo[i].x, max(albedo[i].y, albedo[i].z));`}
@@ -105,8 +98,7 @@ ${records ? /* wgsl */ `  let motion = center[source].motion;
 ${records ? '' : `  if (p.centerRecords != 0u && depthAndHit.y == ${CLEAR_TRANSMISSION_HIT}) { flags |= CLEAR_TRANSMISSION; }
 `}  if (hit && nearerForeground(at, depthAndHit.x)) { flags |= NEARER_FOREGROUND; }
 
-  let rgba = ${native ? 'vec4f(color[source].rgb / select(f32(p.samples), albedo[source].w, albedo[source].w > 0.0), color[source].a / f32(p.samples))' :
-    records ? 'textureLoad(color, at, 0)' : 'color[i]'};
+  let rgba = ${records ? 'vec4f(color[source].rgb / select(f32(p.samples), albedo[source].w, albedo[source].w > 0.0), color[source].a / f32(p.samples))' : 'color[i]'};
   let stored = vec4f(nearestHalf4(vec4f(clamp(rgba.rgb, vec3f(-65504), vec3f(65504)), 0.)).rgb, rgba.a);
   if (any(!(abs(rgba) <= vec4f(65504)))) {
     flags |= HDR_MISSING;
@@ -133,17 +125,13 @@ ${records ? '' : `  if (p.centerRecords != 0u && depthAndHit.y == ${CLEAR_TRANSM
 }
 
 export const captureWGSL = createCaptureWGSL(false);
-export const captureAovRecordsWGSL = createCaptureWGSL(true);
-export const captureNativeAovRecordsWGSL = createCaptureWGSL(true, true);
+export const captureNativeAovRecordsWGSL = createCaptureWGSL(true);
 
-function createCaptureGuidesWGSL(native: boolean) {
-  const input = native ? 'var<storage, read>' : 'var';
-  const type = native ? 'array<vec4f>' : 'texture_2d<f32>';
-  return /* wgsl */ `${recordParams}
+export const captureNativeAovGuidesWGSL = /* wgsl */ `${recordParams}
 @group(0) @binding(1) var<storage, read> center: array<AovResolvedCenter>;
 @group(0) @binding(2) var<storage, read> revisions: array<vec2u>;
-@group(0) @binding(3) ${input} albedo: ${type};
-@group(0) @binding(4) ${input} normal: ${type};
+@group(0) @binding(3) var<storage, read> albedo: array<vec4f>;
+@group(0) @binding(4) var<storage, read> normal: array<vec4f>;
 @group(0) @binding(5) var ids: texture_storage_2d_array<rgba32uint, write>;
 @group(0) @binding(6) var guides: texture_storage_2d_array<${temporalGuideFormat}, write>;
 ${temporalMaterialRevisionWGSL('p.revisionCount')}${temporalGuideWGSL}${temporalIdPackWGSL}
@@ -153,14 +141,9 @@ ${temporalMaterialRevisionWGSL('p.revisionCount')}${temporalGuideWGSL}${temporal
   let record = center[sourceIndex(g.xy)];
   let identity = record.identity;
   textureStore(ids, at, i32(p.slot), vec4u(identity.xyz, packIdWord(materialRevision(identity.z), record.motion.w)));
-  ${native ? `let source = sourceIndex(g.xy);
+  let source = sourceIndex(g.xy);
   let n = normal[source].xyz;
-  let guide = packTemporalGuide(albedo[source] / f32(p.samples), select(vec3f(0), n / f32(p.samples), dot(n,n) > .1));` : `
-  let n = textureLoad(normal, at, 0);
-  let guide = packTemporalGuide(textureLoad(albedo, at, 0), select(vec3f(0), (n.rgb - .5) * 2., n.a > 0.));`}
+  let guide = packTemporalGuide(albedo[source] / f32(p.samples), select(vec3f(0), n / f32(p.samples), dot(n,n) > .1));
   textureStore(guides, at, i32(p.guideSlot), vec4u(guide, 0, 0));
 }
 `;
-}
-export const captureAovGuidesWGSL = createCaptureGuidesWGSL(false);
-export const captureNativeAovGuidesWGSL = createCaptureGuidesWGSL(true);

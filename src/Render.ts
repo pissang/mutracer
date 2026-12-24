@@ -1,4 +1,4 @@
-import {previewJitter, usesPreviewTaa, type PreviewJitter} from './renderer/previewJitter.js';
+import {previewJitter, usesPreviewJitter, type PreviewJitter} from './renderer/previewJitter.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {aovMask, AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
 import {displayAovKind} from './renderer/aovDisplay.js';
@@ -292,10 +292,8 @@ export default class Render {
   private _filterRevision = 0;
   private _filterPending?: Promise<void>;
   private _temporalAovs?: readonly AovKind[];
-  private _temporalReflections = false;
-  private _temporalAA = false;
   private _lastPreviewJitter?: PreviewJitter;
-  private _temporalReflectedGuides = false;
+  private _temporalOptions?: {reflectionMotion?: boolean; oidn?: boolean; jitter?: boolean; viewportGuides?: boolean};
   private _lastConvergeCamera?: Camera;
   private _lastSequenceOffset?: number;
   private _lastSampleTiles?: OfflineSampleTiles;
@@ -403,20 +401,20 @@ export default class Render {
   }
   /** @internal Install a temporal result at the renderer's denoiser slot. */
   _setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
-    capturedBaseline?: GPUBuffer, deferComposition = false, temporalCoverage = false) {
+    capturedBaseline?: GPUBuffer) {
     if (!this._target?.setExternalDenoisedOutput) throw new Error('External denoised output requires WebGPU.');
-    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline, deferComposition, temporalCoverage);
+    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline);
   }
   /** @internal Register hidden AOV inputs without changing Render.aovs. */
-  _attachTemporal(aovs: readonly AovKind[], reflectionMotion = false, oidn = false, taa = false) {
+  _attachTemporal(aovs: readonly AovKind[], options: NonNullable<Render['_temporalOptions']> = {}) {
     if (this._temporalAovs) throw new Error('This render is already attached to a temporal denoiser.');
     const request = this._temporalAovs = Object.freeze([...aovs]);
-    this._temporalReflections = reflectionMotion; this._temporalAA = taa; this._temporalReflectedGuides = oidn;
+    this._temporalOptions = options;
     this.restart();
     return () => {
       if (this._temporalAovs !== request) return;
       this._temporalAovs = undefined;
-      this._temporalReflections = this._temporalAA = this._temporalReflectedGuides = false;
+      this._temporalOptions = undefined;
       if (!this._disposed) this.restart();
     };
   }
@@ -585,7 +583,7 @@ export default class Render {
     const settings=collectTraceSettings(this,sampleCap);
     settings.batchSamples = this._refineOptions?.batchSamples ?? settings.batchSamples;
     settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(this._temporalAovs ?? [])])];
-    settings.reflectedMetalGuides = this._reflectedMetalGuides();
+    settings.reflectedMetalGuides = this._reflectedMetalGuides(); settings.viewportGuides = this._temporalOptions?.viewportGuides;
     return settings;
   }
   /**
@@ -595,7 +593,7 @@ export default class Render {
    */
   _reflectedMetalGuides() {
     if (this._engine.backend !== 'webgpu') return false;
-    return this._temporalAovs ? this._temporalReflectedGuides : this._denoiserOptions?.type === 'oidn';
+    return this._temporalAovs ? !!this._temporalOptions?.oidn : this._denoiserOptions?.type === 'oidn';
   }
   private _synchronize(sampleCap = this.maxSamples, offline = false) {
     this._validate();
@@ -607,7 +605,7 @@ export default class Render {
     // A guide rule change restarts accumulation so the two rules never mix.
     const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '') + (settings.reflectedMetalGuides ? ':reflected-guides' : '');
     const inputs = this._engine._inputs;
-    target.setTemporalReflections?.(this._temporalReflections);
+    target.setTemporalReflections?.(!!this._temporalOptions?.reflectionMotion);
     target.configure(settings); target.activate();
     target.setRealtimeBatchBudget?.(this._refineOptions?.targetBatchTimeMs ?? Infinity);
     target.setRealtimeDeferPostProcess?.(!!this._refineOptions?.deferResolve);
@@ -1002,7 +1000,7 @@ export default class Render {
       if (!target) throw new Error('The render target is not ready.');
       this._cancelDenoise(); target.restartSamples();
       this._reloadDenoiser(); await this._engine._awaitDevice(Promise.resolve(this._filterPending)); check();
-      const jitter = this._temporalAA && this._engine.backend === 'webgpu' && usesPreviewTaa(samples)
+      const jitter = this._temporalOptions?.jitter && this._engine.backend === 'webgpu' && usesPreviewJitter(samples)
         ? previewJitter(this._temporalFrameSequence) : undefined;
       const fixed = !!adaptive?.fixedBudget && !!this._engine.device;
       const stage = async (cap: number, name: 'pilot' | 'final', offset: number, resume = false) => {

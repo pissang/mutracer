@@ -16,6 +16,7 @@ export interface TemporalRecordCapture {
   albedo: GPUTexture;
   normal: GPUTexture;
   records: {center: GPUBuffer; accumulation: GPUBuffer; samples: number};
+  flatBackground?: boolean;
   /** Primary-hit specular radiance and beauty albedo sums, bottom row first; present with temporal reflections. */
   specular?: {radiance: GPUBuffer; albedo: GPUBuffer; samples: number};
   reflection?: never;
@@ -30,7 +31,9 @@ export interface TargetPipeline extends RenderPasses {
   composeExternalDenoiseInput?(input: {width: number; height: number; samples: number; color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer}, sceneLinear?: boolean): {color: GPUBuffer; albedo: GPUBuffer; normal: GPUBuffer};
   composeExternalHDRDenoisedOutput?(input: GPUBuffer, original: GPUBuffer, output: GPUBuffer, temporalCoverage?: boolean): void;
   setExternalDenoisedOutput?(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
-    capturedBaseline?: GPUBuffer, deferComposition?: boolean, temporalCoverage?: boolean): void;
+    capturedBaseline?: GPUBuffer): void;
+  /** Borrows an HDR reconstruction through the next presentation or accumulation restart. */
+  setReconstructedHDR?(texture: GPUTexture): void;
   readOfflineGeometry?(): Promise<ArrayBuffer>;
   setTemporalReflections?(enabled: boolean): void;
   activate(): void;

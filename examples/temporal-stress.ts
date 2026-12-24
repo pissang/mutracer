@@ -8,7 +8,7 @@ import { captureOfflineGeometry, OfflineGeometryHistory, offlineSampleCap, offli
 
 interface Settings {
   spp: number;
-  mode: 'offline' | 'interactive' | 'off';
+  mode: 'offline' | 'off';
   reflectionMotion: boolean;
   accumulateGuides: boolean;
   depthOfField: boolean;
@@ -34,7 +34,7 @@ const play = document.querySelector<HTMLButtonElement>('#play')!;
 const scrubber = document.querySelector<HTMLInputElement>('#frame')!;
 
 if (params.has('spp')) spp.value = params.get('spp')!;
-if (params.has('mode')) mode.value = params.get('mode')!;
+if (params.get('mode') === 'off') mode.value = 'off';
 reflectionMotion.checked = params.get('reflectionMotion') === '1';
 accumulateGuides.checked = params.get('accumulateGuides') === '1';
 if (params.has('dof')) dof.checked = params.get('dof') !== '0';
@@ -65,7 +65,7 @@ async function planSampling(options: Settings, start: number, end: number, stopp
   const predictReflection = options.reflectionAwareSampling === true;
   const geometry = new Render(engine, {width: geometryWidth, height: geometryHeight, maxSamples: 1,
     aovs: [...aovs, ...(predictReflection ? ['roughness'] as const : [])], bounces: 6});
-  if (predictReflection && options.reflectionMotion) geometry._attachTemporal(aovs, true);
+  if (predictReflection && options.reflectionMotion) geometry._attachTemporal(aovs, {reflectionMotion: true});
   const history = new OfflineGeometryHistory(geometryWidth, geometryHeight);
   const geometryMs = [];
   let previousRevision = engine._temporalRevision;
@@ -109,10 +109,9 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
   };
   const denoiser = { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' } as const;
   const temporal = options.mode === 'off' ? undefined : new TemporalDenoiser(engine,
-    options.mode === 'interactive' ? { mode: 'interactive', denoiser, ...windows }
-      : { mode: 'offline', reflectionMotion: options.reflectionMotion, denoiser });
+    {reflectionMotion: options.reflectionMotion, denoiser});
   // Development page: explicit offline windows through the internal seam.
-  if (temporal && options.mode === 'offline') temporal._setWindows({...windows, accumulateGuides: options.accumulateGuides});
+  if (temporal) temporal._setWindows({...windows, accumulateGuides: options.accumulateGuides});
   if (planning) temporal!._configureOfflineSampling({tileSize: offlineSampleTileSize});
   const detach = temporal?.attach(render);
   render.maxSamples = options.spp;
@@ -124,7 +123,6 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
       const plan = planning?.plans[i - start];
       const sampleSequenceOffset = i * (options.sampleStride ?? (planning ? 32 : options.spp));
       let average = options.spp;
-      let interactive: TemporalFrame | undefined;
       if (plan) {
         render.maxSamples = plan.targets.reduce((cap, target) => Math.max(cap, target), options.spp);
         const result = await render._convergeWithSampleTiles({samples: offlineSampleCap, sampleSequenceOffset}, plan);
@@ -132,8 +130,7 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
         await temporal!.push(render);
       } else {
         await render.converge({samples: options.spp, sampleSequenceOffset});
-        if (temporal && options.mode === 'interactive') interactive = await temporal.denoise(render);
-        else await temporal?.push(render);
+        await temporal?.push(render);
       }
       if (captureTiming === timing) {
         timing.renderMs.push(performance.now() - startFrame);
@@ -141,10 +138,9 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
         timing.belowMinimum.push(plan?.belowMinimum ?? 0);
       }
       if (!temporal) { yield { image: render as Render | TemporalFrame, index: i }; continue; }
-      if (interactive) { yield { image: interactive, index: start + interactive.index }; continue; }
       for await (const frame of temporal.drain()) yield { image: frame, index: start + frame.index };
     }
-    if (temporal && options.mode !== 'interactive') for await (const frame of temporal.flush()) yield { image: frame, index: start + frame.index };
+    if (temporal) for await (const frame of temporal.flush()) yield { image: frame, index: start + frame.index };
   } finally {
     detach?.();
     temporal?.dispose();

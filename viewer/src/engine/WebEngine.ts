@@ -16,7 +16,7 @@ import {
   type DisplaySettings, type MaterialGraph, type ConvergeOptions,
 } from '@meimu/mutracer';
 import { THREESync, fromTHREECamera } from '@meimu/mutracer/three';
-import { VIEWER_AOVS, DEFAULT_SETTINGS, autoGroundedSkybox, renderResolutionScale, resetSettings, setSettings, setUi, useViewer, showToast, writeHash, type RenderPhase, type Settings, type TreeNode } from '../store';
+import { VIEWER_AOVS, DEFAULT_SETTINGS, OIDN3_PREVIEW_AVAILABLE, autoGroundedSkybox, renderResolutionScale, resetSettings, setSettings, setUi, useViewer, showToast, writeHash, type RenderPhase, type Settings, type TreeNode } from '../store';
 import { Environment, loadHDR, parseHDR, type EquirectData } from './environment';
 import { ENVIRONMENT_PRESETS, MODEL_PRESETS, environmentUrl } from './presets';
 import {
@@ -53,6 +53,7 @@ import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from '
 import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
 import { TemporalPreview, type TemporalPreviewConfig } from './temporalPreview';
+import { oidn3TraceScale } from './oidn3Resolution';
 import { temporalFrames, temporalUnavailable } from './temporalExport';
 import { checkedFrames, orbitMatrix, renderSequence, type Motion, type VideoFormat, type VideoResult } from './animationExport';
 import { FrameTiming } from './frameTiming';
@@ -966,6 +967,9 @@ export class WebEngine implements ViewerEngine {
       r.radianceCache = this.preview.radianceCache = s.radianceCache;
       this.temporal?.reset();
     }
+    if (prev && (changed('denoise') || changed('denoiseWhileConverging'))) {
+      this.temporal?.cut();
+    }
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
     this.preview.bounces = Math.min(2, s.bounces);
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
@@ -1051,8 +1055,10 @@ export class WebEngine implements ViewerEngine {
     r.aovResolution = detail ? 'display' : 'render';
     this.removeUpscale?.();this.removeUpscale = undefined;
     if (enabled) {
-      // Preview uses EASU alone: it has no display-resolution reflectance AOVs.
-      this.removeUpscale = this.engine.display.addPostProcess(this.upscalePass, {outputSize: (_, canvas) => canvas});
+      this.removeUpscale = this.engine.display.addPostProcess(this.upscalePass, {
+        outputSize: (_, canvas) => canvas,
+        _appliesTo: render => render !== this.temporal?.directPresentationRender
+      });
     } else this.upscalePass.dispose();
   }
 
@@ -2320,7 +2326,8 @@ export class WebEngine implements ViewerEngine {
 
   private get temporalEnabled() {
     const s = this.settings;
-    return s.temporalPreview && s.previewEnabled && s.output === 'final' &&
+    return OIDN3_PREVIEW_AVAILABLE && s.temporalPreview && s.previewEnabled && s.output === 'final' &&
+      s.denoise && s.denoiseWhileConverging &&
       this.engine.backend === 'webgpu' && !this.host.isNative;
   }
 
@@ -2350,17 +2357,15 @@ export class WebEngine implements ViewerEngine {
       return false;
     }
     const s = this.settings, resolution = this.temporalResolution;
-    resolution.setMaxScale(s.previewMaxResolutionScale);
+    const canvas = this.engine.display.canvas;
+    const oidn3Scale = oidn3TraceScale(canvas, s.previewMaxResolutionScale);
+    resolution.setMaxScale(oidn3Scale?.max ?? s.previewMaxResolutionScale, oidn3Scale?.min);
     // Until a temporal frame is measured, size the history from the final render's sample time.
-    const final = this.final, sampleMs = final.gpuSampleTimeMs, canvas = this.engine.display.canvas;
+    const final = this.final, sampleMs = final.gpuSampleTimeMs;
     resolution.estimate(sampleMs && sampleMs * canvas.width * canvas.height / (final.width * final.height));
-    const atrous = s.denoise && s.denoiseWhileConverging && s.temporalDenoiser === 'atrous';
     const config: TemporalPreviewConfig = {
       resolutionScale: resolution.scale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
-      denoiser: !s.denoise || !s.denoiseWhileConverging ? null : atrous ? {type: 'atrous'} : {type: 'oidn', model: 'small',
-        weightsBaseUrl: OIDN_WEIGHTS},
-      taa: atrous,
     };
     const temporal = this.temporal ??= new TemporalPreview(this.engine, () => this.handoff.temporalPresented());
     if (!this.prepareTemporal(temporal, config)) return false;
@@ -2388,11 +2393,13 @@ export class WebEngine implements ViewerEngine {
     const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
     timing.setDevice(this.engine.device);
     const start = performance.now();
-    void temporal.step(config, timing.beginTemporal(), this.canPresentTemporal, async () => {
+    void temporal.step(config, timing.beginTemporal(temporal.directPresentationRender), this.canPresentTemporal, async () => {
       const elapsed = performance.now() - start;
       const gpu = await timing.temporalGpu;
       // The step's GPU fence also bounds timing when timestamps are unavailable.
-      resolution.record(gpu?.totalMs || elapsed);
+      // OIDN output and display stay at viewport size as the tracer moves between tiers.
+      const fixedMs = (gpu?.denoiseMs ?? 0) + (gpu?.presentMs ?? 0);
+      resolution.record(gpu?.totalMs || elapsed, fixedMs);
     }).then(shown => {
       if (shown && this.canPresentTemporal()) {
         // Yield to input and rendering tasks between GPU-backed frames.

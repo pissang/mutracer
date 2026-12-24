@@ -164,6 +164,7 @@
     "gl-matrix": "^3.4.4",
     "lucide-react": "^1.54.0",
     "mediabunny": "^1.66.7",
+    "oidn-viewport": "github:pissang/oidn-webgpu#4b2b204d3986ddc942bf4e6c83597483e86ac174",
     "react": "^18.3.1",
     "react-aria-components": "^1.22.0",
     "react-dom": "^18.3.1",

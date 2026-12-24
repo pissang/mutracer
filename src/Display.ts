@@ -55,6 +55,8 @@ export interface PostProcessContext {
 export interface PostProcessOptions {
   /** Output dimensions per invocation, bounded by maxTextureDimension2D. Default undefined preserves input size. Display is the current canvas size, including during export. */
   outputSize?: (input: {width: number; height: number}, display: {width: number; height: number}) => {width: number; height: number};
+  /** @internal Selects the renders eligible for a viewer-owned display pass. */
+  _appliesTo?: (render: Render) => boolean;
 }
 /** Synchronous display pass. Images and encoder are borrowed only during the call; do not retain or destroy them. */
 export type PostProcess = (context: PostProcessContext) => void;
@@ -211,8 +213,10 @@ export default class Display {
     target.drawPostProcess();
     if (!exporting && this._auto && !this._offline && !this._pending && this.channel==='final')
       void this._meter(render,this._auto.time ?? performance.now()/1000).catch(error=>this.engine._notifyError(error));
-    try { target.applyPostProcesses?.(this._postProcesses.map(entry => entry.pass), render, this._postProcesses.map(entry => entry.options), exporting ? render._exportCrop : render._regionCrop); }
-    catch (error) {
+    try {
+      const passes = this._postProcesses.filter(entry => entry.options._appliesTo?.(render) !== false);
+      target.applyPostProcesses?.(passes.map(entry => entry.pass), render, passes.map(entry => entry.options), exporting ? render._exportCrop : render._regionCrop);
+    } catch (error) {
       // Preserve the pre-chain export crop even when a callback or size fails.
       target.applyPostProcesses?.([], render, [], exporting ? render._exportCrop : render._regionCrop);
       this.engine._notifyError(error);
@@ -222,6 +226,7 @@ export default class Display {
   /** Presents a complete image or fallback. Keeps fallback visible until the first intermediate filter finishes. Does not trace. */
   present(render: Render): Render | undefined;
   present(render: TemporalFrame): TemporalFrame | undefined;
+  present(render: Render | TemporalFrame): Render | TemporalFrame | undefined;
   present(render: Render | TemporalFrame): Render | TemporalFrame | undefined {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');

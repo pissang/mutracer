@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoadedModel } from '../src/engine/loadModel';
 import {readURLSettings} from '../src/urlSettings';
 import type { CachedModel } from '../src/engine/modelCache';
+import type { Render } from '@meimu/mutracer';
 
 vi.hoisted(() => {
   vi.stubGlobal('location', { href: 'https://viewer.example.com/', search: '', hash: '', pathname: '/' });
@@ -526,11 +527,16 @@ describe('display upscale policy',()=>{
  });
  it('keeps the pass for a reduced preview but traces no detail AOVs for a full-resolution final',()=>{
   const add=vi.fn(()=>vi.fn());
+  const reconstructed={};
   const viewer=Object.assign(Object.create(WebEngine.prototype),{
    engine:{backend:'webgpu',display:{addPostProcess:add}},final:{resolutionScale:1},
-   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose:vi.fn()})
+   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose:vi.fn()}),
+   temporal:{directPresentationRender:reconstructed}
   });
   viewer.configureUpscale();
   expect(add).toHaveBeenCalledOnce();expect(viewer.final.aovs).toEqual([]);expect(viewer.final.aovResolution).toBe('render');
+  const { _appliesTo } = vi.mocked(viewer.engine.display.addPostProcess).mock.calls[0][1]!;
+  expect(_appliesTo?.(reconstructed as Render)).toBe(false);
+  expect(_appliesTo?.(viewer.final)).toBe(true);
  });
 });

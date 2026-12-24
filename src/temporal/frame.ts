@@ -3,12 +3,8 @@ import type {TemporalFrameSource} from './presentation.js';
 
 export type TemporalPixelKind = 'denoised' | 'accumulated';
 
-/** A replay target owns its resolved accumulation even when another render draws. */
-export const interactiveReplayInputs = new WeakMap<Render, GPUBuffer>();
-
 /**
- * A borrowed finished frame. A frame from `drain()` or `flush()` remains valid until its iterator advances; a frame
- * from `denoise()` remains valid until the next `denoise()`, `push()`, `flush()` or `dispose()` call.
+ * A borrowed finished frame. A frame from `drain()` or `flush()` remains valid until its iterator advances.
  */
 export class TemporalFrame {
   /** Push index within this denoiser, starting at zero. */
@@ -24,7 +20,6 @@ export class TemporalFrame {
   private source!: TemporalFrameSource;
   private displayLinear!: boolean;
   private encodedCodes!: boolean;
-  private temporalCoverage!: boolean;
   private device!: GPUDevice;
   private presentation!: Render;
   private storageWidth!: number;
@@ -33,9 +28,9 @@ export class TemporalFrame {
 
   /** @internal */
   constructor(device: GPUDevice, presentation: Render, index: number, storageWidth: number, storageHeight: number,
-    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrameSource, displayLinear: boolean, encodedCodes: boolean, temporalCoverage = false, exposureEV?:number) {
+    buffers: Record<TemporalPixelKind, GPUBuffer>, source: TemporalFrameSource, displayLinear: boolean, encodedCodes: boolean, exposureEV?:number) {
     Object.assign(this, {exposureEV, device, presentation, index, width: presentation.width, height: presentation.height,
-      storageWidth, storageHeight, buffers, source, displayLinear, encodedCodes, temporalCoverage});
+      storageWidth, storageHeight, buffers, source, displayLinear, encodedCodes});
   }
 
   /** Reads RGBA float32 pixels. Default `'denoised'`. */
@@ -74,18 +69,13 @@ export class TemporalFrame {
     const display = this.presentation.engine.display;
     if (this.exposureEV!==undefined && display.autoExposure) display._frameExposure(this.exposureEV);
     const changed = JSON.stringify(display._snapshotSettings()) !== JSON.stringify(this.source.settings);
-    const reuse = !changed && !!this.source.retained && interactiveReplayInputs.get(this.presentation) === this.source.retained;
-    let baseline: GPUBuffer | undefined;
-    if (!reuse) {
-      interactiveReplayInputs.delete(this.presentation);
-      const composed = display._withSettings(this.source.settings, () =>
-        this.presentation._composeExternalDenoiseInput({width: this.storageWidth, height: this.storageHeight,
-          samples: this.source.samples, ...this.source.inputs()}));
-      // Composition under the captured settings is deterministic, so it is also the captured baseline.
-      if (changed && this.displayLinear) baseline = composed.color;
-    }
+    const composed = display._withSettings(this.source.settings, () =>
+      this.presentation._composeExternalDenoiseInput({width: this.storageWidth, height: this.storageHeight,
+        samples: this.source.samples, ...this.source.inputs()}));
+    // Composition under the captured settings is deterministic, so it is also the captured baseline.
+    const baseline = changed && this.displayLinear ? composed.color : undefined;
     display._configure(this.presentation);
-    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline, reuse, this.temporalCoverage);
+    this.presentation._setExternalDenoisedOutput(this.buffers.denoised, this.displayLinear, this.encodedCodes, baseline);
     return callback(this.presentation);
   }
   /** @internal */ _release() {

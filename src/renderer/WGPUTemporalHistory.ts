@@ -1,28 +1,20 @@
-import type {PreviewJitter} from './previewJitter.js';
 import {createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from './temporalReflectionLayout.js';
-import type {TemporalCaptureInput, TemporalRecordCapture} from './accumulationTarget.js';
-import {captureAovGuidesWGSL, captureAovRecordsWGSL, captureWGSL} from './temporalCaptureShader.js';
+import type {TemporalCaptureInput} from './accumulationTarget.js';
+import {captureWGSL} from './temporalCaptureShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
 import {guideSnapshot, idSnapshot, temporalGuideFormat, temporalMaterialBytes, temporalMotionFormat, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
 
 interface CaptureMetadata {
-  jitter?: PreviewJitter;
   viewProjection: ArrayLike<number>;
   projection: ArrayLike<number>;
   apertureRadius: number;
   focusDistance: number;
 }
 
-const readOnlyBuffer = {buffer: {type: 'read-only-storage'}} as const;
-const captureUniform = {buffer: {type: 'uniform'}} as const;
-const sampledTexture = {texture: {sampleType: 'unfilterable-float'}} as const;
-const writeArrayTexture = (format: GPUTextureFormat) => ({storageTexture: {format, viewDimension: '2d-array'}} as const);
-
 export class TemporalHistoryGPU {
   readonly bytes: number;
   readonly frames = new Map<number, number>();
-  private readonly jitters = new Map<number, PreviewJitter>();
   private readonly resources = new Map<GPUBuffer | GPUTexture, number>();
   private readonly guideFrames = new Map<number, number>();
   private revisions!: TemporalRevisionTable;
@@ -46,9 +38,9 @@ export class TemporalHistoryGPU {
   private customCoverage?: GPUComputePipeline;
 
   static async create(device: GPUDevice, width: number, height: number, capacity: number,
-    guideCapacity: number, custom: boolean, reflections = false, offAxis = false, endpointEligibility = false, useAovRecords = false) {
+    guideCapacity: number, custom: boolean, reflections = false, offAxis = false, endpointEligibility = false) {
     const history = new TemporalHistoryGPU(device, width, height, capacity, guideCapacity, offAxis);
-    try { await history.init(custom, reflections, endpointEligibility, useAovRecords); return history; }
+    try { await history.init(custom, reflections, endpointEligibility); return history; }
     catch (error) { history.dispose(); throw error; }
   }
 
@@ -72,17 +64,12 @@ export class TemporalHistoryGPU {
     return buffer;
   }
 
-  private createPipeline(label: string, code: string, bindings?: Omit<GPUBindGroupLayoutEntry, 'binding' | 'visibility'>[]) {
+  private createPipeline(label: string, code: string) {
     const module = this.device.createShaderModule({label, code});
-    const layout = bindings ? this.device.createPipelineLayout({bindGroupLayouts: [
-      this.device.createBindGroupLayout({entries: bindings.map((entry, binding) => ({
-        ...entry, binding, visibility: GPUShaderStage.COMPUTE,
-      }))}),
-    ]}) : 'auto';
-    return this.device.createComputePipelineAsync({label, layout, compute: {module, entryPoint: 'main'}});
+    return this.device.createComputePipelineAsync({label, layout: 'auto', compute: {module, entryPoint: 'main'}});
   }
 
-  private async init(custom: boolean, reflections: boolean, endpointEligibility: boolean, useAovRecords: boolean) {
+  private async init(custom: boolean, reflections: boolean, endpointEligibility: boolean) {
     const d = this.device;
     this.surface = this.texture('Temporal surface history', this.capacity);
     this.motion = this.texture('Temporal motion and surface flags', this.capacity, temporalMotionFormat);
@@ -109,23 +96,9 @@ export class TemporalHistoryGPU {
         normal: this.buffer('Temporal custom normal guide', this.bytes),
       }));
     }
-    if (useAovRecords) {
-      [this.capturePipeline, this.guidePipeline] = await Promise.all([
-        this.createPipeline('Temporal AOV record capture', captureAovRecordsWGSL, [
-          captureUniform, readOnlyBuffer, readOnlyBuffer, sampledTexture, sampledTexture,
-          writeArrayTexture('rgba16float'), writeArrayTexture('rgba16float'), writeArrayTexture(temporalMotionFormat),
-          {buffer: {type: 'storage'}}, writeArrayTexture(temporalMaterialFormat),
-        ]),
-        this.createPipeline('Temporal AOV identity and guide capture', captureAovGuidesWGSL, [
-          captureUniform, readOnlyBuffer, readOnlyBuffer, sampledTexture, sampledTexture,
-          writeArrayTexture('rgba32uint'), writeArrayTexture(temporalGuideFormat),
-        ]),
-      ]);
-    } else {
-      this.capturePipeline = await this.createPipeline('Temporal history capture', captureWGSL);
-      this.guidePipeline = await this.createPipeline('Temporal guide capture', guideSnapshot);
-      this.idPipeline = await this.createPipeline('Temporal ID capture', idSnapshot);
-    }
+    this.capturePipeline = await this.createPipeline('Temporal history capture', captureWGSL);
+    this.guidePipeline = await this.createPipeline('Temporal guide capture', guideSnapshot);
+    this.idPipeline = await this.createPipeline('Temporal ID capture', idSnapshot);
     if (reflections) {
       this.reflections = {
         radiance: this.texture('Temporal reflected radiance', this.capacity),
@@ -165,40 +138,6 @@ export class TemporalHistoryGPU {
 
   slot(frame: number) { return frame % this.capacity; }
   guideSlot(frame: number) { return frame % this.guideCapacity; }
-  jitter(frame: number): PreviewJitter | undefined { return this.jitters.get(this.slot(frame)); }
-
-  /** The jitter contribution to backward motion, in top-left raster coordinates. */
-  jitterMotion(current: number, source: number): PreviewJitter {
-    const from = this.jitter(current), to = this.jitter(source);
-    return from && to ? [from[0] - to[0], to[1] - from[1]] : [0, 0];
-  }
-
-  captureAovRecords(frame: number, meta: CaptureMetadata, input: TemporalRecordCapture,
-    revisionEntries: readonly (readonly [number, number])[]) {
-    const {queue} = this.device;
-    const slot = this.slot(frame), guideSlot = this.guideSlot(frame);
-    const {center, accumulation, samples} = input.records;
-    const revisionTable = this.revisions.write(revisionEntries);
-    queue.writeBuffer(this.params, 0, new Uint32Array([this.width, this.height, slot, samples, guideSlot, revisionEntries.length]));
-    const encoder = this.device.createCommandEncoder({label: 'Temporal AOV capture'});
-    const overflowBytes = temporalOverflowBuckets * temporalOverflowEntryBytes;
-    encoder.clearBuffer(this.overflow, slot * overflowBytes, overflowBytes);
-    const albedo = input.albedo.createView();
-    const arrayView = (texture: GPUTexture) => texture.createView({dimension: '2d-array'});
-    this.encode(encoder, this.capturePipeline,
-      [center, accumulation, albedo, input.color.createView(), arrayView(this.surface), arrayView(this.raw),
-        arrayView(this.motion), this.overflow, arrayView(this.material)]);
-    this.encode(encoder, this.guidePipeline, [
-      center, revisionTable, albedo, input.normal.createView(), arrayView(this.id), arrayView(this.guides),
-    ]);
-    queue.submit([encoder.finish()]);
-    this.writeCamera(meta, slot);
-    if (meta.jitter) this.jitters.set(slot, meta.jitter);
-    else this.jitters.delete(slot);
-    this.frames.set(slot, frame);
-    this.guideFrames.set(guideSlot, frame);
-  }
-
   async capture(frame: number, meta: CaptureMetadata, buffers: Record<string, GPUBuffer>,
     revisionEntries: readonly (readonly [number, number])[] = [], reflection?: TemporalCaptureInput['reflection'], centerRecords?: GPUBuffer) {
     const d = this.device;

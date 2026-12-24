@@ -26,6 +26,7 @@ export class FrameTiming {
   private shown?: Presentation;
   private pending?: Presentation;
   private mode?: 'progressive' | 'temporal';
+  private temporalRender?: Render;
   private progressiveGpu = true;
   temporalGpu?: Promise<GpuFrameTiming | undefined>;
   private device?: GPUDevice;
@@ -63,8 +64,9 @@ export class FrameTiming {
     if (idle) this.suspend();
   }
 
-  beginTemporal() {
+  beginTemporal(render?: Render) {
     this.begin('temporal');
+    this.temporalRender = render;
     this.temporalGpu = undefined;
     // A cut can discard a job before presentation.
     this.timer?.discard();
@@ -74,6 +76,7 @@ export class FrameTiming {
 
   suspend() {
     this.mode = undefined;
+    this.temporalRender = undefined;
     this.previous = this.pending = undefined;
     this.timer?.discard();
   }
@@ -97,7 +100,7 @@ export class FrameTiming {
   private stage = (stage: GpuFrameStage) => { this.timer?.stage(stage); };
 
   private present: NonNullable<Display['_onPresent']> = render => {
-    if (this.mode === 'temporal' && '_temporalFrame' in render) {
+    if (this.mode === 'temporal' && ('_temporalFrame' in render || render === this.temporalRender)) {
       this.publish({source: 'temporal', time: performance.now()});
     } else if (this.mode === 'progressive' && (render === this.preview || render === this.final)) {
       // The progressive loop can present twice in a single tick. Use its last

@@ -36,7 +36,7 @@ describe('temporal strength', () => {
     for (const strength of [-0.1, 1.1, NaN, '0.5']) {
       expect(() => normalizeWithWindows({strength: strength as number})).toThrow(/strength/);
     }
-    expect(() => normalizeWithWindows({mode: 'interactive', strength: 0.5} as never)).toThrow(/Unknown interactive/);
+    expect(() => normalizeWithWindows({mode: 'interactive', strength: 0.5} as never)).toThrow(/offline mode/);
     expect(() => normalizeWithWindows({strength: 0.75, denoiser: null})).toThrow(/strength 0.75/);
     expect(() => normalizeWithWindows({strength: 0.75, historyInvalidation: 'manual'})).toThrow(/strength/);
     expect(normalizeWithWindows({strength: 0.75, denoiser: null, stabilizationRadius: 0}).denoiser).toBeNull();
@@ -59,7 +59,6 @@ describe('automatic reflection motion', () => {
     expect(normalizeWithWindows({reflectionMotion: 'auto'})).toEqual(normalizeWithWindows());
     expect(normalizeWithWindows({reflectionMotion: true}).reflectionMotionAuto).toBeUndefined();
     expect(normalizeWithWindows({reflectionMotion: false}).reflectionMotionAuto).toBeUndefined();
-    expect(normalizeWithWindows({mode: 'interactive'}).reflectionMotionAuto).toBeUndefined();
   });
 
   it('drops an automatic reflection window before shrinking history', () => {

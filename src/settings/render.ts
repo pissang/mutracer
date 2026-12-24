@@ -41,7 +41,7 @@ export const traceSchema = {
   maxTiles: {key: 'maxTiles', default: Infinity, kind: 'execution', backends: webgpu},
   batchSamples: {key: 'batchSamples', default: false, kind: 'execution', backends: webgpu},
 // The metal guide rule is derived from the denoiser, not a Render setting.
-} satisfies {[K in Exclude<keyof TraceSettings, 'reflectedMetalGuides'>]: Descriptor<K>};
+} satisfies {[K in Exclude<keyof TraceSettings, 'reflectedMetalGuides' | 'viewportGuides'>]: Descriptor<K>};
 export const renderSchema = [
   ...Object.values(traceSchema),
   {key: 'resolutionScale', default: 1, kind: 'resolution', backends: webgpu},

@@ -3,11 +3,10 @@ import {TemporalDenoiser} from '../src/temporal';
 import type Engine from '../src/Engine';
 
 const WINDOW_KEYS = ['highFrequencyRetention', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides'] as const;
-export type TemporalTestOptions = Record<string, unknown> & {mode?: 'offline' | 'interactive'};
+export type TemporalTestOptions = Record<string, unknown> & {mode?: 'offline'};
 
-/** Splits offline window fields into the internal overrides; interactive options pass through. */
+/** Splits offline window fields into the internal overrides. */
 export function splitWindows(input: TemporalTestOptions = {}): [TemporalDenoiserOptions, TemporalWindowOverrides | undefined] {
-  if (input.mode === 'interactive') return [input as TemporalDenoiserOptions, undefined];
   const options: Record<string, unknown> = {...input}, windows: Record<string, unknown> = {};
   for (const key of WINDOW_KEYS) if (key in options) { windows[key] = options[key]; delete options[key]; }
   return [options as TemporalDenoiserOptions, Object.keys(windows).length ? windows as TemporalWindowOverrides : undefined];

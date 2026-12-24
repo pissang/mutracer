@@ -19,7 +19,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
       let sequenceOffset = 0, variance = false, samplesPerBatch = 0;
       let callback = (_count: number, _first: boolean, _time: number) => {};
       const target = {
-        label, invalidateDenoisedOutput: vi.fn(), configure: vi.fn((settings: TraceSettings) => {
+        label, setReconstructedHDR: vi.fn(), invalidateDenoisedOutput: vi.fn(), configure: vi.fn((settings: TraceSettings) => {
           if (JSON.stringify(enabled) !== JSON.stringify(settings.aovs ?? []) || aovCap !== (settings.aovSamples ?? 16)) aovSamples = 0;
           enabled = [...(settings.aovs ?? [])]; aovCap = settings.aovSamples ?? 16;
         }), synchronizeBackground: vi.fn(),

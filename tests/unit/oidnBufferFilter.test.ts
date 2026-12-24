@@ -1,8 +1,6 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import Render from '../../src/Render';
 import {createOIDNFilter, type OIDNFilterInput, type OIDNFilterOptions} from '../../src/oidn';
-import schedule from '../fixtures/display-schedule.json';
-import {interactiveOIDNPriority} from '../../src/oidnOptions';
 import {createBufferFilter} from '../../src/renderer/oidnBufferFilter';
 import {loadOIDNNetwork, type OIDNDenoiser} from '../../src/renderer/oidnNetwork';
 import {renderFixture} from '../helpers/renderPipeline';
@@ -59,26 +57,6 @@ it.each([true, false])('prepares temporal color once before inference with aux=%
     await tick();
     expect(prepare).toHaveBeenCalledTimes(1);
     finish(); await next;
-  } finally {
-    filter.dispose();
-    engine.dispose();
-  }
-});
-
-it.each(schedule.interactiveTemporalOidn)('uses the expected tile policy for $name', async row => {
-  const {engine, network, finish} = fixture();
-  const size = row.width * row.height * 16;
-  Object.assign(engine.device!.limits, {maxStorageBufferBindingSize: size});
-  const buffer = {...image(), size};
-  const settings = {model: row.model as 'small' | 'standard', maxTileSize: row.maxTileSize};
-  const filter = await createOIDNFilter(engine, settings);
-  try {
-    const task = filter.denoise({width: row.width, height: row.height, color: buffer, albedo: buffer,
-      normal: buffer, output: buffer}, row.preferWholeImage ? {priority: interactiveOIDNPriority(settings)} : undefined);
-    await tick();
-    expect(network.denoise.mock.calls[0][1].priority === 'throughput').toBe(row.wholeImage);
-    finish();
-    await task;
   } finally {
     filter.dispose();
     engine.dispose();

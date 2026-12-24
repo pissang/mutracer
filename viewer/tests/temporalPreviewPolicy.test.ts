@@ -52,6 +52,19 @@ it('moves frames far over budget straight to the tier predicted to fit', () => {
   expect(slow.scale).toBe(.35);
 });
 
+it('keeps fixed output work in the prediction and stays above the reconstruction floor', () => {
+  const resolution = new TemporalPreviewResolution();
+  resolution.setMaxScale(1, 1 / 3);
+  resolution.setMoving(true);
+  for (let frame = 0; frame < 2; frame++) {
+    resolution.record(155, 90);
+    resolution.setMoving(true);
+  }
+  expect(resolution.scale).toBe(.35);
+  frames(resolution, 155, 155, 140, 140);
+  expect(resolution.scale).toBe(1 / 3);
+});
+
 it('starts at the tier estimated from the first final-render sample for each cap', () => {
   const resolution = new TemporalPreviewResolution();
   resolution.setMaxScale(1);

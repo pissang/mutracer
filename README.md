@@ -78,7 +78,7 @@ The native SDK is experimental and implements a subset of the browser API. See
 - **Materials.** The [OpenPBR 1.1](./docs/materials.md) surface: F82 metals, anisotropic specular and coat, fuzz, thin film, dispersive transmission with volume scattering, subsurface scattering and displacement. Drive any input from [material graphs](./docs/material-graphs.md) or [MaterialX documents](./docs/materialx.md).
 - **Large scenes.** Two-level BVH with binned-SAH BLASes built in parallel Workers (JavaScript or TinyBVH WebAssembly). Moving instances only refits the TLAS; new meshes upload only their geometry. See [performance](#performance).
 - **Clean images.** Owen-scrambled Sobol or blue-noise ZSobol samples, variance-driven adaptive sampling, and albedo- and normal-guided [denoising](./docs/denoising.md) with Intel OIDN or JNLM.
-- **Temporal denoising.** [Stabilize WebGPU animation](./docs/temporal-denoising.md) with offline or interactive history.
+- **Temporal denoising.** [Stabilize WebGPU animation](./docs/temporal-denoising.md) with offline history.
 - **Output.** Deterministic `converge()`, AgX, ACES and other tone mappers, bloom, thin-lens depth of field, shadow catchers, transparent backgrounds, AOVs, HDR output and PNG export.
 - **Integration.** Incremental [Three.js sync](./docs/threejs.md), your own `GPUDevice`, OffscreenCanvas workers and display [post-processing passes](./docs/post-processing.md). The [native SDK](./native/README.md) brings the renderer to Rust and C apps.
 
@@ -86,7 +86,7 @@ The native SDK is experimental and implements a subset of the browser API. See
 
 - **Native viewer and video CLI** for macOS arm64, Linux x64 and Windows x64. See [platforms](#platforms).
 - **Temporal denoising**: [`TemporalDenoiser`](./docs/temporal-denoising.md) from
-  `@meimu/mutracer/temporal` stabilizes WebGPU animations and interactive previews.
+  `@meimu/mutracer/temporal` stabilizes offline WebGPU animations.
 - **Radiance cache**: [`radianceCache`](./docs/progressive-rendering.md#reuse-indirect-lighting)
   reuses indirect lighting between a preview and its final render.
 - **Scene volumes**: bounded [fog and smoke](./docs/api.md#scenevolume) on WebGPU, converted from Three.js volume meshes.
@@ -229,7 +229,7 @@ The first frame compiles large shaders, which can take several seconds.
 | [Progressive rendering](./docs/progressive-rendering.md) | Independent renders, sample batching, fallbacks |
 | [Caustics](./docs/caustics.md) | Light tracing and photon mapping (WebGPU) |
 | [Denoising](./docs/denoising.md) | JNLM and OIDN denoisers, OIDN weights hosting |
-| [Temporal denoising](./docs/temporal-denoising.md) | Animation and interactive preview denoising (WebGPU) |
+| [Temporal denoising](./docs/temporal-denoising.md) | Offline animation denoising (WebGPU) |
 | [Post-processing](./docs/post-processing.md) | Display passes, GPU output textures, upscaling |
 | [Sampling](./docs/sampling.md) | Patterns, dimensions and progressive budgets |
 | [BVH](./docs/bvh.md) | BVH builders, TinyBVH layouts, worker preparation |

@@ -272,20 +272,11 @@ rendering cost and image-quality limitations.
 
 ## TemporalDenoiser
 
-Its options are `OfflineTemporalDenoiserOptions`, the default, or
-`InteractiveTemporalDenoiserOptions` with `mode: 'interactive'`. In offline mode,
-raise `strength` (0 to 1, default 0.5) for flicker on stationary surfaces or
-lower it for trails; reflection motion turns on automatically for smooth
-reflectors. In interactive mode,
-`denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
-built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it.
-Offline renders use `push()`, `drain()` and `flush()`. In interactive mode,
-`prepare(render)` allocates history and compiles shaders before the first frame,
-and `denoise(render)` returns each frame. See the
-[animation workflow](./temporal-denoising.md#render-an-animation), the
-[interactive preview](./temporal-denoising.md#interactive-preview) and the
-[temporal options](./temporal-denoising.md#options) for defaults, applicability
-and memory cost.
+Use `TemporalDenoiser` to stabilize offline WebGPU animation frames. Raise
+`strength` (0 to 1, default 0.5) for flicker on stationary surfaces, or lower
+it for trails. Reflection motion turns on automatically for smooth reflectors.
+Use `push()`, `drain()` and `flush()`. See [temporal denoising](./temporal-denoising.md)
+for the workflow, options and memory cost.
 
 ## RenderLoop and Sync
 

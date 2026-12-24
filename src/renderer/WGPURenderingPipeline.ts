@@ -8,6 +8,7 @@ import {getOIDNGuidePasses} from './WGPUOIDNGuides.js';
 import {displayAovKind, DEFAULT_AOV_DISPLAY, type AovDisplayOptions} from './aovDisplay.js';
 import {WGPUAov} from './WGPUAov.js';
 import {aovMask, COMPACT_AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP} from './aov.js';
+import {createReconstructedLayersPass, createReconstructedShadowPass, createWebGPUComposePass} from './WGPUComposePass.js';
 import {DisplayPostProcess} from './DisplayPostProcess.js';
 import {customDenoiseLayersMain, customDenoiseCoverageMain} from './wgsl/customDenoise.wgsl.js';
 import { WGPUCanvasSurface } from './WGPUCanvasSurface.js';
@@ -28,9 +29,6 @@ import { WGPUFullQuadPass } from './WGPUFullQuadPass.js';
 import WGPURayTracePass from './WGPURayTracePass.js';
 import type {MaterialTextureSelection} from './wgpuBindless.js';
 import {
-  createComposeMain,
-  composeDefine,
-  compositeDenoiseOutputMain,
   compositeDenoiseDisplayMain,
   linearToSrgbDefine
 } from './wgsl/compose.frag.wgsl.js';
@@ -180,6 +178,7 @@ function makeWGPUAccumulationTarget(
 
   let denoisedBuffer: GPUBuffer | undefined;
   let denoisedTexture: GPUTexture | undefined;
+  let reconstructedHDR: GPUTexture | undefined;
   let denoisedDisplayLinear = false;
   let denoisedHDR = false;
   let denoisedOIDNScene = false;
@@ -266,60 +265,8 @@ output.color = color;
   readbackPass.setOutputParams({ color: { format: 'rgba32float' } });
 
   let hdrPeakMeter: WGPUHDRPeakMeter | undefined;
-  const getComposePass = (regional: boolean) => scratch.get(regional ? 'composePassRegion' : 'composePass', () => new WGPUFullQuadPass('compose', device, {
-    textureWillBeRead: true,
-    fsMain: createComposeMain('srgb', regional, {temporalCoverage: true, toneLayout: 'packed'}) + compositeDenoiseOutputMain,
-    fsDefine: composeDefine,
-    uniforms: [
-      ...(regional ? [{label: 'rasterWindow', type: 'vec4f' as const, data: [0, 0, 0, 0]}] : []),
-      {label: 'toneMappingParams', type: 'vec4f', data: packedTone()},
-      {
-        label: 'colorGradingParams',
-        type: 'vec4f',
-        data: [tone.contrast, tone.saturation, tone.temperature, tone.tint]
-      },
-      {label: 'agxParams', type: 'vec2f', data: tone.agxParams},
-      {
-        label: 'flatBackgroundColor',
-        type: 'vec4f',
-        data: [0, 0, 0, 0]
-      },
-      {
-        label: 'useTemporalCoverage',
-        type: 'f32',
-        data: 0
-      },
-      {
-        label: 'shadowCatcherColor',
-        type: 'vec3f',
-        data: shadowCatcherColor
-      },
-      {
-        label: 'shadowCatcherAlpha',
-        type: 'f32',
-        data: shadowCatcherAlpha
-      },
-      {
-        label: 'shadowCatcherEnabled',
-        type: 'f32',
-        data: 0
-      },
-      {
-        label: 'bloomIntensity',
-        type: 'f32',
-        data: 0.25
-      }
-    ],
-    outputs: ['color', 'denoiseColor', 'denoiseAlbedo'],
-    inputs: [
-      'colorTex',
-      'foregroundTex',
-      'catcherBackgroundTex',
-      'flatBackgroundMaskTex',
-      'shadowCatcherTex',
-      'bloomTex'
-    ]
-  }));
+  const getComposePass = (regional: boolean) => scratch.get(regional ? 'composePassRegion' : 'composePass',
+    () => createWebGPUComposePass(device, regional));
   let composePass = getComposePass(false);
   let composeColorFormat: GPUTextureFormat = 'rgba8unorm';
   composePass.setOutputParams({
@@ -488,7 +435,7 @@ output.color = color;
     }
   }
 
-  function clearDenoisedOutput() { denoiseValid = false; }
+  function clearDenoisedOutput() { denoiseValid = false; reconstructedHDR = undefined; }
 
   function invalidateCompositeDenoise() {
     if (!denoisedDisplayLinear) return;
@@ -538,8 +485,8 @@ output.color = color;
     return target;
   }
 
-  function prepareComposition() {
-    composePass.setSize(renderWidth, renderHeight);
+  function prepareComposition(width = renderWidth, height = renderHeight) {
+    composePass.setSize(width, height);
     composePass.setOutputParams({ color: { format: composeColorFormat }, denoiseColor: { format: 'rgba32float' }, denoiseAlbedo: { format: 'rgba8unorm' } });
     const raster = rasterWindow;
     if (raster) composePass.setUniform('rasterWindow', [raster.x, raster.fullHeight - raster.y - raster.height, raster.fullWidth, raster.fullHeight]);
@@ -643,6 +590,11 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
     denoiseValid = true;
   }
 
+  function resolveTraceOutput(encoder: GPUCommandEncoder) {
+    rayTraceOutputPass.setSampleCount(sampleCount, resolvedFlatBackground);
+    rayTraceOutputPass.createPass(encoder, sampledOutput ?? rayTracePass.getOutputBuffer(), resolvedHasShadowCatcher);
+  }
+
   function drawPostProcess(
     encoder: GPUCommandEncoder,
     _forceNeedsDenoise?: boolean,
@@ -653,8 +605,15 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
       resolvedSamples = sampleCount;
       resolvedHasShadowCatcher = rayTracePass.hasShadowCatcher();
       resolvedFlatBackground = pendingFlatBackground.slice();
+      if (execution?.viewportGuides && resolvedSamples > 0) {
+        // The reconstructed frame is the first composition of this preview sample.
+        resolveTraceOutput(encoder);
+        device.queue.submit([encoder.finish()]);
+        return;
+      }
     }
-    composePass.setUniform('useTemporalCoverage', Number(denoiseValid && denoisedHDR && temporalCoverageOutput));
+    const reconstructed = denoiseValid && output === 'final' ? reconstructedHDR : undefined;
+    composePass.setUniform('useTemporalCoverage', Number(denoiseValid && denoisedHDR && (temporalCoverageOutput || !!reconstructed)));
     composePass.setUniform('flatBackgroundColor', resolvedFlatBackground);
     const aovKind = displayAovKind(output);
     if (aovKind && sampleCount === 0) {
@@ -664,17 +623,13 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
       return;
     }
     if (resolvedSamples < 1) return;
-    prepareComposition();
-    if (denoiseValid) denoisedTexture = prepareDenoisedTexture(
+    prepareComposition(reconstructed?.width, reconstructed?.height);
+    if (denoiseValid) denoisedTexture = reconstructed ?? prepareDenoisedTexture(
       encoder,
       denoisedBuffer,
       denoisedTexture
     );
-    if (resolve) {
-      rayTraceOutputPass.setSampleCount(sampleCount, resolvedFlatBackground);
-      rayTraceOutputPass.createPass(encoder, sampledOutput ?? rayTracePass.getOutputBuffer(), resolvedHasShadowCatcher);
-    }
-
+    if (resolve) resolveTraceOutput(encoder);
     composePass.setUniform(
       'shadowCatcherEnabled',
       +resolvedHasShadowCatcher
@@ -685,7 +640,19 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
     );
     const colorTexture = denoiseValid && denoisedHDR && denoisedTexture ? denoisedTexture : getFrameInput('color');
     let catcherBackgroundTexture = getFrameInput('catcherBackground');
-    if (denoiseValid && denoisedHDR && denoisedTexture && resolvedHasShadowCatcher) {
+    let shadowCatcherTexture = getFrameInput('shadowCatcher');
+    if (reconstructed && resolvedHasShadowCatcher && (reconstructed.width !== renderWidth || reconstructed.height !== renderHeight)) {
+      const layers = scratch.get('Reconstructed HDR layers', () => createReconstructedLayersPass(device));
+      layers.setSize(reconstructed.width, reconstructed.height);
+      displayTrace?.push('CorrectLayers:SceneLinear');
+      layers.createPass(encoder, {originalTex: getFrameInput('color'), filteredTex: reconstructed,
+        foregroundTex: foregroundTexture, backgroundTex: catcherBackgroundTexture});
+      foregroundTexture = layers.getOutput('foreground'); catcherBackgroundTexture = layers.getOutput('background');
+      const shadow = scratch.get('Reconstructed shadow catcher', () => createReconstructedShadowPass(device));
+      shadow.setSize(reconstructed.width, reconstructed.height);
+      shadow.createPass(encoder, {shadowTex: shadowCatcherTexture});
+      shadowCatcherTexture = shadow.getOutput('shadow');
+    } else if (denoiseValid && denoisedHDR && denoisedTexture && resolvedHasShadowCatcher) {
       const layers = scratch.get('custom HDR layers', () => new WGPUFullQuadPass('Custom HDR layers', device, {
         textureWillBeRead: true,
         inputs: ['originalTex', 'filteredTex', 'foregroundTex', 'backgroundTex'],
@@ -726,8 +693,8 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
       colorTex: colorTexture,
       foregroundTex: foregroundTexture,
       catcherBackgroundTex: catcherBackgroundTexture,
-      flatBackgroundMaskTex: getFrameInput('albedo'),
-      shadowCatcherTex: getFrameInput('shadowCatcher'),
+      flatBackgroundMaskTex: reconstructed ?? getFrameInput('albedo'),
+      shadowCatcherTex: shadowCatcherTexture,
       // Use color texture as placeholder
       bloomTex: bloomEnabled && bloomPass ? bloomPass.getOutput() : colorTexture
     });
@@ -746,12 +713,12 @@ out_color[globalId.x + globalId.y * u32(imageSize.x)] = rgba;
       if (!execution?.aovs?.includes(aovKind)) throw new Error(`AOV ${aovKind} is not enabled`);
       displayTexture = aov.visualize(aovKind, aovDisplayOptions, hdrOutputActive);
     }
-    finishPresentation(encoder, displayTexture);
+    finishPresentation(encoder, displayTexture, reconstructed?.width, reconstructed?.height);
   }
 
-  function finishPresentation(encoder: GPUCommandEncoder, displayTexture: GPUTexture) {
-    const presentationWidth = displayAovKind(output) ? displayTexture.width : renderWidth;
-    const presentationHeight = displayAovKind(output) ? displayTexture.height : renderHeight;
+  function finishPresentation(encoder: GPUCommandEncoder, displayTexture: GPUTexture,
+    presentationWidth = displayAovKind(output) ? displayTexture.width : renderWidth,
+    presentationHeight = displayAovKind(output) ? displayTexture.height : renderHeight) {
     const activeHDRPeakMeter = hdrOutputActive
       ? (hdrPeakMeter ??= scratch.get('hdrPeak', () => new WGPUHDRPeakMeter(device)))
       : undefined;
@@ -965,7 +932,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       // The converging trace completes any remaining samples.
       const display = aovResolution();
       const aovTarget = display && sampleCount < maxSamples ? Math.min(sampleCount - 1, aov.samples + 1) : sampleCount;
-      if (aovTarget > 0) rayTracePass.renderAovs(aov, camera, aovTarget, Math.min(execution.aovSamples ?? 16, display ? DISPLAY_AOV_SAMPLE_CAP : Infinity), execution.aovs, display, previewJitter);
+      if (aovTarget > 0) rayTracePass.renderAovs(aov, camera, aovTarget, Math.min(execution.aovSamples ?? 16, display ? DISPLAY_AOV_SAMPLE_CAP : Infinity), execution.aovs, display, previewJitter, execution.viewportGuides);
     }
     if (sampleCount !== frameSampleCount && realtime && realtimeDeferPostProcess && sampleCount < renderSampleTarget) {
       postProcessPending = true;
@@ -1233,7 +1200,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     capture: (input: import('./accumulationTarget.js').TemporalCaptureInput) => Promise<void>,
     useAovRecords: boolean
   ) {
-    if (disposed || !presentationTexture) throw new Error('Temporal capture requires a complete render.');
+    if (disposed || !resolvedSamples) throw new Error('Temporal capture requires a complete render.');
     if (requestedAovs.length && (aov.width !== renderWidth || aov.height !== renderHeight)) {
       throw new Error('Temporal capture requires AOVs at the render resolution.');
     }
@@ -1248,6 +1215,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       await capture({width: renderWidth, height: renderHeight,
         color: getFrameInput('color'), albedo: getFrameInput('albedo'), normal: getFrameInput('normal'),
         records: {center: aov.center, accumulation: aov.accumulation, samples: aov.samples},
+        flatBackground: resolvedFlatBackground[3] > 0.5,
         ...(specular ? {specular: {radiance: specular.reflectedRadiance!, albedo: specular.albedo, samples: sampleCount}} : {})});
       return;
     }
@@ -1312,7 +1280,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
   let temporalAdjustPipeline: GPUComputePipeline | undefined;
   let temporalFilteredBuffer: GPUBuffer | undefined;
   function setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
-    capturedBaseline?: GPUBuffer, deferComposition = false, temporalCoverage = false) {
+    capturedBaseline?: GPUBuffer) {
     if (disposed) throw new Error('Render target is disposed.');
     let currentBaseline: GPUBuffer | undefined;
     if (displayLinear && capturedBaseline) {
@@ -1377,12 +1345,11 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       const pass=encoder.beginComputePass();pass.setPipeline(temporalAdjustPipeline);pass.setBindGroup(0,group);
       pass.dispatchWorkgroups(Math.ceil(renderWidth*renderHeight/64));pass.end();
     }
-    temporalCoverageOutput = temporalCoverage;
+    temporalCoverageOutput = false;
     denoisedDisplayLinear=displayLinear; denoisedHDR=!displayLinear; denoisedOIDNScene=false; denoiseValid=true;
     displayTrace?.push(displayLinear?'TemporalDenoise:DisplayLinear':'TemporalDenoise:SceneLinear');
     // Present and export will compose the installed result with current display settings.
-    if (deferComposition) device.queue.submit([encoder.finish()]);
-    else drawPostProcess(encoder, false);
+    drawPostProcess(encoder, false);
   }
 
   async function performDenoise(
@@ -1631,8 +1598,15 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     composeExternalDenoiseInput,
     composeExternalHDRDenoisedOutput,
     setExternalDenoisedOutput,
+    setReconstructedHDR(texture) {
+      if (rasterWindow) throw new Error('HDR reconstruction requires a full frame.');
+      reconstructedHDR = texture;
+      denoiseValid = denoisedHDR = true;
+      denoisedDisplayLinear = denoisedOIDNScene = false;
+      displayTrace?.push('TemporalDenoise:SceneLinear');
+    },
     invalidateTiming: invalidateTilePrediction,
-    invalidateDenoisedOutput() { cancelDenoise(); denoiseValid = false; preserveDenoisedOutput = false; },
+    invalidateDenoisedOutput() { cancelDenoise(); clearDenoisedOutput(); preserveDenoisedOutput = false; },
     configure(settings: TraceSettings) {
       const timingKeys = ['bounces', 'bevel', 'bevelSamples', 'directLightCandidates', 'dispersionWavelengths', 'alphaBlendStrategy', 'samplingPattern', 'clamping', 'transmissiveOutputAlphaMin', 'caustics'] as const;
       if (!execution || !!execution.radianceCache !== !!settings.radianceCache ||
@@ -1664,7 +1638,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     getRealtimeSampleTime() { return lastGpuTraceTiming?.estimatedFullFrameTimeMs; },
     getRealtimeTileTime() { return lastGpuTraceTiming?.tileTimePerSampleMs; },
     whenTraceAvailable() { return traceQueue.whenAvailable(); },
-    get presentationComplete() { return !!presentationTexture; },
+    get presentationComplete() { return !!presentationTexture || (!!execution?.viewportGuides && resolvedSamples > 0); },
     get presentationDenoised() { return presentationDenoised; },
     present() {
       if (!presentationTexture) return;
@@ -1690,7 +1664,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       tileTimingGeneration++;
       cancelDenoise();
       preserveDenoisedOutput = false;
-      denoiseValid = false;
+      clearDenoisedOutput();
       presentationDenoised = false;
       resolvedSamples = 0; postProcessPending = false; bloomSamples = 0;
       (tileRenderWithPredict || tileRender).reset();

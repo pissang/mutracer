@@ -103,8 +103,6 @@ uses its spatial filter's rule. Switching to or from OIDN restarts accumulation.
 | `experimental.engine` | `'auto'` (default) and `'wgsl'` use WGSL. Choose `'webnn'` to opt into WebNN |
 
 For WebGPU animation sequences, use [temporal denoising](./temporal-denoising.md).
-Its interactive mode also offers a cheaper built-in
-[à-trous filter](./temporal-denoising.md#interactive-à-trous-filter) for previews.
 
 ## OIDN models
 

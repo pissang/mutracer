@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {normalizeWithWindows} from '../temporalWindows';
-import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory, temporalGuideSlots, temporalHistorySlots, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
+import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory, temporalHistorySlots, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
 
 const limits = {maxTextureDimension2D: 16384, maxTextureArrayLayers: 2048,
   maxBufferSize: 2 ** 40, maxStorageBufferBindingSize: 2 ** 40};
@@ -70,34 +70,6 @@ describe('temporal memory planner', () => {
     expect(() => planTemporalMemory(32, 24, options, limits)).toThrow(/minimum plan/);
   });
 
-  it('stores at most two direct interactive taps and fits the ring to the layer limit', () => {
-    const options = normalizeWithWindows({mode: 'interactive', historyRadius: 8, postRadius: 1});
-    expect(temporalHistorySlots(options)).toBe(3);
-    const plan = planTemporalMemory(32, 24, options, {...limits, maxTextureArrayLayers: 2});
-    expect(plan.historyRadius).toEqual({min: 1, max: 1});
-  });
-
-  it('budgets both recursive buffers even at the minimum positive interactive radius', () => {
-    const width = 32, height = 24, pixels = width * height;
-    const settings = {mode: 'interactive', postRadius: 1, denoiser: null} as const;
-    const withoutHistory = normalizeWithWindows({...settings, historyRadius: 0});
-    const minimum = normalizeWithWindows({...settings, historyRadius: 1});
-    // Both plans already need the same ring for post stabilization.
-    expect(estimateTemporalMemory(width, height, minimum) - estimateTemporalMemory(width, height, withoutHistory))
-      .toBe(2 * pixels * 16);
-
-    const options = normalizeWithWindows({...settings, historyRadius: 5});
-    const tier = temporalMemoryTiers(options).at(-1)!;
-    const budget = estimateTemporalMemory(width, height, {...options, ...tier});
-    const plan = planTemporalMemory(width, height, {...options, memoryBudget: budget}, limits);
-    expect(plan).toEqual({...tier, bytes: budget, reflectionMotion: false});
-    const full = planTemporalMemory(width, height, options, limits);
-    const retry = nextTemporalMemoryPlan(width, height, options, full, limits);
-    expect(retry).toEqual(plan);
-    expect(() => planTemporalMemory(width, height, {...options, memoryBudget: budget - 1}, limits))
-      .toThrow(/minimum plan/);
-  });
-
   it('budgets the full offline OIDN guide ring and two window scratch images', () => {
     const base = normalizeWithWindows();
     const windowed = normalizeWithWindows({accumulateGuides: true});
@@ -114,21 +86,6 @@ describe('temporal memory planner', () => {
     }
   });
 
-  it('counts both packed interactive albedo banks for OIDN', () => {
-    const width = 736, height = 752;
-    const base = normalizeWithWindows({mode: 'interactive', postRadius: 0, stabilizeSparkle: false});
-    const withAlbedo = {...base, _accumulateInteractiveAlbedo: true};
-    const baseline = planTemporalMemory(width, height, base, limits).bytes;
-    const enabled = planTemporalMemory(width, height, withAlbedo, limits);
-    expect(enabled.bytes - baseline).toBe(width * height * 16);
-    expect(temporalGuideSlots(withAlbedo)).toBe(1);
-    for (const overridden of [{...base, denoiser: null}, {...base, historyRadius: {min: 0, max: 0}},
-      normalizeWithWindows({mode: 'offline'})]) {
-      expect(estimateTemporalMemory(width, height, {...overridden, _accumulateInteractiveAlbedo: true}))
-        .toBe(estimateTemporalMemory(width, height, overridden));
-    }
-  });
-
   it('budgets retained custom AOV copies for the offline look-ahead', () => {
     const plain = normalizeWithWindows({denoiser: null});
     const custom = normalizeWithWindows({denoiser: {type: 'custom', denoiser: {async denoise() {}}, aovs: ['roughness', 'motion']}});
@@ -136,12 +93,12 @@ describe('temporal memory planner', () => {
   });
 
   it('budgets the per-material revision table and post change lists', () => {
-    const options = normalizeWithWindows({historyRadius: 1, postRadius: 1, mode: 'interactive'});
+    const options = normalizeWithWindows({historyRadius: 1, postRadius: 1});
     const base = estimateTemporalMemory(32, 24, options);
     const withMaterials = estimateTemporalMemory(32, 24, options, 3);
-    const postSlots = options.postRadius + 1;
+    const postSlots = options.postRadius * 2 + 1;
     expect(withMaterials - base).toBe(3 * 8 - 8 + postSlots * ((3 + 1) * 4 - 8));
-    const withoutPost = normalizeWithWindows({historyRadius: 1, postRadius: 0, mode: 'interactive', stabilizeSparkle: false});
+    const withoutPost = normalizeWithWindows({historyRadius: 1, postRadius: 0, stabilizeSparkle: false});
     expect(estimateTemporalMemory(32, 24, withoutPost, 3) - estimateTemporalMemory(32, 24, withoutPost)).toBe(3 * 8 - 8);
   });
 

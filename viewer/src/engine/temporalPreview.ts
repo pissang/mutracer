@@ -1,5 +1,5 @@
 import { Render, type Engine } from '@meimu/mutracer';
-import { TemporalDenoiser, type TemporalSpatialDenoiser } from '@meimu/mutracer/temporal';
+import { Oidn3Preview } from './oidn3Preview';
 import type { GpuFrameStage } from './frameGpuTimer';
 
 export interface TemporalPreviewConfig {
@@ -12,8 +12,6 @@ export interface TemporalPreviewConfig {
   clamping: number;
   caustics: Render['caustics'];
   radianceCache: boolean;
-  denoiser: TemporalSpatialDenoiser;
-  taa?: boolean;
 }
 
 const COMPILE_RECHECK_MS = 500;
@@ -26,26 +24,17 @@ const COMPILE_RECHECK_MS = 500;
  */
 export type TemporalPreviewState = 'idle' | 'preparing' | 'ready' | 'running' | 'failed';
 
-/** What fixes a history: a new canvas size, scale, filter or cache use starts another. */
+/** A new canvas size, scale or cache use starts a new history. */
 interface HistoryShot {
   width: number;
   height: number;
   resolutionScale: number;
-  denoiser: TemporalSpatialDenoiser;
   radianceCache: boolean;
-  taa: boolean | undefined;
 }
 
 function sameShot(a: HistoryShot, b: HistoryShot) {
   return a.width === b.width && a.height === b.height && a.resolutionScale === b.resolutionScale &&
-    a.radianceCache === b.radianceCache && a.taa === b.taa && sameOptions(a.denoiser, b.denoiser);
-}
-
-/** Compares flat option objects by value. */
-function sameOptions(a: object | null, b: object | null) {
-  if (!a || !b) return a === b;
-  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
-  return [...new Set([...Object.keys(left), ...Object.keys(right)])].every(key => left[key] === right[key]);
+    a.radianceCache === b.radianceCache;
 }
 
 /**
@@ -55,7 +44,7 @@ function sameOptions(a: object | null, b: object | null) {
  */
 export class TemporalPreview {
   private readonly render: Render;
-  private temporal?: TemporalDenoiser;
+  private temporal?: Oidn3Preview;
   /** The live history's shot; undefined once it is reset. */
   private shot?: HistoryShot;
   private frame = 0;
@@ -75,17 +64,18 @@ export class TemporalPreview {
 
   get size() { return {width: this.render.width, height: this.render.height}; }
   get state(): TemporalPreviewState { return this.current; }
+  get directPresentationRender() { return this.render; }
 
   /**
-   * Starts compiling and loading the history for this size and filter, and
+   * Starts compiling and loading the history for this size, and
    * returns that preparation. A history for another shot that is still
    * preparing or running is reset; call again once it settles. After a
    * failure, only a different shot starts a new history.
    */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
-    const {resolutionScale, denoiser, radianceCache, taa} = config;
-    const shot: HistoryShot = {width, height, resolutionScale, denoiser, radianceCache, taa};
+    const {resolutionScale, radianceCache} = config;
+    const shot: HistoryShot = {width, height, resolutionScale, radianceCache};
     if ((this.shot && sameShot(shot, this.shot)) || this.disposed) return;
     if (this.failedShot) {
       if (sameShot(shot, this.failedShot)) return;
@@ -95,7 +85,12 @@ export class TemporalPreview {
       this.reset();
       return;
     }
-    this.restart(config, shot);
+    if (!this.temporal) {
+      this.temporal = new Oidn3Preview();
+      this.temporal.attach(this.render);
+    }
+    this.shot = shot;
+    this.compiled = '';
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
     this.render.radianceCache = config.radianceCache;
@@ -103,7 +98,7 @@ export class TemporalPreview {
     this.apply(config);
     this.cutPending = false;
     this.current = 'preparing';
-    return this.temporal!.prepare(this.render).catch((error: unknown) => {
+    return this.temporal.prepare(this.render).catch((error: unknown) => {
       if (this.shot === shot) {
         this.fail(shot);
         throw error;
@@ -131,20 +126,19 @@ export class TemporalPreview {
       // Independent sequences let the history average noise across frames.
       await render._submitTemporalSamples(config.samples, this.frame++ * config.samples);
       let shown = false;
-      if (this.live(shot) && !this.cutPending) {
+      if (this.live(shot) && !this.cutPending && canPresent?.() !== false) {
         stage?.('temporal');
         if (stage) temporal._onSpatialStage = stage;
-        // The next denoise() or dispose releases a frame that is not presented.
-        const frame = await temporal.denoise(render);
+        const install = await temporal.denoise(render);
         if (!this.cutPending && this.live(shot) && canPresent?.() !== false) {
           stage?.('present');
-          if (this.engine.display.present(frame)) {
+          if (this.engine.display.present(install())) {
             shown = true;
             this.onPresented?.();
           }
         }
       }
-      // Bound GPU work even for a discarded frame or a history without OIDN.
+      // Bound GPU work even for a discarded frame.
       const device = this.engine.device;
       if (device && !this.disposed) await this.engine._awaitDevice(device.queue.onSubmittedWorkDone());
       if (shown && onComplete) await onComplete();
@@ -232,11 +226,4 @@ export class TemporalPreview {
     return JSON.stringify([this.engine._inputs.scene, config.bounces, config.samplingPattern, config.caustics]);
   }
 
-  private restart({denoiser, taa}: TemporalPreviewConfig, shot: HistoryShot) {
-    this.reset();
-    this.temporal = new TemporalDenoiser(this.engine, {mode: 'interactive', denoiser, taa});
-    this.temporal.attach(this.render);
-    this.shot = shot;
-    this.compiled = '';
-  }
 }

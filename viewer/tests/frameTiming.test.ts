@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { Render } from '@meimu/mutracer';
-import { TemporalDenoiser, type TemporalFrame } from '@meimu/mutracer/temporal';
+import { Oidn3Preview } from '../src/engine/oidn3Preview';
 import { renderFixture } from '../../tests/helpers/renderPipeline';
 import { FrameTiming, type ViewerFrame } from '../src/engine/frameTiming';
 import { TemporalPreview, type TemporalPreviewConfig } from '../src/engine/temporalPreview';
@@ -14,14 +14,12 @@ it('reports the successful temporal presentation and resets cadence after return
   const events: ViewerFrame[] = [];
   timing.listeners.add(frame => events.push(frame));
   const clock = vi.spyOn(performance, 'now');
-  const preparation = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
-  const frame = (ready: boolean) => ({_temporalFrame: true,
-    _withPresentation: (present: (render: Render) => boolean) => ready && present(preview),
-  } as TemporalFrame);
-  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise')
-    .mockResolvedValueOnce(frame(false)).mockResolvedValue(frame(true));
+  const preparation = vi.spyOn(Oidn3Preview.prototype, 'prepare').mockResolvedValue(undefined);
+  const frame = () => temporal.directPresentationRender;
+  const denoise = vi.spyOn(Oidn3Preview.prototype, 'denoise')
+    .mockResolvedValue(frame);
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
-    clamping: 0, caustics: undefined, denoiser: null, radianceCache: false};
+    clamping: 0, caustics: undefined, radianceCache: false};
   try {
     await preview.converge({samples: 1});
     await temporal.prepare(config);
@@ -31,15 +29,15 @@ it('reports the successful temporal presentation and resets cadence after return
     expect(engine.display.present(final)).toBe(preview);
     timing.endProgressive(true);
 
-    timing.beginTemporal();
+    timing.beginTemporal(temporal.directPresentationRender);
     clock.mockReturnValue(5000);
-    await expect(temporal.step(config)).resolves.toBe(false);
+    await expect(temporal.step(config, undefined, () => false)).resolves.toBe(false);
     expect(events).toHaveLength(1);
 
-    timing.beginTemporal();
+    timing.beginTemporal(temporal.directPresentationRender);
     clock.mockReturnValue(5040);
     await expect(temporal.step(config)).resolves.toBe(true);
-    timing.beginTemporal();
+    timing.beginTemporal(temporal.directPresentationRender);
     clock.mockReturnValue(5072);
     await expect(temporal.step(config)).resolves.toBe(true);
 
@@ -49,7 +47,7 @@ it('reports the successful temporal presentation and resets cadence after return
     expect(engine.display.present(final)).toBe(final);
     timing.endProgressive(true);
 
-    timing.beginTemporal();
+    timing.beginTemporal(temporal.directPresentationRender);
     clock.mockReturnValue(12000);
     await expect(temporal.step(config)).resolves.toBe(true);
     expect(events).toEqual([

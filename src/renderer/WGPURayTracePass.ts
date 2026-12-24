@@ -38,7 +38,7 @@ import {
 import {AovPrimitiveCache} from './AovPrimitiveCache.js';
 import {WGPUAov} from './WGPUAov.js';
 import {packAovScene} from './aovScene.js';
-import {aovMask, AOV_PRIMARY_MASK, AOV_ACCUMULATED_MASK, AOV_REFLECTANCE_MASK, COMPACT_AOV_KINDS, type AovKind} from './aov.js';
+import {aovMask, AOV_PRIMARY_MASK, AOV_ACCUMULATED_MASK, AOV_REFLECTANCE_MASK, AOV_VIEWPORT_GUIDES_BIT, COMPACT_AOV_KINDS, type AovKind} from './aov.js';
 import {proceduralEnvironmentPower} from './proceduralEnvironmentPower.js';
 import type {WGPUSkyBaker} from './WGPUSkyBaker.js';
 import {
@@ -1298,7 +1298,7 @@ class WGPURayTracePass {
     return !!pipelines?.accumulation && !!pipelines.center;
   }
 
-  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}, jitter?: PreviewJitter) {
+  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}, jitter?: PreviewJitter, viewportGuides = false) {
     const groups = this._rayTraceBindGroups;
     if (!groups || !this._tlas || !this._preparedMeshData || !kinds.length) return false;
     state.history.captureDeformation = kinds.includes('motion');
@@ -1327,7 +1327,7 @@ class WGPURayTracePass {
     const run = (pipeline: GPUComputePipeline, sample: number) => {
       // A fresh uniform for each queued dispatch keeps batch samples independent.
       const parameters = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true});
-      new Uint32Array(parameters.getMappedRange()).set([state.width, state.height, sample, aovMask(kinds)]); parameters.unmap();
+      new Uint32Array(parameters.getMappedRange()).set([state.width, state.height, sample, aovMask(kinds) | (viewportGuides ? AOV_VIEWPORT_GUIDES_BIT : 0)]); parameters.unmap();
       const output = device.createBindGroup({layout: pipeline.getBindGroupLayout(groupIndex), entries: [
         {binding: 5, resource: {buffer: state.accumulation!}}, {binding: 6, resource: {buffer: state.center!}},
         {binding: 7, resource: {buffer: state.scene!}}, {binding: 8, resource: {buffer: parameters}}, {binding: 9, resource: {buffer: state.previousCenter!}}

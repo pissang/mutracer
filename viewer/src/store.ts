@@ -99,10 +99,8 @@ export interface Settings {
   aovIdComponent: AovIdComponent;
   previewEnabled: boolean;
   previewMaxResolutionScale: number;
-  /** Temporally denoise interactive frames (WebGPU). */
+  /** Temporally denoise interactive frames. */
   temporalPreview: boolean;
-  /** Spatial filter of the WebGPU temporal preview; à-trous runs with TAA. */
-  temporalDenoiser: 'oidn' | 'atrous';
   radianceCache: boolean;
 
   /** `-1` is the orbit camera; otherwise an index into the model's cameras. */
@@ -184,7 +182,6 @@ export const DEFAULT_SETTINGS: Settings = {
   previewEnabled: true,
   previewMaxResolutionScale: 0.5,
   temporalPreview: false,
-  temporalDenoiser: 'oidn',
   radianceCache: true,
   cameraIndex: -1,
   projection: 'perspective',
@@ -358,7 +355,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
   'toneMapping', 'agxContrast',
-  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'temporalDenoiser', 'radianceCache'
+  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'radianceCache'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -400,6 +397,8 @@ export function writeHash(settings: Settings, modelPreset: string | null) {
 }
 
 export const hashModelPreset = () => new URLSearchParams(location.hash.slice(1)).get('model');
+
+export const OIDN3_PREVIEW_AVAILABLE = !!import.meta.env.MUTRACER_OIDN3_AVAILABLE;
 
 function validateSettings(settings: Settings): Settings {
   const oidnModels: OIDNModel[] = ['standard', 'small', 'cleanAuxLarge'];
@@ -511,7 +510,7 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
   agxContrast: 'AgX contrast',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', temporalDenoiser: 'Preview denoiser', radianceCache: 'Radiance cache',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', radianceCache: 'Radiance cache',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'

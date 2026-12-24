@@ -159,7 +159,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 3060,
     'native/host/src/lib.rs': 2354,
-    'src/renderer/WGPURenderingPipeline.ts': 1990,
+    'src/renderer/WGPURenderingPipeline.ts': 1964,
     'native/src/scene-core.ts': 2032,
     'native/host/src/scene_api/mod.rs': 1962,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1756,
@@ -174,10 +174,10 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/cli/src/run.rs': 1091,
     'native/host/src/display.rs': 1162,
     'native/cli/src/shot.rs': 989,
-    'src/Render.ts': 1081,
+    'src/Render.ts': 1079,
     'native/host/src/api/offline/gpu.rs': 947,
     'native/host/src/api/d3d12_export.rs': 1091,
-    'src/renderer/temporalWindowShader.ts': 930,
+    'src/renderer/temporalWindowShader.ts': 841,
     'native/host/src/caustics.rs': 908,
     'native/host/src/api/abi_vulkan.rs': 971,
     'native/host/src/api/render_loop.rs': 905,
@@ -209,7 +209,7 @@ describe('code structure rules (AGENTS.md)', () => {
 
   // Assignments to underscore-prefixed fields from tests. Lower when tests move
   // to public APIs or seams; never raise.
-  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 102;
+  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 100;
 
   it('does not add private-field assignments in tests', () => {
     let count = 0;

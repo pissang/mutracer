@@ -111,9 +111,9 @@ describe('viewer URL settings', () => {
       .toEqual({ backgroundColor: '#aBcD12', groundedHeight: null, groundedRadius: 20, denoiseModel: 'jnlm', jnlmIterations: 3 });
   });
 
-  it('reads the temporal preview denoiser', () => {
+  it('reads temporal preview independently of the removed denoiser selector', () => {
     expect(readURLSettings('?temporalPreview=1&temporalDenoiser=atrous', ''))
-      .toEqual({ temporalPreview: true, temporalDenoiser: 'atrous' });
+      .toEqual({ temporalPreview: true });
     expect(readURLSettings('?temporalDenoiser=jnlm', '')).toEqual({});
   });
 

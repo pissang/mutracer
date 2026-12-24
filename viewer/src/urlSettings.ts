@@ -42,7 +42,6 @@ const parsers = {
   ...Object.fromEntries(POST_FIELDS.map(key => [key, number(POST_RANGES[key][0], POST_RANGES[key][1])])) as Record<keyof typeof POST_RANGES, Parser>,
   output: (raw: string) => output(raw === 'shadow' ? 'final' : raw),
   aovDepthFar: number(0.01, 10000), aovPositionScale: number(0.001, 10000), aovMotionScale: number(0.01, 1000), aovIdComponent: choice('object', 'instance', 'material', 'primitive'), previewEnabled: boolean, previewMaxResolutionScale: number(Number.MIN_VALUE, 1), temporalPreview: boolean,
-  temporalDenoiser: choice('oidn', 'atrous')
 } satisfies Partial<Record<keyof Settings, Parser>>;
 
 export const URL_SETTINGS_FIELDS = Object.keys(parsers) as (keyof typeof parsers)[];

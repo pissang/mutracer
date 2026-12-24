@@ -1,7 +1,7 @@
 // Renders the temporal stress example in headless Chrome and writes PNG frames,
 // per-frame HDR hashes and an MP4 (native `mutracer encode` via MUTRACER_BIN, or ffmpeg).
 // Usage: node tests/scripts/temporal-stress-capture.mjs OUT_DIR [--frames A-B] [--spp N]
-//   [--mode offline|interactive|off] [--reflection-motion] [--accumulate-guides]
+//   [--mode offline|off] [--reflection-motion] [--accumulate-guides]
 //   [--save-frames A-B,C-D] [--history-radius N] [--post-radius N] [--no-sparkle]
 //   [--temporal-sample-budget N] [--temporal-sample-floor N] [--reflection-aware-sampling]
 //   [--sample-stride N]

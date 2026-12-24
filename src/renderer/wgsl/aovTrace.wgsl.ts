@@ -1,9 +1,10 @@
 import {CLEAR_TRANSMISSION_HIT} from '../denoisingGuidePolicy.js';
 import {aovReflectionWgsl} from './aovReflection.wgsl.js';
+import {aovViewportGuides} from './aovViewportGuides.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation. Storage usage remains four scene + three AOV buffers.
-export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false, callable = false) { return /* wgsl */ `
+export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides = false) { return /* wgsl */ `
 override AOV_REFLECTANCE: bool = true;
 override AOV_PRIMARY: bool = false;
 struct AovAccumulation {
@@ -17,7 +18,7 @@ struct AovCenter { identity: vec4u, motion: vec4f, }
 @group(3) @binding(6) var<storage, read_write> aovCenter: array<AovCenter>;
 @group(3) @binding(7) var<storage, read> aovScene: array<u32>;
 @group(3) @binding(9) var<storage, read> aovPrevious: array<AovCenter>;
-@group(3) @binding(8) var<uniform> aovParameters: vec4u;
+@group(3) @binding(8) var<uniform> aovParameters: vec4u;${viewportGuides ? '\n' + aovViewportGuides : ''}
 
 fn aovMatrix(offset: u32) -> mat4x4f {
   return mat4x4f(bitcast<vec4f>(vec4u(aovScene[offset], aovScene[offset+1u], aovScene[offset+2u], aovScene[offset+3u])),
@@ -139,7 +140,12 @@ ${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + .5
     let reflectance=mtFrameReflectanceComponents(prepared, (aovParameters.w & 8u) != 0u, (aovParameters.w & 16u) != 0u);
     aovAccum[index].diffuse+=vec4f(reflectance.diffuse,1.0);
     aovAccum[index].specular+=vec4f(reflectance.specular,1.0);
-  }
+  }${viewportGuides ? /* wgsl */ ` else if (AOV_REFLECTANCE && unsupported && aovViewportEnabled()) {
+    let reflectance = aovViewportReflectance(material, clamp(abs(dot(ray.d, si.normal)), 0.0, 1.0));
+    aovAccum[index].depthRoughness.y += reflectance.roughness - material.specularRoughness;
+    if ((aovParameters.w & 8u) != 0u) { aovAccum[index].diffuse += vec4f(reflectance.diffuse, 1.0); }
+    if ((aovParameters.w & 16u) != 0u) { aovAccum[index].specular += vec4f(reflectance.specular, 1.0); }
+  }` : ''}
   aovAccum[index].position += vec4f(si.position, 1.0);
 }
 ${reflections ? aovReflectionWgsl(coatNormals, endpointEligibility) : ''}@compute @workgroup_size(8, 8)
@@ -196,7 +202,13 @@ ${reflections ? `  aovCenter[reflectionIndex] = traceReflection(id.xy, size, ray
   if (oldClip.w <= 0.0) { return; }
   let oldNdc=oldClip.xyz/oldClip.w;
   let oldPixel=(oldNdc.xy*0.5+0.5)*vec2f(size);
-  if (any(oldPixel < vec2f(0.0)) || any(oldPixel >= vec2f(size)) || abs(oldNdc.z)>1.0) { return; }
+${viewportGuides ? /* wgsl */ `  if (aovViewportEnabled()) {
+    let motion = (oldPixel - (vec2f(id.xy) + 0.5)) * vec2f(1.0, -1.0);
+    let previousDepth = dot(oldWorld.xyz - aovVector(44u), aovVector(48u));
+    aovCenter[index].motion = vec4f(motion, aovCenter[index].motion.z, previousDepth);
+    return;
+  }
+` : ''}  if (any(oldPixel < vec2f(0.0)) || any(oldPixel >= vec2f(size)) || abs(oldNdc.z)>1.0) { return; }
   let previous=aovPrevious[u32(oldPixel.x)+u32(oldPixel.y)*size.x];
   if (any(previous.identity.xy != aovCenter[index].identity.xy)) { return; }
   let origin = aovPreviousProjection(projectionPoint, projectionTransform, vec2f(size));

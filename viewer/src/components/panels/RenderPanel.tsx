@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
 import type { OIDNModel } from '@meimu/mutracer';
-import { DEFAULT_SETTINGS, setSettings, useViewer, type Settings } from '../../store';
+import { DEFAULT_SETTINGS, OIDN3_PREVIEW_AVAILABLE, setSettings, useViewer, type Settings } from '../../store';
 import { ResolutionSelect } from '../ResolutionSelect';
 import { Field, Hint, Scrub, Section, Segmented, Select, Switch } from '../ui/controls';
 
@@ -69,20 +69,10 @@ export function RenderPanel() {
         </Switch>
         {s.previewEnabled && <>
           <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => update({ previewMaxResolutionScale: v })} />
-          {(webgpu || native) && <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
+          {(native || (webgpu && OIDN3_PREVIEW_AVAILABLE)) && <Switch label="Temporal preview" checked={s.temporalPreview}
+            disabled={!native && (!s.denoise || !s.denoiseWhileConverging)} onChange={(v) => update({ temporalPreview: v })}>
             <span className="field-label">Temporal preview</span>
           </Switch>}
-          {webgpu && !native && s.temporalPreview && <Select
-            label="Preview denoiser"
-            prefix="Denoiser"
-            value={s.temporalDenoiser}
-            disabled={!s.denoise || !s.denoiseWhileConverging}
-            options={[
-              { value: 'oidn', label: 'OIDN small' },
-              { value: 'atrous', label: 'À-trous + TAA' }
-            ]}
-            onChange={(v) => update({ temporalDenoiser: v })}
-          />}
         </>}
         <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
           <span className="field-label">Display upscale</span>

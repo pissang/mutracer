@@ -91,13 +91,6 @@
     {"name": "allow the terminal image if single-sample denoising fails", "filter": true, "maxSamples": 1, "events": ["timeout", "finished"], "presented": [false, true]},
     {"name": "keep the last temporal image while the final render is stale", "filter": true, "maxSamples": 16, "events": ["two", "staleTimeout", "complete"], "presented": [false, false, true]}
   ],
-  "interactiveTemporalOidn": [
-    {"name": "interactive small model", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "wholeImage": true},
-    {"name": "large interactive preview", "width": 1472, "height": 1504, "model": "small", "preferWholeImage": true, "wholeImage": true},
-    {"name": "explicit tile limit", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "maxTileSize": 512, "wholeImage": false},
-    {"name": "standard model", "width": 736, "height": 752, "model": "standard", "preferWholeImage": true, "wholeImage": false},
-    {"name": "public buffer filter default", "width": 736, "height": 752, "model": "small", "preferWholeImage": false, "wholeImage": false}
-  ],
   "materialGraphPreparation": {
     "events": ["sample", "request-structure", "sample", "request-newer", "complete-obsolete", "sample", "complete-current", "sample", "request-invalid", "sample"],
     "sampledValues": [0.2, 0.2, 0.2, 0.8, 0.8]

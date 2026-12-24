@@ -2,9 +2,10 @@ import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 import {delay, launchChrome} from './reference-runtime.mjs';
 
-const run = process.argv.includes('--preview-taa') ? 'runPreviewTaaTests' : 'runTemporalDenoiseTests';
+const run = process.argv.includes('--preview-reconstruction') ? 'runPreviewReconstructionTests' : 'runTemporalDenoiseTests';
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const server = await createServer({root, server: {host: '127.0.0.1', port: 0}});
+const server = await createServer({root, server: {host: '127.0.0.1', port: 0},
+  optimizeDeps: {entries: ['tests/gpu/temporalDenoise.html'], include: ['oidn-webgpu']}});
 let chrome;
 try {
   await server.listen(); chrome = await launchChrome();

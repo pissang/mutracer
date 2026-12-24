@@ -4,14 +4,14 @@ The `motion` output gives, for each pixel-center hit, where the same surface
 point was in the previous AOV frame. Its format and the conditions that
 invalidate it are in [surface outputs](../api.md#surface-outputs). This note
 explains how the correspondence is computed and why. The temporal denoiser
-chains it across frames; see [temporal denoising](./temporal-denoising.md).
+chains it across frames; see [temporal denoising](../temporal-denoising.md).
 
 ## Correspondence
 
 The center pass (`aovTraceCenter` in `aovTrace.wgsl.ts`) normally traces the unjittered pixel-center ray without depth of field. It finds
 the hit's previous world position, projects it with the previous
 view-projection, and validates it against the previous frame's center buffer.
-[Interactive preview TAA](./preview-taa.md) shifts both grids by their frame jitter.
+The OIDN 3 viewport shifts both grids by their frame jitter.
 
 The AOV scene buffer (`packAovScene` in `aovScene.ts`) carries the data for
 this. Word offsets:
