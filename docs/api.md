@@ -272,11 +272,12 @@ rendering cost and image-quality limitations.
 
 ## TemporalDenoiser
 
-Use `TemporalDenoiser` to stabilize offline WebGPU animation frames. Raise
-`strength` (0 to 1, default 0.5) for flicker on stationary surfaces, or lower
-it for trails. Reflection motion turns on automatically for smooth reflectors.
-Use `push()`, `drain()` and `flush()`. See [temporal denoising](./temporal-denoising.md)
-for the workflow, options and memory cost.
+Use `TemporalDenoiser` in offline mode (default) with `push()`, `drain()` and
+`flush()` to stabilize WebGPU animation frames. For immediate OIDN 3 Temporal
+output, select `mode: 'interactive'` with a model or loader, then call
+`denoise(render, {upscale})` for each converged frame. Both produce frames that
+`Display.present()` and `Display.toBlob()` accept. See [temporal denoising](./temporal-denoising.md)
+for the workflows, options and memory costs.
 
 ## RenderLoop and Sync
 

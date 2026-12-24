@@ -2,9 +2,10 @@ import {afterEach, expect, it, vi} from 'vitest';
 import {Render} from '@meimu/mutracer';
 import {renderFixture} from '../../tests/helpers/renderPipeline';
 import {FrameTiming} from '../src/engine/frameTiming';
-import {oidnJitter} from '../src/engine/oidn3Preview';
+import {oidnJitter} from '../../src/temporal/interactiveGuides';
+import {interactiveResolution} from '../../src/temporal/interactiveResolution';
 import {loadTemporalDenoiser, type TemporalDenoiser} from '../src/engine/oidn3Runtime';
-import {oidn3OutputSize, oidn3TraceScale} from '../src/engine/oidn3Resolution';
+import {oidn3TraceScale} from '../src/engine/oidn3Resolution';
 import {WEBGPU_RASTER_ALIGNMENT} from '../../src/renderer/rasterWindow';
 import {TemporalPreview, type TemporalPreviewConfig} from '../src/engine/temporalPreview';
 
@@ -23,11 +24,14 @@ it('removes the projected raster shift from backward motion and passes the image
 
 const limits = {maxTextureDimension2D: 8192, maxStorageBufferBindingSize: 128 * 1024 * 1024, maxBufferSize: 256 * 1024 * 1024};
 
+const resolutionRender = (input: {width: number; height: number}, maxTextureDimension2D = 8192) =>
+  ({_temporalCaptureSize: () => input, engine: {device: {limits: {maxTextureDimension2D}}}} as unknown as Render);
+
 it('allocates the exact viewport size or rejects unsupported extents', () => {
   const input = {width: 320, height: 192}, viewport = {width: 613, height: 380};
-  expect(oidn3OutputSize(input, viewport, limits)).toEqual(viewport);
-  expect(() => oidn3OutputSize(input, {width: 961, height: 380}, limits)).toThrow(/3×/);
-  expect(() => oidn3OutputSize(input, viewport, {maxTextureDimension2D: 600})).toThrow(/WebGPU limits/);
+  expect(interactiveResolution(resolutionRender(input), viewport).output).toEqual(viewport);
+  expect(() => interactiveResolution(resolutionRender(input), {width: 961, height: 380})).toThrow(/3×/);
+  expect(() => interactiveResolution(resolutionRender(input, 600), viewport)).toThrow(/WebGPU texture dimension/);
 });
 
 it('keeps aligned trace sizes within the reconstruction range at either adaptive bound', () => {
@@ -37,7 +41,7 @@ it('keeps aligned trace sizes within the reconstruction range at either adaptive
       const range = oidn3TraceScale(viewport, cap)!;
       for (const scale of [range.min, range.max]) {
         const input = {width: align(viewport.width * scale), height: align(viewport.height * scale)};
-        expect(oidn3OutputSize(input, viewport, limits)).toMatchObject(viewport);
+        expect(interactiveResolution(resolutionRender(input), viewport).output).toEqual(viewport);
       }
     }
   }
@@ -47,7 +51,7 @@ it('keeps aligned trace sizes within the reconstruction range at either adaptive
 it('presents reconstructed OIDN frames, resets history on a cut and reuses weights at a new scale', async () => {
   const {engine, targets} = renderFixture({backend: 'webgpu'});
   vi.stubGlobal('GPUBufferUsage', {STORAGE: 1, COPY_SRC: 2, UNIFORM: 4, COPY_DST: 8});
-  vi.stubGlobal('GPUTextureUsage', {STORAGE_BINDING: 1, TEXTURE_BINDING: 2, COPY_DST: 4});
+  vi.stubGlobal('GPUTextureUsage', {STORAGE_BINDING: 1, TEXTURE_BINDING: 2, COPY_SRC: 4});
   const pass = {setPipeline: vi.fn(), setBindGroup: vi.fn(), dispatchWorkgroups: vi.fn(), end: vi.fn()};
   const copyBufferToTexture = vi.fn();
   const device = {
@@ -96,7 +100,7 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     }, {jitter: expect.any(Array), output});
     expect(output).toMatchObject({label: 'OIDN 3 reconstruction', width: 800, height: 600});
     expect(device.createTexture).toHaveBeenCalledWith(expect.objectContaining({label: 'OIDN 3 reconstruction',
-      format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING}));
+      format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC}));
     expect(copyBufferToTexture).not.toHaveBeenCalled();
     expect(targets[0].setReconstructedHDR).toHaveBeenCalledWith(output);
 
@@ -127,12 +131,12 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     await preview.prepare(sameSize);
     expect(reset).toHaveBeenCalledTimes(3);
     expect(device.createBuffer).toHaveBeenCalledTimes(allocations);
-    expect(prepareForImage).toHaveBeenNthCalledWith(3, 288, 224, {upscale: {width: 800, height: 600}});
+    expect(prepareForImage).toHaveBeenCalledTimes(2);
 
     engine.display.setSize(901, 601);
     prepareForImage.mockRejectedValueOnce(new Error('Output exceeds the model workspace budget'));
     await expect(preview.prepare(sameSize)).rejects.toThrow('Output exceeds the model workspace budget');
-    expect(prepareForImage).toHaveBeenCalledTimes(4);
+    expect(prepareForImage).toHaveBeenCalledTimes(3);
     expect(prepareForImage.mock.lastCall).toEqual([320, 224, {upscale: {width: 901, height: 601}}]);
     expect(output.destroy).toHaveBeenCalledOnce();
     expect(preview.state).toBe('failed');

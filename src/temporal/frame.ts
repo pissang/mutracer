@@ -1,4 +1,5 @@
 import type Render from '../Render.js';
+import type {OutputCrop} from '../renderer/rasterWindow.js';
 import type {TemporalFrameSource} from './presentation.js';
 
 export type TemporalPixelKind = 'denoised' | 'accumulated';
@@ -63,7 +64,7 @@ export class TemporalFrame {
     if (!this.valid) throw new Error('This temporal frame is no longer borrowed.');
     return this.buffers[kind];
   }
-  /** @internal */ _withPresentation<T>(callback: (render: Render) => T): T {
+  /** @internal */ _withPresentation<T>(callback: (render: Render, crop?: OutputCrop) => T): T {
     if (!this.valid) throw new Error('This temporal frame is no longer borrowed.');
     // Captured buffers include padding even when the exported image is cropped.
     const display = this.presentation.engine.display;

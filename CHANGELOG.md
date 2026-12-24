@@ -9,7 +9,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 ### Added
 
-- `TemporalDenoiser` from `@meimu/mutracer/temporal` stabilizes WebGPU animation. Offline mode uses lookahead history with a single `strength` setting and automatic reflection motion; interactive mode uses past history with `prepare(render)` and `denoise(render)`, the small OIDN network by default and an optional à-trous filter with TAA. See [temporal denoising](docs/temporal-denoising.md).
+- `TemporalDenoiser` from `@meimu/mutracer/temporal` stabilizes WebGPU animation. Offline mode uses a lookahead window, `strength` and automatic reflection motion. Interactive mode uses an OIDN 3 Temporal model with `prepare(render, {upscale})` and `denoise(render, {upscale})` for immediate output at 1–3× scale. See [temporal denoising](docs/temporal-denoising.md).
 - `radianceCache` render option reuses indirect lighting on WebGPU, shared between compatible renders such as a preview and its final render. See [reuse indirect lighting](docs/progressive-rendering.md#reuse-indirect-lighting).
 - `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
 - `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
@@ -19,7 +19,8 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 ### Changed
 
-- Offline and interactive temporal OIDN now reduce clusters of bright noise on moving surfaces.
+- Offline temporal OIDN reduces clusters of bright noise on moving surfaces.
+- WebGPU Viewer automatically uses OIDN 3 Temporal for interactive reconstruction at the viewport size, targeting 15 FPS, with configurable preview bounces and final handoff samples.
 - OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
 - OIDN integration moves to `oidn-webgpu` 0.7.1. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
 - **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` when no current value is available.
@@ -28,6 +29,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 
 ### Removed
 
+- **Development API:** Interactive temporal denoising now requires an OIDN 3 Temporal model or loader. The previous interactive spatial `denoiser`, `historyRadius`, post filtering and TAA options have been removed.
 - **Breaking:** Removed the WebGL 2 backend, `backend: "webgl"`, and `webgpuFallbackReason` from `EngineInfo` and `EngineDiagnostics`. The browser library requires WebGPU.
 
 ### Fixed

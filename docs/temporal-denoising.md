@@ -1,7 +1,9 @@
 # Temporal denoising
 
 Use `TemporalDenoiser` to reduce flicker across rendered animation frames.
-It requires WebGPU and uses earlier and later frames for offline animation.
+It requires WebGPU. Offline mode uses earlier and later frames for high-quality
+animation. Interactive mode uses OIDN 3 Temporal to produce each frame immediately
+with past history and optional reconstruction.
 
 ## Render an animation
 
@@ -76,7 +78,76 @@ try {
 - `dispose()` discards frames that are still waiting. Call `flush()` first to
   keep them, for example when the user stops a render early.
 
-## Options
+## Render with OIDN 3 Temporal
+
+Select `mode: 'interactive'` for viewport previews or low-latency animation.
+It has zero future-frame latency. Install an OIDN WebGPU build that exports
+`loadTemporalDenoiser` (for example, the [OIDN 3 viewport revision](https://github.com/pissang/oidn-webgpu/commit/58d72e8338a7e91238289cf7ff8a6c41f7a5e4d2)),
+import that function from `oidn-webgpu`, and supply the URL or bytes of an
+[OIDN 3 Temporal weight file](https://github.com/RenderKit/oidn-weights/blob/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza).
+
+```ts
+import { Render } from '@meimu/mutracer';
+import { TemporalDenoiser } from '@meimu/mutracer/temporal';
+
+const render = new Render(engine, { width: 320, height: 192, maxSamples: 1 });
+const temporal = new TemporalDenoiser(engine, {
+  mode: 'interactive',
+  model: device => loadTemporalDenoiser(weightsURL, { device, priority: 'throughput' })
+});
+const detach = temporal.attach(render);
+const upscale = { width: 640, height: 384 };
+
+try {
+  await temporal.prepare(render, { upscale }); // optional
+  for (let i = 0; i < frameCount; i++) {
+    pose(i);
+    engine.update();
+    await render.converge({ samples: 1, sampleSequenceOffset: i });
+    const frame = await temporal.denoise(render, { upscale });
+    engine.display.present(frame);
+    await writeFrame(frame.index, await engine.display.toBlob(frame));
+  }
+} finally {
+  detach();
+  temporal.dispose();
+  render.dispose();
+}
+```
+
+`denoise()` returns a borrowed `InteractiveTemporalFrame` at the reconstructed
+pixel size. Present it, await its export, or read its pixels before the next
+scene or camera commit, convergence, denoise call, size change, detach or disposal. `readPixels()`
+returns reconstructed scene-linear RGBA float32 with coverage. `readPixels('accumulated')`
+returns the unfiltered HDR input at tracing resolution. Display export applies the
+current exposure, tone mapping and any display post-processes.
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `model` | Required | A loader given the engine's GPU device, or an existing OIDN 3 Temporal model on that device. |
+| `historyInvalidation` | `'auto'` | Splits history on scene and lighting changes, frame gaps and jitter changes. `'manual'` responds to frame gaps, jitter changes and explicit resets. |
+| `upscale` in `prepare()` and `denoise()` | `1` | A scale from 1 to 3, including non-integer scales, or exact `{width, height}` in that range on each axis. |
+
+- `attach()` requires a full-frame render without its own spatial denoiser.
+  Set `Render.maxSamples` to the per-frame sample count. Optionally prewarm with
+  `prepare()` and await each convergence and `denoise()`.
+  Different input or output dimensions reset history and reuse the model's weights and pipelines.
+- Call `reset()` or `cut()` before a known camera or scene jump. They keep the
+  model loaded and leave the previously borrowed frame valid until other work starts.
+- A loader transfers ownership of the returned model to MuTracer. When you pass
+  a model directly, MuTracer creates and disposes its own independent instance;
+  the caller remains responsible for the supplied model.
+- Do not overlap preparation or denoising on the same instance. `dispose()`
+  rejects new work and completes cleanup after any active operation settles.
+  Await that operation before attaching the render to another denoiser.
+- The OIDN 3 model and reconstructed output must fit the device's GPU memory.
+  Output enlargement can increase frame cost. The caller controls input size and frame timing.
+- The earlier development interactive options `historyRadius`, `denoiser`,
+  `postRadius`, `stabilizeSparkle`, `taa` and `memoryBudget` have been removed.
+  Use an OIDN 3 model for interactive denoising, or offline `strength` and a
+  spatial OIDN 2 filter for animation with lookahead.
+
+## Offline options
 
 | Option | Default | Effect |
 | --- | --- | --- |

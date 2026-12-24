@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { Render } from '@meimu/mutracer';
-import { Oidn3Preview } from '../src/engine/oidn3Preview';
+import { TemporalDenoiser, type InteractiveTemporalFrame } from '@meimu/mutracer/temporal';
 import { renderFixture } from '../../tests/helpers/renderPipeline';
 import { FrameTiming, type ViewerFrame } from '../src/engine/frameTiming';
 import { TemporalPreview, type TemporalPreviewConfig } from '../src/engine/temporalPreview';
@@ -14,9 +14,9 @@ it('reports the successful temporal presentation and resets cadence after return
   const events: ViewerFrame[] = [];
   timing.listeners.add(frame => events.push(frame));
   const clock = vi.spyOn(performance, 'now');
-  const preparation = vi.spyOn(Oidn3Preview.prototype, 'prepare').mockResolvedValue(undefined);
-  const frame = () => temporal.directPresentationRender;
-  const denoise = vi.spyOn(Oidn3Preview.prototype, 'denoise')
+  const preparation = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
+  const frame = temporal.directPresentationRender as unknown as InteractiveTemporalFrame;
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise')
     .mockResolvedValue(frame);
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};

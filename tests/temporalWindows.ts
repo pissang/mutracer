@@ -1,4 +1,4 @@
-import {normalizeTemporalOptions, type TemporalDenoiserOptions, type TemporalWindowOverrides} from '../src/temporal/options';
+import {normalizeTemporalOptions, type OfflineTemporalDenoiserOptions, type TemporalWindowOverrides} from '../src/temporal/options';
 import {TemporalDenoiser} from '../src/temporal';
 import type Engine from '../src/Engine';
 
@@ -6,10 +6,10 @@ const WINDOW_KEYS = ['highFrequencyRetention', 'historyRadius', 'postRadius', 's
 export type TemporalTestOptions = Record<string, unknown> & {mode?: 'offline'};
 
 /** Splits offline window fields into the internal overrides. */
-export function splitWindows(input: TemporalTestOptions = {}): [TemporalDenoiserOptions, TemporalWindowOverrides | undefined] {
+export function splitWindows(input: TemporalTestOptions = {}): [OfflineTemporalDenoiserOptions, TemporalWindowOverrides | undefined] {
   const options: Record<string, unknown> = {...input}, windows: Record<string, unknown> = {};
   for (const key of WINDOW_KEYS) if (key in options) { windows[key] = options[key]; delete options[key]; }
-  return [options as TemporalDenoiserOptions, Object.keys(windows).length ? windows as TemporalWindowOverrides : undefined];
+  return [options as OfflineTemporalDenoiserOptions, Object.keys(windows).length ? windows as TemporalWindowOverrides : undefined];
 }
 
 export function normalizeWithWindows(input: TemporalTestOptions = {}) {

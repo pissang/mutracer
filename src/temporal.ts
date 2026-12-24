@@ -16,13 +16,20 @@ import type {BufferFilter} from './renderer/oidnBufferFilter.js';
 import {historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './temporal/schedule.js';
 import {TemporalReplay} from './temporal/replay.js';
 import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporalFrame, type TemporalFrameMetadata} from './temporal/invalidation.js';
-import {normalizeTemporalOptions, type NormalizedTemporalOptions, type TemporalWindowOverrides} from './temporal/options.js';
+import {normalizeTemporalOptions, type NormalizedTemporalOptions, type TemporalWindowOverrides, type OfflineTemporalDenoiserOptions, type TemporalDenoiserOptions, type TemporalMode} from './temporal/options.js';
+import {InteractiveTemporalDenoiser} from './temporal/interactive.js';
+import type {InteractiveTemporalFrameOptions} from './temporal/interactiveModel.js';
 import {autoReflectionMotion} from './temporal/reflectionAuto.js';
 import {isOutOfMemory, nextTemporalMemoryPlan, planTemporalMemory, repacksPresentationInputs, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './temporal/memoryPlan.js';
-export type {OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
-import {TemporalFrame} from './temporal/frame.js';
+export type {InteractiveTemporalDenoiserOptions, OfflineTemporalDenoiserOptions, TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalHistoryRadius, TemporalMode, TemporalSpatialDenoiser} from './temporal/options.js';
+import {TemporalFrame as OfflineTemporalFrame} from './temporal/frame.js';
+import type {InteractiveTemporalFrame} from './temporal/interactiveFrame.js';
 // Frames come only from denoise(), drain() and flush(); export the type so callers cannot construct one.
-export type {TemporalFrame, TemporalPixelKind} from './temporal/frame.js';
+export type {TemporalPixelKind} from './temporal/frame.js';
+export type {OfflineTemporalFrame, InteractiveTemporalFrame};
+/** A borrowed result from either temporal mode. */
+export type TemporalFrame = OfflineTemporalFrame | InteractiveTemporalFrame;
+export type {InteractiveTemporalFrameOptions, InteractiveTemporalModel, TemporalModelGuide, TemporalModelInputs, TemporalUpscale} from './temporal/interactiveModel.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
 import {motionCoverageWGSL} from './renderer/temporalComposeShader.js';
@@ -33,19 +40,22 @@ export interface TemporalPlan extends TemporalMemoryPlan {
   readonly reduced?: boolean;
 }
 
-/** GPU temporal history, spatial denoising and stabilisation for animation renders. */
+/** WebGPU temporal denoising for offline animation or zero-lookahead OIDN 3 rendering. */
 export class TemporalDenoiser {
-  /** Number of pushes before an output can become drainable. A budget-reduced value becomes active after the first push. */
-  get latency() { return temporalLatency(this.activeOptions); }
+  /** Offline pushes before output can become drainable, or zero in interactive mode. A budget-reduced offline value becomes active after the first push. */
+  get latency() { return this.interactive ? 0 : temporalLatency(this.activeOptions); }
+  /** Active mode. Default offline. */
+  readonly mode: TemporalMode;
+  private readonly interactive?: InteractiveTemporalDenoiser;
   // Detail-retention experiments require bounded display codes.
   private get stabilizeHDR() {
     const {denoiser, highFrequencyRetention} = this.activeOptions;
     return !!this.stability && !highFrequencyRetention && denoiser?.type === 'oidn' && denoiser.hdr !== false;
   }
-  private options: NormalizedTemporalOptions;
-  private readonly requested: import('./temporal/options.js').TemporalDenoiserOptions;
-  private activeOptions: NormalizedTemporalOptions;
-  /** Effective allocation after budgeting; undefined until the first push. */
+  private options!: NormalizedTemporalOptions;
+  private readonly requested!: OfflineTemporalDenoiserOptions;
+  private activeOptions!: NormalizedTemporalOptions;
+  /** Offline effective allocation after budgeting; undefined until the first push or in interactive mode. */
   get plan(): TemporalPlan | undefined { return this._plan; }
   private _plan?: TemporalPlan;
   private engine: Engine;
@@ -63,7 +73,7 @@ export class TemporalDenoiser {
   private stability?: TemporalStabilityGPU;
   private meshCapacity = 0;
   private nextOutput = 0;
-  private finished: TemporalFrame[] = [];
+  private finished: OfflineTemporalFrame[] = [];
   /** Set by dispose(): new work is rejected at once. */
   private disposed = false;
   private readonly lifetime = new AbortController();
@@ -82,7 +92,7 @@ export class TemporalDenoiser {
   private accumulated = new Map<number, GPUBuffer>();
   private spatialOutputs = new Map<number, GPUBuffer>();
   private epoch = 0;
-  private info: FrameHistory;
+  private info!: FrameHistory;
   /** @internal Diagnostics for temporal history and cut tests. */
   get _frameHistory(): Pick<FrameHistory, 'size' | 'epoch'> { return this.info; }
   private materialRevisionFrames = new Map<number,Map<number,number>>();
@@ -93,11 +103,17 @@ export class TemporalDenoiser {
   private motionCoverageCounts?: GPUBuffer;
   private presentationInputs = new Map<number, PresentationInputs>();
   private sampleTileSize?: number;
-  private pendingAdaptive?: TemporalFrame;
+  private pendingAdaptive?: OfflineTemporalFrame;
   private observeShort?: (index: number, image: GPUBuffer) => void;
 
-  constructor(engine: Engine, options: import('./temporal/options.js').TemporalDenoiserOptions = {}) {
+  constructor(engine: Engine, options: TemporalDenoiserOptions = {}) {
     this.engine = engine;
+    if (!options || typeof options !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
+    this.mode = options.mode ?? 'offline';
+    if (options.mode === 'interactive') {
+      this.interactive = new InteractiveTemporalDenoiser(engine, options);
+      return;
+    }
     this.requested = options;
     this.options = normalizeTemporalOptions(options);
     this.activeOptions = this.options;
@@ -107,6 +123,7 @@ export class TemporalDenoiser {
   /** @internal Sets explicit offline windows for tests and experiments, before attaching. */
   _setWindows(windows: TemporalWindowOverrides,
     observe?: {short?: (index: number, image: GPUBuffer) => void}) {
+    this.assertOffline();
     this.assertAlive();
     if (this.attached || this.history) throw new Error('Set temporal windows before attaching.');
     this.options = this.activeOptions = normalizeTemporalOptions(this.requested, windows);
@@ -115,6 +132,7 @@ export class TemporalDenoiser {
 
   /** @internal Enables sample-count weighting for WebGPU offline capture. */
   _configureOfflineSampling({tileSize}: {tileSize: number}) {
+    this.assertOffline();
     this.assertAlive();
     if (this.attached || this.history ||
       this.options.accumulateGuides || this.options.memoryBudget !== undefined ||
@@ -124,8 +142,9 @@ export class TemporalDenoiser {
     this.sampleTileSize = tileSize;
   }
 
-  /** Attaches hidden capture AOVs to one render and returns a detach function. */
+  /** Attaches hidden capture AOVs to one render on the same engine and returns a detach function. Interactive mode requires a full frame without a spatial denoiser. */
   attach(render: Render) {
+    if (this.interactive) return this.interactive.attach(render);
     this.assertAlive();
     if (render.engine !== this.engine) throw new Error('Temporal denoiser and render must use the same engine.');
     if (this.attached && this.attached !== render) throw new Error('A temporal denoiser can attach to only one render at a time.');
@@ -148,11 +167,34 @@ export class TemporalDenoiser {
     return this.detachRender;
   }
 
+  /** Interactive mode. Optionally prepares the model and buffers for an attached render without advancing history. */
+  async prepare(render: Render, options: InteractiveTemporalFrameOptions = {}) {
+    return this.requireInteractive().prepare(render, options);
+  }
+
+  /** Interactive mode. Filters a completed convergence. The result is borrowed until the next scene or camera commit, convergence, denoise call, size change, detach or disposal. Default output scale 1. */
+  async denoise(render: Render, options: InteractiveTemporalFrameOptions = {}) {
+    return this.requireInteractive().denoise(render, options);
+  }
+
+  /** Interactive mode. Clears temporal history before the next frame, keeping prepared model resources. */
+  reset() { this.requireInteractive().reset(); }
+
+  private requireInteractive() {
+    if (!this.interactive) throw new Error('This operation requires interactive temporal mode.');
+    return this.interactive;
+  }
+
+  private assertOffline() {
+    if (this.interactive) throw new Error('This operation requires offline temporal mode.');
+  }
+
   /**
    * Captures the current accumulation from a completed Render.converge() call.
    * Resolves after its GPU capture has been submitted.
    */
   async push(render: Render) {
+    this.assertOffline();
     const end = this.beginOperation('push');
     try { await this.pushLocked(render); } finally { end(); }
   }
@@ -252,7 +294,8 @@ export class TemporalDenoiser {
   }
 
   /** Yields every currently finished frame in order. */
-  async *drain(): AsyncGenerator<TemporalFrame, void, undefined> {
+  async *drain(): AsyncGenerator<OfflineTemporalFrame, void, undefined> {
+    this.assertOffline();
     this.assertAlive();
     while (this.finished.length) {
       const frame = this.finished.shift()!;
@@ -261,7 +304,8 @@ export class TemporalDenoiser {
   }
 
   /** Finishes the shot with truncated future windows, yields it, then resets history. */
-  async *flush(): AsyncGenerator<TemporalFrame, void, undefined> {
+  async *flush(): AsyncGenerator<OfflineTemporalFrame, void, undefined> {
+    this.assertOffline();
     const end = this.beginOperation('flush');
     const operation = this.operation!;
     operation.running = false;
@@ -280,8 +324,8 @@ export class TemporalDenoiser {
     } finally { end(); }
   }
 
-  /** Marks a history boundary before the next push. Pending output remains drainable. */
-  cut() { this.assertAlive(); this.epoch++; }
+  /** Marks a history boundary before the next frame. Offline pending output remains drainable. Interactive mode clears its history and keeps the model prepared. */
+  cut() { if (this.interactive) return this.interactive.reset(); this.assertAlive(); this.epoch++; }
 
   /**
    * Rejects new work at once and releases the GPU history, the spatial denoiser and every frame the denoiser still
@@ -289,6 +333,7 @@ export class TemporalDenoiser {
    * and the release completes when it settles. Safe at any time and to repeat.
    */
   dispose() {
+    if (this.interactive) return this.interactive.dispose();
     this.disposed = true;
     this.lifetime.abort(new Error('Temporal denoiser is disposed.'));
     this.settle();
@@ -584,7 +629,7 @@ export class TemporalDenoiser {
         : this.packer!.repackedSource(this.accumulated.get(i)!, this.history!.guides, this.history!.guideSlot(i), samples, settings);
       if (this.info.get(i).auto && (this.stabilizeHDR || !this.oidn)) await this.info.meter(i, device, denoised, this.history!);
       if (this.stabilizeHDR) this.packer!.composeStabilized(this.replay.target, source, denoised, !!flatBackground);
-      const frame = new TemporalFrame(device, this.replay.target, index, this.history!.width, this.history!.height, {
+      const frame = new OfflineTemporalFrame(device, this.replay.target, index, this.history!.width, this.history!.height, {
         denoised,
         accumulated: this.accumulated.get(i)!
       }, source, this.activeOptions.denoiser?.type === 'oidn',

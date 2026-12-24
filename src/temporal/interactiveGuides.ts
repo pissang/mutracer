@@ -1,0 +1,64 @@
+import {aovResolveRecordTypes} from '../renderer/wgsl/aovResolve.wgsl.js';
+
+export const GUIDE_GROUP_SIZE = 8;
+export const VIEWPORT_IMAGES = [
+  ['diffuse albedo', 3], ['specular albedo', 3], ['normal', 3], ['roughness', 1],
+  ['depth', 1], ['motion', 3]
+] as const;
+
+// The primary records are bottom-up. The resolved color and OIDN inputs are top-down.
+// Use packed scalar arrays since WGSL arrays of vec3 have a four-component stride.
+export const interactiveGuides = /* wgsl */ `
+${aovResolveRecordTypes}
+@group(0) @binding(0) var<storage, read> center: array<AovResolvedCenter>;
+@group(0) @binding(1) var<storage, read> accumulation: array<AovResolvedAccumulation>;
+@group(0) @binding(2) var<storage, read_write> diffuse: array<f32>;
+@group(0) @binding(3) var<storage, read_write> specular: array<f32>;
+@group(0) @binding(4) var<storage, read_write> normal: array<f32>;
+@group(0) @binding(5) var<storage, read_write> roughness: array<f32>;
+@group(0) @binding(6) var<storage, read_write> depth: array<f32>;
+@group(0) @binding(7) var<storage, read_write> motion: array<f32>;
+struct Params { size: vec2u, jitterCorrection: vec2f, flatBackground: u32 }
+@group(0) @binding(8) var<uniform> params: Params;
+@group(0) @binding(9) var rawColor: texture_2d<f32>;
+@group(0) @binding(10) var rawAlbedo: texture_2d<f32>;
+@group(0) @binding(11) var coveredColor: texture_storage_2d<rgba32float, write>;
+
+@compute @workgroup_size(${GUIDE_GROUP_SIZE}, ${GUIDE_GROUP_SIZE})
+fn main(@builtin(global_invocation_id) id: vec3u) {
+  let size = params.size;
+  if (any(id.xy >= size)) { return; }
+  let i = id.x + id.y * size.x;
+  let source = id.x + (size.y - 1u - id.y) * size.x;
+  let surface = bitcast<vec4f>(center[source + size.x * size.y].identity);
+  let pixel = accumulation[source];
+  let m = center[source].motion;
+  // An absent previous point projects to zero depth without injecting a false velocity.
+  let invalidMotion = vec3f(0.0, 0.0, -select(surface.w, 3.402823466e38, surface.w <= 0.0));
+  let delta = select(invalidMotion, vec3f(m.xy + params.jitterCorrection, m.w - surface.w), m.w > 0.);
+  let d = saturate(pixel.diffuse.rgb / max(pixel.diffuse.w, 1.));
+  let s = saturate(pixel.specular.rgb / max(pixel.specular.w, 1.));
+  for (var c = 0u; c < 3u; c++) {
+    diffuse[i * 3u + c] = d[c];
+    specular[i * 3u + c] = s[c];
+    normal[i * 3u + c] = surface[c];
+    motion[i * 3u + c] = delta[c];
+  }
+  roughness[i] = saturate(pixel.geometry.y / max(pixel.position.w, 1.));
+  depth[i] = surface.w;
+  if (params.flatBackground != 0u) {
+    let uv = vec2i(id.xy);
+    let color = textureLoad(rawColor, uv, 0);
+    textureStore(coveredColor, uv, vec4f(color.rgb, textureLoad(rawAlbedo, uv, 0).a));
+  }
+}`;
+
+export type Jitter = readonly [number, number];
+
+export function oidnJitter(current: Jitter, previous?: Jitter) {
+  // OIDN takes the projected image shift in top-down pixels. MuTracer stores the bottom-up ray offset.
+  const jitter: Jitter = [-current[0], current[1]];
+  // Remove the previous-minus-current image shift already included by the AOV reprojection.
+  const correction: Jitter = previous ? [jitter[0] - previous[0], jitter[1] - previous[1]] : [0, 0];
+  return {jitter, correction};
+}

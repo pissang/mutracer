@@ -1,5 +1,7 @@
 import { Render, type Engine } from '@meimu/mutracer';
-import { Oidn3Preview } from './oidn3Preview';
+import { TemporalDenoiser } from '@meimu/mutracer/temporal';
+
+const WEIGHTS = 'https://media.githubusercontent.com/media/RenderKit/oidn-weights/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza';
 import type { GpuFrameStage } from './frameGpuTimer';
 
 export interface TemporalPreviewConfig {
@@ -44,7 +46,7 @@ function sameShot(a: HistoryShot, b: HistoryShot) {
  */
 export class TemporalPreview {
   private readonly render: Render;
-  private temporal?: Oidn3Preview;
+  private temporal?: TemporalDenoiser;
   /** The live history's shot; undefined once it is reset. */
   private shot?: HistoryShot;
   private frame = 0;
@@ -86,9 +88,12 @@ export class TemporalPreview {
       return;
     }
     if (!this.temporal) {
-      this.temporal = new Oidn3Preview();
+      this.temporal = new TemporalDenoiser(this.engine, {mode: 'interactive', model: async device => {
+        const {loadTemporalDenoiser} = await import('./oidn3Runtime');
+        return loadTemporalDenoiser(WEIGHTS, {device, priority: 'throughput'});
+      }});
       this.temporal.attach(this.render);
-    }
+    } else this.temporal.reset();
     this.shot = shot;
     this.compiled = '';
     this.render.resolutionScale = config.resolutionScale;
@@ -98,7 +103,7 @@ export class TemporalPreview {
     this.apply(config);
     this.cutPending = false;
     this.current = 'preparing';
-    return this.temporal.prepare(this.render).catch((error: unknown) => {
+    return this.temporal.prepare(this.render, {upscale: {width, height}}).catch((error: unknown) => {
       if (this.shot === shot) {
         this.fail(shot);
         throw error;
@@ -128,11 +133,12 @@ export class TemporalPreview {
       let shown = false;
       if (this.live(shot) && !this.cutPending && canPresent?.() !== false) {
         stage?.('temporal');
-        if (stage) temporal._onSpatialStage = stage;
-        const install = await temporal.denoise(render);
+        stage?.('denoise');
+        const {width, height} = shot!;
+        const frame = await temporal.denoise(render, {upscale: {width, height}});
         if (!this.cutPending && this.live(shot) && canPresent?.() !== false) {
           stage?.('present');
-          if (this.engine.display.present(install())) {
+          if (this.engine.display.present(frame)) {
             shown = true;
             this.onPresented?.();
           }
@@ -150,7 +156,6 @@ export class TemporalPreview {
       this.fail(shot!);
       throw error;
     } finally {
-      if (stage) temporal._onSpatialStage = undefined;
       this.settle(shot);
     }
   }

@@ -1,7 +1,8 @@
 import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
+import type {InteractiveTemporalModel} from './interactiveModel.js';
 import {DEFAULT_TEMPORAL_STRENGTH, strengthSettings} from './strength.js';
 
-export type TemporalMode = 'offline';
+export type TemporalMode = 'offline' | 'interactive';
 export type TemporalHistoryRadius = number | Readonly<{min: number; max: number}>;
 
 export type TemporalSpatialDenoiser = Omit<OIDNDenoiserOptions, 'schedule'> |
@@ -57,11 +58,31 @@ export interface TemporalWindowOverrides {
   accumulateGuides?: boolean;
 }
 
-export type TemporalDenoiserOptions = OfflineTemporalDenoiserOptions;
+/** Past-only OIDN 3 Temporal reconstruction, with no future-frame latency. */
+export interface InteractiveTemporalDenoiserOptions {
+  mode: 'interactive';
+  /** Existing model on the engine's device (MuTracer creates and owns a separate history), or a loader returning a model owned by MuTracer. Required. */
+  model: InteractiveTemporalModel | ((device: GPUDevice) => InteractiveTemporalModel | Promise<InteractiveTemporalModel>);
+  /** Automatic scene, lighting and frame-gap cuts, or explicit cuts and frame gaps only. Default 'auto'. */
+  historyInvalidation?: 'auto' | 'manual';
+}
+
+export type TemporalDenoiserOptions = (OfflineTemporalDenoiserOptions & {model?: never}) | InteractiveTemporalDenoiserOptions;
+
+export function normalizeInteractiveOptions(options: InteractiveTemporalDenoiserOptions): Readonly<Required<InteractiveTemporalDenoiserOptions>> {
+  const keys = new Set(['mode', 'model', 'historyInvalidation']);
+  for (const key of Object.keys(options)) if (!keys.has(key)) throw new Error(`Unknown interactive temporal denoiser option ${key}.`);
+  if (!options.model || (typeof options.model !== 'function' && typeof options.model.createInstance !== 'function')) {
+    throw new TypeError('Interactive temporal denoising requires an OIDN 3 Temporal model or loader.');
+  }
+  const historyInvalidation = options.historyInvalidation ?? 'auto';
+  if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
+  return Object.freeze({...options, historyInvalidation});
+}
 
 export interface NormalizedTemporalOptions {
   readonly highFrequencyRetention?: 'baseline' | 'fixed' | 'adaptive';
-  readonly mode: TemporalMode;
+  readonly mode: 'offline';
   readonly historyRadius: Readonly<{min: number; max: number}>;
   readonly postRadius: number;
   readonly stabilizeSparkle: boolean;
@@ -89,7 +110,7 @@ const OFFLINE_KEYS = new Set(['mode', 'denoiser', 'historyInvalidation', 'memory
 const WINDOW_KEYS = new Set(['highFrequencyRetention', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides']);
 
 /** @internal Resolves public options and test window overrides into one internal form. */
-export function normalizeTemporalOptions(options: TemporalDenoiserOptions = {}, windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
+export function normalizeTemporalOptions(options: OfflineTemporalDenoiserOptions = {}, windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
   if (!options || typeof options !== 'object') throw new TypeError('Temporal denoiser options must be an object.');
   const mode = options.mode ?? 'offline';
   if (mode !== 'offline') throw new Error("Temporal denoising requires offline mode.");
