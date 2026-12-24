@@ -9,6 +9,9 @@ const OVER_BUDGET_MS = PREVIEW_TARGET_FRAME_MS * 1.05;
 const FIT_MS = PREVIEW_TARGET_FRAME_MS * .94;
 const UPSHIFT_MS = PREVIEW_TARGET_FRAME_MS * .85;
 const RECOVERY_MS = PREVIEW_TARGET_FRAME_MS * .75;
+const MIN_GROWTH_COST_FACTOR = .25;
+const PLATEAU_FIXED_MS = PREVIEW_TARGET_FRAME_MS * .75;
+const PLATEAU_PROBE_MARGIN = .1;
 const SETTLE_FRAMES = 2;
 const WINDOW_FRAMES = 7;
 const TRIAL_WINDOWS = 2;
@@ -26,6 +29,7 @@ interface Measurement {
   trace: number;
   reconstruction: number;
   fixed: number;
+  staged: boolean;
 }
 
 type FrameSample = Omit<Measurement, 'fixed'>;
@@ -38,7 +42,10 @@ interface SlowResolution {
 interface Trial {
   from: PreviewResolution;
   beforeMs: number;
+  predictedMs: number;
   direction: 'lower' | 'higher';
+  staged: boolean;
+  plateauLimit?: number;
 }
 
 /** A larger reconstructed image and more rays both contribute to image quality. */
@@ -66,17 +73,20 @@ function measure(frame: number, gpu?: GpuFrameTiming): FrameSample {
   // The fenced frame time still lets both resolutions adapt without timestamps.
   const traceMs = trace ?? frame * .5;
   const reconstructionMs = reconstruction ?? frame * .5;
-  return {frame, trace: traceMs, reconstruction: reconstructionMs};
+  return {frame, trace: traceMs, reconstruction: reconstructionMs, staged: trace !== undefined};
 }
 
 function settledMeasurement(samples: FrameSample[]): Measurement {
   const frame = median(samples.map(sample => sample.frame));
-  const trace = median(samples.map(sample => sample.trace));
-  const reconstruction = median(samples.map(sample => sample.reconstruction));
-  return {frame, trace, reconstruction, fixed: Math.max(0, frame - trace - reconstruction)};
+  const measured = samples.filter(sample => sample.staged);
+  const staged = measured.length > samples.length / 2;
+  const trace = staged ? median(measured.map(sample => sample.trace)) : frame * .5;
+  const reconstruction = staged ? median(measured.map(sample => sample.reconstruction)) : frame * .5;
+  return {frame, trace, reconstruction, fixed: Math.max(0, frame - trace - reconstruction), staged};
 }
 
 const hasGain = (before: number, after: number) => before - after >= Math.max(MIN_GAIN_MS, before * MIN_GAIN_RATIO);
+const workloadChanged = (before: number, after: number) => Math.abs(after - before) >= Math.max(MIN_GAIN_MS, before * WORKLOAD_CHANGE_RATIO);
 
 export class TemporalPreviewResolution {
   private viewport?: Extent;
@@ -91,10 +101,14 @@ export class TemporalPreviewResolution {
   private trial?: Trial;
   /** Resolutions observed over budget during this workload; dominated pairs are also ineligible for upshifts. */
   private tooSlow: SlowResolution[] = [];
-  private lowerBlocked = false;
+  private blockedInput = false;
+  private blockedOutput = false;
+  private recoveryBlocked = false;
+  private growthCostFactor = 1;
+  private plateauBaseline?: number;
   private anchor?: Measurement;
   private changed = 0;
-  private workloadChange?: 'faster' | 'heavier';
+  private workloadChange?: 'faster' | 'lighter' | 'input' | 'output' | 'both';
   private faster = 0;
   private slower = 0;
   private slowBaseline?: number;
@@ -135,7 +149,9 @@ export class TemporalPreviewResolution {
   resetMeasurements() {
     this.trial = undefined;
     this.tooSlow = [];
-    this.lowerBlocked = false;
+    this.blockedInput = this.blockedOutput = this.recoveryBlocked = false;
+    this.growthCostFactor = 1;
+    this.plateauBaseline = undefined;
     this.beginSize();
   }
 
@@ -156,7 +172,15 @@ export class TemporalPreviewResolution {
     if (this.warmup > 0) { this.warmup--; return; }
     this.samples.push(measure(frameMs, gpu));
     const required = this.trial ? WINDOW_FRAMES * TRIAL_WINDOWS : WINDOW_FRAMES;
-    if (this.samples.length < required) return;
+    if (this.samples.length < required) {
+      // An obviously unsuitable higher tier need not remain on screen for the
+      // full trial. Still wait for a whole settled window before rejecting it.
+      if (this.trial?.direction === 'higher' && this.samples.length === WINDOW_FRAMES &&
+          settledMeasurement(this.samples).frame > Math.max(PREVIEW_TARGET_FRAME_MS * 1.5, (this.trial.plateauLimit ?? 0) * 1.2)) {
+        this.rejectTrial(this.trial, current);
+      }
+      return;
+    }
     const timing = settledMeasurement(this.samples);
     this.samples.length = 0;
     if (this.trial) {
@@ -171,31 +195,49 @@ export class TemporalPreviewResolution {
     const predicted = (pair: PreviewResolution) => timing.trace * pixels(pair.input) / pixels(current.input) +
       timing.reconstruction * pixels(pair.output) / pixels(current.output) + timing.fixed;
     const slow = timing.frame > OVER_BUDGET_MS;
+    if (timing.frame <= PREVIEW_TARGET_FRAME_MS) this.plateauBaseline = undefined;
     this.slower = slow ? this.slower + 1 : 0;
     this.slowBaseline = slow ? Math.min(this.slowBaseline ?? timing.frame, timing.frame) : undefined;
     // Several slow windows distinguish a lasting budget miss from ordinary frame pacing variation.
-    if (slow && (this.slower >= DOWNSHIFT_WINDOWS || timing.frame > PREVIEW_TARGET_FRAME_MS * 1.5) && !this.lowerBlocked) {
-      const smaller = this.candidates.filter(pair => noLarger(pair, current) && !sameResolution(pair, current));
+    if (slow && (this.slower >= DOWNSHIFT_WINDOWS || timing.frame > PREVIEW_TARGET_FRAME_MS * 1.5) && !(this.blockedInput && this.blockedOutput)) {
+      const smaller = this.candidates.filter(pair => noLarger(pair, current) && !sameResolution(pair, current) &&
+        (!this.blockedInput || sameExtent(pair.input, current.input)) && (!this.blockedOutput || sameExtent(pair.output, current.output)));
       // Fixed costs cannot be removed by changing resolution. When fitting the budget is
       // impossible, probe a meaningful reduction of adjustable work and verify the gain.
-      const reducedWork = timing.fixed + (timing.trace + timing.reconstruction) * UNFIT_WORK_FACTOR;
+      const adjustable = (this.blockedInput ? 0 : timing.trace) + (this.blockedOutput ? 0 : timing.reconstruction);
+      const reducedWork = timing.frame - adjustable * (1 - UNFIT_WORK_FACTOR);
       const next = smaller.find(pair => predicted(pair) <= FIT_MS) ?? smaller.find(pair => predicted(pair) <= reducedWork);
       if (next && hasGain(timing.frame, predicted(next))) {
         this.markSlow(current);
-        this.startTrial(next, this.slowBaseline!, 'lower');
+        this.startTrial(next, this.slowBaseline!, predicted(next), 'lower', timing.staged);
         return;
       }
     }
-    const next = timing.frame <= UPSHIFT_MS ? this.candidates.find(pair => noLarger(current, pair) &&
-      !sameResolution(pair, current) && predicted(pair) <= FIT_MS &&
-      !this.tooSlow.some(slow => noLarger(slow.pair, pair) && (slow.failedProbe || predicted(pair) > RECOVERY_MS))) : undefined;
+    const larger = this.candidates.filter(pair => noLarger(current, pair) && !sameResolution(pair, current) &&
+      !this.tooSlow.some(slow => slow.failedProbe && noLarger(slow.pair, pair)));
+    const higher = timing.frame <= UPSHIFT_MS ? larger.find(pair => predicted(pair) <= FIT_MS &&
+      !this.tooSlow.some(slow => noLarger(slow.pair, pair) && predicted(pair) > RECOVERY_MS)) : undefined;
+    // If a fixed-cost bottleneck leaves the target out of reach and no useful downshift
+    // remains, recover quality without worsening the best settled frame time. Keep the
+    // same baseline through several successful probes so tolerated losses cannot accumulate.
+    const plateau = slow && this.slower >= DOWNSHIFT_WINDOWS &&
+      ((this.blockedInput && this.blockedOutput) || (timing.staged && timing.fixed >= PLATEAU_FIXED_MS));
+    if (plateau) this.plateauBaseline = Math.min(this.plateauBaseline ?? timing.frame, timing.frame);
+    const plateauLimit = plateau ? this.plateauBaseline! + MIN_GAIN_MS : undefined;
+    const probeBudget = plateau ? this.plateauBaseline! * (1 + PLATEAU_PROBE_MARGIN) : Math.max(OVER_BUDGET_MS, timing.frame + MIN_GAIN_MS);
+    // A downshift may coincide with a transient load disappearing. Permit a recovery
+    // probe toward a known tier even when the one-size pixel model is too pessimistic.
+    const recovery = !higher && this.tooSlow.length && !this.recoveryBlocked && (timing.frame <= OVER_BUDGET_MS || plateau) ?
+      larger.find(pair => this.tooSlow.some(slow => noLarger(pair, slow.pair)) &&
+        timing.frame + (predicted(pair) - timing.frame) * this.growthCostFactor <= probeBudget) : undefined;
+    const next = higher ?? recovery;
     this.faster = next ? (next === this.higherCandidate ? this.faster + 1 : 1) : 0;
     this.higherCandidate = next;
-    if (next && this.faster >= UPSHIFT_WINDOWS) this.startTrial(next, timing.frame, 'higher');
+    if (next && this.faster >= UPSHIFT_WINDOWS) this.startTrial(next, timing.frame, predicted(next), 'higher', timing.staged, recovery ? plateauLimit : undefined);
   }
 
-  private startTrial(next: PreviewResolution, beforeMs: number, direction: Trial['direction']) {
-    this.trial = {from: this.current!, beforeMs, direction};
+  private startTrial(next: PreviewResolution, beforeMs: number, predictedMs: number, direction: Trial['direction'], staged: boolean, plateauLimit?: number) {
+    this.trial = {from: this.current!, beforeMs, predictedMs, direction, staged, plateauLimit};
     this.current = next;
     this.beginSize();
   }
@@ -206,10 +248,24 @@ export class TemporalPreviewResolution {
     // upshift must fit the budget. Roll back once and remember the failed direction.
     const accepted = trial.direction === 'lower' ? hasGain(trial.beforeMs, timing.frame) ||
       (timing.frame <= PREVIEW_TARGET_FRAME_MS && trial.beforeMs - timing.frame >= MIN_GAIN_MS) :
-      timing.frame <= PREVIEW_TARGET_FRAME_MS;
+      timing.frame <= (trial.plateauLimit ?? Math.max(PREVIEW_TARGET_FRAME_MS, Math.min(trial.beforeMs, OVER_BUDGET_MS)));
     if (accepted) {
       this.anchor = timing;
-      if (trial.direction === 'higher') this.lowerBlocked = false;
+      if (trial.direction === 'higher') {
+        // The preceding smaller tier offered no meaningful speed advantage in a
+        // fixed-cost plateau. It must not be selected again for this workload.
+        this.blockedInput = this.blockedOutput = trial.plateauLimit !== undefined;
+        // Learn the marginal cost of a real quality increase. A fixed-cost bottleneck
+        // can make the one-size pixel model pessimistic, so use the measured slope for
+        // a bounded recovery toward a previously visited tier. Every probe is still verified.
+        const predictedIncrease = trial.predictedMs - trial.beforeMs;
+        if (predictedIncrease >= MIN_GAIN_MS) this.growthCostFactor = Math.max(MIN_GROWTH_COST_FACTOR,
+          Math.min(1, (timing.frame - trial.beforeMs) / predictedIncrease));
+      } else {
+        this.growthCostFactor = 1;
+        this.plateauBaseline = undefined;
+      }
+      this.recoveryBlocked = false;
       return;
     }
     this.rejectTrial(trial, current);
@@ -218,14 +274,24 @@ export class TemporalPreviewResolution {
   /** A preparation or frame failure also rejects the trial, restoring its last measured size. */
   rejectPendingTrial() {
     if (!this.trial || !this.current) return false;
-    this.rejectTrial(this.trial, this.current);
+    this.rejectTrial(this.trial, this.current, true);
     return true;
   }
 
-  private rejectTrial(trial: Trial, current: PreviewResolution) {
+  private rejectTrial(trial: Trial, current: PreviewResolution, failedFrame = false) {
     this.trial = undefined;
-    if (trial.direction === 'lower') this.lowerBlocked = true;
-    else this.markSlow(current, true);
+    if (trial.direction === 'lower') {
+      // A failed single-axis performance probe gives evidence about that axis only.
+      // With no stage timing, or after a rendering failure, do not blindly probe again.
+      this.blockedInput ||= !trial.staged || failedFrame || !sameExtent(current.input, trial.from.input);
+      this.blockedOutput ||= !trial.staged || failedFrame || !sameExtent(current.output, trial.from.output);
+      if (failedFrame) this.recoveryBlocked = true;
+      else if (this.blockedInput && this.blockedOutput) this.growthCostFactor = MIN_GROWTH_COST_FACTOR;
+    } else {
+      this.markSlow(current, true);
+      this.recoveryBlocked = true;
+      this.growthCostFactor = 1;
+    }
     this.current = trial.from;
     this.beginSize();
   }
@@ -239,18 +305,34 @@ export class TemporalPreviewResolution {
 
   private observeWorkload(timing: Measurement) {
     const anchor = this.anchor ??= timing;
+    const faster = timing.frame < anchor.frame && workloadChanged(anchor.frame, timing.frame);
+    // A change in either stage matters, even if the other stage offsets it and
+    // the sum stays unchanged. Without timestamps both estimates move together.
+    const comparableStages = timing.staged === anchor.staged;
+    const inputHeavier = comparableStages && timing.trace > anchor.trace && workloadChanged(anchor.trace, timing.trace);
+    const outputHeavier = comparableStages && timing.reconstruction > anchor.reconstruction && workloadChanged(anchor.reconstruction, timing.reconstruction);
     const adjustable = timing.trace + timing.reconstruction;
     const previousAdjustable = anchor.trace + anchor.reconstruction;
-    const faster = timing.frame < anchor.frame * (1 - WORKLOAD_CHANGE_RATIO);
-    const heavier = adjustable > previousAdjustable * (1 + WORKLOAD_CHANGE_RATIO);
+    const lighter = comparableStages && timing.staged && timing.frame <= OVER_BUDGET_MS &&
+      adjustable < previousAdjustable && workloadChanged(previousAdjustable, adjustable);
     // Learn again only after several settled windows show a genuine workload change
     // at the same resolution, rather than retrying rejected tiers on timing jitter.
-    const change = faster ? 'faster' : heavier ? 'heavier' : undefined;
+    const change = faster ? 'faster' : lighter ? 'lighter' : inputHeavier && outputHeavier ? 'both' :
+      inputHeavier ? 'input' : outputHeavier ? 'output' : undefined;
     this.changed = change ? (change === this.workloadChange ? this.changed + 1 : 1) : 0;
     this.workloadChange = change;
     if (this.changed < WORKLOAD_CHANGE_WINDOWS) return;
-    if (faster) this.tooSlow = [];
-    if (heavier) this.lowerBlocked = false;
+    if (faster) { this.tooSlow = []; this.recoveryBlocked = false; }
+    else if (lighter) {
+      // Frame pacing may remain fixed while GPU work falls. Re-open only the bounded
+      // recovery search toward the previously visited tiers in this case.
+      for (const slow of this.tooSlow) slow.failedProbe = false;
+      this.recoveryBlocked = false;
+    }
+    this.growthCostFactor = 1;
+    this.plateauBaseline = undefined;
+    if (inputHeavier) this.blockedInput = false;
+    if (outputHeavier) this.blockedOutput = false;
     this.anchor = timing;
     this.changed = this.slower = this.faster = 0;
     this.slowBaseline = this.higherCandidate = undefined;

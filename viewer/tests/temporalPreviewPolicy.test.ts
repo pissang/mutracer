@@ -101,6 +101,131 @@ it('does not keep revisiting a high tier that became too slow after an accepted 
   expect(simulate(resolution, 500, pair => pair.input.width === 16 ? 15 : 105)).toEqual(new Set([initial]));
 });
 
+it('recovers previously visited quality when temporary load vanishes during a downshift', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  frames(resolution, 9, 140, {totalMs: 106, denoiseMs: 65, presentMs: 1});
+  expect(resolution.resolution).not.toBe(initial);
+  // The earlier load has disappeared. The real stage costs now have substantial
+  // fixed components, so linear pixel estimates overstate the cost of recovery.
+  const sizes = new Set<PreviewResolution>();
+  for (let i = 0; i < 220; i++) {
+    sizes.add(resolution.resolution!);
+    resolution.record(58, {totalMs: 29, denoiseMs: 16, presentMs: 1});
+  }
+  expect(resolution.resolution).toBe(initial);
+  expect(sizes.size).toBeLessThanOrEqual(5);
+  frames(resolution, 500, 58, {totalMs: 29, denoiseMs: 16, presentMs: 1});
+  expect(resolution.resolution).toBe(initial);
+});
+
+it('can recover quality at the edge of the frame budget without accepting a slower cadence', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  frames(resolution, 9, 140, {totalMs: 106, denoiseMs: 65, presentMs: 1});
+  const reduced = resolution.resolution!;
+  // Fixed pacing holds this tier and its higher neighbors just above the exact target.
+  frames(resolution, 400, 67, {totalMs: 13, denoiseMs: 7, presentMs: 1});
+  const recovered = resolution.resolution!;
+  expect(recovered.input.width).toBeGreaterThanOrEqual(reduced.input.width);
+  expect(recovered.output.width).toBeGreaterThan(reduced.output.width);
+  expect(recovered.output.width).toBeLessThanOrEqual(initial.output.width);
+  frames(resolution, 300, 67, {totalMs: 13, denoiseMs: 7, presentMs: 1});
+  expect(resolution.resolution).toBe(recovered);
+});
+
+it('rejects a recovery probe once when the actual workload has not become cheaper', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  frames(resolution, 9, 140, {totalMs: 106, denoiseMs: 65, presentMs: 1});
+  const reduced = resolution.resolution!;
+  frames(resolution, 16, 58, {totalMs: 29, denoiseMs: 16, presentMs: 1});
+  const visited = new Set<PreviewResolution>();
+  for (let i = 0; i < 250; i++) {
+    const pair = resolution.resolution!;
+    visited.add(pair);
+    if (pair === reduced) resolution.record(58, {totalMs: 29, denoiseMs: 16, presentMs: 1});
+    else resolution.record(115, {totalMs: 100, denoiseMs: 70, presentMs: 1});
+  }
+  expect(visited.size).toBe(2);
+  expect(resolution.resolution).toBe(reduced);
+  frames(resolution, 500, 58, {totalMs: 29, denoiseMs: 16, presentMs: 1});
+  expect(resolution.resolution).toBe(reduced);
+});
+
+it('reopens recovery when GPU work falls even though frame pacing stays fixed', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  frames(resolution, 9, 140, {totalMs: 106, denoiseMs: 65, presentMs: 1});
+  const reduced = resolution.resolution!;
+  frames(resolution, 16, 58, {totalMs: 29, denoiseMs: 16, presentMs: 1});
+  for (let i = 0; i < 150; i++) {
+    const pair = resolution.resolution!;
+    if (pair === reduced) resolution.record(58, {totalMs: 29, denoiseMs: 16, presentMs: 1});
+    else resolution.record(115, {totalMs: 100, denoiseMs: 70, presentMs: 1});
+  }
+  expect(resolution.resolution).toBe(reduced);
+  // CPU pacing is unchanged, but GPU work now costs much less at the same size.
+  frames(resolution, 250, 58, {totalMs: 13, denoiseMs: 7, presentMs: 1});
+  expect(resolution.resolution!.output.width).toBe(initial.output.width);
+  expect(resolution.resolution!.input.width).toBeGreaterThanOrEqual(initial.input.width);
+});
+
+it('recovers quality on a fixed-cost plateau even when the target remains unreachable', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  frames(resolution, 9, 140, {totalMs: 106, denoiseMs: 65, presentMs: 1});
+  expect(resolution.resolution).not.toBe(initial);
+  // The CPU or pacing overhead now pins frame time to 80 ms at every resolution.
+  frames(resolution, 500, 80, {totalMs: 21, denoiseMs: 12, presentMs: 1});
+  expect(resolution.resolution).toBe(initial);
+  frames(resolution, 500, 80, {totalMs: 21, denoiseMs: 12, presentMs: 1});
+  expect(resolution.resolution).toBe(initial);
+});
+
+it('recovers quality on an empirically demonstrated plateau without GPU timestamps', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  frames(resolution, 9, 140);
+  expect(resolution.resolution).not.toBe(initial);
+  // Frame time is fixed at 80 ms regardless of pixels. A further downshift establishes
+  // the bottleneck empirically, even when the GPU pass timing is unavailable.
+  frames(resolution, 500, 80);
+  expect(resolution.resolution).toBe(initial);
+  frames(resolution, 300, 80);
+  expect(resolution.resolution).toBe(initial);
+});
+
+it('does not accumulate small frame-time losses across plateau recovery probes', () => {
+  const resolution = setup();
+  frames(resolution, 9, 140, {totalMs: 106, denoiseMs: 65, presentMs: 1});
+  const reduced = resolution.resolution!;
+  const timing = (pair: PreviewResolution) => 80 + 6 * Math.max(0,
+    pair.input.width / reduced.input.width - 1 + pair.output.width / reduced.output.width - 1);
+  for (let i = 0; i < 600; i++) resolution.record(timing(resolution.resolution!), {totalMs: 21, denoiseMs: 12, presentMs: 1});
+  const settled = resolution.resolution!;
+  expect(timing(settled)).toBeLessThanOrEqual(84);
+  for (let i = 0; i < 500; i++) resolution.record(timing(resolution.resolution!), {totalMs: 21, denoiseMs: 12, presentMs: 1});
+  expect(resolution.resolution).toBe(settled);
+});
+
+it('allows reducing OIDN output after a trace-only reduction has no effect', () => {
+  const resolution = setup();
+  const initial = resolution.resolution!;
+  for (let i = 0; i < 400; i++) {
+    const pair = resolution.resolution!;
+    const reconstruction = 25 * pixels(pair.output) / pixels(initial.output);
+    // Tracing costs 60 ms regardless of its raster size, but reconstruction scales.
+    resolution.record(65 + reconstruction, {totalMs: 61 + reconstruction, denoiseMs: reconstruction, presentMs: 1});
+  }
+  const reduced = resolution.resolution!;
+  expect(reduced.input).toEqual(initial.input);
+  expect(reduced.output.width).toBeLessThan(initial.output.width);
+  const reconstruction = 25 * pixels(reduced.output) / pixels(initial.output);
+  frames(resolution, 200, 65 + reconstruction, {totalMs: 61 + reconstruction, denoiseMs: reconstruction, presentMs: 1});
+  expect(resolution.resolution).toBe(reduced);
+});
+
 it('reopens a blocked downshift when adjustable work materially increases', () => {
   const resolution = setup();
   const initial = resolution.resolution!;
