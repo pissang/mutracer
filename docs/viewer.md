@@ -84,9 +84,8 @@ changing the tracing or output resolution starts fresh.
 
 OIDN 3 downloads about 1.8 MB of weights on first use. The regular preview
 takes over while weights load or if OIDN 3 cannot run, for example when GPU
-memory is insufficient. Turning off Denoise also disables temporal filtering
-and shows raw preview samples on WebGPU and Native. Final renders and image
-exports use their own resolution and denoiser settings.
+memory is insufficient. Final renders and image exports use their own resolution
+and denoiser settings.
 
 After motion stops, WebGPU holds the last temporal image while the final render
 accumulates. Set **Render → Viewport → Final handoff samples** to choose how
@@ -97,11 +96,11 @@ inertia and the in-flight preview frame finish before final accumulation starts.
 Scene edits need 150 ms without changes. Opaque SDR views briefly fade into the
 final image when reduced motion is off. Previews include ground shadows when enabled.
 
-In the Native Viewer, **Interactive preview** enables the preview and
-**Max preview scale** limits its resolution. **Temporal preview** reuses previous
-frames with Final output selected. Active DLSS Ray Reconstruction takes precedence.
-Native holds the last temporal preview until the first denoised image or four
-raw samples, with the sample limit and a 350 ms timeout taken into account.
+The Native Viewer also targets 15 FPS with bundled OIDN 3 Temporal weights for
+full-frame pinhole views, reconstructing to the viewport within a 1–3× scale.
+It uses the same preview bounces and handoff controls. Active
+DLSS Ray Reconstruction takes precedence when denoising is enabled. Disabling
+Denoise uses raw preview samples on both backends.
 
 ### Radiance cache
 
@@ -201,7 +200,7 @@ Parameter names match the viewer settings and are case-sensitive:
 | --- | --- |
 | Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution` |
 | Background and ground | `background`, `backgroundColor`, `groundedHeight`, `groundedRadius`, `groundShadow`, `groundOpacity` |
-| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewHandoffSamples`, `previewBounces` (WebGPU), `previewEnabled`, `previewMaxResolutionScale`, `temporalPreview` (Native) |
+| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewHandoffSamples`, `previewBounces` |
 | Denoising | `denoise`, `denoiseModel`, `denoiseWhileConverging`, `jnlmStrength`, `jnlmSearchRadius`, `jnlmPatchRadius`, `jnlmAlbedoBandwidth`, `jnlmNormalBandwidth`, `jnlmIterations`, `oidnModel`, `oidnMaxTileSize` |
 | Display | `hdrOutputEnabled`, `toneMapping`, [`agxContrast`](./api.md#agx-contrast), `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
 

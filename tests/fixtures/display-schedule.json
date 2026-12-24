@@ -91,7 +91,7 @@
     {"name": "allow the terminal image if single-sample denoising fails", "filter": true, "maxSamples": 1, "events": ["timeout", "finished"], "presented": [false, true]},
     {"name": "keep the last temporal image while the final render is stale", "filter": true, "maxSamples": 16, "events": ["two", "staleTimeout", "complete"], "presented": [false, false, true]}
   ],
-  "webTemporalHandoff": [
+  "viewportTemporalHandoff": [
     {"name": "hold through the first live-denoised sample and deadline", "filter": true, "minSamples": 4, "maxSamples": 16, "events": ["filtered", "timeout", "two", "three", "four", "filteredFour"], "presented": [false, false, false, false, false, true]},
     {"name": "wait for four raw samples", "filter": false, "minSamples": 4, "maxSamples": 16, "events": ["raw", "timeout", "three", "four"], "presented": [false, false, false, true]},
     {"name": "honor a lower sample limit", "filter": true, "minSamples": 4, "maxSamples": 2, "events": ["filtered", "two", "filteredTwo"], "presented": [false, false, true]},

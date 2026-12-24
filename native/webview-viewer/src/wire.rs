@@ -286,12 +286,12 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
     match v["type"].as_str() {
         Some("temporal") => {
             target.set_jnlm_display_filter(None)?;
-            target.set_viewer_temporal_preview(
-                v["oidn"]
-                    .as_bool()
-                    .unwrap_or(false)
-                    .then(|| weight_path("rt_hdr_alb_nrm_small.tza")),
-                v["maxTileSize"].as_u64().unwrap_or(0) as u32,
+            target.set_oidn3_temporal_cut(
+                Some(api::Oidn3TemporalOptions {
+                    weights: None,
+                    upscale: api::Oidn3Upscale::Display,
+                }),
+                api::DenoiseSchedule::EverySample,
                 v["cut"].as_u64().unwrap_or(0),
             )?;
         }

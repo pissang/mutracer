@@ -42,7 +42,7 @@ image.
 Omit `t` to use the shot's frame time. Supply explicit time and settings for
 descriptor input.
 
-`settings` accepts `size`, `spp`, `denoise`, `seed`, `seedValue`,
+`settings` accepts `size`, `spp`, `denoise`, `upscale`, `seed`, `seedValue`,
 `sampleSequence`, `sampleSequenceOffset`, `temporal`, `render`, `display`, `format`
 and `tracer`. The temporal, render and display objects use the
 [shot output fields](shot.md#output-and-animation). A supplied object

@@ -11,7 +11,7 @@ export function nativeFrameInputHooks(): RayTraceInputHooks {
     begin: '  mtFrameBegin(idx);\n',
     primarySurface: '  mtFrameSurface(si, ma, ray);\n',
     unclampedColor: '  mtFramePixels[mtFrameIndex].unclampedRadiance = vec4f(liAndAlpha.rgb, 1.0);\n',
-    end: '  mtFramePixels[mtFrameIndex].noisyColor = vec4f(liAndAlpha.rgb, 1.0);\n  mtFramePixels[mtFrameIndex].rngState = s0;\n  mtFramePixels[mtFrameIndex].rngDimensions = vec4u(hashedCounter, samplingBounce, pixelSampleIndex, rtUniform.sequenceSeed);\n',
+    end: '  mtFramePixels[mtFrameIndex].noisyColor = liAndAlpha;\n  mtFramePixels[mtFrameIndex].rngState = s0;\n  mtFramePixels[mtFrameIndex].rngDimensions = vec4u(hashedCounter, samplingBounce, pixelSampleIndex, rtUniform.sequenceSeed);\n',
     declarations: /* wgsl */ `
 ${framePixelStruct('MtFramePixel')}
 @group(${GROUP.OUTPUT}) @binding(4) var<storage, read_write> mtFramePixels: array<MtFramePixel>;

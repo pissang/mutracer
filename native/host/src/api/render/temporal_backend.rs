@@ -1,0 +1,207 @@
+use super::*;
+
+pub(super) fn interactive_filter(
+    gpu: &crate::GpuDevice,
+    scene: &Arc<Vec<u8>>,
+    render: &mut RenderState,
+    options: &DenoiserOptions,
+) -> crate::Result<DenoisedImage> {
+    let (inputs, size, metadata) = context::denoise_buffers(render.context)?;
+    let flat = metadata.opaque_background();
+    let aov = render
+        .aov
+        .as_ref()
+        .ok_or("Missing interactive preview AOVs")?;
+    let packed = crate::scene::prepare_camera(&render.aov_camera, size[0], size[1])?;
+    let lens: Vec<f32> = bytemuck::pod_collect_to_vec(&packed);
+    let vp = aov.view_projection();
+    let projection = vp * glam::Mat4::from_cols_slice(&lens[16..32]);
+    let mut camera = [0.; 20];
+    camera[..16].copy_from_slice(&vp.to_cols_array());
+    camera[16..].copy_from_slice(&[
+        size[1] as f32 * projection.y_axis.y * 0.5,
+        lens[32],
+        lens[33],
+        0.,
+    ]);
+    #[cfg(test)]
+    crate::display::effects_tests::record_order("TemporalAccumulate:SceneLinear");
+    let ([color, albedo, normal], retained) = render.denoise.interactive.as_mut().unwrap().submit(
+        gpu,
+        interactive_preview::Frame {
+            size,
+            aov,
+            inputs: &inputs,
+            camera,
+            scene,
+        },
+        options.library.is_none(),
+    )?;
+    let (pixels, preview) = if let Some(weights) = options.library.as_deref() {
+        #[cfg(test)]
+        crate::display::effects_tests::record_order("Denoise:SceneLinear");
+        // Viewer-only path: guard peaks like the browser and the final render.
+        crate::oidn_webgpu::Denoiser::fit(&mut render.denoise.gpu_filter, gpu, size, Some(weights))?
+            .submit_hdr(gpu, [&color, &albedo, &normal], 1, flat, true)?
+    } else {
+        let retained = retained.ok_or("Missing retained interactive preview HDR buffer")?;
+        (retained.clone(), retained)
+    };
+    Ok(DenoisedImage::Gpu { pixels, preview })
+}
+
+impl Render {
+    pub(in crate::api) fn temporal_preview_image(&self) -> Option<bool> {
+        self.get(|_, render| {
+            if render.denoise.interactive.is_none() && render.denoise.oidn3.is_none() {
+                return None;
+            }
+            Some(denoised_samples(render) > 0)
+        })
+        .flatten()
+    }
+    #[cfg(test)]
+    pub(in crate::api) fn temporal_history_weights(&self) -> Vec<f32> {
+        self.get(|state, render| {
+            let history = render.denoise.interactive.as_ref().unwrap();
+            history.weights(&state.gpu).unwrap()
+        })
+        .unwrap()
+    }
+    #[doc(hidden)]
+    pub fn set_viewer_handoff_samples(&self, samples: u32) -> Result<()> {
+        if !(1..=64).contains(&samples) {
+            return Err(error(
+                Status::InvalidArgument,
+                "Preview handoff samples must be between 1 and 64",
+            ));
+        }
+        self.with(|state, id| {
+            state.renders.get_mut(&id).unwrap().viewer_handoff_samples = Some(samples);
+            Ok(())
+        })
+    }
+    pub(in crate::api) fn temporal_handoff_input(&self) -> HandoffInput {
+        self.get(|state, render| HandoffInput {
+            complete: readiness(state, self.id).presentable,
+            samples: render.captured,
+            max_samples: render.settings.max_samples,
+            denoise_schedule: render.denoise.options.as_ref().map(|o| o.schedule),
+            denoised_samples: denoised_samples(render),
+            jnlm_display_filter: render.jnlm.is_some(),
+            hdr_output: state.display.settings.hdr_output_enabled,
+            finished: render.status == RenderStatus::Finished,
+            minimum: render.viewer_handoff_samples,
+        })
+        .unwrap_or_default()
+    }
+}
+
+impl Render {
+    /// Installs a GPU-resident OIDN 3 Temporal filter. Supply a full-frame
+    /// pinhole render; each inference traces an independent one-sample frame.
+    /// A new output extent or explicit history reset starts a new sequence.
+    pub fn set_oidn3_temporal(
+        &self,
+        options: Option<crate::api::Oidn3TemporalOptions>,
+        schedule: DenoiseSchedule,
+    ) -> Result<()> {
+        self.set_oidn3_temporal_cut(options, schedule, 0)
+    }
+
+    /// Viewer shot counter, allowing repeated configuration without reloading the model.
+    #[doc(hidden)]
+    pub fn set_oidn3_temporal_cut(
+        &self,
+        options: Option<crate::api::Oidn3TemporalOptions>,
+        schedule: DenoiseSchedule,
+        cut: u64,
+    ) -> Result<()> {
+        let Some(options) = options else {
+            return self.set_custom_denoiser(None, schedule);
+        };
+        let reuse = self.with(|state, id| {
+            let render = state.renders.get_mut(&id).unwrap();
+            if render.settings.region.is_some() {
+                return Err(error(
+                    Status::InvalidArgument,
+                    "OIDN 3 Temporal requires a full-frame render",
+                ));
+            }
+            if render
+                .denoise
+                .oidn3
+                .as_ref()
+                .is_some_and(|(current, _)| *current == options)
+                && render
+                    .denoise
+                    .options
+                    .as_ref()
+                    .is_some_and(|o| o.schedule == schedule)
+            {
+                if render.denoise.oidn3.as_ref().unwrap().1 != cut {
+                    cancel_denoise(render);
+                    if let Some(history) = render.temporal.as_mut() {
+                        history.reset();
+                    }
+                    render.denoise.oidn3.as_mut().unwrap().1 = cut;
+                }
+                return Ok(true);
+            }
+            Ok(false)
+        })?;
+        if reuse {
+            return Ok(());
+        }
+        let filter = context_result(crate::api::Oidn3TemporalDenoiser::new(options.clone()))?;
+        self.set_custom_denoiser_inner(Some(Arc::new(filter)), schedule, Some((options, cut)))
+    }
+    #[cfg(any(test, feature = "viewer-support"))]
+    #[doc(hidden)]
+    pub fn set_viewer_temporal_preview(
+        &self,
+        weights: Option<PathBuf>,
+        max_tile_size: u32,
+        cut: u64,
+    ) -> Result<()> {
+        self.with(|state, id| {
+            let render = state.renders.get_mut(&id).unwrap();
+            if render.settings.max_samples != 1
+                || render.settings.region.is_some()
+                || render.settings.aov_resolution != AovResolution::Render
+            {
+                return Err(error(
+                    Status::InvalidArgument,
+                    "Temporal preview requires one full-frame sample",
+                ));
+            }
+            let options = DenoiserOptions {
+                backend: DENOISE_OIDN_WEBGPU,
+                library: weights,
+                schedule: DenoiseSchedule::EverySample,
+                max_tile_size,
+            };
+            if render.denoise.options.as_ref() == Some(&options)
+                && let Some(preview) = &mut render.denoise.interactive
+            {
+                if preview.cut != cut {
+                    preview.cut = cut;
+                    preview.invalidate();
+                    cancel_denoise(render);
+                }
+                return Ok(());
+            }
+            cancel_denoise(render);
+            render.aov = None;
+            render.denoiser_revision += 1;
+            let mut preview = interactive_preview::Preview::default();
+            preview.cut = cut;
+            render.denoise = Denoise {
+                options: Some(options),
+                interactive: Some(preview),
+                ..Default::default()
+            };
+            Ok(())
+        })
+    }
+}

@@ -194,6 +194,7 @@ impl FrameProducer {
                 Guide::DiffuseAlbedo,
                 Guide::SpecularAlbedo,
                 Guide::Motion,
+                Guide::ViewportMotion,
             ],
             0,
             0,
@@ -387,6 +388,11 @@ impl FrameProducer {
                 resource: buffer.as_entire_binding(),
             });
         }
+        resolve_entries.push(wgpu::BindGroupEntry {
+            binding: 13,
+            resource: wgpu::BindingResource::TextureView(
+                &resources.guide(Guide::ViewportMotion).unwrap().view),
+        });
         let resolve_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.resolve.get_bind_group_layout(0),

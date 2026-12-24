@@ -987,13 +987,13 @@ export class WebEngine implements ViewerEngine {
     r.caustics = this.preview.caustics = causticOptions(s);
     if (changed('radianceCache')) r.radianceCache = this.preview.radianceCache = s.radianceCache;
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
-    this.preview.bounces = this.host.isNative ? Math.min(2, s.bounces) : s.previewBounces;
+    this.preview.bounces = s.previewBounces;
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
     r.fallback = this.interactivePreviewEnabled && !this.temporalActive ? this.preview : null;
     this.loop.coalesceSceneUpdates = this.interactivePreviewEnabled && s.denoiseWhileConverging;
-    const previewCap = this.host.isNative ? s.previewMaxResolutionScale : 1;
+    const previewCap = 1;
     this.preview.resolutionScale = previewCap;
-    this.preview.adaptiveResolution = {targetFrameMs: this.previewTargetFrameMs, minScale: Math.min(PREVIEW_MIN_SCALE, previewCap)};
+    this.preview.adaptiveResolution = {targetFrameMs: this.previewTargetFrameMs, minScale: this.host.isNative ? 1 / 3 : Math.min(PREVIEW_MIN_SCALE, previewCap)};
     const displaySettings: DisplaySettings = {
       toneMapping: s.toneMapping, toneMappingExposure: s.exposure,
       agxContrast: s.agxContrast,
@@ -2372,10 +2372,10 @@ export class WebEngine implements ViewerEngine {
     this.updateSelection(dt, restarted);
   };
 
-  private get previewTargetFrameMs() { return this.host.isNative ? 80 : PREVIEW_TARGET_FRAME_MS; }
+  private get previewTargetFrameMs() { return PREVIEW_TARGET_FRAME_MS; }
 
   private get interactivePreviewEnabled() {
-    return !this.benchmark && (!this.host.isNative || this.settings.previewEnabled);
+    return !this.benchmark;
   }
 
   private get temporalEnabled() {

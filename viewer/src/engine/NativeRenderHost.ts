@@ -488,13 +488,10 @@ export class NativeRender extends Render {
     configuration() {
         const {settings, nativeRayReconstruction} = useViewer.getState();
         const dlss = settings.denoise && this.remoteDenoiser && !this.fixedSize && nativeRayReconstruction && settings.fStop <= 0;
-        const temporal = this.id === this.host.previewId && settings.previewEnabled &&
-            settings.temporalPreview && temporalDenoiseEnabled(settings);
+        const temporal = this.id === this.host.previewId && temporalDenoiseEnabled(settings) &&
+            settings.fStop <= 0;
         const denoiser = dlss ? {type: 'dlss'} : temporal ? {
             type: 'temporal',
-            oidn: settings.denoise && settings.denoiseWhileConverging,
-            // Temporal preview always denoises the whole image in one pass.
-            maxTileSize: 0,
             cut: this.host.temporalCut,
         } : settings.denoise ? this.remoteDenoiser : null;
         return {
@@ -503,6 +500,7 @@ export class NativeRender extends Render {
             fixedSize: this.fixedSize,
             fallback: this.fallback ? (this.fallback as NativeRender).id : null,
             denoiser,
+            handoffSamples: settings.previewHandoffSamples,
         };
     }
     accept(state: TargetState) {this.state=state;}

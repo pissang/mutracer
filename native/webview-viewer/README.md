@@ -93,3 +93,5 @@ npm run native:viewer:build
 
 `npm run native:viewer` builds and opens the app; `native:viewer:build` only
 builds it.
+
+See [viewport preview settings](../../docs/viewer.md#viewport) for Native OIDN 3 Temporal behavior and limitations.

@@ -65,18 +65,7 @@ export function RenderPanel() {
       </Section>
 
       <Section title="Viewport" icon={<Monitor size={14} />}>
-        {native && <>
-          <Switch label="Interactive preview" checked={s.previewEnabled} onChange={(v) => update({ previewEnabled: v })}>
-            <span className="field-label">Interactive preview</span>
-          </Switch>
-          {s.previewEnabled && <>
-            <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => update({ previewMaxResolutionScale: v })} />
-            <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
-              <span className="field-label">Temporal preview</span>
-            </Switch>
-          </>}
-        </>}
-        {webgpu && <>
+        {(native || webgpu) && <>
           <Scrub label="Preview bounces" title="Path bounces during interactive preview"
             value={s.previewBounces} min={1} max={MAX_PATH_EVENTS_WGPU} step={1} onChange={previewBounces => update({previewBounces})} />
           <Scrub label="Final handoff samples" title="Minimum final-render samples before replacing the interactive preview"

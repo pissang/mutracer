@@ -52,7 +52,7 @@ it('uses the default four-sample threshold and transition deadline', () => {
   expect(DEFAULT_HANDOFF_SAMPLES).toBe(contract.handoffRawSamples);
 });
 
-it.each(schedule.webTemporalHandoff)('$name', row => {
+it.each(schedule.viewportTemporalHandoff)('$name', row => {
   const f = fixture({filter: row.filter, minSamples: row.minSamples, maxSamples: row.maxSamples});
   hold(f);
   const frame = f.final.frame;

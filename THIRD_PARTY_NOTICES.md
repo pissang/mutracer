@@ -104,9 +104,11 @@ Copyright (c) 2015-2017 Keijiro Takahashi. MIT License
 
 ## Intel Open Image Denoise weights
 
-The `.tza` files in [`oidn/weights/`](./oidn/weights) are also distributed in the separate `oidn-weights@2.3.0-1` package,
-with standard/small included in mutracer. They are trained weights from
-[Intel Open Image Denoise](https://github.com/OpenImageDenoise/oidn).
+The `.tza` files in [`oidn/weights/`](./oidn/weights) are trained weights from
+[Intel Open Image Denoise](https://github.com/OpenImageDenoise/oidn). The OIDN 2
+weights are also distributed in `oidn-weights@2.3.0-1`. MuTracer includes the
+standard, small and Native OIDN 3 Temporal models; see the
+[weight sources](./oidn/weights/README.md).
 
 Copyright Intel Corporation. Apache License 2.0
 ([`oidn/weights/LICENSE.txt`](./oidn/weights/LICENSE.txt)). Denoising runs

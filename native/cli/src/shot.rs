@@ -266,18 +266,8 @@ pub enum Seed {
     Frame,
 }
 
-#[derive(
-    Clone, Copy, Debug, Default, Deserialize, serde::Serialize, clap::ValueEnum, PartialEq, Eq,
-)]
-#[serde(rename_all = "camelCase")]
-pub enum Denoise {
-    #[default]
-    Oidn,
-    #[value(name = "cleanAuxLarge", alias = "clean-aux-large")]
-    CleanAuxLarge,
-    Temporal,
-    None,
-}
+mod denoise;
+pub use denoise::Denoise;
 
 #[derive(
     Clone, Copy, Debug, Default, Deserialize, serde::Serialize, clap::ValueEnum, PartialEq, Eq,
@@ -313,6 +303,8 @@ pub struct Output {
     pub fps: u32,
     #[serde(default = "default_spp")]
     pub spp: u32,
+    #[serde(default)]
+    pub upscale: Option<f32>,
     #[serde(default)]
     pub seed: Seed,
     #[serde(default = "default_seed")]

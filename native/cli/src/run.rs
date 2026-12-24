@@ -48,6 +48,9 @@ pub struct Overrides {
     #[arg(long)]
     /// Samples per pixel, 1–16,384 within the shot's sample sequence range. Defaults to shot spp or 8 for preview.
     pub spp: Option<u32>,
+    #[arg(long)]
+    /// OIDN 3 Temporal reconstruction scale, 1 through 3. Size remains the exported dimensions.
+    pub upscale: Option<f32>,
     #[arg(long, value_enum)]
     /// Use the shot seed for every frame (fixed) or add the frame index (frame). Defaults to the shot's seed mode.
     pub seed: Option<Seed>,
@@ -58,7 +61,7 @@ pub struct Overrides {
     /// Scattering depth from 1 to 20. Defaults to shot render settings or 6.
     pub bounces: Option<u32>,
     #[arg(long, value_enum)]
-    /// Use oidn, cleanAuxLarge, temporal or none. Defaults to the shot setting or none for preview.
+    /// Use oidn, cleanAuxLarge, temporal, oidn3-temporal or none. Defaults to the shot setting or none for preview.
     pub denoise: Option<Denoise>,
     #[arg(long, value_enum, default_value = "png")]
     /// Write display PNG or linear HDR EXR frames. Sequences also keep display PNGs.
@@ -118,6 +121,8 @@ pub struct Sequence {
 pub struct Settings {
     pub size: [u32; 2],
     pub spp: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upscale: Option<f32>,
     pub fps: u32,
     pub stride: u32,
     pub seed: Seed,
@@ -134,89 +139,8 @@ pub struct Settings {
     pub gpu: Option<usize>,
 }
 
-impl Settings {
-    pub fn resolve(
-        shot: &Shot,
-        overrides: &Overrides,
-        fps: Option<u32>,
-        preview: bool,
-    ) -> Result<Self> {
-        let output = &shot.output;
-        let defaults = if preview {
-            ([384, 216], 8, Denoise::None, 2)
-        } else {
-            (output.size, output.spp, output.denoise, 1)
-        };
-        let mut render = output.render;
-        render.bounces = overrides.bounces.or(render.bounces);
-        let this = Self {
-            size: overrides.size.unwrap_or(defaults.0),
-            spp: overrides.spp.unwrap_or(defaults.1),
-            fps: fps.unwrap_or(output.fps),
-            stride: defaults.3,
-            seed: overrides.seed.unwrap_or(output.seed),
-            seed_value: output.seed_value,
-            sample_sequence_offset: output.sample_sequence_offset,
-            sample_sequence: overrides.sample_sequence.unwrap_or(output.sample_sequence),
-            sequence_stride: None,
-            render,
-            denoise: overrides.denoise.unwrap_or(defaults.2),
-            format: overrides.format,
-            aovs: overrides.aovs,
-            tracer: overrides.tracer.unwrap_or(output.tracer),
-            gpu: overrides.gpu,
-        };
-        this.validate(shot.output.duration, "/output")?;
-        shot.output
-            .temporal
-            .check_budget(this, shot.objects.len(), "/output/temporal")?;
-        this.offset(
-            shot::frame_count(shot.output.duration, this.fps)? - 1,
-            "/output",
-        )?;
-        Ok(this)
-    }
-    pub fn validate(self, duration: f64, pointer: &str) -> Result<()> {
-        let relocate = |mut error: Error| {
-            if let Some(path) = error
-                .pointer
-                .as_deref()
-                .and_then(|path| path.strip_prefix("/output"))
-            {
-                error.pointer = Some(format!("{pointer}{path}"));
-            }
-            error
-        };
-        crate::temporal::validate_settings(self, pointer)?;
-        shot::check_size(self.size).map_err(relocate)?;
-        shot::check_samples(self.spp, self.sample_sequence_offset).map_err(relocate)?;
-        self.render.check(&format!("{pointer}/render"))?;
-        render_settings::denoiser_library(self.denoise, &format!("{pointer}/denoise"))?;
-        shot::frame_count(duration, self.fps)?;
-        if self.aovs && self.format != Format::Exr {
-            return Err(Error::validation(
-                "/aovs",
-                "Surface guides require EXR frames",
-                "Use --format exr --aovs.",
-            ));
-        }
-        Ok(())
-    }
-    pub fn offset(self, frame: u32, pointer: &str) -> Result<u32> {
-        self.sample_sequence.offset(
-            self.sample_sequence_offset,
-            self.sequence_stride.unwrap_or(self.spp),
-            frame,
-            &format!("{pointer}/sampleSequenceOffset"),
-        )
-    }
-    pub fn seed(self, frame: u32) -> u32 {
-        match self.seed {
-            Seed::Fixed => self.seed_value,
-            Seed::Frame => self.seed_value.wrapping_add(frame),
-        }
-    }
-}
+mod settings;
+
 fn parse_size(value: &str) -> std::result::Result<[u32; 2], String> {
     let (w, h) = value.split_once(['x', 'X']).ok_or("expected WxH")?;
     Ok([
@@ -349,6 +273,7 @@ pub fn validate(file: &Path) -> Result<()> {
         &Overrides {
             size: None,
             spp: None,
+            upscale: None,
             seed: None,
             sample_sequence: None,
             bounces: None,
@@ -390,6 +315,7 @@ pub struct Renderer {
     pub engine: api::Engine,
     pub render: api::Render,
     camera: Option<api::Camera>,
+    last_time: Option<f64>,
     pub(crate) tracker: Option<report::Tracker>,
 }
 impl Renderer {
@@ -415,7 +341,7 @@ impl Renderer {
             api::Engine::new(options)
         }
         .map_err(|e| Error::gpu(e.to_string()))?;
-        let [width, height] = settings.size;
+        let [width, height] = settings.trace_size();
         let render = api::Render::new(
             &engine,
             settings.render.apply(api::RenderSettings {
@@ -432,7 +358,14 @@ impl Renderer {
                 .set_auto_direct_light_candidates(true)
                 .map_err(|e| Error::gpu(e.to_string()))?;
         }
-        if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
+        if settings.denoise == Denoise::Oidn3Temporal {
+            render.set_oidn3_temporal(Some(api::Oidn3TemporalOptions {
+                weights: None,
+                upscale: if settings.upscale.unwrap_or(1.) > 1. {
+                    api::Oidn3Upscale::Size(settings.size)
+                } else { api::Oidn3Upscale::Input },
+            }), api::DenoiseSchedule::Converged).map_err(|e| Error::gpu(e.to_string()))?;
+        } else if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
             render
                 .set_denoiser(Some(api::DenoiserOptions {
                     backend: api::DENOISE_OIDN_WEBGPU,
@@ -448,6 +381,7 @@ impl Renderer {
             engine,
             render,
             camera: None,
+            last_time: None,
             tracker: None,
         })
     }
@@ -470,8 +404,13 @@ impl Renderer {
         t: f64,
         display: Option<api::DisplaySettings>,
     ) -> Result<Vec<u8>> {
+        if settings.denoise == Denoise::Oidn3Temporal &&
+            (self.last_time.is_none() || input.shot.output.temporal.cuts_at(frame, self.last_time.unwrap(), t)) {
+            self.render.reset_temporal_history().map_err(|e| Error::gpu(e.to_string()))?;
+        }
         self.prepare_shot(input, settings, t, display)?;
         self.converge(settings, frame)?;
+        self.last_time = Some(t);
         self.encode(settings)
     }
     pub fn prepare_shot(
@@ -543,7 +482,7 @@ impl Renderer {
         if let Some(tracker) = &self.tracker {
             tracker.converged(&self.render, &settings);
         }
-        if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
+        if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge | Denoise::Oidn3Temporal) {
             match self.render.denoise_report() {
                 Some(report) if report.samples == settings.spp && report.error.is_none() => {}
                 Some(report) => {
@@ -846,7 +785,7 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
             let t = f64::from(frame) / f64::from(settings.fps);
             let exr = path.with_extension("exr");
             let guide = path.with_extension("aov");
-            if reusable(path, settings.size)
+            if settings.denoise != Denoise::Oidn3Temporal && reusable(path, settings.size)
                 && (settings.format != Format::Exr || reusable(&exr, settings.size))
                 && (!settings.aovs || quality::guide_valid(&guide, settings.size))
             {
@@ -1057,6 +996,7 @@ mod tests {
         let overrides = |tracer| Overrides {
             size: None,
             spp: None,
+            upscale: None,
             seed: None,
             sample_sequence: None,
             bounces: None,
