@@ -68,14 +68,18 @@ function lowerMath(source) {
   const result = ts.createPrinter().printFile(transformed.transformed[0]); transformed.dispose();
   return (used.size ? `import {${[...used].join(', ')}} from './access.js';\n` : '') + result;
 }
+export function shouldStageNativeSource(path) {
+  const normalizedPath = path.replaceAll('\\', '/');
+  return !normalizedPath.includes('/node_modules') &&
+    (!/\.[^/]+$/.test(normalizedPath) || /\.(ts|json)$/.test(normalizedPath));
+}
 function compilerSource() {
   if (staged) return staged;
   mkdirSync(resolve(root, '.native-build'), {recursive:true});
   staged = mkdtempSync(resolve(root, '.native-build/compiler-'));
   cpSync(resolve(root, 'src'), resolve(staged, 'src'), {recursive:true});
   cpSync(resolve(root, 'native'), resolve(staged, 'native'), {recursive:true,
-    filter: path => !path.replaceAll('\\', '/').includes('/node_modules') &&
-      (!/\.[^/]+$/.test(path) || /\.(ts|json)$/.test(path))});
+    filter: shouldStageNativeSource});
   // TypeScript only recognizes triple-slash directives before imports. Keep
   // this reference in AOT inputs: putting it on the browser-imported source
   // changes DOM/Worker global declaration order in the examples typecheck.
