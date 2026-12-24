@@ -1674,7 +1674,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     },
 
     getAovTexture(kind) {return execution?.aovs?.includes(kind) ? aov.texture(kind) : undefined;},
-    getMeterTexture() { flushPostProcess(); return denoiseValid && denoisedHDR ? denoisedTexture : getFrameInput('color'); },
+    getMeterTexture() { flushPostProcess(); return denoiseValid && denoisedHDR ? reconstructedHDR ?? denoisedTexture : getFrameInput('color'); },
     getOutputTexture(kind) {
       flushPostProcess();
       if (kind === 'hdr') return resolvedSamples > 0 ? getFrameInput('color') : undefined;

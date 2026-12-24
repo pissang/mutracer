@@ -7,7 +7,7 @@ ${!withDepth ? '' : '@group(0) @binding(2) var depth: texture_2d<f32>;'}
 var<workgroup> bins: array<atomic<u32>, 256>;
 @compute @workgroup_size(256)
 fn main(@builtin(local_invocation_index) lane: u32) {
-  let size = vec2u(u32(p[0]), u32(p[1]));
+  let size = ${buffer ? 'vec2u(u32(p[0]), u32(p[1]))' : 'textureDimensions(image)'};
   for (var i = lane; i < 4096u; i += 256u) {
     let uv = (vec2f(f32(i%64u), f32(i/64u)) + 0.5)/64.;
     let xy = vec2u(uv * vec2f(size));

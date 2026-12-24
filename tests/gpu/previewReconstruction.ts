@@ -2,6 +2,7 @@ import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, createPlaneGeometry
 import Camera from '../../src/scene/Camera';
 import displayOrder from '../fixtures/display-order.json';
 import type {DisplayParityTarget} from '../../src/renderer/displayParityDiagnostics';
+import {exposureOptions, meterCPU} from '../../src/renderer/exposure';
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -35,7 +36,8 @@ async function verifyReconstructedPreview(engine: Engine, surface: Mesh, light: 
   const pixels = new Float32Array(width * height * 4);
   for (let i = 0; i < pixels.length; i += 4) {
     const x = i / 4 % width;
-    pixels.set([.8, .2, .1, x < width / 3 ? 0 : x < width * 2 / 3 ? .5 : 1], i);
+    const brightness = x < width / 2 ? .1 : 5;
+    pixels.set([.8 * brightness, .2 * brightness, .1 * brightness, x < width / 3 ? 0 : x < width * 2 / 3 ? .5 : 1], i);
   }
   device.queue.writeTexture({texture}, pixels, {bytesPerRow: width * 16}, {width, height});
   try {
@@ -56,6 +58,15 @@ async function verifyReconstructedPreview(engine: Engine, surface: Mesh, light: 
       check(!trace.length, 'Viewport sample composed before reconstruction');
       engine.display._configure(render);
       target.setReconstructedHDR!(texture);
+      if (index === 0) {
+        const exposure = {metering: 'average' as const, highlightProtection: 0};
+        engine.display.autoExposure = exposure;
+        const ev = meterCPU({width, height, data: pixels}, exposureOptions(exposure), undefined, 0);
+        const actual = await engine.display.updateExposure(render, 0);
+        check(Math.abs(Math.log2(actual / engine.display.toneMappingExposure) - ev) < .01,
+          'Automatic exposure did not meter the full reconstructed image before presentation');
+        engine.display.autoExposure = undefined;
+      }
       check(engine.display.present(render) === render, 'Reconstruction did not present');
       const actual = await target.readPresentation();
       check(actual.width === width && actual.height === height && actual.data.every(Number.isFinite),
