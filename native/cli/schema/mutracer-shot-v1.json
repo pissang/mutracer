@@ -643,7 +643,7 @@
             },
             "reflectionMotion": {
               "enum": [false, true, "auto"],
-              "default": false,
+              "default": "auto",
               "description": "Reproject reflected radiance using virtual-image motion. Auto selects smooth reflectors when the budget allows."
             },
             "historyInvalidation": {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{sync::mpsc, thread, time::Duration};
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub mode: Option<String>,
@@ -18,7 +18,7 @@ pub struct Config {
     /// History to trust, 0 through 1. Default 0.5.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
-    /// Shot v1 defaults to off. Explicit "auto" follows the first input scene.
+    /// Defaults to "auto", using the first scene and available GPU budget.
     pub reflection_motion: api::ReflectionMotionRequest,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_invalidation: Option<api::HistoryInvalidation>,
@@ -33,19 +33,6 @@ pub struct Config {
 pub enum Cut {
     Frame(u32),
     Time { time: f64 },
-}
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            mode: None,
-            cuts: Vec::new(),
-            strength: None,
-            reflection_motion: api::ReflectionMotionRequest::Off,
-            history_invalidation: None,
-            memory_budget: None,
-            experimental_windows: None,
-        }
-    }
 }
 impl Config {
     fn request(&self) -> api::TemporalRequest {
@@ -354,9 +341,13 @@ mod tests {
     #[test]
     fn automatic_reflections_can_yield_to_the_budget_without_changing_the_request() {
         let size = [320, 180];
-        let base = Config::default().options().estimate(size, 1).unwrap();
+        let base = Config::default()
+            .request()
+            .resolve(false)
+            .unwrap()
+            .estimate(size, 1)
+            .unwrap();
         let config = Config {
-            reflection_motion: api::ReflectionMotionRequest::Auto,
             memory_budget: Some(base.bytes),
             ..Default::default()
         };
@@ -372,25 +363,31 @@ mod tests {
     }
 
     #[test]
+    fn omitted_reflection_motion_follows_the_scene_unless_overridden() {
+        let defaults: Config = serde_json::from_str("{}").unwrap();
+        let auto: Config = serde_json::from_str(r#"{"reflectionMotion":"auto"}"#).unwrap();
+        assert_eq!(defaults, auto);
+        assert_eq!(
+            serde_json::to_value(&defaults).unwrap()["reflectionMotion"],
+            "auto"
+        );
+        assert!(defaults.request().resolve(true).unwrap().reflection_motion);
+        assert!(!defaults.request().resolve(false).unwrap().reflection_motion);
+        let off: Config = serde_json::from_str(r#"{"reflectionMotion":false}"#).unwrap();
+        assert!(!off.request().resolve(true).unwrap().reflection_motion);
+        let on: Config = serde_json::from_str(r#"{"reflectionMotion":true}"#).unwrap();
+        assert!(on.request().resolve(false).unwrap().reflection_motion);
+        assert!(serde_json::from_str::<Config>(r#"{"reflectionMotion":"on"}"#).is_err());
+        assert!(serde_json::from_str::<Config>(r#"{"reflectionMotion":null}"#).is_err());
+    }
+
+    #[test]
     fn strength_selects_windows_and_experiments_may_override_them() {
         let defaults: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(
             defaults.options().estimate([64, 64], 1).unwrap().latency(),
             19
         );
-        assert!(!defaults.options().reflection_motion);
-        assert_eq!(
-            serde_json::to_value(&defaults).unwrap()["reflectionMotion"],
-            false
-        );
-        let auto: Config = serde_json::from_str(r#"{"reflectionMotion":"auto"}"#).unwrap();
-        assert_eq!(
-            serde_json::to_value(&auto).unwrap()["reflectionMotion"],
-            "auto"
-        );
-        assert!(auto.request().resolve(true).unwrap().reflection_motion);
-        assert!(!auto.request().resolve(false).unwrap().reflection_motion);
-        assert!(serde_json::from_str::<Config>(r#"{"reflectionMotion":"on"}"#).is_err());
         let strong: Config = serde_json::from_str(r#"{"strength":0}"#).unwrap();
         assert_eq!(strong.options().estimate([64, 64], 1).unwrap().latency(), 7);
         let experiment: Config = serde_json::from_str(
@@ -407,9 +404,6 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Config>(&format!(r#"{{"{key}":1}}"#)).is_err());
         }
-        let enabled: Config = serde_json::from_str(r#"{"reflectionMotion":true}"#).unwrap();
-        assert!(enabled.options().reflection_motion);
-        assert!(serde_json::from_str::<Config>(r#"{"reflectionMotion":null}"#).is_err());
         let invalid: Config = serde_json::from_str(r#"{"strength":2}"#).unwrap();
         assert!(invalid.validate("/t", None, 24).is_err());
     }

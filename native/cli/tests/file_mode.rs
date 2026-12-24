@@ -84,7 +84,11 @@ fn validate_rejects_unused_temporal_fields_and_reports_planned_settings() {
     assert_eq!(plan["selected"]["stabilizationRadius"], 16);
     assert_eq!(valid["cost"]["latency"], 35);
     assert_eq!(plan["selected"]["postRadius"], 3);
-    assert_eq!(plan["requested"], plan["selected"]);
+    assert_eq!(plan["requested"]["reflectionMotion"], "auto");
+    // Validation budgets for smooth reflectors before the first scene is available.
+    let mut expected = plan["requested"].clone();
+    expected["reflectionMotion"] = true.into();
+    assert_eq!(plan["selected"], expected);
     assert_eq!(plan["reduced"], false);
 }
 
@@ -303,12 +307,15 @@ fn temporal_resume_uses_the_selected_long_window() {
     output["size"] = serde_json::json!([96, 64]);
     output["spp"] = 2.into();
     // Strength 0.5625 selects a stabilization radius of 2, and 0.625 one of 4.
-    output["temporal"] = serde_json::json!({"strength":0.5625});
+    // Budget for this rough scene without the automatic estimate's reflection buffers.
+    output["temporal"] = serde_json::json!({"strength":0.5625, "reflectionMotion":false});
     fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
     let (code, estimate) = validate(path.to_str().unwrap());
     assert_eq!(code, 0, "{estimate}");
-    shot["output"]["temporal"]["memoryBudget"] = estimate["cost"]["temporalGpuBytes"].clone();
-    shot["output"]["temporal"]["strength"] = 0.625.into();
+    shot["output"]["temporal"] = serde_json::json!({
+        "strength": 0.625,
+        "memoryBudget": estimate["cost"]["temporalGpuBytes"]
+    });
     fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
     let render = || {
         let result = Command::new(env!("CARGO_BIN_EXE_mutracer"))
@@ -333,6 +340,8 @@ fn temporal_resume_uses_the_selected_long_window() {
         let plan = events.iter().find(|e| e["event"] == "temporal").unwrap();
         assert_eq!(plan["traversal"], "Software");
         assert_eq!(plan["latency"], 21);
+        assert_eq!(plan["temporal"]["requested"]["reflectionMotion"], "auto");
+        assert_eq!(plan["temporal"]["selected"]["reflectionMotion"], false);
         assert_eq!(plan["temporal"]["requested"]["stabilizationRadius"], 4);
         assert_eq!(plan["temporal"]["selected"]["stabilizationRadius"], 2);
         assert_eq!(plan["temporal"]["reduced"], true);
@@ -357,11 +366,15 @@ fn temporal_resume_without_stabilization_checks_the_window_and_times_new_frames(
     let video = dir.path().join("clip.mp4");
     let frames = dir.path().join("clip.mp4.frames");
     let shot = dir.path().join("auto.json");
-    let mut scene: Value = serde_json::from_slice(
-        &fs::read(fixture("examples/temporal-orbit.json")).unwrap(),
-    ).unwrap();
+    let mut scene: Value =
+        serde_json::from_slice(&fs::read(fixture("examples/temporal-orbit.json")).unwrap())
+            .unwrap();
     scene["objects"][0]["material"]["specularRoughness"] = 0.01.into();
-    scene["output"]["temporal"]["reflectionMotion"] = "auto".into();
+    assert!(
+        scene["output"]["temporal"]
+            .get("reflectionMotion")
+            .is_none()
+    );
     fs::write(&shot, serde_json::to_vec(&scene).unwrap()).unwrap();
     let render = || {
         Command::new(env!("CARGO_BIN_EXE_mutracer"))

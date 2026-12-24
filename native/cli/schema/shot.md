@@ -70,7 +70,7 @@ when available. Otherwise it uses bundled weights and reports warning `W3`.
 | --- | --- |
 | `mode` | `"offline"` (default). |
 | `strength` | How much history to trust, 0–1. Default 0.5. Higher values flicker less on still surfaces under steady lighting, and add latency, GPU memory and possible lag or trails on moving content. Values above 0.5 require automatic history invalidation. See [strength](../../../docs/temporal-denoising.md#strength). |
-| `reflectionMotion` | `false` (default) disables reflection motion. `true` requires it. `"auto"` enables it for smooth reflectors when the budget allows. File sequences use the scene at time zero even on resume. Stills and streams use the first submitted scene. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
+| `reflectionMotion` | `"auto"` (default) enables reflection motion for smooth reflectors when the GPU budget allows. `false` disables it. `true` requires it. File sequences use the scene at time zero even on resume. Stills and streams use the first submitted scene. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
 | `historyInvalidation` | `"auto"` (default) reacts to scene and material changes. Choose `"manual"` when supplying shot boundaries yourself. |
 | `cuts` | Frame indices or `{"time": seconds}` entries. Each begins a new segment at the first frame at or after the cut. Default empty. |
 | `memoryBudget` | Maximum estimated temporal GPU bytes. Tighter budgets can disable automatic reflection motion or lower the effective strength. A budget below the minimum plan fails. |
