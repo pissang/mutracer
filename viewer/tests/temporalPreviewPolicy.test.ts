@@ -1,6 +1,6 @@
 import { temporalDenoiseEnabled } from '../src/engine/denoiserSettings';
 import { expect, it } from 'vitest';
-import { TemporalPreviewResolution, temporalMotion, DEFAULT_PREVIEW_FRAME_BUDGET_MS } from '../src/engine/temporalPreviewPolicy';
+import { StationaryPreview, TemporalPreviewResolution, temporalMotion, DEFAULT_PREVIEW_FRAME_BUDGET_MS } from '../src/engine/temporalPreviewPolicy';
 import type { GpuFrameTiming } from '../src/engine/frameGpuTimer';
 import { pixels, type PreviewResolution } from '../src/engine/oidn3Resolution';
 
@@ -364,4 +364,36 @@ it('respects the master denoiser switch for temporal previews', () => {
   expect(temporalDenoiseEnabled({denoise: false, output: 'final'})).toBe(false);
   expect(temporalDenoiseEnabled({denoise: true, output: 'final'})).toBe(true);
   expect(temporalDenoiseEnabled({denoise: true, output: 'normal'})).toBe(false);
+});
+
+it('keeps updating a stationary preview only until the requested samples have been presented', () => {
+  const preview = new StationaryPreview();
+  const pose = {camera: 1, scene: 1};
+  expect(preview.next(false, false, pose, 2)).toBe('handoff');
+  expect(preview.next(true, true, pose, 2)).toBe('preview');
+  preview.presented(1);
+  expect(preview.next(false, true, pose, 2)).toBe('preview');
+  expect(preview.samples).toBe(0);
+  preview.presented(1);
+  expect(preview.next(false, true, {...pose}, 2)).toBe('preview');
+  expect(preview.next(false, true, pose, 2)).toBe('preview');
+  preview.presented(1);
+  expect(preview.next(false, true, pose, 2)).toBe('finished');
+  expect(preview.next(false, true, pose, 3)).toBe('preview');
+  expect(preview.samples).toBe(2);
+  expect(preview.next(false, false, pose, 3)).toBe('handoff');
+  expect(preview.samples).toBeUndefined();
+});
+
+it('restarts the stationary sample budget after motion, a camera change or a scene edit', () => {
+  const preview = new StationaryPreview();
+  for (const pose of [{camera: 1, scene: 1}, {camera: 2, scene: 1}, {camera: 2, scene: 2}]) {
+    expect(preview.next(false, true, pose, 1)).toBe('preview');
+    preview.presented(1);
+    expect(preview.next(false, true, pose, 1)).toBe('finished');
+  }
+  const pose = {camera: 2, scene: 2};
+  expect(preview.next(true, true, pose, 1)).toBe('preview');
+  expect(preview.next(false, true, pose, 1)).toBe('preview');
+  expect(preview.samples).toBe(0);
 });

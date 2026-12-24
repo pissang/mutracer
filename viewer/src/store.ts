@@ -104,6 +104,8 @@ export interface Settings {
   previewMaxResolutionScale: number;
   /** Temporally denoise interactive frames. */
   temporalPreview: boolean;
+  /** Continue temporal preview while stationary up to maxSamples. Defaults to false. */
+  keepTemporalPreview: boolean;
   previewHandoffSamples: number;
   /** Target interactive preview frame time in milliseconds. Default 100. */
   previewFrameBudgetMs: number;
@@ -187,6 +189,7 @@ export const DEFAULT_SETTINGS: Settings = {
   previewEnabled: true,
   previewMaxResolutionScale: 0.5,
   temporalPreview: false,
+  keepTemporalPreview: false,
   previewHandoffSamples: DEFAULT_HANDOFF_SAMPLES,
   previewFrameBudgetMs: DEFAULT_PREVIEW_FRAME_BUDGET_MS,
   previewBounces: 4,
@@ -364,7 +367,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
   'toneMapping', 'agxContrast',
-  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'previewHandoffSamples', 'previewFrameBudgetMs', 'previewBounces'
+  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'keepTemporalPreview', 'previewHandoffSamples', 'previewFrameBudgetMs', 'previewBounces'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -523,7 +526,7 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
   agxContrast: 'AgX contrast',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', previewHandoffSamples: 'Final handoff samples', previewFrameBudgetMs: 'Preview frame budget', previewBounces: 'Preview bounces',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', keepTemporalPreview: 'Keep temporal preview', previewHandoffSamples: 'Final handoff samples', previewFrameBudgetMs: 'Preview frame budget', previewBounces: 'Preview bounces',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'

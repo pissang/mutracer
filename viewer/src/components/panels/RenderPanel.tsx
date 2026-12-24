@@ -5,7 +5,8 @@ import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
 import type { OIDNModel } from '@meimu/mutracer';
-import { DEFAULT_SETTINGS, setSettings, useViewer, type Settings } from '../../store';
+import { temporalDenoiseEnabled } from '../../engine/denoiserSettings';
+import { DEFAULT_SETTINGS, OIDN3_PREVIEW_AVAILABLE, setSettings, useViewer, type Settings } from '../../store';
 import { ResolutionSelect } from '../ResolutionSelect';
 import { Field, Hint, Scrub, Section, Segmented, Select, Switch } from '../ui/controls';
 
@@ -22,6 +23,7 @@ export function RenderPanel() {
   const bvhBusy = useViewer((state) => state.stats.phase === 'preparing' || state.loading !== null || state.export !== null);
 
   const webgpu = backend === 'WebGPU';
+  const temporal = OIDN3_PREVIEW_AVAILABLE && webgpu && temporalDenoiseEnabled(s);
   const jnlm = s.denoiseModel === 'jnlm';
   const [open, setOpen] = useState({ effects: false, jnlm: false });
   const update = (patch: Partial<Settings>) => setSettings(patch);
@@ -72,8 +74,12 @@ export function RenderPanel() {
             onChange={previewFrameBudgetMs => update({previewFrameBudgetMs})} />
           <Scrub label="Preview bounces" title="Path bounces during interactive preview"
             value={s.previewBounces} min={1} max={MAX_PATH_EVENTS_WGPU} step={1} onChange={previewBounces => update({previewBounces})} />
-          <Scrub label="Final handoff samples" title="Minimum final-render samples before replacing the interactive preview"
-            value={s.previewHandoffSamples} min={1} max={MAX_HANDOFF_SAMPLES} step={1} onChange={previewHandoffSamples => update({previewHandoffSamples})} />
+          {temporal && <Switch label="Keep temporal preview" checked={s.keepTemporalPreview}
+            onChange={keepTemporalPreview => update({keepTemporalPreview})}>
+            <span className="field-label" title="When motion stops, keep updating OIDN temporal at preview quality until Max samples. Each frame adds 1 spp.">Keep temporal preview</span>
+          </Switch>}
+          {(!temporal || !s.keepTemporalPreview) && <Scrub label="Final handoff samples" title="Minimum final-render samples before replacing the interactive preview"
+            value={s.previewHandoffSamples} min={1} max={MAX_HANDOFF_SAMPLES} step={1} onChange={previewHandoffSamples => update({previewHandoffSamples})} />}
         </>}
       </Section>
 

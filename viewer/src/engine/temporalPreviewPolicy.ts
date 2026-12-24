@@ -371,3 +371,34 @@ export function temporalMotion(previous: TemporalChange | undefined, now: number
   const moving = active || (change?.source === 'scene' && now - change.at < idleMs);
   return {change, moving};
 }
+
+/** Count only presented samples at the settled pose, independently of OIDN history length. */
+export class StationaryPreview {
+  private pose?: {scene: number; camera: number};
+  samples?: number;
+
+  reset() {
+    this.pose = undefined;
+    this.samples = undefined;
+  }
+
+  next(moving: boolean, keep: boolean, inputs: {scene: number; camera: number}, limit: number) {
+    if (moving || !keep) {
+      this.reset();
+      return moving ? 'preview' : 'handoff';
+    }
+    if (this.pose?.camera !== inputs.camera || this.pose.scene !== inputs.scene) {
+      this.pose = inputs;
+      this.samples = 0;
+    }
+    return this.finished(limit) ? 'finished' : 'preview';
+  }
+
+  finished(limit: number) {
+    return this.samples !== undefined && this.samples >= limit;
+  }
+
+  presented(samples: number) {
+    if (this.samples !== undefined) this.samples += samples;
+  }
+}

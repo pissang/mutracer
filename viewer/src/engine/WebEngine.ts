@@ -60,7 +60,7 @@ import { temporalFrames, temporalUnavailable } from './temporalExport';
 import { checkedFrames, orbitMatrix, renderSequence, type Motion, type VideoFormat, type VideoResult } from './animationExport';
 import { FrameTiming } from './frameTiming';
 import { TemporalHandoff } from './temporalHandoff';
-import { PREVIEW_MIN_SCALE, TemporalPreviewResolution, temporalMotion,
+import { PREVIEW_MIN_SCALE, StationaryPreview, TemporalPreviewResolution, temporalMotion,
   type TemporalChange } from './temporalPreviewPolicy';
 
 import { DEFAULT_F_STOP, MATERIALX_IMPORT, type ExportFormat, type ExportOptions, type ViewerEngine, type ViewerEngineEvents, type PixelKind } from './ViewerEngine';
@@ -181,6 +181,7 @@ export class WebEngine implements ViewerEngine {
   private temporal?: TemporalPreview;
   /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
   private temporalActive = false;
+  private readonly stationary = new StationaryPreview();
   private temporalChange?: TemporalChange;
   private readonly temporalResolution = new TemporalPreviewResolution();
   private temporalContinuation?: ReturnType<typeof setTimeout>;
@@ -970,9 +971,9 @@ export class WebEngine implements ViewerEngine {
     this.temporalResolution.setFrameBudget(s.previewFrameBudgetMs);
     if ((['previewBounces', 'samplingPattern', 'caustics', 'causticLightTracing', 'causticPhotonMapping', 'denoise', 'output'] as const).some(changed))
       this.temporalResolution.resetMeasurements();
-    if (!prev || (Object.keys(s) as (keyof Settings)[]).some(key => key !== 'previewHandoffSamples' && changed(key))) {
-      this.handoff.settingsChanged();
-    }
+    const changes = (Object.keys(s) as (keyof Settings)[]).filter(key => key !== 'previewHandoffSamples' && changed(key));
+    if (changes.length) this.handoff.settingsChanged();
+    if (changes.some(key => key !== 'maxSamples')) this.stationary.reset();
     const r = this.final, display = this.engine.display;
     if (this.host.isNative && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
       const azimuth = THREE.MathUtils.degToRad(s.nativeKeyAzimuth), elevation = THREE.MathUtils.degToRad(s.nativeKeyElevation);
@@ -2347,8 +2348,9 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     if (this.tickTemporal(performance.now())) {
-      this.publishStats('previewing', now, false);
-      this.updateSelection(dt, true);
+      const finished = this.stationary.finished(this.settings.maxSamples);
+      this.publishStats(finished ? 'finished' : 'previewing', now, false);
+      this.updateSelection(dt, !finished);
       return;
     }
     timing?.beginProgressive(debug);
@@ -2387,6 +2389,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private cutTemporalPreview() {
+    this.stationary.reset();
     this.temporalResolution.resetMeasurements();
     this.temporal?.cut();
     this.host.cutTemporalPreview();
@@ -2427,6 +2430,7 @@ export class WebEngine implements ViewerEngine {
     };
     const temporal = this.temporal ??= new TemporalPreview(this.engine, () => {
       this.displayed = this.temporal!.directPresentationRender;
+      this.stationary.presented(this.temporal!.directPresentationRender.samples);
       this.handoff.temporalPresented();
     });
     if (!this.prepareTemporal(temporal, config)) return false;
@@ -2434,13 +2438,15 @@ export class WebEngine implements ViewerEngine {
     try {
       this.sync.update(); this.viewSync.update();
       this.engine.update();
-    } catch { return false; }
+    } catch { this.stationary.reset(); return false; }
     const after = this.engine._inputs;
     const motion = temporalMotion(this.temporalChange, now, this.loop.idleMs,
       after.scene !== before.scene, after.camera !== before.camera, this.dragging || this.sync.active || this.viewSync.active);
     this.temporalChange = motion.change;
     resolution.setMoving(motion.moving);
-    if (!motion.moving) {
+    const action = this.stationary.next(motion.moving, s.keepTemporalPreview, after, s.maxSamples);
+    if (action === 'finished') return true;
+    if (action === 'handoff') {
       temporal.compile(config, now);
       this.handoff.motionStopped();
       return false;
@@ -2518,6 +2524,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private setTemporalActive(active: boolean) {
+    if (!active) this.stationary.reset();
     if (active === this.temporalActive) return;
     this.temporalActive = active;
     // Keep regular previews responsive while the temporal history is being prepared.
@@ -2537,7 +2544,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private publishStats(phase: RenderPhase, now: number, force: boolean) {
-    const samples = phase === 'previewing' ? 0 : this.displaySamples(this.final);
+    const samples = this.stationary.samples ?? (phase === 'previewing' ? 0 : this.displaySamples(this.final));
     // Restarted accumulation (an edit, a camera move or an animation frame).
     if (samples < this.lastSamples || samples <= 1) this.sampleStart = now;
     // Time stops at the last added sample, so it freezes once rendering finishes.
