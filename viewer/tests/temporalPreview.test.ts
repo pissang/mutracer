@@ -9,7 +9,7 @@ it('replaces a resized history after preparation and disposes a pending history 
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {
-    resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false,
   };
   let finish!: () => void;
@@ -46,7 +46,7 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
   const onPresented = vi.fn();
   const preview = new TemporalPreview(engine, onPresented);
   const config: TemporalPreviewConfig = {
-    resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false,
   };
   let finish!: () => void;
@@ -90,7 +90,7 @@ it.each(schedule.interactiveTemporalPresentation)('drops an in-flight frame on $
 it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame unless it was cancelled: %s', async invalidation => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   const started = Promise.withResolvers<void>();
   const failure = Promise.withResolvers<InteractiveTemporalFrame>();
@@ -121,7 +121,7 @@ it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame un
 it('keeps history when the preview bounce count changes and honors the next cut', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 3, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 3, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
   const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(preview.directPresentationRender as unknown as InteractiveTemporalFrame);
@@ -152,7 +152,7 @@ it('keeps history when the preview bounce count changes and honors the next cut'
 it('keeps a second preview off the GPU while the previous presentation is queued', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
   const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(preview.directPresentationRender as unknown as InteractiveTemporalFrame);
@@ -183,7 +183,7 @@ it('keeps a second preview off the GPU while the previous presentation is queued
 it('applies a radiance cache toggle on the next step without preparing a new history', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: true};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
   const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(preview.directPresentationRender as unknown as InteractiveTemporalFrame);
@@ -207,7 +207,7 @@ it('applies a radiance cache toggle on the next step without preparing a new his
 it.each(['prepare', 'step'] as const)('keeps a shot that failed in %s off until the shot changes or preview restarts', async stage => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   const present = vi.spyOn(engine.display, 'present').mockReturnValue(undefined);
   const lost = new Error('The WebGPU device was lost; create a new temporal denoiser.');
@@ -227,13 +227,13 @@ it.each(['prepare', 'step'] as const)('keeps a shot that failed in %s off until 
     expect(preview.state).toBe('failed');
     expect(prepare).toHaveBeenCalledOnce();
 
-    await preview.prepare({...config, resolutionScale: .25});
+    await preview.prepare({...config, resolutionScale: .25, outputScale: .5});
     expect(preview.state).toBe('ready');
-    await expect(preview.step({...config, resolutionScale: .25})).resolves.toBe(false);
+    await expect(preview.step({...config, resolutionScale: .25, outputScale: .5})).resolves.toBe(false);
     expect(preview.state).toBe('ready');
 
     preview.reset();
-    expect(preview.prepare({...config, resolutionScale: .25})).toBeDefined();
+    expect(preview.prepare({...config, resolutionScale: .25, outputScale: .5})).toBeDefined();
   } finally {
     for (const spy of [prepare, denoise, present]) spy.mockRestore();
     preview.dispose();
@@ -244,7 +244,7 @@ it.each(['prepare', 'step'] as const)('keeps a shot that failed in %s off until 
 it('prepares a failed shot again after temporal preview is turned off and on', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   const failure = new Error('GPU validation failed');
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockRejectedValueOnce(failure)
@@ -270,7 +270,7 @@ it('prepares a failed shot again after temporal preview is turned off and on', a
 it('retries compilation on the next tick while the render cannot compile yet', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
   try {

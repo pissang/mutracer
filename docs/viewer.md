@@ -50,12 +50,12 @@ Clear the site's browser storage to remove the cache.
 ## Viewport
 
 On WebGPU, moving the camera, editing the scene or playing animation starts an
-interactive preview automatically. With Final output selected, OIDN 3 Temporal
-reconstructs the preview at the viewport's pixel size. It adjusts the tracing
-resolution toward 15 FPS using completed frame times. Set **Render → Viewport →
-Preview bounces** to adjust the interactive path depth (default 4).
-Reconstruction supports up to 3× enlargement per axis, so the viewer can run
-below 15 FPS if the scene is still expensive at the minimum tracing resolution.
+interactive preview automatically. With Final output selected and Denoise enabled,
+OIDN 3 Temporal reconstructs the preview. Both the tracing and OIDN output
+resolutions adapt toward 15 FPS. When OIDN outputs a smaller image, EASU upscales
+it to the viewport. Set **Render → Viewport → Preview bounces** to adjust the
+interactive path depth (default 4). Smaller previews can lose fine detail, and
+expensive scenes can still run below 15 FPS at the minimum resolutions.
 
 The WebGPU preview keeps history through lighting, material and sampling edits.
 Fine details stay more stable, but sudden brightness changes can take several

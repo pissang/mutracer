@@ -25,7 +25,7 @@ export interface ViewerEngineEvents {
 
 /** UI boundary. Settings and selection snapshots are published through useViewer. */
 export interface ViewerEngine {
-  readonly previewResolution: {width: number; height: number; scale: number} | undefined;
+  readonly previewResolution: {width: number; height: number; scale: number; output?: {width: number; height: number}} | undefined;
   readonly viewportSize: {width: number; height: number};
   readonly maxImageDimension: number;
   dispose(): void;

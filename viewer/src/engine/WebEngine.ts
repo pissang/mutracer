@@ -53,7 +53,6 @@ import { FOCUS_AREA_SIZE, focusPull, guessMetersPerUnit, pickFocusDepth } from '
 import { formatForAgent, generateCode } from './codeSnippet';
 import { EXR_MIME, exportExr } from './exrExport';
 import { TemporalPreview, type TemporalPreviewConfig } from './temporalPreview';
-import { oidn3TraceScale } from './oidn3Resolution';
 import { temporalFrames, temporalUnavailable } from './temporalExport';
 import { checkedFrames, orbitMatrix, renderSequence, type Motion, type VideoFormat, type VideoResult } from './animationExport';
 import { FrameTiming } from './frameTiming';
@@ -285,7 +284,7 @@ export class WebEngine implements ViewerEngine {
     if (!width || !height || !viewport.width || !viewport.height) return undefined;
     // Measure the longer edge to minimize rounding error at small preview sizes.
     const scale = viewport.width >= viewport.height ? width / viewport.width : height / viewport.height;
-    return {width, height, scale};
+    return {width, height, scale, output: this.temporalActive ? this.temporal?.outputSize : undefined};
   }
   get viewportSize() { const {width, height} = this.engine.display.canvas; return {width, height}; }
   get maxImageDimension() { return this.engine.info?.limits.maxTextureDimension2D ?? 8192; }
@@ -2336,13 +2335,20 @@ export class WebEngine implements ViewerEngine {
     }
     const s = this.settings, resolution = this.temporalResolution;
     const canvas = this.engine.display.canvas;
-    const oidn3Scale = oidn3TraceScale(canvas, 1);
-    resolution.setMaxScale(oidn3Scale?.max ?? 1, oidn3Scale?.min);
+    resolution.setViewport(canvas);
     // Until a temporal frame is measured, size the history from the final render's sample time.
     const final = this.final, sampleMs = final.gpuSampleTimeMs;
     resolution.estimate(sampleMs && sampleMs * canvas.width * canvas.height / (final.width * final.height));
+    const dimensions = resolution.resolution;
+    if (!dimensions) {
+      this.temporal?.stop();
+      this.handoff.cancel();
+      this.setTemporalActive(false);
+      resolution.setMoving(false);
+      return false;
+    }
     const config: TemporalPreviewConfig = {
-      resolutionScale: resolution.scale, samples: 1, bounces: s.previewBounces,
+      resolutionScale: dimensions.scale, outputScale: dimensions.outputScale, samples: 1, bounces: s.previewBounces,
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
     };
     const temporal = this.temporal ??= new TemporalPreview(this.engine, () => {
@@ -2365,22 +2371,16 @@ export class WebEngine implements ViewerEngine {
       this.handoff.motionStopped();
       return false;
     }
-    if (resolution.scale !== config.resolutionScale) {
-      config.resolutionScale = resolution.scale;
-      this.prepareTemporal(temporal, config);
-      return false;
-    }
     clearTimeout(this.temporalContinuation);
     const timing = this.frameTiming ??= new FrameTiming(this.engine.display, this.preview, this.final);
     timing.setDevice(this.engine.device);
     const start = performance.now();
     void temporal.step(config, timing.beginTemporal(temporal.directPresentationRender), this.canPresentTemporal, async () => {
-      const elapsed = performance.now() - start;
       const gpu = await timing.temporalGpu;
-      // The step's GPU fence also bounds timing when timestamps are unavailable.
-      // OIDN output and display stay at viewport size as the tracer moves between tiers.
-      // GPU presentation is mostly fixed-size; OIDN combines input- and output-size work.
-      resolution.record(Math.max(gpu?.totalMs ?? 0, elapsed), gpu?.presentMs ?? 0);
+      // The fence also bounds timing when timestamps are unavailable. Include the
+      // time to read the query and yield between successive preview jobs.
+      const elapsed = performance.now() - start;
+      resolution.record(Math.max(gpu?.totalMs ?? 0, elapsed) + 2, gpu, timing.temporalIntervalMs);
     }).then(shown => {
       if (shown && this.canPresentTemporal()) {
         // Yield to input and rendering tasks between GPU-backed frames.

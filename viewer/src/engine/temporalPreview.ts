@@ -1,12 +1,15 @@
-import { Render, type Engine } from '@meimu/mutracer';
+import { Render, createEasuPass, type Engine } from '@meimu/mutracer';
 import { TemporalDenoiser } from '@meimu/mutracer/temporal';
 
 const WEIGHTS = 'https://media.githubusercontent.com/media/RenderKit/oidn-weights/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza';
 import type { GpuFrameStage } from './frameGpuTimer';
+import {oidn3Resolution, sameExtent, type Extent} from './oidn3Resolution';
 
 export interface TemporalPreviewConfig {
   /** Render scale relative to the display canvas; fixed for each history. */
   resolutionScale: number;
+  /** OIDN output scale relative to the viewport. */
+  outputScale: number;
   /** Complete samples rendered per interactive frame. */
   samples: number;
   bounces: number;
@@ -26,15 +29,16 @@ const COMPILE_RECHECK_MS = 500;
  */
 export type TemporalPreviewState = 'idle' | 'preparing' | 'ready' | 'running' | 'failed';
 
-/** History is sized by the canvas and tracing scale. */
+/** History is sized by the canvas, tracing scale and reconstruction extent. */
 interface HistoryShot {
   width: number;
   height: number;
   resolutionScale: number;
+  output: Extent;
 }
 
 function sameShot(a: HistoryShot, b: HistoryShot) {
-  return a.width === b.width && a.height === b.height && a.resolutionScale === b.resolutionScale;
+  return a.width === b.width && a.height === b.height && a.resolutionScale === b.resolutionScale && sameExtent(a.output, b.output);
 }
 
 /**
@@ -44,6 +48,9 @@ function sameShot(a: HistoryShot, b: HistoryShot) {
  */
 export class TemporalPreview {
   private readonly render: Render;
+  private readonly easu = createEasuPass({albedoDetail: false});
+  private readonly removeEasu: () => void;
+  private upscaling = false;
   private temporal?: TemporalDenoiser<'oidn'>;
   /** The live history's shot; undefined once it is reset. */
   private shot?: HistoryShot;
@@ -60,9 +67,12 @@ export class TemporalPreview {
   constructor(private readonly engine: Engine, private readonly onPresented?: () => void) {
     this.render = new Render(engine, {resolutionScale: .5, maxSamples: 1, bounces: 2, bevel: false,
       dispersionWavelengths: 1, directLightCandidates: 2});
+    this.removeEasu = engine.display.addPostProcess(this.easu, {outputSize: (_, display) => display,
+      _appliesTo: render => render === this.render && this.upscaling});
   }
 
   get size() { return {width: this.render.width, height: this.render.height}; }
+  get outputSize() { return this.shot?.output; }
   get state(): TemporalPreviewState { return this.current; }
   get directPresentationRender() { return this.render; }
 
@@ -73,9 +83,12 @@ export class TemporalPreview {
    * failure, only a different shot starts a new history.
    */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
+    if (this.disposed) return;
     const {width, height} = this.engine.display.canvas;
-    const shot: HistoryShot = {width, height, resolutionScale: config.resolutionScale};
-    if ((this.shot && sameShot(shot, this.shot)) || this.disposed) return;
+    const dimensions = oidn3Resolution({width, height}, config.resolutionScale, config.outputScale);
+    if (!dimensions) throw new RangeError('Unsupported temporal preview dimensions');
+    const shot: HistoryShot = {width, height, resolutionScale: config.resolutionScale, output: dimensions.output};
+    if (this.shot && sameShot(shot, this.shot)) return;
     if (this.failedShot) {
       // Switching cache paths can recover from a failed trace pipeline.
       if (sameShot(shot, this.failedShot) && config.radianceCache === this.render.radianceCache) return;
@@ -102,7 +115,7 @@ export class TemporalPreview {
     this.apply(config);
     this.cutPending = false;
     this.current = 'preparing';
-    return this.temporal.prepare(this.render, {upscale: {width, height}}).catch((error: unknown) => {
+    return this.temporal.prepare(this.render, {upscale: shot.output}).catch((error: unknown) => {
       if (this.shot === shot) {
         this.fail(shot);
         throw error;
@@ -133,14 +146,16 @@ export class TemporalPreview {
       if (this.live(shot) && !this.cutPending && canPresent?.() !== false) {
         stage?.('temporal');
         stage?.('denoise');
-        const {width, height} = shot!;
-        const frame = await temporal.denoise(render, {upscale: {width, height}});
+        const frame = await temporal.denoise(render, {upscale: shot!.output});
         if (!this.cutPending && this.live(shot) && canPresent?.() !== false) {
           stage?.('present');
-          if (this.engine.display.present(frame)) {
-            shown = true;
-            this.onPresented?.();
-          }
+          this.upscaling = !sameExtent(shot!, shot!.output);
+          try {
+            if (this.engine.display.present(frame)) {
+              shown = true;
+              this.onPresented?.();
+            }
+          } finally { this.upscaling = false; }
         }
       }
       // Bound GPU work even for a discarded frame.
@@ -213,6 +228,8 @@ export class TemporalPreview {
     if (this.disposed) return;
     this.disposed = true;
     this.reset();
+    this.removeEasu();
+    this.easu.dispose();
     this.render.dispose();
   }
 

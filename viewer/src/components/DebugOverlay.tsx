@@ -159,11 +159,13 @@ function Diagnostics() {
 function TimingDiagnostics() {
   const [timing, setTiming] = useState<ViewerFrameTiming>();
   const [preview, setPreview] = useState('–');
+  const [reconstruction, setReconstruction] = useState<string>();
   useEffect(() => {
     const read = () => {
       const engine = getEngine();
       setTiming(engine?.getFrameTiming());
       const size = engine?.previewResolution;
+      setReconstruction(size?.output ? `${size.output.width} × ${size.output.height}` : undefined);
       setPreview(size ? `${Math.round(size.scale * 1000) / 10}% · ${size.width} × ${size.height}` : '–');
     };
     read();
@@ -181,7 +183,8 @@ function TimingDiagnostics() {
     <div key={label}><dt>{label}</dt><dd className="mono">{ms === undefined ? '–' : `${ms.toFixed(1)} ms`}</dd></div>
   ))}
     <div title="Preview resolution relative to the full drawing buffer">
-      <dt>Preview downscale</dt><dd className="mono">{preview}</dd>
+      <dt>Preview trace</dt><dd className="mono">{preview}</dd>
     </div>
+    {reconstruction && <div><dt>OIDN output</dt><dd className="mono">{reconstruction}</dd></div>}
   </>;
 }

@@ -18,7 +18,7 @@ it('reports the successful temporal presentation and resets cadence after return
   const frame = temporal.directPresentationRender as unknown as InteractiveTemporalFrame;
   const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise')
     .mockResolvedValue(frame);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   try {
     await preview.converge({samples: 1});
@@ -33,6 +33,7 @@ it('reports the successful temporal presentation and resets cadence after return
     clock.mockReturnValue(5000);
     await expect(temporal.step(config, undefined, () => false)).resolves.toBe(false);
     expect(events).toHaveLength(1);
+    expect(timing.temporalIntervalMs).toBeUndefined();
 
     timing.beginTemporal(temporal.directPresentationRender);
     clock.mockReturnValue(5040);
@@ -40,6 +41,7 @@ it('reports the successful temporal presentation and resets cadence after return
     timing.beginTemporal(temporal.directPresentationRender);
     clock.mockReturnValue(5072);
     await expect(temporal.step(config)).resolves.toBe(true);
+    expect(timing.temporalIntervalMs).toBe(32);
 
     await final.converge({samples: 1});
     clock.mockReturnValue(5500);
@@ -50,6 +52,7 @@ it('reports the successful temporal presentation and resets cadence after return
     timing.beginTemporal(temporal.directPresentationRender);
     clock.mockReturnValue(12000);
     await expect(temporal.step(config)).resolves.toBe(true);
+    expect(timing.temporalIntervalMs).toBeUndefined();
     expect(events).toEqual([
       {source: 'preview', intervalMs: undefined},
       {source: 'temporal', intervalMs: undefined},

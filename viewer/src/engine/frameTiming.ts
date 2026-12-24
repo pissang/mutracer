@@ -29,6 +29,7 @@ export class FrameTiming {
   private temporalRender?: Render;
   private progressiveGpu = true;
   temporalGpu?: Promise<GpuFrameTiming | undefined>;
+  temporalIntervalMs?: number;
   private device?: GPUDevice;
   private timer?: FrameGpuTimer;
   private gpu?: GpuFrameTiming;
@@ -68,6 +69,7 @@ export class FrameTiming {
     this.begin('temporal');
     this.temporalRender = render;
     this.temporalGpu = undefined;
+    this.temporalIntervalMs = undefined;
     // A cut can discard a job before presentation.
     this.timer?.discard();
     this.timer?.start();
@@ -116,7 +118,10 @@ export class FrameTiming {
     if (this.shown?.source !== source) this.clearGpu();
     this.shown = presentation;
     const result = this.timer?.finish();
-    if (source === 'temporal') this.temporalGpu = result;
+    if (source === 'temporal') {
+      this.temporalGpu = result;
+      this.temporalIntervalMs = intervalMs;
+    }
     if (result) {
       const id = ++this.nextFrameId, generation = this.generation;
       void result.then(timing => {

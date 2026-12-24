@@ -5,7 +5,7 @@ import {FrameTiming} from '../src/engine/frameTiming';
 import {oidnJitter} from '../../src/temporal/interactiveGuides';
 import {interactiveResolution} from '../../src/temporal/interactiveResolution';
 import {loadTemporalDenoiser, type TemporalDenoiser} from '../src/engine/oidn3Runtime';
-import {oidn3TraceScale} from '../src/engine/oidn3Resolution';
+import {oidn3Resolution} from '../src/engine/oidn3Resolution';
 import {WEBGPU_RASTER_ALIGNMENT} from '../../src/renderer/rasterWindow';
 import {TemporalPreview, type TemporalPreviewConfig} from '../src/engine/temporalPreview';
 
@@ -34,18 +34,19 @@ it('allocates the exact viewport size or rejects unsupported extents', () => {
   expect(() => interactiveResolution(resolutionRender(input, 600), viewport)).toThrow(/WebGPU texture dimension/);
 });
 
-it('keeps aligned trace sizes within the reconstruction range at either adaptive bound', () => {
-  const align = (n: number) => Math.ceil(Math.round(n) / WEBGPU_RASTER_ALIGNMENT) * WEBGPU_RASTER_ALIGNMENT;
+it('keeps both stages within their raster and reconstruction limits at non-multiple viewport dimensions', () => {
   for (const viewport of [{width: 49, height: 607}, {width: 809, height: 601}, {width: 1280, height: 720}]) {
-    for (const cap of [.25, .5, 1]) {
-      const range = oidn3TraceScale(viewport, cap)!;
-      for (const scale of [range.min, range.max]) {
-        const input = {width: align(viewport.width * scale), height: align(viewport.height * scale)};
-        expect(interactiveResolution(resolutionRender(input), viewport).output).toEqual(viewport);
-      }
-    }
+    const pair = oidn3Resolution(viewport, .18, .42)!;
+    expect(pair).toBeDefined();
+    expect(pair.input.width % WEBGPU_RASTER_ALIGNMENT).toBe(0);
+    expect(pair.input.height % WEBGPU_RASTER_ALIGNMENT).toBe(0);
+    expect(interactiveResolution(resolutionRender(pair.input), pair.output).output).toEqual(pair.output);
+    expect(pair.output.width).toBeLessThanOrEqual(viewport.width);
+    expect(pair.output.height).toBeLessThanOrEqual(viewport.height);
+    expect(oidn3Resolution(viewport, .5, 1)!.output).toEqual(viewport);
   }
-  expect(oidn3TraceScale({width: 8, height: 20}, .5)).toBeUndefined();
+  expect(oidn3Resolution({width: 809, height: 601}, .18, 1)).toBeUndefined();
+  expect(oidn3Resolution({width: 8, height: 20}, .5, .5)).toBeUndefined();
 });
 
 function previewFixture() {
@@ -85,7 +86,7 @@ it('keeps OIDN history across light fades, mesh emission and background edits', 
   const material = new OpenPBRMaterial({emissionColor: [1, 1, 1]});
   engine.scene = {meshes: [new Mesh(createPlaneGeometry(), material)], lights: [light]};
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   async function frame() {
     engine.update();
@@ -116,7 +117,7 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
   const normalPreview = new Render(engine), final = new Render(engine);
   const timing = new FrameTiming(engine.display, normalPreview, final);
   const preview = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: false};
   try {
     await preview.prepare(config);
@@ -184,6 +185,43 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
   } finally {
     preview.dispose();
     timing.dispose();
+    engine.dispose();
+  }
+});
+
+it('uses a viewport-sized display pass only for a smaller OIDN output and reuses its model', async () => {
+  const {engine, targets, denoise, reset, prepareForImage} = previewFixture();
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2,
+    samplingPattern: 'sobol', clamping: 0, caustics: undefined, radianceCache: false};
+  try {
+    await preview.prepare(config);
+    await preview.step(config);
+    const apply = vi.fn();
+    targets[0].applyPostProcesses = apply;
+    await preview.step(config);
+    expect(apply.mock.lastCall![0]).toEqual([]);
+
+    const intermediate = {...config, outputScale: .7};
+    await preview.prepare(intermediate);
+    expect(prepareForImage.mock.lastCall).toEqual([400, 304, {upscale: {width: 560, height: 432}}]);
+    expect(reset).toHaveBeenCalledOnce();
+    expect(loadTemporalDenoiser).toHaveBeenCalledOnce();
+    await expect(preview.step(intermediate)).resolves.toBe(true);
+    expect(denoise.mock.lastCall![1].output).toMatchObject({width: 560, height: 432});
+    const [passes, , options, crop] = apply.mock.lastCall!;
+    expect(passes).toHaveLength(1);
+    expect(crop).toEqual({width: 560, height: 432});
+    expect(options[0].outputSize(crop, {width: 800, height: 600})).toEqual({width: 800, height: 600});
+    engine.display.present(preview.directPresentationRender);
+    expect(apply.mock.lastCall![0]).toEqual([]);
+
+    await preview.prepare(config);
+    await preview.step(config);
+    expect(apply.mock.lastCall![0]).toEqual([]);
+    expect(loadTemporalDenoiser).toHaveBeenCalledOnce();
+  } finally {
+    preview.dispose();
     engine.dispose();
   }
 });
