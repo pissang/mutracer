@@ -70,6 +70,19 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/marble-works"
   },
   {
+    "id": "south-terrace",
+    "name": "South Terrace",
+    "kind": "scene",
+    "tags": ["Glass", "Emissive", "Indirect light", "Textures", "Controls"],
+    "url": "south-terrace/south-terrace.mjs",
+    "webOnly": true,
+    "format": "sketch",
+    "thumbnail": "south-terrace/thumbnail.webp",
+    "license": "CC0",
+    "credit": "Yi Shen",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/south-terrace"
+  },
+  {
     "id": "olive-house",
     "name": "Olive House",
     "kind": "scene",
