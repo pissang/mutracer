@@ -1,6 +1,6 @@
 {
   "sourceTemplate": "https://raw.githubusercontent.com/pissang/mutracer-assets/{revision}/sources/",
-  "revision": "ab4d10182101a005cc6b9733a3d6d4c51a83eaf7",
+  "revision": "42af09f1fe12653215ed0a018e1bdb0dfcd5cedb",
   "modules": [
     "clocktower/clocktower.mjs",
     "night-desk/night-desk.mjs",
@@ -8,6 +8,10 @@
     "solstice/solstice.mjs",
     "keystroke/keystroke.mjs",
     "dustfall/dustfall.mjs",
-    "nomad/nomad.mjs"
+    "nomad/nomad.mjs",
+    "mx-master-3s/mx-master-3s.mjs",
+    "crema/crema.mjs",
+    "essence/essence.mjs",
+    "headphones/headphones.mjs"
   ]
 }

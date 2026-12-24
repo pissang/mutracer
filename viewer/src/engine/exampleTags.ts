@@ -1,10 +1,10 @@
 /** Example types, in the order the Examples browser lists them. */
 export const EXAMPLE_KINDS = {
+  test: 'Material tests',
   scene: 'Scenes',
   product: 'Products',
   vehicle: 'Vehicles & machines',
-  character: 'Characters',
-  test: 'Material tests'
+  character: 'Characters'
 } as const;
 export type ExampleKind = keyof typeof EXAMPLE_KINDS;
 

@@ -1,4 +1,4 @@
-# Web viewer dependencies
+# Viewer dependencies
 
 ## NVIDIA USD BRep
 

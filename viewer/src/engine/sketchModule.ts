@@ -111,7 +111,6 @@ export function loaders(base: string, signal: AbortSignal) {
   }
   return {
     async usdBrep() {
-      if (import.meta.env.MODE === 'native') throw new Error('USD BRep requires the web viewer');
       const { usdBrep } = await import('./usdBrep');
       signal.throwIfAborted();
       return usdBrep();

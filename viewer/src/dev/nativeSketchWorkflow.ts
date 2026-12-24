@@ -54,6 +54,7 @@ export async function checkSketches(engine: WebEngine, capture: (label: string) 
     engine.setAnimation({ playing: false, time: 2 });
     await capture(id + '-seek');
   }
+  for (const id of ['crema', 'essence', 'headphones', 'mx-master-3s']) await load(id);
   await checkHit(engine, capture);
 }
 

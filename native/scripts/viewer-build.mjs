@@ -82,6 +82,9 @@ for(const component of ['', 'native']) {
   cpSync(resolve(root,component,'LICENSES'),resolve(destination,'LICENSES'),{recursive:true});
   copyFileSync(resolve(root,component,'THIRD_PARTY_NOTICES.md'),resolve(destination,'THIRD_PARTY_NOTICES.md'));
 }
+mkdirSync(resolve(licenses,'viewer/usd-brep'),{recursive:true});
+copyFileSync(resolve(root,'viewer/THIRD_PARTY_NOTICES.md'),resolve(licenses,'viewer/THIRD_PARTY_NOTICES.md'));
+copyFileSync(resolve(root,'viewer/usd-brep/LICENSE.txt'),resolve(licenses,'viewer/usd-brep/LICENSE.txt'));
 copyFileSync(resolve(root,'LICENSE'),resolve(licenses,'LICENSE'));
 if(process.platform==='win32') {
   bundleWindowsRuntime(bin,licenses);

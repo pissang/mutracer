@@ -15,7 +15,8 @@ const view = { type: 'choice', label: 'View', options: ['A', 'B'], default: 'B',
 const choice = { ...view, options: [...view.options] };
 
 describe('sketch loading', () => {
-  it('resolves the web CAD runtime for a blob worker and respects cancellation', async () => {
+  it.each(['development', 'native'])('resolves the CAD runtime for a %s blob worker and respects cancellation', async mode => {
+    vi.stubEnv('MODE', mode);
     const controller = new AbortController();
     const loader = loaders(sketchBase + 'example/sketch.mjs', controller.signal);
     vi.stubGlobal('document', { baseURI: 'https://example.test/viewer/' });
@@ -26,7 +27,7 @@ describe('sketch loading', () => {
       expect(new URL(license).pathname).toMatch(/\.txt$/);
       controller.abort();
       await expect(loader.usdBrep()).rejects.toMatchObject({ name: 'AbortError' });
-    } finally { vi.unstubAllGlobals(); }
+    } finally { vi.unstubAllGlobals(); vi.unstubAllEnvs(); }
   });
 
   it('validates authored volumes after the initial frame, before returning a sketch', async () => {
