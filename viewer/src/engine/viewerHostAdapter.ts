@@ -29,7 +29,7 @@ export type InitialHostModel =
 /** Platform-specific boundary between WebEngine and the browser or native WebView host. */
 export interface ViewerHostAdapter {
   readonly isNative: boolean;
-  backendName(info: EngineInfo): 'WebGPU' | 'WebGL 2' | 'Native';
+  backendName(info: EngineInfo): 'WebGPU' | 'Native';
   createSelectionOutline(canvas: HTMLCanvasElement, group: THREE.Group): SelectionOutline | null;
   bindViewport(controls: ViewerOrbitControls, callbacks: HostViewportCallbacks): void;
   nativeSize(): [number, number] | undefined;
@@ -51,7 +51,7 @@ export interface ViewerHostAdapter {
 function createWebHostAdapter(): ViewerHostAdapter {
   return {
     isNative: false,
-    backendName: (info) => (info.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2'),
+    backendName: () => 'WebGPU',
     createSelectionOutline: (canvas, group) => new SelectionOutline(canvas, group),
     bindViewport: () => {},
     nativeSize: () => undefined,

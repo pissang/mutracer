@@ -12,10 +12,10 @@ function check(value: unknown, message: string): asserts value {
 }
 
 export async function runPreviewTaaTests() {
-  const webgl = location.search === '?webgl';
+
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 64;
-  const engine = new Engine({canvas, backend: webgl ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const camera = new Camera({projection: 'perspective', fov: 45});
   camera.position = [0, 0, 3]; camera.lookAt([0, 0, 0]);
   const surface = new Mesh(createPlaneGeometry(1, 1, 'vertical'),
@@ -57,15 +57,7 @@ export async function runPreviewTaaTests() {
     const progressive = (await plain.readPixels('hdr')).data;
     check(progressive.length === 64 * 64 * 4 && progressive.every(Number.isFinite), 'Progressive HDR is invalid');
     await render.converge({samples: 1});
-    if (webgl) {
-      try { await temporal.push(render); }
-      catch (error) {
-        check(String(error).includes('requires WebGPU'), 'Unexpected WebGL temporal capture error');
-        check(!render._temporalMetadata.jitter, 'WebGL activated preview jitter');
-        return {backend: 'webgl', preview: 'unavailable', hdr: 'finite'};
-      }
-      throw new Error('WebGL accepted a TAA frame');
-    }
+
 
     PreviewAtrousGPU.prototype.filter = function (...args) {
       events.push('Atrous:SceneLinear');

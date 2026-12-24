@@ -144,4 +144,4 @@ effective radius.
   track authored light changes.
 - Textured rectangle lights, IES spotlights and other unsupported light types
   split history at every revision, as without the option.
-- Interactive mode and WebGL 2 do not support the option.
+- Interactive mode does not support the option.

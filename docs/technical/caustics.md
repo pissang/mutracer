@@ -28,7 +28,7 @@ are not vertices.
 Path tracing tracks the smooth chain length and whether the receiver is the first
 visible surface. When it hits a light on a path that an enabled estimator owns, the
 contribution is zero. Each path is therefore counted by exactly one estimator.
-When an estimator is off or unsupported (WebGL 2), its rows fall back to path
+When an estimator is off, its rows fall back to path
 tracing, so every configuration has the same expected image and differs only in
 noise. Scenes whose smooth casters use stochastic blend coverage turn both
 estimators off, because their photon transport does not yet match path-tracing
@@ -103,8 +103,7 @@ precision.
 
 ## Changing this code
 
-- The partition runs in WGSL. WebGL traces plain paths and needs no zeroing; its
-  GLSL chain state exists only for the paused MNEE research path.
+- The partition runs in WGSL.
 - Native shares the WGSL and exposes the same two estimators.
 - Compare raw HDR, not denoised output, when judging energy; see the guide's
   limits for denoiser artifacts.

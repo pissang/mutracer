@@ -3,7 +3,7 @@ import { Engine, Render, RenderLoop, type AovKind } from '../../src/main.js';
 import { THREESync, fromTHREECamera } from '../../src/three.js';
 async function capture() {
   const mark = (stage: string) => { document.querySelector('#result')!.textContent = `Running: ${stage}`; };
-  const engine = new Engine({ canvas: document.createElement('canvas'), backend: location.search.includes('webgl') ? 'webgl' : 'webgpu' });
+  const engine = new Engine({ canvas: document.createElement('canvas'), backend: 'webgpu' });
   const render = new Render(engine, { width: 48, height: 32, bounces: 1 });
   const root = new THREE.Scene(), mesh = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshStandardMaterial({ roughness: .4, metalness: .2 }));
   mesh.rotation.z = .17;

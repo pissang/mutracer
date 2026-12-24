@@ -41,6 +41,5 @@ limits. Usage stays in the [guides](../).
 - [Flicker and ghosting findings](./temporal-flicker-ghosting.md): error sources,
   adopted and rejected fixes, open problems and evaluation lessons.
 - [Tile scheduling](./tiling.md): GPU-time tile prediction and unattainable budgets.
-- [WebGL 2 backend](./webgl.md): constraints and open issues.
 
 See also [Native Metal HWRT sample misses](../../native/CONTRIBUTING.md#metal-hwrt-sample-miss).

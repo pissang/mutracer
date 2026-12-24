@@ -26,7 +26,6 @@ import { canUseBvhWorker, BvhWorkerPool, resolveBvhWorkerCount } from './rendere
 import { DEFAULT_MAX_TEXTURE_ARRAY_BYTES } from './renderer/MaterialTable.js';
 import { packDepthSampleArea, type DepthSampleArea } from './renderer/depthQuery.js';
 import { makeWGPURenderTargets } from './renderer/WGPURenderingPipeline.js';
-import type { WebGLDevice as WebGLRenderer } from './renderer/webgl.js';
 import type { RenderPipeline, RenderTarget } from './renderer/renderPipeline.js';
 import type { RenderingDiagnostics } from './renderer/RenderingPipeline.js';
 import type { TinyBvhLayout } from './tinybvh/TinyBvhBuilder.js';
@@ -54,9 +53,9 @@ export interface MaterialGraphWaitResult {
 /** Engine construction settings. */
 export interface EngineParams {
   /** Default display canvas. Default a new HTML canvas, or OffscreenCanvas without document. */ canvas?: HTMLCanvasElement | OffscreenCanvas;
-  /** Backend selection. Default auto, with WebGL fallback loaded during init only when selected. webgpu requires WebGPU. */ backend?: 'auto' | 'webgpu' | 'webgl';
-  /** Default 'auto' uses spatial sampling on WebGPU at 32 or more positive-power analytic lights. WebGL always uses 'alias'. */ lightSampling?: import('./renderer/lightConstants.js').LightSamplingMode;
-  /** Caller-owned WebGPU device. Default undefined uses a shared device. Implies webgpu; incompatible with webgl. */ device?: GPUDevice;
+  /** Backend selection. Default auto, which requires WebGPU. */ backend?: 'auto' | 'webgpu';
+  /** Default 'auto' uses spatial sampling on WebGPU at 32 or more positive-power analytic lights. */ lightSampling?: import('./renderer/lightConstants.js').LightSamplingMode;
+  /** Caller-owned WebGPU device. Default undefined uses a shared device. */ device?: GPUDevice;
   /** Material texture bindings. Default atlas; auto tries WebGPU bindless textures and falls back to atlas when unavailable. Fixed at construction. */ textureBinding?: 'atlas' | 'auto';
   /** WebGPU shader prefetch for interactive material editing. `editing` prepares every material lobe and a material graph interpreter in the background. On D3D12 and Metal, eligible work starts at device initialization and reuses prepared kernels across scenes within their supported capacities and render settings. A ready variant serves material/graph edits until the settled scene's lean variant replaces it. Costs background compiles and temporary slower sampling. Default off. Fixed at construction. */ shaderPrefetch?: 'off' | 'editing';
 }
@@ -64,12 +63,12 @@ export interface EngineParams {
 export interface TextureAtlasLimits { maxTextureArrayLayers: number; maxTextureDimension2D: number; }
 /** Initialization result. */
 export interface EngineInfo {
-  backend: 'webgpu' | 'webgl'; adapterName: string; webgpuFallbackReason?: string; limits: TextureAtlasLimits;
+  backend: 'webgpu'; adapterName: string; limits: TextureAtlasLimits;
 }
 /** Device and target diagnostics; Per-target GPU bytes exclude shared scene, temporary passes and driver costs. */
 export interface EngineDiagnostics extends RenderingDiagnostics {
-  backend: 'webgpu' | 'webgl' | undefined; adapterName: string;
-  width: number; height: number; lastError?: string; webgpuFallbackReason?: string;
+  backend: 'webgpu' | undefined; adapterName: string;
+  width: number; height: number; lastError?: string;
 }
 interface EngineEvents {
   progress: { stage: 'device' | 'bvh' | 'shaders'; progress: number };
@@ -139,27 +138,19 @@ export default class Engine {
   /** @internal Optional viewer-owned persistent BLAS cache. */
   _bvhCache?: StaticBvhCache;
   private _pipeline?: RenderPipeline;
-  private _webglRenderer?: WebGLRenderer;
   private _gpuDevice?: GPUDevice;
   private _suppliedDevice?: GPUDevice;
   private readonly _ownsDeviceSelection: boolean;
   private _deviceRevision = 0;
   private _lossController?: AbortController;
   private _deviceLossError?: Error;
-  private _webglListening = false;
-  private _webglLost = false;
-  private _recoverWebGL = false;
-  private _contextRestore?: {promise: Promise<void>; resolve: () => void; reject: (error: Error) => void};
   private _gpuAdapterInfo?: GPUAdapterInfo;
-  private _webglAdapterName?: string;
-  private _backendChoice: NonNullable<EngineParams['backend']>;
   private readonly _textureBinding: 'atlas' | 'auto';
   private readonly _lightSampling: NonNullable<EngineParams['lightSampling']>;
   private readonly _shaderPrefetch: 'off' | 'editing';
   private _initPromise?: Promise<EngineInfo>;
   private _info?: EngineInfo;
   private _pipelineInitError?: Error;
-  private _webgpuFallbackReason?: string;
   private _reportedErrors = new WeakSet<Error>();
   private _loggedErrorMessages = new Set<string>();
   private _sceneChangeDetector: SceneChangeDetector;
@@ -206,38 +197,37 @@ export default class Engine {
   get lastError() { return this._lastError; }
   /** @internal */ _setRenderError(error?: Error) { this._lastError = error ?? this._pipelineInitError; }
   constructor(params: EngineParams = {}) {
-    if (params.device && params.backend === 'webgl') throw new Error('A supplied GPUDevice cannot use the webgl backend.');
+    if (params.backend !== undefined && params.backend !== 'auto' && params.backend !== 'webgpu') throw new Error('Unsupported rendering backend. MuTracer requires WebGPU.');
     this._suppliedDevice = params.device;
     this._textureBinding = params.textureBinding ?? 'atlas';
     this._lightSampling = params.lightSampling ?? 'auto';
     this._shaderPrefetch = params.shaderPrefetch ?? 'off';
     this._ownsDeviceSelection = !params.device;
-    this._backendChoice = params.device ? 'webgpu' : params.backend ?? 'auto';
     this._sceneChangeDetector = new SceneChangeDetector();
     this.display = Display._create(this, params.canvas ?? createCanvas());
   }
   /** Initializes once; concurrent/repeated calls share the result. Loads the energy table. Initialization failures reject and emit an error. */
   init(): Promise<EngineInfo> {
-    return this._initPromise ??= (async () => {
+    const revision = this._deviceRevision;
+    // Assign the shared promise before initialization can notify listeners.
+    return this._initPromise ??= Promise.resolve().then(async () => {
       if (this._disposed) throw new Error('Engine is disposed.');
+      if (revision !== this._deviceRevision) throw this._deviceLossError;
       if (this._pipelineInitError && !this._ownsDeviceSelection) throw this._pipelineInitError;
-      const revision = this._deviceRevision;
-      if (this._contextRestore) await this._contextRestore.promise;
-      if (this._disposed) throw new Error('Engine is disposed.');
-      await this._initPipeline(this._backendChoice !== 'webgl' && !this._recoverWebGL);
+      await this._initPipeline();
       if (revision !== this._deviceRevision) throw this._deviceLossError;
       if (this._pipelineInitError) throw this._pipelineInitError;
       if (this._disposed) { this._pipeline?.dispose(); throw new Error('Engine is disposed.'); }
-      const gl = this._webglRenderer?.gl, limits = this._gpuDevice?.limits;
-      this._info = { backend: this._gpuDevice ? 'webgpu' : 'webgl', adapterName: this._adapterName(), webgpuFallbackReason: this._webgpuFallbackReason,
-        limits: { maxTextureArrayLayers: limits?.maxTextureArrayLayers ?? gl?.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS), maxTextureDimension2D: limits?.maxTextureDimension2D ?? gl?.getParameter(gl.MAX_TEXTURE_SIZE) } };
+      const limits = this._gpuDevice!.limits;
+      this._info = { backend: 'webgpu', adapterName: this._adapterName(),
+        limits: {maxTextureArrayLayers: limits.maxTextureArrayLayers, maxTextureDimension2D: limits.maxTextureDimension2D} };
       this._upload();
       return this._info;
-    })();
+    });
   }
   /** Initialization info. Default undefined until init resolves. */ get info() { return this._info; }
   /** Active backend. Default undefined until initialization completes. */ get backend() { return this._info?.backend; }
-  /** GPU device. Default undefined before initialization and on WebGL. */ get device() { return this._gpuDevice; }
+  /** GPU device. Default undefined before initialization. */ get device() { return this._gpuDevice; }
   /** Subscribes to shared progress/errors/device loss; returns unsubscribe. */
   on<K extends keyof EngineEvents>(event: K, listener: (value: EngineEvents[K]) => void): () => void { return this._events.on(event, listener); }
 
@@ -444,79 +434,33 @@ export default class Engine {
     });
   }
 
-  private async _initPipeline(preferWebGPU: boolean) {
-    let gpuCreated = false;
+  private async _initPipeline() {
     try {
-
       this._events.emit('progress', {stage: 'device', progress: 0});
       this._pipelineInitError = undefined;
-      // Both backends need the energy table. Load it while requesting the device.
-      let lutFailed = false;
-      const lut = initOpenPbrEnergyLut().catch(error => {lutFailed = true; throw error;});
-      lut.catch(() => {});
-      if (preferWebGPU && (this._suppliedDevice || (typeof navigator !== 'undefined' && navigator.gpu))) {
-        try {
-          const gpu = typeof navigator !== 'undefined' ? navigator.gpu : undefined;
-          const shared = this._suppliedDevice ? undefined : await sharedDevice(gpu!, this._textureBinding);
-          const gpuDevice = this._suppliedDevice ?? shared!.device;
-          const gpuAdapterInfo = this._suppliedDevice
-            ? (gpuDevice as GPUDevice & {adapterInfo?: GPUAdapterInfo}).adapterInfo : shared?.adapterInfo;
-          const materialTextures: MaterialTextureSelection = {requested: this._textureBinding};
-          if (this._textureBinding === 'auto') {
-            const support = resourceTableFeature(gpuDevice.features);
-            materialTextures.fallbackReason = shared?.fallbackReason ?? (support ? await probeBindless(gpuDevice, support) : 'Resource-table feature is not enabled on this device.');
-            if (!materialTextures.fallbackReason) materialTextures.support = support;
-          }
-          await lut;
-          if (this._disposed) return;
-          validateDevice(gpuDevice);
-          this._gpuAdapterInfo = gpuAdapterInfo ?? undefined;
-          this._gpuDevice = gpuDevice;
-          this._pipeline = makeWGPURenderTargets(this.display.canvas, gpuDevice, {
-            presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, lightSampling: this._lightSampling, shaderPrefetch: this._shaderPrefetch
-          });
-          this._watchDevice(gpuDevice);
-          gpuCreated = true;
-        } catch (e) {
-          if (this._backendChoice === 'webgpu' || lutFailed) throw e;
-          this._webgpuFallbackReason = e instanceof Error ? e.message : String(e);
-          this._gpuDevice = undefined;
-          this._gpuAdapterInfo = undefined;
-        }
+      if (!this._suppliedDevice && (typeof navigator === 'undefined' || !navigator.gpu)) throw new Error('WebGPU is not available in this environment');
+      const lut = initOpenPbrEnergyLut();
+      void lut.catch(() => {});
+      const gpu = typeof navigator !== 'undefined' ? navigator.gpu : undefined;
+      const shared = this._suppliedDevice ? undefined : await sharedDevice(gpu!, this._textureBinding);
+      const gpuDevice = this._suppliedDevice ?? shared!.device;
+      const gpuAdapterInfo = this._suppliedDevice
+        ? (gpuDevice as GPUDevice & {adapterInfo?: GPUAdapterInfo}).adapterInfo : shared?.adapterInfo;
+      const materialTextures: MaterialTextureSelection = {requested: this._textureBinding};
+      if (this._textureBinding === 'auto') {
+        const support = resourceTableFeature(gpuDevice.features);
+        materialTextures.fallbackReason = shared?.fallbackReason ?? (support ? await probeBindless(gpuDevice, support) : 'Resource-table feature is not enabled on this device.');
+        if (!materialTextures.fallbackReason) materialTextures.support = support;
       }
-      if (!gpuCreated) {
-        if (this._backendChoice === 'webgpu') throw new Error('WebGPU is not available in this environment');
-        if (preferWebGPU && !this._webgpuFallbackReason) {
-          this._webgpuFallbackReason = 'WebGPU is not available in this environment';
-        }
-        const [{WebGLDevice}, {makeWebGLRenderTargets}] = await Promise.all([
-          import('./renderer/webgl.js'), import('./renderer/WebGLRenderingPipeline.js'), lut
-        ]);
-        if (this._disposed) return;
-        this._webglRenderer = new WebGLDevice({
-          canvas: this.display.canvas,
-          alpha: true,
-          depth: true,
-          stencil: false,
-          antialias: false,
-          pixelRatio: 1,
-          preserveDrawingBuffer: true,
-          // PENDING
-          premultipliedAlpha: false,
-          parallelShaderCompile: true,
-          powerPreference: 'high-performance'
-        });
-        // Query before compiling programs: getParameter may flush pending driver work.
-        this._webglAdapterName = undefined;
-        this._adapterName();
-        this._pipeline = makeWebGLRenderTargets(this._webglRenderer);
-        if (!this._webglListening) {
-          this._webglListening = true;
-          this.display.canvas.addEventListener('webglcontextlost', this._onContextLost);
-          this.display.canvas.addEventListener('webglcontextrestored', this._onContextRestored);
-        }
-        this._recoverWebGL = false;
-      }
+      await lut;
+      if (this._disposed) return;
+      validateDevice(gpuDevice);
+      this._gpuAdapterInfo = gpuAdapterInfo ?? undefined;
+      this._gpuDevice = gpuDevice;
+      this._pipeline = makeWGPURenderTargets(this.display.canvas, gpuDevice, {
+        presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, lightSampling: this._lightSampling, shaderPrefetch: this._shaderPrefetch
+      });
+      this._watchDevice(gpuDevice);
     } catch (error) {
       this._pipelineInitError = error instanceof Error ? error : new Error(String(error));
       this._lastError = this._pipelineInitError;
@@ -526,23 +470,6 @@ export default class Engine {
     }
   }
 
-  private _onContextLost = (event: Event) => {
-    event.preventDefault();
-    if (this._disposed || this._webglLost) return;
-    this._webglLost = true; this._recoverWebGL = true;
-    let resolve!: () => void, reject!: (error: Error) => void;
-    const promise = new Promise<void>((done, fail) => {resolve = done; reject = fail;});
-    void promise.catch(() => {});
-    this._contextRestore = {promise, resolve, reject};
-    const error = new Error(`WebGL context lost: ${(event as WebGLContextEvent).statusMessage || 'context is unavailable'}`);
-    this._invalidateDevice(error, true);
-    this._events.emit('devicelost', {reason: 'webglcontextlost', recovering: true});
-  };
-  private _onContextRestored = () => {
-    if (this._disposed || !this._webglLost) return;
-    this._webglLost = false;
-    const restore = this._contextRestore; this._contextRestore = undefined; restore?.resolve();
-  };
   private _watchDevice(device: GPUDevice) {
     void device.lost.then(info => {
       if (this._disposed || this._gpuDevice !== device) return;
@@ -558,7 +485,6 @@ export default class Engine {
     this._lossController?.abort(error); this._lossController = undefined;
     for (const render of this._renders) render._deviceLost(recovering);
     this._pipeline?.dispose(); this._pipeline = undefined;
-    this._webglRenderer?.dispose(); this._webglRenderer = undefined;
     this._gpuDevice = undefined; this._gpuAdapterInfo = undefined;
     this._info = undefined; this._initPromise = undefined;
     this._pipelineInitError = recovering ? undefined : error; this._lastError = error;
@@ -599,9 +525,6 @@ export default class Engine {
 
   private _adapterName() {
     if (this._gpuAdapterInfo) return this._gpuAdapterInfo.description || this._gpuAdapterInfo.vendor || 'WebGPU';
-    if (this._webglAdapterName !== undefined) return this._webglAdapterName;
-    const gl = this._webglRenderer?.gl, extension = gl?.getExtension('WEBGL_debug_renderer_info');
-    if (gl) return this._webglAdapterName = extension ? String(gl.getParameter(extension.UNMASKED_RENDERER_WEBGL)) : 'WebGL 2';
     return this._gpuDevice ? 'WebGPU' : '';
   }
   /** @internal */ _reportShaderProgress() {
@@ -624,7 +547,7 @@ export default class Engine {
       scale: values?.textureAtlas?.scale ?? 1, metadataBytes: 0, resourceTableCapacity: 0, retiredBytes: 0
     } : undefined);
     return { ...values, materialTextures, bvh: {...values?.bvh, lastBuild: this._lastBvhBuild}, backend: this.backend, adapterName: this._adapterName(), width: this.display.canvas.width, height: this.display.canvas.height,
-      lastError: this.lastError?.message, webgpuFallbackReason: this._webgpuFallbackReason,
+      lastError: this.lastError?.message,
       presentedTarget: this._presented?.label, presentedComplete: this._presented?.presentationComplete ?? false };
   }
   /** Queries a 7×7 depth grid using the committed engine camera. Default undefined until GPU data is ready. */
@@ -663,13 +586,8 @@ export default class Engine {
     if (this._disposed) return;
     this._disposed = true; this._checkMaterialGraphWaiters(); this._bvhPreparationRevision++; this._bvhPreparationController?.abort();
     this._lossController?.abort(new Error('Engine is disposed.')); this._lossController = undefined;
-    this._contextRestore?.reject(new Error('Engine is disposed.')); this._contextRestore = undefined;
-    if (this._webglListening) {
-      this.display.canvas.removeEventListener('webglcontextlost', this._onContextLost);
-      this.display.canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
-    }
     for (const render of [...this._renders]) render.dispose();
-    this._pipeline?.dispose(); this._pipeline = undefined; this._webglRenderer?.dispose(); this._bvhWorkerPool?.dispose();
+    this._pipeline?.dispose(); this._pipeline = undefined; this._bvhWorkerPool?.dispose();
     for (const denoiser of [...this._denoisers]) { const entry = this._denoiserEntries.get(denoiser); if (entry) entry.references = 1; this._releaseDenoiser(denoiser); }
     this._denoiserCache.clear();
     this._weights.clear(); this._events.clear();

@@ -155,14 +155,13 @@ describe('code structure rules (AGENTS.md)', () => {
   const FILE_LINE_CAPS: Record<string, number> = {
     'native/host/src/api/render.rs': 4978,
     'native/host/src/context.rs': 3272,
-    'src/renderer/WGPURayTracePass.ts': 3186,
+    'src/renderer/WGPURayTracePass.ts': 3183,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 3060,
     'native/host/src/lib.rs': 2354,
     'src/renderer/WGPURenderingPipeline.ts': 1990,
     'native/src/scene-core.ts': 2032,
     'native/host/src/scene_api/mod.rs': 1962,
-    'src/renderer/glsl/chunks/openPbrBsdf.glsl.ts': 1774,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1756,
     'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1660,
     'native/host/src/hardware.rs': 1634,
@@ -172,12 +171,10 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/util/fromTHREE.ts': 1442,
     'src/renderer/wgsl/rayTrace.compute.ts': 1277,
     'native/cli/src/stdio.rs': 1389,
-    'src/renderer/WebGLRayTracePass.ts': 1305,
     'native/cli/src/run.rs': 1091,
-    'src/renderer/glsl/chunks/intersect.glsl.ts': 1213,
     'native/host/src/display.rs': 1162,
     'native/cli/src/shot.rs': 989,
-    'src/Render.ts': 1097,
+    'src/Render.ts': 1081,
     'native/host/src/api/offline/gpu.rs': 947,
     'native/host/src/api/d3d12_export.rs': 1091,
     'src/renderer/temporalWindowShader.ts': 930,
@@ -190,7 +187,6 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/renderer/bvhAccel.ts': 892,
     'native/host/src/scene_api/gltf/decode.rs': 868,
     'src/renderer/materialGraph/state.ts': 849,
-    'src/Engine.ts': 833,
     'native/host/src/api/engine.rs': 814
   };
 
@@ -213,7 +209,7 @@ describe('code structure rules (AGENTS.md)', () => {
 
   // Assignments to underscore-prefixed fields from tests. Lower when tests move
   // to public APIs or seams; never raise.
-  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 113;
+  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 102;
 
   it('does not add private-field assignments in tests', () => {
     let count = 0;

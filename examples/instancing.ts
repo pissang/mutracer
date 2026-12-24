@@ -18,7 +18,7 @@ batch.markColorsUpdated();
 const floor = new Mesh(createPlaneGeometry(), new OpenPBRMaterial({baseColor: [.4,.4,.4]}));
 mat4.fromScaling(floor.transform, [5,1,5]);
 const light = new RectLight({size: [3,3], intensity: 8}); light.position = [0,5,0]; light.lookAt([0,0,0]);
-const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'auto'});
+const engine = new Engine({canvas});
 engine.scene = {meshes: [floor,batch], lights: [light,new AmbientLight({intensity: .2})]};
 const camera = new THREE.PerspectiveCamera(40,1,.1,100); camera.position.set(6,6,9);
 const controls = new OrbitControls(camera,canvas); controls.target.set(0,0,0); controls.update();

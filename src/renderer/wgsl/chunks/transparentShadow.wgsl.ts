@@ -78,7 +78,7 @@ fn paneWeight(id: i32, index: vec3i, bary: vec3f) -> f32 {
       uv1 = (bary.x * vertexUv1(index.x) + bary.y * vertexUv1(index.y) + bary.z * vertexUv1(index.z)) * matData.uvScale;
     }
   }
-  ${simpleTextureSample('transmissionMap', 'wgsl')}
+  ${simpleTextureSample('transmissionMap')}
   return clamp(sheet.transmissionWeight, 0.0, 1.0);
 }
 

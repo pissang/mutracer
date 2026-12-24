@@ -39,7 +39,7 @@ reflectionMotion.checked = params.get('reflectionMotion') === '1';
 accumulateGuides.checked = params.get('accumulateGuides') === '1';
 if (params.has('dof')) dof.checked = params.get('dof') !== '0';
 
-const engine = new Engine({ canvas, backend: params.has('webgl') ? 'webgl' : 'auto' });
+const engine = new Engine({ canvas });
 const shot = createTemporalStressShot(mutracer);
 engine.scene = shot.scene;
 engine.camera = shot.camera;
@@ -102,14 +102,13 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
     allocationMs: planning?.allocationMs ?? 0,
     renderMs: [] as number[], beautySamples: [] as number[], belowMinimum: [] as number[]};
   if (params.has('capture')) captureTiming = timing;
-  // Temporal denoising requires WebGPU; WebGL shows the raw frames.
   const windows = {
     historyRadius: options.historyRadius,
     postRadius: options.postRadius,
     stabilizeSparkle: options.stabilizeSparkle
   };
   const denoiser = { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' } as const;
-  const temporal = options.mode === 'off' || engine.backend !== 'webgpu' ? undefined : new TemporalDenoiser(engine,
+  const temporal = options.mode === 'off' ? undefined : new TemporalDenoiser(engine,
     options.mode === 'interactive' ? { mode: 'interactive', denoiser, ...windows }
       : { mode: 'offline', reflectionMotion: options.reflectionMotion, denoiser });
   // Development page: explicit offline windows through the internal seam.
@@ -163,7 +162,7 @@ function show(image: Render | TemporalFrame, index: number) {
   else engine.display.present(image);
   shown = index;
   scrubber.value = String(index);
-  const backend = engine.backend === 'webgpu' ? 'WebGPU' : 'WebGL 2';
+  const backend = 'WebGPU';
   status.textContent = `${index + 1} / ${shot.frameCount} · ${backend}`;
 }
 

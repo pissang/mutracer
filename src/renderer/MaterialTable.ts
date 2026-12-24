@@ -13,9 +13,7 @@ import {createCanvas} from '../util/canvas.js';
 // Copyright (c) 2019 HOVER, MIT license; see LICENSES/RayTracingRenderer-MIT.txt.
 
 import {
-  Texture2DArray as WebGLTexture2DArray,
-  constants,
-  Texture2D,
+  TextureAtlasData,
   type TexturePixelSource
 } from './textureData.js';
 import OpenPBRMaterial from '../scene/OpenPBRMaterial.js';
@@ -23,7 +21,6 @@ import {createMaterialGraphState, type GraphState} from './materialGraph/lazy.js
 import {MATERIAL_FLOAT_COUNT} from './materialLayoutSchema.js';
 import { isTextureDataSource } from '../scene/Texture.js';
 import type Texture from '../scene/Texture.js';
-import { commonNearestFloatProps, setDataTexture } from './dataTextureUtil.js';
 import type { SceneLight } from '../scene/Scene.js';
 
 export { DEFAULT_MAX_TEXTURE_ARRAY_BYTES } from './textureAtlas.js';
@@ -79,7 +76,7 @@ function drawAtlasImage(
   }
 }
 
-function makeTextureArray(textures: Texture[], plan: TextureAtlasPlan, sRGB = false) {
+function makeTextureArray(textures: Texture[], plan: TextureAtlasPlan) {
   const packStart = performance.now();
   if (!textures.length) {
     return {
@@ -93,15 +90,10 @@ function makeTextureArray(textures: Texture[], plan: TextureAtlasPlan, sRGB = fa
         textureCount: 0,
         width: 1
       } satisfies TextureAtlasStats,
-      texture: new WebGLTexture2DArray({
+      texture: new TextureAtlasData({
         width: 1,
         height: 1,
-        sRGB,
-        source: [],
-        minFilter: constants.LINEAR,
-        magFilter: constants.LINEAR,
-        wrapS: constants.CLAMP_TO_EDGE,
-        wrapT: constants.CLAMP_TO_EDGE
+        source: []
       })
     };
   }
@@ -122,18 +114,11 @@ function makeTextureArray(textures: Texture[], plan: TextureAtlasPlan, sRGB = fa
   });
 
   if (plan.stats.scale < 0.999) console.warn(`Texture atlas downscaled to ${(plan.stats.scale * 100).toFixed(1)}% to fit the GPU budget.`);
-  const texture = new WebGLTexture2DArray({
+  const texture = new TextureAtlasData({
     width: atlasWidth,
     height: atlasHeight,
-    sRGB,
-    type: floatStorage ? constants.HALF_FLOAT : constants.UNSIGNED_BYTE,
-    source: pages,
-    flipY: false,
-    flipYArray: pages.map(() => false),
-    minFilter: constants.LINEAR,
-    magFilter: constants.LINEAR,
-    wrapS: constants.CLAMP_TO_EDGE,
-    wrapT: constants.CLAMP_TO_EDGE
+    format: floatStorage ? 'rgba16float' : 'rgba8unorm',
+    source: pages
   });
   return {texture, stats: {...plan.stats, packTimeMs: performance.now() - packStart}};
 }
@@ -143,15 +128,13 @@ import type { BufferData } from './materialBufferData.js';
 
 
 class MaterialTable {
-  texture: WebGLTexture2DArray | undefined;
+  texture: TextureAtlasData | undefined;
   textureAtlasStats: TextureAtlasStats;
 
   defines: Record<string, number> = {};
 
   bufferData: BufferData;
 
-  private _matBufferTex = new Texture2D(commonNearestFloatProps);
-  private _materialBufferColumnsLog: number = 0;
   private _graphTextures: Texture[] = [];
   private _materialCount = 0;
   materials: OpenPBRMaterial[] = [];
@@ -198,8 +181,6 @@ class MaterialTable {
     for (const slot of MATERIAL_TEXTURE_SLOTS) if (slot.define && this.capabilityMaterials.some(material => material[slot.property])) this.defines[slot.define] = Math.max(1, this.defines[slot.define] ?? 0);
     this._displacementMaps = data.displacementMaps as Texture[];
     this._lightTexturesIndices = data.lightTexturesIndices;
-
-    this._updateBuffer();
   }
 
 
@@ -209,7 +190,6 @@ class MaterialTable {
     if (!this.graphs) this.slotState.install(this.slotState.requested, this.slotState.revision);
     materials = this.materials = this.slotState.renderMaterials(materials);
     repackMaterialParams(this.bufferData, materials);
-    this._updateBuffer();
   }
 
   getBufferArray() {
@@ -218,43 +198,12 @@ class MaterialTable {
     return this.graphs?.pack(base, this._graphTextures) ?? base;
   }
 
-  refreshGraphParameters() { this._updateBuffer(); }
-
   getDisplacementMaps() {
     return this._displacementMaps;
   }
 
   getLightTexturesIndices() {
     return this._lightTexturesIndices;
-  }
-
-  private _updateBuffer() {
-    this._materialBufferColumnsLog = setDataTexture(
-      this._matBufferTex,
-      this.getBufferArray(),
-      4
-    ).columnsLog;
-  }
-
-  setToPass(pass: {
-    setUniform(label: string, value: unknown): unknown;
-    setUniforms(values: Record<string, unknown>): void;
-  }) {
-    pass.setUniform('map', this.texture || null);
-    pass.setUniform('mapInfo', this.bufferData.mapInfo);
-    pass.setUniform('mapTransform', this.bufferData.mapTransform);
-    pass.setUniform('mapWrap', this.bufferData.mapWrap);
-    pass.setUniform('mapUvChannel', this.bufferData.mapUvChannel);
-    pass.setUniform('mapColorLinear', this.bufferData.mapColorLinear);
-    pass.setUniforms({
-      materialBuffer: this._matBufferTex,
-      materialBufferColumns: this._materialBufferColumnsLog
-    });
-  }
-
-  dispose(gl: WebGL2RenderingContext) {
-    this.texture?.dispose(gl);
-    this._matBufferTex.dispose(gl);
   }
 }
 

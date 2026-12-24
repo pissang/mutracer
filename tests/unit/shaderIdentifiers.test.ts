@@ -71,17 +71,19 @@ describe('build-time shader identifier shortening', () => {
   it('protects dynamically assembled names and leaves raw tags untouched', () => {
     const input = file('renderer/wgsl/fixture.ts', `
       const name = 'colorTex';
-      export const generated = /* wgsl */ \`fn load_\${name}() -> f32 { return 1.0; }\`;
+      export const generated = /* wgsl */ \`fn load_\${name}() -> f32 { return 1.0; } fn sample_\${name}_\${name}() -> f32 { return 1.0; }\`;
       export const source = \`fn main() { let longTemporary = load_colorTex(); }\`;
       export const raw = String.raw\`fn rawHelper() { let rawTemporary = 0; }\`;
     `);
     const declaration = file('renderer/wgsl/static.ts', 'export const source = `fn load_colorTex() -> f32 { return 1.0; }`;');
     const mapping = createShaderIdentifierMap([input, declaration]);
     expect(mapping.has('load_colorTex')).toBe(false);
+    expect(mapping.has('sample_')).toBe(false);
     expect(mapping.has('rawHelper')).toBe(false);
     expect(mapping.has('longTemporary')).toBe(true);
     const output = evaluate(input, mapping);
     expect(output.generated).toContain('fn load_colorTex()');
+    expect(output.generated).toContain('fn sample_colorTex_colorTex()');
     expect(output.source).toContain('load_colorTex()');
     expect(output.raw).toBe(evaluate(input, new Map()).raw);
   });

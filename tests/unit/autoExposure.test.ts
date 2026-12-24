@@ -5,7 +5,7 @@ import {renderFixture} from '../helpers/renderPipeline';
 import table from '../fixtures/display-order.json';
 
 it('applies timeline EV relative to the manual base and preserves accumulation',async()=>{
-  const {engine,targets}=renderFixture({backend:'webgl'});
+  const {engine,targets}=renderFixture({backend:'webgpu'});
   const render=new Render(engine,{width:1,height:1});
   render.refine();
   const d=engine.display;

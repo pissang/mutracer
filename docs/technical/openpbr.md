@@ -9,8 +9,7 @@ is organized and the rules for changing it.
 
 - **Layout table.** `materialLayoutSchema.ts` lists every material buffer row
   (one `vec4` each) with its source field and type. The same table generates the
-  TypeScript packing, the WGSL struct (`materialBufferWgsl`) and the GLSL row
-  constants (`materialRowsGlsl`), so the three cannot drift. Reserved rows keep
+  TypeScript packing and the WGSL struct (`materialBufferWgsl`). Reserved rows keep
   their legacy contents; reusing one is an intentional migration.
 - **Texture slots.** `materialTextureSlots.ts` lists every map with its target
   parameters, channels, color space, shader define and feature bit. Slot order is
@@ -22,7 +21,7 @@ is organized and the rules for changing it.
 
 ## BSDF
 
-The BSDF (`openPbrBsdf.wgsl.ts` and its GLSL counterpart) follows the
+The BSDF (`openPbrBsdf.wgsl.ts`) follows the
 prepare/eval/sample/pdf organization of Adobe's
 [openpbr-bsdf](https://github.com/adobe/openpbr-bsdf) and the
 [OpenPBR viewer](https://github.com/portsmouth/OpenPBR-viewer):
@@ -90,8 +89,6 @@ volume ends absorption in the enclosing one. The
 
 - Statistical mixing of two materials.
 - LTC fuzz.
-- Resampled direct lighting on WebGL. It waits for the cause of a small diffuse
-  residual with 8 or 16 WebGPU light candidates; the default of 4 is unaffected.
 
 ## Known accuracy limits
 
@@ -112,10 +109,10 @@ These maintainer rules apply to material and BSDF changes:
 
 - A white furnace may deviate from 1 by at most 0.5%, and a coated material from
   its uncoated control by at most 0.5%.
-- Re-encoding the tables may change any material on either backend by at most 0.1%.
+- Re-encoding the tables may change any material by at most 0.1%.
 - Measure cold shader compilation with caches invalidated; increases above 10% need
   a maintainer decision.
 - Sparse pixel differences of at most one half-float step from compiler
   reassociation are acceptable.
 - Refactors keep default materials (base weight 1, no coat, isotropic, specular
-  color 1) pixel-identical on both backends.
+  color 1) pixel-identical.

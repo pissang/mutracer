@@ -178,7 +178,7 @@ Run `node native/scripts/generate-cli-materialx-fixtures.mjs --check` after
 changing the browser MaterialX compiler or viewer MaterialX assets. Run the
 same command without `--check` to regenerate the native CLI IR fixtures.
 
-Run `npm run test:parity` for browser WebGPU/WebGL and native display images,
+Run `npm run test:parity` for browser WebGPU and native display images,
 execution traces and schedule events. Set `MUTRACER_PARITY_OUTPUT` outside the
 checkout and `MUTRACER_OIDN_DISPLAY_INPUT` to the frozen HDR/guide directory to
 include the frozen highlight comparison; without it, the command explicitly
@@ -194,7 +194,8 @@ always leave `validated` false. Run the complete gate once at final review.
 
 `node tests/scripts/reference-capture.mjs capture COMMIT` caches fixed inputs and
 browser/native outputs by commit; `compare COMMIT` captures the current checkout
-and reports byte and float differences. Set `MUTRACER_REFERENCE_CACHE` outside the
+and reports byte and float differences. Comparisons skip WebGL outputs in older
+reference archives. Set `MUTRACER_REFERENCE_CACHE` outside the
 checkout and `MUTRACER_OIDN_DISPLAY_INPUT` to the frozen HDR/guide directory.
 `node tests/scripts/reference-performance.mjs COMMIT` measures active CPU frames and
 live JS heap after forced GC. It expands from one to three rounds when active
@@ -552,7 +553,7 @@ the repository.
 
 ### GPU output
 
-Compare fixed-seed HDR, normal and albedo on real GPUs for both browser backends.
+Compare fixed-seed HDR, normal and albedo on real WebGPU devices.
 Use the independent high-sample Software reference for image statistics. When
 statistics exceed the gate, find the first differing hit and path event; report
 edge and tie cases and reject unexplained differences. Displacement random
@@ -826,7 +827,7 @@ CPU CI excludes the optional image oracles even when WARP/llvmpipe is available;
 `native:ci:gpu` runs them and requires a hardware adapter.
 
 For the browser release, serve `tests/gpu/oidnNativeIntegration.html` and run
-`captureOIDNRelease()` in its console, then repeat with `?webgl`. It exercises
+`captureOIDNRelease()` in its console. It exercises
 Small, Standard and Clean Aux Large with local weights, checks GPU errors and
 confirms that filtering leaves fixed-seed raw HDR unchanged. It does not replace
 same-input output comparisons between runtimes.

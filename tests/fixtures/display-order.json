@@ -87,12 +87,7 @@
         "Compose:DisplayLinear+DisplayEncoded", "Denoise:DisplayLinear",
         "Compose:DisplayLinear+DisplayEncoded", "Encode:DisplayEncoded"
       ],
-      "webgpuTraceExceptions": ["BrowserComposition"],
-      "webglTrace": [
-        "Compose:DisplayEncoded", "Compose:DisplayEncoded", "Decode:DisplayLinear",
-        "Denoise:DisplayLinear", "Encode:DisplayEncoded"
-      ],
-      "webglTraceExceptions": ["BrowserComposition", "WebGLJNLM"]
+      "webgpuTraceExceptions": ["BrowserComposition"]
     },
     {
       "name": "sdr-bloom-jnlm",
@@ -108,12 +103,7 @@
         "Bloom:SceneLinear", "Compose:DisplayLinear+DisplayEncoded", "Denoise:DisplayLinear",
         "Compose:DisplayLinear+DisplayEncoded", "Encode:DisplayEncoded"
       ],
-      "webgpuTraceExceptions": ["BrowserComposition"],
-      "webglTrace": [
-        "Bloom:SceneLinear", "Compose:DisplayEncoded", "Compose:DisplayEncoded",
-        "Decode:DisplayLinear", "Denoise:DisplayLinear", "Encode:DisplayEncoded"
-      ],
-      "webglTraceExceptions": ["BrowserComposition", "WebGLJNLM"]
+      "webgpuTraceExceptions": ["BrowserComposition"]
     },
     {
       "name": "hdr-raw",
@@ -177,9 +167,7 @@
       "output": 1,
       "trace": ["AOV:Raw"],
       "webgpuTrace": ["Compose:DisplayLinear+DisplayEncoded", "AOV:Raw"],
-      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"],
-      "webglTrace": ["Compose:DisplayEncoded", "AOV:Raw"],
-      "webglTraceExceptions": ["BrowserDiagnosticComposition"]
+      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"]
     },
     {
       "name": "albedo",
@@ -189,9 +177,7 @@
       "output": 2,
       "trace": ["AOV:Raw"],
       "webgpuTrace": ["Compose:DisplayLinear+DisplayEncoded", "AOV:Raw"],
-      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"],
-      "webglTrace": ["Compose:DisplayEncoded", "AOV:Raw"],
-      "webglTraceExceptions": ["BrowserDiagnosticComposition"]
+      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"]
     },
     {
       "name": "normal-jnlm",
@@ -201,9 +187,7 @@
       "output": 1,
       "trace": ["AOV:Raw"],
       "webgpuTrace": ["Compose:DisplayLinear+DisplayEncoded", "AOV:Raw"],
-      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"],
-      "webglTrace": ["Compose:DisplayEncoded", "AOV:Raw"],
-      "webglTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition", "WebGLJNLM"]
+      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"]
     },
     {
       "name": "albedo-jnlm",
@@ -213,9 +197,7 @@
       "output": 2,
       "trace": ["AOV:Raw"],
       "webgpuTrace": ["Compose:DisplayLinear+DisplayEncoded", "AOV:Raw"],
-      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"],
-      "webglTrace": ["Compose:DisplayEncoded", "AOV:Raw"],
-      "webglTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition", "WebGLJNLM"]
+      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"]
     },
     {
       "name": "catcher-mask",
@@ -225,9 +207,7 @@
       "output": 4,
       "trace": ["AOV:Raw"],
       "webgpuTrace": ["Compose:DisplayLinear+DisplayEncoded", "AOV:Raw"],
-      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"],
-      "webglTrace": ["Compose:DisplayEncoded", "AOV:Raw"],
-      "webglTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition", "WebGLJNLM"]
+      "webgpuTraceExceptions": ["BrowserComposition", "BrowserDiagnosticComposition"]
     },
     {
       "name": "hdr-normal",
@@ -272,7 +252,6 @@
       "output": 0,
       "catcher": true,
       "trace": ["CorrectLayers:SceneLinear", "Compose:DisplayEncoded"],
-      "webgl": false,
       "webgpuTrace": ["Denoise:SceneLinear", "CorrectLayers:SceneLinear", "Compose:DisplayLinear+DisplayEncoded"],
       "webgpuTraceExceptions": ["BrowserComposition", "BrowserCustomSceneFilter"]
     },
@@ -297,7 +276,6 @@
       "output": 0,
       "catcher": true,
       "trace": ["CorrectLayers:SceneLinear", "Compose:DisplayLinear"],
-      "webgl": false,
       "webgpuTrace": ["Denoise:SceneLinear", "CorrectLayers:SceneLinear", "Compose:DisplayLinear+DisplayEncoded"],
       "webgpuTraceExceptions": ["BrowserComposition", "BrowserCustomSceneFilter", "LinearHDRSurface"],
       "toleranceException": "HalfFloatOutput",
@@ -306,11 +284,8 @@
   ],
   "exceptions": {
     "LinearHDRSurface": "Browser HDR is sRGB encoded; native HDR surfaces are linear scRGB. Decode browser RGB before comparing.",
-    "WebGLSDROnly": "WebGL 2 exposes SDR presentation only; HDR rows are tested on WebGPU and native.",
-    "WebGLJNLM": "WebGL JNLM composes in 8-bit display encoding, decodes for filtering and re-encodes; allow 2 codes for this smooth fixture.",
     "HalfFloatOutput": "Production browser resolve and HDR presentation use float16 (linear resolve, then sRGB surface); native surfaces are linear float16. Allow 2.5e-3 relative error across both roundings.",
-    "WebGLSceneFilter": "WebGL has no custom scene-linear/OIDN filter; scene-filtered catcher rows require WebGPU/native.",
-    "BrowserComposition": "WebGPU writes display-linear and encoded attachments together. Completing a filter recomposes before encoding; WebGL also recomposes when the separate filter request arrives.",
+    "BrowserComposition": "WebGPU writes display-linear and encoded attachments together. Completing a filter recomposes before encoding.",
     "BrowserDiagnosticComposition": "Browser post-processing executes composition before selecting the raw diagnostic image; native selects diagnostics before composition.",
     "BrowserCustomSceneFilter": "Browser scene fixtures execute a custom scene-linear filter; native fixtures upload the same prefiltered image before composition.",
     "BrowserByteGuides": "Production browser normal/albedo resolve uses RGBA8; native HDR diagnostics retain float16. Allow 2.3e-3 absolute error (half an 8-bit code plus float16 rounding)."

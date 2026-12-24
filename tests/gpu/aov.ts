@@ -56,7 +56,7 @@ function measureDeformedPlaneMotion(motion: Float32Array, camera: THREE.Perspect
   return {valid,maxPixelError,maxDepthRelativeError};
 }
 async function captureAovs() {
-  const engine = new Engine({canvas: document.createElement('canvas'), backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu'});
   const render = new Render(engine, {width: 48, height: 32, bounces: 1});
   const root = new THREE.Scene(), mesh: THREE.Mesh<THREE.BufferGeometry> = new THREE.Mesh(new THREE.PlaneGeometry(20,20), new THREE.MeshStandardMaterial({roughness: .4, metalness: .2}));
   mesh.rotation.z=.17; root.add(mesh, new THREE.AmbientLight());
@@ -83,7 +83,7 @@ async function captureAovs() {
     check(diffuse.data[3]===1&&specular.data[3]===1&&diffuse.data[0]>0&&specular.data[0]>0,'Invalid reflectance coverage');
     const initialMotion=await render.readPixels('motion');check(initialMotion.data.every(v=>v===0),'First motion must be invalid');
     let customCalls=0; let capturedMotion: Float32Array | undefined;
-    if(engine.backend==='webgpu'){
+
       const expectedAovs = {depth, position, roughness, diffuseAlbedo: diffuse, specularAlbedo: specular, id: ids, motion: initialMotion};
       const requested = Object.keys(expectedAovs) as (keyof typeof expectedAovs)[];
       await render.setDenoiser({type:'custom',aovs:requested,denoiser:{async denoise(input){
@@ -108,9 +108,9 @@ async function captureAovs() {
       }}});
       await render.converge({samples:4});check(customCalls>0,'Custom filter was not called');
       await render.setDenoiser(null);
-    }
+
     camera.position.x=.25;camera.updateMatrixWorld();engine.camera=fromTHREECamera(camera);engine.update();
-    if(engine.backend==='webgpu'){
+
       await render.setDenoiser({type:'custom',aovs:['motion'],denoiser:{async denoise(input){
         const bytes=input.width*input.height*16;
         const staging=input.device.createBuffer({size:bytes,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
@@ -124,16 +124,16 @@ async function captureAovs() {
           customCalls++;
         } finally {if(staging.mapState==='mapped')staging.unmap();staging.destroy();}
       }}});
-    }
+
     await render.converge({samples:4});const cameraMotion=await render.readPixels('motion');
     const focal=32*.5/Math.tan(Math.PI/8), expected=focal*.25/4;
     const validCamera=Array.from({length:cameraMotion.width*cameraMotion.height},(_,i)=>i*4).filter(o=>cameraMotion.data[o+3]===3);
     check(validCamera.length>100,'Camera motion has no valid history');
     check(validCamera.every(o=>Math.abs(cameraMotion.data[o]-expected)<.001&&Math.abs(cameraMotion.data[o+1])<.001),'Camera motion mismatch');
-    if(engine.backend==='webgpu'){
+
       check(!!capturedMotion&&capturedMotion.every((v,i)=>Math.abs(v-cameraMotion.data[i])<.00001),'Custom motion differs from readback');
       await render.setDenoiser(null);
-    }
+
     const cameraDepth=await render.readPixels('centerDepth');
     camera.position.z=3.5;camera.updateMatrixWorld();engine.camera=fromTHREECamera(camera);engine.update();
     await render.converge({samples:4});const dollyMotion=await render.readPixels('motion'),dollyDepth=await render.readPixels('centerDepth');

@@ -12,14 +12,14 @@ import { comparePixels } from './pbrt-metrics.mjs';
 import { launchChrome, delay } from './reference-runtime.mjs';
 const exec = promisify(execFile), root = fileURLToPath(new URL('../../', import.meta.url));
 const args = process.argv.slice(2), input = args.shift();
-if (!input) throw new Error('Usage: npm run pbrt:compare -- <scene.pbrt> [--spp N] [--scale S] [--webgl] [--out path]');
+if (!input) throw new Error('Usage: npm run pbrt:compare -- <scene.pbrt> [--spp N] [--scale S] [--out path]');
 const option = (key, fallback) => { const i = args.indexOf(key); return i < 0 ? fallback : args[i + 1]; };
 const samples = Number(option('--spp', '64')), scale = Number(option('--scale', '1'));
 if (!Number.isSafeInteger(samples) || samples < 1 || !(scale > 0 && scale <= 4)) throw new Error('Invalid spp or scale');
 const sceneFile = resolve(input), sceneDir = dirname(sceneFile), assetBase = dirname(sceneDir);
 const sceneAddress = relative(assetBase, sceneFile).split(sep).join('/');
 const date = new Date().toISOString().slice(0, 10).replaceAll('-', '');
-const output = resolve(option('--out', `${process.env.HOME}/.codex/experiments/mutracer-pbrt-${date}/${basename(input, '.pbrt')}-${samples}${args.includes('--webgl') ? '-webgl' : ''}`));
+const output = resolve(option('--out', `${process.env.HOME}/.codex/experiments/mutracer-pbrt-${date}/${basename(input, '.pbrt')}-${samples}`));
 const pbrt = option('--pbrt', process.env.PBRT_BIN ?? `${process.env.HOME}/.codex/tools/pbrt-v4/build/pbrt`);
 await mkdir(output, { recursive: true });
 let temporary, chrome, memoryTimer, page, noiseFailure; let peakBrowserRSSBytes = 0;
@@ -106,7 +106,7 @@ try {
     } catch { /* RSS unavailable on another host; JS heap remains in report. */ }
     finally { polling = false; }
   }, 250);
-  const browserURL = `${url}?scene=${encodeURIComponent(sceneAddress)}&width=${width}&height=${height}&spp=${samples}${args.includes('--webgl') ? '&webgl' : ''}${args.includes('--oidn') ? '&oidn' : ''}`;
+  const browserURL = `${url}?scene=${encodeURIComponent(sceneAddress)}&width=${width}&height=${height}&spp=${samples}${args.includes('--oidn') ? '&oidn' : ''}`;
   const openPage = async () => {
     page = await chrome.page(browserURL);
     for (let i = 0; i < 600; i++) { if (await page.tab.evaluate("typeof window.runBenchmark === 'function'")) return; await delay(100); }

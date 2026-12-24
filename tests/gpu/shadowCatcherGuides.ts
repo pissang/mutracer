@@ -1,4 +1,4 @@
-// Open this fixture on a real GPU, with ?webgl for WebGL 2.
+// Open this fixture on a real GPU.
 import {
   Camera, Engine, Mesh, OpenPBRMaterial, Render, createPlaneGeometry
 } from '../../src/main.js';
@@ -7,7 +7,7 @@ import {
 export async function capture() {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const render = new Render(engine, {width: 32, height: 32, bounces: 2, bevel: false});
   const plane = new Mesh(createPlaneGeometry(), new OpenPBRMaterial({shadowCatcher: true, baseColor: [.1, .2, .3]}));
   // Rotate the receiver so a hardcoded +Y normal cannot pass this check.

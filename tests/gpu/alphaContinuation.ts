@@ -1,4 +1,4 @@
-// Open alphaContinuation.html on a real GPU, with ?webgl for WebGL 2.
+// Open alphaContinuation.html on a real GPU.
 import {
   AmbientLight, Camera, Engine, Mesh, OpenPBRMaterial, RectLight, Render, createPlaneGeometry,
   type OpenPBRMaterialParams
@@ -61,7 +61,7 @@ const cases: Record<string, Case> = {
 export async function capture() {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const camera = new Camera({projection: 'orthographic', left: -.45, right: .45, top: .45, bottom: -.45, near: .1, far: 100});
   engine.camera = camera;
   const rect = new RectLight({size: [12, 12], intensity: 1});

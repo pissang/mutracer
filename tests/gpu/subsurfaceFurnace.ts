@@ -14,7 +14,7 @@ const sphereReferences = [[1, 1], [.5, .348787], [.8, .628136], [.95, .879886]];
 // even when a conservative white medium still returns unit radiance.
 const cubeReferences = [[1, 1], [.5, .522192], [.8, .756659]];
 
-export async function captureSubsurfaceFurnace(backend: 'webgpu' | 'webgl') {
+export async function captureSubsurfaceFurnace(backend: 'webgpu') {
   const results = [];
   for (const shape of ['sphere', 'cube']) for (const [albedo, expected] of shape === 'sphere' ? sphereReferences : cubeReferences) {
     const material = new OpenPBRMaterial({subsurfaceWeight: 1, subsurfaceRadius: .5,
@@ -43,8 +43,6 @@ export async function captureSubsurfaceFurnace(backend: 'webgpu' | 'webgl') {
         lights: [new EnvironmentLight({map})]};
       engine.update();
       await render.converge({samples: 4096, timeoutMs: 120_000, onProgress() {
-        // Bound queued WebGL work in headless runs; this does not change samples.
-        (engine as unknown as {_webglRenderer?: {gl: WebGL2RenderingContext}})._webglRenderer?.gl.finish();
         if (engine.lastError) throw engine.lastError;
       }});
       const pixels = (await render.readPixels('hdr')).data;

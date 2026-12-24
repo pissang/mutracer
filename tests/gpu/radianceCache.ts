@@ -202,18 +202,18 @@ export async function captureRadianceCache() {
 }
 
 export async function captureRadianceCacheFallback() {
-  const webgl = location.search.includes('webgl');
+
   let device: GPUDevice | undefined;
   let allocated = 0;
-  if (!webgl) {
+
     const adapter = await navigator.gpu.requestAdapter();
     requireResult(adapter && adapter.limits.maxStorageBuffersPerShaderStage >= 9, 'WebGPU atlas bindings unavailable');
     const descriptor = getRecommendedDeviceDescriptor(adapter);
     device = await adapter.requestDevice({...descriptor, requiredLimits: {...descriptor.requiredLimits, maxStorageBuffersPerShaderStage: 9}});
     const create = device.createBuffer.bind(device);
     device.createBuffer = value => { if (value.label === 'Radiance cache cells') allocated++; return create(value); };
-  }
-  const backend = webgl ? 'webgl' : 'webgpu';
+
+  const backend = 'webgpu';
   const {camera, scene} = createFurnace(1);
   const engine = new Engine({canvas: document.createElement('canvas'), device, backend});
   const render = new Render(engine, {width: 16, height: 16, bounces: 4, radianceCache: false, maxTiles: 1});

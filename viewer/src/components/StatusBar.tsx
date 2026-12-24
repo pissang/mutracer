@@ -136,13 +136,13 @@ function SampleSelect() {
 
 function DenoiserSelect({ disabled = false }: { disabled?: boolean }) {
   const settings = useViewer((s) => s.settings);
-  const webgl = useViewer((s) => s.backend.name === 'WebGL 2');
+
   return <Select
     label="Denoiser type"
     disabled={disabled}
-    value={webgl || settings.denoiseModel === 'jnlm' ? 'jnlm' : 'oidn'}
+    value={settings.denoiseModel === 'jnlm' ? 'jnlm' : 'oidn'}
     options={[
-      { value: 'oidn', label: 'OIDN', disabled: webgl, hint: webgl ? 'Requires WebGPU' : undefined },
+      { value: 'oidn', label: 'OIDN' },
       { value: 'jnlm', label: 'JNLM' }
     ]}
     onChange={(v) => setSettings({ denoiseModel: v === 'jnlm' ? 'jnlm' : settings.oidnModel })}

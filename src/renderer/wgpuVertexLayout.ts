@@ -1,5 +1,5 @@
 /** Editing kernels read the existing compact attribute layout at dispatch time.
- * Packing and the specialized/native/WebGL readers keep their current layouts. */
+ * Packing and the specialized/native readers keep their current layouts. */
 const offsets = ['ATTR_STRIDE', 'NORMAL_OFF', 'UV_OFF', 'UV1_OFF', 'COLOR_OFF', 'TANGENT_OFF', 'MATERIALINDEX_OFF'];
 const flags = ['HAS_VERTEX_UV', 'HAS_VERTEX_TANGENT', 'HAS_TRIANGLE_MATERIAL', 'COLOR_FLOAT', 'NORMAL_FLOAT', 'USE_VERTEX_COLOR'];
 export const WGPU_RUNTIME_VERTEX_CONSTANTS = [...offsets, ...flags, 'USE_UV', 'USE_TANGENT'];

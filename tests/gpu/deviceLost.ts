@@ -5,7 +5,7 @@ const supplied = query.has('device');
 const adapter = supplied ? await navigator.gpu.requestAdapter() : null;
 const device = adapter ? await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter)) : undefined;
 const engine = new Engine({canvas: document.getElementById('main') as HTMLCanvasElement, device,
-  backend: query.has('webgl') ? 'webgl' : 'webgpu'});
+  backend: 'webgpu'});
 setBasicScene(engine);
 (window as any).captureDeviceLoss = async () => {
   const events: unknown[] = []; engine.on('devicelost', value => events.push(value));
@@ -21,11 +21,6 @@ setBasicScene(engine);
     }});}
     catch (error) {convergenceError = String(error);}
     if (!convergenceError?.includes('device lost')) throw new Error('Active convergence did not reject on device loss');
-  }
-  else {
-    const gl = (engine.display.canvas as HTMLCanvasElement).getContext('webgl2')!;
-    const extension = gl.getExtension('WEBGL_lose_context')!;
-    extension.loseContext(); await lost; setTimeout(() => extension.restoreContext(), 50);
   }
   await lost;
   const lossStatus = render.status, lossSamples = render.samples, lossError = engine.lastError?.message;

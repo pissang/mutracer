@@ -5,7 +5,7 @@ import {renderFixture} from '../helpers/renderPipeline';
 const settle = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 afterEach(() => {vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals();});
 
-function fixture(backend: 'webgpu' | 'webgl' = 'webgpu', tiles = 1) {
+function fixture(backend: 'webgpu' = 'webgpu', tiles = 1) {
   const f = renderFixture({backend, tiles});
   const render = new Render(f.engine, {batchSamples: true});
   for (let i = 0; i < tiles; i++) render.refine();
@@ -115,10 +115,7 @@ describe('Render.refineUntil', () => {
     await f.complete(); expect(f.refine).toHaveBeenCalledTimes(3);
     controller.abort(); await second; f.engine.dispose();
   });
-  it('runs only the synchronous call on WebGL even if a target supplies timing and capacity', async () => {
-    const f = fixture('webgl'); await f.start();
-    expect(f.completions).toHaveLength(0); expect(f.refine).toHaveBeenCalledTimes(1); f.engine.dispose();
-  });
+
   it.each(['wait', 'refine'] as const)('contains asynchronous %s errors and resolves with error status', async reason => {
     const f = fixture(), failure = new Error('asynchronous failure');
     vi.spyOn(console, 'error').mockImplementation(() => {});

@@ -31,9 +31,9 @@ export function validateRegion(region: RenderRegion, full: Size): Readonly<Rende
   return Object.freeze({x: region.x, y: region.y, width: region.width, height: region.height});
 }
 
-export function rasterWindow(full: Size, region: Readonly<RenderRegion>, margin: number, backend: 'webgpu' | 'webgl'): RasterWindow {
-  const alignment = backend === 'webgpu' ? WEBGPU_RASTER_ALIGNMENT : 1;
-  const originAlignment = backend === 'webgpu' ? WEBGPU_REGION_ORIGIN_ALIGNMENT : 1;
+export function rasterWindow(full: Size, region: Readonly<RenderRegion>, margin: number): RasterWindow {
+  const alignment = WEBGPU_RASTER_ALIGNMENT;
+  const originAlignment = WEBGPU_REGION_ORIGIN_ALIGNMENT;
   const roundUp = (value: number) => Math.ceil(value / alignment) * alignment;
   const roundDown = (value: number) => Math.floor(value / originAlignment) * originAlignment;
   const fullWidth = roundUp(full.width), fullHeight = roundUp(full.height);

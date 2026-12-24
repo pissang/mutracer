@@ -1,9 +1,7 @@
 // Browser-only behavioral tests of the actual compute/fragment passes.
 // Run with npm run dev, then open /tests/gpu/jnlm.html on a real GPU.
 import { WGPUJNLMDenoisePass } from '../../src/renderer/WGPUJNLMDenoiser.js';
-import { WebGLJNLMDenoisePass } from '../../src/renderer/WebGLJNLMDenoiser.js';
 import { createJNLMDenoiser, type JNLMOptions } from '../../src/renderer/jnlm.js';
-import { FrameBuffer, WebGLDevice, Texture2D, constants } from '../../src/renderer/webgl.js';
 
 const width = 64;
 const height = 48;
@@ -91,32 +89,6 @@ async function webgpu(device: GPUDevice, input: Fixture, options: JNLMOptions = 
   return data;
 }
 
-function webgl(input: Fixture, options: JNLMOptions = {}) {
-  const denoiser = createJNLMDenoiser(options);
-  const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
-  const renderer = new WebGLDevice({ canvas });
-  const resources: Texture2D[] = [];
-  const texture = (data: Float32Array) => {
-    const t = new Texture2D({ source: { data, width, height }, type: constants.FLOAT, minFilter: constants.NEAREST, magFilter: constants.NEAREST });
-    resources.push(t); return t;
-  };
-  const color = input.color.slice();
-  for (let i = 0; i < color.length; i++) if (i % 4 !== 3) color[i] = color[i] ** (1 / 2.2);
-  const pass = new WebGLJNLMDenoisePass(renderer);
-  const output = pass.render({
-    width, height, strength: denoiser.strength, shape: denoiser.shape,
-    moments: texture(input.moments), color: texture(color), albedo: texture(input.albedo),
-    normal: texture(input.normal), shadowCatcher: texture(new Float32Array(pixels * 4))
-  });
-  const framebuffer = new FrameBuffer(); framebuffer.bind(renderer, [output]);
-  const data = new Float32Array(pixels * 4);
-  renderer.gl.readPixels(0, 0, width, height, renderer.gl.RGBA, renderer.gl.FLOAT, data);
-  if (renderer.gl.getError()) throw new Error('WebGL readback failed');
-  for (let i = 0; i < data.length; i++) if (i % 4 !== 3) data[i] = data[i] ** 2.2;
-  framebuffer.dispose(renderer); pass.dispose(); resources.forEach(t => t.dispose(renderer.gl)); renderer.dispose();
-  return data;
-}
-
 function check(condition: boolean, message: string) {
   if (!condition) throw new Error(message);
 }
@@ -139,10 +111,9 @@ try {
   const errors: string[] = [];
   device.addEventListener('uncapturederror', event => errors.push((event as GPUUncapturedErrorEvent).error.message));
   const info = (adapter as GPUAdapter & { info?: GPUAdapterInfo }).info;
-  report(`WebGPU: ${info?.vendor ?? 'available'}; WebGL 2: native context`);
+  report(`WebGPU: ${info?.vendor ?? 'available'}`);
   for (const [backend, run] of [
     ['WebGPU', (input: Fixture, options?: JNLMOptions) => webgpu(device, input, options)],
-    ['WebGL 2', (input: Fixture, options?: JNLMOptions) => Promise.resolve(webgl(input, options))]
   ] as const) {
     const flat = fixture('flat');
     const flatOutput = await run(flat);

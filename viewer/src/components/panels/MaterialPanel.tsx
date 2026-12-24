@@ -27,7 +27,7 @@ export function MaterialPanel() {
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const browsing = useViewer((s) => s.ui.textureBrowser);
   const materialBrowsing = useViewer((s) => s.ui.materialBrowser);
-  const webgl = useViewer((s) => s.backend?.name === 'WebGL 2');
+
   const [dropping, setDropping] = useState(false);
   const graphState = useGraphDiagnostics();
   const light = useViewer((s) => s.light);
@@ -48,8 +48,6 @@ export function MaterialPanel() {
   const textures = new Set(material.textures);
   const driven = new Map(material.graph?.inputs.map(input => [input.key, input]));
   const diagnostics = graphState?.diagnostics ?? [];
-  // WebGL 2 renders the material values of graphs that do not reduce to texture slots.
-  const fallback = webgl && !material.graph?.webgl;
   const textureCount = Object.keys(material.maps).length + (material.graph?.images.length ?? 0);
   const base = material.values.baseColor as [number, number, number];
   const isOpen = (group: MaterialGroup) => {
@@ -137,30 +135,28 @@ export function MaterialPanel() {
         const weight = group.weight ? Number(material.values[group.weight]) : undefined;
         const extra = material.graph?.inputs.filter(input => !PARAM_LABELS.has(input.key) && groupOf(input.key) === group.id) ?? [];
         const link = (input: GraphInput, label: string) => (
-          <GraphLink key={input.terminal} material={material} input={input} label={label} fallback={fallback} diagnostics={diagnostics} />
+          <GraphLink key={input.terminal} material={material} input={input} label={label} diagnostics={diagnostics} />
         );
         return (
           <Section
             key={group.id}
             title={group.label}
-            value={group.weight && driven.has(group.weight) && !fallback
+            value={group.weight && driven.has(group.weight)
               ? <Workflow size={11} aria-label="Graph" />
               : weight !== undefined ? formatWeight(weight) : undefined}
             open={isOpen(group)}
             onOpenChange={(open) => setOpenGroups((g) => ({ ...g, [group.id]: open }))}
           >
             {group.id === 'displacement' && !!material.materialXHeights?.length &&
-              <PackageHeightMaps key={material.id + material.materialXHeights.join('|')} material={material} disabled={webgl} />}
-            {group.params.map((param) => driven.has(param.key) && !fallback ? link(driven.get(param.key)!, param.label) : (
+              <PackageHeightMaps key={material.id + material.materialXHeights.join('|')} material={material} />}
+            {group.params.map((param) => driven.has(param.key) ? link(driven.get(param.key)!, param.label) : (
               <ParamControl key={param.key} param={param.key === 'displacementScale'
                 ? { ...param, ...material.displacementRange } : param.key === 'displacementBias'
                   ? { ...param, ...material.displacementRange, min: -material.displacementRange.max } : param} values={material.values} textures={textures}
-                disabled={group.id === 'displacement' && webgl}
                 graph={driven.get(param.key)}
                 onChange={(values) => set(values, paramLabel(group, param), `${material.id}:${param.key}`)} />
             ))}
             {extra.map(input => link(input, groupLabel(input.key, group)))}
-            {group.id === 'displacement' && webgl && <Hint>Displacement requires WebGPU.</Hint>}
           </Section>
         );
       })}
@@ -178,15 +174,15 @@ export function MaterialPanel() {
   );
 }
 
-function PackageHeightMaps({ material, disabled }: { material: SelectedMaterial; disabled: boolean }) {
+function PackageHeightMaps({ material }: { material: SelectedMaterial }) {
   const names = material.materialXHeights!;
   const [name, setName] = useState(names[0]);
   const [busy, setBusy] = useState(false);
   return <div className="mat-package-height">
     <span className="field-label">Package height map</span>
     <Select label="Package height map" value={name} options={names.map(value => ({ value, label: value }))}
-      disabled={disabled || busy} onChange={setName} />
-    <button className="btn" disabled={disabled || busy} onClick={async () => {
+      disabled={busy} onChange={setName} />
+    <button className="btn" disabled={busy} onClick={async () => {
       setBusy(true);
       try { await getEngine()?.setMaterialXHeight(material.id, name); }
       finally { setBusy(false); }
@@ -276,7 +272,7 @@ function ParamControl({
 
 /** `collapse` hides the empty slots behind one row, for materials whose graph owns the images. */
 function TextureSlots({ material, collapse }: { material: SelectedMaterial; collapse?: boolean }) {
-  const webgl = useViewer((s) => s.backend?.name === 'WebGL 2');
+
   const [showEmpty, setShowEmpty] = useState(false);
   const hideEmpty = collapse && !showEmpty;
   const slots = TEXTURE_SLOTS.filter(({ key }) => !hideEmpty || material.maps[key] !== undefined);
@@ -290,7 +286,6 @@ function TextureSlots({ material, collapse }: { material: SelectedMaterial; coll
   ];
   const label = (slot: TextureKey) => TEXTURE_SLOTS.find((s) => s.key === slot)!.label;
   const upload = (slot: TextureKey, file: File | undefined) => {
-    if (slot === 'displacementMap' && webgl) return;
     if (!file) return;
     const error = textureDropError([file]);
     if (error) return showToast(error, 'error');
@@ -302,7 +297,6 @@ function TextureSlots({ material, collapse }: { material: SelectedMaterial; coll
         const thumb = material.maps[key];
         const has = thumb !== undefined;
         const sampling = material.sampling[key];
-        const disabled = key === 'displacementMap' && webgl;
         return (
           <div
             key={key}
@@ -312,7 +306,7 @@ function TextureSlots({ material, collapse }: { material: SelectedMaterial; coll
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes('Files')) return;
               e.preventDefault();
-              if (!disabled) setDropTarget(key);
+              setDropTarget(key);
             }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropTarget((t) => (t === key ? null : t)); }}
             onDrop={(e) => {
@@ -322,14 +316,12 @@ function TextureSlots({ material, collapse }: { material: SelectedMaterial; coll
               e.preventDefault();
               e.stopPropagation();
               setDropTarget(null);
-              if (disabled) return showToast('Displacement requires WebGPU', 'error');
               const error = textureDropError(Array.from(e.dataTransfer.files));
               if (error) return showToast(error, 'error');
               upload(key, e.dataTransfer.files[0]);
             }}
           >
             <button className="tex-slot__thumb" title={has ? `Replace ${label.toLowerCase()} texture` : `Upload ${label.toLowerCase()} texture`}
-              disabled={key === 'displacementMap' && webgl}
               aria-label={has ? `Replace ${label} texture` : `Upload ${label} texture`}
               onClick={() => { target.current = key; input.current?.click(); }}>
               {thumb ? <img src={thumb} alt="" /> : has ? <i className="tex" /> : <ImagePlus size={14} />}
@@ -347,17 +339,17 @@ function TextureSlots({ material, collapse }: { material: SelectedMaterial; coll
                 <div className="tex-slot__wrap">
                   <div className="tex-slot__wrap-axis">
                     <span className="field-label">Wrap S</span>
-                    <Select label={`${label} wrap S`} value={sampling.wrapS} options={wraps} disabled={disabled}
+                    <Select label={`${label} wrap S`} value={sampling.wrapS} options={wraps}
                       onChange={wrapS => getEngine()?.setMaterialTextureSampling(material.id,key,{wrapS},`${label} wrap S`)} />
                   </div>
                   <div className="tex-slot__wrap-axis">
                     <span className="field-label">Wrap T</span>
-                    <Select label={`${label} wrap T`} value={sampling.wrapT} options={wraps} disabled={disabled}
+                    <Select label={`${label} wrap T`} value={sampling.wrapT} options={wraps}
                       onChange={wrapT => getEngine()?.setMaterialTextureSampling(material.id,key,{wrapT},`${label} wrap T`)} />
                   </div>
                 </div>
                 <div className="tex-slot__repeat">
-                  {[0,1].map(axis => <NumberField key={axis} label={`Repeat ${axis===0?'S':'T'}`} value={sampling.uvScale[axis]} step={.1} disabled={disabled}
+                  {[0,1].map(axis => <NumberField key={axis} label={`Repeat ${axis===0?'S':'T'}`} value={sampling.uvScale[axis]} step={.1}
                     onChange={value => {
                       const uvScale:[number,number]=[...sampling.uvScale]; uvScale[axis]=value;
                       getEngine()?.setMaterialTextureSampling(material.id,key,{uvScale},`${label} repeat ${axis===0?'S':'T'}`,`${material.id}:${key}:repeat:${axis}`);
@@ -472,8 +464,8 @@ function pickImage(onFile: (file: File | undefined) => void) {
  * A graph-driven input in place of its control: the image it reads, its source
  * and a disconnect button that hands the input back to its control.
  */
-function GraphLink({ material, input, label, fallback, diagnostics }: {
-  material: SelectedMaterial; input: GraphInput; label: string; fallback: boolean; diagnostics: MaterialGraphDiagnostic[];
+function GraphLink({ material, input, label, diagnostics }: {
+  material: SelectedMaterial; input: GraphInput; label: string; diagnostics: MaterialGraphDiagnostic[];
 }) {
   const images = material.graph!.images.filter(image => image.feeds.includes(input.key));
   const nodes = new Set(input.nodes);
@@ -481,8 +473,8 @@ function GraphLink({ material, input, label, fallback, diagnostics }: {
   const full = inputLabel(input.key);
   const image = images.length === 1 ? images[0] : undefined;
   return (
-    <div className="graph-link" data-error={errors.length > 0 || undefined} data-fallback={fallback || undefined}
-      title={`${input.source}${fallback ? ' (WebGPU only)' : ''}`}>
+    <div className="graph-link" data-error={errors.length > 0 || undefined}
+      title={input.source}>
       <button className="graph-link__thumb" disabled={!image} aria-label={image ? `Replace ${image.name}` : undefined}
         title={image ? `Replace ${image.name}` : undefined}
         onClick={() => image && pickImage(file => replaceGraphImage(material.id, image, file))}>

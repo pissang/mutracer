@@ -13,7 +13,7 @@ import backgroundWgsl from './chunks/background.wgsl.js';
 import {type VolumeMode, createVolumeWgsl, createVolumeIntegratorWgsl} from './chunks/volume.wgsl.js';
 import {researchTransport} from '../researchTransport.js';
 import {causticPartitionWGSL} from './chunks/caustics.wgsl.js';
-import {MAX_PATH_EVENTS_WEBGL, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
+import {MAX_PATH_EVENTS_NATIVE, PATH_EVENTS_PER_BOUNCE} from '../pathLimits.js';
 import shadowCatcherAccumulationWGSL from './chunks/shadowCatcherAccumulation.wgsl.js';
 import {denoisingGuidesWgsl} from './chunks/denoisingGuides.wgsl.js';
 import reflectanceWGSL from './aovReflectance.wgsl.js';
@@ -132,7 +132,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   const materialHooks = options.materialHooks ?? {};
   const radianceInstrumentation = !!options.radianceOutputs;
   const sharedGraph = materialHooks.graph?.precomputed !== undefined;
-  const maxPathEvents = options.maxPathEvents ?? MAX_PATH_EVENTS_WEBGL;
+  const maxPathEvents = options.maxPathEvents ?? MAX_PATH_EVENTS_NATIVE;
   const research = options.hasVolumes ? undefined : researchTransport()?.compute(options);
   const enabled = research?.enabled ?? false;
   const partitionDepth = research?.maxDepth ?? 20;

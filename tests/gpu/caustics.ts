@@ -6,7 +6,7 @@ async function capture(caustics?: CausticSettings & {mnee?: boolean | {method?: 
   if (caustics?.mnee) registerMnee();
   mneeDiagnostics.mnee = caustics?.mnee;
   const canvas=document.createElement('canvas');document.querySelector('canvas')!.replaceWith(canvas);
-  const engine=new Engine({canvas,textureBinding:variant==='bindless'?'auto':'atlas',backend:location.search.includes('webgl')?'webgl':'webgpu'});
+  const engine=new Engine({canvas,textureBinding:variant==='bindless'?'auto':'atlas',backend:'webgpu'});
   const render=new Render(engine,{bounces:(globalThis as typeof globalThis&{causticBounces?:number}).causticBounces??8,caustics,batchSamples:true,bevel:false});
   try {
     const dimensions=(globalThis as typeof globalThis&{causticSize?:[number,number]}).causticSize??[192,144];
@@ -160,7 +160,7 @@ async function emitterFacingContract(){
  const rows=[];
  for(const doubleSided of [false,true]){
   const canvas=document.createElement('canvas');
-  const engine=new Engine({canvas,backend:location.search.includes('webgl')?'webgl':'webgpu'});
+  const engine=new Engine({canvas,backend:'webgpu'});
   const render=new Render(engine,{bounces:3,bevel:false});
   try{
    await engine.init();engine.display.setSize(16,16);

@@ -6,7 +6,7 @@ const sleep = (milliseconds: number) => new Promise(resolve => setTimeout(resolv
  * Every edit must reach a finished image on a real GPU, alone, in random sequences
  * and during convergence. Reports each failure instead of stopping at the first.
  */
-export async function run(backend: 'webgpu' | 'webgl' = 'webgpu', textureBinding: 'atlas' | 'auto' = 'atlas', timeoutMs = 40000) {
+export async function run(backend: 'webgpu' = 'webgpu', textureBinding: 'atlas' | 'auto' = 'atlas', timeoutMs = 40000) {
   const canvas = document.createElement('canvas');
   canvas.width = 192; canvas.height = 144;
   const engine = new Engine({canvas, backend, textureBinding});
@@ -57,12 +57,12 @@ export async function run(backend: 'webgpu' | 'webgl' = 'webgpu', textureBinding
     noAov: () => setAov(false),
     denoiser: () => { void final.setDenoiser({type: 'jnlm', schedule: 'every-sample'}); },
     noDenoiser: () => { void final.setDenoiser(null); },
-    ...(backend === 'webgpu' ? {
+    ...({
       lightTracing: () => { final.caustics = {lightTracing: true}; },
       photonMapping: () => { final.caustics = {photonMapping: true}; },
       noCaustics: () => { final.caustics = undefined; },
       alpha: () => { material.opacity = material.opacity < 1 ? 1 : .5; material.alphaMode = material.opacity < 1 ? 'blend' : 'opaque'; }
-    } : {})
+    })
   };
   const finish = async () => {
     const start = performance.now();
@@ -100,7 +100,7 @@ export async function run(backend: 'webgpu' | 'webgl' = 'webgpu', textureBinding
     await settled(`random ${round}`);
   }
   const convergence = {resolved: 0, rejected: 0};
-  const convergenceEdits = ['pattern', 'bounces', 'camera', 'addMesh', 'coat', ...(backend === 'webgpu' ? ['lightTracing'] : [])];
+  const convergenceEdits = ['pattern', 'bounces', 'camera', 'addMesh', 'coat', ...(['lightTracing'])];
   for (let run = 0; run < 14; run++) {
     const task = loop.converge({samples: 32, samplesPerBatch: 4}).then(() => 'resolved', () => 'rejected');
     if (run % 2) {

@@ -102,7 +102,7 @@ DielectricBxDF exchanges eta across its final normal. ReverseOrientation and
 coordinate handedness already affect both normals and do not independently
 reciprocate IOR. ThinDielectricBxDF uses AbsCosTheta and keeps eta unchanged.
 Base specular IOR below one survives Three conversion and material packing;
-both backends use the ratio for Fresnel, total internal reflection and refraction.
+the renderer uses the ratio for Fresnel, total internal reflection and refraction.
 Coat IOR is clamped to at least one and the coat is exterior-only, so reversed
 coats and coat IOR below one receive an ior-orientation warning and are excluded
 from strict comparison. Reciprocal spectral dispersion retains the original

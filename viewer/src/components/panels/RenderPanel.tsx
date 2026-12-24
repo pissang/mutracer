@@ -1,7 +1,7 @@
 import { AGX_CONTRAST_RANGE, toneMappingOptions } from '../../toneMapping';
 import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
-import { MAX_PATH_EVENTS_WEBGL, MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
+import { MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
 import type { OIDNModel } from '@meimu/mutracer';
 import { DEFAULT_SETTINGS, setSettings, useViewer, type Settings } from '../../store';
 import { ResolutionSelect } from '../ResolutionSelect';
@@ -18,9 +18,9 @@ export function RenderPanel() {
   const pixelHeight = Math.max(1, s.resolutionHeight ?? imageHeight);
   const pixelWidth = Math.max(1, Math.round(pixelHeight * (s.outputAspect ?? imageWidth / Math.max(1, imageHeight))));
   const bvhBusy = useViewer((state) => state.stats.phase === 'preparing' || state.loading !== null || state.export !== null);
-  const webgl = backend === 'WebGL 2';
+
   const webgpu = backend === 'WebGPU';
-  const jnlm = webgl || s.denoiseModel === 'jnlm';
+  const jnlm = s.denoiseModel === 'jnlm';
   const [open, setOpen] = useState({ effects: false, jnlm: false });
   const update = (patch: Partial<Settings>) => setSettings(patch);
 
@@ -29,7 +29,7 @@ export function RenderPanel() {
       {native?.dlssRR&&<Section title="Native"><Switch label="DLSS Ray Reconstruction" checked={!!rr} onChange={value=>useViewer.setState({nativeRayReconstruction:value})}><span className="field-label">DLSS Ray Reconstruction</span></Switch></Section>}
       <Section title="Quality" icon={<Aperture size={14} />}>
         <Scrub label="Max samples" value={s.maxSamples} min={4} max={16384} log onChange={(v) => update({ maxSamples: v })} />
-        <Scrub label="Bounces" value={s.bounces} min={1} max={webgl ? MAX_PATH_EVENTS_WEBGL : MAX_PATH_EVENTS_WGPU} step={1} onChange={(v) => update({ bounces: v })} />
+        <Scrub label="Bounces" value={s.bounces} min={1} max={MAX_PATH_EVENTS_WGPU} step={1} onChange={(v) => update({ bounces: v })} />
         <div className="resolution-controls">
           <ResolutionSelect prefix="Res" />
         </div>
@@ -84,9 +84,9 @@ export function RenderPanel() {
             onChange={(v) => update({ temporalDenoiser: v })}
           />}
         </>}
-        {!webgl && <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
+        <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
           <span className="field-label">Display upscale</span>
-        </Switch>}
+        </Switch>
         {(native || webgpu) && <Switch label="Radiance cache" checked={s.radianceCache}
           onChange={(radianceCache) => update({radianceCache})}>
           <span className="field-label">Radiance cache</span>
@@ -95,9 +95,8 @@ export function RenderPanel() {
 
       <Section title="Caustics" icon={<Sun size={14} />} actions={<Switch label="Caustics" checked={s.caustics} onChange={v=>update({caustics:v})}/> }>
         {s.caustics&&<>
-          <Switch label="Light tracing" checked={s.causticLightTracing} disabled={webgl} onChange={v=>update({causticLightTracing:v})}><span className="field-label">Light tracing</span></Switch>
-          <Switch label="Photon mapping" checked={s.causticPhotonMapping} disabled={webgl} onChange={v=>update({causticPhotonMapping:v})}><span className="field-label">Photon mapping</span></Switch>
-          {webgl&&<Hint>Light tracing and photon mapping require WebGPU.</Hint>}
+          <Switch label="Light tracing" checked={s.causticLightTracing} onChange={v=>update({causticLightTracing:v})}><span className="field-label">Light tracing</span></Switch>
+          <Switch label="Photon mapping" checked={s.causticPhotonMapping} onChange={v=>update({causticPhotonMapping:v})}><span className="field-label">Photon mapping</span></Switch>
         </>}
       </Section>
 
@@ -122,10 +121,9 @@ export function RenderPanel() {
           <Segmented
             label="Denoiser type"
             value={jnlm ? 'jnlm' : 'oidn'}
-            options={[{ value: 'jnlm', label: 'JNLM' }, { value: 'oidn', label: 'OIDN', disabled: webgl }]}
+            options={[{ value: 'jnlm', label: 'JNLM' }, { value: 'oidn', label: 'OIDN' }]}
             onChange={(v) => update({ denoiseModel: v === 'jnlm' ? 'jnlm' : s.oidnModel })}
           />
-          {webgl && <Hint>OIDN requires WebGPU.</Hint>}
           {jnlm && <Scrub label="Strength" title="Higher values remove more lighting noise" value={s.jnlmStrength} min={0.1} max={3} step={0.1} onChange={(v) => update({ jnlmStrength: v })} />}
           {jnlm ? <Section
             title="More parameters"
@@ -161,19 +159,19 @@ export function RenderPanel() {
       </Section>
 
       <Section title="Color" icon={<Palette size={14} />}>
-        <Switch label="HDR output" checked={!webgl && s.hdrOutputEnabled} disabled={native?!native.hdrWindow:backend !== 'WebGPU'} onChange={(v) => update({ hdrOutputEnabled: v })}>
+        <Switch label="HDR output" checked={s.hdrOutputEnabled} disabled={native?!native.hdrWindow:backend !== 'WebGPU'} onChange={(v) => update({ hdrOutputEnabled: v })}>
           <span className="field-label">HDR output</span>
         </Switch>
-        <Hint>{webgl ? 'HDR output requires WebGPU.' : 'Requires an HDR display and a compatible browser; falls back to SDR when unsupported.'}</Hint>
+        <Hint>Requires an HDR display and a compatible browser. Falls back to SDR when unsupported.</Hint>
         <Select
           label="Tone mapping"
           prefix="Tone mapping"
           value={s.toneMapping}
-          disabled={!webgl && s.hdrOutputEnabled}
+          disabled={s.hdrOutputEnabled}
           options={toneMappingOptions}
           onChange={(v) => update({ toneMapping: v })}
         />
-        {s.toneMapping === 'agx' && (webgl || !s.hdrOutputEnabled) && (
+        {s.toneMapping === 'agx' && (!s.hdrOutputEnabled) && (
           <Scrub label="AgX contrast" title="Adjust contrast around 18% gray" value={s.agxContrast}
             min={AGX_CONTRAST_RANGE[0]} max={AGX_CONTRAST_RANGE[1]} step={0.01}
             onChange={agxContrast => update({ agxContrast })} />

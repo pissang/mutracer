@@ -3,7 +3,7 @@ import type {LightHitTree} from './lightHitTree.js';
 import type {AnalyticLightState} from './analyticLightState.js';
 import {retainedShaderCapacity} from './shaderCapacity.js';
 import {makeRayTraceUniform, packWgpuAnalyticLights} from './wgpuSceneUniform.js';
-import {normalizeBounces, MAX_PATH_EVENTS_WEBGL} from './pathLimits.js';
+import {normalizeBounces, MAX_PATH_EVENTS_NATIVE} from './pathLimits.js';
 import {normalizeDirectLightCandidates, DEFAULT_BEVEL_SAMPLES, DEFAULT_DIRECT_LIGHT_CANDIDATES} from './renderingLimits.js';
 import {samplingPatternCode, zSobolLog2SPP, type SamplingPattern} from './sampling.js';
 import {LightChoiceBuffer, buildLightAliasTable, filteredLightTable, lightProbabilities, buildShadowCatcherLightAliasTable, estimateAnalyticLightPower, packEmissiveTriangles, packIESProfiles,
@@ -23,7 +23,7 @@ export function sceneTraversalConstants(tlas: number, blas: number, previous: Re
     BLAS_STACK_SIZE: retainedShaderCapacity(blas, Number(previous.BLAS_STACK_SIZE ?? 0), 32)};
 }
 
-export function writeTraceQuality(views: TraceViews, options: {bounces: number; bevel: boolean; dispersionWavelengths: 1 | 3; directLightCandidates: number}, maxPathEvents = MAX_PATH_EVENTS_WEBGL) {
+export function writeTraceQuality(views: TraceViews, options: {bounces: number; bevel: boolean; dispersionWavelengths: 1 | 3; directLightCandidates: number}, maxPathEvents = MAX_PATH_EVENTS_NATIVE) {
   // The AOT caller retains its existing 20-event contract; WebGPU opts into 50.
   views.bounces[0] = normalizeBounces(options.bounces, maxPathEvents);
   views.bevel[0] = Number(options.bevel);

@@ -32,7 +32,6 @@ separate numeric inputs to enter values outside those ranges. Selecting another
 mesh changes the range without changing the material's values. A map is required
 even when Scale is `0` and Bias is nonzero. Meshes without UVs automatically use
 triplanar coordinates when a height map is applied.
-Displacement requires WebGPU; its controls are disabled on WebGL 2.
 
 In the Poly Haven texture browser, enable Download displacement map before
 choosing a set to include its height map when available. This option is off by
@@ -119,7 +118,7 @@ npm run typecheck:viewer
 npm run test:viewer       # source aliases; no prior build:lib needed
 ```
 
-Add `?webgl` to force the WebGL 2 backend. The URL keeps the example model,
+The URL keeps the example model,
 lighting, render and display settings so a view can be shared. URL parameters
 override saved preferences; for example, `?hdrOutputEnabled=true` opens with
 HDR output enabled. See [sharing viewer settings](../docs/viewer.md) for options
@@ -197,7 +196,7 @@ Notes:
   target and lens settings are saved locally for the current model and restored
   after loading, including the selected glTF camera. Unavailable/full storage
   does not prevent opening models.
-- Denoising defaults to OIDN on WebGPU and falls back to JNLM on WebGL 2.
+- Denoising defaults to OIDN.
   Switch between OIDN and JNLM in the bottom dock or the Render tab; each keeps
   its parameters, and the selected filter is saved across reloads.
 - OIDN weights are loaded from `/oidn/weights/` at the server root via an explicit

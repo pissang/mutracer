@@ -18,7 +18,7 @@ at runtime and are not included with MuTracer.
 
 Run `npm run pbrt:compare -- <local-scene.pbrt> --spp 64 --scale 0.25` with
 the PBRT executable selected by `PBRT_BIN`.
-`--webgl` selects WebGL 2; `--out <directory>` chooses the report destination.
+`--out <directory>` chooses the report destination.
 `--width N --height N` overrides the scaled Film dimensions. Comparisons use the
 whole frame; Film crop windows and pixel bounds are ignored in both renders.
 The tool writes raw linear HDR, a PBRT EXR, region metrics and a preview ordered
@@ -64,7 +64,7 @@ copies to coexist in browser memory.
 | uniformgrid / rgbgrid / nanovdb / cloud | Skipped with a warning. |
 | normalmap / alpha | Normal map and material opacity variants. Material bump is baked to UV-space normals; shape displacement keeps the height-field approximation. |
 
-`maxdepth` is clamped to 50 on WebGPU or 20 on WebGL, with a structured
+`maxdepth` is clamped to 50, with a structured
 `path-depth` warning that reports the depth used. Scenes exceeding that limit
 are excluded from strict PBRT comparison; raw metrics are still written.
 Transparent paths can reach the

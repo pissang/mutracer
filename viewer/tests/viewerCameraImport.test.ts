@@ -511,7 +511,7 @@ describe('initial link and preset precedence',()=>{
 });
 
 describe('display upscale policy',()=>{
- it.each(['webgpu','webgl'])('enables display AOVs only for reduced beauty on %s',backend=>{
+ it.each(['webgpu'])('enables display AOVs only for reduced beauty on %s',backend=>{
   const remove=vi.fn(), add=vi.fn(()=>remove),dispose=vi.fn();
   const viewer=Object.assign(Object.create(WebEngine.prototype),{
    engine:{backend,display:{addPostProcess:add}},final:{resolutionScale:.5},

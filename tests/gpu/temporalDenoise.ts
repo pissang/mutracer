@@ -25,14 +25,7 @@ async function rejects(promise: Promise<unknown>, expected: RegExp) {
 }
 
 async function run() {
-  if (location.search === '?webgl') {
-    const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgl'});
-    const render = new Render(engine, {width: 64, height: 64, maxSamples: 1});
-    const temporal = createTemporal(engine, {reflectionMotion: true, historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
-    temporal.attach(render);
-    try { await rejects(temporal.push(render), /requires WebGPU/); return {webgl: 'rejected'}; }
-    finally { temporal.dispose(); render.dispose(); engine.dispose(); }
-  }
+
   const adapter = await navigator.gpu.requestAdapter(); check(adapter, 'WebGPU unavailable');
   const device = await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter));
   const uncaptured: string[] = [];

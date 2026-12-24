@@ -4,7 +4,7 @@ import {GLTFLoader} from '/node_modules/three/examples/jsm/loaders/GLTFLoader.js
 import {Engine, Render} from '/lib/main.js';
 import { THREESync } from '/lib/util/fromTHREE.js';
 
-const backend = new URLSearchParams(location.search).has('webgl') ? 'webgl' : 'webgpu';
+const backend = 'webgpu';
 const raf = () => new Promise(resolve => requestAnimationFrame(resolve));
 async function run() {
   const source = new THREE.Scene();
@@ -58,7 +58,6 @@ async function run() {
       await raf();
     }
     if (engine.device) await engine.device.queue.onSubmittedWorkDone();
-    else engine._webglRenderer.gl.finish();
     if (errors.length) throw new Error(errors.join('\n'));
     window.benchmarkResult = {backend, samples: render.samples,
       activeFrameCPUms: durations.reduce((a, b) => a + b, 0) / durations.length};

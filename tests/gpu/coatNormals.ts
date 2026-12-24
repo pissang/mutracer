@@ -1,4 +1,4 @@
-// Open coatNormals.html and ?webgl on a real GPU. HDR comparisons use fixed
+// Open coatNormals.html on a real GPU. HDR comparisons use fixed
 // samples and sequence offsets, without denoising or radiance clamping.
 import * as THREE from 'three';
 import {Engine, Render} from '../../src/main.js';
@@ -6,7 +6,7 @@ import { THREESync } from '../../src/three.js';
 
 async function run() {
   const canvas = document.createElement('canvas'); document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   engine.display.setSize(32, 32);
   const render = new Render(engine, {bounces: 3, bevel: false});
   const scene = new THREE.Scene();

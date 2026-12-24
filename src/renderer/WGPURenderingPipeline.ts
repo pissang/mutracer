@@ -1982,7 +1982,7 @@ export function makeWGPURenderTargets(canvas: HTMLCanvasElement | OffscreenCanva
   const renderPipeline = makeRenderPipeline(rayTracePass, () => {
     const target = makeWGPUAccumulationTarget(canvas, device, rayTracePass, surface, scratch, customJobs, traceQueue);
     return target;
-  }, false, scratch);
+  }, scratch);
   return {...renderPipeline,
     invalidateRadianceCache: () => rayTracePass.invalidateRadianceCache(),
     getOIDNBufferGuides: () => getOIDNGuidePasses(scratch, device, true)

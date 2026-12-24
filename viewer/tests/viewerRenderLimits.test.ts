@@ -9,7 +9,7 @@ import { RenderPanel } from '../src/components/panels/RenderPanel';
 import { DEFAULT_SETTINGS, useViewer } from '../src/store';
 
 describe('render depth control', () => {
-  it.each([['WebGPU', 50], ['WebGL 2', 20]] as const)('allows the %s backend limit of %i', (name, limit) => {
+  it.each([['WebGPU', 50]] as const)('allows the %s backend limit of %i', (name, limit) => {
     Object.assign(useViewer.getInitialState(), {
       settings: { ...DEFAULT_SETTINGS, bounces: limit }, backend: { name }
     });

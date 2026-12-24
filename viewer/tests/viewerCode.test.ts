@@ -10,7 +10,6 @@ import { formatForAgent, generateCode, type CodeSnapshot } from '../src/engine/c
 
 const snapshot = (settings: Partial<Settings> = {}, extra: Partial<CodeSnapshot> = {}): CodeSnapshot => ({
   settings: { ...DEFAULT_SETTINGS, ...settings },
-  webgpu: true,
   modelUrl: 'https://example.com/model.glb',
   environmentUrl: 'https://example.com/env.hdr',
   camera: { projection: 'perspective', fov: 35, halfHeight: 0, zoom: 1, near: 0.01, far: 100, position: [3, 2, 5], target: [0, 0.5, 0], up: [0, 1, 0] },
@@ -100,7 +99,6 @@ describe('viewer code snippet', () => {
     expect(beauty).not.toContain('preview: { aovs:');
     expect(beauty).toContain('createEasuPass({albedoDetail: true})');
     expect(generateCode(snapshot({displayUpscale:false}))).not.toContain('createEasuPass');
-    expect(generateCode(snapshot({}, {webgpu:false}))).not.toContain('createEasuPass');
     for (const output of ['diffuseAlbedo', 'specularAlbedo'] as const) {
       const code = generateCode(snapshot({output}));
       expect(syntaxErrors(code)).toEqual([]);
@@ -114,18 +112,16 @@ describe('viewer code snippet', () => {
     expect(code.match(/caustics: \{ lightTracing: true, photonMapping: false \}/g)).toHaveLength(2);
   });
 
-  it('uses JNLM on WebGL like the viewer', () => {
-    const code = generateCode(snapshot({ denoise: true, denoiseWhileConverging: false }, { webgpu: false }));
+  it('uses the selected denoiser', () => {
+    const code = generateCode(snapshot({ denoise: true, denoiseWhileConverging: false, denoiseModel: 'jnlm' }));
     expect(code).toContain("denoiser: { type: 'jnlm' }");
     expect(generateCode(snapshot({ denoise: true, denoiseWhileConverging: false }))).toContain("denoiser: { type: 'oidn' }");
   });
 
   it('preserves the HDR display preference in generated code', () => {
-    for (const webgpu of [true, false]) {
-      const code = generateCode(snapshot({ hdrOutputEnabled: true, groundOpacity: 1 }, { webgpu }));
-      expect(syntaxErrors(code)).toEqual([]);
-      expect(code).toContain('Object.assign(engine.display, { hdrOutputEnabled: true })');
-    }
+    const code = generateCode(snapshot({ hdrOutputEnabled: true, groundOpacity: 1 }));
+    expect(syntaxErrors(code)).toEqual([]);
+    expect(code).toContain('Object.assign(engine.display, { hdrOutputEnabled: true })');
   });
 
   it('covers studio lighting, backgrounds, lens, orthographic views and animation', () => {
@@ -161,7 +157,6 @@ describe('viewer code snippet', () => {
     expect(ortho).not.toContain('fStop');
     expect(ortho).toContain("'./model.glb'");
     expect(ortho).toContain('// Placeholders to replace: ./model.glb.');
-    expect(generateCode(snapshot({}, { webgpu: false }))).toContain('WebGL 2 backend');
   });
 
   it('wraps the code for agents with the viewer state', () => {

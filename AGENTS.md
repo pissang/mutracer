@@ -12,8 +12,7 @@ people and coding agents changing the library. For using it, read
 - `src/Render.ts`: independent accumulation, denoising and convergence.
 - `src/scene/`: scene description classes (`Mesh`, `Geometry`,
   `OpenPBRMaterial`, lights, `Camera`, `Texture`).
-- `src/renderer/`: backends. `WGPU*` files and `wgsl/` are WebGPU; `WebGL*`
-  files and `glsl/` are WebGL 2. Both backends share the CPU-side packing
+- `src/renderer/`: WebGPU backend, WGSL shaders and CPU-side packing
   (`MaterialTable`, `lightSampling`, `bvhAccel`, `prepareMeshBVH`).
   `bvh.worker.ts` and `staticBvhPreparation.ts` prepare static BLASes.
 - `src/tinybvh/`: TinyBVH WebAssembly adapter and its checked-in `.wasm`.
@@ -64,7 +63,7 @@ before the final native validation.
 Unit tests do not cover GPU output. For changes to shaders, sampling or
 post-processing, render the examples (or a fixed-seed scene with a fixed
 sample count) on a real GPU before and after, and compare
-`render.readPixels('hdr')` pixels. Test both WebGPU and WebGL 2 (`?webgl`).
+`render.readPixels('hdr')` pixels on WebGPU.
 
 Run browser GPU tests, captures and benchmarks in headless Chrome
 (`--headless=new`) with a temporary profile, so results do not depend on a
@@ -95,9 +94,6 @@ of stopping for confirmation.
 - Exports from `src/main.ts`, `src/three.ts`, `src/materialx.ts` and `src/oidn.ts` are public contracts. Keep
   TSDoc with defaults on every public option. Treat renames or removals as
   breaking changes.
-- Keep the two backends in sync: a material, light or sampling change usually
-  needs both the WGSL and the GLSL implementation. WebGPU-only features must
-  fail soft on WebGL.
 - Uniform and storage layouts are shared between TypeScript packing and shader
   structs; update both and run the contract tests.
 - Write tests for behavior and public contracts (packing, parsing, lifecycle,
@@ -130,14 +126,12 @@ These rules keep the runtime maintainable. `tests/unit/codeRules.test.ts` runs i
 test that restates source text: it checks call sites, file sizes and counts,
 and its lists only shrink.
 
-1. **Generate shader code from structure; never patch generated text.** WGSL,
-   GLSL and other generated code come from generators whose variants are typed
+1. **Generate shader code from structure; never patch generated text.** WGSL
+   and other generated code come from generators whose variants are typed
    options. Do not derive a variant by applying `replace`, `replaceAll`,
    regular expressions, `split`/`join` or slicing to code that another
    function already produced, in TypeScript or in the native Rust host. Add an
-   option to the generator and branch on it where the code is built. A
-   generator option covers both backends: the WGSL and GLSL generators take the
-   same option, and a WebGPU-only option fails soft in GLSL. The test rejects
+   option to the generator and branch on it where the code is built. The test rejects
    `replace`, `replaceAll`, `exec`, `new RegExp` and `split(...).join(...)` in
    `src/` and `native/src/`, and `str::replace`, `replacen` and `Regex::new` in
    native Rust outside tests. Modules that parse or format external text

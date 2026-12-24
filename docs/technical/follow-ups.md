@@ -49,8 +49,7 @@ only add to it.
 
 ## Additive capabilities
 
-- **Multiple canvases.** `engine.createDisplay(canvas)` on WebGPU. WebGL
-  contexts cannot share resources, so WebGL keeps a single display.
+- **Multiple canvases.** `engine.createDisplay(canvas)`.
 - **Several resident scenes.** `new Render(engine, {scene, camera})` would
   override the engine's scene and camera per render. Today one scene is
   resident on the GPU, and `engine.prepare(otherScene)` prepares CPU data only.
@@ -65,7 +64,7 @@ only add to it.
 - **A scene graph.** Path tracing consumes a flat instance list. Hierarchy stays
   in Three.js or the application, which computes each world `transform`.
 - **Open material or light type extension.** Every new type needs shader support
-  in both backends. Keep a closed set and maintain it through the internal
+  in the renderer. Keep a closed set and maintain it through the internal
   field tables.
 - **Loading the WebGPU core in `init()`.** It shrinks the static first chunk
   from 644 KB to 202 KB and starts the import 37–46% earlier, but the first

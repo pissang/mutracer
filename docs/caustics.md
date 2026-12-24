@@ -34,7 +34,7 @@ render.caustics = {
 };
 ```
 
-Both estimators require WebGPU; WebGL ignores those options. HDR readback,
+HDR readback,
 display and denoising include the combined result. Changes to any option restart
 accumulation. The native SDK provides the same choices through Rust
 `CausticSettings` and the C `MT_CAUSTIC_*` flags.
@@ -59,7 +59,7 @@ Materials whose [graphs](./material-graphs.md) evaluate base
 weight, color or metalness, specular, transmission, coat, fuzz, subsurface, thin
 film, normal, opacity or unknown inputs do not cast caustics through either
 estimator. Graphs driving only diffuse roughness or emission, and image graphs
-rendered through [texture slots](./material-graphs.md#backends-and-texture-slots), keep
+rendered through [texture slots](./material-graphs.md#texture-slots), keep
 the material a caster. Graph materials still receive caustics; see
 [emission limits](./material-graphs.md#terminals).
 

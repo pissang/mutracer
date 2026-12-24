@@ -121,21 +121,6 @@ describe('shader generation independent of source formatting', () => {
     expect(compact[1].includes('sample_colorTex_linearSampler(uv2')).toBe(true);
   });
 
-  it.each([false, true])('preserves explicit GLSL sampling and region selection (scratch=%s)', scratch => {
-    function code(loader: ReturnType<typeof shaderSourceLoader>) {
-      const {WebGLFullQuadPass} = loader('src/renderer/WebGLFullQuadPass.ts');
-      const {brightFragment} = loader('src/renderer/glsl/webglPipeline.frag.ts');
-      const pass = new WebGLFullQuadPass('formatting', {}, {shader: brightFragment});
-      if (scratch) pass.reserveCapacity();
-      const shader = pass._bindings.shader;
-      return {source: shader.functions.map((fn: () => string) => fn()).join('\n') + shader.main, uniforms: shader.uniforms};
-    }
-    const source = code(original), compact = code(stripped);
-    expect(tokens(compact.source)).toEqual(tokens(source.source));
-    expect('colorTexRegionSize' in compact.uniforms).toBe(scratch);
-    expect(compact.source).toContain('ivec2 colorTexRegion()');
-    expect(compact.source).toContain('sample_colorTex(');
-  });
 });
 
 describe('display upscale shaders independent of source formatting', () => {

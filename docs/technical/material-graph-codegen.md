@@ -24,10 +24,7 @@ folding uses the same `evaluateNumericNode` as the browser CPU evaluator. Browse
 image sampling and hit-context queries remain outside that numeric evaluator.
 The required native AOT material-graph module executes these functions through
 the byte ABI, checking all supported category/type combinations and complete
-surface/shadow specialization. Graphs emit WGSL only: WebGL 2 does not compile
-graph programs, because linking the specialized megakernel through ANGLE took
-tens of seconds and stalled sampling, so graph materials there use their
-fallback. Browser adapters restore resource identities and the original
+surface/shadow specialization. Graphs emit WGSL. Browser adapters restore resource identities and the original
 parameter value shapes after generation. Native and Hydra uniform ingestion also
 call `foldGraphTerminal` through the serialized AOT
 runtime. It validates each reachable terminal independently and delegates numeric
@@ -209,7 +206,7 @@ timestamps for each shape, including the lean variant.
 
 The templates have no D3D12 dependency, so the same switch can enable them for
 a Metal measurement. Other layouts, deterministic primary alpha, spectral and
-research transports, and lean, WebGL and native generation keep their direct
+research transports, and lean and native generation keep their direct
 shape and existing layouts.
 
 ## Tier planner
@@ -488,13 +485,10 @@ and fuzz slots require bounded image channels to preserve their clamp order.
 Channel variants are cached by source identity/version and swizzle; sampler
 variants additionally include UV, wrap, encoding and normal-frame metadata.
 Raw pixel arrays are reordered without changing their component type. DOM
-images first use the atlas's Canvas color conversion, then a temporary WebGL 2
-channel-copy pass shared by both backends,
-without image-sized CPU readback. A one-pixel MIN-alpha reduction rejects
-nonopaque sources before swizzling because Canvas alpha composition/resizing
-would otherwise change channel values. Temporary GPU resources are released
-at the end of each preparation batch; failed copies retain the graph until
-source invalidation. Logical samplers over the same derived pixels share atlas
+images use the atlas's Canvas color conversion and a CPU pixel readback. Each
+source is read once per preparation batch. Nonopaque sources retain the graph
+because Canvas alpha composition/resizing would otherwise change channel
+values. Failed copies retain the graph until source invalidation. Logical samplers over the same derived pixels share atlas
 storage or bindless GPU images. Gains do not enter the image-cache key.
 
 Lowered plans use internal material snapshots. Gain-only edits repack parameters;
@@ -546,7 +540,7 @@ Browser WebGPU opts into seven-texel emissive records: the original six texels
 followed by a texel whose x component is the GPU instance slot. Collection keeps
 the source instance ordinal separately, remapping it after visibility/reordering
 and omitting invalid transforms. The default six-texel packing and shader remain
-in use by WebGL 2 and native. No resolved-material or surface-interaction value
+in use by native. No resolved-material or surface-interaction value
 struct grows. Light tracing and photon mapping disable the graph proposal along
 with graph evaluation, preserving their constant emitter fallback.
 

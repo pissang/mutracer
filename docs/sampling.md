@@ -21,8 +21,6 @@ render.samplingPattern = 'zsobol';
   has blue-noise error; later prefixes of a large budget cannot all keep it.
 - **Determinism**: offline sequences are deterministic, including
   `sampleSequenceOffset`. Use disjoint offset ranges for animation frames.
-- **Backends**: WebGPU and WebGL 2 can differ in floating-point rounding even
-  with identical sequence points.
 - **Dispersion**: on WebGPU, `dispersionWavelengths: 3` with
   `directLightCandidates > 1` can need more samples in individual RGB channels
   under strongly colored lighting and materials. Lower overall noise does not

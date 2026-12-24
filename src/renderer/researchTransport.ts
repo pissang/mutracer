@@ -1,4 +1,3 @@
-import type {ShaderMixin} from './shader.js';
 
 /** Optional transport experiment. Production entry points never import its implementation. */
 export interface ResearchShaderParts {
@@ -8,8 +7,6 @@ export interface ResearchShaderParts {
   declarations: string;
   contribution: string;
   debugOutput: string;
-  mixin?: ShaderMixin;
-  fragments?: Record<string, string>;
 }
 export interface ResearchPassState {
   debugGroup: number;
@@ -21,12 +18,11 @@ export interface ResearchPassState {
 }
 export interface ResearchTransport {
   compute(options: object): ResearchShaderParts;
-  fragment(options: readonly unknown[]): ResearchShaderParts;
   constants(constants: Record<string, boolean | number>, features: object): Record<string, boolean | number>;
-  configure(pass: object, backend: 'webgpu' | 'webgl', disabled?: boolean): ResearchPassState;
-  prepare(pass: object, backend: 'webgpu' | 'webgl', lighting?: unknown): void;
+  configure(pass: object, backend: 'webgpu', disabled?: boolean): ResearchPassState;
+  prepare(pass: object, backend: 'webgpu', lighting?: unknown): void;
   capture(pass: object): void;
-  dispose(pass: object, backend: 'webgpu' | 'webgl'): void;
+  dispose(pass: object, backend: 'webgpu'): void;
   packUniform(data: ArrayBuffer, options: object): void;
 }
 let extension: ResearchTransport | undefined;

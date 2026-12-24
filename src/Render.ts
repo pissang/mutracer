@@ -28,8 +28,8 @@ export type RenderStatus = 'preparing' | 'compiling' | 'converging' | 'denoising
 /** Execution overrides for one refine call; accumulated samples are retained. */
 export interface RefineOptions {
   /** Batch several samples in this call. Default this render's batchSamples. */ batchSamples?: boolean;
-  /** @deprecated Use refineUntil; this option will be removed in a later release. Positive finite WebGPU queue budget in milliseconds; capped by timeBudgetMs, ignored on WebGL. Default timeBudgetMs. */ targetBatchTimeMs?: number;
-  /** @deprecated Use refineUntil; this option will be removed in a later release. Leave the displayed image unchanged, for calls between display frames; the next presentation or pixel read updates it once with every new sample. Ignored on WebGL. Default false. */ deferResolve?: boolean;
+  /** @deprecated Use refineUntil; this option will be removed in a later release. Positive finite WebGPU queue budget in milliseconds; capped by timeBudgetMs. Default timeBudgetMs. */ targetBatchTimeMs?: number;
+  /** @deprecated Use refineUntil; this option will be removed in a later release. Leave the displayed image unchanged, for calls between display frames; the next presentation or pixel read updates it once with every new sample. Default false. */ deferResolve?: boolean;
 }
 /** When a render filters its complete samples. Default converged. */
 export type DenoiseSchedule = 'converged' | 'progressive' | 'every-sample';
@@ -51,14 +51,14 @@ export interface DenoiseInput {
   /** Read-only resolved world-space RGB normal encoded as averaged normal*.5+.5, without renormalizing; alpha 1 for a valid surface, otherwise zero RGBA. Same packing/usage as albedo. */ normal: GPUBuffer;
   /** Write linear HDR RGB here. Same packing/usage as color; alpha is ignored and original path coverage is retained. */ output: GPUBuffer;
 }
-/** Third-party WebGPU filter; ignored with one warning on WebGL. */
+/** Third-party WebGPU filter. */
 export interface CustomDenoiserOptions {
   /** Optional AOV inputs; automatically enables their passes for this render. Default []. */ aovs?: readonly AovKind[];
   /** Required implementation selector. */ type: 'custom';
   /** Required caller-owned instance, keyed by object identity; never serialized or released by Render/Engine. */ denoiser: Denoiser;
   /** When to filter complete samples. Default converged. */ schedule?: DenoiseSchedule;
 }
-/** Built-in joint non-local means filter on both backends. WebGPU loads the filter on first use. */
+/** Built-in joint non-local means filter, loaded on first use. */
 export interface JNLMDenoiserOptions extends JNLMOptions {
   /** Required implementation selector. */ type: 'jnlm';
   /** When to filter complete samples. Default converged. */ schedule?: DenoiseSchedule;
@@ -73,13 +73,13 @@ export type DenoiserOptions = JNLMDenoiserOptions | OIDNDenoiserOptions | Custom
 
 /** Optional caustic estimators. All are disabled by default; WebGPU loads their passes on first use. Both fall back to path tracing when a smooth caster has stochastic blend coverage. */
 export interface CausticSettings {
-  /** WebGPU progressive photon mapping; ignored on WebGL. Used alone, it can reduce denoising blotches on directly visible receivers, with noisier raw output. Default `false`. */
+  /** WebGPU progressive photon mapping. Used alone, it can reduce denoising blotches on directly visible receivers, with noisier raw output. Default `false`. */
   photonMapping?: boolean | {
     /** Emitted photons per batch; 28 bytes per photon plus up to 13 MiB of overhead. Positive finite values are rounded to at least 1 and reduced to fit device limits and a 128 MiB batch budget; other values use the default. Default pixel count / 4, at most 262144. */ photonsPerSample?: number;
     /** Positive first-batch gather radius in scene units, independent of photonsPerSample; shrinks as batches accumulate. Default 3% of the caster bounding sphere radius. */ initialRadius?: number;
   };
   /**
-   * WebGPU light tracing for directly visible caustic paths; ignored on WebGL.
+   * WebGPU light tracing for directly visible caustic paths.
    * Default `false`.
    */ lightTracing?: boolean | {
     /** Emitted photons per sample, rounded to a positive integer and capped by the device dispatch limit. Default pixel count / 4. */
@@ -100,28 +100,25 @@ export type RadianceCacheSettings = boolean | {
 /** Optional per-render execution and image-quality settings. */
 export interface RenderSettings {
   /** Optional surface outputs. Default []; disabled outputs allocate no AOV resources. */ aovs?: readonly AovKind[];
-  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples (aovSamples above 4 have no effect) on WebGPU, falls back with one warning on WebGL, and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution?: 'render' | 'display';
+  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples (aovSamples above 4 have no effect) and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution?: 'render' | 'display';
   /** Independent accumulated AOV sample cap, positive integer. Default 16; display-resolution accumulation stops at 4. Center outputs use one sample. */ aovSamples?: number;
   /** Maximum complete samples. Default 2048. */ maxSamples?: number;
   /**
-   * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1). The first surface is depth 0; alpha
+   * Maximum scattering depth, rounded and clamped to [1, 50] (NaN becomes 1). The first surface is depth 0; alpha
    * skips do not add depth. Complete caustic light-to-camera paths can be
    * longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
-   * on WebGPU or 20 on WebGL, and at three times this depth.
-   * Intel Mac WebGL uses min(depth, 3), doubled for scenes with transmission or
-   * alpha, with its existing early termination. Default 3.
+   * and at three times this depth. Default 3.
    */ bounces?: number;
   /** Radiance clamp; 0 disables it. Default 0. */ clamping?: number;
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
   /**
    * Reuse indirect radiance for up to `maxCachedSamples` samples per accumulation (default 8), then trace full paths.
-   * Compatible renders on the same Engine share by default. WebGL 2 and WebGPU devices
+   * Compatible renders on the same Engine share by default. Devices
    * with insufficient storage bindings ignore this setting. Default false.
    */ radianceCache?: RadianceCacheSettings;
   /** Caustic estimators. All are disabled by default. */ caustics?: CausticSettings;
-  /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. WebGL ignores this setting. Default 4. */ directLightCandidates?: number | 'auto';
+  /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates?: number | 'auto';
   /** Rounded material edges. Default true. */ bevel?: boolean;
   /** Bevel neighborhood probes, clamped to 1–32. Default 8. */ bevelSamples?: number;
   /** Wavelength paths per dispersion sample, each carrying one RGB channel. Default 3; 1 selects one random channel. */ dispersionWavelengths?: 1 | 3;
@@ -187,35 +184,30 @@ function denoiserKey(options: Readonly<DenoiserOptions>): string | Denoiser {
 /** One independently configured image and its accumulation, owned by an engine. */
 export default class Render {
   /** Enabled surface outputs. Default []; readPixels rejects outputs not enabled here. */ aovs: readonly AovKind[] = [];
-  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples on WebGPU, falls back on WebGL, and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution: 'render' | 'display' = 'render';
-  private _warnedAovResolution = false;
+  /** AOV dimensions. Default render; display traces AOVs at the canvas size with at most 4 samples and rejects fixed-size renders. Output definitions do not depend on this setting. */ aovResolution: 'render' | 'display' = 'render';
   /** Independent accumulated AOV sample cap. Default 16; display-resolution accumulation stops at 4. Center outputs use one sample. */ aovSamples = 16;
   /** Maximum complete samples. Default 2048. */ maxSamples = 2048;
   /**
-   * Maximum scattering depth, rounded and clamped to [1, 50] on WebGPU or
-   * [1, 20] on WebGL (NaN becomes 1). The first surface is depth 0; alpha
+   * Maximum scattering depth, rounded and clamped to [1, 50] (NaN becomes 1). The first surface is depth 0; alpha
    * skips do not add depth. Complete caustic light-to-camera paths can be
    * longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
-   * on WebGPU or 20 on WebGL, and at three times this depth.
-   * Intel Mac WebGL uses min(depth, 3), doubled for scenes with transmission or
-   * alpha, with its existing early termination. Default 3.
+   * and at three times this depth. Default 3.
    */ bounces = 3;
   /** Per-sample radiance clamp; 0 disables it. Default 0. */ clamping = 0;
   /** Sampling sequence. Default sobol. */ samplingPattern: SamplingPattern = 'sobol';
   /**
    * Reuse indirect radiance for up to `maxCachedSamples` samples per
    * accumulation (8 by default). Subsequent samples trace full paths.
-   * Compatible renders on the same Engine share by default. WebGL 2 and
-   * WebGPU devices with insufficient storage bindings ignore this setting.
+   * Compatible renders on the same Engine share by default. Devices with insufficient storage bindings ignore this setting.
    * Default false.
    */ radianceCache: RadianceCacheSettings = false;
   /** Caustic estimators. Default undefined (all disabled). */ caustics?: CausticSettings;
-  /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. WebGL ignores this setting. Default 4. */ directLightCandidates: number | 'auto' = 4;
+  /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates: number | 'auto' = 4;
   /** Rounded material edges. Default true. */ bevel = true;
   /** Bevel probes, clamped to 1–32. Default 8. */ bevelSamples = 8;
   /** Dispersion wavelengths per sample. Default 3. */ dispersionWavelengths: 1 | 3 = 3;
-  /** WebGPU primary-ray alpha policy; ignored on WebGL. Default stochastic. */ alphaBlendStrategy: AlphaBlendStrategy = 'stochastic';
+  /** WebGPU primary-ray alpha policy. Default stochastic. */ alphaBlendStrategy: AlphaBlendStrategy = 'stochastic';
   /** Minimum transmissive path alpha. Default 1. Changing it restarts this render. */ transmissiveOutputAlphaMin = 1;
   /** Execution budget in milliseconds. Default 21. */ timeBudgetMs = 21;
   /** Maximum tile grid size per sample, rounded up to a rectangular grid. Fewer tiles make each tile larger; this does not cap work per frame or refine call. Default Infinity. */ maxTiles = Infinity;
@@ -296,7 +288,6 @@ export default class Render {
   on(event: 'sample', listener: (value: SampleEvent) => void): () => void { return this._events.on(event, listener); }
   private _filter?: OwnedDenoiser | Extract<DenoiserHandle, {kind: 'custom'}>;
   private _filterKey: string | Denoiser = '';
-  private _warnedWebGPUFilter = false;
   private _denoiseController?: AbortController;
   private _filterRevision = 0;
   private _filterPending?: Promise<void>;
@@ -339,7 +330,7 @@ export default class Render {
   }
   /** Output width: the region width or fixed width, otherwise the current target width. */ get width() { return this._region?.width ?? this._fixed?.width ?? (this._target?.getMemory().width || this._size().width); }
   /** Output height: the region height or fixed height, otherwise the current target height. */ get height() { return this._region?.height ?? this._fixed?.height ?? (this._target?.getMemory().height || this._size().height); }
-  /** WebGPU candidates per vertex for the last submitted settings and current lighting. Undefined before submission, with stale inputs or on WebGL. */
+  /** WebGPU candidates per vertex for the last submitted settings and current lighting. Undefined before submission, with stale inputs. */
   get effectiveDirectLightCandidates(): number | undefined { return this._current ? this._target?.getDirectLightCandidates?.() : undefined; }
   /** Complete beauty samples since the last restart. Stale engine inputs report 0. Default 0. */
   get samples() { return this._current ? this._target?.getTotalSamplesRendered() ?? 0 : 0; }
@@ -357,7 +348,7 @@ export default class Render {
   /** @internal Explicit crop used for on-screen region presentation. */
   get _regionCrop() {
     if (!this._raster) return undefined;
-    return this._engine.backend === 'webgl' ? this._region : this._raster.crop;
+    return this._raster.crop;
   }
   /** @internal */ get _output() { if (this._disposed) throw new Error('Render is disposed.'); return this._target; }
   /** @internal Reads packed pixel-center AOV records for offline geometry prediction. */
@@ -463,14 +454,13 @@ export default class Render {
   /**
    * @deprecated Use refineUntil; this will be removed in a later release. Waits for the
    * next release of WebGPU sampling queue capacity and returns true when sampling was
-   * queued. Returns false immediately with no queued sampling, on WebGL, or for only
+   * queued. Returns false immediately with no queued sampling or for only
    * denoising, display or offline convergence work. Does not submit work. Throws after
    * disposal.
    */
   whenReadyToRefine(): Promise<boolean> { return this._whenReadyToRefine(); }
   /** @internal Waits for the next release of WebGPU sampling queue capacity and returns true
-   * when sampling was queued. Returns false immediately with no queued sampling,
-   * on WebGL, or for only denoising, display or offline convergence work.
+   * when sampling was queued. Returns false immediately with no queued sampling or for only denoising, display or offline convergence work.
    * Does not submit work. Throws after disposal.
    */
   _whenReadyToRefine(): Promise<boolean> {
@@ -546,7 +536,7 @@ export default class Render {
         const {searchRadius, patchRadius, iterations} = {...DEFAULT_JNLM_OPTIONS, ...denoiser};
         margin = 1 + (2 ** iterations - 1) * (searchRadius + patchRadius);
       }
-      return rasterWindow(this._fixed, this._region, margin, this._engine.backend ?? 'webgl');
+      return rasterWindow(this._fixed, this._region, margin);
     }
     if (this._fixed) return this._fixed;
     const scale = this.adaptiveResolution ? Math.min(this._adaptiveScale, this._resolutionScale) : this._resolutionScale;
@@ -593,11 +583,6 @@ export default class Render {
   }
   private _settings(sampleCap = this.maxSamples): TraceSettings {
     const settings=collectTraceSettings(this,sampleCap);
-    if (this._engine.backend === 'webgl') settings.radianceCache = false;
-    if (this.aovResolution === 'display' && this._engine.backend === 'webgl') {
-      settings.aovResolution = 'render';
-      if (!this._warnedAovResolution) {this._warnedAovResolution = true; console.warn('Display-resolution AOVs require WebGPU; using render resolution.');}
-    }
     settings.batchSamples = this._refineOptions?.batchSamples ?? settings.batchSamples;
     settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(this._temporalAovs ?? [])])];
     settings.reflectedMetalGuides = this._reflectedMetalGuides();
@@ -659,7 +644,7 @@ export default class Render {
       const start = this._frameStart, time = this._frameTime, scale = this._frameScale, maxScale = this._resolutionScale;
       const {width, height} = this._engine.display.canvas;
       this._frameTime = 0;
-      // Observe the following display frame too: GPU submissions and WebGL
+      // Observe the following display frame too: GPU submissions and
       // filters can return long before their work reaches the screen.
       const cancel = scheduleFrame(() => {
         this._adaptiveFrames.delete(cancel);
@@ -700,7 +685,7 @@ export default class Render {
    * Sampling continues only with batchSamples on, the final channel displayed, a
    * visible page and tiles that fit timeBudgetMs. It stops on abort or convergence.
    * Preparing, compiling, denoising and the first incomplete sample advance only
-   * through the synchronous call, which is all WebGL runs. A new call ends the
+   * through the synchronous call. A new call ends the
    * previous one. Asynchronous errors set status to error and resolve; synchronous
    * errors follow refine().
    * @param deadline End time in performance.now() milliseconds.
@@ -834,7 +819,6 @@ export default class Render {
     if (options.type === 'jnlm') { this._filter = this._engine._retainDenoiser(`jnlm:${key}`, () => ({kind: 'jnlm', denoiser: createJNLMDenoiser(options)})); return this._denoiserReady = Promise.resolve(); }
     const task = (async () => {
       await this._engine.init();
-      if (this._engine.backend !== 'webgpu') { if (revision === this._filterRevision && !this._warnedWebGPUFilter) { this._warnedWebGPUFilter = true; console.warn('This denoiser requires WebGPU; denoising is disabled for this render.'); } return; }
       if (revision !== this._filterRevision || this._disposed) return;
       if (options.type === 'custom') { this._filter = {kind: 'custom', denoiser: options.denoiser, aovs: options.aovs}; return; }
       const filter = await acquireOIDN(this._engine, key as string, options);
@@ -941,7 +925,7 @@ export default class Render {
     if (this._engine.backend !== 'webgpu' || !this._current || !this.aovs.includes(kind) || !this.aovSamplesRendered) return;
     return this._target?.getAovTexture?.(kind);
   }
-  /** Borrows a read-only WebGPU texture; undefined on WebGL or before a complete sample. Kind is required. HDR is native resolved linear ray color before denoising/display composition, with DenoiseInput.color normalization and coverage. Display is the latest compose, including filters and display passes; its dimensions may differ from this render. Valid only until this render's next refine/converge, display present/setSize, restart/dispose or device loss; never retain, write or destroy it. */
+  /** Borrows a read-only WebGPU texture; undefined before a complete sample. Kind is required. HDR is native resolved linear ray color before denoising/display composition, with DenoiseInput.color normalization and coverage. Display is the latest compose, including filters and display passes; its dimensions may differ from this render. Valid only until this render's next refine/converge, display present/setSize, restart/dispose or device loss; never retain, write or destroy it. */
   getOutputTexture(kind: 'hdr' | 'display'): GPUTexture | undefined {
     if (this._engine.backend !== 'webgpu' || (kind === 'hdr' ? !this._complete : !this._current || !this._target?.presentationComplete || (!this._complete && !this._target.getAovSamples?.()))) return;
     return this._target?.getOutputTexture?.(kind);

@@ -15,7 +15,7 @@ export async function capturePicking() {
   const loaded = await new GLTFLoader().parseAsync(JSON.stringify(data), '');
   const scene = new THREE.Scene(); scene.add(loaded.scene);
   const canvas = document.createElement('canvas'); document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   engine.display.setSize(32, 32);
   const render = new Render(engine, {width: 32, height: 32, bounces: 1, bevel: false});
   const camera = new THREE.OrthographicCamera(-1.5, 1.5, 1, -1, .1, 10); camera.position.z = 4;
@@ -52,8 +52,8 @@ export async function capturePicking() {
     hole.material = new THREE.MeshStandardMaterial({displacementMap: height, displacementScale: .25, displacementBias: .1});
     await frame(); await pick('displaced foreground', .25, .5, expected('hole'));
     const displacedDepth = await engine.readDepthSamples({x: .25, y: .5, size: 0});
-    // WebGL renders the original surface; WebGPU marches at height / 32 by default.
-    const expectedDepth = engine.backend === 'webgl' ? 3.5 : 3.15;
+    // The displacement marcher uses height / 32 by default.
+    const expectedDepth = 3.15;
     if (!displacedDepth || displacedDepth.some(d => Math.abs(d - expectedDepth) > .25 / 32 + .001)) throw Error(`Displaced depth: ${displacedDepth?.[0]}`);
     results.push({name: 'displacement depth', hit: {actual: displacedDepth[0], expected: expectedDepth}});
     scene.remove(hole, loaded.scene);

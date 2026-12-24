@@ -31,14 +31,13 @@ scene with a fixed sample count, before and after a change (see
 
 `npm run dev` also serves [`gpu/jnlm.html`](./gpu/jnlm.html). Open
 `http://localhost:3001/tests/gpu/jnlm.html` in a browser with a real WebGPU
-adapter. It runs the actual WebGPU and WebGL 2 denoising passes on deterministic
+adapter. It runs the actual WebGPU denoising passes on deterministic
 fixtures, checking noise reduction, bright and dark texture contrast, normal
 detail, and coverage edges. These tests are separate from the Node test suite.
 
 [`gpu/progressiveRendering.html`](./gpu/progressiveRendering.html) measures ten
 preview/final round trips after warming both targets. It counts WebGPU
-`createTexture` / `createBuffer`, or WebGL `createTexture` / `createFramebuffer`
-with `?webgl`, and records `presentedTarget` / `presentedComplete` per frame.
+`createTexture` / `createBuffer`, and records `presentedTarget` / `presentedComplete` per frame.
 Preview resolution is held fixed during this probe; adaptive preview rebuilding
 is checked separately. The reusable `measureProgressiveSwitches` helper can also
 be run against each example's scene and camera. HDR equivalence requires a
@@ -66,11 +65,11 @@ edits on a generated scene. `parity` renders each edit incrementally and in a fr
 engine and compares HDR pixels, ID AOVs and picks.
 
 [`gpu/subsurfaceFurnace.html`](./gpu/subsurfaceFurnace.html) exposes
-`captureSubsurfaceFurnace('webgpu')` or `captureSubsurfaceFurnace('webgl')`.
+`captureSubsurfaceFurnace('webgpu')`.
 It checks conservative and gray SSS spheres and a closed cube against independent
 random-walk references.
 
-[`gpu/backfaceCulling.html`](./gpu/backfaceCulling.html) (and `?webgl`) puts
+[`gpu/backfaceCulling.html`](./gpu/backfaceCulling.html) puts
 culled single-sided backfaces in front of a lit, shadowed quad in several
 traversal orders and expects the HDR, guides and depth of the quad alone; it
 sets `window.backfaceResult` with any failures.
@@ -81,7 +80,7 @@ under a small sphere light. Call `captureWindowLighting('environment')` for
 a concentrated HDR sky.
 An opaque wall behind the pane must block the light completely.
 
-[`gpu/alphaContinuation.html`](./gpu/alphaContinuation.html) (and `?webgl`)
+[`gpu/alphaContinuation.html`](./gpu/alphaContinuation.html)
 reflects rays through zero-opacity and half-covered sheets. Walls behind a sheet
 must block the environment and lights, a sheet must not use up the last bounce,
 and a reflected half-covered emitter must match the same sheet seen directly.
@@ -89,18 +88,15 @@ Moving a sheet between a diffuse receiver and a light, up to the light itself,
 must not change its light; it sets `window.alphaContinuationResult` with any
 failures.
 
-[`gpu/metalGuides.html`](./gpu/metalGuides.html) (and `?webgl`) renders metal
+[`gpu/metalGuides.html`](./gpu/metalGuides.html) renders metal
 spheres of several roughness values inside a one-color box and checks the
 denoising guide albedo and normal against both
 [metal guide rules](../docs/technical/metal-denoising-guides.md); it sets
 `window.metalGuideResult` with any failures.
 
 `node tests/scripts/test-transmission-guides.mjs` runs
-[`gpu/transmissionGuides.html`](./gpu/transmissionGuides.html) on WebGPU and
-WebGL 2. It checks fixed-sequence HDR equality with and without OIDN on
-WebGPU, reflected and transmitted guide weights at one sample per pixel,
-dark metals behind glass, rough and scattering glass, and the original
-WebGL guides. On WebGPU it also checks direct lighting through two thin
+[`gpu/transmissionGuides.html`](./gpu/transmissionGuides.html) on WebGPU. It checks fixed-sequence HDR equality with and without OIDN, reflected and transmitted guide weights at one sample per pixel,
+dark metals behind glass, rough and scattering glass. It also checks direct lighting through two thin
 panes with and without environment lighting. Tests cover lamps in front
 of the panes, emissive meshes, tint, Fresnel attenuation, blockers and
 bounce limits. Directional light tests cover partial transmission, UV
@@ -113,8 +109,7 @@ reports failures in `window.transmissionGuideResult`.
 `shaderSourceTests.capture(layout, postProcess)` for before/after comparisons.
 It uses four OpenPBR layer materials, four background configurations, Sobol
 sampling with sequence offset 17 and 8 samples. Pass `true` for `postProcess`
-to include bloom/JNLM output and 48×32 → 30×20 → 48×32 scratch reuse; append
-`?webgl` to select WebGL 2. Capture results include HDR pixels, denoised pixels,
+to include bloom/JNLM output and 48×32 → 30×20 → 48×32 scratch reuse. Capture results include HDR pixels, denoised pixels,
 depth queries and renderer compilation diagnostics. Compare each backend and
 layout against its own baseline.
 
@@ -144,7 +139,7 @@ short shots, budget fallback and display codes against CPU references.
 
 ```bash
 export F2_OUTPUT="$(mktemp -d)"
-for variant in edges long fixed adaptive shortLong adaptiveShort oneLong adaptiveOne halfShort adaptiveHalf adaptiveBudget webgl
+for variant in edges long fixed adaptive shortLong adaptiveShort oneLong adaptiveOne halfShort adaptiveHalf adaptiveBudget
 do
   node tests/scripts/test-temporal-f2.mjs "$variant" || exit 1
 done

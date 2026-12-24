@@ -1059,8 +1059,8 @@ export class WebEngine implements ViewerEngine {
   private async updateDenoiser() {
     if (this.disposed || !this.engine.backend) return;
     const token = ++this.denoiserUpdateToken;
-    const final = getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, false, this.host.isNative);
-    const preview = this.settings.previewEnabled ? getDenoiserOptions(this.settings, this.engine.backend === 'webgpu', OIDN_WEIGHTS, true) : null;
+    const final = getDenoiserOptions(this.settings, OIDN_WEIGHTS, false, this.host.isNative);
+    const preview = this.settings.previewEnabled ? getDenoiserOptions(this.settings, OIDN_WEIGHTS, true) : null;
     set({ oidnLoading: final?.type === 'oidn' || preview?.type === 'oidn' });
     const results = await Promise.allSettled([
       this.final.setDenoiser(final), this.preview.setDenoiser(preview)
@@ -2190,7 +2190,6 @@ export class WebEngine implements ViewerEngine {
     });
     return generateCode({
       settings: { ...s, resolutionScale: this.final.resolutionScale },
-      webgpu: this.engine.backend === 'webgpu',
       modelUrl: preset ? preset.url : state.model?.sourceUrl ?? null,
       pbrt: !!this.model?.pbrt,
       environmentUrl: env ? environmentUrl(env, s.envResolution) : null,

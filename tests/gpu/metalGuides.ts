@@ -1,4 +1,4 @@
-// Open metalGuides.html on a real GPU, with ?webgl for WebGL 2.
+// Open metalGuides.html on a real GPU.
 import {
   Camera, DirectionalLight, Engine, Geometry, GeometryAttribute as Attribute, Mesh, OpenPBRMaterial, Render,
   createSphereGeometry
@@ -44,11 +44,10 @@ const cases = [
 export async function capture() {
   const canvas = document.createElement('canvas');
   document.body.append(canvas);
-  const engine = new Engine({canvas, backend: location.search.includes('webgl') ? 'webgl' : 'webgpu'});
+  const engine = new Engine({canvas, backend: 'webgpu'});
   const width = 8;
   const render = new Render(engine, {width, height: width, bounces: 2, bevel: false});
-  // Selects the rule directly: this page checks guides, not OIDN, and WebGL has
-  // no OIDN to select the reflected rule otherwise.
+  // Select the guide rule directly without loading OIDN.
   let reflected = false;
   (render as unknown as {_reflectedMetalGuides(): boolean})._reflectedMetalGuides = () => reflected;
   // The central pixels see only the sphere; reflections near the center return

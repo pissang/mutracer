@@ -6,7 +6,7 @@ import {launchChrome, delay} from './reference-runtime.mjs';
 
 const mean = values => values.reduce((a, b) => a + b, 0) / values.length;
 export function comparison(results) {
-  return ['webgpu', 'webgl'].map(backend => {
+  return ['webgpu'].map(backend => {
     const values = version => results.filter(row => row.backend === backend && row.version === version);
     const means = version => Object.fromEntries(['activeFrameCPUms', 'liveHeapBytes'].map(metric =>
       [metric, mean(values(version).map(row => row[metric]))]));
@@ -38,11 +38,11 @@ async function main() {
     chrome = await launchChrome();
     let total = rounds;
     for (let round = 1; round <= total; round++) {
-      for (const backend of ['webgpu', 'webgl']) for (const version of ['reference', 'current']) {
+      for (const backend of ['webgpu']) for (const version of ['reference', 'current']) {
         const server = servers[version === 'reference' ? 0 : 1];
         let result;
         for (let attempt = 0; attempt < 3; attempt++) {
-          const page = await chrome.page(server.url + (backend === 'webgl' ? '?webgl' : ''));
+          const page = await chrome.page(server.url);
           try {
             await ready(page.tab);
             await page.tab.evaluate(`void window.runBenchmark().catch(e => window.benchmarkError = String(e.stack ?? e))`);

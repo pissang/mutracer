@@ -13,7 +13,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 - `radianceCache` render option reuses indirect lighting on WebGPU, shared between compatible renders such as a preview and its final render. See [reuse indirect lighting](docs/progressive-rendering.md#reuse-indirect-lighting).
 - `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
 - `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
-- `agxContrast` display setting adjusts the Blender-style AgX transform on both backends.
+- `agxContrast` display setting adjusts the Blender-style AgX transform.
 - `region` render option renders a sub-window of a fixed-size frame. See [render a region](docs/progressive-rendering.md#render-a-region).
 - `directLightCandidates: 'auto'` selects WebGPU light candidates from scene lighting.
 
@@ -22,9 +22,13 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 - Offline and interactive temporal OIDN now reduce clusters of bright noise on moving surfaces.
 - OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
 - OIDN integration moves to `oidn-webgpu` 0.7.1. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
-- **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` on WebGL and when no current WebGPU value is available.
+- **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` when no current value is available.
 - The `motion` AOV tracks deforming meshes and reports the previous-frame camera depth in `z`, which was 0. See [surface outputs](docs/api.md#surface-outputs).
 - OIDN guides follow separate paths through clear and rough glass, so denoised glass keeps more detail.
+
+### Removed
+
+- **Breaking:** Removed the WebGL 2 backend, `backend: "webgl"`, and `webgpuFallbackReason` from `EngineInfo` and `EngineDiagnostics`. The browser library requires WebGPU.
 
 ### Fixed
 

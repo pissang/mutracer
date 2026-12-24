@@ -71,7 +71,7 @@ The algorithm is described in [display upscale](./technical/display-upscale.md).
 ## Options and image semantics
 
 `getOutputTexture(kind)` requires `'hdr'` or `'display'`; both return undefined
-on WebGL, before a complete sample or after disposal. There are no passes by
+before a complete sample or after disposal. There are no passes by
 default. `addPostProcess(pass)` returns an idempotent unregister function.
 `PostProcess`, `PostProcessContext` and `PostProcessOptions` are exported types.
 
@@ -133,8 +133,7 @@ so cache pipelines by both device and output format.
 
 The output supports `RENDER_ATTACHMENT`, `STORAGE_BINDING`, `TEXTURE_BINDING`
 and copy usage. Each pass must fully write it; previous contents are unspecified.
-The input and output never alias. WebGL skips all registered passes and warns
-once per display. A synchronous callback exception skips the remaining passes,
+The input and output never alias. A synchronous callback exception skips the remaining passes,
 discards the chain's recorded commands, displays the original composed image
 and emits the engine `error` event. GPU validation errors remain WebGPU errors;
 the callback must record valid commands.

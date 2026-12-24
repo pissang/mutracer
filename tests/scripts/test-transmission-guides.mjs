@@ -8,7 +8,7 @@ let chrome;
 try {
   await server.listen();
   chrome = await launchChrome();
-  for (const backend of ['webgpu', 'webgl']) {
+  for (const backend of ['webgpu']) {
     const page = await chrome.page(`http://127.0.0.1:${server.httpServer.address().port}/tests/gpu/transmissionGuides.html?${backend}`);
     try {
       const deadline = Date.now() + 180_000;

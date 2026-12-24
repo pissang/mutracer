@@ -16,8 +16,7 @@
  *
  * Weights are computed on a per-sample luminance guide whose moments are
  * accumulated by the ray tracer, and applied to the complete composed image.
- * The WebGPU (WGPUJNLMDenoiser) and WebGL 2 (WebGLJNLMDenoiser) passes
- * implement the same filter with these parameters.
+ * WGPUJNLMDenoiser implements the filter with these parameters.
  */
 
 /** Neighborhood radius in pixels; the search window is 11 x 11. */

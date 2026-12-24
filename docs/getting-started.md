@@ -51,7 +51,7 @@ resize(); loop.start();
 
 RenderLoop synchronizes sources, commits changes and presents preview or final.
 Subscribe to `loop.on('status', ...)` for UI and `engine.on('progress', ...)`
-for preparation progress. Engine chooses WebGPU with WebGL 2 fallback.
+for preparation progress. WebGPU is required. Initialization rejects if unavailable.
 Preparation is automatic; see [BVH](./bvh.md) for optional CPU preparation.
 
 For custom frame control, use `loop.tick()` in your own animation frame instead
@@ -141,8 +141,7 @@ failing the render (through `error` events when attached).
 Load `.hdr` environments with `await loadRGBE(url)`, which resolves to a
 float `Texture`. Emissive materials (`emissionLuminance > 0`) also act as
 lights. A scene supports at most 1,024 analytic lights; memory and update cost grow
-with the count. On WebGL 2, changing the light count recompiles shaders and
-light selection slows as the count grows.
+with the count.
 
 ## Backgrounds
 
@@ -201,7 +200,7 @@ await engine.init();
 ```
 
 The caller owns the device and releases it after all engines using it have been
-disposed. Supplying a device selects WebGPU; `backend: 'webgl'` is rejected.
+disposed.
 See [device requirements](./api.md#device-requirements) for limits and OIDN.
 
 ## Running in a worker

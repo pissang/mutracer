@@ -96,8 +96,8 @@ async function capture(source, directory) {
   let chrome;
   try {
     chrome = await launchChrome();
-    for (const backend of ['webgpu', 'webgl']) {
-      const page = await chrome.page(server.url + (backend === 'webgl' ? '?webgl' : ''));
+    for (const backend of ['webgpu']) {
+      const page = await chrome.page(server.url);
       try {
         await ready(page.tab);
         console.log(await page.tab.evaluate('window.runBenchmark()'));
@@ -145,7 +145,8 @@ async function capture(source, directory) {
   return manifest;
 }
 export function compareFiles(reference, current) {
-  const names = new Set([...files(reference), ...files(current)]);
+  // Older reference archives may include outputs from the removed WebGL backend.
+  const names = new Set([...files(reference).filter(name => !name.startsWith('webgl-')), ...files(current)]);
   return [...names].sort().map(name => {
     const a = existsSync(resolve(reference, name)) ? readFileSync(resolve(reference, name)) : undefined;
     const b = existsSync(resolve(current, name)) ? readFileSync(resolve(current, name)) : undefined;

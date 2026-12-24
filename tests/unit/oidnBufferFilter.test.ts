@@ -160,13 +160,7 @@ it('cancels an active call, discards its output and permits another call', async
   engine.dispose();
 });
 
-it('rejects clearly on WebGL before loading weights', async () => {
-  const {engine} = renderFixture({backend: 'webgl'});
-  vi.mocked(loadOIDNNetwork).mockClear();
-  await expect(createOIDNFilter(engine)).rejects.toThrow(/requires a WebGPU engine/);
-  expect(loadOIDNNetwork).not.toHaveBeenCalled();
-  engine.dispose();
-});
+
 
 it('releases its network after an active call is cancelled by disposal', async () => {
   const {engine, network, cancel, copy, finish} = fixture();

@@ -155,7 +155,7 @@ export interface RenderingDiagnostics {
     /** Payload and metadata waiting for previous GPU submissions; zero when none. */
     retiredBytes: number;
   };
-  /** Shader compilation measurements: current WebGPU batch or cumulative WebGL programs. */
+  /** Shader compilation measurements: current compilation batch. */
   shaderCompilation?: ShaderCompilationDiagnostics;
   /** Material graph compilation, fallback and located diagnostics. Undefined when unavailable. */
   materialGraphs?: import('./materialGraph/state.js').MaterialGraphCompilationState;
@@ -221,14 +221,13 @@ export interface RenderPasses {
   /** Discard accumulated samples and any asynchronous denoise output. */
   restartSamples(): void;
   trace(camera: Camera, maxSamples: number): boolean;
-  /** Start or poll compilation of the sampling shaders without sampling; true while compiling. Absent on WebGL. */
+  /** Start or poll compilation of the sampling shaders without sampling; true while compiling. */
   prepareTrace?(camera: Camera): boolean;
   drawPostProcess(): void;
-  /** Apply display-only passes to the last composed image; absent on WebGL. */
+  /** Apply display-only passes to the last composed image. */
   applyPostProcesses?(passes: readonly PostProcess[], render: Render, options?: readonly import('../Display.js').PostProcessOptions[], crop?: OutputCrop): void;
   getAovTexture?(kind: 'diffuseColor' | 'specularColor' | 'depth'): GPUTexture | undefined;
   getMeterTexture?(): GPUTexture | undefined;
-  readMeterGrid?(size: number): {width:number; height:number; data: Float32Array};
   getOutputTexture?(kind: 'hdr' | 'display'): GPUTexture | undefined;
   /** Configure deterministic headless batches used by offline frame export. */
   setOfflineRenderOptions(options: {
@@ -243,7 +242,7 @@ export interface RenderPasses {
   setVarianceMoments(enabled: boolean): void;
   /** Skip pixels once their independent final-pass target has been reached. */
   setAdaptiveSamplingTargets(targets?: import('./activeTiles.js').AdaptiveTargets): void;
-  /** Generate final sample targets on GPU; WebGL returns undefined. */
+  /** Generate final sample targets on GPU. */
   prepareOfflineAdaptiveSampling(
     options: OfflineAdaptiveSamplingOptions
   ): Promise<OfflineAdaptiveSamplingResult | undefined>;

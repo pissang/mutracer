@@ -22,22 +22,3 @@ fn sample_${name}_${sampler}(coord: vec2f) -> vec4f {
   : `return textureSample(${name}, ${sampler}, coord);`}
 }`).join('')}`).join('');
 }
-
-export function scratchGLSLFunctions(textures: readonly string[], scratch = false) {
-  return textures.map(name => /* glsl */ `
-ivec2 ${name}Region() {
-  return ${scratch ? `${name}RegionSize` : `textureSize(${name}, 0)`};
-}
-vec4 load_${name}(ivec2 pixel, int level) {
-  ${scratch ? `if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, ${name}Region()))) return vec4(0.0);` : ''}
-  return texelFetch(${name}, pixel, level);
-}
-vec4 sample_${name}(vec2 coord) {
-  ${scratch ? /* glsl */ `
-  ivec2 physicalSize = textureSize(${name}, 0);
-  if (all(equal(physicalSize, ${name}Region()))) return texture(${name}, coord);
-  vec2 pixel = clamp(coord * vec2(${name}Region()), vec2(0.5), vec2(${name}Region()) - vec2(0.5));
-  return texture(${name}, pixel / vec2(physicalSize));`
-  : `return texture(${name}, coord);`}
-}`).join('');
-}

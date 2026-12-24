@@ -50,6 +50,30 @@ it('compares the union of files, locating byte and f32 differences', () => {
   } finally {rmSync(directory, {recursive: true, force: true});}
 });
 
+it('reuses legacy WebGL reference archives and still checks WebGPU and native outputs', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'mutracer-legacy-reference-'));
+  const base = join(directory, 'base'), current = join(directory, 'current');
+  try {
+    for (const path of [base, current]) {
+      mkdirSync(join(path, 'native'), {recursive: true});
+      writeFileSync(join(path, 'webgpu-hdr.f32'), Buffer.alloc(4));
+      writeFileSync(join(path, 'native', 'display.png'), 'same');
+    }
+    for (const name of ['hdr.f32', 'normal.f32', 'albedo.f32', 'display.png', 'jnlm.f32', 'jnlm.png']) {
+      writeFileSync(join(base, 'webgl-' + name), 'legacy');
+    }
+    const result = compareFiles(base, current);
+    expect(result.map(row => row.file)).toEqual(['native/display.png', 'webgpu-hdr.f32']);
+    expect(result.every(row => row.identical)).toBe(true);
+    rmSync(join(current, 'webgpu-hdr.f32'));
+    writeFileSync(join(current, 'native', 'display.png'), 'different');
+    expect(compareFiles(base, current)).toMatchObject([
+      {file: 'native/display.png', identical: false},
+      {file: 'webgpu-hdr.f32', identical: false, missing: 'current'}
+    ]);
+  } finally {rmSync(directory, {recursive: true, force: true});}
+});
+
 it('compares only available AgX charts in archives and requires all charts for a fresh run', () => {
   const directory = mkdtempSync(join(tmpdir(), 'mutracer-agx-test-'));
   const compare = (...args: string[]) => spawnSync(process.execPath,
@@ -58,8 +82,8 @@ it('compares only available AgX charts in archives and requires all charts for a
   const charts = () => JSON.parse(readFileSync(join(directory, 'comparison.json'), 'utf8'))
     .results.filter((row: {case: string}) => row.case === 'agx');
   try {
-    for (const backend of ['native', 'webgpu', 'webgl'] as const) {
-      const rows = displayOrder.cases.filter(row => backend !== 'webgl' || (!row.hdr && row.webgl !== false));
+    for (const backend of ['native', 'webgpu'] as const) {
+      const rows = displayOrder.cases;
       const traces = rows.map(row => {
         writeFileSync(join(directory, backend + '-' + row.name + (row.hdr ? '.f32' : '.rgba8')), Buffer.alloc(4));
         return {name: row.name, trace: Reflect.get(row, backend + 'Trace') ?? row.trace};
@@ -69,12 +93,13 @@ it('compares only available AgX charts in archives and requires all charts for a
     writeFileSync(join(directory, 'webgpu-agx.rgba8'), Buffer.from([0, 0, 0, 255]));
     expect(compare().status).toBe(0);
     expect(charts()).toEqual([]);
-    writeFileSync(join(directory, 'webgl-agx.rgba8'), Buffer.from([0, 1, 0, 255]));
-    expect(compare().status).toBe(0);
-    expect(charts()).toMatchObject([{pair: ['webgpu', 'webgl'], maxDifference: 1}]);
     expect(compare('--require-agx').status).toBe(1);
+    writeFileSync(join(directory, 'native-agx.rgba8'), Buffer.from([0, 1, 0, 255]));
+    expect(compare().status).toBe(0);
+    expect(charts()).toMatchObject([{pair: ['native', 'webgpu'], maxDifference: 1}]);
+    expect(compare('--require-agx').status).toBe(0);
     writeFileSync(join(directory, 'native-agx.rgba8'), Buffer.from([255, 0, 0, 255]));
     expect(compare().status).toBe(1);
-    expect(charts()).toHaveLength(3);
+    expect(charts()).toHaveLength(1);
   } finally {rmSync(directory, {recursive: true, force: true});}
 });

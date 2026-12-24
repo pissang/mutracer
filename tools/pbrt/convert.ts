@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import {MAX_PATH_EVENTS_WGPU, MAX_PATH_EVENTS_WEBGL, normalizeBounces} from '../../src/renderer/pathLimits';
+import {MAX_PATH_EVENTS_WGPU, normalizeBounces} from '../../src/renderer/pathLimits';
 import { geometry, type PLYDecoder } from './geometry';
 import { material, interiorMedium, type Warn } from './materials';
 import { first, scalar, vector, type Entity, type Scene, type Shape } from './scene';
@@ -16,7 +16,7 @@ const mirror = new THREE.Matrix4().makeScale(1, 1, -1);
 
 /** Both geometry and camera receive the same world reflection. The camera's
  * local reflection changes PBRT's +Z viewing direction to Three's -Z. */
-export async function convert(scene: Scene, resolver: Resolver, decode?: DecodeImage, onProgress?: (loaded: number, total: number) => void, decodePLY?: PLYDecoder, backend: 'webgpu' | 'webgl' = 'webgpu'): Promise<Converted> {
+export async function convert(scene: Scene, resolver: Resolver, decode?: DecodeImage, onProgress?: (loaded: number, total: number) => void, decodePLY?: PLYDecoder, _backend: 'webgpu' = 'webgpu'): Promise<Converted> {
   if (scene.cameraMedium) throw new Error('PBRT camera media are not supported in this release.');
   const root = new THREE.Group(); root.name = scene.entry.split('/').pop() ?? 'PBRT';
   const warningKeys = new Set<string>();
@@ -25,10 +25,10 @@ export async function convert(scene: Scene, resolver: Resolver, decode?: DecodeI
     if (!warningKeys.has(key)) { warningKeys.add(key); scene.warnings.push({ statement: entity.loc.kind, file: entity.loc.file, line: entity.loc.line, code, handling }); }
   };
   const requestedDepth = scalar(scene.integrator?.params ?? {}, 'maxdepth', 5);
-  const limit = backend === 'webgpu' ? MAX_PATH_EVENTS_WGPU : MAX_PATH_EVENTS_WEBGL;
+  const limit = MAX_PATH_EVENTS_WGPU;
   const bounces = normalizeBounces(requestedDepth, limit);
   if (requestedDepth > limit && scene.integrator) {
-    warn(scene.integrator, `Requested maxdepth ${requestedDepth}; ${backend === 'webgpu' ? 'WebGPU' : 'WebGL'} uses depth ${bounces} with at most ${limit} path events; the scene is excluded from strict comparison`, 'path-depth');
+    warn(scene.integrator, `Requested maxdepth ${requestedDepth}; WebGPU uses depth ${bounces} with at most ${limit} path events; the scene is excluded from strict comparison`, 'path-depth');
   }
   const allowed: Record<string, string[]> = {
     Shape: ['P', 'N', 'uv', 'st', 'indices', 'filename', 'alpha', 'displacement', 'radius', 'zmin', 'zmax', 'phimax', 'height', 'innerradius', 'levels', 'nlevels'],

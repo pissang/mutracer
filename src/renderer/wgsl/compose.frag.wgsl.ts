@@ -41,7 +41,7 @@ fn acesToneMapping(inputColor: vec3f) -> vec3f {
   let color = inputMatrix * (inputColor / 0.6);
   return clamp(outputMatrix * rrtAndOdtFit(color), vec3f(0.0), vec3f(1.0));
 }
-${agxToneMapping('wgsl')}
+${agxToneMapping()}
 fn applyToneMapping(color: vec3f) -> vec3f {
   let toneMappingMode = i32(toneMappingParams.x);
   if (toneMappingMode == 1) { return acesToneMapping(color); }

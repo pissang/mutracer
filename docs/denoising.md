@@ -2,8 +2,7 @@
 
 MuTracer has two built-in denoisers that use albedo and normal guides.
 
-- **JNLM**: a built-in joint non-local means filter, on WebGPU and
-  WebGL 2. It needs no weight download. WebGPU downloads the filter on first use,
+- **JNLM**: a built-in joint non-local means filter. It needs no weight download. The filter loads on first use,
   which can delay the first denoised result. JNLM filters the composed image.
 - **OIDN**: [Intel Open Image Denoise](https://www.openimagedenoise.org/)
   networks, run through [`oidn-webgpu`](https://github.com/pissang/oidn-webgpu),
@@ -46,8 +45,7 @@ try {
 }
 ```
 
-OIDN is loaded lazily. On WebGL its configuration warns, leaves this render
-unfiltered and resolves; JNLM works on both backends. Loading failures of a
+OIDN is loaded lazily. Loading failures of a
 `denoiser` constructor option, and of reloads after device recovery, report
 through engine error events, as do inference failures. Replaced/disposed
 network prewarm results are discarded.
@@ -184,8 +182,7 @@ Larger search windows cost more but find more matching neighbors. Smaller
 patches preserve small color details. Lower albedo and normal tolerances
 reject more neighbors, protecting detail while retaining more noise. Extra
 passes remove broader noise patches and can soften detail. Invalid parameters
-reject before replacing the active filter. These settings work on both WebGPU
-and WebGL 2; OIDN rejects JNLM fields.
+reject before replacing the active filter. OIDN rejects JNLM fields.
 
 ## Custom OIDN networks
 
@@ -246,7 +243,7 @@ awaits it, which stops all denoising on the engine; the filter warns after five
 seconds. Calls on one engine run serially. Keep the
 buffers alive until the promise settles and discard the output if the signal
 aborts. After device recovery, recreate the buffers on the new device and
-reuse the filter. Creating a filter on WebGL rejects.
+reuse the filter.
 
 ## Custom denoisers
 
@@ -321,8 +318,7 @@ Render/Engine disposal or cancellation of convergence. Results resolving after
 abort are discarded. The queue still waits for that promise to settle before
 lending shared buffers again, so respond promptly to abort. Current preparation
 and inference failures report through `engine.on('error', ...)`; stale jobs do
-not report obsolete failures. WebGL warns once per render and leaves it
-unfiltered.
+not report obsolete failures.
 
 A recovered engine may provide a new `input.device`. Rebuild device-owned
 resources when it changes; `prepare` is called again. Dispose caller-owned

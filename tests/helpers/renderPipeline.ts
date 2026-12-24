@@ -5,7 +5,7 @@ import type {AovKind} from '../../src/renderer/aov.js';
 import type { Scene } from '../../src/scene/Scene';
 import type { RenderPipeline, RenderTarget, TraceSettings } from '../../src/renderer/renderPipeline';
 
-export function renderFixture(options: {tiles?: number; fits?: boolean; backend?: 'webgpu' | 'webgl'; frameTimeMs?: number} = {}) {
+export function renderFixture(options: {tiles?: number; fits?: boolean; backend?: 'webgpu'; frameTimeMs?: number} = {}) {
   const operations: {id: string; kind: string; camera?: Camera; cap?: number}[] = [];
   const targets: RenderTarget[] = [];
   let active = '';
@@ -68,7 +68,7 @@ export function renderFixture(options: {tiles?: number; fits?: boolean; backend?
   };
   const canvas = {width: 800, height: 600} as HTMLCanvasElement;
   const engine = new Engine({canvas});
-  const state = engine as unknown as {_pipeline: RenderPipeline; _info: {backend: 'webgpu' | 'webgl'}; _gpuDevice?: GPUDevice};
+  const state = engine as unknown as {_pipeline: RenderPipeline; _info: {backend: 'webgpu'}; _gpuDevice?: GPUDevice};
   state._pipeline = pipeline; state._info = {backend: options.backend ?? 'webgpu'};
   if (state._info.backend === 'webgpu') state._gpuDevice = {queue: {onSubmittedWorkDone: async () => {}}} as GPUDevice;
   vi.spyOn(engine, 'init').mockResolvedValue({backend: state._info.backend, adapterName: 'fake', limits: {maxTextureArrayLayers: 1, maxTextureDimension2D: 8192}});

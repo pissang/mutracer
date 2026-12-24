@@ -18,7 +18,7 @@ function run(name,command,args,extra={}){
 }
 let frozen={status:'skipped',reason:'MUTRACER_OIDN_DISPLAY_INPUT is not set'};
 try{
- run('browser WebGPU and WebGL',process.execPath,['tests/scripts/display-parity.mjs','--browser-only']);
+ run('browser WebGPU',process.execPath,['tests/scripts/display-parity.mjs','--browser-only']);
  run('browser preview TAA',process.execPath,['tests/scripts/test-temporal-denoise.mjs','--preview-taa']);
  run('native parity and schedule',process.execPath,['native/scripts/ci.mjs','--only',process.env.MUTRACER_AOT_PREBUILT?'host-tests':'aot-build,host-tests',
   '--gpu-tests','display_parity|display_schedule_event_table','--batch-gpu-tests']);

@@ -5,7 +5,7 @@
 //   [--save-frames A-B,C-D] [--history-radius N] [--post-radius N] [--no-sparkle]
 //   [--temporal-sample-budget N] [--temporal-sample-floor N] [--reflection-aware-sampling]
 //   [--sample-stride N]
-//   [--no-dof] [--size WxH] [--webgl] [--no-video]
+//   [--no-dof] [--size WxH] [--no-video]
 import {createServer} from 'vite';
 import {mkdirSync, writeFileSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
@@ -48,7 +48,7 @@ const server = await createServer({
 await server.listen();
 const chrome = await launchChrome();
 try {
-  const url = `http://127.0.0.1:${server.httpServer.address().port}/examples/temporal-stress.html?capture&size=${size}${flag('--webgl') ? '&webgl' : ''}`;
+  const url = `http://127.0.0.1:${server.httpServer.address().port}/examples/temporal-stress.html?capture&size=${size}`;
   const page = await chrome.page(url);
   try {
     for (let i = 0; i < 300 && !await page.tab.evaluate('!!window.temporalStress'); i++) await delay(100);

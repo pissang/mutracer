@@ -1,7 +1,6 @@
 import {hostTextures} from './nativeResources';
 import {archiveGraph,graphImageName,rememberGraphImage,restoreGraph} from './materialxGraphArchive';
 import {summarizeMaterialGraph,withGraphInput} from './materialGraphSummary';
-import {materialSlotPlan} from '../../../src/renderer/materialGraph/slotTextures';
 import * as THREE from 'three';
 import { Texture, type MaterialGraph, type OpenPBRMaterial } from '@meimu/mutracer';
 import { useViewer } from '../store';
@@ -215,9 +214,7 @@ export class MaterialEditor {
 
   private describeGraph(material: OpenPBRMaterial) {
     const {inputs, images} = summarizeMaterialGraph(material.graph!, graphImageName);
-    return {inputs, images: images.map(({texture, ...image}) => ({...image, thumb: texture ? this.thumbnail(texture) : ''})),
-      // WebGL 2 renders graphs that reduce to texture slots and the constant fallback otherwise.
-      webgl: !!materialSlotPlan(material)};
+    return {inputs, images: images.map(({texture, ...image}) => ({...image, thumb: texture ? this.thumbnail(texture) : ''}))};
   }
 
   graph(materialId: string) {

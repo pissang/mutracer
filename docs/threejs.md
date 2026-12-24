@@ -251,8 +251,7 @@ Conversion throws for `shape`, `bounds` or `transform` in a material override, f
 `mutracerShadowCatcher`. `engine.update()` rejects out-of-range values.
 Conversion warns once and skips a `VolumeNodeMaterial` without
 `mutracerVolume`, a volume mesh with a material array, instancing, skinning,
-batching, other geometry or a partial sphere, and `scene.fogNode`. MuTracer's
-WebGL 2 backend ignores volumes. The [native CLI](../cli/README.md) treats
+batching, other geometry or a partial sphere, and `scene.fogNode`. The [native CLI](../cli/README.md) treats
 these warnings as errors.
 
 ## `userData` keys

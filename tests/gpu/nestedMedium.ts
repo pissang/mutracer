@@ -2,7 +2,7 @@ import {Engine, Render} from '../../src/main.js';
 import {THREESync} from '../../src/three.js';
 import {expected, makeScene} from './nestedMediumScene.js';
 
-export async function capture(backend: 'webgpu' | 'webgl', layout: string, samples = 256) {
+export async function capture(backend: 'webgpu', layout: string, samples = 256) {
   const engine = new Engine({canvas: document.createElement('canvas'), backend});
   engine.display.setSize(16, 16);
   const render = new Render(engine, {width: 16, height: 16, bounces: 12, bevel: false, denoiser: null});
@@ -18,7 +18,7 @@ export async function capture(backend: 'webgpu' | 'webgl', layout: string, sampl
 }
 
 
-export async function nestedMediumContract(backend: 'webgpu' | 'webgl') {
+export async function nestedMediumContract(backend: 'webgpu') {
   const rows = [];
   for (const [layout, reference] of Object.entries(expected)) {
     const {info, pixels} = await capture(backend, layout);

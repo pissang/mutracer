@@ -18,7 +18,7 @@ and focus. An unlit scene can appear black.
 
 Both viewers and the CLI accept [Three.js volumes](threejs.md#volumes),
 including `scene.userData.mutracerVolumes`. Invalid descriptors stop the sketch
-from loading. WebGL 2 ignores volumes. Active fog disables the radiance cache.
+from loading. Active fog disables the radiance cache.
 
 ```js
 // Y up, metres

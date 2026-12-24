@@ -5,7 +5,7 @@ export const LIGHT_CHOICE_EMISSIVE_TRIANGLE = 3;
 export const LIGHT_DOMAIN_ENVIRONMENT = 0;
 export const LIGHT_DOMAIN_INFINITE = 1;
 export const LIGHT_DOMAIN_LOCAL_AND_EMISSIVE = 2;
-/** Portable analytic-light limit shared by WebGPU storage and the WebGL light-data texture. */
+/** Portable analytic-light limit. */
 export const MAX_ANALYTIC_LIGHTS = 1024;
 export const CONSTANT_DIRECTIONAL_LIGHT = 1;
 export const CONSTANT_SPHERE_LIGHT = 2;
