@@ -114,8 +114,8 @@ fn walkGuide(task: GuideTask, replay: bool, extra: ptr<function, RayTraceAuxilia
       }
     }
     if (!sampleGuideDirection(prepared, draw, &d, &trans)) { return false; }
-${viewport ? `    // A second reflection needs a different virtual image. Keep the sheet's motion.
-    if (!trans) { projectSheet = 0; }
+${viewport ? `    // A second reflection needs a different virtual image. Discard this candidate.
+    if (!trans) { projectInterface = 0; }
 ` : ''}    ray = makeRay(guideRayOrigin(si, d, ray.o, trans, ma.thinWalled), d);
   }
   return false;
@@ -153,7 +153,7 @@ ${viewport ? '  var sampledMaterial = guideMaterial;\n' : ''}  let count = selec
     extra.albedo = vec3f(1.0);
     extra.normal = task.initialNormal;
     resetMetalGuide(&extra);
-${viewport ? '    if (captureGuide) { captureGuideBranch(task, branch != 0u); }\n' : ''}    var complete = walkGuide(task, branch != 0u, &extra);
+${viewport ? '    if (captureGuide) { guideMaterial = emptyGuideMaterial(); projectGuideBranch(task, branch != 0u); }\n' : ''}    var complete = walkGuide(task, branch != 0u, &extra);
     if (!complete && task.mode == REPLAY_BOTH && extra.guideRemain < 1.0) {
       // Keep the accumulated opaque/metal tint on an exhausted walk.
       finishGuideBlend(&extra, extra.guideOwnNormal);
@@ -173,7 +173,7 @@ ${viewport ? '      sampledMaterial = guideMaterial;\n' : ''}      (*aux).normal
       (*aux).pair.share = 0.0;
     }
   }
-${viewport ? '  guideMaterial = sampledMaterial; projectSheet = 0;\n' : ''}  s0 = rng;
+${viewport ? '  guideMaterial = sampledMaterial; projectInterface = 0;\n' : ''}  s0 = rng;
   hashedCounter = task.counter;
   samplingBounce = bounce;
 }
@@ -199,7 +199,8 @@ fn startGuidePair(si: ptr<function, SurfaceInteraction>, eye: vec3f, bsdf: OpenP
 ${split ? `  (*aux).pair.share = abs(task.weight);
   pending = task;
   deferGuide = task.mode == REPLAY_BOTH;` : `  resolveGuideTask(task, aux);
-  if (task.mode == REPLAY_BOTH) { combinePair(aux); }`}
+  if (task.mode == REPLAY_BOTH) { combinePair(aux); }`}${viewport ? `
+  if (captureGuide && task.mode != REPLAY_BOTH) { projectGuideBranch(task, true); }` : ''}
 }
 ${split ? `@compute @workgroup_size(${edge},${edge},1)
 fn pairedGuide(${guideEntry(edge, true)}

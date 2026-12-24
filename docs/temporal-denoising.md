@@ -122,11 +122,12 @@ memory. Larger outputs increase processing cost.
 
 OIDN 3 and custom temporal filters reuse the
 [spatial OIDN guides](./denoising.md#reflection-and-transmission-guides)
-for clear glass and water. On unlayered clear thin glass with roughness
-up to 0.02, depth and motion can follow the stronger image. Rougher glass
-and solid interfaces such as water keep surface depth and motion. Two
-independently moving images can still leave trails. Requesting public
-surface AOVs adds a pass to preserve their first-hit values.
+for clear glass and water. On smooth, unlayered surfaces with roughness
+up to 0.02, depth and motion can follow a reflection or a refracted object
+without tracing extra rays. Rougher surfaces and pixels without a usable
+hit keep surface depth and motion. Ripples and overlapping images that
+move independently can still leave trails. Requesting public surface AOVs
+adds a pass to preserve their first-hit values.
 [Guide design](./technical/metal-denoising-guides.md#oidn-3-viewport)
 
 ## Custom temporal filter

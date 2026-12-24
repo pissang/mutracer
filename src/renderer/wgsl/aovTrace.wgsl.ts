@@ -1,5 +1,6 @@
 import {CLEAR_TRANSMISSION_HIT} from '../denoisingGuidePolicy.js';
 import {aovReflectionWgsl, reflectionGeometryWgsl} from './aovReflection.wgsl.js';
+import {viewportProjection} from './viewportProjection.wgsl.js';
 import {aovViewportGuides} from './aovViewportGuides.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
@@ -75,7 +76,7 @@ fn aovSurface(rayInput: Ray, si: ptr<function, SurfaceInteraction>, material: pt
   }
   return false;
 }
-${viewportPaired ? (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
+${viewportPaired ? viewportProjection + (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
 // A narrow lobe can carry a bright highlight even if it reflects little light
 // on average. Keep the narrower of the base and coat lobes that can contribute.
 fn aovDielectricGloss(ray: Ray, si: SurfaceInteraction, material: OpenPbrResolvedMaterial) -> f32 {
@@ -180,21 +181,36 @@ ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y
 ${viewportPaired ? /* wgsl */ `  let pane = si;
   var imagePosition = si.position;
   var reflectedImage = false;
+  var refracted = false;
+  var thickness = 0.0;
   var projectedPixel = vec2f(id.xy) + 0.5;
+  let interfaceNormal = faceForward(pane.normal, ray.d, pane.normal);
+  let eta = select(material.specularIor, 1.0 / material.specularIor, dot(pane.faceNormal, ray.d) < 0.0);
   if (aovViewportEnabled()) {
-    // A sharp sheet records the spatial walk's actual receiver. Use its
-    // projected displacement so a microfacet offset cannot create velocity.
     let record = aovPrevious[index];
     let point = bitcast<vec4f>(record.identity);
-    if (abs(point.w) == f32(pane.instanceIndex + 1) && sharpGuideSheet(&si, &material)) {
-      si.position = point.xyz;
-      si.barycentrics = record.motion.xy;
-      si.triangleIndex = bitcast<i32>(record.motion.z);
-      si.instanceIndex = bitcast<i32>(record.motion.w);
-      reflectedImage = point.w < 0.0;
-      imagePosition = select(point.xyz, reflectionImage(pane.position, pane.normal, point.xyz), reflectedImage);
-      let clip = aovMatrix(20u) * vec4f(imagePosition, 1.0);
-      if (clip.w > 0.0) { projectedPixel = (clip.xy / clip.w * 0.5 + 0.5) * vec2f(size); }
+    if (abs(point.w) == f32(pane.instanceIndex + 1) && sharpGuideDielectric(&si, &material)) {
+      var image = vec4f(point.xyz, 1.0);
+      if (point.w < 0.0) {
+        image = vec4f(reflectionImage(pane.position, interfaceNormal, point.xyz), 1.0);
+      } else if (!material.thinWalled) {
+        thickness = max(0.0, -record.motion.y);
+        image = refractedImage(pane.position, interfaceNormal, point.xyz, eta, thickness,
+          aovVector(36u), aovVector(40u), aovMatrix(20u));
+      }
+      // Project the same receiver twice. Comparing against the pixel center
+      // would turn a microfacet offset into motion even in a static view.
+      let clip = aovMatrix(20u) * image;
+      if (image.w > 0.0 && clip.w > 0.0 && all(abs(clip) < vec4f(INF))) {
+        si.position = point.xyz;
+        si.barycentrics = select(record.motion.xy, unpack2x16unorm(bitcast<u32>(record.motion.x)), thickness > 0.0);
+        si.triangleIndex = bitcast<i32>(record.motion.z);
+        si.instanceIndex = bitcast<i32>(record.motion.w);
+        reflectedImage = point.w < 0.0;
+        refracted = !reflectedImage && !material.thinWalled;
+        imagePosition = image.xyz;
+        projectedPixel = (clip.xy / clip.w * 0.5 + 0.5) * vec2f(size);
+      }
     }
   }
 ` : ''}  if (AOV_PRIMARY) {
@@ -231,15 +247,22 @@ ${reflections ? `  aovCenter[reflectionIndex] = traceReflection(id.xy, size, ray
     oldFace=normalize(cross(oldP1-oldP0,oldP2-oldP0));
     projectionTransform=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
   }
-${viewportPaired ? /* wgsl */ `  if (reflectedImage) {
+${viewportPaired ? /* wgsl */ `  if (reflectedImage || refracted) {
     let paneOffset = ${instanceOffset('pane')};
-    // A deforming reflector has no previous rigid plane. Invalidate its motion
+    // A deforming interface has no previous rigid plane. Invalidate its motion
     // rather than reproject a different optical surface.
     if (aovScene[paneOffset+2u] == 0u || aovScene[paneOffset+3u] != 0u) { return; }
     let previousPane = aovMatrix(paneOffset+4u);
     let previousPoint = (previousPane * vec4f(pane.position, 1.0)).xyz;
-    let previousNormal = reflectionNormal(previousPane, pane.normal);
-    oldWorld = vec4f(reflectionImage(previousPoint, previousNormal, oldWorld.xyz), 1.0);
+    let previousNormal = reflectionNormal(previousPane, interfaceNormal);
+    if (reflectedImage) {
+      oldWorld = vec4f(reflectionImage(previousPoint, previousNormal, oldWorld.xyz), 1.0);
+    } else {
+      let previousThickness = thickness * dot(previousNormal, (previousPane * vec4f(interfaceNormal, 0.0)).xyz);
+      oldWorld = refractedImage(previousPoint, previousNormal, oldWorld.xyz, eta, previousThickness,
+        aovVector(44u), aovVector(48u), aovMatrix(0u));
+      if (oldWorld.w == 0.0) { return; }
+    }
     if (!all(abs(oldWorld.xyz) < vec3f(INF))) { return; }
   }
 ` : ''}  let oldClip = aovMatrix(0u) * oldWorld;

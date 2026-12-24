@@ -128,17 +128,27 @@ record averages only samples that entered the clear dielectric. Pixels
 without such samples retain the first-hit material estimate. Public AOVs
 use separate storage and retain their first-hit semantics.
 
-For a sharp thin sheet, the first sample records the dominant branch’s
-receiver for reprojection. The center ray identifies the sheet. Depth and
-motion follow the receiver for transmission or its tangent-plane virtual
-image for reflection. Projecting that same point in both frames cancels
-the offset of a sampled microfacet direction on a stationary sheet.
-Reflected motion also accounts for the previous rigid transform of the
-sheet. A deforming reflector invalidates its virtual motion.
+The first sample supplies the reprojection receiver from the same spatial
+walk. A sharp thin sheet keeps the dominant branch. For a smooth solid
+interface, each available branch scores its spatial share times
+`d / (eyeDistance + d)`, where `d` is the distance from the interface to
+the hit. This approximates how much parallax the surface motion misses.
+A distant reflection can outweigh a nearby transmitted hit. The center
+ray must hit the same interface instance.
 
-A missing receiver, a rough surface or a solid refractor keeps the entry
-surface’s depth and motion. One motion vector cannot track two independently
-moving images, even when the material guides include both.
+Reflection uses a virtual image across the tangent plane. Thin transmission
+uses the receiver directly. Solid transmission scales its normal depth by
+`tan(transmittedAngle) / tan(incidentAngle)` from Snell’s law. For a
+perspective camera the two angles depend on the eye position, so each
+frame solves for the incident slope. If the walk crosses a parallel exit
+on the same solid, only the slab thickness gets this correction.
+
+Projecting the same receiver in both frames cancels the microfacet offset
+in a static view. Motion accounts for the previous interface transform
+and receiver position. A deforming interface invalidates history when a
+previous tangent plane is required. Rough surfaces and missing receivers
+keep entry depth and motion. The tangent plane only approximates curved
+surfaces, and one vector cannot follow two independently moving images.
 
 ## Transition range
 

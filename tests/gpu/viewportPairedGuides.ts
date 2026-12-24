@@ -1,4 +1,4 @@
-import {Engine, Camera, Mesh, OpenPBRMaterial, Render, createPlaneGeometry} from '../../src/main';
+import {Engine, Camera, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry} from '../../src/main';
 import {TemporalDenoiser, type OIDNTemporalModel} from '../../src/temporal';
 import type {TemporalModelGuide, TemporalModelInputs} from '../../src/temporal/interactiveModel';
 
@@ -125,7 +125,8 @@ export async function verifyViewportPairedGuides(engine: Engine) {
       }
       render.samplingPattern = reason === 'random' ? 'random' : 'sobol';
       const entry = await frame(8 + index, 2.9, index < 2 ? 1 : 4);
-      near(entry.depth[0], 2.9, .001, reason + ' entry depth');
+      const depth = reason === 'rough' ? 2.9 : 2.9 + 1.3 / glassMaterial.specularIor;
+      near(entry.depth[0], depth, .001, reason + ' apparent depth');
       // Pure diffuse receivers make the two albedo representations comparable.
       const albedo = (await render.readPixels('albedo')).data;
       const normal = (await render.readPixels('normal')).data;
@@ -136,16 +137,76 @@ export async function verifyViewportPairedGuides(engine: Engine) {
       if (!(entry.diffuseAlbedo[0] > .05 && entry.diffuseAlbedo[2] > .5)) throw Error(reason + ' missing guide branch');
       near(entry.roughness[0], .4 * albedo[center] + .8 * albedo[center + 2], .002, reason + ' paired roughness');
     }
+    // A moving underwater receiver keeps lateral motion, but a depth change
+    // at normal incidence is reduced by the index of refraction.
+    blue.position = [.25, 0, -1.4];
+    const underwater = await frame(12, 2.9);
+    near(underwater.motion[0], -4, .005, 'Underwater receiver motion');
+    near(underwater.motion[2], -.2 / 1.333, .001, 'Refracted depth delta');
+    near(underwater.depth[0], 2.9 + 1.5 / 1.333, .001, 'Refracted depth');
+
+    // A near floor has little parallax. The reflection has a smaller
+    // material share, but requires the larger displacement correction.
+    blue.position = [0, 0, 0];
+    for (const [i, pattern] of (['random', 'sobol'] as const).entries()) {
+      render.samplingPattern = pattern;
+      const pool = await frame(13 + i * 2, 2.9);
+      near(pool.depth[0], 7, .001, pattern + ' solid reflected depth');
+      red.position = [.25 + i * .125, 0, 4.2];
+      const shifted = await frame(14 + i * 2, 2.9);
+      near(shifted.motion[0], -4, .005, pattern + ' solid reflected motion');
+      near(shifted.motion[2], 0, .001, pattern + ' solid reflected depth delta');
+    }
+
+    // A parallel slab changes apparent depth only over its own thickness.
+    const slab = new Mesh(createCubeGeometry(), glassMaterial);
+    blue.position = [0, 0, -1.4];
+    engine.scene = {meshes: [slab, blue, red], lights: [], background: [0, 0, 0, 1]};
+    const through = await frame(17, 2.5);
+    near(through.depth[0], 3.4 + 1 / 1.333, .001, 'Parallel slab depth');
+    blue.position = [.125, 0, -1.6];
+    const throughMoved = await frame(18, 2.5);
+    near(throughMoved.motion[0], -4, .005, 'Receiver behind a slab');
+    near(throughMoved.motion[2], -.2, .001, 'Receiver motion beyond slab');
+
+    engine.scene = {meshes: [glass, blue, red], lights: [], background: [0, 0, 0, 1]};
     glassMaterial.thinWalled = true;
     glassMaterial.coatWeight = .5;
-    const coated = await frame(12, 2.9);
+    const coated = await frame(19, 2.9);
     near(coated.depth[0], 2.9, .001, 'Coated entry depth');
     near(coated.diffuseAlbedo[2], (await render.readPixels('albedo')).data[center + 2], .002, 'Coated sampled branch');
     glassMaterial.transmissionWeight = 0;
     glassMaterial.baseColor = [0, 1, 0];
-    const opaque = await frame(13, 2.9);
+    const opaque = await frame(20, 2.9);
     near(opaque.diffuseAlbedo[2], 0, .001, 'No stale guide after switching to opaque');
     if (!(opaque.diffuseAlbedo[1] > .5)) throw Error('Missing first-hit material');
-    return {stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear};
+    glassMaterial.coatWeight = 0;
+    glassMaterial.transmissionWeight = 1;
+    glassMaterial.thinWalled = false;
+    glassMaterial.specularRoughness = .001;
+    const perspective = new Camera({projection: 'perspective', fov: 90, aspect: 1});
+    perspective.position = [0, 0, 3]; perspective.lookAt([0, 0, 0]);
+    engine.camera = perspective;
+    await frame(21, 2.9);
+    perspective.position = [.5, 0, 3];
+    const translated = await frame(22, 2.9);
+    const apparent = 2.9 + 1.7 / 1.333;
+    near(translated.depth[0], apparent, .002, 'Perspective refracted depth');
+    near(translated.motion[0], 32 * .5 / apparent, .03, 'Refracted camera parallax');
+    const stationary = await frame(23, 2.9);
+    for (const component of stationary.motion) near(component, 0, .001, 'Stationary solid motion');
+    glass.position = [0, 0, .3];
+    const movedInterface = await frame(24, 2.7);
+    near(movedInterface.motion[2], .2 * (1 - 1 / 1.333), .002, 'Moving refractive interface');
+
+    // A tilted orthographic view has the same incident angle at every pixel.
+    engine.camera = camera;
+    camera.position = [1.35, 0, 3]; camera.lookAt([0, 0, .3]);
+    const angle = Math.atan(.5);
+    const entry = 2.7 / Math.cos(angle) - Math.tan(angle) / width;
+    const oblique = await frame(25, entry);
+    const transmittedAngle = Math.asin(Math.sin(angle) / 1.333);
+    near(oblique.depth[0], entry + 1.9 / (1.333 * Math.cos(transmittedAngle)), .001, 'Oblique refraction');
+    return {stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear, underwater, through, translated};
   } finally { temporal.dispose(); render.dispose(); }
 }
