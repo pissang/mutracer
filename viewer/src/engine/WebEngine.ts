@@ -60,7 +60,7 @@ import { temporalFrames, temporalUnavailable } from './temporalExport';
 import { checkedFrames, orbitMatrix, renderSequence, type Motion, type VideoFormat, type VideoResult } from './animationExport';
 import { FrameTiming } from './frameTiming';
 import { TemporalHandoff } from './temporalHandoff';
-import { PREVIEW_MIN_SCALE, PREVIEW_TARGET_FRAME_MS, TemporalPreviewResolution, temporalMotion,
+import { PREVIEW_MIN_SCALE, TemporalPreviewResolution, temporalMotion,
   type TemporalChange } from './temporalPreviewPolicy';
 
 import { DEFAULT_F_STOP, MATERIALX_IMPORT, type ExportFormat, type ExportOptions, type ViewerEngine, type ViewerEngineEvents, type PixelKind } from './ViewerEngine';
@@ -223,8 +223,8 @@ export class WebEngine implements ViewerEngine {
     this.hostAdapter = createViewerHostAdapter(this.engine);
     this.engine._bvhCache = new ViewerBvhCache();
     this.outline = this.host.createSelectionOutline(canvas, this.modelGroup);
-    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: this.previewTargetFrameMs,
-      adaptiveResolution: {targetFrameMs: this.previewTargetFrameMs, minScale: PREVIEW_MIN_SCALE}, maxSamples: 1,
+    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: this.settings.previewFrameBudgetMs,
+      adaptiveResolution: {targetFrameMs: this.settings.previewFrameBudgetMs, minScale: PREVIEW_MIN_SCALE}, maxSamples: 1,
       bounces: 2, bevel: false, dispersionWavelengths: 1, directLightCandidates: 2});
     this.final = createRender(this.engine, {fallback: this.preview, batchSamples: true});
     if(benchmark)Object.assign(this.final,{directLightCandidates:2,bevel:false,dispersionWavelengths:1});
@@ -967,6 +967,7 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
+    this.temporalResolution.setFrameBudget(s.previewFrameBudgetMs);
     if ((['previewBounces', 'radianceCache', 'samplingPattern', 'caustics', 'causticLightTracing', 'causticPhotonMapping', 'denoise', 'output'] as const).some(changed))
       this.temporalResolution.resetMeasurements();
     if (!prev || (Object.keys(s) as (keyof Settings)[]).some(key => key !== 'previewHandoffSamples' && changed(key))) {
@@ -993,7 +994,8 @@ export class WebEngine implements ViewerEngine {
     this.loop.coalesceSceneUpdates = this.interactivePreviewEnabled && s.denoiseWhileConverging;
     const previewCap = 1;
     this.preview.resolutionScale = previewCap;
-    this.preview.adaptiveResolution = {targetFrameMs: this.previewTargetFrameMs, minScale: this.host.isNative ? 1 / 3 : Math.min(PREVIEW_MIN_SCALE, previewCap)};
+    this.preview.timeBudgetMs = s.previewFrameBudgetMs;
+    this.preview.adaptiveResolution = {targetFrameMs: s.previewFrameBudgetMs, minScale: this.host.isNative ? 1 / 3 : Math.min(PREVIEW_MIN_SCALE, previewCap)};
     const displaySettings: DisplaySettings = {
       toneMapping: s.toneMapping, toneMappingExposure: s.exposure,
       agxContrast: s.agxContrast,
@@ -2371,8 +2373,6 @@ export class WebEngine implements ViewerEngine {
     this.outlineSamples = samples;
     this.updateSelection(dt, restarted);
   };
-
-  private get previewTargetFrameMs() { return PREVIEW_TARGET_FRAME_MS; }
 
   private get interactivePreviewEnabled() {
     return !this.benchmark;

@@ -87,6 +87,17 @@ describe('AOV preview settings', () => {
   );
 });
 
+it('updates the preview budget without changing the final render budget', () => {
+  const viewer = engine();
+  const final = {timeBudgetMs: 21}, preview = {timeBudgetMs: 100, adaptiveResolution: undefined as unknown};
+  Object.assign(viewer, {engine: {display: {canvas: {height: 1}}}, final, preview});
+  const apply = viewer as unknown as {applySettings(s: Settings, previous: Settings): void};
+  apply.applySettings({...DEFAULT_SETTINGS, previewFrameBudgetMs: 160}, DEFAULT_SETTINGS);
+  expect(preview.timeBudgetMs).toBe(160);
+  expect(preview.adaptiveResolution).toMatchObject({targetFrameMs: 160});
+  expect(final.timeBudgetMs).toBe(21);
+});
+
 describe('imported camera choice', () => {
   it('preserves a Z-up sketch pose on orbit handoff and restores Y-up for the next model', async () => {
     const viewer = engine();

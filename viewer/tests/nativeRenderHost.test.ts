@@ -54,6 +54,25 @@ describe('native Engine boundary', () => {
         viewerState.settings.denoise = true;
         expect(preview.configuration()).toMatchObject({denoiser: {type: 'temporal'}, handoffSamples: 4});
     });
+    it('forwards the updated preview frame budget with adaptive resolution to the native render', async () => {
+        const {host, commands} = setup();
+        const preview = new NativeRender(host, {timeBudgetMs: 100, adaptiveResolution: {targetFrameMs: 100, minScale: 1 / 3}});
+        const final = new NativeRender(host);
+        host.previewId = preview.id;
+        host.finalId = final.id;
+        await host.flush();
+        preview.timeBudgetMs = 140;
+        preview.adaptiveResolution = {targetFrameMs: 140, minScale: 1 / 3};
+        await host.flush();
+        const commits = commands.filter(command => command.command === 'commit' && command.args.settings);
+        expect(commits[0].args.settings).toMatchObject({targets: expect.arrayContaining([
+            expect.objectContaining({id: preview.id, settings: expect.objectContaining({timeBudgetMs: 100, adaptiveResolution: {targetFrameMs: 100, minScale: 1 / 3}})})
+        ])});
+        expect(commits.at(-1)?.args.settings).toMatchObject({targets: expect.arrayContaining([
+            expect.objectContaining({id: preview.id, settings: expect.objectContaining({timeBudgetMs: 140, adaptiveResolution: {targetFrameMs: 140, minScale: 1 / 3}})}),
+            expect.objectContaining({id: final.id, settings: expect.objectContaining({timeBudgetMs: 21})})
+        ])});
+    });
     it('forwards split viewport coordinates and Alt selection to the shared viewer', () => {
         const { host } = setup();
         const click = vi.fn();

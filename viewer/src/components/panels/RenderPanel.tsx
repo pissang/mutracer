@@ -1,4 +1,5 @@
 import {MAX_HANDOFF_SAMPLES} from '../../engine/temporalHandoff';
+import {PREVIEW_FRAME_BUDGET_RANGE} from '../../engine/temporalPreviewPolicy';
 import { AGX_CONTRAST_RANGE, toneMappingOptions } from '../../toneMapping';
 import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
@@ -66,6 +67,9 @@ export function RenderPanel() {
 
       <Section title="Viewport" icon={<Monitor size={14} />}>
         {(native || webgpu) && <>
+          <Scrub label="Preview frame budget" title="Target time per interactive preview frame. A higher budget allows more detail at lower FPS."
+            value={s.previewFrameBudgetMs} min={PREVIEW_FRAME_BUDGET_RANGE[0]} max={PREVIEW_FRAME_BUDGET_RANGE[1]} step={1} unit="ms"
+            onChange={previewFrameBudgetMs => update({previewFrameBudgetMs})} />
           <Scrub label="Preview bounces" title="Path bounces during interactive preview"
             value={s.previewBounces} min={1} max={MAX_PATH_EVENTS_WGPU} step={1} onChange={previewBounces => update({previewBounces})} />
           <Scrub label="Final handoff samples" title="Minimum final-render samples before replacing the interactive preview"

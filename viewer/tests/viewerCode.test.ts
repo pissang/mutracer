@@ -28,6 +28,13 @@ function syntaxErrors(code: string) {
 }
 
 describe('viewer code snippet', () => {
+  it('exports the selected interactive preview frame budget', () => {
+    const code = generateCode(snapshot({previewFrameBudgetMs: 160}));
+    expect(syntaxErrors(code)).toEqual([]);
+    expect(code).toContain('targetFrameMs: 160');
+    expect(code).toContain('timeBudgetMs: 160');
+  });
+
   it('exports AgX contrast only for AgX and only when changed', () => {
     expect(generateCode(snapshot({agxContrast: 1.4}))).toContain('agxContrast: 1.4');
     expect(generateCode(snapshot({agxContrast: 1}))).not.toContain('agxContrast');

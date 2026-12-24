@@ -1,16 +1,16 @@
 import {oidn3Resolution, pixels, sameExtent, traceCeiling, type Extent, type PreviewResolution} from './oidn3Resolution';
 import type {GpuFrameTiming} from './frameGpuTimer';
 
-export const PREVIEW_TARGET_FRAME_MS = 1000 / 15;
+export const DEFAULT_PREVIEW_FRAME_BUDGET_MS = 100;
+export const PREVIEW_FRAME_BUDGET_RANGE = [16, 500] as const;
 export const PREVIEW_MIN_SCALE = .125;
 
 const RESOLUTION_TIERS = [1, .85, .7, .6, .5, .42, .35, .28, .22, .18, PREVIEW_MIN_SCALE];
-const OVER_BUDGET_MS = PREVIEW_TARGET_FRAME_MS * 1.05;
-const FIT_MS = PREVIEW_TARGET_FRAME_MS * .94;
-const UPSHIFT_MS = PREVIEW_TARGET_FRAME_MS * .85;
-const RECOVERY_MS = PREVIEW_TARGET_FRAME_MS * .75;
+function frameBudget(target: number) {
+  return {target, over: target * 1.05, fit: target * .94, upshift: target * .85,
+    recovery: target * .75, plateauFixed: target * .75, severe: target * 1.5};
+}
 const MIN_GROWTH_COST_FACTOR = .25;
-const PLATEAU_FIXED_MS = PREVIEW_TARGET_FRAME_MS * .75;
 const PLATEAU_PROBE_MARGIN = .1;
 const SETTLE_FRAMES = 2;
 const WINDOW_FRAMES = 7;
@@ -89,6 +89,7 @@ const hasGain = (before: number, after: number) => before - after >= Math.max(MI
 const workloadChanged = (before: number, after: number) => Math.abs(after - before) >= Math.max(MIN_GAIN_MS, before * WORKLOAD_CHANGE_RATIO);
 
 export class TemporalPreviewResolution {
+  private budget = frameBudget(DEFAULT_PREVIEW_FRAME_BUDGET_MS);
   private viewport?: Extent;
   private candidates: PreviewResolution[] = [];
   private current?: PreviewResolution;
@@ -116,6 +117,13 @@ export class TemporalPreviewResolution {
 
   get resolution() { return this.current; }
 
+  setFrameBudget(targetMs: number) {
+    if (this.budget.target === targetMs) return;
+    this.budget = frameBudget(targetMs);
+    // Past accept/reject decisions were made against a different budget.
+    this.resetMeasurements();
+  }
+
   setViewport(viewport: Extent) {
     if (this.viewport && sameExtent(viewport, this.viewport)) return;
     this.viewport = {width: viewport.width, height: viewport.height};
@@ -138,7 +146,7 @@ export class TemporalPreviewResolution {
   /** A final sample gives an initial estimate of tracing cost, before temporal timing is available. */
   estimate(fullScaleSampleMs: number | undefined) {
     if (this.measured || this.estimated || !fullScaleSampleMs || !(fullScaleSampleMs > 0) || !this.viewport) return;
-    const traceBudget = PREVIEW_TARGET_FRAME_MS * .5;
+    const traceBudget = this.budget.target * .5;
     const fullScaleMs = fullScaleSampleMs * FRAME_COST_PER_SAMPLE;
     this.current = this.candidates.find(pair => pair.scale >= .35 && pair.scale <= .6 && fullScaleMs * pixels(pair.input) / pixels(this.viewport!) <= traceBudget) ??
       this.candidates.find(pair => pair.scale <= .35) ?? this.current;
@@ -176,7 +184,7 @@ export class TemporalPreviewResolution {
       // An obviously unsuitable higher tier need not remain on screen for the
       // full trial. Still wait for a whole settled window before rejecting it.
       if (this.trial?.direction === 'higher' && this.samples.length === WINDOW_FRAMES &&
-          settledMeasurement(this.samples).frame > Math.max(PREVIEW_TARGET_FRAME_MS * 1.5, (this.trial.plateauLimit ?? 0) * 1.2)) {
+          settledMeasurement(this.samples).frame > Math.max(this.budget.severe, (this.trial.plateauLimit ?? 0) * 1.2)) {
         this.rejectTrial(this.trial, current);
       }
       return;
@@ -194,19 +202,19 @@ export class TemporalPreviewResolution {
   private adjust(current: PreviewResolution, timing: Measurement) {
     const predicted = (pair: PreviewResolution) => timing.trace * pixels(pair.input) / pixels(current.input) +
       timing.reconstruction * pixels(pair.output) / pixels(current.output) + timing.fixed;
-    const slow = timing.frame > OVER_BUDGET_MS;
-    if (timing.frame <= PREVIEW_TARGET_FRAME_MS) this.plateauBaseline = undefined;
+    const slow = timing.frame > this.budget.over;
+    if (timing.frame <= this.budget.target) this.plateauBaseline = undefined;
     this.slower = slow ? this.slower + 1 : 0;
     this.slowBaseline = slow ? Math.min(this.slowBaseline ?? timing.frame, timing.frame) : undefined;
     // Several slow windows distinguish a lasting budget miss from ordinary frame pacing variation.
-    if (slow && (this.slower >= DOWNSHIFT_WINDOWS || timing.frame > PREVIEW_TARGET_FRAME_MS * 1.5) && !(this.blockedInput && this.blockedOutput)) {
+    if (slow && (this.slower >= DOWNSHIFT_WINDOWS || timing.frame > this.budget.severe) && !(this.blockedInput && this.blockedOutput)) {
       const smaller = this.candidates.filter(pair => noLarger(pair, current) && !sameResolution(pair, current) &&
         (!this.blockedInput || sameExtent(pair.input, current.input)) && (!this.blockedOutput || sameExtent(pair.output, current.output)));
       // Fixed costs cannot be removed by changing resolution. When fitting the budget is
       // impossible, probe a meaningful reduction of adjustable work and verify the gain.
       const adjustable = (this.blockedInput ? 0 : timing.trace) + (this.blockedOutput ? 0 : timing.reconstruction);
       const reducedWork = timing.frame - adjustable * (1 - UNFIT_WORK_FACTOR);
-      const next = smaller.find(pair => predicted(pair) <= FIT_MS) ?? smaller.find(pair => predicted(pair) <= reducedWork);
+      const next = smaller.find(pair => predicted(pair) <= this.budget.fit) ?? smaller.find(pair => predicted(pair) <= reducedWork);
       if (next && hasGain(timing.frame, predicted(next))) {
         this.markSlow(current);
         this.startTrial(next, this.slowBaseline!, predicted(next), 'lower', timing.staged);
@@ -215,19 +223,19 @@ export class TemporalPreviewResolution {
     }
     const larger = this.candidates.filter(pair => noLarger(current, pair) && !sameResolution(pair, current) &&
       !this.tooSlow.some(slow => slow.failedProbe && noLarger(slow.pair, pair)));
-    const higher = timing.frame <= UPSHIFT_MS ? larger.find(pair => predicted(pair) <= FIT_MS &&
-      !this.tooSlow.some(slow => noLarger(slow.pair, pair) && predicted(pair) > RECOVERY_MS)) : undefined;
+    const higher = timing.frame <= this.budget.upshift ? larger.find(pair => predicted(pair) <= this.budget.fit &&
+      !this.tooSlow.some(slow => noLarger(slow.pair, pair) && predicted(pair) > this.budget.recovery)) : undefined;
     // If a fixed-cost bottleneck leaves the target out of reach and no useful downshift
     // remains, recover quality without worsening the best settled frame time. Keep the
     // same baseline through several successful probes so tolerated losses cannot accumulate.
     const plateau = slow && this.slower >= DOWNSHIFT_WINDOWS &&
-      ((this.blockedInput && this.blockedOutput) || (timing.staged && timing.fixed >= PLATEAU_FIXED_MS));
+      ((this.blockedInput && this.blockedOutput) || (timing.staged && timing.fixed >= this.budget.plateauFixed));
     if (plateau) this.plateauBaseline = Math.min(this.plateauBaseline ?? timing.frame, timing.frame);
     const plateauLimit = plateau ? this.plateauBaseline! + MIN_GAIN_MS : undefined;
-    const probeBudget = plateau ? this.plateauBaseline! * (1 + PLATEAU_PROBE_MARGIN) : Math.max(OVER_BUDGET_MS, timing.frame + MIN_GAIN_MS);
+    const probeBudget = plateau ? this.plateauBaseline! * (1 + PLATEAU_PROBE_MARGIN) : Math.max(this.budget.over, timing.frame + MIN_GAIN_MS);
     // A downshift may coincide with a transient load disappearing. Permit a recovery
     // probe toward a known tier even when the one-size pixel model is too pessimistic.
-    const recovery = !higher && this.tooSlow.length && !this.recoveryBlocked && (timing.frame <= OVER_BUDGET_MS || plateau) ?
+    const recovery = !higher && this.tooSlow.length && !this.recoveryBlocked && (timing.frame <= this.budget.over || plateau) ?
       larger.find(pair => this.tooSlow.some(slow => noLarger(pair, slow.pair)) &&
         timing.frame + (predicted(pair) - timing.frame) * this.growthCostFactor <= probeBudget) : undefined;
     const next = higher ?? recovery;
@@ -247,8 +255,8 @@ export class TemporalPreviewResolution {
     // A downshift must actually improve frame time, not just reduce pixel work. An
     // upshift must fit the budget. Roll back once and remember the failed direction.
     const accepted = trial.direction === 'lower' ? hasGain(trial.beforeMs, timing.frame) ||
-      (timing.frame <= PREVIEW_TARGET_FRAME_MS && trial.beforeMs - timing.frame >= MIN_GAIN_MS) :
-      timing.frame <= (trial.plateauLimit ?? Math.max(PREVIEW_TARGET_FRAME_MS, Math.min(trial.beforeMs, OVER_BUDGET_MS)));
+      (timing.frame <= this.budget.target && trial.beforeMs - timing.frame >= MIN_GAIN_MS) :
+      timing.frame <= (trial.plateauLimit ?? Math.max(this.budget.target, Math.min(trial.beforeMs, this.budget.over)));
     if (accepted) {
       this.anchor = timing;
       if (trial.direction === 'higher') {
@@ -313,7 +321,7 @@ export class TemporalPreviewResolution {
     const outputHeavier = comparableStages && timing.reconstruction > anchor.reconstruction && workloadChanged(anchor.reconstruction, timing.reconstruction);
     const adjustable = timing.trace + timing.reconstruction;
     const previousAdjustable = anchor.trace + anchor.reconstruction;
-    const lighter = comparableStages && timing.staged && timing.frame <= OVER_BUDGET_MS &&
+    const lighter = comparableStages && timing.staged && timing.frame <= this.budget.over &&
       adjustable < previousAdjustable && workloadChanged(previousAdjustable, adjustable);
     // Learn again only after several settled windows show a genuine workload change
     // at the same resolution, rather than retrying rejected tiers on timing jitter.

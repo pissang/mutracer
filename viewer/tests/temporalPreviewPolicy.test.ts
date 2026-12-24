@@ -1,11 +1,14 @@
 import { temporalDenoiseEnabled } from '../src/engine/denoiserSettings';
 import { expect, it } from 'vitest';
-import { TemporalPreviewResolution, temporalMotion, PREVIEW_TARGET_FRAME_MS } from '../src/engine/temporalPreviewPolicy';
+import { TemporalPreviewResolution, temporalMotion, DEFAULT_PREVIEW_FRAME_BUDGET_MS } from '../src/engine/temporalPreviewPolicy';
 import type { GpuFrameTiming } from '../src/engine/frameGpuTimer';
 import { pixels, type PreviewResolution } from '../src/engine/oidn3Resolution';
 
+const LEGACY_TEST_BUDGET_MS = 1000 / 15;
+
 function setup(viewport = {width: 1608, height: 1296}) {
   const resolution = new TemporalPreviewResolution();
+  resolution.setFrameBudget(LEGACY_TEST_BUDGET_MS);
   resolution.setViewport(viewport);
   resolution.setMoving(true);
   return resolution;
@@ -24,6 +27,26 @@ function simulate(resolution: TemporalPreviewResolution, count: number, timing: 
   }
   return visited;
 }
+
+it('defaults to a 100 ms frame budget and re-evaluates the same workload when the budget changes', () => {
+  const resolution = new TemporalPreviewResolution();
+  expect(DEFAULT_PREVIEW_FRAME_BUDGET_MS).toBe(100);
+  resolution.setViewport({width: 1608, height: 1296});
+  resolution.setMoving(true);
+  const initial = resolution.resolution;
+  frames(resolution, 60, 90, {totalMs: 80, pathTraceMs: 20, denoiseMs: 58, presentMs: 2});
+  expect(resolution.resolution).toBe(initial);
+  resolution.setFrameBudget(50);
+  frames(resolution, 9, 90, {totalMs: 80, pathTraceMs: 20, denoiseMs: 58, presentMs: 2});
+  expect(resolution.resolution).not.toBe(initial);
+  resolution.setFrameBudget(100);
+  const reduced = resolution.resolution;
+  frames(resolution, 60, 95, {totalMs: 60, pathTraceMs: 30, denoiseMs: 28, presentMs: 2});
+  // The lower budget's in-flight trial cannot roll back the current resolution after a retarget.
+  expect(resolution.resolution).toBe(reduced);
+  frames(resolution, 60, 80, {totalMs: 60, pathTraceMs: 30, denoiseMs: 28, presentMs: 2});
+  expect(resolution.resolution!.output.width).toBeGreaterThan(reduced!.output.width);
+});
 
 it('reduces OIDN output when its work dominates instead of only reducing trace resolution', () => {
   const resolution = setup();
@@ -51,7 +74,7 @@ it('can reach below the former trace floor when a lower resolution actually save
   expect(pair.output.width).toBeLessThan(1608);
   expect(pair.output.width).toBeLessThanOrEqual(pair.input.width * 3);
   expect(pair.output.height).toBeLessThanOrEqual(pair.input.height * 3);
-  expect(timing(pair)).toBeLessThan(PREVIEW_TARGET_FRAME_MS * 1.05);
+  expect(timing(pair)).toBeLessThan(LEGACY_TEST_BUDGET_MS * 1.05);
   expect(simulate(resolution, 100, timing)).toEqual(new Set([pair]));
 });
 
@@ -235,7 +258,7 @@ it('reopens a blocked downshift when adjustable work materially increases', () =
   simulate(resolution, 250, timing);
   const reduced = resolution.resolution!;
   expect(reduced).not.toBe(initial);
-  expect(timing(reduced)).toBeLessThan(PREVIEW_TARGET_FRAME_MS * 1.05);
+  expect(timing(reduced)).toBeLessThan(LEGACY_TEST_BUDGET_MS * 1.05);
 });
 
 it('ignores initialization, isolated slow frames, and small variations around the target', () => {

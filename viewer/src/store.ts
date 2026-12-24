@@ -1,5 +1,6 @@
 import {MAX_PATH_EVENTS_WGPU} from '../../src/renderer/pathLimits';
 import {DEFAULT_HANDOFF_SAMPLES, MAX_HANDOFF_SAMPLES} from './engine/temporalHandoff';
+import {DEFAULT_PREVIEW_FRAME_BUDGET_MS, PREVIEW_FRAME_BUDGET_RANGE} from './engine/temporalPreviewPolicy';
 import { AGX_CONTRAST_RANGE, toneMappingValues } from './toneMapping';
 import type {NativeCapabilities} from './engine/nativeCapabilities';
 import { create } from 'zustand';
@@ -104,6 +105,8 @@ export interface Settings {
   /** Temporally denoise interactive frames. */
   temporalPreview: boolean;
   previewHandoffSamples: number;
+  /** Target interactive preview frame time in milliseconds. Default 100. */
+  previewFrameBudgetMs: number;
   previewBounces: number;
   radianceCache: boolean;
 
@@ -186,6 +189,7 @@ export const DEFAULT_SETTINGS: Settings = {
   previewMaxResolutionScale: 0.5,
   temporalPreview: false,
   previewHandoffSamples: DEFAULT_HANDOFF_SAMPLES,
+  previewFrameBudgetMs: DEFAULT_PREVIEW_FRAME_BUDGET_MS,
   previewBounces: 4,
   radianceCache: true,
   cameraIndex: -1,
@@ -362,7 +366,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
   'toneMapping', 'agxContrast',
-  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'previewHandoffSamples', 'previewBounces', 'radianceCache'
+  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'previewHandoffSamples', 'previewFrameBudgetMs', 'previewBounces', 'radianceCache'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -437,6 +441,7 @@ function validateSettings(settings: Settings): Settings {
     agxContrast: number('agxContrast', ...AGX_CONTRAST_RANGE),
     hdrOutputEnabled: settings.hdrOutputEnabled === true,
     previewHandoffSamples: number('previewHandoffSamples', 1, MAX_HANDOFF_SAMPLES, true),
+    previewFrameBudgetMs: number('previewFrameBudgetMs', ...PREVIEW_FRAME_BUDGET_RANGE, true),
     previewBounces: number('previewBounces', 1, MAX_PATH_EVENTS_WGPU, true),
     radianceCache: typeof settings.radianceCache === 'boolean' ? settings.radianceCache : DEFAULT_SETTINGS.radianceCache,
     fStop: settings.fStop > 0 ? number('fStop', 0.5, 64) : 0,
@@ -521,7 +526,7 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
   agxContrast: 'AgX contrast',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', previewHandoffSamples: 'Final handoff samples', previewBounces: 'Preview bounces', radianceCache: 'Radiance cache',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', previewHandoffSamples: 'Final handoff samples', previewFrameBudgetMs: 'Preview frame budget', previewBounces: 'Preview bounces', radianceCache: 'Radiance cache',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'

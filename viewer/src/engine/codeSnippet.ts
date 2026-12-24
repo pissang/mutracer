@@ -1,4 +1,4 @@
-import {PREVIEW_MIN_SCALE, PREVIEW_TARGET_FRAME_MS} from './temporalPreviewPolicy';
+import {PREVIEW_MIN_SCALE} from './temporalPreviewPolicy';
 import {causticOptions} from '../caustics';
 import * as THREE from 'three';
 import { DEFAULT_JNLM_OPTIONS, VERSION, type DenoiserOptions } from '@meimu/mutracer';
@@ -302,7 +302,8 @@ export function generateCode(snapshot: CodeSnapshot): string {
   const preview: Record<string, unknown> = {
     aovs: aovs.length ? aovs : undefined,
     resolutionScale: 1,
-    adaptiveResolution: {targetFrameMs: PREVIEW_TARGET_FRAME_MS, minScale: PREVIEW_MIN_SCALE},
+    adaptiveResolution: {targetFrameMs: s.previewFrameBudgetMs, minScale: PREVIEW_MIN_SCALE},
+    timeBudgetMs: s.previewFrameBudgetMs,
     bounces: s.previewBounces,
     samplingPattern: s.samplingPattern !== RENDER_DEFAULTS.samplingPattern ? s.samplingPattern : undefined,
     clamping: s.clamping !== RENDER_DEFAULTS.clamping ? s.clamping : undefined,

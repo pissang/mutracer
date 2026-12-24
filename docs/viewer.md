@@ -69,14 +69,16 @@ Clear the site's browser storage to remove the cache.
 On WebGPU, moving the camera, editing the scene or playing animation starts an
 interactive preview automatically. With Final output selected and Denoise enabled,
 OIDN 3 Temporal reconstructs the preview. Both the tracing and OIDN output
-resolutions adapt toward 15 FPS. Resolution changes use sustained frame timings.
+resolutions adapt toward the **Render → Viewport → Preview frame budget**
+(16–500 ms, default 100 ms or 10 FPS). A larger budget allows more detail at a
+lower frame rate. Resolution changes use sustained frame timings.
 Lower resolutions must improve frame time. Higher resolutions must fit the frame
 budget, or preserve frame time when resolution changes cannot reach the target.
 An unsuccessful change returns to the previous resolution.
 When OIDN outputs a smaller image, EASU upscales it to the viewport. Set
 **Render → Viewport → Preview bounces** to adjust the interactive path depth
 (default 4). Smaller previews can lose fine detail.
-The viewer can run below 15 FPS when reducing resolution offers little benefit.
+The viewer can fall below the target frame rate when reducing resolution offers little benefit.
 
 The WebGPU preview keeps history through lighting, material and sampling edits.
 Fine details stay more stable, but sudden brightness changes can take several
@@ -97,9 +99,10 @@ inertia and the in-flight preview frame finish before final accumulation starts.
 Scene edits need 150 ms without changes. Opaque SDR views briefly fade into the
 final image when reduced motion is off. Previews include ground shadows when enabled.
 
-The Native Viewer also targets 15 FPS with bundled OIDN 3 Temporal weights for
-full-frame pinhole views, reconstructing to the viewport within a 1–3× scale.
-It uses the same preview bounces and handoff controls. Active
+The Native Viewer uses the same preview frame budget and bundled OIDN 3 Temporal
+weights for full-frame pinhole views, reconstructing to the viewport within a
+1–3× scale.
+It also uses the same preview bounces and handoff controls. Active
 DLSS Ray Reconstruction takes precedence when denoising is enabled. Disabling
 Denoise uses raw preview samples on both backends.
 
@@ -201,7 +204,7 @@ Parameter names match the viewer settings and are case-sensitive:
 | --- | --- |
 | Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution` |
 | Background and ground | `background`, `backgroundColor`, `groundedHeight`, `groundedRadius`, `groundShadow`, `groundOpacity` |
-| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewHandoffSamples`, `previewBounces` |
+| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewHandoffSamples`, `previewFrameBudgetMs`, `previewBounces` |
 | Denoising | `denoise`, `denoiseModel`, `denoiseWhileConverging`, `jnlmStrength`, `jnlmSearchRadius`, `jnlmPatchRadius`, `jnlmAlbedoBandwidth`, `jnlmNormalBandwidth`, `jnlmIterations`, `oidnModel`, `oidnMaxTileSize` |
 | Display | `hdrOutputEnabled`, `toneMapping`, [`agxContrast`](./api.md#agx-contrast), `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
 

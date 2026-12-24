@@ -121,6 +121,21 @@ describe('viewer URL settings', () => {
     expect(readURLSettings('?temporalDenoiser=jnlm', '')).toEqual({});
   });
 
+  it('uses 100 ms for older preferences and shares and persists a custom preview frame budget', async () => {
+    localStorage.setItem('mutracer-viewer:render:v6', JSON.stringify({ bounces: 6 }));
+    const {useViewer, setSettings, writeHash} = await import('../src/store');
+    expect(useViewer.getState().settings.previewFrameBudgetMs).toBe(100);
+    setSettings({previewFrameBudgetMs: 140}, {record: false});
+    expect(JSON.parse(localStorage.getItem('mutracer-viewer:render:v6')!).previewFrameBudgetMs).toBe(140);
+    writeHash(useViewer.getState().settings, null);
+    expect(readURLSettings()).toEqual({ previewFrameBudgetMs: 140 });
+    expect(readURLSettings('?previewFrameBudgetMs=80', '#previewFrameBudgetMs=120')).toEqual({previewFrameBudgetMs: 80});
+    expect(readURLSettings('?previewFrameBudgetMs=Infinity', '#previewFrameBudgetMs=100')).toEqual({previewFrameBudgetMs: 100});
+    expect(readURLSettings('?previewFrameBudgetMs=0', '')).toEqual({});
+    setSettings({previewFrameBudgetMs: 900}, {record: false});
+    expect(useViewer.getState().settings.previewFrameBudgetMs).toBe(500);
+  });
+
   it('keeps HDR and render settings in share links and removes stale query overrides', async () => {
     vi.stubGlobal('location', new URL('https://viewer.example.com/viewer/?webgl&campaign=hdr&hdrOutputEnabled=true#model=spheres'));
     const { DEFAULT_SETTINGS, writeHash } = await import('../src/store');
