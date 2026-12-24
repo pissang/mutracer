@@ -607,7 +607,7 @@ export default class Render {
     const settings = this._settings(sampleCap), size = this._size();
     const raster = 'fullWidth' in size ? size : undefined;
     // A guide rule change restarts accumulation so the two rules never mix.
-    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '') + (settings.reflectedMetalGuides ? ':reflected-guides' : '');
+    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '') + (settings.viewportGuides ? ':viewport' : settings.reflectedMetalGuides ? ':reflected-guides' : '');
     const inputs = this._engine._inputs;
     target.setTemporalReflections?.(!!this._temporalOptions?.reflectionMotion);
     target.configure(settings); target.activate();

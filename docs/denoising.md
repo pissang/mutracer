@@ -58,14 +58,15 @@ increases or reflections broaden. This costs no extra rays, but reflected
 detail can look noisy at low sample counts. In scenes with volumes, opaque
 nonmetals keep their own surface guides.
 
-For fully covered clear glass at the first camera hit, spatial WebGPU OIDN
-blends reflection and transmission guides when both are valid. This can preserve
+Spatial WebGPU OIDN, OIDN 3 Temporal and custom temporal filters share
+reflection and transmission guides for fully covered clear glass and water
+at the first camera hit. They blend both paths when available. This can preserve
 fine reflections but soften detail behind the glass. For clear, unlayered thin
 glass with roughness up to 0.02, both guides can follow the stronger path at
 later smooth interfaces. This reduces grain on overlapping panes but can omit
 a weaker reflection. Each guide can cost up to five extra bounces per sample.
-Other eligible glass, including rough and solid glass, costs up to five extra
-bounces in total. Guide rays contribute no light to raw HDR.
+Rough glass, solid glass and water cost up to five extra bounces in total
+per sample. Guide rays contribute no light to raw HDR.
 
 Spectral rendering and surface multiple scattering follow the sampled path.
 If a guide cannot reach a receiver, it can fall back to the glass surface.

@@ -3,11 +3,13 @@ import {CONTINUATION_BINDING} from '../../continuationLayout.js';
 import {activeCoordinates} from '../activeCoordinates.wgsl.js';
 import {MAX_DENOISING_GUIDE_DEPTH} from '../../denoisingGuidePolicy.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
+import {deferredViewportCapture, viewportGuideCapture} from './viewportGuideCapture.wgsl.js';
 import {pairedGuideSamplingWgsl} from './pairedGuideSampling.wgsl.js';
 
-export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean, opaqueGuides = false) {
+export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean, opaqueGuides = false, viewport = false) {
   return /* wgsl */ `
 ${pairedGuideSamplingWgsl(anisotropy, coat, hooks, hasSceneAlpha)}
+${viewport ? viewportGuideCapture + (split ? deferredViewportCapture : '') : ''}
 
 // A zero share leaves the sampled guide intact.
 struct GuidePair {
@@ -80,6 +82,7 @@ fn combinePair(aux: ptr<function, RayTraceAuxiliary>) {
     // Keep the vector length through sample accumulation.
     (*aux).normal = n;
     (*aux).albedo = a;
+${viewport ? '    if (captureGuide) { mixGuideMaterial(pair.share); }' : ''}
   }
 }
 
@@ -94,7 +97,7 @@ fn walkGuide(task: GuideTask, replay: bool, extra: ptr<function, RayTraceAuxilia
   var ray = makeRay(select(task.origin, task.normalOrOrigin, replay), d);
   for (var depth = 1; depth <= ${MAX_DENOISING_GUIDE_DEPTH}; depth++) {
     var ma: OpenPbrResolvedMaterial;
-    let hit = traceGuideSurface(ray, &si, &ma, depth, trans, false);
+    let hit = traceGuideSurface(ray, &si, &ma, depth, trans);
     if (hit == GUIDE_MISS) {
       finishDenoisingGuides(&si, extra);
       return true;
@@ -111,7 +114,9 @@ fn walkGuide(task: GuideTask, replay: bool, extra: ptr<function, RayTraceAuxilia
       }
     }
     if (!sampleGuideDirection(prepared, draw, &d, &trans)) { return false; }
-    ray = makeRay(guideRayOrigin(si, d, ray.o, trans, ma.thinWalled), d);
+${viewport ? `    // A second reflection needs a different virtual image. Keep the sheet's motion.
+    if (!trans) { projectSheet = 0; }
+` : ''}    ray = makeRay(guideRayOrigin(si, d, ray.o, trans, ma.thinWalled), d);
   }
   return false;
 }
@@ -139,7 +144,7 @@ fn complementaryLobeDraw(bsdf: OpenPbrPreparedBsdf, draw: vec3f, lobe: u32, beau
 fn resolveGuideTask(task: GuideTask, aux: ptr<function, RayTraceAuxiliary>) {
   let rng = s0;
   let bounce = samplingBounce;
-  let count = select(1u, 2u, task.mode == REPLAY_BOTH);
+${viewport ? '  var sampledMaterial = guideMaterial;\n' : ''}  let count = select(1u, 2u, task.mode == REPLAY_BOTH);
   for (var branch = 0u; branch < count; branch++) {
     s0 = rng;
     hashedCounter = task.counter;
@@ -148,7 +153,7 @@ fn resolveGuideTask(task: GuideTask, aux: ptr<function, RayTraceAuxiliary>) {
     extra.albedo = vec3f(1.0);
     extra.normal = task.initialNormal;
     resetMetalGuide(&extra);
-    var complete = walkGuide(task, branch != 0u, &extra);
+${viewport ? '    if (captureGuide) { captureGuideBranch(task, branch != 0u); }\n' : ''}    var complete = walkGuide(task, branch != 0u, &extra);
     if (!complete && task.mode == REPLAY_BOTH && extra.guideRemain < 1.0) {
       // Keep the accumulated opaque/metal tint on an exhausted walk.
       finishGuideBlend(&extra, extra.guideOwnNormal);
@@ -159,15 +164,16 @@ fn resolveGuideTask(task: GuideTask, aux: ptr<function, RayTraceAuxiliary>) {
         (*aux).pair.share = abs(task.weight);
         (*aux).pair.normal = extra.normal;
         (*aux).pair.albedo = extra.albedo;
+${viewport ? '        otherMaterial = guideMaterial;' : ''}
       }
     } else if (complete) {
-      (*aux).normal = extra.normal;
+${viewport ? '      sampledMaterial = guideMaterial;\n' : ''}      (*aux).normal = extra.normal;
       (*aux).albedo = extra.albedo;
     } else {
       (*aux).pair.share = 0.0;
     }
   }
-  s0 = rng;
+${viewport ? '  guideMaterial = sampledMaterial; projectSheet = 0;\n' : ''}  s0 = rng;
   hashedCounter = task.counter;
   samplingBounce = bounce;
 }
@@ -211,8 +217,11 @@ fn pairedGuide(${guideEntry(edge, true)}
   let replay = task.mode == REPLAY_BOTH;
   aux.normal = select(task.normalOrOrigin, task.initialNormal, replay);
   aux.albedo = select(task.albedoOrDirection, vec3f(1.0), replay);
-  resolveGuideTask(task, &aux);
+${viewport ? `  beginGuideCapture(true);
+  if (captureGuide && !replay) { loadGuideMaterial(idx); }
+` : ''}  resolveGuideTask(task, &aux);
   combinePair(&aux);
+${viewport ? '  accumulateGuideMaterial(idx);' : ''}
   outAlbedo[idx] += vec4f(aux.albedo, f32(min(task.mode, 1u)));
   if (rtUniform.varianceMoments == 0) { outNormal[idx] += vec4f(aux.normal, 1.0); }
 }` : ''}
@@ -225,11 +234,11 @@ export function guideEntry(workgroupSize: number, splitGuide: boolean) {
   let slotId = localId.x + localId.y * blocks.x * ${workgroupSize}u;` : "@builtin(global_invocation_id) globalId: vec3u) {";
 }
 
-export function accumulateGuide(splitGuide: boolean) {
+export function accumulateGuide(splitGuide: boolean, viewport = false) {
   return `${splitGuide ? `    if (deferGuide) {
       if (rtUniform.varianceMoments != 0) { accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal); }
       if (pending.mode != REPLAY_BOTH) {
-        pending.normalOrOrigin = outAux.normal;
+${viewport ? '        if (captureGuide) { storeGuideMaterial(idx); }\n' : ''}        pending.normalOrOrigin = outAux.normal;
         pending.albedoOrDirection = outAux.albedo;
         pending.mode = select(1u, 0u, outAux.isBlank);
       }
@@ -237,7 +246,7 @@ export function accumulateGuide(splitGuide: boolean) {
     } else {
 ` : ''}    outAlbedo[idx] += vec4f(outAux.albedo, select(1.0, 0.0, outAux.isBlank));
     accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal);
-${splitGuide ? '    }\n' : ''}`;
+${splitGuide ? '    }\n' : ''}${viewport ? (splitGuide ? '    if (!deferGuide) { accumulateGuideMaterial(idx); }\n' : '    accumulateGuideMaterial(idx);\n') : ''}`;
 }
 
 export function accumulateReflection(radianceOutputs: boolean, splitGuide: boolean) {

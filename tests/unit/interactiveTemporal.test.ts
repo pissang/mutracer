@@ -28,7 +28,7 @@ function fixture() {
   vi.spyOn(Render.prototype, '_captureTemporal').mockImplementation(async function(this: Render, callback, _sequence, useRecords) {
     expect(useRecords).toBe(true);
     await callback({...this._temporalCaptureSize(), color, albedo: color, normal: color,
-      records: {center: {} as GPUBuffer, accumulation: {} as GPUBuffer, samples: 1}});
+      records: {center: {} as GPUBuffer, material: {buffer: {} as GPUBuffer}, samples: 1}});
   });
   return {engine, device, model, targets, copyTextureToBuffer};
 }
@@ -46,6 +46,7 @@ it('warms and reuses an independent OIDN model instance, preserves exact output 
     expect(model.prepareForImage).toHaveBeenCalledWith(336, 208, {upscale: {width: 336, height: 208}});
     expect(model.denoise).not.toHaveBeenCalled();
     await render.converge({samples: 1});
+    expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({reflectedMetalGuides: true, viewportGuides: true}));
     const frame = await temporal.denoise(render);
     expect([frame.width, frame.height, frame.index]).toEqual([321, 193, 0]);
     expect(model.prepareForImage).toHaveBeenCalledOnce();

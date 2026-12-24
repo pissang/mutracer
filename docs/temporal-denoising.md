@@ -120,13 +120,14 @@ model, it creates and owns an independent history instance; the original model
 remains caller-owned. OIDN resources and the reconstructed texture must fit GPU
 memory. Larger outputs increase processing cost.
 
-OIDN 3 and custom temporal filters can preserve detail through overlapping
-panes and in reflections on fully covered, clear, unlayered thin glass with
-roughness up to 0.02. This costs extra guide rays. Depth and motion follow
-the stronger image when available. Two independently moving images can still
-leave trails. Solid or rougher glass, spectral rendering and scenes with
-volumes use the entry surface. Requesting public surface AOVs adds a separate
-pass to keep their first-hit values. [Guide design](./technical/metal-denoising-guides.md#oidn-3-viewport)
+OIDN 3 and custom temporal filters reuse the
+[spatial OIDN guides](./denoising.md#reflection-and-transmission-guides)
+for clear glass and water. On unlayered clear thin glass with roughness
+up to 0.02, depth and motion can follow the stronger image. Rougher glass
+and solid interfaces such as water keep surface depth and motion. Two
+independently moving images can still leave trails. Requesting public
+surface AOVs adds a pass to preserve their first-hit values.
+[Guide design](./technical/metal-denoising-guides.md#oidn-3-viewport)
 
 ## Custom temporal filter
 

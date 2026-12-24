@@ -15,7 +15,7 @@ export interface TemporalRecordCapture {
   color: GPUTexture;
   albedo: GPUTexture;
   normal: GPUTexture;
-  records: {center: GPUBuffer; accumulation: GPUBuffer; samples: number};
+  records: {center: GPUBuffer; material: GPUBufferBinding; samples: number};
   flatBackground?: boolean;
   /** Primary-hit specular radiance and beauty albedo sums, bottom row first; present with temporal reflections. */
   specular?: {radiance: GPUBuffer; albedo: GPUBuffer; samples: number};

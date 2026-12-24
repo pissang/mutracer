@@ -1,7 +1,6 @@
 import {CLEAR_TRANSMISSION_HIT} from '../denoisingGuidePolicy.js';
 import {aovReflectionWgsl, reflectionGeometryWgsl} from './aovReflection.wgsl.js';
 import {aovViewportGuides} from './aovViewportGuides.wgsl.js';
-import {aovViewportPairWgsl} from './aovViewportPair.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation.
@@ -76,7 +75,7 @@ fn aovSurface(rayInput: Ray, si: ptr<function, SurfaceInteraction>, material: pt
   }
   return false;
 }
-${viewportPaired ? aovViewportPairWgsl + (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
+${viewportPaired ? (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
 // A narrow lobe can carry a bright highlight even if it reflects little light
 // on average. Keep the narrower of the base and coat lobes that can contribute.
 fn aovDielectricGloss(ray: Ray, si: SurfaceInteraction, material: OpenPbrResolvedMaterial) -> f32 {
@@ -100,8 +99,15 @@ fn aovTracePixel(id: vec3u) {` : ''}
   if (any(id.xy >= size)) { return; }
   let index = id.x + id.y * size.x;
   let sample = aovParameters.z;
-  ${display ? 'var pixel=AovAccumulation(); if(sample>0u){pixel=aovLoad(index);}' : 'if (sample == 0u) { aovAccum[index] = AovAccumulation(); }'}
-${cameraWindow ? `  let rayPixel = rasterPixel(id.xy);
+${viewportGuides && display ? /* wgsl */ `  var pixel = AovAccumulation();
+  if (aovViewportEnabled()) {
+    // The spatial walk owns negative counts. Only fill first-hit material
+    // for pixels without a spatial pair, even when AOV samples are capped.
+    pixel = aovLoad(index);
+    if (pixel.position.w < 0.0) { return; }
+  } else if (sample > 0u) { pixel = aovLoad(index); }
+` : `  ${display ? 'var pixel=AovAccumulation(); if(sample>0u){pixel=aovLoad(index);}' : 'if (sample == 0u) { aovAccum[index] = AovAccumulation(); }'}
+`}${cameraWindow ? `  let rayPixel = rasterPixel(id.xy);
   let raySize = rasterSize(vec2f(size));
 ` : ''}  samplingPixel = ${cameraWindow ? 'rayPixel' : 'id.xy'}; pixelSampleIndex = sample + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
@@ -142,17 +148,9 @@ ${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + .5
     normal=select(-normal,normal,cosine>=0.0);
     material.inside=(cosine<=0.0) && !material.thinWalled;
     material.relativeIor=select(material.specularIor,1.0/material.specularIor,cosine>0.0);
-${viewportPaired ? /* wgsl */ `    var pair: ViewportPair;
-    var endpoint = si;
-    if (aovViewportEnabled()) { pair = aovViewportPair(ray, si, material, &endpoint); }
-    var reflectance: MtReflectance;
-    if (pair.valid) {
-      reflectance = MtReflectance(pair.reflectance.diffuse, pair.reflectance.specular);
-      ${pixel}.depthRoughness.y += pair.reflectance.roughness - material.specularRoughness;
-    } else {
-` : ''}    let prepared=openpbr_prepare(si.tangent,material,-ray.d,normal);
-    ${viewportPaired ? '' : 'let '}reflectance=mtFrameReflectanceComponents(prepared, (aovParameters.w & 8u) != 0u, (aovParameters.w & 16u) != 0u);
-${viewportPaired ? '    }\n' : ''}${display ? `    if ((aovParameters.w & 8u) != 0u) { pixel.diffuse+=vec4f(reflectance.diffuse,1.0); }
+    let prepared=openpbr_prepare(si.tangent,material,-ray.d,normal);
+    let reflectance=mtFrameReflectanceComponents(prepared, (aovParameters.w & 8u) != 0u, (aovParameters.w & 16u) != 0u);
+${display ? `    if ((aovParameters.w & 8u) != 0u) { pixel.diffuse+=vec4f(reflectance.diffuse,1.0); }
     if ((aovParameters.w & 16u) != 0u) { pixel.specular+=vec4f(reflectance.specular,1.0); }` : `    aovAccum[index].diffuse+=vec4f(reflectance.diffuse,1.0);
     aovAccum[index].specular+=vec4f(reflectance.specular,1.0);`}
   }${viewportGuides ? /* wgsl */ ` else if (AOV_REFLECTANCE && unsupported && aovViewportEnabled()) {
@@ -180,22 +178,28 @@ ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y
   var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
   if (!aovSurface(ray, &si, &material)) {${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''} return; }
 ${viewportPaired ? /* wgsl */ `  let pane = si;
-  var pair: ViewportPair;
   var imagePosition = si.position;
-  var guideNormal = si.normal;
+  var reflectedImage = false;
+  var projectedPixel = vec2f(id.xy) + 0.5;
   if (aovViewportEnabled()) {
-    pair = aovViewportPair(ray, pane, material, &si);
-    if (pair.valid) {
-      guideNormal = pair.normal;
-      imagePosition = si.position;
-      if (pair.endpoint && pair.reflected) {
-        imagePosition = reflectionImage(pane.position, pane.normal, si.position);
-      }
+    // A sharp sheet records the spatial walk's actual receiver. Use its
+    // projected displacement so a microfacet offset cannot create velocity.
+    let record = aovPrevious[index];
+    let point = bitcast<vec4f>(record.identity);
+    if (abs(point.w) == f32(pane.instanceIndex + 1) && sharpGuideSheet(&si, &material)) {
+      si.position = point.xyz;
+      si.barycentrics = record.motion.xy;
+      si.triangleIndex = bitcast<i32>(record.motion.z);
+      si.instanceIndex = bitcast<i32>(record.motion.w);
+      reflectedImage = point.w < 0.0;
+      imagePosition = select(point.xyz, reflectionImage(pane.position, pane.normal, point.xyz), reflectedImage);
+      let clip = aovMatrix(20u) * vec4f(imagePosition, 1.0);
+      if (clip.w > 0.0) { projectedPixel = (clip.xy / clip.w * 0.5 + 0.5) * vec2f(size); }
     }
   }
 ` : ''}  if (AOV_PRIMARY) {
     let depth = max(dot(${viewportPaired ? 'imagePosition' : 'si.position'}-cameraUniform.viewInv[3].xyz, -normalize(cameraUniform.viewInv[2].xyz)), 0.0);
-    aovCenter[primaryIndex] = AovCenter(bitcast<vec4u>(vec4f(${viewportPaired ? 'guideNormal' : 'si.normal'}, depth)), vec4f(${viewportPaired ? 'imagePosition' : 'si.position'}, ${reflections ? 'aovDielectricGloss(ray, si, material)' : '1.0'}));${transmissionGuides ? `
+    aovCenter[primaryIndex] = AovCenter(bitcast<vec4u>(vec4f(si.normal, depth)), vec4f(${viewportPaired ? 'imagePosition' : 'si.position'}, ${reflections ? 'aovDielectricGloss(ray, si, material)' : '1.0'}));${transmissionGuides ? `
     if (isClearGuideDielectric(&material)) { aovCenter[primaryIndex].motion.w = ${CLEAR_TRANSMISSION_HIT}; }` : ''}
   }
 ${centerMaterial ? `  if ((aovParameters.w & 0x80000000u) != 0u) {
@@ -227,7 +231,7 @@ ${reflections ? `  aovCenter[reflectionIndex] = traceReflection(id.xy, size, ray
     oldFace=normalize(cross(oldP1-oldP0,oldP2-oldP0));
     projectionTransform=mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));
   }
-${viewportPaired ? /* wgsl */ `  if (pair.endpoint && pair.reflected) {
+${viewportPaired ? /* wgsl */ `  if (reflectedImage) {
     let paneOffset = ${instanceOffset('pane')};
     // A deforming reflector has no previous rigid plane. Invalidate its motion
     // rather than reproject a different optical surface.
@@ -243,7 +247,7 @@ ${viewportPaired ? /* wgsl */ `  if (pair.endpoint && pair.reflected) {
   let oldNdc=oldClip.xyz/oldClip.w;
   let oldPixel=(oldNdc.xy*0.5+0.5)*vec2f(size);
 ${viewportGuides ? /* wgsl */ `  if (aovViewportEnabled()) {
-    let motion = (oldPixel - (vec2f(id.xy) + 0.5)) * vec2f(1.0, -1.0);
+    let motion = (oldPixel - ${viewportPaired ? 'projectedPixel' : '(vec2f(id.xy) + 0.5)'}) * vec2f(1.0, -1.0);
     let previousDepth = dot(oldWorld.xyz - aovVector(44u), aovVector(48u));
     aovCenter[index].motion = vec4f(motion, aovCenter[index].motion.z, previousDepth);
     return;

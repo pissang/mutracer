@@ -11,7 +11,8 @@ export const VIEWPORT_IMAGES = [
 export const interactiveGuides = /* wgsl */ `
 ${aovResolveRecordTypes}
 @group(0) @binding(0) var<storage, read> center: array<AovResolvedCenter>;
-@group(0) @binding(1) var<storage, read> accumulation: array<AovResolvedAccumulation>;
+struct GuideMaterial { diffuseRoughness: vec4f, specularCount: vec4f }
+@group(0) @binding(1) var<storage, read> material: array<GuideMaterial>;
 @group(0) @binding(2) var<storage, read_write> diffuse: array<f32>;
 @group(0) @binding(3) var<storage, read_write> specular: array<f32>;
 @group(0) @binding(4) var<storage, read_write> normal: array<f32>;
@@ -23,6 +24,7 @@ struct Params { size: vec2u, jitterCorrection: vec2f, flatBackground: u32 }
 @group(0) @binding(9) var rawColor: texture_2d<f32>;
 @group(0) @binding(10) var rawAlbedo: texture_2d<f32>;
 @group(0) @binding(11) var coveredColor: texture_storage_2d<rgba32float, write>;
+@group(0) @binding(12) var rawNormal: texture_2d<f32>;
 
 @compute @workgroup_size(${GUIDE_GROUP_SIZE}, ${GUIDE_GROUP_SIZE})
 fn main(@builtin(global_invocation_id) id: vec3u) {
@@ -31,20 +33,27 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x + id.y * size.x;
   let source = id.x + (size.y - 1u - id.y) * size.x;
   let surface = bitcast<vec4f>(center[source + size.x * size.y].identity);
-  let pixel = accumulation[source];
+  let pixel = material[source];
+  let count = max(abs(pixel.specularCount.w), 1.0);
   let m = center[source].motion;
   // An absent previous point projects to zero depth without injecting a false velocity.
   let invalidMotion = vec3f(0.0, 0.0, -select(surface.w, 3.402823466e38, surface.w <= 0.0));
   let delta = select(invalidMotion, vec3f(m.xy + params.jitterCorrection, m.w - surface.w), m.w > 0.);
-  let d = saturate(pixel.diffuse.rgb / max(pixel.diffuse.w, 1.));
-  let s = saturate(pixel.specular.rgb / max(pixel.specular.w, 1.));
+  let d = saturate(pixel.diffuseRoughness.rgb / count);
+  let s = saturate(pixel.specularCount.rgb / count);
+  var guideNormal = surface.xyz;
+  // Negative marks the viewport-only material record from the spatial walk.
+  if (pixel.specularCount.w < 0.0) {
+    let n = textureLoad(rawNormal, vec2i(id.xy), 0);
+    if (n.a > 0.0) { guideNormal = n.rgb * 2.0 - 1.0; }
+  }
   for (var c = 0u; c < 3u; c++) {
     diffuse[i * 3u + c] = d[c];
     specular[i * 3u + c] = s[c];
-    normal[i * 3u + c] = surface[c];
+    normal[i * 3u + c] = guideNormal[c];
     motion[i * 3u + c] = delta[c];
   }
-  roughness[i] = saturate(pixel.geometry.y / max(pixel.position.w, 1.));
+  roughness[i] = saturate(pixel.diffuseRoughness.w / count);
   depth[i] = surface.w;
   if (params.flatBackground != 0u) {
     let uv = vec2i(id.xy);

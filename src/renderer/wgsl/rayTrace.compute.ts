@@ -154,9 +154,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     compactVertices && sharedGraph && !!materialHooks.graph?.opacity && !enabled && !lightTracing && !photonMapping;
   const earlyScattering = queryPoints && (options.samplingPattern === 0 || options.samplingPattern === 1);
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
-  // A vertex runs its camera query and then each visibility query in one of
-  // eight stages (twice the runtime loop guard of four): one NEE ray, or the
-  // primary catcher's light samples. A query left pending would drop shading.
+  // Each staged vertex must finish its camera and visibility queries within eight stages.
   if (queryPoints && 1 + Math.max(1, SHADOW_CATCHER_LIGHT_SAMPLES) > 8) {
     throw new Error('Unified editing queries: catcher light samples exceed the query stages');
   }
@@ -166,6 +164,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     !hasVolumes && spectral !== true && hasTransmission;
   const opaqueGuides = !!options.opaqueReflectionGuides && !hasVolumes;
   const splitGuide = !!options.splitGuide && pairGuides;
+  const viewport = pairGuides && opaqueGuides && !!options.previewJitter && !!options.displayAovStorage;
   const transparentShadows = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && !cache && spectral !== true;
   const guideArg = pairGuides ? ', outAux' : '';
@@ -212,7 +211,8 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
       primaryDenoisingGuides(&${interaction}, &${material}, outAux);${pairGuides ? `
       // Check original coverage before a split can promote its front branch to full alpha.
       (*outAux).pair.eligible = !SPECTRAL && rtUniform.reflectedMetalGuides != 0u &&
-        ${material}.alpha >= 1.0 && isClearGuideDielectric(&${material});` : ''}
+        ${material}.alpha >= 1.0 && isClearGuideDielectric(&${material});${viewport ? `
+      capturePrimaryGuide(&${interaction}, &${material}, (*outAux).pair.eligible);` : ''}` : ''}
     }
 
     (*outAux).isShadowCatcher = false;
@@ -342,7 +342,7 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
   outShadowCatcher[pixelIndex].moments += vec4f(value, value * value, 0.0, 0.0);
 }
 
-${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides) : ''}
+${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides, viewport)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides, viewport) : ''}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {
   let bg = sampleSceneBackground(ray);
@@ -1249,12 +1249,12 @@ ${radianceOutputs ? '  let unclampedColor = liAndAlpha.rgb;\n' : ''}  if (rtUnif
       outShadowCatcher[idx].mask.g += liAndAlpha.a;
     }
     outColor[idx] += liAndAlpha;
-${accumulateGuide(splitGuide)}    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
+${accumulateGuide(splitGuide, viewport)}    accumulateDenoiseMoments(idx, dot(liAndAlpha.rgb, luminance));
   }
 ${accumulateReflection(radianceOutputs, splitGuide)}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
   // Append the query and AOV entry points, then specialize scene feature flags.
-  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, options.previewJitter && pairGuides ? 'paired' : options.previewJitter) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry));
+  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, viewport ? 'paired' : options.previewJitter) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,
     USE_BACKGROUND_MAP: 2,

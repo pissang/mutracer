@@ -51,9 +51,10 @@ export async function verifyViewportPairedGuides(engine: Engine) {
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model});
   temporal.attach(render);
   try {
-    async function frame(index: number, expectedGlassDepth = 3) {
+    async function frame(index: number, expectedGlassDepth = 3, samples = 1) {
+      render.maxSamples = samples;
       engine.update();
-      await render.converge({samples: 1, sampleSequenceOffset: index});
+      await render.converge({samples, sampleSequenceOffset: index});
       await temporal.denoise(render);
       near((await render.readPixels('centerDepth')).data[center], expectedGlassDepth, .001, 'Public center depth');
       if (render.aovs.includes('diffuseAlbedo')) near((await render.readPixels('diffuseAlbedo')).data[center + 2], 0, .001, 'Public glass diffuse');
@@ -114,14 +115,37 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     verifyPair(stacked, 1);
     near(stacked.depth[0], 4.2, .001, 'Stacked transmission');
     for (const component of stacked.motion) near(component, 0, .001, 'Stationary sheet motion');
-    for (const [index, reason] of ['rough', 'solid', 'coated'].entries()) {
+    engine.scene = {meshes: [glass, blue, red], lights: [], background: [0, 0, 0, 1]};
+    for (const [index, reason] of ['rough', 'solid', 'water', 'random'].entries()) {
       glassMaterial.specularRoughness = reason === 'rough' ? .3 : .001;
-      glassMaterial.thinWalled = reason !== 'solid';
-      glassMaterial.coatWeight = reason === 'coated' ? .5 : 0;
-      const entry = await frame(8 + index, 2.9);
+      glassMaterial.thinWalled = reason === 'rough';
+      if (reason === 'water' || reason === 'random') {
+        glassMaterial.specularIor = 1.333;
+        glassMaterial.specularRoughness = .012;
+      }
+      render.samplingPattern = reason === 'random' ? 'random' : 'sobol';
+      const entry = await frame(8 + index, 2.9, index < 2 ? 1 : 4);
       near(entry.depth[0], 2.9, .001, reason + ' entry depth');
-      near(entry.diffuseAlbedo[2], 0, .001, reason + ' entry material');
+      // Pure diffuse receivers make the two albedo representations comparable.
+      const albedo = (await render.readPixels('albedo')).data;
+      const normal = (await render.readPixels('normal')).data;
+      for (let c = 0; c < 3; c++) {
+        near(entry.diffuseAlbedo[c], albedo[center + c], .002, reason + ' spatial albedo');
+        near(entry.normal[c], normal[center + c] * 2 - 1, .002, reason + ' spatial normal');
+      }
+      if (!(entry.diffuseAlbedo[0] > .05 && entry.diffuseAlbedo[2] > .5)) throw Error(reason + ' missing guide branch');
+      near(entry.roughness[0], .4 * albedo[center] + .8 * albedo[center + 2], .002, reason + ' paired roughness');
     }
+    glassMaterial.thinWalled = true;
+    glassMaterial.coatWeight = .5;
+    const coated = await frame(12, 2.9);
+    near(coated.depth[0], 2.9, .001, 'Coated entry depth');
+    near(coated.diffuseAlbedo[2], (await render.readPixels('albedo')).data[center + 2], .002, 'Coated sampled branch');
+    glassMaterial.transmissionWeight = 0;
+    glassMaterial.baseColor = [0, 1, 0];
+    const opaque = await frame(13, 2.9);
+    near(opaque.diffuseAlbedo[2], 0, .001, 'No stale guide after switching to opaque');
+    if (!(opaque.diffuseAlbedo[1] > .5)) throw Error('Missing first-hit material');
     return {stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear};
   } finally { temporal.dispose(); render.dispose(); }
 }

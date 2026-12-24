@@ -72,26 +72,21 @@ fn guideRayOrigin(si: SurfaceInteraction, direction: vec3f, incoming: vec3f, tra
   return offsetSurfaceRay(si.position, si.faceNormal, direction, incoming);
 }
 
-// A miss, an exhausted alpha walk, or an accepted surface. Viewport records
-// use deterministic coverage; spatial guides preserve the beauty sample stream.
+// A miss, an exhausted alpha walk, or an accepted surface.
 const GUIDE_MISS = 0u;
 const GUIDE_HIT = 1u;
 const GUIDE_EXHAUSTED = 2u;
 fn traceGuideSurface(incoming: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>,
-    depth: i32, trans: bool, deterministic: bool) -> u32 {
+    depth: i32, trans: bool) -> u32 {
   var ray = incoming;
   for (var layer = 0; layer < 16; layer++) {
     intersectScene(ray, si, depth - 1, true, trans, false);
     if (!(*si).hit) { return GUIDE_MISS; }
     ${materialCall('ma', '(*si)', hooks)}
     samplingBounce = u32(depth);
-    if (deterministic) {
-      if ((*ma).materialType != SHADOW_CATCHER && (*ma).alpha >= 0.5) { return GUIDE_HIT; }
-    } else {
-${hasSceneAlpha ? `      if (!alphaCoverageMaterial((*ma).materialType, false) || (*ma).alpha >= 1.0 ||
-          ((*ma).alpha > 0.0 && hashedSample(3u) < (*ma).alpha)) { return GUIDE_HIT; }` : '      return GUIDE_HIT;'}
-    }
-    ray = continueAlpha(ray, *si);
+${hasSceneAlpha ? `    if (!alphaCoverageMaterial((*ma).materialType, false) || (*ma).alpha >= 1.0 ||
+        ((*ma).alpha > 0.0 && hashedSample(3u) < (*ma).alpha)) { return GUIDE_HIT; }
+    ray = continueAlpha(ray, *si);` : '    return GUIDE_HIT;'}
   }
   return GUIDE_EXHAUSTED;
 }

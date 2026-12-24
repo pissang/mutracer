@@ -119,30 +119,26 @@ the beauty random stream.
 
 ### OIDN 3 viewport
 
-OIDN 3 and custom temporal filters use the same viewport guides.
-The viewport shares the spatial pair's sheet eligibility, lobe probabilities,
-reflection share, ray origins, material queries and five-bounce budget.
-It uses ideal directions for sharp sheets because reprojecting an off-axis
-microfacet sample creates apparent motion even on a static plane. A later
-sheet continues straight through only when transmission dominates. A second
-reflector or a solid refractor would need a different virtual image, so the
-viewport walk stops there.
+OIDN 3 and custom temporal filters consume the spatial guide walk directly.
+At each receiver, the walk records diffuse and specular reflectance and
+roughness with the spatial blend shares and tint. The viewport reads those
+sums and the resolved spatial normal. An environment miss contributes zero
+reflectance and unit roughness. At mixed-coverage pixels, the material
+record averages only samples that entered the clear dielectric. Pixels
+without such samples retain the first-hit material estimate. Public AOVs
+use separate storage and retain their first-hit semantics.
 
-The pair mixes diffuse albedo, specular albedo, roughness and normal with the
-same shares. The center record follows the dominant path's endpoint, so linear
-depth and backward motion describe the same world point for straight
-transmission or the same tangent-plane virtual image for reflection. The
-previous reflected image uses both the receiver's previous position and the
-reflector's previous rigid transform. A missing endpoint falls back to the
-sheet. A deforming reflector invalidates its virtual motion. There is no single
-geometric motion that describes two independently moving images, so the
-dominant-path choice approximates the mixed material guide.
+For a sharp thin sheet, the first sample records the dominant branch’s
+receiver for reprojection. The center ray identifies the sheet. Depth and
+motion follow the receiver for transmission or its tangent-plane virtual
+image for reflection. Projecting that same point in both frames cancels
+the offset of a sampled microfacet direction on a stationary sheet.
+Reflected motion also accounts for the previous rigid transform of the
+sheet. A deforming reflector invalidates its virtual motion.
 
-Thick refractors and broad glossy lobes require a different reprojection model.
-Their viewport record remains at the entry surface. The viewport's internal
-records share the first-surface AOV allocation when the render has no public
-AOVs. A render requesting public AOVs uses a second pass so their first-hit
-semantics do not depend on whether the temporal denoiser is attached.
+A missing receiver, a rough surface or a solid refractor keeps the entry
+surface’s depth and motion. One motion vector cannot track two independently
+moving images, even when the material guides include both.
 
 ## Transition range
 

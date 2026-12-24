@@ -18,6 +18,11 @@ export class WGPUAov {
   accumulation?: GPUBuffer; center?: GPUBuffer; previousCenter?: GPUBuffer; scene?: GPUBuffer;
   frame?: AovFrameSnapshot;
   private viewport?: WGPUAov;
+  // Borrowed from the ray-trace target. Only the target owns its lifetime.
+  private viewportMaterial?: GPUBufferBinding;
+  get accumulationBinding(): GPUBufferBinding {
+    return this.viewportMaterial ?? {buffer: this.accumulation!};
+  }
   private displayPipeline?: GPUComputePipeline;
   private displayTexture?: GPUTexture;
   private readonly resolvePipelines = new Map<string, GPUComputePipeline>();
@@ -38,10 +43,10 @@ export class WGPUAov {
   }
   releaseViewport() { this.viewport?.dispose(); this.viewport = undefined; }
   captureRecords() {
-    if (!this.center || !this.accumulation || !this.primary || this.compact || !this.samples) {
+    if (!this.center || !this.viewportMaterial || !this.primary || this.compact || !this.samples) {
       throw new Error('Direct temporal capture requires full-resolution primary and accumulated AOV records.');
     }
-    return {center: this.center, accumulation: this.accumulation, samples: this.samples};
+    return {center: this.center, material: this.viewportMaterial, samples: this.samples};
   }
   reset() {
     this.viewport?.reset();
@@ -50,14 +55,14 @@ export class WGPUAov {
       const encoder=this.device.createCommandEncoder();encoder.copyBufferToBuffer(this.center,0,this.previousCenter,0,this.previousCenter.size);this.device.queue.submit([encoder.finish()]);
     }
     this.samples = 0; this.centerReady = false; this.frame = undefined; }
-  resize(width: number, height: number, compact = false, primary = false, reflections = false) {
+  resize(width: number, height: number, compact = false, primary = false, reflections = false, viewport?: GPUBufferBinding) {
     const centerStride = AOV_LAYOUT.centerBytes + (primary ? AOV_LAYOUT.primaryBytes : 0) + (reflections ? 32 : 0);
     const stride = compact ? 24 : AOV_LAYOUT.accumulatedBytes;
     const bytes = width * height * Math.max(stride, compact ? 0 : centerStride);
     if (bytes > Math.min(this.device.limits.maxStorageBufferBindingSize, this.device.limits.maxBufferSize)) {
       throw new RangeError('AOV accumulation exceeds device buffer limits');
     }
-    if (width === this.width && height === this.height && compact === this.compact) {
+    if (width === this.width && height === this.height && compact === this.compact && viewport?.buffer === this.viewportMaterial?.buffer) {
       if (primary === this.primary && reflections === this.reflections) return;
       // A selection change keeps the same view and motion correspondence.
       this.reset();
@@ -73,8 +78,9 @@ export class WGPUAov {
     }
     this.dispose(); this.history.clear(); this.reset(); this.width = width; this.height = height; this.compact = compact; this.primary = primary; this.reflections = reflections; this.displayPipeline = undefined;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
-    this.accumulation = this.device.createBuffer({label: 'AOV accumulation', size: width * height * stride, usage});
-    this.previousCenter = this.device.createBuffer({label: 'Previous AOV center', size: compact ? 32 : width*height*AOV_LAYOUT.centerBytes, usage});
+    this.viewportMaterial = viewport;
+    this.accumulation = viewport ? undefined : this.device.createBuffer({label: 'AOV accumulation', size: width * height * stride, usage});
+    this.previousCenter = viewport ? undefined : this.device.createBuffer({label: 'Previous AOV center', size: compact ? 32 : width*height*AOV_LAYOUT.centerBytes, usage});
     this.center = this.device.createBuffer({label: 'AOV center', size: compact ? 32 : width * height * centerStride, usage});
   }
   setScene(words: Uint32Array, primitiveIds?: Uint32Array) {
@@ -273,6 +279,7 @@ export class WGPUAov {
     pooled.forEach(buffer => this.snapshotBuffers.delete(buffer));
     const buffers=[this.accumulation,this.center,this.scene,this.previousCenter,...pooled];
     this.accumulation=this.center=this.scene=this.previousCenter=undefined;
+    this.viewportMaterial = undefined;
     this.scenePrimitives=undefined;this.scenePrimitiveOffset=0;
     void this.device.queue.onSubmittedWorkDone().catch(()=>undefined).then(()=>{borrowed.forEach(entry=>entry.image.destroy());texture?.destroy();buffers.forEach(buffer=>buffer?.destroy());});
   }

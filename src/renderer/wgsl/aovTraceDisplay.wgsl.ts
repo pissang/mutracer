@@ -1,3 +1,4 @@
+import {viewportRecordVectors} from '../guideLayout.js';
 import {createAovTraceWgsl} from './aovTrace.wgsl.js';
 import type {MaterialShaderHooks} from './materialShaderHooks.js';
 import {aovCompactStorage} from './aovCompact.wgsl.js';
@@ -7,11 +8,19 @@ import {aovCompactStorage} from './aovCompact.wgsl.js';
 export function createAovTraceDisplayWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, cameraWindow = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false) {
   return aovCompactStorage + '\noverride AOV_DISPLAY: bool = false;\n' +
     createAovTraceWgsl(materialHooks, reflections, coatNormals, false, cameraWindow, true, previewJitter,
-      transmissionGuides, callable, viewportGuides, {access: displayAccess, color: displayColor});
+      transmissionGuides, callable, viewportGuides, {access: displayAccess(!!viewportGuides), color: displayColor});
 }
 
-const displayAccess = /* wgsl */ `fn aovLoad(index: u32) -> AovAccumulation {
-  if(AOV_COMPACT){
+// The viewport binds just the diffuse/roughness and specular/count records
+// shared with the path tracer. Public AOVs retain their own storage layout.
+const displayAccess = (viewport: boolean) => /* wgsl */ `fn aovLoad(index: u32) -> AovAccumulation {
+${viewport ? `  if (aovViewportEnabled()) {
+    let o = index * ${4 * viewportRecordVectors}u;
+    let dr = bitcast<vec4f>(vec4u(aovAccum[o], aovAccum[o+1u], aovAccum[o+2u], aovAccum[o+3u]));
+    let sc = bitcast<vec4f>(vec4u(aovAccum[o+4u], aovAccum[o+5u], aovAccum[o+6u], aovAccum[o+7u]));
+    return AovAccumulation(vec4f(0, dr.w, 0, 0), vec4f(0, 0, 0, sc.w), vec4f(dr.xyz, sc.w), sc);
+  }
+` : ''}  if(AOV_COMPACT){
     let o=index*6u;
     return AovAccumulation(vec4f(bitcast<f32>(aovAccum[o]),0,0,0),vec4f(0,0,0,bitcast<f32>(aovAccum[o+1u])),
       aovUnpack(vec2u(aovAccum[o+2u],aovAccum[o+3u])),aovUnpack(vec2u(aovAccum[o+4u],aovAccum[o+5u])));
@@ -23,7 +32,17 @@ const displayAccess = /* wgsl */ `fn aovLoad(index: u32) -> AovAccumulation {
     bitcast<vec4f>(vec4u(aovAccum[o+12u],aovAccum[o+13u],aovAccum[o+14u],aovAccum[o+15u])));
 }
 fn aovStore(index: u32,pixel: AovAccumulation){
-  if(AOV_COMPACT){
+${viewport ? `  if (aovViewportEnabled()) {
+    let dr = bitcast<vec4u>(vec4f(pixel.diffuse.xyz, pixel.depthRoughness.y));
+    let sc = bitcast<vec4u>(vec4f(pixel.specular.xyz, pixel.position.w));
+    let o = index * ${4 * viewportRecordVectors}u;
+    for (var c = 0u; c < 4u; c++) {
+      aovAccum[o + c] = dr[c];
+      aovAccum[o + 4u + c] = sc[c];
+    }
+    return;
+  }
+` : ''}  if(AOV_COMPACT){
     let o=index*6u;let d=aovPack(pixel.diffuse);let s=aovPack(pixel.specular);
     aovAccum[o]=bitcast<u32>(pixel.depthRoughness.x);aovAccum[o+1u]=bitcast<u32>(pixel.position.w);
     aovAccum[o+2u]=d.x;aovAccum[o+3u]=d.y;aovAccum[o+4u]=s.x;aovAccum[o+5u]=s.y;

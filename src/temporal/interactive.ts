@@ -39,7 +39,7 @@ export class RealtimeTemporalDenoiser {
     if (render.denoiser) throw new Error('Past-only temporal denoising requires a render without a spatial denoiser.');
     if (this.options.type === 'custom') this.clearHistory();
     const detach = render._attachTemporal(VIEWPORT_AOVS,
-      {jitter: true, viewportGuides: true});
+      {jitter: true, viewportGuides: true, oidn: true});
     this.attached = render;
     this.detachRender = detach;
     return () => {
@@ -88,10 +88,11 @@ export class RealtimeTemporalDenoiser {
           new Float32Array(words.buffer, 8).set(correction);
           words[4] = Number(flatBackground);
           device.queue.writeBuffer(params, 0, words);
-          const bindings = [records.center, records.accumulation, diffuseAlbedo, specularAlbedo, normal, roughness, depth, motion, params];
+          const bindings = [{buffer: records.center}, records.material,
+            ...[diffuseAlbedo, specularAlbedo, normal, roughness, depth, motion, params].map(buffer => ({buffer}))];
           const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
-            ...bindings.map((buffer, binding) => ({binding, resource: {buffer}})),
-            ...[color, albedo, coveredColor].map((tex, index) => ({binding: bindings.length + index, resource: tex.createView()}))]});
+            ...bindings.map((resource, binding) => ({binding, resource})),
+            ...[color, albedo, coveredColor, input.normal].map((tex, index) => ({binding: bindings.length + index, resource: tex.createView()}))]});
           const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
           pass.setPipeline(pipeline); pass.setBindGroup(0, group);
           pass.dispatchWorkgroups(Math.ceil(width / GUIDE_GROUP_SIZE), Math.ceil(height / GUIDE_GROUP_SIZE));

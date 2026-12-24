@@ -960,7 +960,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 
   function _applyRenderResolution() {
     if (!screenWidth || !screenHeight) return;
-    rayTracePass.useTarget(targetKey, temporalReflections);
+    rayTracePass.useTarget(targetKey, temporalReflections, !!execution?.viewportGuides);
     const scale = 1;
     const nextRenderWidth = roundUp(
       Math.max(1, Math.round(screenWidth * scale)),
@@ -1561,7 +1561,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
   }
 
   function activate() {
-    rayTracePass.useTarget(targetKey, temporalReflections);
+    rayTracePass.useTarget(targetKey, temporalReflections, !!execution?.viewportGuides);
     if (renderWidth && renderHeight) rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight, rasterWindow);
     if (execution) {
       rayTracePass.setClamping(execution.clamping);
@@ -1573,7 +1573,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
   function prepareParityInput(width: number, height: number) {
     cancelDenoise(); clearDenoisedOutput();
     setSize(width, height);
-    rayTracePass.useTarget(targetKey, temporalReflections);
+    rayTracePass.useTarget(targetKey, temporalReflections, !!execution?.viewportGuides);
     rayTracePass.setSize(renderWidth, renderHeight, screenWidth / screenHeight, rasterWindow);
     return sampledOutput = rayTracePass.getOutputBuffer();
   }
