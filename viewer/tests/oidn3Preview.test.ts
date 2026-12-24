@@ -87,7 +87,7 @@ it('keeps OIDN history across light fades, mesh emission and background edits', 
   engine.scene = {meshes: [new Mesh(createPlaneGeometry(), material)], lights: [light]};
   const preview = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
-    clamping: 0, caustics: undefined, radianceCache: false};
+    clamping: 0, caustics: undefined};
   async function frame() {
     engine.update();
     await preview.prepare(config);
@@ -118,7 +118,7 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
   const timing = new FrameTiming(engine.display, normalPreview, final);
   const preview = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
-    clamping: 0, caustics: undefined, radianceCache: false};
+    clamping: 0, caustics: undefined};
   try {
     await preview.prepare(config);
     expect(prepareForImage).toHaveBeenNthCalledWith(1, 400, 304, {upscale: {width: 800, height: 600}});
@@ -165,7 +165,7 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     expect(denoise.mock.lastCall![1].output).toBe(output);
     expect(output.destroy).not.toHaveBeenCalled();
 
-    const sameSize = {...resized, radianceCache: true};
+    const sameSize = {...resized, bounces: 3};
     const allocations = vi.mocked(device.createBuffer).mock.calls.length;
     await preview.prepare(sameSize);
     await expect(preview.step(sameSize)).resolves.toBe(true);
@@ -193,7 +193,7 @@ it('uses a viewport-sized display pass only for a smaller OIDN output and reuses
   const {engine, targets, denoise, reset, prepareForImage} = previewFixture();
   const preview = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2,
-    samplingPattern: 'sobol', clamping: 0, caustics: undefined, radianceCache: false};
+    samplingPattern: 'sobol', clamping: 0, caustics: undefined};
   try {
     await preview.prepare(config);
     await preview.step(config);

@@ -87,8 +87,7 @@ impl Render {
             }
             if (auto != render.auto_direct_light_candidates
                 || render.settings.l0(1, 0) != settings.l0(1, 0)
-                || render.settings.quality() != settings.quality()
-                || render.settings.radiance_cache_samples != settings.radiance_cache_samples)
+                || render.settings.quality() != settings.quality())
                 && let Some(preview) = &mut render.denoise.interactive
             {
                 preview.invalidate();

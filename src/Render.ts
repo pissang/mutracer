@@ -8,7 +8,7 @@ import { Events } from './util/events.js';
 import type Engine from './Engine.js';
 import type Camera from './scene/Camera.js';
 import { cameraSnapshot } from './renderer/cameraSnapshot.js';
-import { MAX_CACHED_SAMPLES, collectTraceSettings, imageSettingsKey } from './settings/render.js';
+import { collectTraceSettings, imageSettingsKey } from './settings/render.js';
 import type { SamplingPattern } from './renderer/sampling.js';
 import type { RenderTarget, TraceSettings } from './renderer/renderPipeline.js';
 import {oidnImageOptions, type DenoiserHandle} from './renderer/denoiser.js';
@@ -91,16 +91,6 @@ export interface CausticSettings {
   };
 }
 
-/** Enable the WebGPU radiance cache. Default false. */
-export type RadianceCacheSettings = boolean | {
-  /** Share cached radiance with compatible renders on the same Engine. Default true. Set false for an isolated cache. */
-  shareAcrossRenders?: boolean;
-  /**
-   * Maximum number of samples that can use cached radiance in each accumulation.
-   * Subsequent samples trace full paths. Integer from 1 to 16384. Default 8.
-   */ maxCachedSamples?: number;
-};
-
 /** Optional per-render execution and image-quality settings. */
 export interface RenderSettings {
   /** Optional surface outputs. Default []; disabled outputs allocate no AOV resources. */ aovs?: readonly AovKind[];
@@ -116,11 +106,6 @@ export interface RenderSettings {
    */ bounces?: number;
   /** Radiance clamp; 0 disables it. Default 0. */ clamping?: number;
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
-  /**
-   * Reuse indirect radiance for up to `maxCachedSamples` samples per accumulation (default 8), then trace full paths.
-   * Compatible renders on the same Engine share by default. Devices
-   * with insufficient storage bindings ignore this setting. Default false.
-   */ radianceCache?: RadianceCacheSettings;
   /** Caustic estimators. All are disabled by default. */ caustics?: CausticSettings;
   /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates?: number | 'auto';
   /** Rounded material edges. Default true. */ bevel?: boolean;
@@ -201,12 +186,6 @@ export default class Render {
    */ bounces = 3;
   /** Per-sample radiance clamp; 0 disables it. Default 0. */ clamping = 0;
   /** Sampling sequence. Default sobol. */ samplingPattern: SamplingPattern = 'sobol';
-  /**
-   * Reuse indirect radiance for up to `maxCachedSamples` samples per
-   * accumulation (8 by default). Subsequent samples trace full paths.
-   * Compatible renders on the same Engine share by default. Devices with insufficient storage bindings ignore this setting.
-   * Default false.
-   */ radianceCache: RadianceCacheSettings = false;
   /** Caustic estimators. Default undefined (all disabled). */ caustics?: CausticSettings;
   /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates: number | 'auto' = 4;
   /** Rounded material edges. Default true. */ bevel = true;
@@ -319,13 +298,12 @@ export default class Render {
       if ('resolutionScale' in options || !Number.isInteger(options.width) || !Number.isInteger(options.height) || options.width! < 1 || options.height! < 1) throw new Error('Provide positive integer width and height, or resolutionScale, exclusively.');
       this._fixed = {width: options.width!, height: options.height!};
     }
-    const {width: _width, height: _height, resolutionScale, region, fallback, denoiser, radianceCache, allowMultipleSamplesPerFrame, ...settings} = options;
+    const {width: _width, height: _height, resolutionScale, region, fallback, denoiser, allowMultipleSamplesPerFrame, ...settings} = options;
     if (region !== undefined) {
       if (!this._fixed) throw new Error('region requires fixed width and height.');
       this._region = validateRegion(region, this._fixed);
     }
     Object.assign(this, settings);
-    if (radianceCache !== undefined) this.radianceCache = radianceCache;
     if (settings.batchSamples === undefined && allowMultipleSamplesPerFrame !== undefined) this.batchSamples = allowMultipleSamplesPerFrame;
     if (resolutionScale !== undefined) this.resolutionScale = resolutionScale;
     this._adaptiveScale = this._resolutionScale; this._lastScale = this._resolutionScale;
@@ -516,17 +494,6 @@ export default class Render {
     if (this.aovResolution === 'display' && this._fixed) throw new Error('aovResolution display requires a scale-based render.');
     if (this.aovResolution === 'display' && this._denoiserOptions?.type === 'custom' && this._denoiserOptions.aovs?.length) throw new Error('Custom denoiser AOV inputs require aovResolution render.');
     if (!Number.isInteger(this.aovSamples) || this.aovSamples < 1) throw new Error('aovSamples must be a positive integer.');
-    const cache = this.radianceCache;
-    if (typeof cache !== 'boolean' && (
-      !cache || typeof cache !== 'object' || Array.isArray(cache) ||
-      (cache.shareAcrossRenders !== undefined && typeof cache.shareAcrossRenders !== 'boolean')
-    )) throw new TypeError('radianceCache must be a boolean or an options object with optional boolean shareAcrossRenders.');
-    if (typeof cache === 'object') {
-      const limit = cache.maxCachedSamples;
-      if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > MAX_CACHED_SAMPLES)) {
-        throw new RangeError(`radianceCache.maxCachedSamples must be an integer from 1 to ${MAX_CACHED_SAMPLES}.`);
-      }
-    }
     if (!Number.isFinite(this.maxSamples) || this.maxSamples < 1) throw new Error('maxSamples must be positive.');
     if (this.dispersionWavelengths !== 1 && this.dispersionWavelengths !== 3) throw new Error('dispersionWavelengths must be 1 or 3.');
     const adaptive = this.adaptiveResolution;

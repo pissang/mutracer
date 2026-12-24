@@ -1,4 +1,6 @@
-# World-space radiance cache
+# World-space radiance cache (removed)
+
+Historical design and measurements of the removed cache.
 
 The WebGPU path tracer stores outgoing indirect radiance after local emission
 and next-event estimation. An eligible hit is an opaque, diffuse-dominant

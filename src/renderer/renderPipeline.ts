@@ -14,7 +14,6 @@ export interface TraceSettings {
   bounces: number; clamping: number; bevel: boolean; bevelSamples: number;
   dispersionWavelengths: 1 | 3; directLightCandidates: number | 'auto';
   caustics?: import('../Render.js').CausticSettings;
-  radianceCache?: import('../Render.js').RadianceCacheSettings;
   alphaBlendStrategy: AlphaBlendStrategy; samplingPattern: SamplingPattern; maxSamples: number;
   timeBudgetMs: number; maxTiles: number; batchSamples: boolean;
   /** Metal guide rule: true blends near-specular metals toward their reflection (OIDN); default false. */
@@ -41,7 +40,6 @@ export interface RenderPipeline {
   setSceneVolumes?: SceneResources['setSceneVolumes'];
   setBackground: SceneResources['setBackground'];
   setTextureAtlasBudget: SceneResources['setTextureAtlasBudget'];
-  invalidateRadianceCache?(): void;
   readDepthSamples(camera: Camera, area: Parameters<SceneResources['readDepthSamples']>[0], aspect?: number): ReturnType<SceneResources['readDepthSamples']>;
   pickSurface?(camera: Camera, x: number, y: number): Promise<SurfaceHit | null | undefined>;
   getDiagnostics(): ReturnType<SceneResources['getDiagnostics']>;

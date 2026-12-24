@@ -376,7 +376,6 @@ fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: b
         && options.window.is_none()
         && !options.pixel_list
         && !options.center_material
-        && options.radiance_cache.samples == 0
         && fits(
             &scene.gpu.device.limits(),
             scene.storage_count(false, false),
@@ -547,13 +546,9 @@ pub(super) fn prepare(volume: usize, scratch: Option<Queue>) -> Result<Option<Qu
 pub(super) fn append_outputs<'a>(
     entries: &mut Vec<wgpu::BindGroupEntry<'a>>,
     queue: &'a Option<Queue>,
-    cache: &'a Option<radiance_cache::TargetCache>,
     reflected: &'a Option<wgpu::Buffer>,
     pixels: &'a Option<wgpu::Buffer>,
 ) {
-    if let Some(cache) = cache {
-        entries.extend(cache.entries());
-    }
     for (binding, buffer) in [
         (REFLECTED_RADIANCE_BINDING, reflected.as_ref()),
         (PIXEL_LIST_BINDING, pixels.as_ref()),

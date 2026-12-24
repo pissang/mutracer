@@ -5,7 +5,7 @@ preview: where the frame time goes, how to measure it, what was tried and why
 the defaults stayed unchanged. None of the experiments was merged.
 
 The measurements used the retired WebGPU temporal preview (half resolution, one
-sample, two bounces, radiance cache on, small OIDN) on an Apple M4 Max in
+sample, two bounces, the now-removed radiance cache enabled, small OIDN) on an Apple M4 Max in
 Chrome with WebGPU on Metal. The scenes were window-lit interiors, a mirror
 and glass living room, a dark staircase wall and a Cornell box, each with a
 fixed camera and a drag path.

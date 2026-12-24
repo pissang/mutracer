@@ -16,7 +16,6 @@ export interface TemporalPreviewConfig {
   samplingPattern: Render['samplingPattern'];
   clamping: number;
   caustics: Render['caustics'];
-  radianceCache: boolean;
 }
 
 const COMPILE_RECHECK_MS = 500;
@@ -90,8 +89,7 @@ export class TemporalPreview {
     const shot: HistoryShot = {width, height, resolutionScale: config.resolutionScale, output: dimensions.output};
     if (this.shot && sameShot(shot, this.shot)) return;
     if (this.failedShot) {
-      // Switching cache paths can recover from a failed trace pipeline.
-      if (sameShot(shot, this.failedShot) && config.radianceCache === this.render.radianceCache) return;
+      if (sameShot(shot, this.failedShot)) return;
       this.failedShot = undefined;
     }
     if (this.current === 'running' || this.current === 'preparing') {
@@ -235,7 +233,6 @@ export class TemporalPreview {
 
   private apply(config: TemporalPreviewConfig) {
     const render = this.render;
-    render.radianceCache = config.radianceCache;
     render.bounces = config.bounces;
     render.samplingPattern = config.samplingPattern;
     render.clamping = config.clamping;
@@ -243,7 +240,7 @@ export class TemporalPreview {
   }
 
   private compileKey(config: TemporalPreviewConfig) {
-    return JSON.stringify([this.engine._inputs.scene, config.bounces, config.samplingPattern, config.caustics, config.radianceCache]);
+    return JSON.stringify([this.engine._inputs.scene, config.bounces, config.samplingPattern, config.caustics]);
   }
 
 }

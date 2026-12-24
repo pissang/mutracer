@@ -88,8 +88,6 @@ The native SDK is experimental and implements a subset of the browser API. See
 - **Temporal denoising**: [`TemporalDenoiser`](./docs/temporal-denoising.md) from
   `@meimu/mutracer/temporal` stabilizes offline WebGPU animations and supports
   OIDN 3 Temporal reconstruction and custom past-only GPU filters.
-- **Radiance cache**: [`radianceCache`](./docs/progressive-rendering.md#reuse-indirect-lighting)
-  reuses indirect lighting between a preview and its final render.
 - **Scene volumes**: bounded [fog and smoke](./docs/api.md#scenevolume) on WebGPU, converted from Three.js volume meshes.
 - `agxContrast`, fixed-frame render regions, `directLightCandidates: 'auto'` and
   [`createOIDNFilter()`](./docs/denoising.md) for your own GPU buffers.

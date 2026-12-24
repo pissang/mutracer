@@ -65,7 +65,6 @@ const TEXT_REWRITE_EXCEPTIONS = [
   "return source.replace('let record=bvhBuffer[u32(si.triangleIndex)];\\n    let indices=bitcast<vec3u>(record.xyz);',",
   "BLIT.replace(\"rgba8unorm\", \"rgba16float\").into(),",
   "Ok(patched.replace(anchor, &lookup))",
-  "Ok(source.replace(exit, \"if (claim.exchanged || claim.old_value == key) { return empty; }\\n  }\\n  return CACHE_INVALID;\\n}\"))",
   // (b) Formats data inside a renderer or host module. Move into a data module or a table.
   "[name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').toUpperCase(), view.byteOffset]));",
   "let message = message.map(|m| CString::new(m.replace('\\0', \" \")).unwrap());",
@@ -143,14 +142,14 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 4900,
-    'native/host/src/context.rs': 3272,
-    'src/renderer/WGPURayTracePass.ts': 3182,
+    'native/host/src/api/render.rs': 4881,
+    'native/host/src/context.rs': 3256,
+    'src/renderer/WGPURayTracePass.ts': 3112,
     'native/host/src/scene.rs': 3282,
-    'native/host/src/api/abi.rs': 3026,
-    'native/host/src/lib.rs': 2354,
-    'src/renderer/WGPURenderingPipeline.ts': 1964,
-    'native/src/scene-core.ts': 2032,
+    'native/host/src/api/abi.rs': 3012,
+    'native/host/src/lib.rs': 2296,
+    'src/renderer/WGPURenderingPipeline.ts': 1962,
+    'native/src/scene-core.ts': 2029,
     'native/host/src/scene_api/mod.rs': 1962,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1756,
     'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1660,
@@ -159,12 +158,12 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/cli/src/materialx.rs': 1506,
     'native/host/src/scene_api/gltf/model.rs': 1449,
     'src/util/fromTHREE.ts': 1442,
-    'src/renderer/wgsl/rayTrace.compute.ts': 1277,
+    'src/renderer/wgsl/rayTrace.compute.ts': 1256,
     'native/cli/src/stdio.rs': 1310,
     'native/cli/src/run.rs': 1031,
     'native/host/src/display.rs': 1139,
     'native/cli/src/shot.rs': 981,
-    'src/Render.ts': 1078,
+    'src/Render.ts': 1045,
     'native/host/src/api/offline/gpu.rs': 947,
     'native/host/src/api/d3d12_export.rs': 1091,
     'src/renderer/temporalWindowShader.ts': 841,
@@ -199,7 +198,7 @@ describe('code structure rules (AGENTS.md)', () => {
 
   // Assignments to underscore-prefixed fields from tests. Lower when tests move
   // to public APIs or seams; never raise.
-  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 100;
+  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 97;
 
   it('does not add private-field assignments in tests', () => {
     let count = 0;

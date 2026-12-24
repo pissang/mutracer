@@ -5,13 +5,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 0.5.0 - Unreleased
 
-Temporal denoising for animations and interactive previews, a shared radiance cache, scene volumes and adjustable AgX contrast.
+Temporal denoising for animations and interactive previews, scene volumes and adjustable AgX contrast.
 
 ### Added
 
 - `TemporalDenoiser` from `@meimu/mutracer/temporal` supports `type: 'builtin'` (default), `'oidn'` for OIDN 3 Temporal, and `'custom'` for caller-owned GPU filters. `denoiseFrames()` processes animations in order, with `spatial` denoising and lookahead for builtin, or optional 1–3× reconstruction for OIDN and custom. The latter also support single-frame `denoise()`. See [temporal denoising](docs/temporal-denoising.md).
-- Native Rust/C SDK and CLI support OIDN 3 Temporal with 1–3× reconstruction for full-frame pinhole views. The Native Viewer targets 15 FPS with adjustable preview bounces and final handoff samples. See [native denoising](native/docs/denoising.md#oidn-3-temporal).
-- `radianceCache` render option reuses indirect lighting on WebGPU, shared between compatible renders such as a preview and its final render. See [reuse indirect lighting](docs/progressive-rendering.md#reuse-indirect-lighting).
+- Native Rust/C SDK and CLI support OIDN 3 Temporal with 1–3× reconstruction for full-frame pinhole views. The Native Viewer has an adjustable preview frame budget (default 100 ms), preview bounces and final handoff samples. See [native denoising](native/docs/denoising.md#oidn-3-temporal).
 - `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
 - `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
 - `agxContrast` display setting adjusts the Blender-style AgX transform.
@@ -21,7 +20,7 @@ Temporal denoising for animations and interactive previews, a shared radiance ca
 ### Changed
 
 - Offline temporal OIDN reduces clusters of bright noise on moving surfaces.
-- WebGPU Viewer automatically uses OIDN 3 Temporal and adapts tracing and reconstruction resolutions toward 15 FPS, with configurable preview bounces and final handoff samples.
+- WebGPU Viewer automatically uses OIDN 3 Temporal and adapts tracing and reconstruction resolutions toward an adjustable frame budget (default 100 ms), with configurable preview bounces and final handoff samples.
 - OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
 - OIDN integration moves to `oidn-webgpu` 0.8.0-alpha.0. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
 - **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` when no current value is available.

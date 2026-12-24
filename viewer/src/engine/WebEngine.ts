@@ -968,7 +968,7 @@ export class WebEngine implements ViewerEngine {
     }
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
     this.temporalResolution.setFrameBudget(s.previewFrameBudgetMs);
-    if ((['previewBounces', 'radianceCache', 'samplingPattern', 'caustics', 'causticLightTracing', 'causticPhotonMapping', 'denoise', 'output'] as const).some(changed))
+    if ((['previewBounces', 'samplingPattern', 'caustics', 'causticLightTracing', 'causticPhotonMapping', 'denoise', 'output'] as const).some(changed))
       this.temporalResolution.resetMeasurements();
     if (!prev || (Object.keys(s) as (keyof Settings)[]).some(key => key !== 'previewHandoffSamples' && changed(key))) {
       this.handoff.settingsChanged();
@@ -986,7 +986,6 @@ export class WebEngine implements ViewerEngine {
     r.aovs = this.preview.aovs = VIEWER_AOVS.filter(kind => kind === s.output);
     r.maxSamples = s.maxSamples; r.bounces = s.bounces; r.resolutionScale = renderResolutionScale(s, display.canvas.height);
     r.caustics = this.preview.caustics = causticOptions(s);
-    if (changed('radianceCache')) r.radianceCache = this.preview.radianceCache = s.radianceCache;
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
     this.preview.bounces = s.previewBounces;
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
@@ -2199,7 +2198,6 @@ export class WebEngine implements ViewerEngine {
     return createRender(this.engine, {width: options.width, height: options.height,
       aovs: exr ? [] : VIEWER_AOVS.filter(kind => kind === this.settings.output), aovSamples: this.final.aovSamples,
       maxSamples: options.samples, bounces: this.final.bounces, clamping: this.final.clamping, caustics: this.final.caustics,
-      radianceCache: false,
       samplingPattern: this.final.samplingPattern, bevel: this.final.bevel, bevelSamples: this.final.bevelSamples,
       dispersionWavelengths: this.final.dispersionWavelengths, directLightCandidates: this.final.directLightCandidates,
       alphaBlendStrategy: this.final.alphaBlendStrategy, transmissiveOutputAlphaMin: this.final.transmissiveOutputAlphaMin,
@@ -2425,7 +2423,7 @@ export class WebEngine implements ViewerEngine {
     }
     const config: TemporalPreviewConfig = {
       resolutionScale: dimensions.scale, outputScale: dimensions.outputScale, samples: 1, bounces: s.previewBounces,
-      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
+      samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s),
     };
     const temporal = this.temporal ??= new TemporalPreview(this.engine, () => {
       this.displayed = this.temporal!.directPresentationRender;

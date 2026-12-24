@@ -106,19 +106,6 @@ It also uses the same preview bounces and handoff controls. Active
 DLSS Ray Reconstruction takes precedence when denoising is enabled. Disabling
 Denoise uses raw preview samples on both backends.
 
-### Radiance cache
-
-**Radiance cache** is on by default in the WebGPU and Native viewers. On WebGPU,
-the final viewport render can reuse the preview's cache for its first eight
-samples. Native uses the cache during progressive viewport rendering. With OIDN,
-the benefit is concentrated in the first few frames. Cached samples can brighten
-small regions at low sample counts. This fades as more full-path samples
-accumulate. Independent image exports trace full paths from the start.
-
-The viewer remembers your choice.
-See [reuse indirect lighting](progressive-rendering.md#reuse-indirect-lighting)
-for repeatability and the library's raw-render sample limit.
-
 ## MaterialX
 
 Import a `.mtlx` file with its textures, a ZIP containing them, or a folder.

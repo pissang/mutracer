@@ -332,19 +332,6 @@ impl Context {
         Ok(())
     }
 }
-#[cfg(test)]
-pub(crate) fn radiance_cache_buffer(handle: u64) -> Result<Option<wgpu::Buffer>> {
-    with_registry(|registry| {
-        let (current, _) = with_scene(registry, handle)?;
-        Ok(current.target.as_ref().and_then(|target| {
-            target
-                .radiance_cache
-                .as_ref()
-                .map(|cache| cache.buffer().clone())
-        }))
-    })
-}
-
 /// Before the scene of `owner` changes: drain the jobs of the targets linked to
 /// it and mark them stale until they are set again.
 fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
@@ -372,9 +359,6 @@ fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
             // must not reuse temporal history from the retired publication.
             history.invalidate(denoiser_inputs::ResetReason::TargetRebuilt);
         }
-    }
-    if let Some(scene) = registry.contexts[&owner].scene.as_ref() {
-        scene.radiance_caches.lock().unwrap().invalidate();
     }
     Ok(())
 }

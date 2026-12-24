@@ -22,7 +22,7 @@ it.each([true, false])('keeps GPU frame timing only while temporal preview can r
   const final = new Render(engine, {maxSamples: 1});
   const temporal = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
-    clamping: 0, caustics: undefined, radianceCache: false};
+    clamping: 0, caustics: undefined};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare');
   if (failed) prepare.mockRejectedValueOnce(new Error('GPU validation failed'));
   else prepare.mockResolvedValue(undefined);

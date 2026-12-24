@@ -75,10 +75,6 @@ export function RenderPanel() {
           <Scrub label="Final handoff samples" title="Minimum final-render samples before replacing the interactive preview"
             value={s.previewHandoffSamples} min={1} max={MAX_HANDOFF_SAMPLES} step={1} onChange={previewHandoffSamples => update({previewHandoffSamples})} />
         </>}
-        {(native || webgpu) && <Switch label="Radiance cache" checked={s.radianceCache}
-          onChange={(radianceCache) => update({radianceCache})}>
-          <span className="field-label">Radiance cache</span>
-        </Switch>}
       </Section>
 
       <Section title="Caustics" icon={<Sun size={14} />} actions={<Switch label="Caustics" checked={s.caustics} onChange={v=>update({caustics:v})}/> }>

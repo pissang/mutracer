@@ -108,7 +108,6 @@ export interface Settings {
   /** Target interactive preview frame time in milliseconds. Default 100. */
   previewFrameBudgetMs: number;
   previewBounces: number;
-  radianceCache: boolean;
 
   /** `-1` is the orbit camera; otherwise an index into the model's cameras. */
   cameraIndex: number;
@@ -191,7 +190,6 @@ export const DEFAULT_SETTINGS: Settings = {
   previewHandoffSamples: DEFAULT_HANDOFF_SAMPLES,
   previewFrameBudgetMs: DEFAULT_PREVIEW_FRAME_BUDGET_MS,
   previewBounces: 4,
-  radianceCache: true,
   cameraIndex: -1,
   projection: 'perspective',
   fov: 35,
@@ -366,7 +364,7 @@ const RENDER_FIELDS: (keyof Settings)[] = [
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
   'toneMapping', 'agxContrast',
-  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'previewHandoffSamples', 'previewFrameBudgetMs', 'previewBounces', 'radianceCache'
+  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'previewHandoffSamples', 'previewFrameBudgetMs', 'previewBounces'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -443,7 +441,6 @@ function validateSettings(settings: Settings): Settings {
     previewHandoffSamples: number('previewHandoffSamples', 1, MAX_HANDOFF_SAMPLES, true),
     previewFrameBudgetMs: number('previewFrameBudgetMs', ...PREVIEW_FRAME_BUDGET_RANGE, true),
     previewBounces: number('previewBounces', 1, MAX_PATH_EVENTS_WGPU, true),
-    radianceCache: typeof settings.radianceCache === 'boolean' ? settings.radianceCache : DEFAULT_SETTINGS.radianceCache,
     fStop: settings.fStop > 0 ? number('fStop', 0.5, 64) : 0,
     metersPerUnit: typeof settings.metersPerUnit === 'number' && settings.metersPerUnit > 0 && Number.isFinite(settings.metersPerUnit)
       ? settings.metersPerUnit : null,
@@ -526,7 +523,7 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
   agxContrast: 'AgX contrast',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', previewHandoffSamples: 'Final handoff samples', previewFrameBudgetMs: 'Preview frame budget', previewBounces: 'Preview bounces', radianceCache: 'Radiance cache',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', previewHandoffSamples: 'Final handoff samples', previewFrameBudgetMs: 'Preview frame budget', previewBounces: 'Preview bounces',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'

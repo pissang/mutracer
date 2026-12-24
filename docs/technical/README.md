@@ -25,7 +25,7 @@ limits. Usage stays in the [guides](../).
   measurement, traversal limits and rejected speedups.
 - [Path guiding findings](./path-guiding-findings.md): evaluated guides,
   ceiling measurement and why guiding was not adopted.
-- [Radiance cache](./radiance-cache.md): diffuse suffix reuse, recursive training and limits.
+- [Removed radiance cache](./radiance-cache.md): historical design and measurements.
 - [Conditional ReSTIR PT findings](./restir-pt-findings.md): suffix replay,
   geometric reconnection and why ordinary PT stayed the baseline.
 - [PBRT import mapping](./pbrt-import.md): coordinate, material, light and

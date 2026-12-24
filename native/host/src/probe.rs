@@ -227,10 +227,8 @@ impl Target {
             return None;
         }
         let copies = probe.checkpoint.get_or_init(|| {
-            let cache = self.radiance_cache.as_ref().filter(|c| !c.shared);
             self.sums()
                 .chain(self.caustics.iter().flat_map(|c| c.light_sums()))
-                .chain(cache.map(|c| c.buffer()))
                 .map(|original| {
                     let copy = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("Sampling checkpoint"),
@@ -305,13 +303,6 @@ impl Target {
         if let Some(probe) = &self.probe {
             encoder.clear_buffer(&probe.canary.flag, 0, None);
             probe.canary.retried.store(retry, Ordering::Relaxed);
-        }
-        // Rolling a shared table back could overwrite another render's training.
-        if retry
-            && let Some(cache) = self.cache_for_sample(self.samples)
-            && (cache.shared || saved.is_none())
-        {
-            encoder.clear_buffer(cache.buffer(), 0, None);
         }
         // The caustic passes already clear their light sums at sample zero.
         gpu.queue.submit([encoder.finish()]);

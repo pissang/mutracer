@@ -50,7 +50,6 @@ fn target(
             false,
             false,
             false,
-            false,
             None,
             request,
         )
@@ -355,9 +354,6 @@ fn compare_batches(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode:
     assert!(!eligible(&renderer, &options, true));
     options.pixel_list = true;
     assert!(!eligible(&renderer, &options, false));
-    options.pixel_list = false;
-    options.radiance_cache.samples = 1;
-    assert!(!eligible(&renderer, &options, false));
     assert!(prepare(wire::COMPACT, None).is_err());
     let mut normal = make(size, plain, None);
     assert!(normal.continuation.is_none());
@@ -434,7 +430,6 @@ fn incompatible_target_requests_keep_the_ordinary_variant() {
                             frame,
                             reflected,
                             center,
-                            false,
                             None,
                             mode,
                         )

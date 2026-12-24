@@ -732,7 +732,7 @@ picking and independent frame guides do not run this probe.
 Check the flag before crediting the batch. On observed queues, copy the
 committed sums at submission so a prepared batch cannot snapshot an unfinished
 one. Restore these sums and retry through normal sampling with the original
-frame records. Never roll back a shared cache across another render's writes.
+frame records.
 Run `a_missed_workgroup_retries_only_the_failed_batch_once` to exercise
 the normal and caustic paths with a temporarily hidden probe triangle.
 

@@ -52,7 +52,7 @@ typedef struct mt_scene_header_v4 {
 
 /* All values finite. Set has_* flags to 0 or 1 and zero the fields of disabled options.
  * Overlapping volumes add extinction. Fog attenuates
- * surface caustics and suspends the radiance cache. */
+ * surface caustics. */
 typedef struct mt_volume {
   float min[3], max[3]; /* Local bounds, min < max on each axis. */
   float color[3]; /* Single-scattering albedo in [0,1]. */
