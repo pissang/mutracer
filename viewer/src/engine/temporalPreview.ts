@@ -26,17 +26,15 @@ const COMPILE_RECHECK_MS = 500;
  */
 export type TemporalPreviewState = 'idle' | 'preparing' | 'ready' | 'running' | 'failed';
 
-/** A new canvas size, scale or cache use starts a new history. */
+/** History is sized by the canvas and tracing scale. */
 interface HistoryShot {
   width: number;
   height: number;
   resolutionScale: number;
-  radianceCache: boolean;
 }
 
 function sameShot(a: HistoryShot, b: HistoryShot) {
-  return a.width === b.width && a.height === b.height && a.resolutionScale === b.resolutionScale &&
-    a.radianceCache === b.radianceCache;
+  return a.width === b.width && a.height === b.height && a.resolutionScale === b.resolutionScale;
 }
 
 /**
@@ -76,11 +74,11 @@ export class TemporalPreview {
    */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
-    const {resolutionScale, radianceCache} = config;
-    const shot: HistoryShot = {width, height, resolutionScale, radianceCache};
+    const shot: HistoryShot = {width, height, resolutionScale: config.resolutionScale};
     if ((this.shot && sameShot(shot, this.shot)) || this.disposed) return;
     if (this.failedShot) {
-      if (sameShot(shot, this.failedShot)) return;
+      // Switching cache paths can recover from a failed trace pipeline.
+      if (sameShot(shot, this.failedShot) && config.radianceCache === this.render.radianceCache) return;
       this.failedShot = undefined;
     }
     if (this.current === 'running' || this.current === 'preparing') {
@@ -88,7 +86,9 @@ export class TemporalPreview {
       return;
     }
     if (!this.temporal) {
-      this.temporal = new TemporalDenoiser(this.engine, {type: 'oidn', model: async device => {
+      // The viewer signals scene and camera cuts explicitly. Keep OIDN history
+      // through edits, including each step of a light or mesh emission fade.
+      this.temporal = new TemporalDenoiser(this.engine, {type: 'oidn', historyInvalidation: 'manual', model: async device => {
         const {loadTemporalDenoiser} = await import('./oidn3Runtime');
         return loadTemporalDenoiser(WEIGHTS, {device, priority: 'throughput'});
       }});
@@ -98,7 +98,6 @@ export class TemporalPreview {
     this.compiled = '';
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
-    this.render.radianceCache = config.radianceCache;
     // Match the first step so preparation compiles the shaders it uses.
     this.apply(config);
     this.cutPending = false;
@@ -219,8 +218,7 @@ export class TemporalPreview {
 
   private apply(config: TemporalPreviewConfig) {
     const render = this.render;
-    // A bounce change starts a new history.
-    if (render.bounces !== config.bounces) this.cutPending = true;
+    render.radianceCache = config.radianceCache;
     render.bounces = config.bounces;
     render.samplingPattern = config.samplingPattern;
     render.clamping = config.clamping;
@@ -228,7 +226,7 @@ export class TemporalPreview {
   }
 
   private compileKey(config: TemporalPreviewConfig) {
-    return JSON.stringify([this.engine._inputs.scene, config.bounces, config.samplingPattern, config.caustics]);
+    return JSON.stringify([this.engine._inputs.scene, config.bounces, config.samplingPattern, config.caustics, config.radianceCache]);
   }
 
 }

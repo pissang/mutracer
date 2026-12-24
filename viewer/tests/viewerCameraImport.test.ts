@@ -193,9 +193,11 @@ describe('imported camera choice', () => {
     orbit.controls = controls;
     Object.assign(viewer, { engine: { display: { canvas: { height: 1 } } }, final: {}, preview: {}, focusQueryVersion: 0 });
     viewer.applyModelCamera(source.uuid);
+    const cut = vi.spyOn(orbit.host, 'cutTemporalPreview');
     // Exercise the real settings path that previously disabled scene-camera input.
     controls.enabled = false;
     orbit.applySettings(useViewer.getState().settings, { ...useViewer.getState().settings, cameraIndex: -1 });
+    expect(cut).toHaveBeenCalledOnce();
     expect(controls.enabled).toBe(true);
     controls.addEventListener('start', () => orbit.beginOrbit());
     source.updateWorldMatrix(true, false);
@@ -211,6 +213,7 @@ describe('imported camera choice', () => {
     });
     try { controls.dispatchEvent({ type: 'start' }); } finally { unsubscribe(); }
     const camera = orbit.activeCamera();
+    expect(cut).toHaveBeenCalledOnce();
     expect(useViewer.getState().settings).toMatchObject({ cameraIndex: -1, projection });
     expect(camera).not.toBe(source);
     expect(camera.position.distanceTo(position)).toBeLessThan(1e-8);

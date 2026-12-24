@@ -57,6 +57,11 @@ Preview bounces** to adjust the interactive path depth (default 4).
 Reconstruction supports up to 3× enlargement per axis, so the viewer can run
 below 15 FPS if the scene is still expensive at the minimum tracing resolution.
 
+The WebGPU preview keeps history through lighting, material and sampling edits.
+Fine details stay more stable, but sudden brightness changes can take several
+frames to catch up. Loading another scene, cutting to another camera or
+changing the tracing or output resolution starts fresh.
+
 OIDN 3 downloads about 1.8 MB of weights on first use. The regular preview
 takes over while weights load or if OIDN 3 cannot run, for example when GPU
 memory is insufficient. The Denoiser switch controls final rendering. Final
@@ -86,7 +91,7 @@ the benefit is concentrated in the first few frames. Cached samples can brighten
 small regions at low sample counts. This fades as more full-path samples
 accumulate. Independent image exports trace full paths from the start.
 
-The viewer remembers your choice. Changing it resets temporal preview history.
+The viewer remembers your choice.
 See [reuse indirect lighting](progressive-rendering.md#reuse-indirect-lighting)
 for repeatability and the library's raw-render sample limit.
 

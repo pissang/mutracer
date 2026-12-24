@@ -960,10 +960,7 @@ export class WebEngine implements ViewerEngine {
     r.aovs = this.preview.aovs = VIEWER_AOVS.filter(kind => kind === s.output);
     r.maxSamples = s.maxSamples; r.bounces = s.bounces; r.resolutionScale = renderResolutionScale(s, display.canvas.height);
     r.caustics = this.preview.caustics = causticOptions(s);
-    if (changed('radianceCache')) {
-      r.radianceCache = this.preview.radianceCache = s.radianceCache;
-      this.temporal?.reset();
-    }
+    if (changed('radianceCache')) r.radianceCache = this.preview.radianceCache = s.radianceCache;
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
     this.preview.bounces = this.host.isNative ? Math.min(2, s.bounces) : s.previewBounces;
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
@@ -1001,7 +998,8 @@ export class WebEngine implements ViewerEngine {
     const sketchControls = this.model?.sketch?.controls;
     if (sketchControls?.camera && changed('cameraIndex') && s.cameraIndex >= 0 && s.cameraIndex !== sketchControls.view)
       sketchControls.set(sketchControls.camera, s.cameraIndex);
-    if (prev && changed('cameraIndex')) this.cutTemporalPreview();
+    // Orbit takes over the authored pose without jumping to another view.
+    if (prev && changed('cameraIndex') && (s.cameraIndex >= 0 || this.host.isNative)) this.cutTemporalPreview();
     if (changed('cameraIndex') || changed('outputAspect')) this.needsResize = true;
     // A focus distance set elsewhere (the slider, fitting) ends a running pull.
     if (prev && changed('focusDistance') && !this.writingFocus) {

@@ -1,5 +1,5 @@
 import {afterEach, expect, it, vi} from 'vitest';
-import {Render} from '@meimu/mutracer';
+import {AmbientLight, Mesh, OpenPBRMaterial, Render, createPlaneGeometry} from '@meimu/mutracer';
 import {renderFixture} from '../../tests/helpers/renderPipeline';
 import {FrameTiming} from '../src/engine/frameTiming';
 import {oidnJitter} from '../../src/temporal/interactiveGuides';
@@ -48,7 +48,7 @@ it('keeps aligned trace sizes within the reconstruction range at either adaptive
   expect(oidn3TraceScale({width: 8, height: 20}, .5)).toBeUndefined();
 });
 
-it('presents reconstructed OIDN frames, resets history on a cut and reuses weights at a new scale', async () => {
+function previewFixture() {
   const {engine, targets} = renderFixture({backend: 'webgpu'});
   vi.stubGlobal('GPUBufferUsage', {STORAGE: 1, COPY_SRC: 2, UNIFORM: 4, COPY_DST: 8});
   vi.stubGlobal('GPUTextureUsage', {STORAGE_BINDING: 1, TEXTURE_BINDING: 2, COPY_SRC: 4, COPY_DST: 8});
@@ -75,6 +75,44 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     await callback({...this._temporalCaptureSize(), color, albedo: color, normal: color, flatBackground,
       records: {center: {} as GPUBuffer, accumulation: {} as GPUBuffer, samples: 1}});
   });
+  return {engine, targets, device, denoise, reset, prepareForImage, closeModel, copyBufferToTexture, color,
+    setFlatBackground(value: boolean) { flatBackground = value; }};
+}
+
+it('keeps OIDN history across light fades, mesh emission and background edits', async () => {
+  const {engine, reset, denoise} = previewFixture();
+  const light = new AmbientLight();
+  const material = new OpenPBRMaterial({emissionColor: [1, 1, 1]});
+  engine.scene = {meshes: [new Mesh(createPlaneGeometry(), material)], lights: [light]};
+  const preview = new TemporalPreview(engine);
+  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined, radianceCache: false};
+  async function frame() {
+    engine.update();
+    await preview.prepare(config);
+    await expect(preview.step(config)).resolves.toBe(true);
+  }
+  try {
+    await frame();
+    light.intensity = .5;
+    await frame();
+    material.emissionLuminance = 4;
+    await frame();
+    engine.scene.background = [.1, .2, .3, 1];
+    await frame();
+    expect(denoise).toHaveBeenCalledTimes(4);
+    expect(reset).not.toHaveBeenCalled();
+    preview.cut();
+    await frame();
+    expect(reset).toHaveBeenCalledOnce();
+  } finally {
+    preview.dispose();
+    engine.dispose();
+  }
+});
+
+it('presents reconstructed OIDN frames, resets history on a cut and reuses weights at a new scale', async () => {
+  const {engine, targets, device, denoise, reset, prepareForImage, closeModel, copyBufferToTexture, color, setFlatBackground} = previewFixture();
   const normalPreview = new Render(engine), final = new Render(engine);
   const timing = new FrameTiming(engine.display, normalPreview, final);
   const preview = new TemporalPreview(engine);
@@ -104,12 +142,12 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     expect(copyBufferToTexture).not.toHaveBeenCalled();
     expect(targets[0].setReconstructedHDR).toHaveBeenCalledWith(output);
 
-    flatBackground = true;
+    setFlatBackground(true);
     preview.cut();
     await expect(preview.step(config)).resolves.toBe(true);
     expect(reset).toHaveBeenCalledOnce();
     expect(denoise.mock.calls[1][0]).toMatchObject({color: {label: 'OIDN 3 color and coverage'}});
-    flatBackground = false;
+    setFlatBackground(false);
 
     denoise.mockImplementationOnce(async () => { engine.display.channel = 'depth'; });
     await expect(preview.step(config, undefined, () => engine.display.channel === 'final')).resolves.toBe(false);
@@ -129,7 +167,8 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     const sameSize = {...resized, radianceCache: true};
     const allocations = vi.mocked(device.createBuffer).mock.calls.length;
     await preview.prepare(sameSize);
-    expect(reset).toHaveBeenCalledTimes(3);
+    await expect(preview.step(sameSize)).resolves.toBe(true);
+    expect(reset).toHaveBeenCalledTimes(2);
     expect(device.createBuffer).toHaveBeenCalledTimes(allocations);
     expect(prepareForImage).toHaveBeenCalledTimes(2);
 

@@ -118,7 +118,7 @@ it.each(['none', 'cut', 'reset', 'dispose'] as const)('reports a failed frame un
   }
 });
 
-it('cuts history when the preview bounce count changes without rebuilding the sequence', async () => {
+it('keeps history when the preview bounce count changes and honors the next cut', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 3, samplingPattern: 'sobol',
@@ -134,9 +134,12 @@ it('cuts history when the preview bounce count changes without rebuilding the se
     const next = {...config, bounces: 4};
     expect(preview.prepare(next)).toBeUndefined();
     await preview.step(next);
-    expect(cut).toHaveBeenCalledOnce();
+    expect(cut).not.toHaveBeenCalled();
     expect(denoise.mock.calls[1][0].bounces).toBe(4);
-    expect(cut.mock.invocationCallOrder[0]).toBeLessThan(denoise.mock.invocationCallOrder[1]);
+    preview.cut();
+    await preview.step(next);
+    expect(cut).toHaveBeenCalledOnce();
+    expect(cut.mock.invocationCallOrder[0]).toBeLessThan(denoise.mock.invocationCallOrder[2]);
     expect(prepare).toHaveBeenCalledOnce();
   } finally {
     for (const spy of [prepare, denoise, cut]) spy.mockRestore();
@@ -177,23 +180,25 @@ it('keeps a second preview off the GPU while the previous presentation is queued
   }
 });
 
-it('restarts temporal history when the radiance cache is toggled', async () => {
+it('applies a radiance cache toggle on the next step without preparing a new history', async () => {
   const {engine} = renderFixture({backend: 'webgpu'});
   const preview = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined, radianceCache: true};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare').mockResolvedValue(undefined);
-  const dispose = vi.spyOn(TemporalDenoiser.prototype, 'dispose');
+  const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise').mockResolvedValue(preview.directPresentationRender as unknown as InteractiveTemporalFrame);
   try {
     await preview.prepare(config);
-    expect(prepare.mock.calls[0][0].radianceCache).toBe(true);
-    expect(preview.prepare(config)).toBeUndefined();
-    await preview.prepare({...config, radianceCache: false});
-    expect(prepare.mock.calls[1][0].radianceCache).toBe(false);
-    expect(dispose).not.toHaveBeenCalled();
+    expect(preview.directPresentationRender.radianceCache).toBe(true);
+    const next = {...config, radianceCache: false};
+    expect(preview.prepare(next)).toBeUndefined();
+    await preview.step(next);
+    expect(preview.directPresentationRender.radianceCache).toBe(false);
+    expect(prepare).toHaveBeenCalledOnce();
+    expect(denoise).toHaveBeenCalledOnce();
   } finally {
     prepare.mockRestore();
-    dispose.mockRestore();
+    denoise.mockRestore();
     preview.dispose();
     engine.dispose();
   }
