@@ -10,6 +10,7 @@ import WGPURayTracePass from '../../src/renderer/WGPURayTracePass';
 import {createPlaneGeometry, createSphereGeometry} from '../../src/main';
 import {SpotLight} from '../../src/main';
 import {installFakeGPU} from '../helpers/fakeGPU';
+import {loadMaterialGraphRuntime} from '../../src/renderer/materialGraph/lazy';
 import {setMaterialGraphPlanner} from '../../src/renderer/materialGraph/state';
 
 const macrotask = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -93,6 +94,8 @@ describe('shader variant liveness', () => {
     f.materials[1].graph = f.graphs[1];
     // Converges within the graph debounce, before the new structure installs.
     expect(loop.tick()).toBe('compiling');
+    // Module loading uses wall time, outside the simulated frame budget.
+    await loadMaterialGraphRuntime();
     expect(await run()).toBe('finished');
     expect(pass.graphs.active.key).toBe(pass.graphs.requested.key);
     expect(pass.graphs.active.key).not.toBe('');
