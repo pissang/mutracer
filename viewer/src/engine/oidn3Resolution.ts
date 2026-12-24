@@ -2,8 +2,6 @@ import {WEBGPU_RASTER_ALIGNMENT} from '../../../src/renderer/rasterWindow';
 
 type Extent = {width: number; height: number};
 
-const COPY_ROW_ALIGNMENT = 256;
-const RGBA32_BYTES = 16;
 const MAX_RECONSTRUCTION_RATIO = 3;
 
 export function oidn3TraceScale(viewport: Extent, cap: number) {
@@ -19,15 +17,12 @@ export function oidn3TraceScale(viewport: Extent, cap: number) {
   return {min: floor, max: Math.min(ceiling, Math.max(floor, cap))};
 }
 
-export function oidn3OutputLayout(input: Extent, viewport: Extent, limits: Pick<GPUSupportedLimits,
-  'maxTextureDimension2D' | 'maxBufferSize' | 'maxStorageBufferBindingSize'>) {
+export function oidn3OutputSize(input: Extent, viewport: Extent, limits: Pick<GPUSupportedLimits, 'maxTextureDimension2D'>) {
   const {width, height} = viewport;
   if (width < input.width || height < input.height || width > input.width * MAX_RECONSTRUCTION_RATIO ||
       height > input.height * MAX_RECONSTRUCTION_RATIO) throw new Error('Viewport reconstruction requires a ratio between 1× and 3×.');
-  const rowStride = Math.ceil(width * RGBA32_BYTES / COPY_ROW_ALIGNMENT) * COPY_ROW_ALIGNMENT;
-  const bytes = rowStride * height;
-  if (Math.max(width, height) > limits.maxTextureDimension2D || bytes > Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize)) {
+  if (Math.max(width, height) > limits.maxTextureDimension2D) {
     throw new Error('OIDN 3 reconstruction at viewport size exceeds WebGPU limits.');
   }
-  return {width, height, rowStride, bytes};
+  return {width, height};
 }

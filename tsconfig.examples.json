@@ -7,6 +7,8 @@
     "noEmit": true,
     "baseUrl": ".",
     "paths": {
+      // The two OIDN packages report the same name/version. Resolve the viewport package's public declarations separately.
+      "oidn-viewport": ["node_modules/oidn-viewport/lib/main.d.ts"],
       "@meimu/mutracer": ["src/main.ts"],
       "@meimu/mutracer/materialx": ["src/materialx.ts"],
       "@meimu/mutracer/three": ["src/three.ts"],

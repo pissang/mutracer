@@ -10,6 +10,8 @@
     "lib": ["ESNext", "DOM", "DOM.Iterable"],
     "baseUrl": "..",
     "paths": {
+      // The two OIDN packages report the same name/version. Resolve the viewport package's public declarations separately.
+      "oidn-viewport": ["node_modules/oidn-viewport/lib/main.d.ts"],
       "#viewer-engine": ["viewer/src/engine/createEngine.ts"],
       "@meimu/mutracer": ["src/main.ts"],
       "@meimu/mutracer/materialx": ["src/materialx.ts"],

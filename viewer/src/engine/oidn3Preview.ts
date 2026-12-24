@@ -1,8 +1,8 @@
 import type {Render} from '@meimu/mutracer';
-import type {TemporalViewportDenoiser, ViewportSequence} from './oidn3Runtime';
+import type {TemporalDenoiser} from './oidn3Runtime';
 import {aovResolveRecordTypes} from '../../../src/renderer/wgsl/aovResolve.wgsl';
 import {invalidateTemporalHistory, type PreviousTemporalFrame} from '../../../src/temporal/invalidation';
-import {oidn3OutputLayout} from './oidn3Resolution';
+import {oidn3OutputSize} from './oidn3Resolution';
 
 const WEIGHTS = 'https://media.githubusercontent.com/media/RenderKit/oidn-weights/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza';
 const GUIDE_GROUP_SIZE = 8;
@@ -70,8 +70,8 @@ export function oidnJitter(current: Jitter, previous?: Jitter) {
 
 export class Oidn3Preview {
   private detach?: () => void;
-  private model?: TemporalViewportDenoiser;
-  private frame?: {sequence: ViewportSequence; output: GPUBuffer; texture: GPUTexture; layout: ReturnType<typeof oidn3OutputLayout>};
+  private model?: TemporalDenoiser;
+  private output?: GPUTexture;
   private coveredColor?: GPUTexture;
   private pipeline?: GPUComputePipeline;
   private buffers: GPUBuffer[] = [];
@@ -88,71 +88,58 @@ export class Oidn3Preview {
   async prepare(render: Render) {
     const device = render.engine.device;
     if (!device) throw new Error('OIDN 3 Temporal requires WebGPU.');
-    this.releaseResources();
-    if (this.model?.device !== device) {
+    this.previous = undefined;
+    if (this.model && this.model.getDevice() !== device) {
+      this.releaseResources();
       this.model?.dispose();
       this.model = undefined;
       this.pipeline = undefined;
+    } else {
+      // A new preview shot can keep the same input and output dimensions.
+      this.model?.reset();
     }
     const input = render._temporalCaptureSize();
     const {width, height} = input;
-    const layout = oidn3OutputLayout(input, render.engine.display.canvas, device.limits);
-    this.model ??= await this.load(device);
+    const outputSize = oidn3OutputSize(input, render.engine.display.canvas, device.limits);
+    if (!this.model) {
+      const {loadTemporalDenoiser} = await import('./oidn3Runtime');
+      this.model = await loadTemporalDenoiser(WEIGHTS, {device, priority: 'throughput'});
+    }
     this.pipeline ??= await device.createComputePipelineAsync({
       label: 'MuTracer OIDN 3 guides', layout: 'auto',
       compute: {module: device.createShaderModule({code: guides}), entryPoint: 'main'}
     });
     await checkedGPU(device, () => {
-      for (const [name, channels] of VIEWPORT_IMAGES) {
-        this.buffers.push(device.createBuffer({label: `OIDN 3 ${name}`, size: width * height * channels * 4,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC}));
+      if (this.coveredColor?.width !== width || this.coveredColor.height !== height) {
+        this.releaseGuides();
+        for (const [name, channels] of VIEWPORT_IMAGES) {
+          this.buffers.push(device.createBuffer({label: `OIDN 3 ${name}`, size: width * height * channels * 4,
+            usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC}));
+        }
+        this.buffers.push(device.createBuffer({size: 24, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST}));
+        this.coveredColor = device.createTexture({label: 'OIDN 3 color and coverage', size: input, format: 'rgba32float',
+          usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING});
       }
-      this.buffers.push(device.createBuffer({size: 24, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST}));
-      this.coveredColor = device.createTexture({label: 'OIDN 3 color and coverage', size: input, format: 'rgba32float',
-        usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING});
+      if (this.output?.width !== outputSize.width || this.output.height !== outputSize.height) {
+        this.output?.destroy();
+        this.output = device.createTexture({label: 'OIDN 3 reconstruction', size: outputSize, format: 'rgba32float',
+          usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING});
+      }
     });
-    await this.prepareOutput(input, layout);
-  }
-
-  private async prepareOutput(input: {width: number; height: number}, layout: ReturnType<typeof oidn3OutputLayout>) {
-    const model = this.model!;
-    const device = model.device;
-    const sequence = await model.createSequence({inputSize: [input.width, input.height],
-      outputSize: [layout.width, layout.height], pixels: {color: {channels: 4}, output: {channels: 4, rowStride: layout.rowStride}}});
-    let output: GPUBuffer | undefined, texture: GPUTexture | undefined;
-    try {
-      await checkedGPU(device, () => {
-        output = device.createBuffer({label: 'OIDN 3 output', size: layout.bytes,
-          usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
-        texture = device.createTexture({label: 'OIDN 3 reconstruction', size: layout, format: 'rgba32float',
-          usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING});
-      });
-      this.frame = {sequence, output: output!, texture: texture!, layout};
-    } catch (error) {
-      texture?.destroy(); output?.destroy(); sequence.dispose();
-      throw error;
-    }
-  }
-
-  private async load(device: GPUDevice) {
-    const {loadViewportDenoiser} = await import('./oidn3Runtime');
-    if (typeof loadViewportDenoiser !== 'function') throw new Error('OIDN 3 Temporal requires the oidn-webgpu viewport API.');
-    const model = await loadViewportDenoiser(WEIGHTS, {device, priority: 'throughput'});
-    if (model.kind === 'temporal') return model;
-    model.dispose();
-    throw new Error('Expected OIDN 3 Temporal weights.');
+    await this.model.prepareForImage(width, height, {upscale: outputSize});
   }
 
   cut() {
     this.previous = undefined;
-    this.frame?.sequence.reset();
+    this.model?.reset();
   }
 
   async denoise(render: Render) {
     const device = render.engine.device;
-    const pipeline = this.pipeline, coveredColor = this.coveredColor, prepared = this.frame;
-    if (!device || !prepared || !pipeline || !coveredColor) throw new Error('OIDN 3 preview is not prepared.');
-    const {sequence, layout, output, texture} = prepared;
+    const {model, pipeline, coveredColor, output} = this;
+    if (!device || !model || model.getDevice() !== device || !pipeline || !coveredColor || !output) {
+      throw new Error('OIDN 3 preview is not prepared.');
+    }
     const [diffuseAlbedo, specularAlbedo, normal, roughness, depth, motion, params] = this.buffers;
     const metadata = render._temporalMetadata;
     const {cut, next} = invalidateTemporalHistory(this.previous?.frame, {...metadata, jittered: !!metadata.jitter},
@@ -183,40 +170,40 @@ export class Oidn3Preview {
         pass.end();
         device.queue.submit([encoder.finish()]);
       });
-      await sequence.run({jitter, images: {
-        color: {texture: flatBackground ? coveredColor : color}, diffuseAlbedo: {buffer: diffuseAlbedo}, specularAlbedo: {buffer: specularAlbedo},
-        normal: {buffer: normal}, roughness: {buffer: roughness}, depth: {buffer: depth},
-        motion: {buffer: motion}, output: {buffer: output}
-      }});
+      const guide = (data: GPUBuffer, channels: number) => ({data, width, height, channels, format: 'float32' as const});
+      await model.denoise({
+        color: flatBackground ? coveredColor : color,
+        diffuseAlbedo: guide(diffuseAlbedo, 3), specularAlbedo: guide(specularAlbedo, 3),
+        normal: guide(normal, 3), roughness: guide(roughness, 1), depth: guide(depth, 1),
+        motion: guide(motion, 3)
+      }, {jitter, output});
     }, undefined, true);
     this.previous = {jitter, frame: next};
     return () => {
       // Color controls can change during inference. Apply them before installing the filtered HDR.
       render.engine.display._configure(render);
-      const encoder = device.createCommandEncoder({label: 'OIDN 3 presentation'});
-      encoder.copyBufferToTexture({buffer: output, bytesPerRow: layout.rowStride}, {texture}, layout);
-      device.queue.submit([encoder.finish()]);
-      render._output!.setReconstructedHDR!(texture);
+      render._output!.setReconstructedHDR!(output);
       return render;
     };
   }
 
   dispose() {
     this.detach?.();
+    this.detach = undefined;
+    this.previous = undefined;
     this.releaseResources();
     this.model?.dispose();
-  }
-
-  private releaseFrame() {
-    this.previous = undefined;
-    this.frame?.sequence.dispose();
-    this.frame?.output.destroy();
-    this.frame?.texture?.destroy();
-    this.frame = undefined;
+    this.model = undefined;
+    this.pipeline = undefined;
   }
 
   private releaseResources() {
-    this.releaseFrame();
+    this.output?.destroy();
+    this.output = undefined;
+    this.releaseGuides();
+  }
+
+  private releaseGuides() {
     this.coveredColor?.destroy();
     this.coveredColor = undefined;
     for (const buffer of this.buffers) buffer.destroy();

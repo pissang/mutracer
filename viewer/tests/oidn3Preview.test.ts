@@ -3,12 +3,12 @@ import {Render} from '@meimu/mutracer';
 import {renderFixture} from '../../tests/helpers/renderPipeline';
 import {FrameTiming} from '../src/engine/frameTiming';
 import {oidnJitter} from '../src/engine/oidn3Preview';
-import {loadViewportDenoiser} from '../src/engine/oidn3Runtime';
-import {oidn3OutputLayout, oidn3TraceScale} from '../src/engine/oidn3Resolution';
+import {loadTemporalDenoiser, type TemporalDenoiser} from '../src/engine/oidn3Runtime';
+import {oidn3OutputSize, oidn3TraceScale} from '../src/engine/oidn3Resolution';
 import {WEBGPU_RASTER_ALIGNMENT} from '../../src/renderer/rasterWindow';
 import {TemporalPreview, type TemporalPreviewConfig} from '../src/engine/temporalPreview';
 
-vi.mock('../src/engine/oidn3Runtime', () => ({loadViewportDenoiser: vi.fn()}));
+vi.mock('../src/engine/oidn3Runtime', () => ({loadTemporalDenoiser: vi.fn()}));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('removes the projected raster shift from backward motion and passes the image shift to OIDN', () => {
@@ -25,9 +25,9 @@ const limits = {maxTextureDimension2D: 8192, maxStorageBufferBindingSize: 128 * 
 
 it('allocates the exact viewport size or rejects unsupported extents', () => {
   const input = {width: 320, height: 192}, viewport = {width: 613, height: 380};
-  expect(oidn3OutputLayout(input, viewport, limits)).toMatchObject({...viewport, rowStride: 9984});
-  expect(() => oidn3OutputLayout(input, {width: 961, height: 380}, limits)).toThrow(/3×/);
-  expect(() => oidn3OutputLayout(input, viewport, {...limits, maxStorageBufferBindingSize: 2_000_000})).toThrow(/WebGPU limits/);
+  expect(oidn3OutputSize(input, viewport, limits)).toEqual(viewport);
+  expect(() => oidn3OutputSize(input, {width: 961, height: 380}, limits)).toThrow(/3×/);
+  expect(() => oidn3OutputSize(input, viewport, {maxTextureDimension2D: 600})).toThrow(/WebGPU limits/);
 });
 
 it('keeps aligned trace sizes within the reconstruction range at either adaptive bound', () => {
@@ -37,7 +37,7 @@ it('keeps aligned trace sizes within the reconstruction range at either adaptive
       const range = oidn3TraceScale(viewport, cap)!;
       for (const scale of [range.min, range.max]) {
         const input = {width: align(viewport.width * scale), height: align(viewport.height * scale)};
-        expect(oidn3OutputLayout(input, viewport, limits)).toMatchObject(viewport);
+        expect(oidn3OutputSize(input, viewport, limits)).toMatchObject(viewport);
       }
     }
   }
@@ -60,14 +60,15 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     queue: {...engine.device!.queue, writeBuffer: vi.fn(), submit: vi.fn()},
   } as unknown as GPUDevice;
   vi.spyOn(engine, 'device', 'get').mockReturnValue(device);
-  const run = vi.fn(async () => {}), reset = vi.fn(), dispose = vi.fn();
-  const createSequence = vi.fn(async () => ({run, reset, dispose}));
+  const denoise = vi.fn(async (_images: unknown, _options: {output: GPUTexture}) => {});
+  const reset = vi.fn(), prepareForImage = vi.fn(async () => {});
   const closeModel = vi.fn();
-  vi.mocked(loadViewportDenoiser).mockResolvedValue({kind: 'temporal', device, createSequence, dispose: closeModel});
+  vi.mocked(loadTemporalDenoiser).mockResolvedValue({getDevice: () => device, denoise, reset, prepareForImage, dispose: closeModel} as unknown as TemporalDenoiser);
   const color = {createView: vi.fn()} as unknown as GPUTexture;
+  let flatBackground = false;
   vi.spyOn(Render.prototype, '_captureTemporal').mockImplementation(async function(this: Render, callback, _sequence, useRecords) {
     expect(useRecords).toBe(true);
-    await callback({...this._temporalCaptureSize(), color, albedo: color, normal: color,
+    await callback({...this._temporalCaptureSize(), color, albedo: color, normal: color, flatBackground,
       records: {center: {} as GPUBuffer, accumulation: {} as GPUBuffer, samples: 1}});
   });
   const normalPreview = new Render(engine), final = new Render(engine);
@@ -77,24 +78,36 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
     clamping: 0, caustics: undefined, radianceCache: false};
   try {
     await preview.prepare(config);
+    expect(prepareForImage).toHaveBeenNthCalledWith(1, 400, 304, {upscale: {width: 800, height: 600}});
+    expect(denoise).not.toHaveBeenCalled();
     timing.beginTemporal(preview.directPresentationRender);
     await expect(preview.step(config)).resolves.toBe(true);
     expect(timing.timing.source).toBe('temporal');
-    expect(createSequence).toHaveBeenNthCalledWith(1, {inputSize: [400, 304], outputSize: [800, 600],
-      pixels: {color: {channels: 4}, output: {channels: 4, rowStride: 12800}}});
-    expect(run).toHaveBeenCalledWith(expect.objectContaining({images: expect.objectContaining({
-      color: {texture: color}, depth: {buffer: expect.objectContaining({label: 'OIDN 3 depth'})},
-      motion: {buffer: expect.objectContaining({label: 'OIDN 3 motion'})},
-    })}));
-    expect(copyBufferToTexture).toHaveBeenCalledWith(expect.objectContaining({bytesPerRow: 12800}),
-      {texture: expect.objectContaining({label: 'OIDN 3 reconstruction'})}, expect.objectContaining({width: 800, height: 600}));
-    expect(targets[0].setReconstructedHDR).toHaveBeenCalledOnce();
+    const output = denoise.mock.calls[0][1].output;
+    const input = {width: 400, height: 304, format: 'float32'};
+    expect(denoise).toHaveBeenCalledWith({
+      color,
+      diffuseAlbedo: {...input, channels: 3, data: expect.objectContaining({label: 'OIDN 3 diffuse albedo'})},
+      specularAlbedo: {...input, channels: 3, data: expect.objectContaining({label: 'OIDN 3 specular albedo'})},
+      normal: {...input, channels: 3, data: expect.objectContaining({label: 'OIDN 3 normal'})},
+      roughness: {...input, channels: 1, data: expect.objectContaining({label: 'OIDN 3 roughness'})},
+      depth: {...input, channels: 1, data: expect.objectContaining({label: 'OIDN 3 depth'})},
+      motion: {...input, channels: 3, data: expect.objectContaining({label: 'OIDN 3 motion'})}
+    }, {jitter: expect.any(Array), output});
+    expect(output).toMatchObject({label: 'OIDN 3 reconstruction', width: 800, height: 600});
+    expect(device.createTexture).toHaveBeenCalledWith(expect.objectContaining({label: 'OIDN 3 reconstruction',
+      format: 'rgba32float', usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING}));
+    expect(copyBufferToTexture).not.toHaveBeenCalled();
+    expect(targets[0].setReconstructedHDR).toHaveBeenCalledWith(output);
 
+    flatBackground = true;
     preview.cut();
     await expect(preview.step(config)).resolves.toBe(true);
     expect(reset).toHaveBeenCalledOnce();
+    expect(denoise.mock.calls[1][0]).toMatchObject({color: {label: 'OIDN 3 color and coverage'}});
+    flatBackground = false;
 
-    run.mockImplementationOnce(async () => { engine.display.channel = 'depth'; });
+    denoise.mockImplementationOnce(async () => { engine.display.channel = 'depth'; });
     await expect(preview.step(config, undefined, () => engine.display.channel === 'final')).resolves.toBe(false);
     expect(targets[0].setReconstructedHDR).toHaveBeenCalledTimes(2);
     expect(preview.state).toBe('ready');
@@ -102,19 +115,28 @@ it('presents reconstructed OIDN frames, resets history on a cut and reuses weigh
 
     const resized = {...config, resolutionScale: .35};
     await preview.prepare(resized);
-    expect(dispose).toHaveBeenCalledOnce();
-    expect(loadViewportDenoiser).toHaveBeenCalledOnce();
-    expect(createSequence).toHaveBeenCalledTimes(2);
-    expect(createSequence).toHaveBeenNthCalledWith(2, expect.objectContaining({inputSize: [288, 224], outputSize: [800, 600]}));
+    expect(reset).toHaveBeenCalledTimes(2);
+    expect(loadTemporalDenoiser).toHaveBeenCalledOnce();
+    expect(prepareForImage).toHaveBeenNthCalledWith(2, 288, 224, {upscale: {width: 800, height: 600}});
     await expect(preview.step(resized)).resolves.toBe(true);
+    expect(denoise.mock.lastCall![1].output).toBe(output);
+    expect(output.destroy).not.toHaveBeenCalled();
+
+    const sameSize = {...resized, radianceCache: true};
+    const allocations = vi.mocked(device.createBuffer).mock.calls.length;
+    await preview.prepare(sameSize);
+    expect(reset).toHaveBeenCalledTimes(3);
+    expect(device.createBuffer).toHaveBeenCalledTimes(allocations);
+    expect(prepareForImage).toHaveBeenNthCalledWith(3, 288, 224, {upscale: {width: 800, height: 600}});
 
     engine.display.setSize(901, 601);
-    createSequence.mockRejectedValueOnce(new Error('Output exceeds the model workspace budget'));
-    await expect(preview.prepare(resized)).rejects.toThrow('Output exceeds the model workspace budget');
-    expect(createSequence).toHaveBeenCalledTimes(3);
-    expect(createSequence).toHaveBeenNthCalledWith(3, expect.objectContaining({outputSize: [901, 601]}));
+    prepareForImage.mockRejectedValueOnce(new Error('Output exceeds the model workspace budget'));
+    await expect(preview.prepare(sameSize)).rejects.toThrow('Output exceeds the model workspace budget');
+    expect(prepareForImage).toHaveBeenCalledTimes(4);
+    expect(prepareForImage.mock.lastCall).toEqual([320, 224, {upscale: {width: 901, height: 601}}]);
+    expect(output.destroy).toHaveBeenCalledOnce();
     expect(preview.state).toBe('failed');
-    expect(preview.prepare(resized)).toBeUndefined();
+    expect(preview.prepare(sameSize)).toBeUndefined();
     expect(closeModel).toHaveBeenCalledOnce();
   } finally {
     preview.dispose();
