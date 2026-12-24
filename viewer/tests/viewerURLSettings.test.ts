@@ -114,6 +114,10 @@ describe('viewer URL settings', () => {
   it('reads temporal preview independently of the removed denoiser selector', () => {
     expect(readURLSettings('?temporalPreview=1&temporalDenoiser=atrous', ''))
       .toEqual({ temporalPreview: true });
+    expect(readURLSettings('?displayUpscale=true&previewHandoffSamples=8&previewBounces=6', ''))
+      .toEqual({ previewHandoffSamples: 8, previewBounces: 6 });
+    expect(readURLSettings('?previewHandoffSamples=4.5', '#previewHandoffSamples=1'))
+      .toEqual({ previewHandoffSamples: 1 });
     expect(readURLSettings('?temporalDenoiser=jnlm', '')).toEqual({});
   });
 

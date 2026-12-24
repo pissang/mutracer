@@ -5,7 +5,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LoadedModel } from '../src/engine/loadModel';
 import {readURLSettings} from '../src/urlSettings';
 import type { CachedModel } from '../src/engine/modelCache';
-import type { Render } from '@meimu/mutracer';
 
 vi.hoisted(() => {
   vi.stubGlobal('location', { href: 'https://viewer.example.com/', search: '', hash: '', pathname: '/' });
@@ -508,35 +507,5 @@ describe('initial link and preset precedence',()=>{
   const replacement=model(0);replacement.lighting=data.lighting;
   await viewer.loadModel(replacement);
   expect(useViewer.getState().settings).toMatchObject({lighting:'environment',envId:'model',envIntensity:1,envRotation:0});
- });
-});
-
-describe('display upscale policy',()=>{
- it.each(['webgpu'])('enables display AOVs only for reduced beauty on %s',backend=>{
-  const remove=vi.fn(), add=vi.fn(()=>remove),dispose=vi.fn();
-  const viewer=Object.assign(Object.create(WebEngine.prototype),{
-   engine:{backend,display:{addPostProcess:add}},final:{resolutionScale:.5},
-   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose})
-  });
-  viewer.configureUpscale();
-  expect(viewer.final.aovs).toEqual(backend==='webgpu'?['depth','diffuseColor','specularColor']:[]);
-  expect(add).toHaveBeenCalledTimes(backend==='webgpu'?1:0);
-  viewer.settings.displayUpscale=false;viewer.configureUpscale();
-  expect(viewer.final.aovs).toEqual([]);expect(dispose).toHaveBeenCalled();
-  if(backend==='webgpu')expect(remove).toHaveBeenCalledOnce();
- });
- it('keeps the pass for a reduced preview but traces no detail AOVs for a full-resolution final',()=>{
-  const add=vi.fn(()=>vi.fn());
-  const reconstructed={};
-  const viewer=Object.assign(Object.create(WebEngine.prototype),{
-   engine:{backend:'webgpu',display:{addPostProcess:add}},final:{resolutionScale:1},
-   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose:vi.fn()}),
-   temporal:{directPresentationRender:reconstructed}
-  });
-  viewer.configureUpscale();
-  expect(add).toHaveBeenCalledOnce();expect(viewer.final.aovs).toEqual([]);expect(viewer.final.aovResolution).toBe('render');
-  const { _appliesTo } = vi.mocked(viewer.engine.display.addPostProcess).mock.calls[0][1]!;
-  expect(_appliesTo?.(reconstructed as Render)).toBe(false);
-  expect(_appliesTo?.(viewer.final)).toBe(true);
  });
 });

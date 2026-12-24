@@ -18,6 +18,7 @@ import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.
 import type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
 import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
 import { nextPreviewScale } from './renderer/util.js';
+import {nextProgressiveDenoiseTarget} from './renderer/progressiveScheduler.js';
 import {scheduleFrame} from './util/frame.js';
 import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
 
@@ -302,6 +303,9 @@ export default class Render {
   private _denoisePending?: Promise<void>;
   private _denoisedSamples = 0;
   private _lastDenoiseTime = 0;
+  private _progressiveDenoiseMinSamples = 1;
+  /** @internal Minimum progressive filter samples while an integration holds a preview. */
+  _setProgressiveDenoiseMinSamples(samples: number) { this._progressiveDenoiseMinSamples = samples; }
   private _warnedDenoisedReadback = false;
   /** @internal */ readonly _engine: Engine;
 
@@ -792,13 +796,8 @@ export default class Render {
     if (!this._filter) return this.maxSamples;
     if (this._schedule() === 'every-sample') return Math.min(this.maxSamples, this.samples + 1);
     if (this._schedule() === 'converged') return this.maxSamples;
-    if (this._denoisedSamples === 0) return 1;
-    const sinceUpdate = performance.now() - this._lastDenoiseTime;
-    if (sinceUpdate >= 10000) return Math.min(this.maxSamples, this.samples + 1);
-    // Batched sampling doubles the count within a few frames. Without a floor,
-    // most filtering would go to images replaced almost at once.
-    if (sinceUpdate < 500) return this.maxSamples;
-    return Math.min(this.maxSamples, Math.max(4, this._denoisedSamples * 2));
+    return nextProgressiveDenoiseTarget(this.samples, this.maxSamples, this._denoisedSamples,
+      performance.now() - this._lastDenoiseTime, this._progressiveDenoiseMinSamples);
   }
   /** Reloads a filter dropped by device recovery; failures report through engine errors. */
   private _reloadDenoiser() { void this._refreshDenoiser()?.catch(error => this._engine._notifyError(error)); }

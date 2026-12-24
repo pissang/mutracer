@@ -1,9 +1,10 @@
+import {MAX_HANDOFF_SAMPLES} from '../../engine/temporalHandoff';
 import { AGX_CONTRAST_RANGE, toneMappingOptions } from '../../toneMapping';
 import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
 import { MAX_PATH_EVENTS_WGPU } from '../../../../src/renderer/pathLimits';
 import type { OIDNModel } from '@meimu/mutracer';
-import { DEFAULT_SETTINGS, OIDN3_PREVIEW_AVAILABLE, setSettings, useViewer, type Settings } from '../../store';
+import { DEFAULT_SETTINGS, setSettings, useViewer, type Settings } from '../../store';
 import { ResolutionSelect } from '../ResolutionSelect';
 import { Field, Hint, Scrub, Section, Segmented, Select, Switch } from '../ui/controls';
 
@@ -64,19 +65,23 @@ export function RenderPanel() {
       </Section>
 
       <Section title="Viewport" icon={<Monitor size={14} />}>
-        <Switch label="Interactive preview" checked={s.previewEnabled} onChange={(v) => update({ previewEnabled: v })}>
-          <span className="field-label">Interactive preview</span>
-        </Switch>
-        {s.previewEnabled && <>
-          <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => update({ previewMaxResolutionScale: v })} />
-          {(native || (webgpu && OIDN3_PREVIEW_AVAILABLE)) && <Switch label="Temporal preview" checked={s.temporalPreview}
-            disabled={!native && (!s.denoise || !s.denoiseWhileConverging)} onChange={(v) => update({ temporalPreview: v })}>
-            <span className="field-label">Temporal preview</span>
-          </Switch>}
+        {native && <>
+          <Switch label="Interactive preview" checked={s.previewEnabled} onChange={(v) => update({ previewEnabled: v })}>
+            <span className="field-label">Interactive preview</span>
+          </Switch>
+          {s.previewEnabled && <>
+            <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => update({ previewMaxResolutionScale: v })} />
+            <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
+              <span className="field-label">Temporal preview</span>
+            </Switch>
+          </>}
         </>}
-        <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
-          <span className="field-label">Display upscale</span>
-        </Switch>
+        {webgpu && <>
+          <Scrub label="Preview bounces" title="Path bounces during interactive preview"
+            value={s.previewBounces} min={1} max={MAX_PATH_EVENTS_WGPU} step={1} onChange={previewBounces => update({previewBounces})} />
+          <Scrub label="Final handoff samples" title="Minimum final-render samples before replacing the interactive preview"
+            value={s.previewHandoffSamples} min={1} max={MAX_HANDOFF_SAMPLES} step={1} onChange={previewHandoffSamples => update({previewHandoffSamples})} />
+        </>}
         {(native || webgpu) && <Switch label="Radiance cache" checked={s.radianceCache}
           onChange={(radianceCache) => update({radianceCache})}>
           <span className="field-label">Radiance cache</span>

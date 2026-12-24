@@ -39,7 +39,8 @@ describe('viewer engine boundary', () => {
     expect(viewer.previewResolution).toEqual({width: 200, height: 300, scale: 0.25});
     expect(adapter({...fields, temporalActive: true}).previewResolution).toEqual({width: 320, height: 480, scale: 0.4});
     fields.settings.previewEnabled = false;
-    expect(viewer.previewResolution).toBeUndefined();
+    expect(viewer.previewResolution).toEqual({width: 200, height: 300, scale: 0.25});
+    expect(adapter({...fields, benchmark: true}).previewResolution).toBeUndefined();
   });
   it('publishes progress and stats changes, then unsubscribes', () => {
     const viewer = adapter({}), progress = vi.fn(), stats = vi.fn();

@@ -8,147 +8,73 @@ function frames(resolution: TemporalPreviewResolution, ...times: number[]) {
   }
 }
 
-it('requires consecutive over-budget frames and caps downshifts per interaction', () => {
-  const resolution = new TemporalPreviewResolution();
-  resolution.setMoving(true);
-  frames(resolution, 110, 110, 110, 100, 110, 110, 110);
-  expect(resolution.scale).toBe(.5);
-  frames(resolution, 110);
-  expect(resolution.scale).toBe(.35);
-  frames(resolution, 110, 110, 110, 110);
-  expect(resolution.scale).toBe(.25);
-  frames(resolution, ...Array(8).fill(110));
-  expect(resolution.scale).toBe(.25);
-
-  resolution.setMoving(false);
-  resolution.setMoving(true);
-  expect(resolution.scale).toBe(.25);
-  frames(resolution, 110, 110, 110, 110);
-  expect(resolution.scale).toBe(.18);
-  frames(resolution, ...Array(8).fill(110));
-  expect(resolution.scale).toBe(.125);
-
-  resolution.setMoving(false);
-  resolution.setMoving(true);
-  frames(resolution, ...Array(8).fill(110));
-  expect(resolution.scale).toBe(.125);
-});
-
-it('moves frames far over budget straight to the tier predicted to fit', () => {
-  const resolution = new TemporalPreviewResolution();
-  resolution.setMaxScale(1);
-  resolution.setMoving(true);
-  frames(resolution, 190);
-  expect(resolution.scale).toBe(1);
-  frames(resolution, 156);
-  expect(resolution.scale).toBe(.5);
-
-  const slow = new TemporalPreviewResolution();
-  slow.setMaxScale(1);
-  slow.setMoving(true);
-  frames(slow, 440, 440);
-  expect(slow.scale).toBe(.35);
-  frames(slow, 130);
-  expect(slow.scale).toBe(.35);
-});
-
-it('keeps fixed output work in the prediction and stays above the reconstruction floor', () => {
+it('targets 15 fps and continuously lowers expensive previews to the floor', () => {
   const resolution = new TemporalPreviewResolution();
   resolution.setMaxScale(1, 1 / 3);
   resolution.setMoving(true);
-  for (let frame = 0; frame < 2; frame++) {
-    resolution.record(155, 90);
-    resolution.setMoving(true);
-  }
-  expect(resolution.scale).toBe(.35);
-  frames(resolution, 155, 155, 140, 140);
+  frames(resolution, 80, 80);
+  expect(resolution.scale).toBe(1);
+  frames(resolution, 80);
+  expect(resolution.scale).toBe(.85);
+  frames(resolution, ...Array(30).fill(80));
   expect(resolution.scale).toBe(1 / 3);
 });
 
-it('starts at the tier estimated from the first final-render sample for each cap', () => {
+it('moves far over-budget frames straight to an estimated fitting tier', () => {
   const resolution = new TemporalPreviewResolution();
-  resolution.setMaxScale(1);
+  resolution.setMaxScale(1, 1 / 3);
+  resolution.setMoving(true);
+  frames(resolution, 250);
+  expect(resolution.scale).toBe(1);
+  frames(resolution, 250);
+  expect(resolution.scale).toBe(.5);
+  for (let frame = 0; frame < 2; frame++) resolution.record(150, 90);
+  expect(resolution.scale).toBe(1 / 3);
+});
+
+it('raises resolution during the same interaction when the next tier has headroom', () => {
+  const resolution = new TemporalPreviewResolution();
+  resolution.setMaxScale(1, 1 / 3);
+  resolution.estimate(300);
+  expect(resolution.scale).toBe(.42);
+  resolution.setMoving(true);
+  frames(resolution, ...Array(5).fill(30));
+  expect(resolution.scale).toBe(.42);
+  frames(resolution, 30);
+  expect(resolution.scale).toBe(.5);
+  frames(resolution, ...Array(6).fill(30));
+  expect(resolution.scale).toBe(.6);
+  // The next tier would exceed the headroom bound.
+  frames(resolution, ...Array(8).fill(45));
+  expect(resolution.scale).toBe(.6);
+});
+
+it('keeps the initial estimated tier while the final sample time jitters', () => {
+  const resolution = new TemporalPreviewResolution();
+  resolution.setMaxScale(1, 1 / 3);
   resolution.estimate(undefined);
   expect(resolution.scale).toBe(1);
-  resolution.estimate(128);
-  expect(resolution.scale).toBe(.5);
-  resolution.estimate(56);
-  expect(resolution.scale).toBe(.5);
-  resolution.setMaxScale(.8);
-  resolution.estimate(56);
+  resolution.estimate(300);
+  expect(resolution.scale).toBe(.42);
+  resolution.estimate(30);
+  expect(resolution.scale).toBe(.42);
+  resolution.setMaxScale(.8, 1 / 3);
+  resolution.estimate(50);
   expect(resolution.scale).toBe(.8);
-
-  const measured = new TemporalPreviewResolution();
-  measured.setMaxScale(1);
-  measured.setMoving(true);
-  frames(measured, 20);
-  measured.estimate(1000);
-  expect(measured.scale).toBe(1);
 });
 
-it('keeps the estimated tier while the sample time jitters across a tier boundary', () => {
+it('clears noisy streaks on a new interaction and ignores incomplete timings', () => {
   const resolution = new TemporalPreviewResolution();
-  resolution.setMaxScale(1);
-  // At scale .5, 330 ms predicts a 99 ms frame and 340 ms a 102 ms frame.
-  for (let i = 0; i < 20; i++) {
-    resolution.estimate(i % 2 ? 340 : 330);
-    expect(resolution.scale).toBe(.5);
-  }
-});
-
-it('predicts the same tier from a sample estimate and from a measured frame of equal cost', () => {
-  for (const fullScaleFrameMs of [390, 410, 1000, 2400]) {
-    const estimated = new TemporalPreviewResolution();
-    estimated.setMaxScale(1);
-    estimated.estimate(fullScaleFrameMs / 1.2);
-    const measured = new TemporalPreviewResolution();
-    measured.setMaxScale(1);
-    measured.setMoving(true);
-    frames(measured, fullScaleFrameMs, fullScaleFrameMs);
-    expect(measured.scale, `${fullScaleFrameMs} ms`).toBe(estimated.scale);
-  }
-});
-
-it('uses recent sustained headroom to move up one tier when motion starts again', () => {
-  const resolution = new TemporalPreviewResolution();
+  resolution.setMaxScale(1, 1 / 3);
   resolution.setMoving(true);
-  frames(resolution, ...Array(8).fill(110));
-  frames(resolution, 20, 20, 20, 40, 20, 20, 20);
+  frames(resolution, 80, 80);
   resolution.setMoving(false);
+  resolution.record(150);
   resolution.setMoving(true);
-  expect(resolution.scale).toBe(.25);
-
-  frames(resolution, 20, 20, 20, 20, 20);
-  expect(resolution.scale).toBe(.25);
-  resolution.setMoving(false);
-  expect(resolution.scale).toBe(.25);
-  resolution.setMoving(true);
-  expect(resolution.scale).toBe(.35);
-
-  frames(resolution, 20, 20, 20, 20);
-  resolution.setMoving(false);
-  resolution.setMoving(true);
-  expect(resolution.scale).toBe(.5);
-  frames(resolution, 20, 20, 20, 20);
-  resolution.setMoving(false);
-  resolution.setMoving(true);
-  expect(resolution.scale).toBe(.5);
-});
-
-it('uses the configured cap and only visits fixed tiers below it', () => {
-  const resolution = new TemporalPreviewResolution();
-  resolution.setMaxScale(.8);
-  expect(resolution.scale).toBe(.8);
-  resolution.setMoving(true);
-  frames(resolution, 110, 110, 110, 110);
-  expect(resolution.scale).toBe(.5);
-  resolution.setMaxScale(.3);
-  expect(resolution.scale).toBe(.3);
-  frames(resolution, 110, 110, 110, 110);
-  expect(resolution.scale).toBe(.25);
-  resolution.setMaxScale(.1);
-  frames(resolution, ...Array(8).fill(110));
-  expect(resolution.scale).toBe(.1);
+  frames(resolution, NaN, 0, 80);
+  expect(resolution.scale).toBe(1);
+  frames(resolution, 80, 80);
+  expect(resolution.scale).toBe(.85);
 });
 
 it('ends preview as soon as camera and explicit sync activity settle', () => {

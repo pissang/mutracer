@@ -174,7 +174,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/cli/src/run.rs': 1091,
     'native/host/src/display.rs': 1162,
     'native/cli/src/shot.rs': 989,
-    'src/Render.ts': 1079,
+    'src/Render.ts': 1078,
     'native/host/src/api/offline/gpu.rs': 947,
     'native/host/src/api/d3d12_export.rs': 1091,
     'src/renderer/temporalWindowShader.ts': 841,

@@ -1,34 +1,23 @@
-export const PREVIEW_TARGET_FRAME_MS = 80;
+export const PREVIEW_TARGET_FRAME_MS = 1000 / 15;
 export const PREVIEW_MIN_SCALE = .125;
 
-const RESOLUTION_TIERS = [.5, .35, .25, .18, PREVIEW_MIN_SCALE];
-const MIN_STREAK = 4;
-/**
- * Longest frame that fits a tier: longer frames count against it. Tier
- * predictions use the same bound, so a predicted tier never starts over budget.
- */
-const FITTING_FRAME_MS = PREVIEW_TARGET_FRAME_MS * 1.25;
-/** Temporal frame cost relative to one final-render sample over the same pixels: fewer bounces plus filtering. */
+const RESOLUTION_TIERS = [.85, .7, .6, .5, .42, .35, .25, .18];
+const OVER_BUDGET_MS = PREVIEW_TARGET_FRAME_MS * 1.1;
+const UPSHIFT_MS = PREVIEW_TARGET_FRAME_MS * .85;
+const DOWNSHIFT_STREAK = 3;
+const FAST_DOWNSHIFT_STREAK = 2;
+const UPSHIFT_STREAK = 6;
 const FRAME_COST_PER_SAMPLE = 1.2;
-/** Frames far over budget move straight to the tier predicted to fit after this many frames. */
-const FAST_STREAK = 2;
-const FAST_OVER_BUDGET = 1.5;
-const MAX_DOWNSHIFTS = 2;
 
 export class TemporalPreviewResolution {
-  private tiers = RESOLUTION_TIERS;
+  private tiers = [.5, ...RESOLUTION_TIERS.filter(scale => scale < .5), PREVIEW_MIN_SCALE];
   private minScale = PREVIEW_MIN_SCALE;
   private tier = 0;
   private moving = false;
-  private streak = 0;
-  private downshifts = 0;
-  /** Consecutive frames far over budget, and the latest frame time. */
+  private slow = 0;
   private heavy = 0;
-  private lastMs = 0;
-  private fixedMs = 0;
-  /** Whether a frame was measured at the current cap; until then estimate() picks the tier. */
+  private fast = 0;
   private measured = false;
-  /** Whether estimate() already picked the tier for the current cap. */
   private estimated = false;
 
   get scale() { return this.tiers[this.tier]; }
@@ -39,55 +28,50 @@ export class TemporalPreviewResolution {
     this.tiers = [maxScale, ...RESOLUTION_TIERS.filter(scale => scale < maxScale && scale > minScale)];
     if (minScale < maxScale) this.tiers.push(minScale);
     this.tier = 0;
-    this.streak = this.heavy = 0;
+    this.clearStreaks();
     this.measured = this.estimated = false;
   }
 
-  /**
-   * Before the first measured frame, starts at the highest tier predicted to
-   * fit, from a final-render sample time scaled to the full display size. The
-   * first estimate holds for the current cap: history prepares at its tier, and
-   * sample-time jitter across a tier boundary would discard that preparation.
-   * Measured frames adjust the tier from there.
-   */
+  /** Estimate the initial tier once; later decisions use completed preview frames. */
   estimate(fullScaleSampleMs: number | undefined) {
     if (this.measured || this.estimated || !fullScaleSampleMs || !(fullScaleSampleMs > 0)) return;
     this.tier = this.fittingTier(fullScaleSampleMs * FRAME_COST_PER_SAMPLE, 0);
     this.estimated = true;
   }
 
-  /** First tier from `from` whose frame fits; frame time scales with pixel count. */
   private fittingTier(fullScaleFrameMs: number, from: number, fixedMs = 0) {
     let tier = from;
-    while (tier < this.tiers.length - 1 && fullScaleFrameMs * this.tiers[tier] ** 2 + fixedMs > FITTING_FRAME_MS) tier++;
+    while (tier < this.tiers.length - 1 && fullScaleFrameMs * this.tiers[tier] ** 2 + fixedMs > PREVIEW_TARGET_FRAME_MS) tier++;
     return tier;
   }
 
   setMoving(moving: boolean) {
-    if (moving && !this.moving) {
-      if (this.streak <= -MIN_STREAK) this.tier = Math.max(0, this.tier - 1);
-      this.streak = this.heavy = 0;
-      this.downshifts = 0;
-    } else if (moving && (this.streak >= MIN_STREAK || this.heavy >= FAST_STREAK) &&
-        this.downshifts < MAX_DOWNSHIFTS && this.tier < this.tiers.length - 1) {
-      const next = this.tier + 1;
-      const fullScaleMs = (this.lastMs - this.fixedMs) / this.scale ** 2;
-      this.tier = this.heavy >= FAST_STREAK ? this.fittingTier(fullScaleMs, next, this.fixedMs) : next;
-      this.downshifts++;
-      this.streak = this.heavy = 0;
-    }
+    if (moving !== this.moving) this.clearStreaks();
     this.moving = moving;
   }
 
+  /** Evaluate every measured frame; a short streak prevents repeated history resets from timing noise. */
   record(frameMs: number, fixedMs = 0) {
-    this.heavy = frameMs > PREVIEW_TARGET_FRAME_MS * FAST_OVER_BUDGET ? this.heavy + 1 : 0;
-    this.lastMs = frameMs;
-    this.fixedMs = Math.min(frameMs, fixedMs);
+    if (!Number.isFinite(frameMs) || frameMs <= 0) return;
     this.measured = true;
-    if (frameMs > FITTING_FRAME_MS) this.streak = Math.max(0, this.streak) + 1;
-    else if (frameMs < PREVIEW_TARGET_FRAME_MS * .5) this.streak = Math.min(0, this.streak) - 1;
-    else this.streak = 0;
+    if (!this.moving) return;
+    fixedMs = Math.max(0, Math.min(frameMs, fixedMs));
+    const fullScaleMs = (frameMs - fixedMs) / this.scale ** 2;
+    this.slow = frameMs > OVER_BUDGET_MS ? this.slow + 1 : 0;
+    this.heavy = frameMs > PREVIEW_TARGET_FRAME_MS * 1.5 ? this.heavy + 1 : 0;
+    const nextLarger = this.tier > 0 ? this.tiers[this.tier - 1] : undefined;
+    this.fast = nextLarger !== undefined && fullScaleMs * nextLarger ** 2 + fixedMs <= UPSHIFT_MS ? this.fast + 1 : 0;
+    if (this.tier < this.tiers.length - 1 && (this.heavy >= FAST_DOWNSHIFT_STREAK || this.slow >= DOWNSHIFT_STREAK)) {
+      const next = this.tier + 1;
+      this.tier = this.heavy >= FAST_DOWNSHIFT_STREAK ? this.fittingTier(fullScaleMs, next, fixedMs) : next;
+      this.clearStreaks();
+    } else if (this.fast >= UPSHIFT_STREAK) {
+      this.tier--;
+      this.clearStreaks();
+    }
   }
+
+  private clearStreaks() { this.slow = this.heavy = this.fast = 0; }
 }
 
 export interface TemporalChange {

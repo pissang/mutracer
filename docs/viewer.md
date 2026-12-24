@@ -49,11 +49,33 @@ Clear the site's browser storage to remove the cache.
 
 ## Viewport
 
-Use **Render → Viewport** to tune preview responsiveness and viewport image quality.
-Turn on **Interactive preview** to set **Max preview scale**, the upper limit for
-preview resolution relative to the viewport. Enable **Temporal preview** on
-WebGPU or Native. **Display upscale** enlarges reduced final renders and regular
-previews.
+On WebGPU, moving the camera, editing the scene or playing animation starts an
+interactive preview automatically. With Final output selected, OIDN 3 Temporal
+reconstructs the preview at the viewport's pixel size. It adjusts the tracing
+resolution toward 15 FPS using completed frame times. Set **Render → Viewport →
+Preview bounces** to adjust the interactive path depth (default 4).
+Reconstruction supports up to 3× enlargement per axis, so the viewer can run
+below 15 FPS if the scene is still expensive at the minimum tracing resolution.
+
+OIDN 3 downloads about 1.8 MB of weights on first use. The regular preview
+takes over while weights load or if OIDN 3 cannot run, for example when GPU
+memory is insufficient. The Denoiser switch controls final rendering. Final
+renders and image exports use their own resolution and denoiser settings.
+
+After motion stops, WebGPU holds the last temporal image while the final render
+accumulates. Set **Render → Viewport → Final handoff samples** to choose how
+many samples per pixel the final image needs before taking over. The default is
+4, or the configured sample limit if lower. With live denoising enabled, the
+viewer also waits for a denoised image at or above that sample count. Camera
+inertia and the in-flight preview frame finish before final accumulation starts.
+Scene edits need 150 ms without changes. Opaque SDR views briefly fade into the
+final image when reduced motion is off. Previews include ground shadows when enabled.
+
+In the Native Viewer, **Interactive preview** enables the preview and
+**Max preview scale** limits its resolution. **Temporal preview** reuses previous
+frames with Final output selected. Active DLSS Ray Reconstruction takes precedence.
+Native holds the last temporal preview until the first denoised image or four
+raw samples, with the sample limit and a 350 ms timeout taken into account.
 
 ### Radiance cache
 
@@ -153,7 +175,7 @@ Parameter names match the viewer settings and are case-sensitive:
 | --- | --- |
 | Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution` |
 | Background and ground | `background`, `backgroundColor`, `groundedHeight`, `groundedRadius`, `groundShadow`, `groundOpacity` |
-| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewEnabled`, `previewMaxResolutionScale`, `temporalPreview` |
+| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewHandoffSamples`, `previewBounces` (WebGPU), `previewEnabled`, `previewMaxResolutionScale`, `temporalPreview` (Native) |
 | Denoising | `denoise`, `denoiseModel`, `denoiseWhileConverging`, `jnlmStrength`, `jnlmSearchRadius`, `jnlmPatchRadius`, `jnlmAlbedoBandwidth`, `jnlmNormalBandwidth`, `jnlmIterations`, `oidnModel`, `oidnMaxTileSize` |
 | Display | `hdrOutputEnabled`, `toneMapping`, [`agxContrast`](./api.md#agx-contrast), `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
 
@@ -166,36 +188,6 @@ the setting's supported range. Colors use URL-encoded hex, for example
 With HDR output off, select **AgX** under **Render → Color** and adjust
 **AgX contrast**, or open `?toneMapping=agx&agxContrast=1.4`. Switching to
 another tone mapper removes `agxContrast` from the link.
-
-`temporalPreview` reuses samples across camera and animation frames when
-**Interactive preview** is enabled and Final output is selected. On WebGPU,
-it uses **OIDN 3 Temporal** and requires **Denoise** and
-**Live denoise**. On Native, active DLSS Ray Reconstruction takes precedence.
-
-Enable **Temporal preview** or open `?temporalPreview=true`. OIDN 3 downloads
-about 1.8 MB of weights on first use. The viewport stays at its full pixel
-size as the viewer adjusts the tracing resolution to fit its frame budget.
-Reconstruction supports up to 3× enlargement per axis, so the tracing scale
-stays at about one third or higher. Full-size reconstruction must fit the
-GPU's resource limits. Still rendering and export use their own denoiser
-settings.
-
-On WebGPU, the regular preview takes over during preparation and after filter
-failure. Temporal preview starts at an estimated resolution, bounded by
-**Max preview scale** and the reconstruction limit. It lowers the resolution
-when frames exceed the budget and can raise it at the start of a later
-interaction.
-
-On WebGPU and Native, the last temporal preview stays visible as final rendering
-starts. With live denoising, the first denoised image takes over. Otherwise, the
-target is four samples or the configured sample limit, whichever is lower.
-A single-sample render with denoising enabled waits for its filter. After 350 ms,
-a complete image with at least two samples can also take over.
-
-On WebGPU, final rendering starts after camera inertia and any in-flight preview
-frame finish. Scene edits need 150 ms without changes. SDR views with an opaque
-background briefly fade into the final image when reduced motion is off. OIDN 3
-previews include ground shadows when enabled.
 
 Valid query parameters take priority over hash parameters, then saved local
 preferences, then defaults. Unknown parameters and invalid values are ignored.

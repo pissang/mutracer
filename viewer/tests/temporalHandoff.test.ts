@@ -1,7 +1,7 @@
 import {expect, it, vi} from 'vitest';
 import schedule from '../../tests/fixtures/display-schedule.json';
 import {
-  HANDOFF_DEADLINE_MS, HANDOFF_FADE_MS, HANDOFF_RAW_SAMPLES, TemporalHandoff, type HandoffFrame,
+  HANDOFF_DEADLINE_MS, HANDOFF_FADE_MS, DEFAULT_HANDOFF_SAMPLES, TemporalHandoff, type HandoffFrame,
 } from '../src/engine/temporalHandoff';
 
 const contract = schedule.temporalContract;
@@ -9,7 +9,7 @@ const contract = schedule.temporalContract;
 interface FakeRender { frame: HandoffFrame }
 interface Snapshot { id: string }
 
-function fixture({filter = true, denoise = true, maxSamples = 16, canFade = false} = {}) {
+function fixture({filter = true, denoise = true, maxSamples = 16, canFade = false, minSamples = DEFAULT_HANDOFF_SAMPLES} = {}) {
   const final: FakeRender = {frame: {complete: true, samples: 1, maxSamples, denoisedSamples: 0, finished: false}};
   let time = 0;
   let presenter: ((render: FakeRender) => FakeRender | undefined) | undefined;
@@ -21,6 +21,7 @@ function fixture({filter = true, denoise = true, maxSamples = 16, canFade = fals
     now: () => time,
     inspect: (render: FakeRender) => render.frame,
     denoise: () => ({enabled: denoise, whileConverging: filter}),
+    minSamples: () => minSamples,
     present: vi.fn((render: FakeRender) => render),
     setPresenter: vi.fn((next?: typeof presenter) => { presenter = next; }),
     canFade: () => canFade,
@@ -46,17 +47,20 @@ function hold(f: ReturnType<typeof fixture>) {
   expect(f.handoff.waiting).toBe(true);
 }
 
-it('matches the native handoff constants of the display schedule contract', () => {
+it('uses the default four-sample threshold and transition deadline', () => {
   expect(HANDOFF_DEADLINE_MS).toBe(contract.handoffDeadlineMs);
-  expect(HANDOFF_RAW_SAMPLES).toBe(contract.handoffRawSamples);
+  expect(DEFAULT_HANDOFF_SAMPLES).toBe(contract.handoffRawSamples);
 });
 
-it.each(schedule.temporalHandoff)('$name', row => {
-  const f = fixture({filter: row.filter, denoise: row.denoise ?? true, maxSamples: row.maxSamples});
+it.each(schedule.webTemporalHandoff)('$name', row => {
+  const f = fixture({filter: row.filter, minSamples: row.minSamples, maxSamples: row.maxSamples});
   hold(f);
   const frame = f.final.frame;
   for (const [index, event] of row.events.entries()) {
     if (event === 'filtered') frame.denoisedSamples = 1;
+    if (event === 'filteredTwo') frame.denoisedSamples = 2;
+    if (event === 'filteredFour') frame.denoisedSamples = 4;
+    if (event === 'eight') frame.samples = 8;
     if (event === 'two') frame.samples = 2;
     if (event === 'three') frame.samples = 3;
     if (event === 'four') frame.samples = 4;
@@ -121,7 +125,7 @@ it('keeps an unheld temporal image across display setting changes but drops a he
 });
 
 it('does not capture a snapshot when the display cannot fade', () => {
-  const f = fixture({canFade: false});
+  const f = fixture({canFade: false, minSamples: 1});
   hold(f);
   f.final.frame.denoisedSamples = 1;
   expect(f.tick()).toBe(f.final);
@@ -130,7 +134,7 @@ it('does not capture a snapshot when the display cannot fade', () => {
 });
 
 it('waits for the snapshot, then fades it out over the final image', async () => {
-  const f = fixture({canFade: true});
+  const f = fixture({canFade: true, minSamples: 1});
   hold(f);
   expect(f.options.capture).toHaveBeenCalledOnce();
   f.final.frame.denoisedSamples = 1;
@@ -149,7 +153,7 @@ it('waits for the snapshot, then fades it out over the final image', async () =>
 });
 
 it('presents without a fade when the snapshot is late or a temporal frame interrupts the fade', async () => {
-  const late = fixture({canFade: true});
+  const late = fixture({canFade: true, minSamples: 1});
   hold(late);
   late.final.frame.denoisedSamples = 1;
   late.setTime(HANDOFF_DEADLINE_MS);
@@ -158,7 +162,7 @@ it('presents without a fade when the snapshot is late or a temporal frame interr
   await settle();
   expect(late.options.fade).not.toHaveBeenCalled();
 
-  const interrupted = fixture({canFade: true});
+  const interrupted = fixture({canFade: true, minSamples: 1});
   hold(interrupted);
   interrupted.capture.resolve({id: 'temporal'});
   await settle();
@@ -173,7 +177,7 @@ it('presents without a fade when the snapshot is late or a temporal frame interr
 });
 
 it('keeps holding when the display does not show the final render', () => {
-  const f = fixture();
+  const f = fixture({minSamples: 1});
   hold(f);
   f.final.frame.denoisedSamples = 1;
   f.options.present.mockReturnValueOnce(undefined as unknown as FakeRender);

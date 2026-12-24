@@ -30,7 +30,7 @@ export async function run(engine:WebEngine,sketches:boolean){
    return;
   }
   if(benchmark){
-   setSettings({bounces:6,clamping:0,fStop:0,autoFocus:false,resolutionScale:benchmark.size[0]/host.display.canvas.width,displayUpscale:false});
+   setSettings({bounces:6,clamping:0,fStop:0,autoFocus:false,resolutionScale:benchmark.size[0]/host.display.canvas.width});
    Object.assign(engine.final,{directLightCandidates:2,bevel:false,dispersionWavelengths:1});
    const c=benchmark.camera,offset=new Vector3(...c.groundOffset);
    setSettings({fov:c.fov,cameraIndex:-1});

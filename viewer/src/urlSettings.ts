@@ -1,3 +1,5 @@
+import {MAX_PATH_EVENTS_WGPU} from '../../src/renderer/pathLimits';
+import {MAX_HANDOFF_SAMPLES} from './engine/temporalHandoff';
 import { POST_FIELDS, POST_RANGES } from './presetSettings';
 import { AGX_CONTRAST_RANGE, toneMappingValues } from './toneMapping';
 import type { Settings } from './store';
@@ -28,7 +30,6 @@ const parsers = {
   groundedHeight: nullable(number(Number.MIN_VALUE)), groundedRadius: nullable(number(Number.MIN_VALUE)),
   groundShadow: boolean, groundOpacity: number(0, 1),
   caustics: boolean,causticLightTracing:boolean,causticPhotonMapping:boolean,
-  displayUpscale: boolean,
   maxSamples: number(1, Infinity, true), bounces: number(1, Infinity, true), resolutionScale: number(Number.MIN_VALUE, 1), resolutionHeight: nullable(number(1, 16384, true)), outputAspect: nullable(number(.01, 100)),
   samplingPattern: choice('sobol', 'zsobol', 'random'), bvhBuilder: choice('tinybvh', 'builtin'), clamping: number(0),
   denoise: boolean, denoiseModel: choice('jnlm', 'standard', 'small', 'cleanAuxLarge'), denoiseWhileConverging: boolean,
@@ -41,7 +42,7 @@ const parsers = {
   exposure: number(0),
   ...Object.fromEntries(POST_FIELDS.map(key => [key, number(POST_RANGES[key][0], POST_RANGES[key][1])])) as Record<keyof typeof POST_RANGES, Parser>,
   output: (raw: string) => output(raw === 'shadow' ? 'final' : raw),
-  aovDepthFar: number(0.01, 10000), aovPositionScale: number(0.001, 10000), aovMotionScale: number(0.01, 1000), aovIdComponent: choice('object', 'instance', 'material', 'primitive'), previewEnabled: boolean, previewMaxResolutionScale: number(Number.MIN_VALUE, 1), temporalPreview: boolean,
+  aovDepthFar: number(0.01, 10000), aovPositionScale: number(0.001, 10000), aovMotionScale: number(0.01, 1000), aovIdComponent: choice('object', 'instance', 'material', 'primitive'), previewEnabled: boolean, previewMaxResolutionScale: number(Number.MIN_VALUE, 1), temporalPreview: boolean, previewHandoffSamples: number(1, MAX_HANDOFF_SAMPLES, true), previewBounces: number(1, MAX_PATH_EVENTS_WGPU, true),
 } satisfies Partial<Record<keyof Settings, Parser>>;
 
 export const URL_SETTINGS_FIELDS = Object.keys(parsers) as (keyof typeof parsers)[];

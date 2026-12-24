@@ -2,10 +2,11 @@
  * Viewer-side handoff from the temporal preview to the final render. The library leaves this to
  * its users; move it into `RenderLoop` once a second user needs the same handoff.
  */
-/** Longest wait before a complete multi-sample final image may replace the temporal preview. */
+/** Longest wait for the optional transition snapshot. */
 export const HANDOFF_DEADLINE_MS = 350;
-/** Raw samples that replace the temporal preview when nothing waits for denoising. */
-export const HANDOFF_RAW_SAMPLES = 4;
+/** Default minimum final samples before the temporal preview is replaced. */
+export const DEFAULT_HANDOFF_SAMPLES = 4;
+export const MAX_HANDOFF_SAMPLES = 64;
 /** Duration of the fade from the held temporal image into the final image. */
 export const HANDOFF_FADE_MS = 160;
 
@@ -32,6 +33,7 @@ export interface TemporalHandoffOptions<R, S> {
   now(): number;
   inspect(render: R): HandoffFrame;
   denoise(): {enabled: boolean; whileConverging: boolean};
+  minSamples(): number;
   /** Presents a render and returns the one shown, if any. */
   present(render: R): R | undefined;
   /** Installs or removes the presenter that decides each progressive tick's presentation. */
@@ -54,13 +56,11 @@ type HandoffState<S> =
 const IDLE = {kind: 'idle'} as const;
 
 /** Whether the final image may replace the temporal preview. */
-function handoffReady(frame: HandoffFrame, waitForDenoise: boolean, expired: boolean) {
-  if (!frame.complete) return false;
-  const ready = waitForDenoise ? frame.denoisedSamples > 0
-    : frame.samples >= Math.min(HANDOFF_RAW_SAMPLES, frame.maxSamples);
-  // Keep a pending single sample off the canvas. If filtering fails, a
-  // finished single-sample render still has a terminal image to show.
-  return ready || (expired && (frame.samples >= 2 || frame.finished));
+function handoffReady(frame: HandoffFrame, waitForDenoise: boolean, minSamples: number) {
+  const target = Math.min(minSamples, frame.maxSamples);
+  if (!frame.complete || frame.samples < target) return false;
+  // A terminal render must be displayable even if its denoiser failed.
+  return !waitForDenoise || frame.denoisedSamples >= target || frame.finished;
 }
 
 /**
@@ -130,7 +130,7 @@ export class TemporalHandoff<R, S> {
     const expired = options.now() >= state.deadline;
     const {enabled, whileConverging} = options.denoise();
     const frame = options.inspect(render);
-    if (!handoffReady(frame, enabled && (whileConverging || frame.maxSamples === 1), expired)) return;
+    if (!handoffReady(frame, enabled && (whileConverging || frame.maxSamples === 1), options.minSamples())) return;
     if (state.capturing && !expired) return;
 
     const shown = options.present(render);

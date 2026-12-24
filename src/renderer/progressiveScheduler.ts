@@ -23,3 +23,15 @@ export function loopImageState(render: Render, display: Display): string {
     display.canvas.width, display.canvas.height, displaySettingsKey(display)
   ]);
 }
+
+/** Start filtering a progressive render at its integration's minimum sample count. */
+export function nextProgressiveDenoiseTarget(samples: number, maxSamples: number, denoisedSamples: number,
+    sinceUpdate: number, minDenoisedSamples: number) {
+  const firstTarget = Math.min(maxSamples, minDenoisedSamples);
+  if (denoisedSamples < firstTarget) return firstTarget;
+  if (sinceUpdate >= 10000) return Math.min(maxSamples, samples + 1);
+  // Batched sampling doubles the count within a few frames. Without a floor,
+  // most filtering would go to images replaced almost at once.
+  if (sinceUpdate < 500) return maxSamples;
+  return Math.min(maxSamples, Math.max(4, denoisedSamples * 2));
+}

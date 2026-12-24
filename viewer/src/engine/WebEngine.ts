@@ -12,7 +12,7 @@ import { leavingDisplaySettings, presetSettings,presetStageSettings} from '../pr
 import * as THREE from 'three';
 import { ViewerOrbitControls } from './orbitControls';
 import {
-  Engine, Render, RenderLoop, Sync, ProceduralSky, OpenPBRMaterial, createEasuPass,
+  Engine, Render, RenderLoop, Sync, ProceduralSky, OpenPBRMaterial,
   type DisplaySettings, type MaterialGraph, type ConvergeOptions,
 } from '@meimu/mutracer';
 import { THREESync, fromTHREECamera } from '@meimu/mutracer/three';
@@ -172,8 +172,6 @@ export class WebEngine implements ViewerEngine {
   private dragging = false;
   private awaitingFirstSample = false;
   private temporal?: TemporalPreview;
-  /** @internal Bounce ceiling for WebGPU temporal preview comparisons. */
-  _temporalPreviewBounces: 2 | 3 | 4 = 2;
   /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
   private temporalActive = false;
   private temporalChange?: TemporalChange;
@@ -202,23 +200,23 @@ export class WebEngine implements ViewerEngine {
   private focusQueryVersion = 0;
   private manualFocus: { x: number; y: number } | null = null;
   private disposed = false;
-  private removeUpscale?: () => void;
-  private readonly upscalePass = createEasuPass({albedoDetail: true});
+  private readonly benchmark: boolean;
   private readonly unsubscribe: () => void;
   private readonly resizeObserver: ResizeObserver;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
     const benchmark=(window as Window&{mutracerBenchmark?:{target?:number}}).mutracerBenchmark;
-    if(benchmark)setSettings({maxSamples:benchmark.target??16,previewEnabled:false,denoise:false,autoRotate:false,fStop:0,autoFocus:false,displayUpscale:false,bounces:6,clamping:0},{record:false});
+    this.benchmark = !!benchmark;
+    if(benchmark)setSettings({maxSamples:benchmark.target??16,previewEnabled:false,denoise:false,autoRotate:false,fStop:0,autoFocus:false,bounces:6,clamping:0},{record:false});
     else if((window as Window & {mutracerEvidence?:boolean}).mutracerEvidence)setSettings({maxSamples:16},{record:false});
     this.settings = get().settings;
     this.engine = createRenderEngine(canvas);
     this.hostAdapter = createViewerHostAdapter(this.engine);
     this.engine._bvhCache = new ViewerBvhCache();
     this.outline = this.host.createSelectionOutline(canvas, this.modelGroup);
-    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: PREVIEW_TARGET_FRAME_MS,
-      adaptiveResolution: {targetFrameMs: PREVIEW_TARGET_FRAME_MS, minScale: PREVIEW_MIN_SCALE}, maxSamples: 1,
+    this.preview = createRender(this.engine, {resolutionScale: .5, timeBudgetMs: this.previewTargetFrameMs,
+      adaptiveResolution: {targetFrameMs: this.previewTargetFrameMs, minScale: PREVIEW_MIN_SCALE}, maxSamples: 1,
       bounces: 2, bevel: false, dispersionWavelengths: 1, directLightCandidates: 2});
     this.final = createRender(this.engine, {fallback: this.preview, batchSamples: true});
     if(benchmark)Object.assign(this.final,{directLightCandidates:2,bevel:false,dispersionWavelengths:1});
@@ -251,13 +249,12 @@ export class WebEngine implements ViewerEngine {
     }(this.engine);
     this.loop = createRenderLoop(this.engine, {preview: this.preview, final: this.final, sync: [this.sync, this.viewSync]});
     this.handoff = this.createHandoff();
-    this.loop.select = ({changing}) => !this.handoff.waiting && this.settings.previewEnabled && changing
+    this.loop.select = ({changing}) => !this.handoff.waiting && this.interactivePreviewEnabled && changing
       ? 'preview' : 'final';
     this.applySettings(this.settings, null);
     void this.engine.init().then(info => {
       if (this.disposed) return;
       set({ backend: { name: this.host.backendName(info), adapter: shortAdapterName(info.adapterName) } });
-      this.configureUpscale();
       return this.updateDenoiser();
     }).catch(() => {});
     this.unsubscribe = useViewer.subscribe((state, prev) => {
@@ -282,7 +279,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   get previewResolution() {
-    if (!this.settings.previewEnabled) return undefined;
+    if (!this.interactivePreviewEnabled) return undefined;
     const {width, height} = this.temporalActive && this.temporal ? this.temporal.size : this.preview;
     const viewport = this.viewportSize;
     if (!width || !height || !viewport.width || !viewport.height) return undefined;
@@ -333,7 +330,6 @@ export class WebEngine implements ViewerEngine {
     this.frameTiming = undefined;
     ++this.denoiserUpdateToken;
     set({ oidnLoading: false });
-    this.removeUpscale?.(); this.upscalePass.dispose();
     ++this.focusQueryVersion;
     clearTimeout(this.denoiserUpdateTimer);
     this.saveCamera();
@@ -948,7 +944,9 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     const changed = (key: keyof Settings) => !prev || prev[key] !== s[key];
-    this.handoff.settingsChanged();
+    if (!prev || (Object.keys(s) as (keyof Settings)[]).some(key => key !== 'previewHandoffSamples' && changed(key))) {
+      this.handoff.settingsChanged();
+    }
     const r = this.final, display = this.engine.display;
     if (this.host.isNative && (['nativeKeyEnabled', 'nativeKeyIntensity', 'nativeKeyColor', 'nativeKeyAzimuth', 'nativeKeyElevation'] as const).some(changed)) {
       const azimuth = THREE.MathUtils.degToRad(s.nativeKeyAzimuth), elevation = THREE.MathUtils.degToRad(s.nativeKeyElevation);
@@ -961,22 +959,19 @@ export class WebEngine implements ViewerEngine {
     this.engine.bvhBuilder = s.bvhBuilder;
     r.aovs = this.preview.aovs = VIEWER_AOVS.filter(kind => kind === s.output);
     r.maxSamples = s.maxSamples; r.bounces = s.bounces; r.resolutionScale = renderResolutionScale(s, display.canvas.height);
-    this.configureUpscale(s);
     r.caustics = this.preview.caustics = causticOptions(s);
     if (changed('radianceCache')) {
       r.radianceCache = this.preview.radianceCache = s.radianceCache;
       this.temporal?.reset();
     }
-    if (prev && (changed('denoise') || changed('denoiseWhileConverging'))) {
-      this.temporal?.cut();
-    }
     r.samplingPattern = s.samplingPattern; r.clamping = s.clamping;
-    this.preview.bounces = Math.min(2, s.bounces);
+    this.preview.bounces = this.host.isNative ? Math.min(2, s.bounces) : s.previewBounces;
     this.preview.samplingPattern = s.samplingPattern; this.preview.clamping = s.clamping;
-    r.fallback = s.previewEnabled && !this.temporalActive ? this.preview : null;
-    this.loop.coalesceSceneUpdates = s.previewEnabled && s.denoiseWhileConverging;
-    this.preview.resolutionScale = s.previewMaxResolutionScale;
-    this.preview.adaptiveResolution = {targetFrameMs: PREVIEW_TARGET_FRAME_MS, minScale: Math.min(PREVIEW_MIN_SCALE, s.previewMaxResolutionScale)};
+    r.fallback = this.interactivePreviewEnabled && !this.temporalActive ? this.preview : null;
+    this.loop.coalesceSceneUpdates = this.interactivePreviewEnabled && s.denoiseWhileConverging;
+    const previewCap = this.host.isNative ? s.previewMaxResolutionScale : 1;
+    this.preview.resolutionScale = previewCap;
+    this.preview.adaptiveResolution = {targetFrameMs: this.previewTargetFrameMs, minScale: Math.min(PREVIEW_MIN_SCALE, previewCap)};
     const displaySettings: DisplaySettings = {
       toneMapping: s.toneMapping, toneMappingExposure: s.exposure,
       agxContrast: s.agxContrast,
@@ -1045,28 +1040,11 @@ export class WebEngine implements ViewerEngine {
     }
   }
 
-  private configureUpscale(s: Settings = this.settings) {
-    const r = this.final;
-    // The pass also serves the reduced-resolution preview when the final render is full size;
-    // it copies images that already match the canvas. Detail AOVs are traced only for a reduced final.
-    const enabled = !this.exporting && this.engine.backend === 'webgpu' && s.displayUpscale && s.output === 'final';
-    const detail = enabled && r.resolutionScale < 1;
-    r.aovs = detail ? ['depth','diffuseColor','specularColor'] : VIEWER_AOVS.filter(kind => kind === s.output);
-    r.aovResolution = detail ? 'display' : 'render';
-    this.removeUpscale?.();this.removeUpscale = undefined;
-    if (enabled) {
-      this.removeUpscale = this.engine.display.addPostProcess(this.upscalePass, {
-        outputSize: (_, canvas) => canvas,
-        _appliesTo: render => render !== this.temporal?.directPresentationRender
-      });
-    } else this.upscalePass.dispose();
-  }
-
   private async updateDenoiser() {
     if (this.disposed || !this.engine.backend) return;
     const token = ++this.denoiserUpdateToken;
     const final = getDenoiserOptions(this.settings, OIDN_WEIGHTS, false, this.host.isNative);
-    const preview = this.settings.previewEnabled ? getDenoiserOptions(this.settings, OIDN_WEIGHTS, true) : null;
+    const preview = this.interactivePreviewEnabled ? getDenoiserOptions(this.settings, OIDN_WEIGHTS, true) : null;
     set({ oidnLoading: final?.type === 'oidn' || preview?.type === 'oidn' });
     const results = await Promise.allSettled([
       this.final.setDenoiser(final), this.preview.setDenoiser(preview)
@@ -2077,7 +2055,7 @@ export class WebEngine implements ViewerEngine {
     this.frameTiming?.suspend();
     this.handoff.cancel();
     this.temporal?.reset();
-    this.exporting = true; this.removeUpscale?.(); this.removeUpscale = undefined; this.exportAbort = new AbortController();
+    this.exporting = true; this.exportAbort = new AbortController();
     const background = this.settings.background;
     const exportBackground = options.transparent ? 'transparent' : background === 'transparent' ? 'environment' : background;
     const action = this.action;
@@ -2098,7 +2076,6 @@ export class WebEngine implements ViewerEngine {
         }
       } finally {
         this.exporting = false; this.exportAbort = null; set({export: null});
-        if (!this.disposed) this.configureUpscale();
       }
     }
   }
@@ -2244,7 +2221,6 @@ export class WebEngine implements ViewerEngine {
       const [width, height] = nativeSize;
       this.engine.display.setSize(width, height);
       this.final.resolutionScale = renderResolutionScale(this.settings, height);
-      this.configureUpscale();
       setAspect(this.activeCamera(), width / Math.max(1, height));
       return;
     }
@@ -2265,7 +2241,6 @@ export class WebEngine implements ViewerEngine {
       this.engine.display.setSize(width, height);
     }
     this.final.resolutionScale = renderResolutionScale(this.settings, height);
-    this.configureUpscale();
     setAspect(this.activeCamera(), this.viewAspect());
   }
 
@@ -2305,12 +2280,13 @@ export class WebEngine implements ViewerEngine {
       return;
     }
     timing?.beginProgressive(debug);
+    if (!this.host.isNative) this.final._setProgressiveDenoiseMinSamples(this.handoff.waiting ? this.settings.previewHandoffSamples : 1);
     const phase = this.loop.tick();
     if (phase === 'error') this.handoff.finalFailed();
     timing?.endProgressive(phase !== 'previewing' && phase !== 'converging' && phase !== 'denoising');
     this.publishLens(this.activeCamera());
     const shown = phase === 'previewing' ? this.preview : this.final;
-    if (this.displaySamples(shown) > 0) this.displayed = shown;
+    if (!this.handoff.waiting && this.displaySamples(shown) > 0) this.displayed = shown;
     // Query only after the renderer uploads the current animation pose and
     // camera. Readback runs alongside subsequent frames.
     if (phase !== 'preparing' && phase !== 'compiling' && phase !== 'error') {
@@ -2324,10 +2300,14 @@ export class WebEngine implements ViewerEngine {
     this.updateSelection(dt, restarted);
   };
 
+  private get previewTargetFrameMs() { return this.host.isNative ? 80 : PREVIEW_TARGET_FRAME_MS; }
+
+  private get interactivePreviewEnabled() {
+    return !this.benchmark && (!this.host.isNative || this.settings.previewEnabled);
+  }
+
   private get temporalEnabled() {
-    const s = this.settings;
-    return OIDN3_PREVIEW_AVAILABLE && s.temporalPreview && s.previewEnabled && s.output === 'final' &&
-      s.denoise && s.denoiseWhileConverging &&
+    return OIDN3_PREVIEW_AVAILABLE && this.interactivePreviewEnabled && this.settings.output === 'final' &&
       this.engine.backend === 'webgpu' && !this.host.isNative;
   }
 
@@ -2358,16 +2338,19 @@ export class WebEngine implements ViewerEngine {
     }
     const s = this.settings, resolution = this.temporalResolution;
     const canvas = this.engine.display.canvas;
-    const oidn3Scale = oidn3TraceScale(canvas, s.previewMaxResolutionScale);
-    resolution.setMaxScale(oidn3Scale?.max ?? s.previewMaxResolutionScale, oidn3Scale?.min);
+    const oidn3Scale = oidn3TraceScale(canvas, 1);
+    resolution.setMaxScale(oidn3Scale?.max ?? 1, oidn3Scale?.min);
     // Until a temporal frame is measured, size the history from the final render's sample time.
     const final = this.final, sampleMs = final.gpuSampleTimeMs;
     resolution.estimate(sampleMs && sampleMs * canvas.width * canvas.height / (final.width * final.height));
     const config: TemporalPreviewConfig = {
-      resolutionScale: resolution.scale, samples: 1, bounces: Math.min(this._temporalPreviewBounces, s.bounces),
+      resolutionScale: resolution.scale, samples: 1, bounces: s.previewBounces,
       samplingPattern: s.samplingPattern, clamping: s.clamping, caustics: causticOptions(s), radianceCache: s.radianceCache,
     };
-    const temporal = this.temporal ??= new TemporalPreview(this.engine, () => this.handoff.temporalPresented());
+    const temporal = this.temporal ??= new TemporalPreview(this.engine, () => {
+      this.displayed = this.temporal!.directPresentationRender;
+      this.handoff.temporalPresented();
+    });
     if (!this.prepareTemporal(temporal, config)) return false;
     const before = this.engine._inputs;
     try {
@@ -2398,8 +2381,8 @@ export class WebEngine implements ViewerEngine {
       const gpu = await timing.temporalGpu;
       // The step's GPU fence also bounds timing when timestamps are unavailable.
       // OIDN output and display stay at viewport size as the tracer moves between tiers.
-      const fixedMs = (gpu?.denoiseMs ?? 0) + (gpu?.presentMs ?? 0);
-      resolution.record(gpu?.totalMs || elapsed, fixedMs);
+      // GPU presentation is mostly fixed-size; OIDN combines input- and output-size work.
+      resolution.record(Math.max(gpu?.totalMs ?? 0, elapsed), gpu?.presentMs ?? 0);
     }).then(shown => {
       if (shown && this.canPresentTemporal()) {
         // Yield to input and rendering tasks between GPU-backed frames.
@@ -2437,6 +2420,7 @@ export class WebEngine implements ViewerEngine {
       inspect: render => ({complete: render._complete, samples: render.samples, maxSamples: render.maxSamples,
         denoisedSamples: render._denoisedSampleCount, finished: render.status === 'finished'}),
       denoise: () => ({enabled: this.settings.denoise, whileConverging: this.settings.denoiseWhileConverging}),
+      minSamples: () => this.settings.previewHandoffSamples,
       present: render => display.present(render),
       setPresenter: presenter => this.loop._setTickPresenter(presenter),
       canFade: () => canvas.isConnected && !display.hdrOutputEnabled && this.settings.background !== 'transparent' &&
@@ -2467,7 +2451,7 @@ export class WebEngine implements ViewerEngine {
     // Keep regular previews responsive while the temporal history is being prepared.
     for (const sync of [this.sync, this.viewSync]) active ? this.loop.removeSync(sync) : this.loop.addSync(sync);
     // A restarted final keeps showing the last temporal frame instead of an older preview.
-    this.final.fallback = this.settings.previewEnabled && !active ? this.preview : null;
+    this.final.fallback = this.interactivePreviewEnabled && !active ? this.preview : null;
   }
 
   private handleTemporalError = (error: unknown) => {
