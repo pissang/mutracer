@@ -9,6 +9,7 @@ export function CameraPanel() {
   const sketchLens = useViewer(s => s.lens.sketchLens);
   const activeFov = useViewer(s => s.lens.fov);
   const orbit = s.cameraIndex < 0;
+  const navigation = useViewer(state => state.navigationMode);
   const orthographic = orbit && s.projection === 'orthographic';
   const lens = !sketch || sketchLens === 'custom';
   // An authored view continues in Orbit when its projection changes.
@@ -26,16 +27,19 @@ export function CameraPanel() {
             { value: 'perspective', label: 'Perspective' },
             { value: 'orthographic', label: 'Orthographic' }
           ]}
-          onChange={(v) => orbitWith({ projection: v })}
+          onChange={(v) => {
+            if (v === 'orthographic') getEngine()?.setNavigationMode('orbit');
+            orbitWith({ projection: v });
+          }}
         />
         <Scrub label="Field of view" value={orbit ? s.fov : Math.round(activeFov)} min={10} max={100} step={1} unit="°" disabled={orthographic} onChange={(v) => orbitWith({ fov: v })} />
-        <Switch label="Auto-rotate" checked={s.autoRotate} onChange={(v) => setSettings({ autoRotate: v })}>
+        <Switch label="Auto-rotate" disabled={navigation !== 'orbit'} checked={s.autoRotate} onChange={(v) => setSettings({ autoRotate: v })}>
           <span className="field-label">Auto-rotate</span>
         </Switch>
         <button className="btn btn--wide" onClick={() => getEngine()?.fit()}>
           <Maximize size={15} />{sketch ? "Reset view" : "Fit to model"}<kbd>F</kbd>
         </button>
-        {!orbit && <Hint>Drag, pan, zoom or change the view to continue from this camera in Orbit.</Hint>}
+        {!orbit && navigation === 'orbit' && <Hint>Drag, pan, zoom or change the view to continue from this camera in Orbit.</Hint>}
       </Section>
 
       <Section

@@ -1,7 +1,11 @@
 {
   "sourceTemplate": "https://raw.githubusercontent.com/pissang/mutracer-assets/{revision}/sources/",
   "revision": "42af09f1fe12653215ed0a018e1bdb0dfcd5cedb",
+  "revisions": {
+    "south-terrace/south-terrace.mjs": "ae7f8979a74dc07c3989d181282b7ee77138c905"
+  },
   "modules": [
+    "south-terrace/south-terrace.mjs",
     "clocktower/clocktower.mjs",
     "night-desk/night-desk.mjs",
     "aperture/aperture.mjs",

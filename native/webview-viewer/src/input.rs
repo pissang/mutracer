@@ -100,6 +100,10 @@ impl Orbit {
         self.camera = camera;
         camera
     }
+    pub fn cancel_input(&mut self) {
+        self.held = None;
+        self.activity.lock().unwrap().set_active(false);
+    }
     pub fn input(&mut self, p: [f32; 5], height: f32) -> Result<bool> {
         let changed = self.apply_input(p, height)?;
         let mut activity = self.activity.lock().unwrap();

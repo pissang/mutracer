@@ -1,5 +1,6 @@
 import type { Motion, VideoFormat, VideoResult } from './animationExport';
 import type { Vector3 } from 'three';
+import type { NavigationMode } from './firstPersonNavigation';
 import type { AovKind, EngineDiagnostics, MaterialGraph, MaterialGraphWaitResult, SampleEvent, WaitForMaterialGraphsOptions } from '@meimu/mutracer';
 import type { LoadingState, Stats } from '../store';
 import type { LoadedModel, PathedFile } from './loadModel';
@@ -38,6 +39,7 @@ export interface ViewerEngine {
   loadFiles(files: PathedFile[], drop?: {clientX: number; clientY: number}): Promise<boolean | void>;
   resetAll(): void;
   beginOrbit(): void;
+  setNavigationMode(mode: NavigationMode): void;
   setSketchLens(lens: 'sketch' | 'custom'): void;
   setLightValues(lightId: string, values: Partial<LightValues>, label?: string, mergeKey?: string): void;
   resetLight(lightId: string): void;

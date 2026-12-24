@@ -260,7 +260,15 @@ kbd { font: 10px var(--cv-mono); color: var(--cv-text-4); }
 .viewport-footer > :is(.dock, .camera-controls, .panel-toggle) { height: var(--viewport-control-height); min-height: var(--viewport-control-height); }
 .viewport-footer > :is(.dock, .camera-controls) :is(.select, .icon-btn) { height: 28px; min-height: 28px; }
 .panel-toggle { display: none; }
+.viewport:is([data-navigation="fly"], [data-navigation="walk"]) .viewport__canvas { cursor: grab; }
+.viewport:is([data-navigation="fly"], [data-navigation="walk"]) .viewport__canvas:active { cursor: grabbing; }
 .viewport[data-picking] .viewport__canvas { cursor: crosshair; }
+.viewport[data-pointer-captured] .viewport__canvas { cursor: none; }
+.viewport__capture {
+  position: absolute; top: 12px; left: 50%; translate: -50% 0; z-index: 6;
+  padding: 5px 9px; border-radius: 6px; background: rgb(26 27 31 / 0.9);
+  color: white; font-size: 12px; white-space: nowrap; pointer-events: none;
+}
 .viewport__outline { pointer-events: none; }
 /* Above the drop layer, so the outline marks what the MaterialX drop applies to. */
 .viewport[data-dropping] .viewport__outline { z-index: 7; }
@@ -276,6 +284,10 @@ kbd { font: 10px var(--cv-mono); color: var(--cv-text-4); }
 .float .select:hover, .float .select[data-hovered] { background: rgb(255 255 255 / 0.06); }
 .viewport-tools { display: flex; align-items: center; gap: 4px; }
 .camera-controls { padding: 6px 8px; min-width: 0; max-width: 100%; }
+.camera-navigation {
+  max-width: 100%; color: inherit; background: transparent; border: 0; border-radius: 4px;
+  font: inherit; padding: 3px 1px 3px 4px; cursor: pointer;
+}
 /* Desktop: a corner toolbar opposite the debug overlay, matching its height. */
 .viewport > .camera-controls { z-index: 5; top: 12px; right: 12px; max-width: calc(100% - 24px); padding: 3px; }
 .viewport > .camera-controls .icon-btn { width: 26px; height: 26px; }

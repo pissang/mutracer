@@ -64,6 +64,40 @@ pub(crate) fn align_window_buttons(webview: &WebView) {
 }
 
 impl Host {
+    pub(crate) fn capture_pointer(&mut self, capture: bool) -> bool {
+        use winit::window::CursorGrabMode;
+        if capture
+            && (!self.navigation_enabled || !self.window.has_focus() || self.export.is_some())
+        {
+            return false;
+        }
+        if self.pointer_captured == capture {
+            return capture;
+        }
+        let result = if capture {
+            let lock = self.window.set_cursor_grab(CursorGrabMode::Locked);
+            #[cfg(target_os = "linux")]
+            let lock = lock.or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined));
+            lock
+        } else {
+            self.window.set_cursor_grab(CursorGrabMode::None)
+        };
+        match result {
+            Ok(()) => {
+                self.pointer_captured = capture;
+                self.window.set_cursor_visible(!capture);
+            }
+            Err(error) => eprintln!("Mouse capture: {error}"),
+        }
+        self.pointer_captured
+    }
+
+    pub(crate) fn release_pointer_capture(&mut self) {
+        if self.pointer_captured && !self.capture_pointer(false) {
+            let _ = self.event("pointerCaptureLost", Value::Null);
+        }
+    }
+
     #[cfg(target_os = "linux")]
     pub(crate) fn native_bounds(&mut self) -> Result<()> {
         let size = self.window.inner_size();
@@ -146,34 +180,103 @@ impl Host {
     #[cfg(target_os = "linux")]
     pub(crate) fn handle_linux_input(&mut self, event: &WindowEvent) {
         use winit::event::{ElementState, MouseButton, MouseScrollDelta};
+        use winit::keyboard::{KeyCode, PhysicalKey};
         let input = match event {
             WindowEvent::ModifiersChanged(modifiers) => {
-                self.alt = modifiers.state().alt_key();
+                self.modifiers = modifiers.state();
+                None
+            }
+            WindowEvent::Focused(false) => {
+                self.down = None;
+                self.navigation_dragging = false;
+                self.orbit.cancel_input();
+                let _ = self.event("navigationInput", json!({"reset": true}));
+                None
+            }
+            WindowEvent::KeyboardInput { event, .. } if self.navigation_enabled => {
+                if self.pointer_captured && event.physical_key == PhysicalKey::Code(KeyCode::Escape)
+                {
+                    if event.state == ElementState::Pressed {
+                        self.release_pointer_capture();
+                    }
+                    return;
+                }
+                let code = match event.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyW) => "KeyW",
+                    PhysicalKey::Code(KeyCode::KeyA) => "KeyA",
+                    PhysicalKey::Code(KeyCode::KeyS) => "KeyS",
+                    PhysicalKey::Code(KeyCode::KeyD) => "KeyD",
+                    PhysicalKey::Code(KeyCode::KeyQ) => "KeyQ",
+                    PhysicalKey::Code(KeyCode::KeyE) => "KeyE",
+                    PhysicalKey::Code(KeyCode::ArrowUp) => "ArrowUp",
+                    PhysicalKey::Code(KeyCode::ArrowLeft) => "ArrowLeft",
+                    PhysicalKey::Code(KeyCode::ArrowDown) => "ArrowDown",
+                    PhysicalKey::Code(KeyCode::ArrowRight) => "ArrowRight",
+                    PhysicalKey::Code(KeyCode::ShiftLeft) => "ShiftLeft",
+                    PhysicalKey::Code(KeyCode::ShiftRight) => "ShiftRight",
+                    _ => return,
+                };
+                let pressed = event.state == ElementState::Pressed;
+                if !event.repeat
+                    && (!pressed
+                        || !(self.modifiers.alt_key()
+                            || self.modifiers.control_key()
+                            || self.modifiers.super_key()))
+                {
+                    let _ =
+                        self.event("navigationInput", json!({"code": code, "pressed": pressed}));
+                }
                 None
             }
             WindowEvent::CursorMoved { position, .. } => {
+                let previous = self.cursor;
                 self.cursor = [position.x as f32, position.y as f32];
+                if self.pointer_captured {
+                    return;
+                }
+                if self.navigation_enabled {
+                    if let Some(start) = self.down.filter(|_| !self.modifiers.alt_key()) {
+                        let from = if self.navigation_dragging {
+                            previous
+                        } else {
+                            start
+                        };
+                        let scale = self.window.scale_factor() as f32;
+                        let dx = (self.cursor[0] - from[0]) / scale;
+                        let dy = (self.cursor[1] - from[1]) / scale;
+                        if self.navigation_dragging || dx.hypot(dy) > 4. {
+                            self.navigation_dragging = true;
+                            let _ = self.event("navigationInput", json!({"dx": dx, "dy": dy}));
+                        }
+                    }
+                    return;
+                }
                 Some([1., self.cursor[0], self.cursor[1], 0., 0.])
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if self.pointer_captured {
+                    return;
+                }
                 let button = match button {
                     MouseButton::Left => 0.,
                     MouseButton::Right => 2.,
                     MouseButton::Middle => 1.,
                     _ => 3.,
                 };
-                if *state == ElementState::Pressed {
+                if button == 0. && *state == ElementState::Pressed {
                     self.down = Some(self.cursor);
+                    self.navigation_dragging = false;
                 } else if button == 0.
-                    && self
-                        .down
-                        .take()
-                        .is_some_and(|p| (p[0] - self.cursor[0]).hypot(p[1] - self.cursor[1]) < 4.)
+                    && self.down.take().is_some_and(|p| {
+                        !self.navigation_dragging
+                            && (p[0] - self.cursor[0]).hypot(p[1] - self.cursor[1])
+                                <= 4. * self.window.scale_factor() as f32
+                    })
                 {
                     let _ = self.event(
                         "viewportClick",
                         json!({
-                            "alt": self.alt,
+                            "alt": self.modifiers.alt_key(),
                             "x": (self.cursor[0] - self.rect[0] as f32) / self.rect[2].max(1) as f32,
                             "y": (self.cursor[1] - self.rect[1] as f32) / self.rect[3].max(1) as f32
                         }),
@@ -203,7 +306,7 @@ impl Host {
             ]),
             _ => None,
         };
-        if let Some(packet) = input {
+        if let Some(packet) = input.filter(|_| !self.navigation_enabled) {
             match self.orbit.input(packet, self.logical_height) {
                 Ok(true) => {
                     self.camera = self.orbit.camera();

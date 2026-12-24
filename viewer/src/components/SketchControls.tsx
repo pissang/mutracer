@@ -27,6 +27,7 @@ function onAccent(hex: string) {
 export function SketchControls() {
   const anim = useViewer(s => s.animation);
   const name = useViewer(s => s.model?.name);
+  const freeView = useViewer(s => s.settings.cameraIndex < 0 && s.navigationMode !== 'orbit' ? s.navigationMode : null);
   const collapsed = useViewer(s => s.ui.sketchCollapsed);
   // Controls replace `targets` on each change; selecting it re-renders.
   const targets = useViewer(s => s.animation?.controls?.targets);
@@ -44,7 +45,7 @@ export function SketchControls() {
     {!bar && <div className="sk-head"><span>{name}</span>{toggle}</div>}
     {!collapsed && <>
       {controls.camera && <ViewStepper views={controls.cameras} value={targets[controls.camera]}
-        onChange={v => controls.set(controls.camera!, v)} />}
+        onChange={v => controls.set(controls.camera!, v)} freeView={freeView === 'walk' ? 'Walk' : freeView === 'fly' ? 'Fly' : undefined} />}
       {bar && controls.camera && entries.length > 0 && <span className="sk-sep" />}
       {entries.map(([key, c]) => {
         const value = targets[key], set = (v: number) => controls.set(key, v);
@@ -89,16 +90,17 @@ export function SketchControls() {
 }
 
 /** Previous and next buttons around a menu of views; `value` indexes `views`. */
-export function ViewStepper({ views, value, onChange, label = 'View' }:
-  { views: string[]; value: number; onChange(index: number): void; label?: string }) {
+export function ViewStepper({ views, value, onChange, label = 'View', freeView }:
+  { views: string[]; value: number; onChange(index: number): void; label?: string; freeView?: string }) {
   const step = (d: number) => onChange((value + d + views.length) % views.length);
   return <div className="sk-view" role="group" aria-label={label}>
     <button aria-label="Previous view" onClick={() => step(-1)}><ChevronLeft size={16} /></button>
     <label>
-      <select aria-label={label} value={value} onChange={e => onChange(Number(e.target.value))}>
+      <select aria-label={label} value={freeView ? -1 : value} onChange={e => onChange(Number(e.target.value))}>
+        {freeView && <option value={-1} disabled>{freeView}</option>}
         {views.map((x, i) => <option key={x} value={i}>{x}</option>)}
       </select>
-      <span aria-hidden="true">{value + 1}/{views.length}</span>
+      {!freeView && <span aria-hidden="true">{value + 1}/{views.length}</span>}
     </label>
     <button aria-label="Next view" onClick={() => step(1)}><ChevronRight size={16} /></button>
   </div>;

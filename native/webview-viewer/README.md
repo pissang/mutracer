@@ -33,12 +33,12 @@ server's CORS permission.
 
 Choose a [sketch](../../docs/sketches.md) in **Examples** to use its custom
 controls and cameras. Animated sketches also have a timeline. Opening a
-sketch or choosing **Reset all** requires an internet connection. **F**
-returns to the selected sketch camera.
+sketch or choosing **Reset all** requires an internet connection.
 
-Drag to orbit, right-drag to pan, scroll to zoom and press **F** to fit an
-imported model. See the [web viewer guide](../../viewer/README.md) for
-materials, lighting, camera controls, denoising and AOVs.
+The viewport offers **Orbit**, **Fly**, and **Walk**. See
+[camera navigation](../../docs/viewer.md#camera-navigation) for controls and
+the examples that open in Walk mode.
+
 [Image and animation exports](../../viewer/README.md#export) use an OS save
 dialog. Code export produces a JavaScript scene setup.
 

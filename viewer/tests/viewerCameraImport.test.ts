@@ -30,6 +30,7 @@ import { DEFAULT_SETTINGS, VIEWER_AOVS, setSettings, useViewer, type Settings } 
 function engine() {
   const viewer = Object.create(WebEngine.prototype);
   Object.assign(viewer, {
+    navigationInput: { clear: vi.fn() },
     pickRequest: 0, pickObjects: new Map(), pickMaterials: new Map(),
     upscalePass: Object.assign(vi.fn(), {dispose: vi.fn()}),
     initialURLSettings: readURLSettings(), loadToken: 0, envToken: 0, model: null, modelId: null, modelCameras: [],
@@ -66,7 +67,7 @@ function model(count: number): LoadedModel {
 
 beforeEach(() => {
   Object.assign(location,{search:'',hash:''});
-  useViewer.setState({ settings: { ...DEFAULT_SETTINGS }, toast: null, cameras: [] });
+  useViewer.setState({ settings: { ...DEFAULT_SETTINGS }, navigationMode: 'orbit', toast: null, cameras: [] });
 });
 
 describe('AOV preview settings', () => {

@@ -56,6 +56,18 @@ describe('sketch loading', () => {
       expect(() => nativeSketchPath(sketchBase + path)).toThrow(/Unapproved/);
   });
 
+  it('opens the apartment on Entry before the first sketch frame', async () => {
+    const apartment = PUBLIC_MODEL_PRESETS.find(preset => preset.id === 'south-terrace')!;
+    const frame = vi.fn();
+    const view = { ...choice, options: ['Living', 'Entry'], default: 'Living' };
+    const defaults = { output: {}, setup, frame, controls: { view } };
+    const model = await setupSketch(defaults, apartment.name, load, undefined, apartment.walk?.camera);
+    expect(model.name).toBe('Sunlit Apartment');
+    expect(model.sketch!.controls.cameras[model.sketch!.controls.view]).toBe('Entry');
+    expect(frame).toHaveBeenCalledTimes(1);
+    expect(frame).toHaveBeenCalledWith(expect.objectContaining({ state: { view: 1 } }));
+  });
+
   it('rejects noncatalog entries and libraries outside the source tree before fetching', async () => {
     const request = vi.spyOn(globalThis, 'fetch');
     try {

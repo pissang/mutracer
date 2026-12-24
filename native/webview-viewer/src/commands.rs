@@ -446,6 +446,22 @@ impl Host {
             "device" => {
                 self.restart = Some(args.clone());
             }
+            "capturePointer" => {
+                let capture = args["capture"].as_bool().context("Mouse capture bool")?;
+                return Ok(Some(json!(self.capture_pointer(capture))));
+            }
+            "navigation" => {
+                self.navigation_enabled = args["enabled"].as_bool().context("Navigation bool")?;
+                if !self.navigation_enabled {
+                    self.release_pointer_capture();
+                }
+                self.orbit.cancel_input();
+                #[cfg(target_os = "linux")]
+                {
+                    self.down = None;
+                    self.navigation_dragging = false;
+                }
+            }
             "viewport" => {
                 #[cfg(target_os = "linux")]
                 {
@@ -697,6 +713,13 @@ impl Host {
             self.ready = false;
             self.paused = false;
             self.orbit = input::Orbit::default();
+            self.navigation_enabled = false;
+            self.capture_pointer(false);
+            #[cfg(target_os = "linux")]
+            {
+                self.down = None;
+                self.navigation_dragging = false;
+            }
             self.phase = "preparing".into();
             self.render_loop = None;
             self.timing = Default::default();
@@ -719,7 +742,7 @@ impl Host {
             return Ok(());
         }
         if message.body.starts_with('~') {
-            if self.export.is_some() || self.temporal.is_some() {
+            if self.navigation_enabled || self.export.is_some() || self.temporal.is_some() {
                 return Ok(());
             }
             if self.orbit.packet(&message.body, self.logical_height)? {

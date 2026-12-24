@@ -49,7 +49,9 @@ fn module_url(name: &str) -> Result<String> {
             .any(|entry| entry == name),
         "Unknown sketch module"
     );
-    let revision = manifest["revision"].as_str().unwrap();
+    let revision = manifest["revisions"][name]
+        .as_str()
+        .unwrap_or_else(|| manifest["revision"].as_str().unwrap());
     let (prefix, suffix) = manifest["sourceTemplate"]
         .as_str()
         .and_then(|template| template.split_once("{revision}"))

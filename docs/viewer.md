@@ -22,23 +22,40 @@ resampled to at most 2K width. If a source map is missing, the model still opens
 and the Lighting panel explains which map is unavailable; choose an environment
 there to replace it.
 
-MuTracer collection examples open with a curated view, under the procedural
-sky or a Poly Haven HDRI. A few also set their own tone mapping and bloom, which
-return to the defaults when you leave them. Other models with cameras open in their
-first camera. You can select any
-imported camera in the separate camera toolbar at the bottom right; it appears
-only for models with cameras. Drag, pan or zoom after selecting a camera to
-continue in **Orbit** from that view.
-Hover over a camera in the scene tree and click its camera action to apply it
-directly. **Fit to model** in the bottom toolbar (or **F**) returns to Orbit
-and frames the model.
-Reloading the current model restores your saved camera selection.
+Some MuTracer collection examples use their own tone mapping and bloom.
+Those overrides reset when you leave the example.
+
+## Camera navigation
+
+Choose **Orbit**, **Fly**, or **Walk** in the viewport's camera controls.
+**Sunlit Apartment**, **Dustfall**, and **Solstice** open in **Walk**.
+Sunlit Apartment starts at its **Entry** camera.
+
+- **Orbit** uses drag to rotate, right-drag to pan, and scroll to zoom.
+- In **Fly** or **Walk**, click the viewport to capture the mouse. Move the
+  mouse to look around and press **Esc** to release it. You can also drag to look
+  with the mouse released. Use **WASD** or the arrow keys to move and hold
+  **Shift** to move faster. In **Fly**, **Q** descends and **E** rises.
+- With the mouse released, **Alt-click** selects an object in **Fly** or **Walk**.
+  If the browser or desktop disallows mouse capture, drag to look.
+- **Walk** keeps movement level as you look up or down. In the three examples
+  above, it also follows nearby floors, climbs small steps, and checks for walls.
+  For large height changes or to move freely through geometry, use **Fly**.
+
+Models with authored cameras start with a preset view or their first camera.
+Use the camera menu to return to an authored view. You can also apply an
+imported camera from the scene tree. **Reset view** returns to the selected
+sketch view, and **Fit to model** frames an imported model. **F** does either
+when the viewer controls have focus. Reopening an imported model restores its
+saved camera selection.
 
 Picking an object in the viewport reveals it in the scene tree and scrolls it
 into view. Selection follows the rendered geometry, including
 [displacement on WebGPU](materials.md#displacement) and alpha-cutout holes;
 it becomes available once the scene is ready to render.
 Material rows start collapsed; expand a mesh to see its materials.
+
+## Model cache
 
 The viewer caches prepared BVHs to speed up reopening unchanged models.
 Models still need to be loaded and decoded. The cache has a 4 GiB browser-storage

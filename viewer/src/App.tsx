@@ -15,6 +15,7 @@ import { ViewportPortal, ViewportSlot } from './components/layout/ViewportHost';
 function useShortcuts() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       // Key events dispatched on the document have no element target.
       const target = event.target instanceof Element ? event.target : document.body;
       if (target.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]')) return;

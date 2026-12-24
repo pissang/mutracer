@@ -10,6 +10,7 @@ import { SceneChangeDetector, type SceneChanges } from '../../../src/renderer/sc
 import {hostGeometries} from './nativeResources';
 import { NativeSceneEncoder, cameraWords } from './nativeScene';
 import { nativeSceneBrowserPixels } from './nativeSceneBrowserPixels';
+import type { NavigationInput } from './firstPersonNavigation';
 import { NativeTransport, type NativeReply, pointerPacket } from './nativeTransport';
 import type { PixelKind } from './ViewerEngine';
 import type { ViewerFrame, ViewerFrameTiming } from './frameTiming';
@@ -87,6 +88,9 @@ export class NativeRenderHost extends Engine {
     temporalCut = 0;
     finalId?: number;
     onOpenModel?: (path:string)=>void;
+    private navigationEnabled = false;
+    onPointerCaptureLost?: () => void;
+    onNavigationInput?: (input: NavigationInput) => void;
     onCamera?: (matrix: number[], target: number[], zoom: number) => void;
     nativeSize?: [
         number,
@@ -151,15 +155,15 @@ export class NativeRenderHost extends Engine {
         });
         let held = false;
         const pointer = (op: number, e: PointerEvent) => window.ipc!.postMessage(pointerPacket(op, e.clientX, e.clientY, e.button, e.shiftKey ? 1 : 0));
-        const down = (e: PointerEvent) => { if (e.button > 2)
+        const down = (e: PointerEvent) => { if (this.navigationEnabled || e.defaultPrevented || e.button > 2)
             return; held = true; canvas.setPointerCapture(e.pointerId); pointer(0, e); };
-        const move = (e: PointerEvent) => { if (held)
+        const move = (e: PointerEvent) => { if (held && !this.navigationEnabled)
             pointer(1, e); };
         const up = (e: PointerEvent) => { if (held) {
             held = false;
-            pointer(2, e);
+            if (!this.navigationEnabled) pointer(2, e);
         } };
-        const wheel = (e: WheelEvent) => { e.preventDefault(); window.ipc!.postMessage(pointerPacket(3, e.deltaY * (e.deltaMode === 1 ? 16 : 1), 0)); };
+        const wheel = (e: WheelEvent) => { e.preventDefault(); if (!this.navigationEnabled) window.ipc!.postMessage(pointerPacket(3, e.deltaY * (e.deltaMode === 1 ? 16 : 1), 0)); };
         const contextMenu = (e: MouseEvent) => e.preventDefault();
         canvas.addEventListener('pointerdown', down);
         canvas.addEventListener('pointermove', move);
@@ -213,6 +217,8 @@ export class NativeRenderHost extends Engine {
             if (camera.revision !== undefined) this.nativeCameraRevision = camera.revision;
             this.onCamera?.(camera.matrix, camera.target, camera.zoom);
         }
+        else if (name === 'pointerCaptureLost') this.onPointerCaptureLost?.();
+        else if (name === 'navigationInput') this.onNavigationInput?.(value as NavigationInput);
         else if (name === 'viewportClick') {
             const point = value as {
                 x: number;
@@ -246,6 +252,13 @@ export class NativeRenderHost extends Engine {
             if (state.fullscreen) ds.nativeFullscreen = 'true';
             else delete ds.nativeFullscreen;
         }
+    }
+    usesNativePointerCapture() {
+        return this.capabilities?.platform === 'macos' || this.capabilities?.layout === 'split';
+    }
+    setNavigationEnabled(enabled: boolean) {
+        this.navigationEnabled = enabled;
+        this.command('navigation', { enabled });
     }
     command(command: string, args?: unknown) { void this.transport.request(command, args).catch(error => { if (!this.stopped)
         this._notifyError(error); }); }
