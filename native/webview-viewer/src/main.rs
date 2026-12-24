@@ -35,6 +35,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use winit::event::{DeviceEvent, DeviceId};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -59,7 +61,11 @@ pub(crate) struct Host {
     #[cfg(target_os = "linux")]
     pub(crate) down: Option<[f32; 2]>,
     #[cfg(target_os = "linux")]
-    pub(crate) alt: bool,
+    pub(crate) modifiers: winit::keyboard::ModifiersState,
+    #[cfg(target_os = "linux")]
+    pub(crate) navigation_dragging: bool,
+    pub(crate) navigation_enabled: bool,
+    pub(crate) pointer_captured: bool,
     pub(crate) webview: WebView,
     pub(crate) render_loop: Option<api::RenderLoop>,
     pub(crate) targets: BTreeMap<u64, Arc<api::Render>>,
@@ -397,7 +403,11 @@ impl Host {
             #[cfg(target_os = "linux")]
             down: None,
             #[cfg(target_os = "linux")]
-            alt: false,
+            modifiers: Default::default(),
+            #[cfg(target_os = "linux")]
+            navigation_dragging: false,
+            navigation_enabled: false,
+            pointer_captured: false,
             webview,
             render_loop: None,
             targets: BTreeMap::new(),
@@ -525,6 +535,9 @@ impl ApplicationHandler<Message> for App {
         let Some(host) = &mut self.host else {
             return;
         };
+        if matches!(event, WindowEvent::Focused(false)) {
+            host.release_pointer_capture();
+        }
         #[cfg(target_os = "linux")]
         host.handle_linux_input(&event);
         let result = match event {
@@ -568,6 +581,21 @@ impl ApplicationHandler<Message> for App {
                 self.error = Some(format!("{report:#}"));
                 e.exit();
             }
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
+            if let Some(host) = self.host.as_ref().filter(|host| host.pointer_captured) {
+                let _ = host.event("navigationInput", json!({"dx": dx, "dy": dy}));
+            }
+        }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(host) = &mut self.host {
+            host.capture_pointer(false);
         }
     }
 

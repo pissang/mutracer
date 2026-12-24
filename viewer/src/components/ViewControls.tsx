@@ -1,6 +1,7 @@
 import { Crosshair, Focus, Maximize } from 'lucide-react';
 import { setUi, useViewer } from '../store';
 import { getEngine } from '../engine/ViewerEngine';
+import type { NavigationMode } from '../engine/firstPersonNavigation';
 
 export function ViewControls() {
   const picking = useViewer((s) => s.pickingFocus);
@@ -27,9 +28,18 @@ export function ViewControls() {
 export function CameraControls() {
   const sketch = useViewer(s => s.animation?.kind === 'sketch');
   const fit = sketch ? 'Reset view' : 'Fit to model';
+  const mode = useViewer(s => s.navigationMode);
+  const instructions = mode === 'orbit' ? 'Orbit, first-person fly, or walk' :
+    `Click to capture mouse · Esc to release · WASD or arrows to move${mode === 'fly' ? ' · Q/E down/up' : ''} · Shift to move faster`;
   return (
     <div className="float camera-controls" role="group" aria-label="Camera controls">
       {!sketch && <ViewControls />}
+      <select className="camera-navigation" aria-label="Camera navigation" title={instructions}
+        value={mode} onChange={event => getEngine()?.setNavigationMode(event.currentTarget.value as NavigationMode)}>
+        <option value="orbit">Orbit</option>
+        <option value="fly">Fly</option>
+        <option value="walk">Walk</option>
+      </select>
       <button className="icon-btn icon-btn--bare" title={fit + " (F)"} aria-label={fit}
         onClick={() => getEngine()?.fit()}><Maximize size={16} /></button>
     </div>

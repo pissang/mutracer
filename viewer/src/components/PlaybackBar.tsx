@@ -13,6 +13,7 @@ export function PlaybackBar() {
   const anim = useViewer(s => s.animation);
   const cameras = useViewer(s => s.cameras);
   const cameraIndex = useViewer(s => s.settings.cameraIndex);
+  const navigation = useViewer(s => s.navigationMode);
   const sketch = anim?.kind === 'sketch';
   const showCameras = cameras.length > 0 && !anim?.controls?.camera;
   const timeline = anim && !(sketch && !anim.duration) ? anim : null;
@@ -21,9 +22,11 @@ export function PlaybackBar() {
   // Dark glass unless the sketch declared its own look.
   const { theme, accent } = anim?.ui ?? { theme: 'dark' };
   const style = accentStyle(accent);
-  const pickCamera = (i: number) => sketch && i === 0 ? engine?.beginOrbit() : setSettings({ cameraIndex: i - 1 });
+  const pickCamera = (i: number) => i === 0 && (sketch || navigation !== 'orbit')
+    ? engine?.beginOrbit()
+    : setSettings({ cameraIndex: i - 1 });
   return <div className="sketch-controls playback" data-layout="bar" data-theme={theme} style={style}>
-    {showCameras && <ViewStepper label="Camera" views={['Orbit', ...cameras]} value={cameraIndex + 1} onChange={pickCamera} />}
+    {showCameras && <ViewStepper label="Camera" views={[navigation === 'orbit' ? 'Orbit' : navigation === 'walk' ? 'Walk' : 'Fly', ...cameras]} value={cameraIndex + 1} onChange={pickCamera} />}
     {timeline && <div className="sk-track">
       <button className="sk-play" aria-label={timeline.playing ? 'Pause animation' : 'Play animation'} title="Play / pause (Space)"
         onClick={() => engine?.setAnimation({ playing: !timeline.playing })}>

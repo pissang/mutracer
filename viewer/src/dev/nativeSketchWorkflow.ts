@@ -1,6 +1,7 @@
 import { loaders, setupSketch } from '../engine/sketchModule';
 import type { WebEngine } from '../engine/WebEngine';
 import { setSettings, useViewer, type TreeNode } from '../store';
+import type { NavigationInput } from '../engine/firstPersonNavigation';
 
 const state = useViewer.getState;
 
@@ -25,6 +26,7 @@ export async function checkSketches(engine: WebEngine, capture: (label: string) 
     quality();
     await capture(id);
   };
+  await checkNavigation(engine, quality, capture);
   await load('night-desk');
   const still = state().animation;
   if (!still?.controls || still.duration || still.ui?.layout !== 'bar' || engine.final.bounces !== 14)
@@ -56,6 +58,31 @@ export async function checkSketches(engine: WebEngine, capture: (label: string) 
   }
   for (const id of ['crema', 'essence', 'headphones', 'mx-master-3s']) await load(id);
   await checkHit(engine, capture);
+}
+
+async function checkNavigation(engine: WebEngine, quality: () => void, capture: (label: string) => Promise<void>) {
+  const canvas = document.querySelector('canvas');
+  const press = (code: string, pressed: boolean) => {
+    if (state().nativeCapabilities?.platform === 'linux') {
+      const value: NavigationInput = { code, pressed };
+      window.mutracerNativeReceive?.({ event: 'navigationInput', value });
+    } else {
+      canvas?.dispatchEvent(new KeyboardEvent(pressed ? 'keydown' : 'keyup', { code }));
+    }
+  };
+  for (const [id, view] of [['south-terrace', 'Entry'], ['dustfall', 'Atrium'], ['solstice', 'Court']]) {
+    if (!await engine.loadPreset(id)) throw Error(id + ': ' + state().toast?.message);
+    quality();
+    const { navigationMode, cameras, settings } = state();
+    if (navigationMode !== 'walk' || cameras[settings.cameraIndex] !== view) throw Error('Wrong entry view: ' + id);
+    await capture(id + '-entry');
+    const initial = engine.engine.camera!.transform[13];
+    engine.setNavigationMode('fly');
+    press('KeyE', true);
+    try { await waitFor(() => engine.engine.camera!.transform[13] > initial + 0.2); }
+    finally { press('KeyE', false); }
+    await capture(id + '-fly');
+  }
 }
 
 const lightIds = (nodes: TreeNode[]): string[] =>

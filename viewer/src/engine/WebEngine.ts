@@ -11,6 +11,9 @@ import {causticOptions} from '../caustics';
 import { leavingDisplaySettings, presetSettings,presetStageSettings} from '../presetSettings';
 import * as THREE from 'three';
 import { ViewerOrbitControls } from './orbitControls';
+import { FirstPersonNavigation, type NavigationInput, type NavigationMode } from './firstPersonNavigation';
+import { bindViewportNavigationInput } from './viewportNavigationInput';
+import { WalkSurface } from './walkSurface';
 import {
   Engine, Render, RenderLoop, Sync, ProceduralSky, OpenPBRMaterial,
   type DisplaySettings, type MaterialGraph, type ConvergeOptions,
@@ -115,6 +118,11 @@ export class WebEngine implements ViewerEngine {
   private readonly perspectiveCamera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
   private readonly orthographicCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 1000);
   private controls: ViewerOrbitControls;
+  private readonly navigation = new FirstPersonNavigation();
+  private readonly navigationInput: ReturnType<typeof bindViewportNavigationInput>;
+  private walkScene = false;
+  private walkSurface?: WalkSurface;
+  private navigationMoving = false;
   private readonly ground: THREE.Mesh;
   private readonly modelGroup = new THREE.Group();
   private readonly sky = new ProceduralSky({ time: get().settings.skyTime });
@@ -209,6 +217,7 @@ export class WebEngine implements ViewerEngine {
     this.benchmark = !!benchmark;
     if(benchmark)setSettings({maxSamples:benchmark.target??16,previewEnabled:false,denoise:false,autoRotate:false,fStop:0,autoFocus:false,bounces:6,clamping:0},{record:false});
     else if((window as Window & {mutracerEvidence?:boolean}).mutracerEvidence)setSettings({maxSamples:16},{record:false});
+    set({ navigationMode: 'orbit', navigationCaptured: false });
     this.settings = get().settings;
     this.engine = createRenderEngine(canvas);
     this.hostAdapter = createViewerHostAdapter(this.engine);
@@ -235,6 +244,16 @@ export class WebEngine implements ViewerEngine {
     this.scene.add(this.ground);
 
     this.controls = this.createOrbitControls();
+    this.navigationInput = bindViewportNavigationInput(canvas, {
+      mode: () => get().navigationMode,
+      accepts: code => !this.exporting && this.navigation.accepts(get().navigationMode, code),
+      input: this.onNavigationInput,
+      canCapture: () => get().navigationMode !== 'orbit' && !get().pickingFocus && !this.exporting,
+      usesNativeCapture: () => this.host.usesNativePointerCapture(),
+      captureNative: capture => this.host.capturePointer(capture),
+      onCaptureChange: navigationCaptured => set({ navigationCaptured }),
+      onCaptureError: () => showToast('Mouse capture unavailable. Drag to look.', 'warning')
+    });
     this.bindHostViewport();
     this.camera.position.set(3, 2, 5);
 
@@ -244,7 +263,7 @@ export class WebEngine implements ViewerEngine {
       update() {
         if (this.engine.camera) this.engine.camera.copy(owner.lensCamera(owner.activeCamera(), owner.advanceFocus(performance.now())));
       }
-      get active() { return !!get().animation?.playing || !!owner.model?.sketch?.behavior.active || owner.pull !== null; }
+      get active() { return !!get().animation?.playing || !!owner.model?.sketch?.behavior.active || owner.pull !== null || owner.navigationMoving; }
     }(this.engine);
     this.loop = createRenderLoop(this.engine, {preview: this.preview, final: this.final, sync: [this.sync, this.viewSync]});
     this.handoff = this.createHandoff();
@@ -343,6 +362,7 @@ export class WebEngine implements ViewerEngine {
     this.temporal?.dispose();
     this.unsubscribe();
     this.resizeObserver.disconnect();
+    this.navigationInput.dispose();
     this.canvas.removeEventListener('pointerdown', this.onPointerDown, true);
     this.canvas.removeEventListener('pointermove', this.onOrbitMove, true);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);
@@ -495,6 +515,7 @@ export class WebEngine implements ViewerEngine {
     const controller = new AbortController(); this.modelController = controller;
     const token = ++this.loadToken;
     this.awaitingFirstSample = false;
+    this.resetNavigationInput();
     set({ loading: { name, stage: 'download', loaded: 0, total: 0 }, toast: null });
     let model: LoadedModel;
     try {
@@ -520,12 +541,14 @@ export class WebEngine implements ViewerEngine {
     this.saveCamera();
     this.materials.flush();
     this.modelId = null; // Fit must not overwrite the saved view before restoration.
+    const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
     const previousLook = this.model?.sketch?.settings;
+    this.setNavigationMode('orbit');
+    this.walkScene = !!preset?.walk;
     this.setModel(model, edits);
     // Restored edits already hold the materials the user left.
     this.materialXDefaults = edits ? null : model.materialX ?? null;
     const cameraRestored = restored && !model.sketch ? this.restoreCamera(id) : false;
-    const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
     // Use current credits when reopening a cached example.
     const modelMeta = preset ? {
       ...meta,
@@ -565,6 +588,7 @@ export class WebEngine implements ViewerEngine {
     } else if ((!model.lighting?.available || !reopened && !authoredLighting) && get().settings.envId === 'model') {
       set({ settings: { ...get().settings, envId: 'sky', envIntensity: 1, envRotation: 0 } });
     }
+    if (this.walkScene) this.setNavigationMode('walk');
     this.initialURLSettings = undefined;
     this.bareLink = false;
     this.cachedPresetId = null;
@@ -772,7 +796,7 @@ export class WebEngine implements ViewerEngine {
     const sync = new THREESync(this.engine, {
       scene: sketch?.scene ?? this.scene, get camera() {return owner.activeCamera();}, controls: this.controls,
       get environment() { return owner.settings.lighting !== 'studio' && owner.settings.envId === 'sky' ? owner.sky : undefined; },
-      get updateControls() {return !owner.exporting && owner.settings.cameraIndex < 0;},
+      get updateControls() {return !owner.exporting && owner.controls.enabled && owner.settings.cameraIndex < 0;},
       convertMaterial: source => hostMaterials.get(source),
       onMeshConverted: (mesh, source, group) => {
         const retained=hostThreeGeometries.get(source.geometry);
@@ -981,8 +1005,8 @@ export class WebEngine implements ViewerEngine {
     };
     Object.assign(display, displaySettings);
     this.ground.visible = s.groundShadow;
-    this.controls.autoRotate = s.autoRotate;
-    this.controls.enabled = true;
+    this.controls.enabled = get().navigationMode === 'orbit';
+    this.controls.autoRotate = this.controls.enabled && s.autoRotate;
 
     if ((changed('envId') || changed('envResolution') || (changed('skyTime') && s.envId === 'sky')) && s.envId !== 'custom') void this.applyEnvironmentPreset(s.envId);
     if (changed('studioPreset') || changed('studioIntensity') || changed('studioRotation') || changed('studioSize')) this.applyStudioRig();
@@ -997,8 +1021,11 @@ export class WebEngine implements ViewerEngine {
     const sketchControls = this.model?.sketch?.controls;
     if (sketchControls?.camera && changed('cameraIndex') && s.cameraIndex >= 0 && s.cameraIndex !== sketchControls.view)
       sketchControls.set(sketchControls.camera, s.cameraIndex);
-    // Orbit takes over the authored pose without jumping to another view.
-    if (prev && changed('cameraIndex') && (s.cameraIndex >= 0 || this.host.isNative)) this.cutTemporalPreview();
+    if (prev && changed('cameraIndex')) {
+      if (s.cameraIndex >= 0) this.resetNavigationInput();
+      // Free navigation takes over the authored pose without jumping to another view.
+      if (s.cameraIndex >= 0 || this.host.isNative) this.cutTemporalPreview();
+    }
     if (changed('cameraIndex') || changed('outputAspect')) this.needsResize = true;
     // A focus distance set elsewhere (the slider, fitting) ends a running pull.
     if (prev && changed('focusDistance') && !this.writingFocus) {
@@ -1031,7 +1058,7 @@ export class WebEngine implements ViewerEngine {
         void this.updateDenoiser();
       }
     }
-    if (s.autoRotate && s.cameraIndex >= 0) this.beginOrbit();
+    if (this.controls.autoRotate && s.cameraIndex >= 0) this.beginOrbit();
     if (prev && URL_SETTINGS_FIELDS.some(changed)) {
       writeHash(s, get().model?.presetId ?? null);
     }
@@ -1083,8 +1110,14 @@ export class WebEngine implements ViewerEngine {
       ),
       onOpenModel: (path) => { void this.loadHostPath(path); },
       onResize: () => { this.needsResize = true; },
-      onViewportClick: this.viewportClick,
+      onViewportClick: (x, y, alt) => {
+        if (x < 0 || x > 1 || y < 0 || y > 1) return;
+        if (alt || !this.navigationInput.capture()) this.viewportClick(x, y, alt);
+      },
+      onNavigationInput: this.onNavigationInput,
+      onPointerCaptureLost: this.navigationInput.nativeCaptureLost,
       onCamera: (matrix, target, zoom) => {
+        if (get().navigationMode !== 'orbit') return;
         this.beginOrbit(target);
         this.camera.matrix.fromArray(matrix);
         this.camera.matrix.decompose(this.camera.position, this.camera.quaternion, this.camera.scale);
@@ -1200,8 +1233,45 @@ export class WebEngine implements ViewerEngine {
     return this.modelCameras[this.settings.cameraIndex] ?? this.camera;
   }
 
+  setNavigationMode(mode: NavigationMode) {
+    this.resetNavigationInput();
+    if (mode === get().navigationMode) return;
+    this.controls.enabled = mode === 'orbit';
+    this.host.setNavigationEnabled(mode !== 'orbit');
+    set({ navigationMode: mode });
+    if (!this.controls.enabled && this.settings.autoRotate) setSettings({ autoRotate: false }, { record: false });
+  }
+
+  private resetNavigationInput() {
+    this.navigationInput.clear();
+    this.navigationMoving = false;
+    this.walkSurface = undefined;
+  }
+
+  private onNavigationInput = (event: NavigationInput) => {
+    if (!this.exporting || 'reset' in event || 'code' in event && !event.pressed)
+      this.navigation.input(get().navigationMode, event);
+  };
+
+  private updateNavigation(dt: number) {
+    const mode = get().navigationMode;
+    this.navigationMoving = false;
+    if (mode === 'orbit' || !this.navigation.moving) return;
+    this.beginOrbit(undefined, true);
+    if (this.settings.projection === 'orthographic') setSettings({ projection: 'perspective' }, { record: false });
+    const camera = this.perspectiveCamera;
+    if (mode === 'walk' && this.walkScene) this.walkSurface ??= new WalkSurface(this.modelRoot, camera.up);
+    const units = this.walkScene ? 1 : 1 / (this.settings.metersPerUnit ?? get().lens.guessedMetersPerUnit);
+    this.navigationMoving = this.navigation.update(camera, mode, dt, units, this.controls.target, this.walkSurface?.move);
+    if (this.navigationMoving) {
+      if (get().paused) set({ paused: false });
+      this.scheduleCameraSave();
+      this.requestAutofocus();
+    }
+  }
+
   /** Starts an orbit gesture at the authored camera's current world-space view. */
-  beginOrbit(nativeTarget?: number[]) {
+  beginOrbit(nativeTarget?: number[], preserveOrientation = get().navigationMode !== 'orbit') {
     const source = this.modelCameras[this.settings.cameraIndex];
     if (!source) return;
     source.updateWorldMatrix(true, false);
@@ -1217,7 +1287,7 @@ export class WebEngine implements ViewerEngine {
     // Switch projection before copying the view, so its framing conversion
     // cannot replace the authored pose. Keep the source camera untouched.
     setSettings({ cameraIndex: -1, projection: isOrthographic(source) ? 'orthographic' : 'perspective',
-      ...(!isOrthographic(source) ? { fov: source.fov } : {}) });
+      ...(!isOrthographic(source) ? { fov: source.fov } : {}) }, { record: !preserveOrientation });
     if (isOrthographic(source)) this.orthographicCamera.copy(source, false);
     else this.perspectiveCamera.copy(source, false);
     const camera = this.camera;
@@ -1233,7 +1303,7 @@ export class WebEngine implements ViewerEngine {
     this.controls.target.copy(target);
     this.controls.autoRotate = false;
     this.controls.enableDamping = false;
-    this.controls.update();
+    if (!preserveOrientation) this.controls.update();
     camera.updateMatrixWorld(true);
     this.controls.enableDamping = damping;
     this.controls.autoRotate = autoRotate;
@@ -1265,6 +1335,7 @@ export class WebEngine implements ViewerEngine {
    * `margin` is the fraction of the frame the model may fill.
    */
   fit(aspect?: number, margin = 0.85) {
+    this.resetNavigationInput();
     this.cutTemporalPreview();
     if (this.model?.sketch) return this.resetView();
     // Fitting also leaves the selected model camera. A reload restores the saved
@@ -1505,7 +1576,7 @@ export class WebEngine implements ViewerEngine {
   private onPointerUp = (event: PointerEvent) => {
     const down = this.pointerDown;
     this.pointerDown = null;
-    if (!down || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) return;
+    if (event.defaultPrevented || !down || Math.hypot(event.clientX - down.x, event.clientY - down.y) > 4) return;
     const rect = this.canvas.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width;
     const y = (event.clientY - rect.top) / rect.height;
@@ -2052,6 +2123,7 @@ export class WebEngine implements ViewerEngine {
     this.frameTiming?.suspend();
     this.handoff.cancel();
     this.temporal?.reset();
+    this.resetNavigationInput();
     this.exporting = true; this.exportAbort = new AbortController();
     const background = this.settings.background;
     const exportBackground = options.transparent ? 'transparent' : background === 'transparent' ? 'environment' : background;
@@ -2265,6 +2337,7 @@ export class WebEngine implements ViewerEngine {
       }
     }
 
+    this.updateNavigation(dt);
     if (get().paused) {
       timing?.suspend();
       this.publishStats('paused', now, true);

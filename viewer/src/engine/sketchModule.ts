@@ -2,7 +2,7 @@ import { createSketchLibraries, type SketchLibraries } from './sketchLibraries';
 import { disposeScene } from './disposeScene';
 import nativeSketches from './nativeSketches.json';
 import { SketchBehavior, type Behavior } from './sketchBehavior';
-import { sketchBase } from './publicModelPresets';
+import { sketchBase, sketchSourceBase } from './publicModelPresets';
 import { validateSketchVolumes } from '../../../src/util/threeVolumes';
 import type { Controls } from '../../../src/util/sketchControls';
 import { SketchControls } from './sketchControls';
@@ -85,13 +85,12 @@ const libraries = createSketchLibraries(bytes =>
 // A fresh module instance resets module-level state on Reset all.
 let instance = 0;
 export function nativeSketchPath(url: string) {
-  const path = nativeSketches.modules.find(name => sketchBase + name === url);
+  const path = nativeSketches.modules.find(name => sketchSourceBase(name) + name === url);
   if (!path) throw new Error('Unapproved native sketch module');
   return `/sketch/${path}?instance=${++instance}`;
 }
 
 async function importModule(url: string, signal: AbortSignal) {
-  if (!url.startsWith(sketchBase)) throw new Error('Outside sketch sources');
   if (import.meta.env.MODE === 'native') {
     signal.throwIfAborted();
     const id = new URL(nativeSketchPath(url), document.baseURI).href;
@@ -99,6 +98,7 @@ async function importModule(url: string, signal: AbortSignal) {
     signal.throwIfAborted();
     return module;
   }
+  if (!url.startsWith(sketchBase)) throw new Error('Outside sketch sources');
   const source = await (await asset(url, signal)).text();
   return withBlob(new Blob([source], { type: 'text/javascript' }), id => import(/* @vite-ignore */ id));
 }
@@ -148,10 +148,10 @@ export async function loadSketchModule(url: string, progress: LoadProgress, sign
   if (!preset) throw new Error('Expected a catalog sketch');
   const module = await importModule(url, signal);
   progress('parse');
-  return setupSketch(module, preset.name, loaders(url, signal), signal);
+  return setupSketch(module, preset.name, loaders(url, signal), signal, preset.walk?.camera);
 }
 
-export async function setupSketch(module: SketchModule, name: string, load: ReturnType<typeof loaders>, parent?: AbortSignal): Promise<LoadedModel> {
+export async function setupSketch(module: SketchModule, name: string, load: ReturnType<typeof loaders>, parent?: AbortSignal, defaultView?: string): Promise<LoadedModel> {
   const controller = new AbortController();
   const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
   signal.throwIfAborted();
@@ -169,7 +169,7 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
   };
   let root: THREE.Scene | undefined;
   try {
-    const sketch = await initializeSketch(module, load, updates, scene => { root = scene; });
+    const sketch = await initializeSketch(module, load, updates, scene => { root = scene; }, defaultView);
     signal.throwIfAborted();
     sketch.updates = notify => {
       if (failure) notify(failure);
@@ -188,10 +188,10 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
 }
 
 async function initializeSketch(module: SketchModule, load: ReturnType<typeof loaders>, updates: SketchUpdates,
-  own: (scene: THREE.Scene) => void): Promise<SketchRuntime> {
+  own: (scene: THREE.Scene) => void, defaultView?: string): Promise<SketchRuntime> {
   validateSketch(module);
   if (module.behavior !== undefined && typeof module.behavior !== 'function') throw new Error('Invalid sketch behavior');
-  const controls = new SketchControls(module.controls);
+  const controls = new SketchControls(module.controls, defaultView);
   const ui = module.ui === undefined ? undefined : sketchUi(module.ui);
   const { output } = module;
   let seed = output.seedValue ?? 12345;

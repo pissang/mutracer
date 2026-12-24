@@ -2,6 +2,7 @@ import type * as THREE from 'three';
 import type { Engine, EngineInfo, Render } from '@meimu/mutracer';
 import { NativeRenderHost, type NativeModelFiles, type NativeRender } from './NativeRenderHost';
 import type { LoadedModel, LoadProgress, ModelSource } from './loadModel';
+import type { NavigationInput } from './firstPersonNavigation';
 import type { ViewerOrbitControls } from './orbitControls';
 import { SelectionOutline } from './selectionOutline';
 import type { ViewerEngineEvents } from './ViewerEngine';
@@ -12,6 +13,8 @@ export interface HostViewportCallbacks {
   onOpenModel(path: string): void;
   onResize(): void;
   onViewportClick(x: number, y: number, alt: boolean): void;
+  onNavigationInput(input: NavigationInput): void;
+  onPointerCaptureLost(): void;
   onCamera(matrix: number[], target: number[], zoom: number): void;
 }
 
@@ -32,6 +35,9 @@ export interface ViewerHostAdapter {
   backendName(info: EngineInfo): 'WebGPU' | 'Native';
   createSelectionOutline(canvas: HTMLCanvasElement, group: THREE.Group): SelectionOutline | null;
   bindViewport(controls: ViewerOrbitControls, callbacks: HostViewportCallbacks): void;
+  setNavigationEnabled(enabled: boolean): void;
+  usesNativePointerCapture(): boolean;
+  capturePointer(capture: boolean): Promise<boolean>;
   nativeSize(): [number, number] | undefined;
   viewAspect(canvas: HTMLCanvasElement): number;
   frameTiming?(): import('./frameTiming').ViewerFrameTiming | undefined;
@@ -54,6 +60,9 @@ function createWebHostAdapter(): ViewerHostAdapter {
     backendName: () => 'WebGPU',
     createSelectionOutline: (canvas, group) => new SelectionOutline(canvas, group),
     bindViewport: () => {},
+    setNavigationEnabled: () => {},
+    usesNativePointerCapture: () => false,
+    capturePointer: async () => false,
     nativeSize: () => undefined,
     viewAspect: (canvas) => canvas.clientWidth / Math.max(1, canvas.clientHeight),
     subscribeFrame: () => null,
@@ -89,8 +98,13 @@ function createNativeHostAdapter(host: NativeRenderHost): ViewerHostAdapter {
       host.onResize = callbacks.onResize;
       host.onViewportClick = callbacks.onViewportClick;
       host.onCamera = callbacks.onCamera;
+      host.onNavigationInput = callbacks.onNavigationInput;
+      host.onPointerCaptureLost = callbacks.onPointerCaptureLost;
       host.getCameraTarget = callbacks.getCameraTarget;
     },
+    setNavigationEnabled: enabled => host.setNavigationEnabled(enabled),
+    usesNativePointerCapture: () => host.usesNativePointerCapture(),
+    capturePointer: capture => host.transport.request<boolean>('capturePointer', { capture }),
     nativeSize: () => host.nativeSize,
     viewAspect: (canvas) =>
       host.nativeSize

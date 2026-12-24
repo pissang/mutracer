@@ -318,6 +318,8 @@ export interface ViewerState {
   tree: TreeNode[];
   sceneInfo: { meshes: number; triangles: number; materials: number };
   cameras: string[];
+  navigationMode: import('./engine/firstPersonNavigation').NavigationMode;
+  navigationCaptured: boolean;
   modelLighting: { available: boolean; warnings: string[] } | null;
   loading: LoadingState | null;
   envLoading: EnvLoadingState | null;
@@ -464,6 +466,8 @@ export const useViewer = create<ViewerState>(() => ({
   tree: [],
   sceneInfo: { meshes: 0, triangles: 0, materials: 0 },
   cameras: [],
+  navigationMode: 'orbit',
+  navigationCaptured: false,
   modelLighting: null,
   loading: null,
   envLoading: null,

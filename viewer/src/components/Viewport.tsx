@@ -20,6 +20,8 @@ export function Viewport() {
   const [dropName, setDropName] = useState<string | null>(null);
   const drag = useRef({ active: false, pending: false, last: 0, revision: 0 });
   const picking = useViewer((s) => s.pickingFocus);
+  const navigation = useViewer(s => s.navigationMode);
+  const captured = useViewer(s => s.navigationCaptured);
   const hidden = useViewer((s) => s.ui.hidden);
   const mobile = useMobile();
   const inspectorOpen = useViewer((s) => s.ui.right);
@@ -50,6 +52,8 @@ export function Viewport() {
     <section
       className="panel viewport"
       data-picking={picking || undefined}
+      data-navigation={navigation}
+      data-pointer-captured={captured || undefined}
       data-dropping={dragging || undefined}
       onDragEnter={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); drag.current.active = true; setDragging(true); } }}
       onDragOver={(e) => {
@@ -80,7 +84,10 @@ export function Viewport() {
         } catch (error) { showToast(`Could not open dropped files: ${(error as Error).message}`, 'error'); }
       }}
     >
-      <canvas ref={canvasRef} className="viewport__canvas" aria-label="Path traced view. Drag to orbit, right-drag to pan, scroll to zoom, click to select." />
+      <canvas ref={canvasRef} className="viewport__canvas" tabIndex={0} aria-label={navigation === 'orbit'
+        ? 'Path traced view. Drag to orbit, right-drag to pan, scroll to zoom, click to select.'
+        : 'Path traced view. Click to capture the mouse, use WASD or arrow keys to move, and press Escape to release.'} />
+      {captured && <div className="viewport__capture" role="status"><kbd>Esc</kbd> to release mouse</div>}
       {!hidden && (
         <>
           <SelectionBox />

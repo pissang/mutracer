@@ -11,12 +11,14 @@ export class SketchControls {
   private changed = true;
   notify?: (camera?: number) => void;
 
-  constructor(readonly fields: Controls = {}) {
+  constructor(readonly fields: Controls = {}, defaultView?: string) {
     const { state, camera, cameras } = sketchControlDefaults(fields);
     this.state = state;
     this.camera = camera;
     this.cameras = cameras ?? ['Sketch'];
     this.targets = { ...this.state };
+    const view = defaultView === undefined ? -1 : this.cameras.indexOf(defaultView);
+    if (camera && view >= 0) this.set(camera, view);
   }
 
   get view() { return this.camera ? this.state[this.camera] : 0; }

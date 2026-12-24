@@ -30,6 +30,8 @@ export interface ModelPreset {
   credit: string;
   sourceUrl: string;
   sizeMB?: number;
+  /** Sketches with first-person walking enabled on entry. */
+  walk?: { camera?: string };
   /** Default preview view in grounded model coordinates. */
   camera?: ModelCamera;
   /** Default stage and lighting, applied the first time the example opens. */
