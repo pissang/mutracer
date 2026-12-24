@@ -2,6 +2,7 @@ import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationF
   deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines} from './traceCompilation.js';
 export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
 import {samplingPatternCode} from './sampling.js';
+import {guideOutputBytes, guideRecordBinding, viewportGuideRule} from './guideLayout.js';
 import {GuideTiles, guideBytes, canStoreGuides} from './guideTiles.js';
 import {tileDispatch, type AdaptiveTargets} from './activeTiles.js';
 import {LightHitTree} from './lightHitTree.js';
@@ -34,7 +35,7 @@ import {
 import {AovPrimitiveCache} from './AovPrimitiveCache.js';
 import {WGPUAov} from './WGPUAov.js';
 import {packAovScene} from './aovScene.js';
-import {aovMask, AOV_PRIMARY_MASK, AOV_ACCUMULATED_MASK, AOV_REFLECTANCE_MASK, COMPACT_AOV_KINDS, type AovKind} from './aov.js';
+import {aovMask, AOV_PRIMARY_MASK, AOV_ACCUMULATED_MASK, AOV_REFLECTANCE_MASK, AOV_VIEWPORT_GUIDES_BIT, VIEWPORT_AOVS, COMPACT_AOV_KINDS, type AovKind, type ViewportGuideMode} from './aov.js';
 import {proceduralEnvironmentPower} from './proceduralEnvironmentPower.js';
 import type {WGPUSkyBaker} from './WGPUSkyBaker.js';
 import {
@@ -339,7 +340,9 @@ class WGPURayTracePass {
     );
   }
 
-  useTarget(target: object, captureReflections = false) {
+  private _viewportGuides = false;
+  useTarget(target: object, captureReflections = false, viewport = false) {
+    this._viewportGuides = viewport;
     this._captureReflections = captureReflections;
     if (this._photonMapping && this._activeTarget !== target) this._needsPhotonTargetBindGroups = true;
     this._activeTarget = target;
@@ -1277,12 +1280,13 @@ class WGPURayTracePass {
     return pipelines;
   }
 
-  prepareAovs(kinds: readonly AovKind[], compact = false) {
+  prepareAovs(kinds: readonly AovKind[], compact = false, viewportGuides: ViewportGuideMode = false): boolean {
     const pipelines = this._prepareAovPipelines(kinds, compact);
-    return !!pipelines?.accumulation && !!pipelines.center;
+    return !!pipelines?.accumulation && !!pipelines.center && (viewportGuides !== 'separate' || this.prepareAovs(VIEWPORT_AOVS));
   }
 
-  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}, jitter?: PreviewJitter) {
+  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}, jitter?: PreviewJitter, viewportGuides: ViewportGuideMode = false): boolean {
+    if (viewportGuides === 'separate') return state.renderBoth((target, viewport) => this.renderAovs(target, camera, samples, cap, viewport ? VIEWPORT_AOVS : kinds, viewport ? undefined : resolution, jitter, viewport));
     const groups = this._rayTraceBindGroups;
     if (!groups || !this._tlas || !this._preparedMeshData || !kinds.length) return false;
     state.history.captureDeformation = kinds.includes('motion');
@@ -1290,13 +1294,13 @@ class WGPURayTracePass {
     const pipelines = this._prepareAovPipelines(kinds, compact);
     if (!pipelines?.accumulation || !pipelines.center) return false;
     state.resize(resolution?.width ?? this._width, resolution?.height ?? this._height, compact,
-      (aovMask(kinds) & AOV_PRIMARY_MASK) !== 0, this._captureReflections);
+      (aovMask(kinds) & AOV_PRIMARY_MASK) !== 0, this._captureReflections,
+      viewportGuides ? guideRecordBinding(this._outAlbedoBuffer, this._width * this._height) : undefined);
     const textures = this._bindless, groupIndex = textures ? 2 : 3;
     const target = Math.min(samples, cap);
     if (state.centerReady && state.samples >= target) return true;
     if (!state.frame) {
-      // Only the center pass reads primitive IDs and compact display AOVs skip
-      // it; building the map walks every BVH leaf on the main thread.
+      // Compact display AOVs skip primitive IDs and their main-thread BVH walk.
       const primitiveIds = compact ? undefined : this._aovPrimitiveCache.get(this._preparedMeshData, this._tlas, this._blasBase / 16);
       const projection = this._raster && windowProjection(camera, this._raster);
       const jittered = jitter && jitteredProjection(projection ?? camera.getProjectionMatrix(this._targetAspect),
@@ -1311,10 +1315,11 @@ class WGPURayTracePass {
     const run = (pipeline: GPUComputePipeline, sample: number) => {
       // A fresh uniform for each queued dispatch keeps batch samples independent.
       const parameters = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM, mappedAtCreation: true});
-      new Uint32Array(parameters.getMappedRange()).set([state.width, state.height, sample, aovMask(kinds)]); parameters.unmap();
+      new Uint32Array(parameters.getMappedRange()).set([state.width, state.height, sample, aovMask(kinds) | (viewportGuides ? AOV_VIEWPORT_GUIDES_BIT : 0)]); parameters.unmap();
+      const history = viewportGuides ? guideRecordBinding(this._outNormalBuffer, state.width * state.height) : {buffer: state.previousCenter!};
       const output = device.createBindGroup({layout: pipeline.getBindGroupLayout(groupIndex), entries: [
-        {binding: 5, resource: {buffer: state.accumulation!}}, {binding: 6, resource: {buffer: state.center!}},
-        {binding: 7, resource: {buffer: state.scene!}}, {binding: 8, resource: {buffer: parameters}}, {binding: 9, resource: {buffer: state.previousCenter!}}
+        {binding: 5, resource: state.accumulationBinding}, {binding: 6, resource: {buffer: state.center!}},
+        {binding: 7, resource: {buffer: state.scene!}}, {binding: 8, resource: {buffer: parameters}}, {binding: 9, resource: history}
       ]});
       const encoder = device.createCommandEncoder({label: 'AOV'}), pass = encoder.beginComputePass();
       if (textures?.table) setResourceTable(pass, textures.table);
@@ -2979,24 +2984,21 @@ class WGPURayTracePass {
 
     const outColorBuffer = this._outColorBuffer;
     const bufferSize = width * height * 4 * 4;
-    if (outColorBuffer && outColorBuffer.size === bufferSize && this._captureReflections === !!this._outReflectedRadianceBuffer) {
+    const guides = guideOutputBytes(bufferSize, this._viewportGuides);
+    if (outColorBuffer && outColorBuffer.size === bufferSize && this._outAlbedoBuffer.size === guides.albedo && this._captureReflections === !!this._outReflectedRadianceBuffer) {
       return;
     }
 
     this._needsUpdateBindGroups = true;
     const previousBuffers: GPUBuffer[] = [];
-    for (let target of [
-      'Color',
-      'Normal',
-      'Albedo',
-      'ShadowCatcher'
-    ] as const) {
+    for (const target of ['Color', 'Normal', 'Albedo', 'ShadowCatcher'] as const) {
       const previous = this[`_out${target}Buffer`];
       if (previous) previousBuffers.push(previous);
       this[`_out${target}Buffer`] = this._device.createBuffer({
         label: 'Ray Trace ' + target,
         // The catcher stores its mask and its primary background contribution.
-        size: target === 'ShadowCatcher' ? width * height * SHADOW_CATCHER_ACCUMULATION_BYTES : bufferSize,
+        size: target === 'ShadowCatcher' ? width * height * SHADOW_CATCHER_ACCUMULATION_BYTES :
+          target === 'Normal' ? guides.normal : target === 'Albedo' ? guides.albedo : bufferSize,
         usage:
           GPUBufferUsage.STORAGE |
           GPUBufferUsage.COPY_DST |
@@ -3014,10 +3016,7 @@ class WGPURayTracePass {
     const oldGuide = this._targetOutputs.get(this._activeTarget)?.guide;
     if (oldGuide) previousBuffers.push(...oldGuide.buffers);
     this._targetOutputs.set(this._activeTarget, {buffers});
-    // A preview-resolution update can replace these buffers immediately after
-    // an encoded ray-trace or output command was submitted. Retire every old
-    // output only after the queue has completed work already submitted
-    // against it.
+    // Keep old preview buffers alive until the submitted work has finished.
     void this._device.queue
       .onSubmittedWorkDone()
       .catch(() => undefined)
@@ -3047,7 +3046,7 @@ class WGPURayTracePass {
   }
   /** Selects the OIDN metal guide rule; false keeps the original rule. */
   setReflectedMetalGuides(enabled: boolean) {
-    this._rtUniform.views.reflectedMetalGuides[0] = enabled ? 1 : 0;
+    this._rtUniform.views.reflectedMetalGuides[0] = enabled ? (this._viewportGuides ? viewportGuideRule : 1) : 0;
   }
 
   setTransmissiveOutputAlphaMin(transmissiveAlphaMin: number) {

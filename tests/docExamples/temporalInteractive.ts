@@ -1,17 +1,37 @@
-// A compiled copy of the docs/temporal-denoising.md interactive example. Keep it identical to the guide.
-import { Render, type Engine } from '@meimu/mutracer';
-import { TemporalDenoiser } from '@meimu/mutracer/temporal';
-
+// Compiled copy of the OIDN animation example.
+import type { Engine } from '@meimu/mutracer';
 declare const engine: Engine;
+declare const weightsURL: string;
+declare const frameCount: number;
+declare function pose(index: number): void;
+declare function writeFrame(index: number, png: Blob): Promise<void>;
 
-const render = new Render(engine, { resolutionScale: 0.5, maxSamples: 1 });
-const temporal = new TemporalDenoiser(engine, { mode: 'interactive', denoiser: { type: 'atrous' }, taa: true });
-temporal.attach(render);
-await temporal.prepare(render);
+import { Render } from '@meimu/mutracer';
+import { TemporalDenoiser } from '@meimu/mutracer/temporal';
+import { loadTemporalDenoiser } from 'oidn-webgpu';
 
-async function frame(index: number) {
-  await render.converge({ samples: 1, sampleSequenceOffset: index });
-  engine.display.present(await temporal.denoise(render));
+const render = new Render(engine, { width: 320, height: 192, maxSamples: 1 });
+const temporal = new TemporalDenoiser(engine, {
+  type: 'oidn',
+  model: device => loadTemporalDenoiser(weightsURL, { device, priority: 'throughput' })
+});
+
+try {
+  for await (const frame of temporal.denoiseFrames(render, {
+    frameCount,
+    upscale: { width: 640, height: 384 },
+    async renderFrame(i, signal) {
+      pose(i);
+      engine.update();
+      await render.converge({ samples: 1, sampleSequenceOffset: i, signal });
+    }
+  })) {
+    engine.display.present(frame);
+    await writeFrame(frame.index, await engine.display.toBlob(frame));
+  }
+} finally {
+  temporal.dispose();
+  render.dispose();
 }
 
-export { frame };
+export {};

@@ -13,7 +13,7 @@ export const PREVIEW_JITTER_BIT = 0x8000_0000;
 
 // At higher sample counts the beauty converges within each frame. Keep
 // its original sampling and stable guide positions in that regime.
-export function usesPreviewTaa(samples: number) {
+export function usesPreviewJitter(samples: number) {
   return samples < 16;
 }
 

@@ -8,9 +8,9 @@ const lit = new Map<number, ColorRGB>([[1, [1, 1, 1]]]);
 const dark = new Map<number, ColorRGB>([[1, [0, 0, 0]]]);
 const frame = (overrides: Partial<TemporalFrameMetadata> = {}): TemporalFrameMetadata => ({frameSequence: 1, scene,
   sceneRevision: 3, lightingRevision: 5, sampleSequenceOffset: 0, jittered: false, ...overrides});
-const interactive: TemporalInvalidationConfig = {mode: 'interactive', historyInvalidation: 'auto'};
+const interactive: TemporalInvalidationConfig = {mode: 'viewport', historyInvalidation: 'auto'};
 const offline: TemporalInvalidationConfig = {mode: 'offline', historyInvalidation: 'auto'};
-const manual: TemporalInvalidationConfig = {mode: 'interactive', historyInvalidation: 'manual'};
+const manual: TemporalInvalidationConfig = {mode: 'viewport', historyInvalidation: 'manual'};
 
 /** Pushes `first`, then returns the decision for the next frame. */
 function second(next: Partial<TemporalFrameMetadata>, config = interactive, first: Partial<TemporalFrameMetadata> = {}) {
@@ -38,9 +38,9 @@ describe('temporal history invalidation', () => {
     expect(second({emissions: new Map<number, ColorRGB>([[1, [.9, 1, 1]]])}, interactive, {emissions: lit}).cut).toBe(false);
   });
 
-  it('cuts preview TAA history when the jitter switches', () => {
-    const taa = {...interactive, taa: true};
-    expect(second({jittered: true}, taa).cut).toBe(true);
+  it('cuts viewport history when the jitter switches', () => {
+    const jittered = {...interactive, cutOnJitterChange: true};
+    expect(second({jittered: true}, jittered).cut).toBe(true);
     expect(second({jittered: true}, interactive).cut).toBe(false);
   });
 

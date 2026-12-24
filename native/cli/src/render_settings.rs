@@ -241,6 +241,9 @@ pub fn denoiser_library(model: Denoise, pointer: &str) -> Result<Option<PathBuf>
 }
 
 pub fn denoiser_identity(model: Denoise, pointer: &str) -> Result<Option<Vec<String>>> {
+    if model == Denoise::Oidn3Temporal {
+        return Ok(Some(vec!["24d1eb050a86b5b0c35ccdeb5b7c317297415ff6c1d3cab93650a979c5211b1f".into()]));
+    }
     denoiser_library(model, pointer)?
         .map(|path| {
             LARGE_WEIGHTS

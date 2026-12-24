@@ -45,8 +45,8 @@ export async function exerciseStability(engine: Engine, render: Render) {
   const previous = scene.lights;
   const light = new AmbientLight();
   scene.lights = [light];
-  const denoiser = {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'};
-  const temporal = createTemporal(engine, {...options, denoiser});
+  const spatial = {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'};
+  const temporal = createTemporal(engine, {...options, spatial});
   temporal.attach(render);
   const frames: number[] = [];
   let isolated: Float32Array | undefined;
@@ -64,7 +64,7 @@ export async function exerciseStability(engine: Engine, render: Render) {
   }
   try {
     for (let i = 0; i < intensities.length; i++) {
-      if (i === cut) temporal.cut();
+      if (i === cut) temporal.reset();
       await push(i);
       for await (const frame of temporal.drain()) await record(frame);
       check(frames.length === afterPush[i], 'Incorrect stabilization latency at ' + i);
@@ -86,12 +86,12 @@ export async function exerciseStability(engine: Engine, render: Render) {
   }
 
   const exposure = engine.display.toneMappingExposure;
-  const sequence = createTemporal(engine, {...options, historyRadius: 1, denoiser});
+  const sequence = createTemporal(engine, {...options, historyRadius: 1, spatial});
   sequence.attach(render);
   const [base, tiny, jump] = schedule.offlineStability.exposures;
   async function pair(second: number, cut = false, start = base) {
     for (const [i, value] of [start, second].entries()) {
-      if (i && cut) sequence.cut();
+      if (i && cut) sequence.reset();
       engine.display.toneMappingExposure = value;
       await render.converge({samples: 1, sampleSequenceOffset: 500 + i});
       await sequence.push(render);

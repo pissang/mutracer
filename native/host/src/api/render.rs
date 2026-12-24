@@ -6,6 +6,8 @@ use super::engine::{
     Subscription,
 };
 use super::interactive_preview;
+mod temporal_backend;
+use temporal_backend::interactive_filter;
 use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};
 use crate::context::{self, CommitOutcome, CommitPath};
@@ -641,6 +643,8 @@ pub(super) fn sample_target(
 /// oidn-webgpu on the rendering device, without CPU image transfers.
 /// Requires a supported native target; see [`OIDN_WEBGPU_AVAILABLE`].
 pub const DENOISE_OIDN_WEBGPU: u32 = 5;
+/// GPU-resident OIDN 3 Temporal model.
+pub const DENOISE_OIDN3_TEMPORAL: u32 = 6;
 /// Whether the oidn-webgpu native runtime is included. Always true.
 pub const OIDN_WEBGPU_AVAILABLE: bool = true;
 
@@ -922,6 +926,8 @@ pub(super) struct Denoise {
     /// Kept across `set_denoiser` calls with the same library and backend.
     filter: Arc<Mutex<Option<crate::denoise::Denoiser>>>,
     gpu_filter: Option<crate::oidn_webgpu::Denoiser>,
+    reconstructed: Option<Box<crate::display::Display>>,
+    oidn3: Option<(super::Oidn3TemporalOptions, u64)>,
     worker: Option<(u32, mpsc::Receiver<DenoiseResult>)>,
     frame_status: Option<super::DenoiseFrameStatus>,
     last: Option<Instant>,
@@ -947,6 +953,7 @@ pub(super) struct RenderState {
     pub(super) aov: Option<crate::aov::Output>,
     temporal: Option<super::temporal::State>,
     pub(super) aov_camera: [u8; 128],
+    viewer_handoff_samples: Option<u32>,
     /// Display size at the latest commit, for display-resolution AOVs.
     pub(super) aov_display: [u32; 2],
     /// Display AOV sampling waits for its pipelines to compile.
@@ -1163,6 +1170,12 @@ impl RenderState {
             .as_ref()
             .map_or((0, false), |c| (c.uploads, c.using_denoised))
     }
+    pub(super) fn presentation_capture(&self) -> Option<&crate::display::Display> {
+        self.denoise.reconstructed.as_deref().or(self.capture.as_ref())
+    }
+    pub(super) fn presentation_capture_mut(&mut self) -> Option<&mut crate::display::Display> {
+        self.denoise.reconstructed.as_deref_mut().or(self.capture.as_mut())
+    }
     pub(super) fn presented_samples(&self) -> u32 {
         self.captured
     }
@@ -1186,6 +1199,7 @@ fn cancel_denoise(render: &mut RenderState) {
     }
     render.denoise.worker = None;
     render.denoise.denoised = None;
+    render.denoise.reconstructed = None;
     render.denoise.report = None;
     if let Some(capture) = render.capture.as_mut() {
         capture.original();
@@ -2020,7 +2034,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     {
         return Ok(());
     }
-    if options.backend == crate::oidn_webgpu::BACKEND {
+    if options.backend == crate::oidn_webgpu::BACKEND || options.backend == DENOISE_OIDN3_TEMPORAL {
         state
             .gpu
             .device
@@ -2064,7 +2078,15 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     match &pixels {
                         DenoisedImage::Cpu(pixels, _) => capture.upload(pixels),
                         DenoisedImage::Gpu { preview, .. } => capture.upload_gpu(preview),
-                        DenoisedImage::Resident(output) => capture.upload_gpu(&output.buffer),
+                        DenoisedImage::Resident(output) => {
+                            if capture.size == output.size {
+                                render.denoise.reconstructed = None;
+                                capture.upload_gpu(&output.buffer)
+                            } else {
+                                capture.reconstructed(&output.buffer, output.size, render.denoise.reconstructed.take())
+                                    .map(|image| render.denoise.reconstructed = Some(image))
+                            }
+                        },
                         DenoisedImage::DisplayGpu { pixels, settings } => {
                             capture.upload_display_oidn(pixels, *settings)
                         }
@@ -2207,6 +2229,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     let filter = render.denoise.filter.clone();
     let custom = render.denoise.custom.0.clone();
     let input_mode = render.denoise.custom_mode;
+    let oidn3 = render.denoise.oidn3.is_some();
     let gpu = state.gpu.clone();
     let cancel = CancelToken::new();
     render.denoise.cancel = cancel.clone();
@@ -2234,6 +2257,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             custom.clone(),
             cancel.clone(),
         );
+        input.display_size = state.display.size;
         if render.denoise.custom_aovs != 0 {
             input.aovs = render
                 .aov
@@ -2384,7 +2408,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     let pixels = match custom.denoise(input, cancel.clone())? {
                         super::DenoiseOutput::Cpu(pixels) => pixels,
                         super::DenoiseOutput::Resident(output) => {
-                            if !resident_mode || output.id != expected || output.size != size {
+                            if !resident_mode || output.id != expected {
                                 return Err(
                                     "Custom GPU result belongs to another invocation".into()
                                 );
@@ -2422,7 +2446,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 }
                 (
                     result,
-                    "custom".into(),
+                    if oidn3 { "oidn3-temporal".into() } else { "custom".into() },
                     started.elapsed().as_secs_f64() * 1000.,
                 )
             } else {
@@ -2441,55 +2465,6 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn interactive_filter(
-    gpu: &crate::GpuDevice,
-    scene: &Arc<Vec<u8>>,
-    render: &mut RenderState,
-    options: &DenoiserOptions,
-) -> crate::Result<DenoisedImage> {
-    let (inputs, size, metadata) = context::denoise_buffers(render.context)?;
-    let flat = metadata.opaque_background();
-    let aov = render
-        .aov
-        .as_ref()
-        .ok_or("Missing interactive preview AOVs")?;
-    let packed = crate::scene::prepare_camera(&render.aov_camera, size[0], size[1])?;
-    let lens: Vec<f32> = bytemuck::pod_collect_to_vec(&packed);
-    let vp = aov.view_projection();
-    let projection = vp * glam::Mat4::from_cols_slice(&lens[16..32]);
-    let mut camera = [0.; 20];
-    camera[..16].copy_from_slice(&vp.to_cols_array());
-    camera[16..].copy_from_slice(&[
-        size[1] as f32 * projection.y_axis.y * 0.5,
-        lens[32],
-        lens[33],
-        0.,
-    ]);
-    #[cfg(test)]
-    crate::display::effects_tests::record_order("TemporalAccumulate:SceneLinear");
-    let ([color, albedo, normal], retained) = render.denoise.interactive.as_mut().unwrap().submit(
-        gpu,
-        interactive_preview::Frame {
-            size,
-            aov,
-            inputs: &inputs,
-            camera,
-            scene,
-        },
-        options.library.is_none(),
-    )?;
-    let (pixels, preview) = if let Some(weights) = options.library.as_deref() {
-        #[cfg(test)]
-        crate::display::effects_tests::record_order("Denoise:SceneLinear");
-        // Viewer-only path: guard peaks like the browser and the final render.
-        crate::oidn_webgpu::Denoiser::fit(&mut render.denoise.gpu_filter, gpu, size, Some(weights))?
-            .submit_hdr(gpu, [&color, &albedo, &normal], 1, flat, true)?
-    } else {
-        let retained = retained.ok_or("Missing retained interactive preview HDR buffer")?;
-        (retained.clone(), retained)
-    };
-    Ok(DenoisedImage::Gpu { pixels, preview })
-}
 type DenoiseInputs = ([u32; 2], Vec<f32>, Vec<f32>, Vec<f32>);
 fn denoise_inputs(context: u64) -> Result<DenoiseInputs> {
     Ok((
@@ -2566,6 +2541,7 @@ impl Render {
                 aov: None,
                 temporal: None,
                 aov_camera: [0; 128],
+                viewer_handoff_samples: None,
                 aov_display: [0; 2],
                 aov_pending: false,
                 aov_requested: None,
@@ -2640,34 +2616,6 @@ impl Render {
             }
         })
         .unwrap_or(0)
-    }
-    pub(super) fn temporal_preview_image(&self) -> Option<bool> {
-        self.get(|_, render| {
-            render.denoise.interactive.as_ref()?;
-            Some(denoised_samples(render) > 0)
-        })
-        .flatten()
-    }
-    #[cfg(test)]
-    pub(super) fn temporal_history_weights(&self) -> Vec<f32> {
-        self.get(|state, render| {
-            let history = render.denoise.interactive.as_ref().unwrap();
-            history.weights(&state.gpu).unwrap()
-        })
-        .unwrap()
-    }
-    pub(super) fn temporal_handoff_input(&self) -> HandoffInput {
-        self.get(|state, render| HandoffInput {
-            complete: readiness(state, self.id).presentable,
-            samples: render.captured,
-            max_samples: render.settings.max_samples,
-            denoise_schedule: render.denoise.options.as_ref().map(|o| o.schedule),
-            denoised_samples: denoised_samples(render),
-            jnlm_display_filter: render.jnlm.is_some(),
-            hdr_output: state.display.settings.hdr_output_enabled,
-            finished: render.status == RenderStatus::Finished,
-        })
-        .unwrap_or_default()
     }
     pub(super) fn display_finished(&self) -> bool {
         self.get(|state, r| {
@@ -2852,8 +2800,14 @@ impl Render {
     /// oidn-webgpu reuses its resources while weights, tiling and size stay the same.
     /// Entering or leaving OIDN restarts accumulation at the next update or render.
     pub fn set_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
+        if let Some(options) = options.as_ref().filter(|o| o.backend == DENOISE_OIDN3_TEMPORAL) {
+            return self.set_oidn3_temporal(Some(super::Oidn3TemporalOptions {
+                weights: options.library.clone(), ..Default::default()
+            }), options.schedule);
+        }
         self.set_denoiser_domain(options, DenoiseDomain::SceneLinear)
     }
+
     // Viewer-only plumbing; the installed SDK keeps its HDR denoiser contract.
     #[cfg(any(test, feature = "viewer-support"))]
     #[doc(hidden)]
@@ -2865,55 +2819,6 @@ impl Render {
     #[doc(hidden)]
     pub fn set_viewer_display_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
         self.set_denoiser_domain(options, DenoiseDomain::Display)
-    }
-
-    #[cfg(any(test, feature = "viewer-support"))]
-    #[doc(hidden)]
-    pub fn set_viewer_temporal_preview(
-        &self,
-        weights: Option<PathBuf>,
-        max_tile_size: u32,
-        cut: u64,
-    ) -> Result<()> {
-        self.with(|state, id| {
-            let render = state.renders.get_mut(&id).unwrap();
-            if render.settings.max_samples != 1
-                || render.settings.region.is_some()
-                || render.settings.aov_resolution != AovResolution::Render
-            {
-                return Err(error(
-                    Status::InvalidArgument,
-                    "Temporal preview requires one full-frame sample",
-                ));
-            }
-            let options = DenoiserOptions {
-                backend: DENOISE_OIDN_WEBGPU,
-                library: weights,
-                schedule: DenoiseSchedule::EverySample,
-                max_tile_size,
-            };
-            if render.denoise.options.as_ref() == Some(&options)
-                && let Some(preview) = &mut render.denoise.interactive
-            {
-                if preview.cut != cut {
-                    preview.cut = cut;
-                    preview.invalidate();
-                    cancel_denoise(render);
-                }
-                return Ok(());
-            }
-            cancel_denoise(render);
-            render.aov = None;
-            render.denoiser_revision += 1;
-            let mut preview = interactive_preview::Preview::default();
-            preview.cut = cut;
-            render.denoise = Denoise {
-                options: Some(options),
-                interactive: Some(preview),
-                ..Default::default()
-            };
-            Ok(())
-        })
     }
 
     fn set_denoiser_domain(
@@ -2986,6 +2891,15 @@ impl Render {
         filter: Option<Arc<dyn super::CustomDenoiser>>,
         schedule: DenoiseSchedule,
     ) -> Result<()> {
+        self.set_custom_denoiser_inner(filter, schedule, None)
+    }
+
+    fn set_custom_denoiser_inner(
+        &self,
+        filter: Option<Arc<dyn super::CustomDenoiser>>,
+        schedule: DenoiseSchedule,
+        oidn3: Option<(super::Oidn3TemporalOptions, u64)>,
+    ) -> Result<()> {
         let filter = super::custom_denoise::Filter(filter);
         let (requested_aovs, input_mode) =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -3023,8 +2937,10 @@ impl Render {
             render.denoise = Denoise {
                 options: filter.0.as_ref().map(|_| DenoiserOptions {
                     schedule,
+                    backend: if oidn3.is_some() { DENOISE_OIDN3_TEMPORAL } else { Default::default() },
                     ..Default::default()
                 }),
+                oidn3,
                 custom: filter,
                 custom_aovs: requested_aovs,
                 custom_mode: input_mode,
@@ -3661,6 +3577,8 @@ impl Render {
                     None => Ok(None),
                     Some((_, Some(image))) => Ok(Some(image.clone())),
                     Some((settings, None)) => {
+                        let settings = *settings;
+                        let capture = render.presentation_capture_mut().unwrap();
                         context_result(capture.compose_straight(&settings.composition())).map(Some)
                     }
                 },
@@ -3925,7 +3843,11 @@ impl Render {
             if kind == PixelKind::Denoised {
                 if let Some((_, pixels)) = &render.denoise.denoised {
                     {
-                        let [width, height] = context_size(render.context)?;
+                        let input_size = context_size(render.context)?;
+                        let [width, height] = match pixels {
+                            DenoisedImage::Resident(output) => output.size,
+                            _ => input_size,
+                        };
                         let pixels = match pixels {
                             DenoisedImage::Cpu(pixels, _) => pixels.clone(),
                             DenoisedImage::DisplayGpu { pixels: buffer, .. }
@@ -3954,7 +3876,7 @@ impl Render {
                             },
                             id_data: None,
                         }
-                        .crop(render.published_region()));
+                        .crop(if [width, height] == input_size { render.published_region() } else { None }));
                     }
                 }
             }

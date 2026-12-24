@@ -94,10 +94,6 @@ export function oidnExecutionOptions(options: OIDNSettings) {
   };
 }
 
-export function interactiveOIDNPriority(options: Pick<OIDNFilterOptions, 'model' | 'priority' | 'maxTileSize'>): OIDNPriority | undefined {
-  return options.priority ?? (options.model === 'small' && options.maxTileSize === undefined ? 'throughput' : undefined);
-}
-
 export function oidnDenoiserKey(options: Readonly<OIDNFilterOptions>) {
   return JSON.stringify({type: 'oidn',
     ...(options.weightsUrl === undefined ? {model: options.model ?? 'standard', weightsBaseUrl: options.weightsBaseUrl?.toString()} : {weightsUrl: String(options.weightsUrl), aux: options.aux ?? true, hdr: options.hdr ?? true, hdrTransfer: options.hdrTransfer ?? 'pu'}),

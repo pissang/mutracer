@@ -28,6 +28,13 @@ function syntaxErrors(code: string) {
 }
 
 describe('viewer code snippet', () => {
+  it('exports the selected interactive preview frame budget', () => {
+    const code = generateCode(snapshot({previewFrameBudgetMs: 160}));
+    expect(syntaxErrors(code)).toEqual([]);
+    expect(code).toContain('targetFrameMs: 160');
+    expect(code).toContain('timeBudgetMs: 160');
+  });
+
   it('exports AgX contrast only for AgX and only when changed', () => {
     expect(generateCode(snapshot({agxContrast: 1.4}))).toContain('agxContrast: 1.4');
     expect(generateCode(snapshot({agxContrast: 1}))).not.toContain('agxContrast');
@@ -62,7 +69,7 @@ describe('viewer code snippet', () => {
     expect(code).toContain('light.target.position.set(0, 1, 0)');
   });
   it('leaves library defaults out', () => {
-    const code = generateCode(snapshot({ toneMapping: 'agx', exposure: 1, denoise: false, groundOpacity: 1, displayUpscale: false }));
+    const code = generateCode(snapshot({ toneMapping: 'agx', exposure: 1, denoise: false, groundOpacity: 1 }));
     expect(syntaxErrors(code)).toEqual([]);
     expect(code).not.toContain('engine.display,');
     expect(code).toContain("loadAsync('https://example.com/model.glb')");
@@ -92,13 +99,12 @@ describe('viewer code snippet', () => {
     expect(code).not.toContain("aovs: ['depth',");
   });
 
-  it('omits preview AOV passes for beauty and includes final display detail inputs', () => {
+  it('omits display detail AOVs and EASU for beauty', () => {
     const beauty = generateCode(snapshot({output: 'final'}));
     expect(syntaxErrors(beauty)).toEqual([]);
-    expect(beauty).toContain("aovs: ['depth', 'diffuseColor', 'specularColor'], aovResolution: 'display'");
+    expect(beauty).not.toContain("aovResolution: 'display'");
     expect(beauty).not.toContain('preview: { aovs:');
-    expect(beauty).toContain('createEasuPass({albedoDetail: true})');
-    expect(generateCode(snapshot({displayUpscale:false}))).not.toContain('createEasuPass');
+    expect(beauty).not.toContain('createEasuPass');
     for (const output of ['diffuseAlbedo', 'specularAlbedo'] as const) {
       const code = generateCode(snapshot({output}));
       expect(syntaxErrors(code)).toEqual([]);
@@ -144,7 +150,7 @@ describe('viewer code snippet', () => {
     expect(syntaxErrors(lens)).toEqual([]);
     expect(lens).toContain('camera.focus = 5;');
     expect(lens).toContain('sync: [sync, lens, animation]');
-    expect(lens).toContain('preview: false');
+    expect(lens).toContain('preview: { resolutionScale: 1, adaptiveResolution:');
     expect(lens).toContain('action.setLoop(THREE.LoopOnce, 1);');
 
     const ortho = generateCode(snapshot({ fStop: 2.8 }, {

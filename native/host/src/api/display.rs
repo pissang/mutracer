@@ -703,7 +703,7 @@ impl Display {
                     .map_err(|e| error(Status::Error, e.to_string()))?;
                 return Ok((composed.presented.width, composed.presented.height, rgba));
             }
-            let capture = Self::complete(&state, composed.id)?;
+            let capture = Self::complete(&state, composed.id, composed.settings.channel)?;
             let rgba = if composed.premultiplied {
                 capture.read_rgba(&composed.settings.composition())
             } else {
@@ -768,13 +768,16 @@ impl Display {
         }
         Ok(())
     }
-    fn complete(state: &State, id: u64) -> Result<&crate::display::Display> {
+    fn complete(state: &State, id: u64, channel: Channel) -> Result<&crate::display::Display> {
         if !state.renders.contains_key(&id) {
             return Err(error(Status::InvalidHandle, "Render is disposed"));
         }
         if !readiness(state, id).complete {
             return Err(error(Status::InvalidState, "Render has no complete image"));
         }
-        Ok(state.renders[&id].capture.as_ref().unwrap())
+        let render = &state.renders[&id];
+        Ok(if matches!(channel, Channel::Final | Channel::Shadow) {
+            render.presentation_capture().unwrap()
+        } else { render.capture.as_ref().unwrap() })
     }
 }

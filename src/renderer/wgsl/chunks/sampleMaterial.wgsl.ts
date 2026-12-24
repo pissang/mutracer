@@ -19,12 +19,12 @@ export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoat
   const discrete = nullBoundaryTest(prepared, '      ');
   const guideParam = pairGuides ? ', guides: ptr<function, RayTraceAuxiliary>' : '';
   const scatter = `sampleScattering(si, *ma, ${prepared}, path, ${ffnormal}, !${mediumSampled}${queryPoints ? earlyScattering ? ', false' : ', resume' : ''}${pairGuides ? ', (*path).fromEye & (*guides).pair.eligible, &guide' : ''})`;
-  // Trace the missing guide outside the light candidate loop, before
+  // Start the pair outside the light candidate loop, before
   // early editing queries release the prepared BSDF.
   const pairedScatter = pairGuides ? /* wgsl */ `  var guide: GuideStart;
   let scattered = ${scatter};
   if (guide.valid) {
-    sampleMissingGuide(si, (*path).ray.o, ${prepared}, guide, guides);
+    startGuidePair(si, (*path).ray.o, ${prepared}, scattered, guide, guides);
   }
 ` : '';
   const visibility = transparentShadows ? /* wgsl */ `      if (valid) {

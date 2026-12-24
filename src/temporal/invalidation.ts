@@ -1,5 +1,4 @@
 import type {ColorRGB} from '../types.js';
-import type {TemporalMode} from './options.js';
 import {hasEmissionStep} from './emission.js';
 import {hasTemporalFrameGap} from './schedule.js';
 
@@ -33,10 +32,10 @@ export interface PreviousTemporalFrame {
 }
 
 export interface TemporalInvalidationConfig {
-  readonly mode: TemporalMode;
+  readonly mode: 'offline' | 'viewport';
   readonly historyInvalidation: 'auto' | 'manual';
-  /** Preview TAA cuts history when the sample jitter turns on or off. */
-  readonly taa?: boolean;
+  /** Cut history when the sample jitter turns on or off. */
+  readonly cutOnJitterChange?: boolean;
 }
 
 export interface TemporalInvalidation {
@@ -55,7 +54,7 @@ export function continuesTemporalFrame(previous: PreviousTemporalFrame | undefin
 
 /**
  * Decides whether a captured frame cuts history. Manual invalidation responds only to frame gaps and the
- * preview TAA jitter switch; `TemporalDenoiser.cut()` covers the rest.
+ * sample jitter switch; `TemporalDenoiser.reset()` covers the rest.
  */
 export function invalidateTemporalHistory(previous: PreviousTemporalFrame | undefined, current: TemporalFrameMetadata,
   config: TemporalInvalidationConfig): TemporalInvalidation {
@@ -64,7 +63,7 @@ export function invalidateTemporalHistory(previous: PreviousTemporalFrame | unde
   const emissionStep = !!current.emissions && !!previous?.emissions && hasEmissionStep(previous.emissions, current.emissions);
   const emissionRevision = (previous?.emissionRevision ?? 0) + (offline && emissionStep ? 1 : 0);
   const cut = !!previous && (
-    (!!config.taa && previous.jittered !== current.jittered) ||
+    (!!config.cutOnJitterChange && previous.jittered !== current.jittered) ||
     hasTemporalFrameGap(previous.frameSequence, current.frameSequence) ||
     (auto && (current.scene !== previous.scene || current.sceneRevision !== previous.sceneRevision ||
       (!offline && (previous.lightingRevision !== current.lightingRevision || emissionStep)))));

@@ -26,6 +26,7 @@ pub(super) struct HandoffInput {
     pub(super) hdr_output: bool,
     /// The render reached its terminal state.
     pub(super) finished: bool,
+    pub(super) minimum: Option<u32>,
 }
 impl HandoffInput {
     /// A filter replaces the raw samples: a progressive denoiser, or one that
@@ -44,6 +45,12 @@ impl HandoffInput {
     /// Whether the final image may replace the temporal preview. A single raw
     /// sample stays off the display even after the deadline while a filter is due.
     pub(super) fn ready(&self, expired: bool) -> bool {
+        if let Some(minimum) = self.minimum {
+            let target = minimum.min(self.max_samples);
+            return self.complete
+                && self.samples >= target
+                && (!self.wait_for_denoise() || self.denoised_samples >= target || self.finished);
+        }
         self.complete
             && (self.filtered()
                 || (!self.wait_for_denoise()
@@ -159,7 +166,13 @@ mod tests {
 
     #[test]
     fn temporal_handoff_matches_display_schedule() {
-        for row in display_schedule()["temporalHandoff"].as_array().unwrap() {
+        let fixture = display_schedule();
+        let rows = fixture["temporalHandoff"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(fixture["viewportTemporalHandoff"].as_array().unwrap());
+        for row in rows {
             let max_samples = row["maxSamples"].as_u64().unwrap() as u32;
             let mut input = HandoffInput {
                 complete: true,
@@ -172,6 +185,7 @@ mod tests {
                         DenoiseSchedule::Converged
                     },
                 ),
+                minimum: row["minSamples"].as_u64().map(|value| value as u32),
                 ..Default::default()
             };
             let mut expired = false;
@@ -180,6 +194,9 @@ mod tests {
                 match event.as_str().unwrap() {
                     "raw" | "preview" => {}
                     "filtered" => input.denoised_samples = 1,
+                    "filteredTwo" => input.denoised_samples = 2,
+                    "filteredFour" => input.denoised_samples = 4,
+                    "eight" => input.samples = 8,
                     "two" => input.samples = 2,
                     "three" => input.samples = 3,
                     "four" => input.samples = 4,

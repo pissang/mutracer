@@ -2,16 +2,16 @@ import {GUIDE_OFFSET_BINDING, guideTaskVectors} from '../../guideLayout.js';
 import {CONTINUATION_BINDING} from '../../continuationLayout.js';
 import {activeCoordinates} from '../activeCoordinates.wgsl.js';
 import {MAX_DENOISING_GUIDE_DEPTH} from '../../denoisingGuidePolicy.js';
-import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
-import {nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
-import {guideSurfaceWgsl} from './sampleMaterial.wgsl.js';
+import type {MaterialShaderHooks} from '../materialShaderHooks.js';
+import {deferredViewportCapture, viewportGuideCapture} from './viewportGuideCapture.wgsl.js';
+import {pairedGuideSamplingWgsl} from './pairedGuideSampling.wgsl.js';
 
-export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean, opaqueGuides = false) {
+export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean, opaqueGuides = false, viewport = false) {
   return /* wgsl */ `
-${guideSurfaceWgsl(anisotropy, coat)}
+${pairedGuideSamplingWgsl(anisotropy, coat, hooks, hasSceneAlpha)}
+${viewport ? viewportGuideCapture + (split ? deferredViewportCapture : '') : ''}
 
-// Only the missing guide survives the camera vertex. A zero share leaves
-// the original guide intact, including partial metal blends on miss or RR.
+// A zero share leaves the sampled guide intact.
 struct GuidePair {
   albedo: vec3f,
   share: f32,
@@ -19,25 +19,20 @@ struct GuidePair {
   eligible: bool,
 }
 
-// Combine pure checks eagerly. Keep sampling and traversal short-circuited.
-fn validGuideDirection(d: vec3f) -> bool {
-  let length2 = dot(d, d);
-  return (length2 > 0.5) & (length2 < 3.402823e38);
-}
-
-fn validGuideSample(d: vec3f, pdf: f32, response: vec3f) -> bool {
-  return validGuideDirection(d) & (pdf > 0.0) & (pdf < 3.402823e38) &
-    any(response != vec3f(0.0)) & all(abs(response) < vec3f(3.402823e38));
-}
-
-${split ? `
+// The last two vectors hold either the sampled guide or its starting ray.
+// Sharp pairs can replay both branches in the existing five-vector slot.
+// Modes 0 and 1 store the original coverage bit. A replay always
+// starts at a fully covered camera surface.
+const REPLAY_BOTH = 2u;
 struct GuideTask {
   origin: vec3f, triangle: i32,
   direction: vec3f, weight: f32,
   initialNormal: vec3f, instance: i32,
-  baseNormal: vec3f, counter: u32,
-  baseAlbedo: vec3f, blank: u32,
+  normalOrOrigin: vec3f, counter: u32,
+  albedoOrDirection: vec3f, mode: u32,
 }
+
+${split ? `
 ${shared ? `
 fn taskBase(slot: u32) -> u32 {
   let size = vec2u(rtUniform.outputSize);
@@ -50,8 +45,8 @@ fn saveTask(slot: u32, t: GuideTask) {
   outRadiance[i] = vec4u(bitcast<vec3u>(t.origin), bitcast<u32>(t.triangle));
   outRadiance[i + 1u] = bitcast<vec4u>(vec4f(t.direction, t.weight));
   outRadiance[i + 2u] = vec4u(bitcast<vec3u>(t.initialNormal), bitcast<u32>(t.instance));
-  outRadiance[i + 3u] = vec4u(bitcast<vec3u>(t.baseNormal), t.counter);
-  outRadiance[i + 4u] = vec4u(bitcast<vec3u>(t.baseAlbedo), t.blank);
+  outRadiance[i + 3u] = vec4u(bitcast<vec3u>(t.normalOrOrigin), t.counter);
+  outRadiance[i + 4u] = vec4u(bitcast<vec3u>(t.albedoOrDirection), t.mode);
 }
 fn loadTask(slot: u32) -> GuideTask {
   let i = taskBase(slot);
@@ -76,8 +71,9 @@ var<private> deferGuide: bool;
 
 fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) {
   if ((*aux).pair.share > 0.0) { deferGuide = true; }
-}` : ''}
-fn ${split ? 'combinePair' : 'applyGuidePair'}(aux: ptr<function, RayTraceAuxiliary>) {
+}` : `
+fn applyGuidePair(aux: ptr<function, RayTraceAuxiliary>) { combinePair(aux); }`}
+fn combinePair(aux: ptr<function, RayTraceAuxiliary>) {
   let pair = (*aux).pair;
   if (!(pair.share > 0.0)) { return; }
   let n = mix((*aux).normal, pair.normal, pair.share);
@@ -86,82 +82,51 @@ fn ${split ? 'combinePair' : 'applyGuidePair'}(aux: ptr<function, RayTraceAuxili
     // Keep the vector length through sample accumulation.
     (*aux).normal = n;
     (*aux).albedo = a;
+${viewport ? '    if (captureGuide) { mixGuideMaterial(pair.share); }' : ''}
   }
-}
-
-struct GuideStart {
-  direction: vec3f,
-  transmit: bool,
-  valid: bool,
-}
-
-// Only the camera pair needs the evaluated BSDF. Later guide hits follow
-// the same lobe and direction draws without accumulating radiance or MIS.
-fn sampleGuideDirection(prepared: OpenPbrPreparedBsdf, draw: vec3f, d: ptr<function, vec3f>,
-    trans: ptr<function, bool>) -> bool {
-  if (${nullBoundaryTest('prepared', '      ')}) {
-    *d = openpbr_to_world(prepared.basis, -prepared.viewLocal);
-    *trans = true;
-    let tint = openpbr_transmission_tint(prepared.material)
-        * openpbr_coat_base_scale(prepared, ${nullBoundaryCosine(coat, '*d')});
-    return validGuideSample(*d, 1.0, tint);
-  }
-  var rough: f32; var spec: bool; var diffuse: bool; var lobe: u32; var ms: bool;
-  if (!openpbr_sample_direction(prepared, draw, d, trans, &rough, &spec, &diffuse, &lobe, &ms)) {
-    return false;
-  }
-  return validGuideDirection(*d);
 }
 
 // No lighting, roulette or further splitting. Continue through transparent
 // coverage without charging a scattering event against the guide budget.
-fn walkMissingGuide(first: SurfaceInteraction, eye: vec3f, guide: GuideStart, extra: ptr<function, RayTraceAuxiliary>) -> bool {
-  var si = first;
-  var d = guide.direction; var trans = guide.transmit;
-  var incoming = eye;
+fn walkGuide(task: GuideTask, replay: bool, extra: ptr<function, RayTraceAuxiliary>) -> bool {
+  var si: SurfaceInteraction;
+  si.instanceIndex = task.instance;
+  si.triangleIndex = task.triangle;
+  var d = select(task.direction, task.albedoOrDirection, replay);
+  var trans = (task.weight > 0.0) != replay;
+  var ray = makeRay(select(task.origin, task.normalOrOrigin, replay), d);
   for (var depth = 1; depth <= ${MAX_DENOISING_GUIDE_DEPTH}; depth++) {
     var ma: OpenPbrResolvedMaterial;
-    var origin: vec3f;
-    ${split ? 'if (depth == 1) { origin = eye; } else ' : ''}if (trans) { origin = transmissionRayOrigin(si.position, d, incoming); }
-    else { origin = offsetSurfaceRay(si.position, si.faceNormal, d, incoming); }
-    var ray = makeRay(origin, d);
-${hasSceneAlpha ? `    var accepted = false;
-    for (var query = 0; query < 16; query++) {
-` : ''}      intersectScene(ray, &si, depth - 1, true, trans, false);
-      if (!si.hit) {
-        finishDenoisingGuides(&si, extra);
-        return true;
-      }
-      ${materialCall('&ma', 'si', hooks)}
-      samplingBounce = u32(depth);
-${hasSceneAlpha ? `      if (alphaCoverageMaterial(ma.materialType, false) && ma.alpha < 1.0 &&
-          (ma.alpha <= 0.0 || hashedSample(3u) >= ma.alpha)) {
-        ray = continueAlpha(ray, si);
-        continue;
-      }
-      accepted = true;
-      break;
+    let hit = traceGuideSurface(ray, &si, &ma, depth, trans);
+    if (hit == GUIDE_MISS) {
+      finishDenoisingGuides(&si, extra);
+      return true;
     }
-    if (!accepted) { return false; }
-` : ''}    if (ma.materialType != STANDARD && ma.materialType != UNLIT) { return false; }
+    if (hit != GUIDE_HIT || (ma.materialType != STANDARD && ma.materialType != UNLIT)) { return false; }
     if (updateDenoisingGuides(&si, &ma, extra, depth${opaqueGuides ? ', -ray.d' : ''})) { return true; }
     if (depth == ${MAX_DENOISING_GUIDE_DEPTH}) { return false; }
     let prepared = prepareGuideSurface(&si, &ma, ray);
-    incoming = ray.o;
-    let draw = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
+    var draw = vec3f(sample2D(bounceDim(BSDF_DIRECTION)), sample1D(bounceDim(BSDF_LOBE)));
+    if (task.mode == REPLAY_BOTH && sharpGuideDielectric(&si, &ma)) {
+      let p = guidePairProbabilities(prepared);
+      if (guidePairSupported(prepared, p)) {
+        draw.z = guidePairLobeDraw(prepared, p, guideTransmissionDominates(p));
+      }
+    }
     if (!sampleGuideDirection(prepared, draw, &d, &trans)) { return false; }
+${viewport ? `    // A second reflection needs a different virtual image. Discard this candidate.
+    if (!trans) { projectInterface = 0; }
+` : ''}    ray = makeRay(guideRayOrigin(si, d, ray.o, trans, ma.thinWalled), d);
   }
   return false;
 }
 
 // A negative draw keeps the beauty guide alone.
 fn complementaryLobeDraw(bsdf: OpenPbrPreparedBsdf, draw: vec3f, lobe: u32, beauty: ScatteringWork) -> f32 {
-  let r = bsdf.probabilities[OPENPBR_LOBE_SPECULAR];
-  let t = bsdf.probabilities[OPENPBR_LOBE_TRANSMISSION];
-  // The BSDF puts multiple scattering first inside the transmission
-  // interval. Its mere presence must not disqualify every camera sample.
-  let singleT = t * (1.0 - bsdf.dielectricMsProbability);
-  let supported = (r > 1e-6) & (singleT > 1e-6) & (abs(r + t - 1.0) <= 1e-6) & (draw.z < r + t);
+  let probabilities = guidePairProbabilities(bsdf);
+  let r = probabilities.x;
+  let t = probabilities.y;
+  let supported = guidePairSupported(bsdf, probabilities) & (draw.z < r + t);
   // Check the actual lobe as well as the nominal interval: a tiny third
   // lobe can fit within the probability sum tolerance.
   let reflected = draw.z < r;
@@ -171,47 +136,71 @@ fn complementaryLobeDraw(bsdf: OpenPbrPreparedBsdf, draw: vec3f, lobe: u32, beau
 
   // Preserve the actual microfacet draw. Only move the lobe draw to the
   // midpoint of the other interval. Structured samples are keyed by dimension.
-  let start = bsdf.probabilities[OPENPBR_LOBE_FUZZ] + bsdf.probabilities[OPENPBR_LOBE_COAT] +
-    bsdf.probabilities[OPENPBR_LOBE_METAL];
-  let transmissionMid = start + r + (0.5 + 0.5 * bsdf.dielectricMsProbability) * t;
-  return select(start + 0.5 * r, transmissionMid, reflected);
+  return guidePairLobeDraw(bsdf, probabilities, reflected);
 }
 
-fn sampleMissingGuide(si: ptr<function, SurfaceInteraction>, eye: vec3f, bsdf: OpenPbrPreparedBsdf,
-    guide: GuideStart, aux: ptr<function, RayTraceAuxiliary>) {
-  // A transmitted guide complements a reflected beauty sample.
-  let reflected = guide.transmit;
-  let r = bsdf.probabilities[OPENPBR_LOBE_SPECULAR];
-  let t = bsdf.probabilities[OPENPBR_LOBE_TRANSMISSION];
-  // Weight the two guides by the square roots of their conditional probabilities.
-  let p = r / (r + t);
-  let w = sqrt(p) / (sqrt(p) + sqrt(1.0 - p));
-  let share = select(w, 1.0 - w, reflected);
-${split ? `  (*aux).pair.share = share;
-  pending.weight = select(-(*aux).pair.share, (*aux).pair.share, guide.transmit);
-  if (guide.transmit) { pending.origin = transmissionRayOrigin((*si).position, guide.direction, eye); }
-  else { pending.origin = offsetSurfaceRay((*si).position, (*si).faceNormal, guide.direction, eye); }
-  pending.instance = (*si).instanceIndex;
-  pending.triangle = (*si).triangleIndex;
-  pending.direction = guide.direction;
-  pending.initialNormal = (*aux).normal;
-  pending.counter = hashedCounter;
-` : `  let rng = s0;
-  let counter = hashedCounter;
+// Run one or both lobes at the same call site. Each starts at the camera
+// sample's RNG state, independently of lighting, roulette and cache exits.
+fn resolveGuideTask(task: GuideTask, aux: ptr<function, RayTraceAuxiliary>) {
+  let rng = s0;
   let bounce = samplingBounce;
-  var extra: RayTraceAuxiliary;
-  extra.normal = (*aux).normal;
-  extra.albedo = (*aux).albedo;
-  resetMetalGuide(&extra);
-  let completed = walkMissingGuide(*si, eye, guide, &extra);
-  s0 = rng;
-  hashedCounter = counter;
+${viewport ? '  var sampledMaterial = guideMaterial;\n' : ''}  let count = select(1u, 2u, task.mode == REPLAY_BOTH);
+  for (var branch = 0u; branch < count; branch++) {
+    s0 = rng;
+    hashedCounter = task.counter;
+    samplingBounce = 0u;
+    var extra: RayTraceAuxiliary;
+    extra.albedo = vec3f(1.0);
+    extra.normal = task.initialNormal;
+    resetMetalGuide(&extra);
+${viewport ? '    if (captureGuide) { guideMaterial = emptyGuideMaterial(); projectGuideBranch(task, branch != 0u); }\n' : ''}    var complete = walkGuide(task, branch != 0u, &extra);
+    if (!complete && task.mode == REPLAY_BOTH && extra.guideRemain < 1.0) {
+      // Keep the accumulated opaque/metal tint on an exhausted walk.
+      finishGuideBlend(&extra, extra.guideOwnNormal);
+      complete = true;
+    }
+    if (branch == 0u) {
+      if (complete) {
+        (*aux).pair.share = abs(task.weight);
+        (*aux).pair.normal = extra.normal;
+        (*aux).pair.albedo = extra.albedo;
+${viewport ? '        otherMaterial = guideMaterial;' : ''}
+      }
+    } else if (complete) {
+${viewport ? '      sampledMaterial = guideMaterial;\n' : ''}      (*aux).normal = extra.normal;
+      (*aux).albedo = extra.albedo;
+    } else {
+      (*aux).pair.share = 0.0;
+    }
+  }
+${viewport ? '  guideMaterial = sampledMaterial; projectInterface = 0;\n' : ''}  s0 = rng;
+  hashedCounter = task.counter;
   samplingBounce = bounce;
-  if (completed) {
-    (*aux).pair.share = share;
-    (*aux).pair.normal = extra.normal;
-    (*aux).pair.albedo = extra.albedo;
-  }`}
+}
+
+fn startGuidePair(si: ptr<function, SurfaceInteraction>, eye: vec3f, bsdf: OpenPbrPreparedBsdf,
+    beauty: ScatteringWork, guide: GuideStart, aux: ptr<function, RayTraceAuxiliary>) {
+  let w = guidePairReflectionWeight(guidePairProbabilities(bsdf));
+  var task: GuideTask;
+  task.weight = select(-w, 1.0 - w, guide.transmit);
+  task.origin = guideRayOrigin(*si, guide.direction, eye, guide.transmit, bsdf.material.thinWalled);
+  task.instance = (*si).instanceIndex;
+  task.triangle = (*si).triangleIndex;
+  task.direction = guide.direction;
+  task.initialNormal = (*aux).normal;
+  task.counter = hashedCounter;
+  var material = bsdf.material;
+  if (sharpGuideSheet(si, &material)) {
+    task.mode = REPLAY_BOTH;
+    task.normalOrOrigin = guideRayOrigin(*si, beauty.direction, eye, beauty.transmission, true);
+    task.albedoOrDirection = beauty.direction;
+    (*si).albedoSampled = true;
+  }
+${split ? `  (*aux).pair.share = abs(task.weight);
+  pending = task;
+  deferGuide = task.mode == REPLAY_BOTH;` : `  resolveGuideTask(task, aux);
+  if (task.mode == REPLAY_BOTH) { combinePair(aux); }`}${viewport ? `
+  if (captureGuide && task.mode != REPLAY_BOTH) { projectGuideBranch(task, true); }` : ''}
 }
 ${split ? `@compute @workgroup_size(${edge},${edge},1)
 fn pairedGuide(${guideEntry(edge, true)}
@@ -225,25 +214,16 @@ fn pairedGuide(${guideEntry(edge, true)}
   samplingPixel = rasterPixel(coord);
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset - u32(rtUniform.varianceMoments != 0);
   samplingBounce = 0u;
-  hashedCounter = task.counter;
-  var si: SurfaceInteraction;
-  si.instanceIndex = task.instance;
-  si.triangleIndex = task.triangle;
-  var extra: RayTraceAuxiliary;
-  // Eligible camera dielectrics always start with a white albedo guide.
-  extra.albedo = vec3f(1.0);
-  extra.normal = task.initialNormal;
-  resetMetalGuide(&extra);
   var aux: RayTraceAuxiliary;
-  aux.normal = task.baseNormal;
-  aux.albedo = task.baseAlbedo;
-  if (walkMissingGuide(si, task.origin, GuideStart(task.direction, task.weight > 0.0, true), &extra)) {
-    aux.pair.normal = extra.normal;
-    aux.pair.albedo = extra.albedo;
-    aux.pair.share = abs(task.weight);
-    combinePair(&aux);
-  }
-  outAlbedo[idx] += vec4f(aux.albedo, f32(task.blank));
+  let replay = task.mode == REPLAY_BOTH;
+  aux.normal = select(task.normalOrOrigin, task.initialNormal, replay);
+  aux.albedo = select(task.albedoOrDirection, vec3f(1.0), replay);
+${viewport ? `  beginGuideCapture(true);
+  if (captureGuide && !replay) { loadGuideMaterial(idx); }
+` : ''}  resolveGuideTask(task, &aux);
+  combinePair(&aux);
+${viewport ? '  accumulateGuideMaterial(idx);' : ''}
+  outAlbedo[idx] += vec4f(aux.albedo, f32(min(task.mode, 1u)));
   if (rtUniform.varianceMoments == 0) { outNormal[idx] += vec4f(aux.normal, 1.0); }
 }` : ''}
 `;
@@ -255,17 +235,19 @@ export function guideEntry(workgroupSize: number, splitGuide: boolean) {
   let slotId = localId.x + localId.y * blocks.x * ${workgroupSize}u;` : "@builtin(global_invocation_id) globalId: vec3u) {";
 }
 
-export function accumulateGuide(splitGuide: boolean) {
+export function accumulateGuide(splitGuide: boolean, viewport = false) {
   return `${splitGuide ? `    if (deferGuide) {
       if (rtUniform.varianceMoments != 0) { accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal); }
-      pending.baseNormal = outAux.normal;
-      pending.baseAlbedo = outAux.albedo;
-      pending.blank = select(1u, 0u, outAux.isBlank);
+      if (pending.mode != REPLAY_BOTH) {
+${viewport ? '        if (captureGuide) { storeGuideMaterial(idx); }\n' : ''}        pending.normalOrOrigin = outAux.normal;
+        pending.albedoOrDirection = outAux.albedo;
+        pending.mode = select(1u, 0u, outAux.isBlank);
+      }
       saveTask(slotId, pending);
     } else {
 ` : ''}    outAlbedo[idx] += vec4f(outAux.albedo, select(1.0, 0.0, outAux.isBlank));
     accumulateNormalOrVariance(idx, liAndAlpha.rgb, outAux.normal);
-${splitGuide ? '    }\n' : ''}`;
+${splitGuide ? '    }\n' : ''}${viewport ? (splitGuide ? '    if (!deferGuide) { accumulateGuideMaterial(idx); }\n' : '    accumulateGuideMaterial(idx);\n') : ''}`;
 }
 
 export function accumulateReflection(radianceOutputs: boolean, splitGuide: boolean) {

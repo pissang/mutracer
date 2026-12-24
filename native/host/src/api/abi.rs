@@ -1532,44 +1532,10 @@ pub unsafe extern "C" fn mt_render_denoiser_default(output: *mut MtRenderDenoise
     };
     0
 }
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mt_render_set_denoiser(
-    handle: u64,
-    denoiser: *const MtRenderDenoiser,
-    error_out: *mut c_char,
-    capacity: usize,
-) -> i32 {
-    call(error_out, capacity, || {
-        let options = if denoiser.is_null() {
-            None
-        } else {
-            let d = unsafe { record(denoiser)? };
-            if d.reserved != 0 {
-                return Err(invalid("Reserved fields must be 0"));
-            }
-            let library = if d.library.is_null() {
-                None
-            } else {
-                let text = unsafe { CStr::from_ptr(d.library) }
-                    .to_str()
-                    .map_err(|_| invalid("Library path must be UTF-8"))?;
-                Some(std::path::PathBuf::from(text))
-            };
-            Some(DenoiserOptions {
-                backend: d.backend,
-                library,
-                max_tile_size: 0,
-                schedule: match d.schedule {
-                    0 => DenoiseSchedule::Converged,
-                    1 => DenoiseSchedule::Progressive,
-                    2 => DenoiseSchedule::EverySample,
-                    _ => return Err(invalid("Unknown denoise schedule")),
-                },
-            })
-        };
-        render_of(handle)?.set_denoiser(options)
-    })
-}
+mod denoising;
+#[cfg(test)]
+use denoising::*;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MtJnlmOptions {

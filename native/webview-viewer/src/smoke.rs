@@ -29,6 +29,11 @@ pub fn run(dir: &std::path::Path) -> Result<()> {
         ))?;
         let m = s.add_material(scene::OpenPbrMaterial::default())?;
         s.add_mesh(scene::Mesh::new(g, m))?;
+        s.add_light(scene::Light::Directional {
+            color: [1.; 3],
+            intensity: 2.,
+            transform: glam::Mat4::IDENTITY,
+        })?;
         let engine = api::Engine::new(Default::default())?;
         engine.display().set_size(64, 64)?;
         engine.set_scene_object(&s)?;
@@ -55,11 +60,60 @@ pub fn run(dir: &std::path::Path) -> Result<()> {
             "Non-finite denoised pixels"
         );
         std::fs::write(dir.join("image.png"), engine.display().encode_png(&render)?)?;
+        let preview = api::Render::new(
+            &engine,
+            api::RenderSettings {
+                max_samples: 1,
+                ..api::RenderSettings::fixed(32, 32)
+            },
+        )?;
+        wire::denoiser(&preview, &json!({"type":"temporal","cut":0}))?;
+        for frame in 0..3 {
+            camera.world_matrix[12] = frame as f32 * 0.02;
+            engine.set_camera(Some(camera))?;
+            engine.update()?;
+            if frame == 2 {
+                wire::denoiser(&preview, &json!({"type":"temporal","cut":1}))?;
+            }
+            preview.converge(api::ConvergeOptions::new(1))?;
+            let report = preview.denoise_report().context("Native OIDN 3 report")?;
+            ensure!(
+                report.backend == "oidn3-temporal" && report.error.is_none(),
+                "Native temporal inference: {:?}",
+                report.error
+            );
+            let image = preview.read_pixels(api::PixelKind::Denoised)?;
+            ensure!(
+                [image.width, image.height] == [64, 64]
+                    && image.data.iter().all(|v| v.is_finite())
+                    && image.data.chunks_exact(4).any(|p| p[0] > 0.01),
+                "Invalid reconstructed preview"
+            );
+        }
+        std::fs::write(
+            dir.join("oidn3-temporal.png"),
+            engine.display().encode_png(&preview)?,
+        )?;
+        wire::denoiser(&preview, &Value::Null)?;
+        camera.world_matrix[12] += 0.02;
+        engine.set_camera(Some(camera))?;
+        engine.update()?;
+        preview.converge(api::ConvergeOptions::new(1))?;
+        ensure!(
+            preview.denoise_schedule().is_none() && preview.denoise_report().is_none(),
+            "Denoising did not stop after disabling it"
+        );
+        let raw = preview.read_pixels(api::PixelKind::Hdr)?;
+        let display = engine.display().read_rgba8(&preview)?;
+        ensure!(
+            [raw.width, raw.height] == [32, 32] && [display.0, display.1] == [32, 32],
+            "Disabled denoising still presents the reconstructed image"
+        );
     }
     std::fs::write(
         dir.join("summary.json"),
         serde_json::to_vec_pretty(
-            &json!({"passed":true,"denoiser":"oidn-webgpu","gpu":gpu,"gpuValidation":if gpu{"passed"}else{"skipped"},"denoisingValidation":if gpu{"passed"}else{"skipped"}}),
+            &json!({"passed":true,"denoiser":"oidn-webgpu","gpu":gpu,"gpuValidation":if gpu{"passed"}else{"skipped"},"denoisingValidation":if gpu{"passed"}else{"skipped"},"temporalValidation":if gpu{"passed"}else{"skipped"}}),
         )?,
     )?;
     Ok(())

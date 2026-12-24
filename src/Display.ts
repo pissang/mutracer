@@ -5,9 +5,13 @@ import {createCanvas} from './util/canvas.js';
 import type Engine from './Engine.js';
 import type Render from './Render.js';
 import type {TemporalFrame} from './temporal/frame.js';
+import type {InteractiveTemporalFrame} from './temporal/interactiveFrame.js';
+import type {OutputCrop} from './renderer/rasterWindow.js';
 import type { ToneMapping, DisplayChannel } from './renderer/RenderingPipeline.js';
 import type { ColorRGB } from './types.js';
 import { displaySettingsKey, displayFilterSettingsKey, applyDisplaySettings } from './settings/display.js';
+
+type DisplayTemporalFrame = TemporalFrame | InteractiveTemporalFrame;
 
 /** Display image channels. Default final. */
 export type {DisplayChannel} from './renderer/RenderingPipeline.js';
@@ -55,6 +59,8 @@ export interface PostProcessContext {
 export interface PostProcessOptions {
   /** Output dimensions per invocation, bounded by maxTextureDimension2D. Default undefined preserves input size. Display is the current canvas size, including during export. */
   outputSize?: (input: {width: number; height: number}, display: {width: number; height: number}) => {width: number; height: number};
+  /** @internal Selects the renders eligible for a viewer-owned display pass. */
+  _appliesTo?: (render: Render) => boolean;
 }
 /** Synchronous display pass. Images and encoder are borrowed only during the call; do not retain or destroy them. */
 export type PostProcess = (context: PostProcessContext) => void;
@@ -192,14 +198,14 @@ export default class Display {
   }
   private readonly _postProcesses: {pass: PostProcess; options: PostProcessOptions}[] = [];
   /** @internal Observes successful canvas submissions. */
-  _onPresent?: (render: Render | TemporalFrame) => void;
+  _onPresent?: (render: Render | DisplayTemporalFrame) => void;
   /** Registers a display pass in order and returns an idempotent removal function. Default no passes. Runs after composition on every present/toBlob, without tracing or invalidating denoising. A thrown error discards the whole chain, presents the original image and emits engine error. */
   addPostProcess(pass: PostProcess, options: PostProcessOptions = {}): () => void {
     const entry = {pass, options: {...options}};
     this._postProcesses.push(entry);
     return () => { const index = this._postProcesses.indexOf(entry); if (index >= 0) this._postProcesses.splice(index, 1); };
   }
-  private compose(render: Render, exporting = false) {
+  private compose(render: Render, exporting = false, outputCrop?: OutputCrop) {
     if (render._engine !== this.engine) throw new Error('Render belongs to another engine.');
     const target = render._output;
     if (!target) return;
@@ -211,23 +217,26 @@ export default class Display {
     target.drawPostProcess();
     if (!exporting && this._auto && !this._offline && !this._pending && this.channel==='final')
       void this._meter(render,this._auto.time ?? performance.now()/1000).catch(error=>this.engine._notifyError(error));
-    try { target.applyPostProcesses?.(this._postProcesses.map(entry => entry.pass), render, this._postProcesses.map(entry => entry.options), exporting ? render._exportCrop : render._regionCrop); }
-    catch (error) {
+    try {
+      const passes = this._postProcesses.filter(entry => entry.options._appliesTo?.(render) !== false);
+      target.applyPostProcesses?.(passes.map(entry => entry.pass), render, passes.map(entry => entry.options), outputCrop ?? (exporting ? render._exportCrop : render._regionCrop));
+    } catch (error) {
       // Preserve the pre-chain export crop even when a callback or size fails.
-      target.applyPostProcesses?.([], render, [], exporting ? render._exportCrop : render._regionCrop);
+      target.applyPostProcesses?.([], render, [], outputCrop ?? (exporting ? render._exportCrop : render._regionCrop));
       this.engine._notifyError(error);
     }
     return target;
   }
-  /** Presents a complete image or fallback. Keeps fallback visible until the first intermediate filter finishes. Does not trace. */
+  /** Presents a complete image or fallback, or a borrowed temporal frame on the final channel. Keeps fallback visible until the first intermediate filter finishes. Does not trace. */
   present(render: Render): Render | undefined;
-  present(render: TemporalFrame): TemporalFrame | undefined;
-  present(render: Render | TemporalFrame): Render | TemporalFrame | undefined {
+  present<T extends DisplayTemporalFrame>(render: T): T | undefined;
+  present(render: Render | DisplayTemporalFrame): Render | DisplayTemporalFrame | undefined;
+  present(render: Render | DisplayTemporalFrame): Render | DisplayTemporalFrame | undefined {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');
-      // The frame owns its captured image; later scene or camera commits do not make it stale.
-      const shown = render._withPresentation(presentation => {
-        const target = this.compose(presentation);
+      // Each temporal frame checks its borrowing lifetime and supplies its presentation target.
+      const shown = render._withPresentation((presentation, crop?: OutputCrop) => {
+        const target = this.compose(presentation, false, crop);
         if (target) this.engine._present(target);
         return !!target;
       });
@@ -251,17 +260,20 @@ export default class Display {
     return this.engine._readPresentedImage()?.then(image => presentationImageData(image));
   }
 
-  /** Encodes the display chain at its final dimensions (default render dimensions), cropping fixed renders before passes using these settings; leaves the display canvas unchanged. */
-  async toBlob(render: Render | TemporalFrame, options: BlobOptions = {}): Promise<Blob> {
+  /** Encodes the display chain at its final dimensions (default render or temporal frame dimensions), cropping before display passes. Leaves the display canvas unchanged. */
+  async toBlob(render: Render | DisplayTemporalFrame, options: BlobOptions = {}): Promise<Blob> {
     if ('_temporalFrame' in render) {
       if (this.channel !== 'final') throw new Error('AOV display channels do not accept temporal frames.');
-      return render._withPresentation(presentation => this.toBlob(presentation, options));
+      return render._withPresentation((presentation, crop?: OutputCrop) => this.encode(presentation, options, crop));
     }
+    return this.encode(render, options);
+  }
+  private async encode(render: Render, options: BlobOptions, crop?: OutputCrop): Promise<Blob> {
     if (this._auto && !this._offline && this.channel==='final') {
       if (this._pending) await this._pending;
       await this._meter(render,this._auto.time ?? performance.now()/1000);
     }
-    const target = this.compose(render, true);
+    const target = this.compose(render, true, crop);
     if (!target) throw new Error('Render has no complete image.');
     const image = await target.readPresentation();
     const canvas = createCanvas(image.width, image.height, 'convertToBlob' in this.canvas);

@@ -91,12 +91,14 @@
     {"name": "allow the terminal image if single-sample denoising fails", "filter": true, "maxSamples": 1, "events": ["timeout", "finished"], "presented": [false, true]},
     {"name": "keep the last temporal image while the final render is stale", "filter": true, "maxSamples": 16, "events": ["two", "staleTimeout", "complete"], "presented": [false, false, true]}
   ],
-  "interactiveTemporalOidn": [
-    {"name": "interactive small model", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "wholeImage": true},
-    {"name": "large interactive preview", "width": 1472, "height": 1504, "model": "small", "preferWholeImage": true, "wholeImage": true},
-    {"name": "explicit tile limit", "width": 736, "height": 752, "model": "small", "preferWholeImage": true, "maxTileSize": 512, "wholeImage": false},
-    {"name": "standard model", "width": 736, "height": 752, "model": "standard", "preferWholeImage": true, "wholeImage": false},
-    {"name": "public buffer filter default", "width": 736, "height": 752, "model": "small", "preferWholeImage": false, "wholeImage": false}
+  "viewportTemporalHandoff": [
+    {"name": "hold through the first live-denoised sample and deadline", "filter": true, "minSamples": 4, "maxSamples": 16, "events": ["filtered", "timeout", "two", "three", "four", "filteredFour"], "presented": [false, false, false, false, false, true]},
+    {"name": "wait for four raw samples", "filter": false, "minSamples": 4, "maxSamples": 16, "events": ["raw", "timeout", "three", "four"], "presented": [false, false, false, true]},
+    {"name": "honor a lower sample limit", "filter": true, "minSamples": 4, "maxSamples": 2, "events": ["filtered", "two", "filteredTwo"], "presented": [false, false, true]},
+    {"name": "allow configurable single sample handoff", "filter": true, "minSamples": 1, "maxSamples": 16, "events": ["raw", "filtered"], "presented": [false, true]},
+    {"name": "allow terminal complete image after filter failure", "filter": true, "minSamples": 4, "maxSamples": 4, "events": ["filtered", "four", "finished"], "presented": [false, false, true]},
+    {"name": "wait for custom raw sample threshold", "filter": false, "minSamples": 8, "maxSamples": 16, "events": ["four", "timeout", "eight"], "presented": [false, false, true]},
+    {"name": "wait for a complete final image", "filter": false, "minSamples": 4, "maxSamples": 16, "events": ["staleTimeout", "four", "complete"], "presented": [false, false, true]}
   ],
   "materialGraphPreparation": {
     "events": ["sample", "request-structure", "sample", "request-newer", "complete-obsolete", "sample", "complete-current", "sample", "request-invalid", "sample"],

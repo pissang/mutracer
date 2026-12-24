@@ -138,7 +138,7 @@
   },
   "dependencies": {
     "@webgpu/types": "^0.1.40",
-    "oidn-webgpu": "^0.7.1"
+    "oidn-webgpu": "0.8.0-alpha.0"
   },
   "peerDependencies": {
     "@types/three": ">=0.150.0",

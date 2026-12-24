@@ -189,11 +189,12 @@ it('waits for active shared inference before prewarming the same network for ano
 
 
 describe('progressive denoiser schedule', () => {
-  function setup(denoiseMs = 0, maxSamples = 10000, sampleMs = 10) {
+  function setup(denoiseMs = 0, maxSamples = 10000, sampleMs = 10, minDenoisedSamples = 1) {
     let clock = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => clock);
     const {engine, targets} = renderFixture();
     const render = new Render(engine, {maxSamples, denoiser: {type: 'jnlm', schedule: 'progressive'}});
+    render._setProgressiveDenoiseMinSamples(minDenoisedSamples);
     render.refine();
     const target = targets[0], trace = vi.mocked(target.trace).getMockImplementation()!;
     vi.mocked(target.trace).mockImplementation((camera, cap) => { clock += sampleMs; return trace(camera, cap); });
@@ -219,6 +220,12 @@ describe('progressive denoiser schedule', () => {
     const updates = [];
     for (let i = 0; i < 6; i++) updates.push(await nextUpdate());
     expect(updates).toEqual([1, 4, 8, 16, 32, 64]); engine.dispose();
+  });
+  it.each([[4, 100, 4], [8, 100, 8], [8, 3, 3]])('filters at the handoff threshold even for fast samples (%i, cap %i)', async (threshold, cap, expected) => {
+    const {engine, render, nextUpdate} = setup(0, cap, 10, threshold);
+    expect(await nextUpdate()).toBe(expected);
+    render._setProgressiveDenoiseMinSamples(1);
+    engine.dispose();
   });
   it('keeps intermediate updates 500 ms apart when samples arrive quickly', async () => {
     const {engine, nextUpdate} = setup();

@@ -1,11 +1,7 @@
 import {analyticHitInSegmentWgsl} from './chunks/analyticHits.wgsl.js';
 import {reflectionBackgroundWGSL, reflectionEndpointEligibleBit} from '../temporalReflectionLayout.js';
 
-// Center-ray records for the offline window. The previous rigid transforms and
-// stable identities come from the same AOV metadata as surface motion.
-export function aovReflectionWgsl(hasCoatNormals: boolean, endpointEligibility = false) {
-  return /* wgsl */ `
-${reflectionBackgroundWGSL}
+export const reflectionGeometryWgsl = /* wgsl */ `
 // Tangent-plane image construction from MuTracer's DLSS integration (ec0f0c3c).
 fn reflectionImage(point: vec3f, normal: vec3f, endpoint: vec3f) -> vec3f {
   return endpoint - 2.0 * dot(endpoint - point, normal) * normal;
@@ -16,6 +12,14 @@ fn reflectionNormal(transform: mat4x4f, normal: vec3f) -> vec3f {
   return normalize(mat3x3f(cross(b,c),cross(c,a),cross(a,b)) * normal / dot(a,cross(b,c)));
 }
 
+`;
+
+// Center-ray records for the offline window. The previous rigid transforms and
+// stable identities come from the same AOV metadata as surface motion.
+export function aovReflectionWgsl(hasCoatNormals: boolean, endpointEligibility = false) {
+  return /* wgsl */ `
+${reflectionBackgroundWGSL}
+${reflectionGeometryWgsl}
 fn reflectionProjection(clip: vec4f, size: vec2u) -> vec2f {
   return clip.xy / clip.w * vec2f(size) * vec2f(0.5,-0.5);
 }

@@ -1,9 +1,6 @@
 import type {NormalizedTemporalOptions} from './options.js';
 
-export type TemporalMode = 'offline' | 'interactive';
-
 export interface TemporalScheduleOptions {
-  mode: TemporalMode;
   historyRadius: {min: number; max: number};
   postRadius: number;
   stabilizationRadius?: number;
@@ -11,7 +8,6 @@ export interface TemporalScheduleOptions {
 }
 
 export function temporalLatency(options: TemporalScheduleOptions) {
-  if (options.mode !== 'offline') return 0;
   const radius = options.stabilizationRadius ?? 0;
   const lookahead = radius && options.highFrequencyRetention === 'adaptive' ? 1 : 0;
   return options.historyRadius.max + options.postRadius + radius + lookahead;
@@ -27,18 +23,18 @@ export function isTemporalCameraCut(surfacePixels: number, acceptedPixels: numbe
 
 export function readyThrough(pushed: number, options: TemporalScheduleOptions, flushing = false) {
   if (pushed < 1) return -1;
-  return flushing || options.mode === 'interactive'
+  return flushing
     ? pushed - 1
     : pushed - 1 - temporalLatency(options);
 }
 
-export function historyNeighbors(index: number, count: number, options: TemporalScheduleOptions, radius: number) {
+export function historyNeighbors(index: number, count: number, radius: number) {
   const result: number[] = [];
   for (let delta = 1; delta <= radius; delta++) {
     const past = index - delta;
     if (past >= 0) result.push(past);
     const future = index + delta;
-    if (options.mode === 'offline' && future < count) result.push(future);
+    if (future < count) result.push(future);
   }
   return result;
 }

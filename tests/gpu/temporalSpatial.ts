@@ -1,6 +1,7 @@
 import {exerciseTemporalExchange} from './temporalExchange';
 import type {Denoiser, Engine, Render} from '../../src/main';
-import {TemporalDenoiser, type TemporalDenoiserOptions, type TemporalFrame} from '../../src/temporal';
+import type {TemporalFrame} from '../../src/temporal';
+import {createTemporal, type TemporalTestOptions} from '../temporalWindows';
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -23,15 +24,13 @@ export async function exerciseTemporalSpatial(engine: Engine, render: Render) {
       // Custom filters only write RGB. Coverage must come from the original frame.
       input.device.queue.writeBuffer(input.output, 0, Float32Array.of(4, 2, .2, 0));
     }};
-    const cases: TemporalDenoiserOptions[] = [
-      {denoiser: null},
-      {mode: 'interactive', postRadius: 1, denoiser: null},
-      {mode: 'interactive', postRadius: 1, denoiser: {type: 'atrous', specular: false}},
-      {mode: 'interactive', postRadius: 1, denoiser: {type: 'custom', denoiser: custom}},
-      {mode: 'interactive', postRadius: 0, denoiser: {type: 'custom', denoiser: custom}}
+    const cases: TemporalTestOptions[] = [
+      {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null},
+      {historyRadius: 0, postRadius: 1, stabilizeSparkle: false, spatial: null},
+      {historyRadius: 0, postRadius: 1, stabilizeSparkle: false, spatial: {type: 'custom', denoiser: custom}},
     ];
     for (const settings of cases) {
-      const filter = new TemporalDenoiser(engine, settings);
+      const filter = createTemporal(engine, settings);
       filter.attach(render);
       let count = 0;
       async function verify(frame: TemporalFrame) {
@@ -70,11 +69,11 @@ async function exerciseCustomAbort(engine: Engine, render: Render) {
     filter.dispose();
     aborted = context.signal.aborted;
   }};
-  const filter = new TemporalDenoiser(engine, {mode: 'interactive', denoiser: {type: 'custom', denoiser: custom}});
+  const filter = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: {type: 'custom', denoiser: custom}});
   filter.attach(render);
   try {
     await render.converge({samples: 1});
-    const rejected = await filter.denoise(render).then(() => false, error => /disposed/.test(String(error)));
+    const rejected = await filter.push(render).then(() => false, error => /disposed/.test(String(error)));
     check(rejected, 'Disposed temporal job published a frame');
     check(aborted, 'Disposal did not abort a running temporal callback');
   } finally { filter.dispose(); }

@@ -260,7 +260,7 @@ impl Display {
             } else {
                 None
             };
-            let capture = render.capture.as_ref().unwrap();
+            let capture = render.presentation_capture().unwrap();
             context_result(state.display.meter.apply(
                 &self.engine.inner.gpu,
                 &mut settings,
@@ -284,12 +284,13 @@ impl Display {
         } else {
             r.presented_samples()
         };
+        let reconstructed = matches!(settings.channel, super::Channel::Final | super::Channel::Shadow);
         let mut size = if aov_kind.is_some() {
             r.published_size()
         } else {
-            r.capture.as_ref().unwrap().size
+            if reconstructed { r.presentation_capture().unwrap().size } else { r.capture.as_ref().unwrap().size }
         };
-        let region = r.published_region().filter(|region| region.size() != size);
+        let region = r.published_region().filter(|region| region.size() != size && r.published_size() == size);
         let mut original = if let Some(kind) = aov_kind {
             match r.visualize_aov(kind, &settings.aov, hdr) {
                 Ok(image) => image,
@@ -303,7 +304,7 @@ impl Display {
                 Err(e) => return Err(e),
             }
         } else {
-            let capture = r.capture.as_mut().unwrap();
+            let capture = if reconstructed { r.presentation_capture_mut().unwrap() } else { r.capture.as_mut().unwrap() };
             if hdr {
                 context_result(capture.compose_hdr(&settings.composition()))?
             } else if passes.is_empty() && region.is_none() {
@@ -469,7 +470,7 @@ impl Display {
         if failure.is_some() && premultiplied {
             // Keep native presentation bit-identical to the unfiltered path,
             // including premultiplication before RGBA8 quantization.
-            let capture = r.capture.as_mut().unwrap();
+            let capture = if reconstructed { r.presentation_capture_mut().unwrap() } else { r.capture.as_mut().unwrap() };
             context_result(capture.compose_with(&settings.composition()))?;
             image = capture.texture.clone();
         }

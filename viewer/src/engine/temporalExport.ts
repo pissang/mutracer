@@ -1,6 +1,6 @@
 import type { ConvergeOptions, Render } from '@meimu/mutracer';
 import { createOIDNFilter } from '@meimu/mutracer/oidn';
-import { TemporalDenoiser, type TemporalFrame, type TemporalPlan } from '@meimu/mutracer/temporal';
+import { TemporalDenoiser, type TemporalPlan } from '@meimu/mutracer/temporal';
 import { NativeRender } from './NativeRenderHost';
 import { cameraWords } from './nativeScene';
 
@@ -35,45 +35,41 @@ export async function* temporalFrames(render: Render, shot: Shot, weightsBaseUrl
   shot.signal.throwIfAborted();
   const network = {model: 'cleanAuxLarge' as const, weightsBaseUrl, signal: shot.signal};
   const filter = new TemporalDenoiser(render.engine, {
-    ...shot.settings, denoiser: {type: 'oidn', ...network}
+    ...shot.settings, spatial: {type: 'oidn', ...network}
   });
   // Acquire the engine's shared network in parallel with first-frame tracing.
   // Keep the lease until push has acquired its own reference, even on a cache hit.
   const warm = createOIDNFilter(render.engine, network).then(
     lease => ({lease}), error => ({error})
   );
-  let detach: (() => void) | undefined;
-  let next = 0;
-  async function* encode(frames: AsyncIterable<TemporalFrame>) {
-    for await (const frame of frames) {
-      shot.signal.throwIfAborted();
+  let next = 0, reported = false;
+  const report = () => {
+    if (reported) return;
+    reported = true;
+    shot.firstOutput(Math.min(shot.count, filter.latency + 1), filter.plan);
+  };
+  try {
+    for await (const frame of filter.denoiseFrames(render, {
+      frameCount: shot.count, signal: shot.signal,
+      async renderFrame(i, signal) {
+        if (i === 1) report();
+        const options = shot.pose(i);
+        await render.converge({...options, sampleSequenceOffset: i * options.samples, signal});
+        if (!i) {
+          const ready = await warm;
+          shot.signal.throwIfAborted();
+          if ('error' in ready) throw ready.error;
+        }
+      }
+    })) {
+      report();
       if (frame.index !== next++) throw new Error('Unexpected temporal frame order.');
       shot.filtering(frame.index);
       yield await render.engine.display.toBlob(frame, {type: 'image/png'});
       shot.encoded(next);
     }
-  }
-  try {
-    detach = filter.attach(render);
-    for (let i = 0; i < shot.count; ++i) {
-      shot.signal.throwIfAborted();
-      const options = shot.pose(i);
-      await render.converge({...options, sampleSequenceOffset: i * options.samples});
-      shot.signal.throwIfAborted();
-      if (!i) {
-        const ready = await warm;
-        shot.signal.throwIfAborted();
-        if ('error' in ready) throw ready.error;
-      }
-      await filter.push(render);
-      shot.signal.throwIfAborted();
-      if (!i) shot.firstOutput(Math.min(shot.count, filter.latency + 1), filter.plan);
-      yield* encode(filter.drain());
-    }
-    yield* encode(filter.flush());
   } finally {
     void warm.then(result => { if ('lease' in result) result.lease.dispose(); });
-    detach?.();
     filter.dispose();
   }
 }

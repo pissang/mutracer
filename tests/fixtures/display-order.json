@@ -16,10 +16,9 @@
   "temporalPresentation": {
     "backend": "webgpu",
     "opaqueBackground": [0.13, 0.22, 0.36, 1],
-    "captureCompositions": {"offline": 1, "interactive": 1},
-    "interactiveReplayCompositions": {"sameFrame": 0, "displayEdit": 1, "olderFrame": 1},
-    "webgpuTaa": ["Atrous:SceneLinear", "TAA:SceneLinear"],
-    "webgpuTaaWithPost": ["Atrous:SceneLinear", "TAA:SceneLinear", "Compose:DisplayLinear", "Post:DisplayEncoded"],
+    "offlineCaptureCompositions": 1,
+    "webgpuReconstructed": ["TemporalDenoise:SceneLinear", "Compose:DisplayLinear+DisplayEncoded"],
+    "webgpuReconstructedCatcher": ["TemporalDenoise:SceneLinear", "CorrectLayers:SceneLinear", "Compose:DisplayLinear+DisplayEncoded"],
     "nativeInteractiveTrace": ["TemporalAccumulate:SceneLinear", "Denoise:SceneLinear", "Compose:DisplayEncoded"],
     "trace": ["CapturedCompose:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "TemporalDenoise:DisplayLinear", "Compose:DisplayLinear+DisplayEncoded", "Encode:DisplayEncoded"]
   },

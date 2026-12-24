@@ -11,9 +11,10 @@ stored in OIDN's `.tza` format and released under the Apache License 2.0
 | `rt_hdr_alb_nrm_small.tza` | `model: 'small'`: fastest, for denoising while converging |
 | `rt_hdr_calb_cnrm_large.tza` | `model: 'cleanAuxLarge'`: highest quality, with prefiltered guides |
 | `rt_alb_large.tza`, `rt_nrm_large.tza` | Albedo / normal prefilters for `cleanAuxLarge` |
+| `rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza` | Native OIDN 3 Temporal |
 
-All five files come from [RenderKit/oidn-weights](https://github.com/RenderKit/oidn-weights/tree/28883d1769d5930e13cf7f1676dd852bd81ed9e7)
-at commit `28883d1769d5930e13cf7f1676dd852bd81ed9e7` (OIDN 2.3).
+The five OIDN 2 files come from [RenderKit/oidn-weights](https://github.com/RenderKit/oidn-weights/tree/28883d1769d5930e13cf7f1676dd852bd81ed9e7)
+at commit `28883d1769d5930e13cf7f1676dd852bd81ed9e7` (OIDN 2.3). The Temporal network is from [OIDN 3 weights](https://github.com/RenderKit/oidn-weights/tree/8dbb37d77409ddc85afe581898600b2d6e175358).
 
 ## SHA-256
 
@@ -23,6 +24,7 @@ e586ef2ff48d7fbb7611986405220ed8fc5c13ca79bfc40be4dc742fbf959e1a  rt_hdr_alb_nrm
 08130cdc4f33b7a513d0073757f089ac830f900613bb5bad72ca42c52b934465  rt_hdr_calb_cnrm_large.tza
 a8efbe6eed511f41c8f5ff9145923214cefb0703cf91a3b00a1dc131ade1600a  rt_alb_large.tza
 8ac7705ec5ac303116b40ad2f0880cd741ed1f4280828bf2f18f7635c3377257  rt_nrm_large.tza
+24d1eb050a86b5b0c35ccdeb5b7c317297415ff6c1d3cab93650a979c5211b1f  rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza
 ```
 
 ## Loading
@@ -40,4 +42,4 @@ To self-host, install `oidn-weights@2.3.0-1`, copy `node_modules/oidn-weights/*.
 to static assets, then pass `weightsBaseUrl: '/assets/oidn/weights/'` to
 `renderer.setDenoiser()`. When using only standard/small, copy the two `.tza`
 files from `node_modules/@meimu/mutracer/oidn/weights/` instead. This repository retains
-all five files for examples and viewer builds.
+all five OIDN 2 files for examples and viewer builds, and the Temporal network for Native.

@@ -1,3 +1,6 @@
+import {MAX_PATH_EVENTS_WGPU} from '../../src/renderer/pathLimits';
+import {DEFAULT_HANDOFF_SAMPLES, MAX_HANDOFF_SAMPLES} from './engine/temporalHandoff';
+import {DEFAULT_PREVIEW_FRAME_BUDGET_MS, PREVIEW_FRAME_BUDGET_RANGE} from './engine/temporalPreviewPolicy';
 import { AGX_CONTRAST_RANGE, toneMappingValues } from './toneMapping';
 import type {NativeCapabilities} from './engine/nativeCapabilities';
 import { create } from 'zustand';
@@ -58,7 +61,6 @@ export interface Settings {
   causticLightTracing:boolean;
   causticPhotonMapping:boolean;
   resolutionScale: number;
-  displayUpscale: boolean;
   /** Fixed render height that keeps the viewport's shape; overrides resolutionScale. */
   resolutionHeight: number | null;
   outputAspect: number | null;
@@ -97,12 +99,15 @@ export interface Settings {
   aovPositionScale: number;
   aovMotionScale: number;
   aovIdComponent: AovIdComponent;
+  /** Native interactive preview controls. */
   previewEnabled: boolean;
   previewMaxResolutionScale: number;
-  /** Temporally denoise interactive frames (WebGPU). */
+  /** Temporally denoise interactive frames. */
   temporalPreview: boolean;
-  /** Spatial filter of the WebGPU temporal preview; à-trous runs with TAA. */
-  temporalDenoiser: 'oidn' | 'atrous';
+  previewHandoffSamples: number;
+  /** Target interactive preview frame time in milliseconds. Default 100. */
+  previewFrameBudgetMs: number;
+  previewBounces: number;
 
   /** `-1` is the orbit camera; otherwise an index into the model's cameras. */
   cameraIndex: number;
@@ -145,7 +150,6 @@ export const DEFAULT_SETTINGS: Settings = {
   caustics: false,
   causticLightTracing:true,causticPhotonMapping:false,
   resolutionScale: 0.5,
-  displayUpscale: true,
   resolutionHeight: null,
   outputAspect: null,
   samplingPattern: 'sobol',
@@ -183,7 +187,9 @@ export const DEFAULT_SETTINGS: Settings = {
   previewEnabled: true,
   previewMaxResolutionScale: 0.5,
   temporalPreview: false,
-  temporalDenoiser: 'oidn',
+  previewHandoffSamples: DEFAULT_HANDOFF_SAMPLES,
+  previewFrameBudgetMs: DEFAULT_PREVIEW_FRAME_BUDGET_MS,
+  previewBounces: 4,
   cameraIndex: -1,
   projection: 'perspective',
   fov: 35,
@@ -354,11 +360,11 @@ export interface ViewerState {
 const UI_KEY = 'mutracer-viewer:ui';
 const RENDER_KEY = 'mutracer-viewer:render:v6';
 const RENDER_FIELDS: (keyof Settings)[] = [
-  'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'displayUpscale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
+  'envResolution', 'maxSamples', 'bounces', 'caustics', 'causticLightTracing','causticPhotonMapping', 'resolutionScale', 'resolutionHeight', 'outputAspect', 'samplingPattern', 'bvhBuilder', 'denoise', 'denoiseModel', 'denoiseWhileConverging',
   'jnlmStrength', 'jnlmSearchRadius', 'jnlmPatchRadius', 'jnlmAlbedoBandwidth', 'jnlmNormalBandwidth', 'jnlmIterations',
   'oidnModel', 'oidnMaxTileSize',
   'toneMapping', 'agxContrast',
-  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'temporalDenoiser'
+  'hdrOutputEnabled', 'previewEnabled', 'previewMaxResolutionScale', 'temporalPreview', 'previewHandoffSamples', 'previewFrameBudgetMs', 'previewBounces'
 ];
 
 function readStorage<T>(key: string): Partial<T> {
@@ -401,6 +407,8 @@ export function writeHash(settings: Settings, modelPreset: string | null) {
 
 export const hashModelPreset = () => new URLSearchParams(location.hash.slice(1)).get('model');
 
+export const OIDN3_PREVIEW_AVAILABLE = !!import.meta.env.MUTRACER_OIDN3_AVAILABLE;
+
 function validateSettings(settings: Settings): Settings {
   const oidnModels: OIDNModel[] = ['standard', 'small', 'cleanAuxLarge'];
   const denoiseModel = settings.denoiseModel === 'jnlm' || oidnModels.includes(settings.denoiseModel) ? settings.denoiseModel : DEFAULT_SETTINGS.denoiseModel;
@@ -430,6 +438,9 @@ function validateSettings(settings: Settings): Settings {
     toneMapping: toneMappingValues.includes(settings.toneMapping) ? settings.toneMapping : 'agx',
     agxContrast: number('agxContrast', ...AGX_CONTRAST_RANGE),
     hdrOutputEnabled: settings.hdrOutputEnabled === true,
+    previewHandoffSamples: number('previewHandoffSamples', 1, MAX_HANDOFF_SAMPLES, true),
+    previewFrameBudgetMs: number('previewFrameBudgetMs', ...PREVIEW_FRAME_BUDGET_RANGE, true),
+    previewBounces: number('previewBounces', 1, MAX_PATH_EVENTS_WGPU, true),
     fStop: settings.fStop > 0 ? number('fStop', 0.5, 64) : 0,
     metersPerUnit: typeof settings.metersPerUnit === 'number' && settings.metersPerUnit > 0 && Number.isFinite(settings.metersPerUnit)
       ? settings.metersPerUnit : null,
@@ -508,11 +519,11 @@ const SETTING_LABELS: Partial<Record<keyof Settings, string>> = {
   envIntensity: 'Environment intensity', envRotation: 'Environment rotation', skyTime: 'Time of day', envResolution: 'Environment resolution',
   background: 'Background', backgroundColor: 'Background color', groundedHeight: 'Grounded height', groundedRadius: 'Grounded radius',
   groundShadow: 'Ground shadow', groundOpacity: 'Ground opacity',
-  maxSamples: 'Samples', displayUpscale: 'Display upscale', resolutionScale: 'Resolution', resolutionHeight: 'Resolution',
+  maxSamples: 'Samples', resolutionScale: 'Resolution', resolutionHeight: 'Resolution',
   bvhBuilder: 'BVH builder', denoise: 'Denoise', denoiseModel: 'Denoiser', denoiseWhileConverging: 'Denoise while converging',
   agxContrast: 'AgX contrast',
   toneMapping: 'Tone mapping', hdrOutputEnabled: 'HDR output', bloomIntensity: 'Bloom intensity', bloomThreshold: 'Bloom threshold',
-  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', temporalDenoiser: 'Preview denoiser',
+  bloomRadius: 'Bloom radius', previewEnabled: 'Interactive preview', previewMaxResolutionScale: 'Preview resolution', temporalPreview: 'Temporal preview', previewHandoffSamples: 'Final handoff samples', previewFrameBudgetMs: 'Preview frame budget', previewBounces: 'Preview bounces',
   samplingPattern: 'Sampling pattern', oidnModel: 'OIDN model', oidnMaxTileSize: 'OIDN tile size', temperature: 'Temperature',
   jnlmStrength: 'JNLM strength', jnlmSearchRadius: 'JNLM search radius', jnlmPatchRadius: 'JNLM patch radius',
   jnlmAlbedoBandwidth: 'JNLM albedo tolerance', jnlmNormalBandwidth: 'JNLM normal tolerance', jnlmIterations: 'JNLM passes'

@@ -1,0 +1,378 @@
+//! Native OIDN 3 Temporal using the SDK's resident frame acceptance contract.
+use super::{
+    CancelToken, CustomDenoiser, DenoiseAcceptance, DenoiseFrameStatus, DenoiseInput,
+    DenoiseInputMode, DenoiseOutput, TemporalGuide,
+};
+use oidn_webgpu::{
+    PreparedViewport, ViewportKind, ViewportLayout, ViewportModel, ViewportOptions, ViewportParams,
+    ViewportPixels,
+};
+use std::{path::PathBuf, sync::Mutex};
+use wgpu::util::DeviceExt;
+
+/// Reconstruction dimensions, resolved for each input frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Oidn3Upscale {
+    /// Output at the tracing resolution (default).
+    #[default]
+    Input,
+    /// Exact output dimensions, between 1 and 3 times each input dimension.
+    Size([u32; 2]),
+    /// Uniform scale, from 1 to 3.
+    Scale(f32),
+    /// Reconstruct to the engine display size, limited to 1–3×.
+    Display,
+}
+
+impl Oidn3Upscale {
+    pub(super) fn resolve(self, input: [u32; 2], display: [u32; 2]) -> Result<[u32; 2], String> {
+        let output = match self {
+            Self::Input => input,
+            Self::Size(size) => size,
+            Self::Display => std::array::from_fn(|axis| {
+                display[axis].clamp(input[axis], input[axis].saturating_mul(3))
+            }),
+            Self::Scale(scale) if scale.is_finite() && (1.0..=3.0).contains(&scale) => {
+                input.map(|edge| (edge as f32 * scale).round() as u32)
+            }
+            Self::Scale(_) => return Err("OIDN 3 scale must be between 1 and 3".into()),
+        };
+        if input.contains(&0)
+            || (0..2).any(|i| output[i] < input[i] || output[i] > input[i].saturating_mul(3))
+        {
+            return Err("OIDN 3 output extent must be between 1 and 3 times the input".into());
+        }
+        Ok(output)
+    }
+}
+
+/// GPU OIDN 3 Temporal options.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Oidn3TemporalOptions {
+    /// Temporal TZA weights. Default: the bundled OIDN 3 Temporal model.
+    pub weights: Option<PathBuf>,
+    /// Output size, default input resolution.
+    pub upscale: Oidn3Upscale,
+}
+
+struct Workspace {
+    device: wgpu::Device,
+    target: u64,
+    prepared: PreparedViewport,
+    pack: wgpu::ComputePipeline,
+    unpack: wgpu::ComputePipeline,
+    previous: Option<DenoiseFrameStatus>,
+}
+
+/// A resident past-only OIDN 3 Temporal filter. Give each render its own
+/// filter; the renderer supplies one-sample, GPU-resident temporal guides.
+pub struct Oidn3TemporalDenoiser {
+    model: ViewportModel,
+    options: Oidn3TemporalOptions,
+    workspace: Mutex<Option<Workspace>>,
+}
+impl Oidn3TemporalDenoiser {
+    pub fn new(options: Oidn3TemporalOptions) -> crate::Result<Self> {
+        let bytes = match &options.weights {
+            Some(path) => std::fs::read(path)?,
+            None => {
+                include_bytes!("../../../../oidn/weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza")
+                    .to_vec()
+            }
+        };
+        let model = ViewportModel::from_tza(&bytes)?;
+        if model.kind() != ViewportKind::Temporal {
+            return Err("OIDN 3 Temporal weights are required".into());
+        }
+        Ok(Self {
+            model,
+            options,
+            workspace: Mutex::new(None),
+        })
+    }
+
+    fn filter(&self, input: DenoiseInput, cancel: CancelToken) -> crate::Result<DenoiseOutput> {
+        let frame = input
+            .resident
+            .ok_or("OIDN 3 requires resident temporal frame inputs")?;
+        let temporal = frame
+            .temporal
+            .as_ref()
+            .ok_or("Missing OIDN 3 temporal guides")?;
+        let size = frame.size;
+        let output_size = self
+            .options
+            .upscale
+            .resolve(size, frame.display_size)
+            .map_err(anyhow::Error::msg)?;
+        let mut slot = self
+            .workspace
+            .lock()
+            .map_err(|_| "OIDN 3 workspace lock poisoned")?;
+        let device = &frame.device;
+        if slot.as_ref().is_none_or(|work| {
+            work.device != *device
+                || work.target != frame.id.target
+                || work.prepared.info().input_size != size
+                || work.prepared.info().output_size != output_size
+        }) {
+            let mut layout = ViewportLayout::new(ViewportKind::Temporal, size, output_size);
+            layout.inputs[0] = ViewportPixels::float32(4);
+            layout.output = ViewportPixels::float32(4);
+            let prepared = self.model.prepare_with_adapter(
+                device,
+                &frame.adapter,
+                &layout,
+                ViewportOptions::default(),
+                None,
+            )?;
+            let compile = |source: &str| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("OIDN 3 Temporal guide conversion"),
+                    layout: None,
+                    module: &device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: None,
+                        source: wgpu::ShaderSource::Wgsl(source.into()),
+                    }),
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                })
+            };
+            *slot = Some(Workspace {
+                device: device.clone(),
+                target: frame.id.target,
+                prepared,
+                pack: compile(include_str!("oidn3_temporal_pack.wgsl")),
+                unpack: compile(include_str!("oidn3_temporal_output.wgsl")),
+                previous: None,
+            });
+        }
+        let work = slot.as_mut().unwrap();
+        let reset = !temporal.reset_reasons().is_empty()
+            || work
+                .previous
+                .as_ref()
+                .is_none_or(|previous| previous.acceptance() != DenoiseAcceptance::Accepted);
+        let jitter = temporal.metadata().jitter_pixels.map(|value| -value);
+        if cancel.is_cancelled() {
+            return Err("OIDN 3 Temporal frame cancelled".into());
+        }
+        let uniform = |words: [u32; 4]| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("OIDN 3 Temporal image dimensions"),
+                contents: bytemuck::cast_slice(&words),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        };
+        let input_params = uniform([
+            size[0],
+            size[1],
+            (std::mem::size_of::<crate::denoiser_inputs::FramePixelRecord>() / 16) as u32,
+            0,
+        ]);
+        let guides = [
+            TemporalGuide::NoisyColor,
+            TemporalGuide::DiffuseAlbedo,
+            TemporalGuide::SpecularAlbedo,
+            TemporalGuide::NormalRoughness,
+            TemporalGuide::LinearDepth,
+            TemporalGuide::ViewportMotion,
+        ];
+        let views = guides.map(|guide| {
+            temporal
+                .guide(guide)
+                .map(|texture| texture.create_view(&Default::default()))
+        });
+        if views.iter().any(Option::is_none) {
+            return Err("Missing native OIDN 3 guide".into());
+        }
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: input_params.as_entire_binding(),
+        }];
+        for (i, view) in views.iter().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: i as u32 + 1,
+                resource: wgpu::BindingResource::TextureView(view.as_ref().unwrap()),
+            });
+        }
+        entries.push(wgpu::BindGroupEntry {
+            binding: 7,
+            resource: temporal.pixel_records().as_entire_binding(),
+        });
+        for (i, buffer) in work.prepared.input_buffers().enumerate() {
+            entries.push(wgpu::BindGroupEntry {
+                binding: i as u32 + 8,
+                resource: buffer.as_entire_binding(),
+            });
+        }
+        let pack_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &work.pack.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        let output = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("OIDN 3 reconstructed native HDR"),
+            size: output_size[0] as u64 * output_size[1] as u64 * 16,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let output_params = uniform([output_size[0], output_size[1], 0, 0]);
+        let unpack_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &work.unpack.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: work.prepared.output_buffer().as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: output.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: output_params.as_entire_binding(),
+                },
+            ],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        dispatch(&mut encoder, &work.pack, &pack_group, size);
+        let token = work.prepared.encode(
+            &mut encoder,
+            ViewportParams {
+                jitter,
+                reset,
+                ..Default::default()
+            },
+        )?;
+        dispatch(&mut encoder, &work.unpack, &unpack_group, output_size);
+        let status = frame.status();
+        match frame.submit_reconstructed([encoder.finish()], output, output_size) {
+            Ok(output) => {
+                work.prepared.confirm(&token)?;
+                work.previous = Some(status);
+                Ok(DenoiseOutput::Resident(output))
+            }
+            Err(reason) => {
+                work.prepared.abandon(&token)?;
+                work.previous = None;
+                Err(reason.into())
+            }
+        }
+    }
+}
+
+impl CustomDenoiser for Oidn3TemporalDenoiser {
+    fn input_mode(&self) -> DenoiseInputMode {
+        DenoiseInputMode::TemporalGpu
+    }
+    fn denoise(&self, input: DenoiseInput, cancel: CancelToken) -> Result<DenoiseOutput, String> {
+        self.filter(input, cancel).map_err(|e| format!("{e:#}"))
+    }
+}
+
+fn dispatch(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::ComputePipeline,
+    group: &wgpu::BindGroup,
+    size: [u32; 2],
+) {
+    let mut pass = encoder.begin_compute_pass(&Default::default());
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{
+        Backend, Camera, ConvergeOptions, DenoiseSchedule, PixelKind, Render, RenderSettings,
+    };
+    use crate::scene_api::{Geometry, Light, Mesh, OpenPbrMaterial, Scene};
+
+    #[test]
+    fn reconstruction_extent_is_bounded() {
+        assert_eq!(
+            Oidn3Upscale::Scale(1.5).resolve([32, 24], [0, 0]).unwrap(),
+            [48, 36]
+        );
+        assert_eq!(
+            Oidn3Upscale::Display.resolve([32, 24], [90, 75]).unwrap(),
+            [90, 72]
+        );
+        assert!(Oidn3Upscale::Scale(4.0).resolve([32, 24], [0, 0]).is_err());
+    }
+
+    #[test]
+    #[ignore = "requires OIDN 3 weights and a real GPU"]
+    fn oidn3_temporal_native_gpu() {
+        let _test = crate::abi_test_lock();
+        let engine = crate::api::tests::software_engine(Backend::Software).expect("GPU");
+        let mut scene = Scene::new();
+        let geometry = scene
+            .add_geometry(Geometry::new(
+                vec![-2., -2., 0., 2., -2., 0., 2., 2., 0., -2., 2., 0.],
+                vec![0, 1, 2, 0, 2, 3],
+            ))
+            .unwrap();
+        let material = scene.add_material(OpenPbrMaterial::default()).unwrap();
+        scene.add_mesh(Mesh::new(geometry, material)).unwrap();
+        scene
+            .add_light(Light::Directional {
+                color: [1.; 3],
+                intensity: 2.,
+                transform: glam::Mat4::IDENTITY,
+            })
+            .unwrap();
+        engine.set_scene_object(&scene).unwrap();
+        let mut camera = Camera::default();
+        camera.world_matrix[14] = 4.;
+        engine.set_camera(Some(camera)).unwrap();
+        engine.display().set_size(64, 48).unwrap();
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 1,
+                ..RenderSettings::fixed(32, 24)
+            },
+        )
+        .unwrap();
+        render
+            .set_oidn3_temporal(
+                Some(Oidn3TemporalOptions {
+                    upscale: Oidn3Upscale::Size([64, 48]),
+                    ..Default::default()
+                }),
+                DenoiseSchedule::Converged,
+            )
+            .unwrap();
+        for i in 0..3 {
+            if i == 2 {
+                render.reset_temporal_history().unwrap();
+            }
+            camera.world_matrix[12] = i as f32 * 0.02;
+            engine.set_camera(Some(camera)).unwrap();
+            engine.update().unwrap();
+            render.converge(ConvergeOptions::new(1)).unwrap();
+            let report = render.denoise_report().expect("native OIDN 3 report");
+            assert_eq!(report.backend, "oidn3-temporal");
+            assert!(report.error.is_none(), "{:?}", report.error);
+            let raw = render.read_pixels(PixelKind::Hdr).unwrap();
+            assert_eq!([raw.width, raw.height], [32, 24]);
+            let reconstructed = render.read_pixels(PixelKind::Denoised).unwrap();
+            assert_eq!([reconstructed.width, reconstructed.height], [64, 48]);
+            assert!(reconstructed.data.iter().all(|v| v.is_finite()));
+            assert!(
+                reconstructed
+                    .data
+                    .chunks_exact(4)
+                    .any(|pixel| pixel[0] > 0.01)
+            );
+            let (width, height, _) = engine.display().read_rgba8(&render).unwrap();
+            assert_eq!([width, height], [64, 48]);
+        }
+    }
+}

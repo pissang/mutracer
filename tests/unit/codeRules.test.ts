@@ -48,16 +48,6 @@ const TEXT_REWRITE_EXCEPTIONS = [
   "const pattern = new RegExp(declaration.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&').replace(/\\s+/g, '\\\\s*'));",
   "return aovCompactStorage + code.replace(pattern, `@group(0) @binding(0) var<storage,read> accumulation: array<u32>;",
   "}`).split(`let pixel=accumulation[source];`).join(`let pixel=loadAov(source);`).replace(`let pixel = accumulation[index];`, `let pixel = loadAov(index);`);",
-  ".replace(`var<storage, read_write> aovAccum: array<AovAccumulation>;`, `var<storage, read_write> aovAccum: array<u32>;`)",
-  ".replace(`fn aovMatrix(`, /* wgsl */ `fn aovLoad(index: u32) -> AovAccumulation {",
-  ".replace(`if (sample == 0u) { aovAccum[index] = AovAccumulation(); }`, `var pixel=AovAccumulation(); if(sample>0u){pixel=aovLoad(index);}`)",
-  ".replace(`if (!aovSurface(ray, &si, &material)) { return; }`, `if (!aovSurface(ray, &si, &material)) { aovStore(index,pixel); return; }`)",
-  ".split(`aovAccum[index].`).join(`pixel.`)",
-  ".replace(`pixel.position += vec4f(si.position, 1.0);`, `pixel.position += vec4f(si.position, 1.0); aovStore(index,pixel);`)",
-  ".replace(`(material.transmissionDispersionScale > 0.0);`, `(material.transmissionDispersionScale > 0.0) | (AOV_DISPLAY && material.transmissionWeight > 0.0);`)",
-  ".replace(`if (AOV_REFLECTANCE && (aovParameters.w & 24u) != 0u && !unsupported) {`, /* wgsl */ `let colorMask = select((aovParameters.w >> 7u) & 3u, (aovParameters.w >> 3u) & 3u, AOV_DISPLAY);",
-  ".replace(`pixel.diffuse+=vec4f(reflectance.diffuse,1.0);`, `if ((aovParameters.w & 8u) != 0u) { pixel.diffuse+=vec4f(reflectance.diffuse,1.0); }`)",
-  ".replace(`pixel.specular+=vec4f(reflectance.specular,1.0);`, `if ((aovParameters.w & 16u) != 0u) { pixel.specular+=vec4f(reflectance.specular,1.0); }`);",
   "${background.replace(",
   "return easuShader.replace(`@vertex fn vertex`, /* wgsl */ `",
   "@vertex fn vertex`).replace(`return clamp(result/total,lower,upper);`, /* wgsl */ `",
@@ -152,13 +142,13 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 4959,
+    'native/host/src/api/render.rs': 4881,
     'native/host/src/context.rs': 3256,
-    'src/renderer/WGPURayTracePass.ts': 3113,
+    'src/renderer/WGPURayTracePass.ts': 3112,
     'native/host/src/scene.rs': 3282,
-    'native/host/src/api/abi.rs': 3046,
+    'native/host/src/api/abi.rs': 3012,
     'native/host/src/lib.rs': 2296,
-    'src/renderer/WGPURenderingPipeline.ts': 1988,
+    'src/renderer/WGPURenderingPipeline.ts': 1962,
     'native/src/scene-core.ts': 2029,
     'native/host/src/scene_api/mod.rs': 1962,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1756,
@@ -169,14 +159,14 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/scene_api/gltf/model.rs': 1449,
     'src/util/fromTHREE.ts': 1442,
     'src/renderer/wgsl/rayTrace.compute.ts': 1256,
-    'native/cli/src/stdio.rs': 1389,
-    'native/cli/src/run.rs': 1091,
-    'native/host/src/display.rs': 1162,
-    'native/cli/src/shot.rs': 989,
-    'src/Render.ts': 1048,
+    'native/cli/src/stdio.rs': 1310,
+    'native/cli/src/run.rs': 1031,
+    'native/host/src/display.rs': 1139,
+    'native/cli/src/shot.rs': 981,
+    'src/Render.ts': 1045,
     'native/host/src/api/offline/gpu.rs': 947,
     'native/host/src/api/d3d12_export.rs': 1091,
-    'src/renderer/temporalWindowShader.ts': 930,
+    'src/renderer/temporalWindowShader.ts': 841,
     'native/host/src/caustics.rs': 908,
     'native/host/src/api/abi_vulkan.rs': 971,
     'native/host/src/api/render_loop.rs': 905,
@@ -208,7 +198,7 @@ describe('code structure rules (AGENTS.md)', () => {
 
   // Assignments to underscore-prefixed fields from tests. Lower when tests move
   // to public APIs or seams; never raise.
-  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 99;
+  const MAX_PRIVATE_FIELD_ASSIGNMENTS = 97;
 
   it('does not add private-field assignments in tests', () => {
     let count = 0;

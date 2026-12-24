@@ -23,6 +23,9 @@ it('uses a supplied device without navigator and never destroys it', async () =>
 it('requests only supported optional features and preserves the existing adapter-limit selection', () => {
   const descriptor = getRecommendedDeviceDescriptor({features: new Set(['shader-f16', 'unrelated']), limits: {maxBufferSize: 123}} as unknown as GPUAdapter);
   expect(descriptor.requiredFeatures).toEqual(['shader-f16']);expect(descriptor.requiredLimits?.maxBufferSize).toBe(123);
+  const matrix = 'chromium-experimental-subgroup-matrix';
+  const capable = getRecommendedDeviceDescriptor({features: new Set(['subgroups', matrix]), limits: {}} as unknown as GPUAdapter);
+  expect(capable.requiredFeatures).toEqual(['subgroups', matrix]);
 });
 
 it('rejects the removed backend selection', () => {

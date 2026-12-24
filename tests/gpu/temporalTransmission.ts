@@ -19,7 +19,7 @@ export async function exerciseTransmission(engine: Engine, reflectionMotion: boo
   const size = 32, at = 4 * (size * (size / 2) + size / 2);
   const render = new Render(engine, {width: size, height: size, bounces: 4, maxSamples: 4, aovs: ['centerDepth']});
   const temporal = createTemporal(engine, {reflectionMotion, historyRadius: 1,
-    postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    postRadius: 0, stabilizeSparkle: false, spatial: null});
   try {
     engine.scene = {meshes: [pane, near, middle, far], lights: []};
     engine.camera = camera;

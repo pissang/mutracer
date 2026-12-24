@@ -807,14 +807,17 @@ miss described above.
 
 ### oidn-webgpu release integration
 
-The Rust adapter uses only the crate's documented Model, Denoiser,
-PreparedDenoise and wgpu APIs. Build with the ordinary host/viewer Cargo locks;
-Cargo handles the bundled core. To exercise the native GPU path with the linked
-AOT archive and host Cargo target configured:
+The Rust adapter uses the crate's documented Model, Denoiser,
+PreparedDenoise, ViewportModel, PreparedViewport and wgpu APIs. The pinned
+Native OIDN 3 alpha includes the compiled core for supported targets.
+For the native GPU checks, configure the MuTracer AOT archive and host Cargo
+target:
 
 ```sh
 cargo test --release --locked --manifest-path native/host/Cargo.toml --lib \
   oidn_webgpu -- --include-ignored --nocapture
+cargo test --release --locked --manifest-path native/host/Cargo.toml --lib \
+  oidn3_temporal_native_gpu -- --ignored --nocapture
 ```
 
 These checks compare accumulated GPU inputs with CPU HDR normalization followed

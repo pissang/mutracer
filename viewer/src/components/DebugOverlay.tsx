@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bug, ChevronDown } from 'lucide-react';
 import type { EngineDiagnostics } from '@meimu/mutracer';
-import { VIEWER_AOVS, setSettings, setUi, useViewer } from '../store';
+import { OIDN3_PREVIEW_AVAILABLE, VIEWER_AOVS, setSettings, setUi, useViewer } from '../store';
 import { getEngine, type ViewerEngine } from '../engine/ViewerEngine';
 import type { ViewerFrame, ViewerFrameTiming } from '../engine/frameTiming';
 import { Field, Hint, Scrub, Select } from './ui/controls';
@@ -104,7 +104,7 @@ function DebugControls() {
 
   const jnlm = s.denoiseModel === 'jnlm';
   const webgpu = useViewer((state) => state.backend.name === 'WebGPU');
-  const temporal = webgpu && s.previewEnabled && s.temporalPreview;
+  const temporal = OIDN3_PREVIEW_AVAILABLE && webgpu && s.output === 'final';
   return (
     <div className="debug-overlay__body">
       <Field label="Output">
@@ -158,13 +158,14 @@ function Diagnostics() {
 
 function TimingDiagnostics() {
   const [timing, setTiming] = useState<ViewerFrameTiming>();
-  const enabled = useViewer(s => s.settings.previewEnabled);
   const [preview, setPreview] = useState('–');
+  const [reconstruction, setReconstruction] = useState<string>();
   useEffect(() => {
     const read = () => {
       const engine = getEngine();
       setTiming(engine?.getFrameTiming());
       const size = engine?.previewResolution;
+      setReconstruction(size?.output ? `${size.output.width} × ${size.output.height}` : undefined);
       setPreview(size ? `${Math.round(size.scale * 1000) / 10}% · ${size.width} × ${size.height}` : '–');
     };
     read();
@@ -182,7 +183,8 @@ function TimingDiagnostics() {
     <div key={label}><dt>{label}</dt><dd className="mono">{ms === undefined ? '–' : `${ms.toFixed(1)} ms`}</dd></div>
   ))}
     <div title="Preview resolution relative to the full drawing buffer">
-      <dt>Preview downscale</dt><dd className="mono">{enabled ? preview : 'Off'}</dd>
+      <dt>Preview trace</dt><dd className="mono">{preview}</dd>
     </div>
+    {reconstruction && <div><dt>OIDN output</dt><dd className="mono">{reconstruction}</dd></div>}
   </>;
 }

@@ -1,10 +1,8 @@
-import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, createPlaneGeometry, getRecommendedDeviceDescriptor} from '../../src/main';
+import {Engine, Render, getRecommendedDeviceDescriptor} from '../../src/main';
 import {createTemporal, normalizeWithWindows} from '../temporalWindows';
 import {type TemporalFrame} from '../../src/temporal';
 import Camera from '../../src/scene/Camera';
 import {estimateTemporalMemory, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
-import {normalizeTemporalOptions} from '../../src/temporal/options';
-import {resolveInteractiveWindow} from '../../src/temporal/interactiveWindow';
 import {DirectWindowGPU} from '../../src/renderer/WGPUTemporalWindow';
 import {createComposePackWGSL} from '../../src/renderer/temporalComposeShader';
 import {TemporalHistoryGPU} from '../../src/renderer/WGPUTemporalHistory';
@@ -14,7 +12,8 @@ import {exerciseStability} from './temporalStability';
 import {exerciseTemporalSpatial} from './temporalSpatial';
 import {exerciseAnalyticReflection} from './temporalAnalyticReflection';
 import {exerciseTransmission} from './temporalTransmission';
-import {runPreviewTaaTests} from './previewTaa';
+import {runPreviewReconstructionTests} from './previewReconstruction';
+import {exercisePublicTemporalSequences} from './publicTemporalSequence';
 import displayOrder from '../fixtures/display-order.json';
 import * as THREE from 'three';
 
@@ -44,7 +43,7 @@ async function run() {
   engine.scene = synced;
   engine.camera=fromTHREECamera(threeCamera); engine.update();
   const render = new Render(engine, {width: 64, height: 64, maxSamples: 1});
-  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
   temporal.attach(render);
   try {
     await render.converge({samples: 1}); const source = (await render.readPixels('hdr')).data; await temporal.push(render);
@@ -57,38 +56,17 @@ async function run() {
     check(max <= 1e-3, `Radius-zero accumulated identity failed: ${max}`);
     temporal.dispose();
     await exerciseTemporalSpatial(engine, render);
-    await exerciseAovRecordCapture(engine, render);
     await exerciseStability(engine, render);
-    const warmRender = new Render(engine, {resolutionScale: .6, maxSamples: 1});
-    const warm = createTemporal(engine, {mode: 'interactive', historyRadius: 2, postRadius: 1, denoiser: null});
-    warm.attach(warmRender);
-    await warm.prepare(warmRender);
-    const warmPlan = warm.plan;
-    check(warmPlan && warmRender.samples === 0, 'Preparation must allocate history without sampling');
-    check(warmRender._compileSampling() === 'ready', 'Preparation must compile the sampling shaders');
-    await warmRender.converge({samples: 1});
-    await warm.push(warmRender);
-    check(warm.plan === warmPlan, 'First push rebuilt the prepared history');
-    let warmFrames = 0;
-    for await (const frame of warm.drain()) {
-      warmFrames++;
-      check(frame.index === 0 && frame.width === 48 && frame.height === 48, 'Prepared history dimensions or first frame changed');
-      check((await frame.readPixels()).data.every(Number.isFinite), 'Prepared history produced invalid pixels');
-    }
-    check(warmFrames === 1, 'Prewarmed interactive push did not yield exactly one frame');
-    warmRender.dispose();
-    warm.dispose();
-    const transactional = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    const transactional = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
     transactional.attach(render); await render.converge({samples: 1});
     const captureTemporal = render._captureTemporal.bind(render); (render as any)._captureTemporal = async () => { throw new Error('synthetic capture failure'); };
     await rejects(transactional.push(render), /synthetic capture failure/); (render as any)._captureTemporal = captureTemporal;
     await transactional.push(render);
     for await (const frame of transactional.flush()) check(frame.index === 0, 'Failed capture consumed a public frame index');
     transactional.dispose();
-    const sequence = createTemporal(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, denoiser: null});
+    const sequence = createTemporal(engine, {historyRadius: 0, postRadius: 2, stabilizeSparkle: true, spatial: null});
     const detachSequence = sequence.attach(render); let outputs = 0;
-    await rejects(sequence.denoise(render), /only in interactive mode/);
-    // Interactive callers move the camera between frames; presentation must not depend on the latest commit.
+    // Replay presents the captured camera even after later camera commits.
     const sequenceCamera = engine.camera!, sequenceStart = [...sequenceCamera.position] as [number, number, number];
     for (let i = 0; i < 8; i++) {
       sequenceCamera.position = [sequenceStart[0] + i * .01, sequenceStart[1], sequenceStart[2]]; engine.update();
@@ -111,52 +89,6 @@ async function run() {
     await resized.converge({samples: 1, camera: cutCamera}); await sequence.push(resized);
     for await (const frame of sequence.flush()) { check((frame.index === 11 || frame.index === 12) && frame.width === 31 && frame.height === 16, 'Flush did not cut invalid motion, reallocate for new dimensions, or preserve the denoiser index'); await frame.readPixels(); }
     sequence.dispose(); resized.dispose();
-    const interactiveCut = createTemporal(engine, {mode: 'interactive', historyRadius: 2, postRadius: 0,
-      stabilizeSparkle: false, denoiser: null});
-    interactiveCut.attach(render);
-    try {
-      let previous: TemporalFrame | undefined;
-      const epochs = [];
-      for (let i = 0; i < 4; i++) {
-        sequenceCamera.lookAt(i < 2 ? [0, 0, 0] : [0, 0, 10]);
-        engine.camera = i === 1 ? sequenceCamera.clone() : sequenceCamera;
-        engine.update();
-        await render.converge({samples: 1, sampleSequenceOffset: 100 + i});
-        const frame = await interactiveCut.denoise(render);
-        epochs.push(interactiveCut._frameHistory.epoch(i));
-        check(frame.index === i && frame.width === render.width && frame.height === render.height, 'denoise() returned the wrong frame');
-        if (previous) await rejects(previous.readPixels(), /no longer borrowed/);
-        // The pixel read also lets the queued asynchronous coverage read complete.
-        await frame.readPixels();
-        previous = frame;
-      }
-      check(interactiveCut._frameHistory.size === 3, 'Interactive metadata exceeded the two-frame history');
-      check(epochs[0] === epochs[1] && epochs[1] === epochs[2] && epochs[3] > epochs[2],
-        'Interactive camera cut should take effect on the frame after the jump: ' + epochs);
-      // A second denoise() or push() during one fails; drain() neither yields nor releases the borrowed frame.
-      await render.converge({samples: 1, sampleSequenceOffset: 110});
-      const active = interactiveCut.denoise(render);
-      await rejects(interactiveCut.denoise(render), /already active/);
-      await rejects(interactiveCut.push(render), /already active/);
-      previous = await active;
-      check(!(await Array.fromAsync(interactiveCut.drain())).length, 'drain() yielded the borrowed frame');
-      await previous.readPixels();
-      // cut() keeps the borrowed frame; push() releases it, and denoise() releases a frame left undrained.
-      interactiveCut.cut(); await previous!.readPixels();
-      await render.converge({samples: 1, sampleSequenceOffset: 104}); await interactiveCut.push(render);
-      await rejects(previous!.readPixels(), /no longer borrowed/);
-      await rejects(engine.display.toBlob(previous!), /no longer borrowed/);
-      let presented = false;
-      try { engine.display.present(previous!); presented = true; } catch (error) { check(/no longer borrowed/.test(String(error)), String(error)); }
-      check(!presented, 'A released frame was presented');
-      await render.converge({samples: 1, sampleSequenceOffset: 105});
-      const latest = await interactiveCut.denoise(render);
-      check(latest.index === 6 && !(await Array.fromAsync(interactiveCut.drain())).length, 'denoise() did not return the only new frame');
-    } finally {
-      interactiveCut.dispose();
-      check(interactiveCut._frameHistory.size === 0, 'Disposed denoiser retained frame metadata');
-      sequenceCamera.lookAt([0, 0, 0]); engine.update();
-    }
     const released = await exerciseDisposeDuringWork(engine, render);
     // The headless driver exposes GC. Keep the device alive to catch callbacks
     // retaining the disposed filter until the device is lost.
@@ -170,11 +102,11 @@ async function run() {
       check(!released.deref(), 'Live device retained a disposed temporal denoiser');
     }
     await exerciseOperationLock(engine, render);
-    const budgetBase = normalizeWithWindows({denoiser: null, stabilizeSparkle: false});
+    const budgetBase = normalizeWithWindows({spatial: null, stabilizeSparkle: false});
     const materialCount = engine._temporalMaterialRevisionEntries.length;
     const reducedTier = temporalMemoryTiers(budgetBase)[2];
     const reducedBudget = estimateTemporalMemory(64, 64, {...budgetBase, ...reducedTier}, materialCount);
-    const reduced = createTemporal(engine, {denoiser: null, stabilizeSparkle: false, memoryBudget: reducedBudget});
+    const reduced = createTemporal(engine, {spatial: null, stabilizeSparkle: false, memoryBudget: reducedBudget});
     reduced.attach(render); let reducedOutputs = 0;
     for (let i = 0; i < 12; i++) {
       await render.converge({samples: 1, sampleSequenceOffset: 200 + i}); await reduced.push(render);
@@ -192,7 +124,7 @@ async function run() {
     reduced.dispose();
     const oom = createTemporal(engine, {
       accumulateGuides: true,
-      denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'},
+      spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'},
     });
     oom.attach(render);
     await render.converge({samples: 1, sampleSequenceOffset: 250});
@@ -222,7 +154,7 @@ async function run() {
     const oidnRender = new Render(engine, {width: 57, height: 51, maxSamples: 3,
       denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     const oidnTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
-      denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+      spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     oidnTemporal.attach(oidnRender); await oidnRender.converge({samples: 3});
     const builtIn = (await oidnRender.readPixels('denoised')).data;
     const baseline=await blobPixels(await engine.display.toBlob(oidnRender));
@@ -239,11 +171,10 @@ async function run() {
       check(compositions === expected, `Expected ${expected} temporal replay compositions, got ${compositions}`);
       return result;
     }
-    const {captureCompositions, interactiveReplayCompositions} = displayOrder.temporalPresentation;
-    await checkCompositions(() => oidnTemporal.push(oidnRender), captureCompositions.offline);
+    const {offlineCaptureCompositions} = displayOrder.temporalPresentation;
+    await checkCompositions(() => oidnTemporal.push(oidnRender), offlineCaptureCompositions);
     let temporalOIDN: Float32Array | undefined, presentationIdentity=0, vignetteChange=0;
     let presentationDifference = '';
-    let offlineClean!: Uint8ClampedArray, offlineVignette!: Uint8ClampedArray;
     for await (const frame of oidnTemporal.flush()) {
       const read = await frame.readPixels();
       check(frame.width === 57 && frame.height === 51 && read.width === 57 && read.height === 51 &&
@@ -253,7 +184,6 @@ async function run() {
       temporalOIDN=read.data; check(engine.display.present(frame)===frame,'OIDN temporal frame was not presented');
       const clean=await blobPixels(await engine.display.toBlob(frame)); engine.display.vignette=.8;
       const vignette=await blobPixels(await engine.display.toBlob(frame)); engine.display.vignette=0;
-      offlineClean = clean; offlineVignette = vignette;
       for(let i=0;i<clean.length;i++){
         const delta = Math.abs(clean[i]-baseline[i]);
         if (delta > presentationIdentity) {
@@ -268,37 +198,8 @@ async function run() {
     check(oidnMax <= 1e-6, `OIDN identity failed: ${oidnMax}`);
     check(presentationIdentity<=1,`OIDN presentation identity failed: ${presentationIdentity} at ${presentationDifference}`);check(vignetteChange>0,'Vignette did not affect temporal presentation');
     oidnTemporal.dispose();
-    const interactiveOIDN = createTemporal(engine, {mode: 'interactive', historyRadius: 0, postRadius: 0,
-      stabilizeSparkle: false, denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
-    interactiveOIDN.attach(oidnRender);
-    try {
-      await oidnRender.converge({samples: 3});
-      await checkCompositions(() => interactiveOIDN.push(oidnRender), captureCompositions.interactive);
-      for await (const frame of interactiveOIDN.drain()) {
-        const clean = await checkCompositions(async () => {
-          check(engine.display.present(frame) === frame, 'Interactive temporal frame was not presented');
-          return blobPixels(await engine.display.toBlob(frame));
-        }, interactiveReplayCompositions.sameFrame);
-        engine.display.vignette = .8;
-        const vignette = await checkCompositions(async () => blobPixels(await engine.display.toBlob(frame)),
-          interactiveReplayCompositions.displayEdit);
-        check(clean.every((value, i) => value === offlineClean[i]), 'Interactive presentation changed without display edits');
-        check(vignette.every((value, i) => value === offlineVignette[i]), 'Interactive presentation changed after display edits');
-      }
-      engine.display.vignette = 0;
-      for (const offset of [2, 3]) {
-        await oidnRender.converge({samples: 3, sampleSequenceOffset: offset});
-        await interactiveOIDN.push(oidnRender);
-      }
-      for await (const frame of interactiveOIDN.drain()) {
-        if (frame.index === 1) {
-          await checkCompositions(async () => { await engine.display.toBlob(frame); },
-            interactiveReplayCompositions.olderFrame);
-        }
-      }
-    } finally { engine.display.vignette = 0; interactiveOIDN.dispose(); }
     const postReadTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 1, stabilizeSparkle: false,
-      denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+      spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
     postReadTemporal.attach(oidnRender); await oidnRender.converge({samples: 3, sampleSequenceOffset: 1});
     const postReadBaseline = (await oidnRender.readPixels('denoised')).data;
     await postReadTemporal.push(oidnRender);
@@ -318,12 +219,12 @@ async function run() {
       input.device.queue.submit([encoder.finish()]);
     }};
     const customTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false,
-      denoiser: {type: 'custom', denoiser: custom, aovs: ['roughness']}});
+      spatial: {type: 'custom', denoiser: custom, aovs: ['roughness']}});
     customTemporal.attach(render); await render.converge({samples: 1, sampleSequenceOffset: 99}); await customTemporal.push(render);
     for await (const frame of customTemporal.flush()) { check(engine.display.present(frame)===frame,'Custom temporal frame was not presented');await engine.display.toBlob(frame); }
     check(receivedRoughness, 'Custom temporal denoiser did not receive its declared AOV'); customTemporal.dispose();
     const narrowRender=new Render(engine,{width:31,height:16,maxSamples:1});
-    const narrowTemporal=createTemporal(engine,{historyRadius:0,postRadius:0,stabilizeSparkle:false,denoiser:null});
+    const narrowTemporal=createTemporal(engine,{historyRadius:0,postRadius:0,stabilizeSparkle:false,spatial:null});
     narrowTemporal.attach(narrowRender);await narrowRender.converge({samples:1});await narrowTemporal.push(narrowRender);
     const narrowHDR = (await narrowRender.readPixels('hdr')).data;
     for await (const frame of narrowTemporal.flush()) {
@@ -333,28 +234,16 @@ async function run() {
     }
     narrowTemporal.dispose(); narrowRender.dispose();
     const displayAovRender = new Render(engine, {resolutionScale: .5, aovResolution: 'display', maxSamples: 1});
-    const displayAovTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, denoiser: null});
+    const displayAovTemporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
     displayAovTemporal.attach(displayAovRender);
     await displayAovRender.converge({samples: 1});
     await rejects(displayAovTemporal.push(displayAovRender), /AOVs at the render resolution/);
     displayAovTemporal.dispose(); displayAovRender.dispose();
     await exercisePaddedPresentation(engine);
-    await exerciseInteractiveEmissionCut(engine);
     const fullIdResult = await exerciseFullWidthIds(device);
     const overflowResult = await exerciseFullOverflow(device);
     const floatingPostResult = await exerciseFloatingPostCodes(device);
     const materialAcceptanceResult = await exerciseMaterialAcceptance(device);
-    await exerciseInteractiveMirrorHistory(device);
-    await exerciseRecursiveHistory(device);
-    await exerciseRecursiveHistory(device, 8);
-    await exerciseRecursiveHistory(device, 8, 6);
-    const historyCap = await exerciseInteractiveHistoryCap(device);
-    await exerciseInteractiveNeighborhoodHistory(device);
-    await exerciseInteractiveAlbedoHistory(device);
-    await exerciseInteractiveEdgeFill(device);
-    await exerciseInteractiveEdgeRecovery(device);
-    await exerciseMixedInteractiveHistory(device);
-    await exerciseRecursiveBoundaries(device);
     const glossyAcceptance = await exerciseGlossyAcceptance(device);
     await exerciseLightingConfidence(device);
     await exerciseTransmission(engine, false);
@@ -366,172 +255,53 @@ async function run() {
     const forwardSeed = await exerciseForwardMotionSeed(device);
     const analyticReflection = await exerciseAnalyticReflection(engine, device);
     const reflectionMotion = await exerciseReflectionMotion(engine, device);
+    const publicSequences = await exercisePublicTemporalSequences(device);
     await device.queue.onSubmittedWorkDone();
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
-    return {identity: true, historyCap, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, analyticReflection, uncapturedErrors: uncaptured.length, plan: temporal.plan};
+    return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, analyticReflection, publicSequences, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
 }
 
-/** The first call of a turn takes the operation lock; flush() drops the preparation with the history it describes. */
+/** Push and flush exclude other work until the active step settles. */
 async function exerciseOperationLock(engine: Engine, render: Render) {
-  const options = {mode: 'interactive', postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
-  const temporal = createTemporal(engine, options);
+  const temporal = createTemporal(engine, {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null});
   try {
     temporal.attach(render);
-    let offset = 400;
-    for (const [first, later] of [['denoise', 'push'], ['push', 'denoise'], ['denoise', 'prepare'], ['denoise', 'flush']] as const) {
-      await render.converge({samples: 1, sampleSequenceOffset: offset++});
-      const start = (name: typeof first | typeof later) =>
-        name === 'flush' ? temporal.flush().next() : name === 'prepare' ? temporal.prepare(render) : temporal[name](render);
-      const winner = start(first);
-      await rejects(start(later), /A temporal push is already active/);
-      await winner;
-    }
-    for await (const frame of temporal.flush()) void frame;
-    const preparation = temporal.prepare(render);
-    await preparation;
-    const plan = temporal.plan;
-    await render.converge({samples: 1, sampleSequenceOffset: offset++});
-    await temporal.denoise(render);
-    for await (const frame of temporal.flush()) void frame;
-    const next = temporal.prepare(render);
-    check(next !== preparation, 'prepare() after flush() returned the stale preparation');
-    await next;
-    const prepared = temporal.plan;
-    check(plan && prepared && prepared !== plan, 'prepare() after flush() did not allocate history');
-    await render.converge({samples: 1, sampleSequenceOffset: offset++});
-    await temporal.denoise(render);
-    check(temporal.plan === prepared, 'The first frame after a fresh preparation rebuilt the history');
+    await render.converge({samples: 1, sampleSequenceOffset: 400});
+    const pushing = temporal.push(render);
+    await rejects(temporal.push(render), /A temporal push is already active/);
+    await rejects(temporal.flush().next(), /A temporal push is already active/);
+    await pushing;
+    const flushing = temporal.flush();
+    check(!(await flushing.next()).done, 'Flush did not yield the pending frame');
+    await rejects(temporal.push(render), /A temporal flush is already active/);
+    const complete = await flushing.next();
+    check(complete.done && !temporal.plan, 'Flush kept the old history allocation');
+    await render.converge({samples: 1, sampleSequenceOffset: 401});
+    await temporal.push(render);
+    check(temporal.plan, 'Push after flush failed to allocate history');
   } finally { temporal.dispose(); }
 }
 
-/** dispose() during prepare or push never throws, releases the render once the step settles and rejects new work. */
 async function exerciseDisposeDuringWork(engine: Engine, render: Render) {
-  const options = {mode: 'interactive', postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
-  const preparing = createTemporal(engine, options);
-  preparing.attach(render);
-  const pending = preparing.prepare(render);
-  check(preparing.prepare(render) === pending, 'Repeated prepare did not share its promise');
-  preparing.dispose(); preparing.dispose();
-  await pending.catch(() => {});
-  check(!(preparing as any).history, 'Dispose during prepare kept the temporal history');
-  const prepared = createTemporal(engine, options);
+  const options = {historyRadius: 0, postRadius: 0, stabilizeSparkle: false, spatial: null} as const;
+  const temporal = createTemporal(engine, options);
   try {
-    prepared.attach(render);
-    const preparation = prepared.prepare(render);
-    await preparation;
-    check(prepared.prepare(render) === preparation, 'A prepared denoiser did not return its resolved preparation');
+    temporal.attach(render);
     await render.converge({samples: 1, sampleSequenceOffset: 300});
-    const pushing = prepared.push(render);
-    prepared.dispose();
+    await temporal.push(render);
+    await render.converge({samples: 1, sampleSequenceOffset: 301});
+    const pushing = temporal.push(render);
+    temporal.dispose();
     await pushing.catch(() => {});
-    check(!(prepared as any).history, 'Dispose during push kept the temporal history');
-    await rejects(prepared.push(render), /disposed/);
-    await rejects(prepared.prepare(render), /disposed/);
-    await rejects(prepared.denoise(render), /disposed/);
-    await rejects(prepared.drain().next(), /disposed/);
-    await rejects(prepared.flush().next(), /disposed/);
-  } finally { prepared.dispose(); }
+    check(!temporal.plan, 'Dispose during push kept the temporal history');
+    await rejects(temporal.push(render), /disposed/);
+    await rejects(temporal.drain().next(), /disposed/);
+    await rejects(temporal.flush().next(), /disposed/);
+  } finally { temporal.dispose(); }
   const next = createTemporal(engine, options);
   try { next.attach(render)(); } finally { next.dispose(); }
-  return new WeakRef(prepared);
-}
-
-async function exerciseAovRecordCapture(engine: Engine, render: Render) {
-  const device = engine.device!;
-  const {width, height} = render._temporalCaptureSize();
-  const legacy = await TemporalHistoryGPU.create(device, width, height, 2, 1, false);
-  const direct = await TemporalHistoryGPU.create(device, width, height, 2, 1, false, false, false, false, true);
-  const detach = render._attachTemporal(['centerDepth', 'centerNormal', 'roughness', 'motion', 'id']);
-  const camera = engine.camera!;
-  const position = [...camera.position] as [number, number, number];
-  const projection = camera.getProjectionMatrix(width / height);
-  const metadata = {projection, viewProjection: projection, apertureRadius: 0, focusDistance: 1};
-
-  async function readTexture(texture: GPUTexture, bytesPerPixel: number) {
-    const bytesPerRow = Math.ceil(width * bytesPerPixel / 256) * 256;
-    const size = bytesPerRow * height * texture.depthOrArrayLayers;
-    const buffer = device.createBuffer({size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
-    try {
-      const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer({texture}, {buffer, bytesPerRow, rowsPerImage: height},
-        [width, height, texture.depthOrArrayLayers]);
-      device.queue.submit([encoder.finish()]);
-      await buffer.mapAsync(GPUMapMode.READ);
-      return new Uint8Array(buffer.getMappedRange().slice(0));
-    } finally { buffer.destroy(); }
-  }
-
-  try {
-    const materialId = engine._temporalMaterialRevisionEntries[0][0];
-    for (let frame = 0; frame < 3; frame++) {
-      camera.position = [position[0] + frame * .025, position[1], position[2]];
-      engine.update();
-      await render.converge({samples: 3, sampleSequenceOffset: frame * 3});
-      // Exercise revision-table growth across a history ring wrap.
-      const revisions = Array.from({length: frame + 1}, (_, i) => [materialId + i, frame + 1] as const);
-      await render._captureTemporal(async input => {
-        check(!('records' in input) && input.aovs, 'Expected the resolved AOV snapshot');
-        const aovs = input.aovs;
-        await legacy.capture(frame, metadata, {color: input.color, albedo: input.albedo, normal: input.normal,
-          centerDepth: aovs.centerDepth!, centerNormal: aovs.centerNormal!, roughness: aovs.roughness!,
-          motion: aovs.motion!, id: aovs.id!}, revisions);
-      });
-      await render._captureTemporal(async input => {
-        check('records' in input, 'Expected the original AOV records');
-        direct.captureAovRecords(frame, metadata, input, revisions);
-      }, undefined, true);
-    }
-    for (const [key, bytesPerPixel] of [
-      ['surface', 8], ['raw', 8], ['motion', 16], ['material', 4], ['id', 16], ['guides', 8],
-    ] as const) {
-      const [expected, actual] = await Promise.all([legacy, direct].map(history => readTexture(history[key], bytesPerPixel)));
-      check(expected.every((value, i) => value === actual[i]), `Direct AOV capture changed ${key} bytes`);
-    }
-  } finally {
-    detach();
-    camera.position = position;
-    engine.update();
-    legacy.dispose();
-    direct.dispose();
-  }
-}
-
-async function exerciseInteractiveEmissionCut(engine: Engine) {
-  const previous = engine.scene;
-  const base = new Mesh(createPlaneGeometry(8, 8, 'vertical'), new OpenPBRMaterial({baseColor: [.6, .6, .6]}));
-  const emitter = new OpenPBRMaterial({emissionColor: [1, 1, 1], emissionLuminance: 2, doubleSided: true});
-  const light = new Mesh(createPlaneGeometry(1, 1, 'vertical'), emitter);
-  light.position = [3, 0, 1];
-  const render = new Render(engine, {width: 32, height: 32, maxSamples: 1});
-  const temporal = createTemporal(engine, {mode: 'interactive', historyRadius: 5, postRadius: 0,
-    stabilizeSparkle: false, denoiser: null});
-  try {
-    engine.scene = {meshes: [base, light], lights: [new AmbientLight({intensity: .2})]};
-    engine.update();
-    temporal.attach(render);
-    await temporal.prepare(render);
-    for (const [index, luminance] of [2, 1.9, .4].entries()) {
-      emitter.emissionLuminance = luminance;
-      engine.update();
-      await render.converge({samples: 1, sampleSequenceOffset: 500 + index});
-      const current = (await render.readPixels('hdr')).data;
-      await temporal.push(render);
-      for await (const frame of temporal.drain()) {
-        if (index !== 2) continue;
-        const accumulated = (await frame.readPixels('accumulated')).data;
-        check(accumulated.every((value, i) => Math.abs(value - current[i]) < 1e-3),
-          'An abrupt mesh emission edit reused interactive history on another surface');
-      }
-    }
-    const epochs = [0, 1, 2].map(temporal._frameHistory.epoch);
-    check(epochs[0] === epochs[1] && epochs[2] > epochs[1], 'Interactive mesh emission history reset at the wrong frame');
-  } finally {
-    temporal.dispose();
-    render.dispose();
-    engine.scene = previous;
-    engine.update();
-  }
+  return new WeakRef(temporal);
 }
 
 async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
@@ -556,7 +326,7 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
   const plain = new Render(engine, {width: size, height: size, maxSamples: 1});
   const temporal = createTemporal(engine, {reflectionMotion: true, accumulateGuides: true,
     historyRadius: 1, postRadius: 0, stabilizeSparkle: false,
-    denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+    spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
   const detach = temporal.attach(render);
   const plainHdr = async () => {
     await plain.converge({samples: 1, sampleSequenceOffset: 5});
@@ -615,7 +385,7 @@ async function exerciseReflectionMotion(engine: Engine, device: GPUDevice) {
 }
 
 async function exerciseReflectionEndpointEligibility(engine: Engine, render: Render) {
-  const options = {reflectionMotion: true, historyRadius: 1, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
+  const options = {reflectionMotion: true, historyRadius: 1, postRadius: 0, stabilizeSparkle: false, spatial: null} as const;
   const temporal = createTemporal(engine, options);
   const tileSize = 16, width = render.width, height = render.height, baseSamples = 16;
   temporal._configureOfflineSampling({tileSize});
@@ -671,7 +441,7 @@ async function exercisePaddedPresentation(engine: Engine) {
   const width = 64, height = 56;
   const render = new Render(engine, {width, height, maxSamples: 1});
   const temporal = createTemporal(engine, {historyRadius: 2, postRadius: 1,
-    denoiser: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
+    spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'}});
   const canvas = engine.display.canvas;
   const context = new OffscreenCanvas(width, height).getContext('2d', {willReadFrequently: true})!;
   temporal.attach(render);
@@ -852,468 +622,6 @@ async function exerciseMaterialAcceptance(device: GPUDevice) {
     check(rough === pixels, 'A rough metal lost its full surface window');
     return {materialId: 212, diffuse, nearMirror, tapered, rough};
   } finally { window.dispose(); }
-}
-
-async function exerciseInteractiveMirrorHistory(device: GPUDevice) {
-  const size = 8, pixels = size * size;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fixture = await createTestWindow(device, size, size, 4);
-  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, 3);
-  const fill = (value: number[]) => {
-    const data = new Float32Array(pixels * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  try {
-    const colors = [[8, 0, 0, 1], [0, 0, 6, 1], [0, 3, 0, 1], [0, 0, 0, 1], [0, 0, 0, 1]];
-    const interior = (3 * size + 3) * 4;
-    const upload = (i: number, shift: number) => {
-      const hdr = fill(colors[i]);
-      if (i === 2) hdr[interior + 1] = 0;
-      return fixture.upload(i, meta, {hdr, id: new Uint32Array(pixels * 4).fill(1),
-        centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]), roughness: fill([0, 1, 0, 1]),
-        motion: fill([shift, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
-    };
-    for (let i = 0; i < 4; i++) await upload(i, i === 3 ? .3125 : 0);
-    const readRgb = async (radius: number) => {
-      const output = await window.filter(3, [2, 1, 0], false, radius, radius);
-      return [...new Float32Array(await window.read(output)).subarray(0, 3)];
-    };
-    const two = await readRgb(3);
-    const one = await readRgb(1);
-    check(two.every((value, i) => Math.abs(value - [0, 1, 1][i]) < 1e-6),
-      'An interactive mirror should reuse only two validated surface taps: ' + two);
-    check(one.every((value, i) => Math.abs(value - [0, 1, 0][i]) < 1e-6),
-      'An interactive mirror exceeded the configured history radius: ' + one);
-    // The two-step trace must interpolate the middle frame's motion even
-    // when the newest frame has wrapped to slot zero.
-    await upload(4, .3125);
-    const wrapped = await window.filter(4, [3, 2], false, 3, 3);
-    const data = new Float32Array(await window.read(wrapped));
-    check(Math.abs(data[interior + 1] - .5) < 1e-6,
-      'Subpixel mirror history was lost when the ring wrapped');
-  } finally {
-    window.dispose();
-    fixture.dispose();
-  }
-}
-
-async function exerciseRecursiveHistory(device: GPUDevice, stationaryHistoryWeight = 0, movingHistoryWeight = 0) {
-  const size = 8, pixels = size * size;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fixture = await createTestWindow(device, size, size, 3);
-  const radius = 2;
-  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
-    {_stationaryHistoryWeight: stationaryHistoryWeight, _movingHistoryWeight: movingHistoryWeight});
-  const fill = (value: number[]) => {
-    const data = new Float32Array(pixels * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  let previousWeight = 0, previousColor = 0;
-  try {
-    for (let frame = 0; frame < 8; frame++) {
-      const early = movingHistoryWeight > 0 ? .5 : 0;
-      const moving = movingHistoryWeight > 0 ? .75 : 1;
-      const current = frame < 4 ? early : frame === 5 ? moving : frame === 6 ? .25 : 1;
-      const coverage = frame === 6 ? .5 : 1;
-      const motion = stationaryHistoryWeight > 0 && frame === 5 ? 1 : 0;
-      await fixture.upload(frame, meta, {hdr: fill([current, 0, 0, 1]),
-        id: new Uint32Array(pixels * 4).fill(1), centerDepth: fill([1, 0, 0, 1]),
-        centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, coverage]),
-        motion: fill([motion, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
-      const neighbors = frame >= 2 ? [frame - 1, frame - 2] : frame === 1 ? [0] : [];
-      const output = await window.filter(frame, neighbors, false, radius, radius);
-      const data = new Float32Array(await window.read(output));
-      const carry = frame > 0 && frame !== 6 && frame !== 7;
-      const cap = carry ? Math.max(radius, motion === 0 ? stationaryHistoryWeight : movingHistoryWeight) : radius;
-      const vote = frame === 0 ? 0 : cap / (1 + cap) * (carry ? Math.min(previousWeight, cap) : 1);
-      const input = carry ? previousColor : frame === 7 ? .25 : frame === 6 ? moving : 0;
-      const expected = (current + vote * input) / (1 + vote);
-      check(Math.abs(data[0] - expected) < 1e-6,
-        `Recursive tap at frame ${frame} was ${data[0]}, expected ${expected}`);
-      previousWeight = 1 + vote;
-      previousColor = expected;
-    }
-  } finally {
-    window.dispose();
-    fixture.dispose();
-  }
-}
-
-/** A still, fully covered surface accumulates history up to, and not past, `historyRadius`. */
-async function exerciseInteractiveHistoryCap(device: GPUDevice) {
-  const size = 8, pixels = size * size;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fill = (value: number[]) => {
-    const data = new Float32Array(pixels * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  const result: Record<number, number> = {};
-  for (const historyRadius of [1, 5, 16]) {
-    const fixture = await createTestWindow(device, size, size, 3);
-    const resolved = resolveInteractiveWindow(normalizeTemporalOptions({mode: 'interactive', historyRadius,
-      postRadius: 0, stabilizeSparkle: false, denoiser: null}));
-    const radius = resolved.baseRadius!;
-    const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, historyRadius, resolved.shader);
-    try {
-      for (let frame = 0; frame < 32; frame++) {
-        await fixture.upload(frame, meta, {hdr: fill([.5, .5, .5, 1]), id: new Uint32Array(pixels * 4).fill(1),
-          centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, 1]),
-          motion: fill([0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])});
-        const neighbors = frame >= 2 && radius >= 2 ? [frame - 1, frame - 2] : frame > 0 ? [frame - 1] : [];
-        await window.filter(frame, neighbors, false, radius, radius);
-      }
-      result[historyRadius] = new Float32Array(await window.read(window.total))[3] - 1;
-    } finally { window.dispose(); fixture.dispose(); }
-    check(result[historyRadius] <= historyRadius, `History weight ${result[historyRadius]} exceeds historyRadius ${historyRadius}`);
-  }
-  // Radii up to the base radius keep the plain tent-weighted recursion; the default reaches the viewer's tuning.
-  check(Math.abs(result[1] - .5) < 1e-4 && Math.abs(result[5] - 25 / 6) < 1e-3 && Math.abs(result[16] - 13.557) < 1e-2,
-    'Interactive history weights changed: ' + JSON.stringify(result));
-  return result;
-}
-
-async function exerciseInteractiveNeighborhoodHistory(device: GPUDevice) {
-  const width = 44, height = 8, radius = 5;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(width / height);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fixture = await createTestWindow(device, width, height, 2);
-  const makeWindow = (_validateMovingHistoryNeighborhood: boolean) => DirectWindowGPU.create(
-    fixture.history, false, false, undefined, false, true, radius,
-    {_stationaryHistoryWeight: 16, _movingHistoryWeight: 8, _validateMovingHistoryNeighborhood});
-  const windows: DirectWindowGPU[] = [];
-  const fill = (value: number[]) => {
-    const data = new Float32Array(width * height * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  const pixel = (x: number, y: number) => (y * width + x) * 4;
-  const previous = {
-    hdr: fill([.5, .5, .5, 1]), id: new Uint32Array(width * height * 4).fill(1),
-    centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]),
-    roughness: fill([.5, 0, 0, 1]), albedo: fill([.5, .5, .5, 1]), motion: fill([0, 0, 1, 3]),
-  };
-  for (let y = 0; y < height; y++) for (let x = 30; x < width; x++) {
-    previous.hdr.set([.016, .016, .016, 1], pixel(x, y));
-  }
-  try {
-    windows.push(await makeWindow(false));
-    windows.push(await makeWindow(true));
-    for (let frame = 0; frame < 24; frame++) {
-      await fixture.upload(frame, meta, previous);
-      for (const window of windows) await window.filter(frame, frame > 0 ? [frame - 1] : [], false, radius, radius);
-    }
-    const hdr = previous.hdr.slice(), id = previous.id.slice(), albedo = previous.albedo.slice();
-    const motion = fill([1.48, 0, 1, 3]);
-    const centered = pixel(3, 3), subpixel = pixel(9, 3), changedLight = pixel(15, 3), exposed = pixel(21, 3);
-    const textured = pixel(27, 3), sparse = pixel(33, 3), darkStep = pixel(39, 3);
-    // A jittered texture changes both the tracked texel and its neighbors.
-    for (let y = 2; y <= 4; y++) for (let x = 26; x <= 28; x++) {
-      const level = (x + y) % 2 ? .12 : .9;
-      albedo.set([level, level, level, 1], pixel(x, y));
-    }
-    hdr.set([0, 0, 0, 1], textured);
-    for (let y = 0; y < height; y++) for (let x = 30; x < width; x++) {
-      hdr.set([0, 0, 0, 1], pixel(x, y));
-    }
-    for (const x of [32, 34]) for (const y of [1, 5]) hdr.set([.09, .09, .09, 1], pixel(x, y));
-    hdr.set([0, 0, 0, 1], centered);
-    hdr.set([0, 0, 0, 1], subpixel);
-    motion[centered] = 1;
-    for (let y = 2; y <= 4; y++) for (let x = 14; x <= 16; x++) hdr.set([.03125, .03125, .03125, 1], pixel(x, y));
-    hdr.set([.25, .25, .25, 1], exposed);
-    id[exposed] = 2;
-    await fixture.upload(24, meta, {...previous, hdr, id, albedo, motion});
-    const [baseline, verified] = await Promise.all(windows.map(async window => {
-      await window.filter(24, [23], false, radius, radius);
-      return new Float32Array(await window.read(window.total));
-    }));
-    const weight = (cap: number) => 1 + cap * cap / (1 + cap);
-    const close = (value: number, expected: number) => Math.abs(value - expected) < 1e-5;
-    check(close(baseline[centered + 3], weight(5)) && verified[centered + 3] > weight(8),
-      'A matching neighborhood did not recover the moving history of a noisy center sample');
-    check(close(baseline[subpixel + 3], weight(5)) && close(verified[subpixel + 3], verified[centered + 3]),
-      'A corroborated subpixel landing reduced the motion vote');
-    check(close(verified[changedLight + 3], weight(5)) && close(verified[changedLight], baseline[changedLight]),
-      'A coherent lighting step gained extra recursive history');
-    check(close(baseline[textured + 3], weight(5)) && close(verified[textured + 3], verified[centered + 3]),
-      'A covered texture with changing albedo lost its corroborated history');
-    check(verified[sparse + 3] > weight(8),
-      'A dark patch with sparse indirect samples lost its history');
-    check(close(verified[darkStep + 3], weight(5)),
-      'A dark patch that lost all illumination gained extra history');
-    check(verified[exposed + 3] === 1 && verified[exposed] === .25,
-      'A newly exposed surface inherited an occluded surface history');
-  } finally {
-    for (const window of windows) window.dispose();
-    fixture.dispose();
-  }
-}
-
-async function exerciseInteractiveAlbedoHistory(device: GPUDevice) {
-  const size = 12, radius = 5;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fixture = await createTestWindow(device, size, size, 2);
-  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
-    {_guideHistory: {stationary: 16, moving: 2}});
-  const fill = (value: number[]) => {
-    const data = new Float32Array(size * size * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  const pixel = (x: number) => (4 * size + x) * 4;
-  // Guides are stored as 8-bit unorm, like the renderer's own guide textures.
-  const near = (value: number, expected: number) => Math.abs(value - expected) < 4 / 255;
-  const hdr = fill([.5, .5, .5, 1]);
-  const centerDepth = fill([1, 0, 0, 1]), centerNormal = fill([0, 0, 1, 1]);
-  async function collect(frame: number, level: number, displacement: number, neighbors: number[]) {
-    const albedo = fill([level, level, level, 1]);
-    const roughness = fill([.5, 0, 0, 1]);
-    const id = new Uint32Array(size * size * 4).fill(1);
-    id[pixel(2) + 2] = 2;
-    if (frame === 3) {
-      id[pixel(3)] = 2;
-      albedo[pixel(6) + 3] = .5;
-      roughness[pixel(6) + 3] = .5;
-      roughness.set([.05, 1, 0, 1], pixel(9));
-    }
-    await fixture.upload(frame, meta, {hdr, id, centerDepth, centerNormal, albedo, roughness,
-      motion: fill([displacement, 0, 1, 3])}, [[2, frame >= 3 ? 1 : 0]]);
-    return window.filter(frame, neighbors, false, radius, radius);
-  }
-  const read = (accumulated: GPUBuffer, frame: number, x = 3) => readPackedWindowGuides(device,
-    {history: fixture.history, albedoHistory: window.albedoHistory, read: window.read.bind(window)}, accumulated, [x, 4], frame);
-
-  try {
-    const first = await read(await collect(0, .25, 0, []), 0);
-    const stationary = await read(await collect(1, .75, 0, [0]), 1);
-    const moving = await read(await collect(2, .875, 1, [1]), 2);
-    check(near(first.albedo[0], .5) && near(stationary.albedo[0], 1) && near(moving.albedo[0], 1.375),
-      'Interactive albedo did not accumulate using its own motion cap');
-    check(stationary.normal[2] === 2 && moving.albedo[3] === 2,
-      'Interactive guide packing changed the current normal or hit coverage');
-
-    const changed = await collect(3, .125, 0, [2]);
-    const revised = await read(changed, 3, 2);
-    const exposed = await read(changed, 3), mixed = await read(changed, 3, 6), metal = await read(changed, 3, 9);
-    check(near(revised.albedo[0], .25), 'Interactive albedo survived a material revision');
-    check(near(exposed.albedo[0], .25) && near(mixed.albedo[0], .25) && mixed.albedo[3] === 1 && near(metal.albedo[0], .25),
-      'Interactive albedo reused rejected history on an exposed, mixed or smooth-metal surface');
-    const cut = await read(await collect(4, .375, 0, []), 4);
-    check(near(cut.albedo[0], .75), 'Interactive albedo survived an epoch change');
-    check(window.albedoHistory?.size === size * size * 16 &&
-      window.memory().total === size * size * 80 + 112, 'Interactive albedo allocation was not included in window memory');
-  } finally {
-    window.dispose();
-    fixture.dispose();
-  }
-}
-
-async function exerciseMixedInteractiveHistory(device: GPUDevice) {
-  const size = 8, radius = 2;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fixture = await createTestWindow(device, size, size, 3);
-  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
-    {_carryMixedHistory: true});
-  const fill = (value: number[]) => {
-    const data = new Float32Array(size * size * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  const green = [0, 1, 0, 1], red = [1, 0, 0, 1], black = [0, 0, 0, 1];
-  const frames = [
-    {id: 1, coverage: 1, raw: green, expected: green},
-    {id: 1, coverage: .5, raw: red, motion: .6, expected: red},
-    {id: 1, coverage: 1, raw: black, expected: [0, .25, 0, 1]},
-    {id: 2, coverage: .5, raw: red, expected: red},
-    {id: 2, coverage: 1, raw: green, expected: [.4, .6, 0, 1]},
-    {id: 2, coverage: 1, raw: black, expected: [0, .4, 0, 1]},
-  ];
-  const center = (3 * size + 3) * 4;
-  try {
-    for (const [index, frame] of frames.entries()) {
-      const hdr = fill(frame.raw);
-      const roughness = fill([.5, 0, 0, frame.coverage]);
-      if (index === 0) {
-        // The next projection rounds to this mixed neighbor. The search must
-        // carry the clean estimate from the adjacent texel at the center.
-        hdr.set(red, center + 4);
-        roughness[center + 7] = .5;
-      }
-      await fixture.upload(index, meta, {
-        hdr, roughness, id: new Uint32Array(size * size * 4).fill(frame.id),
-        centerDepth: fill([1, 0, 0, 1]), centerNormal: fill([0, 0, 1, 1]),
-        motion: fill([frame.motion ?? 0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1]),
-      });
-      const output = await window.filter(index, index > 0 ? [index - 1] : [], false, radius, radius);
-      const actual = new Float32Array(await window.read(output)).subarray(center, center + 4);
-      check(actual.every((value, channel) => Math.abs(value - frame.expected[channel]) < 1e-6),
-        `Unexpected mixed-coverage feedback at frame ${index}: ${actual} vs ${frame.expected}`);
-    }
-  } finally {
-    window.dispose();
-    fixture.dispose();
-  }
-}
-
-async function exerciseInteractiveEdgeRecovery(device: GPUDevice) {
-  const size = 8, radius = 5;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fixture = await createTestWindow(device, size, size, 3);
-  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
-    {_fillEdges: true});
-  const fill = (value: number[]) => {
-    const data = new Float32Array(size * size * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  const center = (3 * size + 3) * 4;
-  const slide = .5498046875; // Motion is stored as half floats; this is .55 rounded to one.
-  const t = (slide - .3) / (.9 - .3);
-  const weight = .75 * (1 - t * t * (3 - 2 * t));
-  try {
-    for (let index = 0; index < 4; index++) {
-      const normals = fill([0, 0, 1, 1]);
-      const depth = fill([1, 0, 0, 1]);
-      if (index % 2 === 0) normals.set([1, 0, 0, 1], center + 4);
-      if (index === 2) {
-        // The next projection lands behind a nearer sample. The matching
-        // offset texel must not be brought through that silhouette.
-        depth[center + 4] = .9;
-      }
-      await fixture.upload(index, meta, {
-        hdr: fill([index % 2 === 0 ? 1 : 0, 0, 0, 1]), id: new Uint32Array(size * size * 4).fill(1),
-        centerDepth: depth, centerNormal: normals, roughness: fill([.5, 0, 0, 1]),
-        motion: fill([index % 2 === 0 ? 0 : slide, 0, 1, 3]), albedo: fill([.5, .5, .5, 1]),
-      });
-      const output = await window.filter(index, index % 2 === 0 ? [] : [index - 1], false, radius, radius);
-      const red = new Float32Array(await window.read(output))[center];
-      const expected = index % 2 === 0 ? 1 : index === 1 ? weight / (1 + weight) : 0;
-      check(Math.abs(red - expected) < 1e-5, `Edge recovery at frame ${index}: ${red} vs ${expected}`);
-    }
-  } finally {
-    window.dispose();
-    fixture.dispose();
-  }
-}
-
-async function exerciseInteractiveEdgeFill(device: GPUDevice) {
-  const size = 8;
-  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
-  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
-  const fixture = await createTestWindow(device, size, size, 3);
-  const radius = 5;
-  const window = await DirectWindowGPU.create(fixture.history, false, false, undefined, false, true, radius,
-    {_fillEdges: true});
-  const center = (3 * size + 3) * 4;
-  const fill = (value: number[]) => {
-    const data = new Float32Array(size * size * 4);
-    for (let i = 0; i < data.length; i += 4) data.set(value, i);
-    return data;
-  };
-  try {
-    const surfaceIds = [2, 1, 1, 3, 4, 5];
-    const expectedPixels = [
-      [0, 0, 0, 1], [5 / 7, 2 / 7, 0, 1], [5 / 11, 0, 0, 1],
-      [.5, 0, 0, 1], [.5, 0, 0, 1], [.5, 0, 0, 1],
-    ];
-    for (const [frame, surfaceId] of surfaceIds.entries()) {
-      const id = new Uint32Array(size * size * 4).fill(surfaceId);
-      const depth = fill([1, 0, 0, 1]);
-      const albedo = fill([.5, .5, .5, 1]);
-      const hdr = fill([0, 0, 0, 1]);
-      hdr.set([frame === 1 ? 1 : frame > 2 ? .5 : 0, 0, 0, 1], center);
-      id[center - 4] = 2;
-      hdr.set([0, 0, frame === 3 ? 4 : 1, 1], center - 4);
-      for (const offset of [4, -size * 4, size * 4]) hdr.set([0, 1, 0, 1], center + offset);
-      // The last three frames reject bright neighborhoods, insufficient
-      // matching neighbors and deep silhouettes respectively.
-      if (frame === 4) albedo.set([.9, .9, .9, 1], center + size * 4);
-      if (frame === 5) depth[center - 4] = 2;
-      await fixture.upload(frame, meta, {id, hdr, albedo, centerDepth: depth,
-        centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, 1]), motion: fill([0, 0, 1, 3])});
-      const output = await window.filter(frame, frame > 0 ? [frame - 1] : [], false, radius, radius);
-      const data = new Float32Array(await window.read(output)).subarray(center, center + 4);
-      const expected = expectedPixels[frame];
-      check(data.every((value, i) => Math.abs(value - expected[i]) < 1e-6),
-        `Incorrect edge fill at frame ${frame}: ${data} vs ${expected}`);
-    }
-  } finally {
-    window.dispose();
-    fixture.dispose();
-  }
-}
-
-async function exerciseRecursiveBoundaries(device: GPUDevice) {
-  const width = 32, height = 32;
-  const engine = new Engine({canvas: document.createElement('canvas'), device});
-  const camera = new Camera({projection: 'perspective', fov: 45});
-  camera.position = [0, 0, 3]; camera.lookAt([0, 0, 0]);
-  const material = new OpenPBRMaterial({baseColor: [.7, .4, .2], specularRoughness: .6});
-  const light = new AmbientLight({intensity: 1});
-  engine.scene = {meshes: [new Mesh(createPlaneGeometry(4, 4, 'vertical'), material)], lights: [light]};
-  engine.camera = camera;
-  engine.update();
-  const settings = {mode: 'interactive', historyRadius: 5, postRadius: 0, stabilizeSparkle: false, denoiser: null} as const;
-  const options = normalizeTemporalOptions(settings);
-  const bytes = estimateTemporalMemory(width, height, options, 1);
-  const temporal = createTemporal(engine, {...settings, memoryBudget: bytes});
-  const render = new Render(engine, {width, height, maxSamples: 1});
-  const resized = new Render(engine, {width: 16, height, maxSamples: 1});
-  let sequence = 0;
-  const compare = async (source: Render) => {
-    await source.converge({samples: 1, sampleSequenceOffset: ++sequence});
-    const hdr = (await source.readPixels('hdr')).data;
-    await temporal.push(source);
-    let peak = 0, count = 0;
-    for await (const frame of temporal.drain()) {
-      count++;
-      const image = await frame.readPixels('accumulated');
-      check(image.width === source.width && image.height === source.height, 'Stale recursive output dimensions');
-      for (let i = 0; i < hdr.length; i++) peak = Math.max(peak, Math.abs(hdr[i] - image.data[i]));
-    }
-    check(count === 1, 'Recursive playback did not produce exactly one output');
-    return peak;
-  };
-  try {
-    const detach = temporal.attach(render);
-    check(await compare(render) <= 1e-3, 'First frame read recursive history');
-    await compare(render);
-    check(temporal.plan?.bytes === bytes && temporal.plan.historyRadius.max === 5, `Incorrect interactive GPU-byte plan: ${JSON.stringify(temporal.plan)}, expected ${bytes}`);
-    const {history, window} = temporal as unknown as {history: TemporalHistoryGPU; window: DirectWindowGPU};
-    check(temporal.plan.bytes === history.memory().total + window.memory().total + 16 + width * height * (4 * 80 + 32),
-      'Interactive memory budget disagrees with live history and window allocations');
-    temporal.cut();
-    check(await compare(render) <= 1e-3, 'Explicit cut retained recursive history');
-    await compare(render);
-    await render.converge({samples: 1, sampleSequenceOffset: ++sequence});
-    check(await compare(render) <= 1e-3, 'Unpushed frame retained recursive history');
-    await compare(render);
-    light.intensity = .4;
-    engine.update();
-    check(await compare(render) <= 1e-3, 'Light edit retained recursive history');
-    await compare(render);
-    material.baseColor = [.05, .8, .2];
-    engine.update();
-    check(await compare(render) <= 1e-3, 'Material edit retained recursive history');
-
-    for await (const frame of temporal.flush()) await frame.readPixels();
-    detach();
-    temporal.attach(resized);
-    check(await compare(resized) <= 1e-3, 'Resize after flush retained recursive history');
-    check(temporal.plan!.bytes === estimateTemporalMemory(resized.width, resized.height, options, 1),
-      'Resized shot reused the old memory plan');
-  } finally {
-    temporal.dispose(); render.dispose(); resized.dispose(); engine.dispose();
-  }
 }
 
 async function exerciseFocusPull(device: GPUDevice) {
@@ -1713,7 +1021,7 @@ async function exerciseForwardMotionSeed(device: GPUDevice) {
     check(Math.abs(packed.normal[2] - expected / 2) < guideTolerance && packed.normal[3] === 2,
       'Packing changed the weighted normal or sample count');
     const oidnPixel = async (source: number) => {
-      const output = await window.filter(0, [source], true, 8, 8, undefined, undefined, undefined, true);
+      const output = await window.filter(0, [source], true, 8, 8, undefined, undefined, true);
       return new Float32Array(await window.read(output))[pixel];
     };
     check(await oidnPixel(1) === 1, 'Fast motion contaminated the current OIDN input');
@@ -1765,18 +1073,18 @@ async function exerciseForwardMotionSeed(device: GPUDevice) {
 
 async function readPackedWindowGuides(device: GPUDevice,
   window: Pick<Awaited<ReturnType<typeof createTestWindow>>, 'history' | 'read'> &
-    Pick<DirectWindowGPU, 'guides' | 'albedoHistory'>, accumulated: GPUBuffer, [x, y]: [number, number], frame = 0) {
-  const {history, guides, albedoHistory} = window;
+    Pick<DirectWindowGPU, 'guides'>, accumulated: GPUBuffer, [x, y]: [number, number], frame = 0) {
+  const {history, guides} = window;
   const {width, height} = history;
   const params = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   const outputs = Array.from({length: 3}, () => device.createBuffer({
     size: history.bytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
   }));
   try {
-    const module = device.createShaderModule({code: createComposePackWGSL(!!guides, !!albedoHistory)});
+    const module = device.createShaderModule({code: createComposePackWGSL(!!guides)});
     const pipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
-    device.queue.writeBuffer(params, 0, new Uint32Array([width, height, 2, albedoHistory ? frame % 2 : history.guideSlot(frame)]));
-    const guideResources = guides ? [guides.albedo, guides.normal] : albedoHistory ? [albedoHistory] : [];
+    device.queue.writeBuffer(params, 0, new Uint32Array([width, height, 2, history.guideSlot(frame)]));
+    const guideResources = guides ? [guides.albedo, guides.normal] : [];
     const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
       entries: [params, accumulated, history.guides, ...outputs, ...guideResources]
         .map((value, binding) => ({binding, resource: value instanceof GPUBuffer
@@ -1800,4 +1108,4 @@ async function readPackedWindowGuides(device: GPUDevice,
 
 async function blobPixels(blob:Blob){const image=await createImageBitmap(blob);const canvas=new OffscreenCanvas(image.width,image.height);const context=canvas.getContext('2d')!;context.drawImage(image,0,0);return context.getImageData(0,0,image.width,image.height).data;}
 
-Object.assign(window, {runTemporalDenoiseTests: run, runPreviewTaaTests});
+Object.assign(window, {runTemporalDenoiseTests: run, runPreviewReconstructionTests});

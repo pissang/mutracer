@@ -1,4 +1,5 @@
-import {previewJitter, usesPreviewTaa, type PreviewJitter} from './renderer/previewJitter.js';
+import {usesOIDNGuides, validateCustomGuides} from './renderer/denoisingGuidePolicy.js';
+import {previewJitter, usesPreviewJitter, type PreviewJitter} from './renderer/previewJitter.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {aovMask, AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
 import {displayAovKind} from './renderer/aovDisplay.js';
@@ -18,6 +19,7 @@ import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.
 import type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
 import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
 import { nextPreviewScale } from './renderer/util.js';
+import {nextProgressiveDenoiseTarget} from './renderer/progressiveScheduler.js';
 import {scheduleFrame} from './util/frame.js';
 import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
 
@@ -53,6 +55,8 @@ export interface DenoiseInput {
 }
 /** Third-party WebGPU filter. */
 export interface CustomDenoiserOptions {
+  /** Use OIDN reflection and transmission guides for albedo and normal. Default false. */
+  oidnGuides?: boolean;
   /** Optional AOV inputs; automatically enables their passes for this render. Default []. */ aovs?: readonly AovKind[];
   /** Required implementation selector. */ type: 'custom';
   /** Required caller-owned instance, keyed by object identity; never serialized or released by Render/Engine. */ denoiser: Denoiser;
@@ -140,12 +144,13 @@ function validateDenoiserOptions(options: DenoiserOptions) {
   if (!options || typeof options !== 'object' || (options.type !== 'jnlm' && options.type !== 'oidn' && options.type !== 'custom')) throw new Error('Denoiser type must be jnlm, oidn or custom.');
   const allowed = options.type === 'jnlm'
     ? ['type', 'schedule', ...Object.keys(DEFAULT_JNLM_OPTIONS)]
-    : options.type === 'custom' ? ['type', 'schedule', 'denoiser', 'aovs']
+    : options.type === 'custom' ? ['type', 'schedule', 'denoiser', 'aovs', 'oidnGuides']
     : ['type', 'schedule', ...OIDN_OPTION_KEYS];
   for (const key of Object.keys(options)) if (!allowed.includes(key)) throw new Error(`Denoiser field ${key} does not belong to ${options.type}.`);
   if (options.schedule !== undefined && !['converged', 'progressive', 'every-sample'].includes(options.schedule)) throw new Error('Unknown denoise schedule.');
   if (options.type === 'jnlm') createJNLMDenoiser(options);
   else if (options.type === 'custom') {
+    validateCustomGuides(options);
     aovMask(options.aovs ?? []);
     if (!options.denoiser || typeof options.denoiser !== 'object' || typeof options.denoiser.denoise !== 'function' || (options.denoiser.prepare !== undefined && typeof options.denoiser.prepare !== 'function')) throw new Error('Custom denoiser must implement denoise and optional prepare.');
   } else {
@@ -218,11 +223,9 @@ export default class Render {
   /** Frozen configuration snapshot. Default null. Change it with {@link Render.setDenoiser}. */
   get denoiser(): Readonly<DenoiserOptions> | null { return this._denoiserOptions; }
   /**
-   * Replaces the denoising configuration; null disables denoising. Invalid options throw synchronously
-   * before replacing any state. Resolves when the filter is ready to use (after OIDN weights load) or this
-   * configuration is replaced; rejects when loading fails. An equal configuration returns the current
-   * promise without reloading. OIDN uses different metal denoising guides, so switching between OIDN and
-   * another type or null restarts accumulation; other changes keep the samples.
+   * Pass null to disable denoising. Invalid options throw synchronously and preserve the current filter.
+   * Resolves when ready or replaced. Loading failures reject. Equal settings reuse the current promise.
+   * Switching between OIDN and standard guides restarts accumulation.
    */
   setDenoiser(options: DenoiserOptions | null): Promise<void> {
     if (options !== null) validateDenoiserOptions(options);
@@ -230,6 +233,7 @@ export default class Render {
     const current = this._denoiserOptions;
     if (current === null && next === null) return this._denoiserReady;
     if (next && current && denoiserKey(next) === denoiserKey(current)
+      && usesOIDNGuides(next) === usesOIDNGuides(current)
       && (next.type !== 'custom' || current.type === 'custom' && aovMask(next.aovs ?? [])===aovMask(current.aovs ?? []))
       && next.schedule === current.schedule && (next.type !== 'oidn' ||
         (current.type === 'oidn' && next.signal === current.signal))) return this._denoiserReady;
@@ -271,10 +275,8 @@ export default class Render {
   private _filterRevision = 0;
   private _filterPending?: Promise<void>;
   private _temporalAovs?: readonly AovKind[];
-  private _temporalReflections = false;
-  private _temporalAA = false;
   private _lastPreviewJitter?: PreviewJitter;
-  private _temporalReflectedGuides = false;
+  private _temporalOptions?: {reflectionMotion?: boolean; oidn?: boolean; jitter?: boolean; viewportGuides?: boolean};
   private _lastConvergeCamera?: Camera;
   private _lastSequenceOffset?: number;
   private _lastSampleTiles?: OfflineSampleTiles;
@@ -283,6 +285,9 @@ export default class Render {
   private _denoisePending?: Promise<void>;
   private _denoisedSamples = 0;
   private _lastDenoiseTime = 0;
+  private _progressiveDenoiseMinSamples = 1;
+  /** @internal Minimum progressive filter samples while an integration holds a preview. */
+  _setProgressiveDenoiseMinSamples(samples: number) { this._progressiveDenoiseMinSamples = samples; }
   private _warnedDenoisedReadback = false;
   /** @internal */ readonly _engine: Engine;
 
@@ -381,20 +386,20 @@ export default class Render {
   }
   /** @internal Install a temporal result at the renderer's denoiser slot. */
   _setExternalDenoisedOutput(input: GPUBuffer, displayLinear: boolean, encodedCodes: boolean,
-    capturedBaseline?: GPUBuffer, deferComposition = false, temporalCoverage = false) {
+    capturedBaseline?: GPUBuffer) {
     if (!this._target?.setExternalDenoisedOutput) throw new Error('External denoised output requires WebGPU.');
-    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline, deferComposition, temporalCoverage);
+    this._target.setExternalDenoisedOutput(input, displayLinear, encodedCodes, capturedBaseline);
   }
   /** @internal Register hidden AOV inputs without changing Render.aovs. */
-  _attachTemporal(aovs: readonly AovKind[], reflectionMotion = false, oidn = false, taa = false) {
+  _attachTemporal(aovs: readonly AovKind[], options: NonNullable<Render['_temporalOptions']> = {}) {
     if (this._temporalAovs) throw new Error('This render is already attached to a temporal denoiser.');
     const request = this._temporalAovs = Object.freeze([...aovs]);
-    this._temporalReflections = reflectionMotion; this._temporalAA = taa; this._temporalReflectedGuides = oidn;
+    this._temporalOptions = options;
     this.restart();
     return () => {
       if (this._temporalAovs !== request) return;
       this._temporalAovs = undefined;
-      this._temporalReflections = this._temporalAA = this._temporalReflectedGuides = false;
+      this._temporalOptions = undefined;
       if (!this._disposed) this.restart();
     };
   }
@@ -551,18 +556,15 @@ export default class Render {
   private _settings(sampleCap = this.maxSamples): TraceSettings {
     const settings=collectTraceSettings(this,sampleCap);
     settings.batchSamples = this._refineOptions?.batchSamples ?? settings.batchSamples;
-    settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(this._temporalAovs ?? [])])];
     settings.reflectedMetalGuides = this._reflectedMetalGuides();
+    settings.viewportGuides = this._temporalOptions?.viewportGuides && (this.aovs.length ? 'separate' : true);
+    settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(settings.viewportGuides === 'separate' ? [] : this._temporalAovs ?? [])])];
     return settings;
   }
-  /**
-   * @internal Guides follow the denoiser that filters this render's samples: an
-   * attached temporal denoiser, otherwise this render's own. Only OIDN uses
-   * reflected metal guides; JNLM and custom filters keep the original rule.
-   */
+  /** @internal The attached temporal filter takes precedence over the render's own filter. */
   _reflectedMetalGuides() {
     if (this._engine.backend !== 'webgpu') return false;
-    return this._temporalAovs ? this._temporalReflectedGuides : this._denoiserOptions?.type === 'oidn';
+    return this._temporalAovs ? !!this._temporalOptions?.oidn : usesOIDNGuides(this._denoiserOptions);
   }
   private _synchronize(sampleCap = this.maxSamples, offline = false) {
     this._validate();
@@ -572,9 +574,9 @@ export default class Render {
     const settings = this._settings(sampleCap), size = this._size();
     const raster = 'fullWidth' in size ? size : undefined;
     // A guide rule change restarts accumulation so the two rules never mix.
-    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '') + (settings.reflectedMetalGuides ? ':reflected-guides' : '');
+    const key = imageSettingsKey(settings, size) + (raster ? `:${raster.x}:${raster.y}` : '') + (settings.viewportGuides ? ':viewport' : settings.reflectedMetalGuides ? ':reflected-guides' : '');
     const inputs = this._engine._inputs;
-    target.setTemporalReflections?.(this._temporalReflections);
+    target.setTemporalReflections?.(!!this._temporalOptions?.reflectionMotion);
     target.configure(settings); target.activate();
     target.setRealtimeBatchBudget?.(this._refineOptions?.targetBatchTimeMs ?? Infinity);
     target.setRealtimeDeferPostProcess?.(!!this._refineOptions?.deferResolve);
@@ -761,13 +763,8 @@ export default class Render {
     if (!this._filter) return this.maxSamples;
     if (this._schedule() === 'every-sample') return Math.min(this.maxSamples, this.samples + 1);
     if (this._schedule() === 'converged') return this.maxSamples;
-    if (this._denoisedSamples === 0) return 1;
-    const sinceUpdate = performance.now() - this._lastDenoiseTime;
-    if (sinceUpdate >= 10000) return Math.min(this.maxSamples, this.samples + 1);
-    // Batched sampling doubles the count within a few frames. Without a floor,
-    // most filtering would go to images replaced almost at once.
-    if (sinceUpdate < 500) return this.maxSamples;
-    return Math.min(this.maxSamples, Math.max(4, this._denoisedSamples * 2));
+    return nextProgressiveDenoiseTarget(this.samples, this.maxSamples, this._denoisedSamples,
+      performance.now() - this._lastDenoiseTime, this._progressiveDenoiseMinSamples);
   }
   /** Reloads a filter dropped by device recovery; failures report through engine errors. */
   private _reloadDenoiser() { void this._refreshDenoiser()?.catch(error => this._engine._notifyError(error)); }
@@ -969,7 +966,7 @@ export default class Render {
       if (!target) throw new Error('The render target is not ready.');
       this._cancelDenoise(); target.restartSamples();
       this._reloadDenoiser(); await this._engine._awaitDevice(Promise.resolve(this._filterPending)); check();
-      const jitter = this._temporalAA && this._engine.backend === 'webgpu' && usesPreviewTaa(samples)
+      const jitter = this._temporalOptions?.jitter && this._engine.backend === 'webgpu' && usesPreviewJitter(samples)
         ? previewJitter(this._temporalFrameSequence) : undefined;
       const fixed = !!adaptive?.fixedBudget && !!this._engine.device;
       const stage = async (cap: number, name: 'pilot' | 'final', offset: number, resume = false) => {

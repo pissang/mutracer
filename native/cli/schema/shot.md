@@ -62,7 +62,9 @@ model. To use `"cleanAuxLarge"`, put `rt_hdr_calb_cnrm_large.tza`,
 [oidn-weights 2.3.0-1](https://cdn.jsdelivr.net/npm/oidn-weights@2.3.0-1/).
 Large takes more time and GPU memory because it filters the guides first.
 
-For an animation, set `output.denoise` to `"temporal"` and `sampleSequence` to
+For past-only OIDN 3 reconstruction, see [OIDN 3 Temporal preview sequences](../guide.md#oidn-3-temporal-preview-sequences).
+
+For an offline animation, set `output.denoise` to `"temporal"` and `sampleSequence` to
 `"frame"`. Use `render` at stride 1. Temporal uses the Large weights above
 when available. Otherwise it uses bundled weights and reports warning `W3`.
 

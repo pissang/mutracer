@@ -59,6 +59,34 @@ A caller-owned device uses only the features enabled by its host.
 
 After device loss, create a new engine.
 
+## OIDN 3 Temporal
+
+Use the bundled OIDN 3 Temporal model for a GPU-resident one-sample sequence.
+Each render retains its model and history. An optional TZA path selects another
+compatible Temporal model.
+
+```rust
+use mutracer_native::api::{DenoiseSchedule, Oidn3TemporalOptions, Oidn3Upscale};
+
+render.set_oidn3_temporal(Some(Oidn3TemporalOptions {
+    upscale: Oidn3Upscale::Scale(2.0),
+    ..Default::default()
+}), DenoiseSchedule::Converged)?;
+// Commit the next scene and camera, then converge one sample per animation frame.
+```
+
+The C equivalent is `mt_render_set_oidn3_temporal`, or select
+`MT_DENOISE_OIDN3_TEMPORAL` with `mt_render_set_denoiser` for 1×.
+Read or present the reconstructed frame through the existing Display and
+Denoised image calls. Use `Render::reset_temporal_history` or
+`mt_render_reset_temporal_history` before a cut.
+
+The native temporal guide producer currently requires a full-frame pinhole
+camera and traces an independent one-sample frame. Its primary-surface
+correspondence does not yet include the browser's paired optical paths.
+Reconstruction supports 1–3× per axis and adds GPU memory for its own guides,
+history and output. Device and texture limits can reduce the usable extent.
+
 ## JNLM display filtering
 
 Use `Render::set_jnlm_display_filter` / `mt_render_set_jnlm_display_filter`

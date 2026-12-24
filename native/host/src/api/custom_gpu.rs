@@ -132,9 +132,12 @@ pub struct GpuDenoiseInput {
     pub id: DenoiseFrameId,
     /// Buffer dimensions in pixels, including regional padding.
     pub size: [u32; 2],
+    /// Current display pixel extent.
+    pub display_size: [u32; 2],
     pub samples: u32,
     pub buffers: DenoiseBuffers,
     pub device: wgpu::Device,
+    pub(crate) adapter: wgpu::Adapter,
     pub gpu: DenoiseGpu,
     status: DenoiseFrameStatus,
     loss: crate::device_loss::DeviceLossNotifier,
@@ -171,9 +174,11 @@ impl GpuDenoiseInput {
                 frame: crate::denoiser_inputs::identity(),
             },
             size,
+            display_size: size,
             samples,
             buffers,
             device: gpu.device.clone(),
+            adapter: gpu.adapter.clone(),
             gpu: DenoiseGpu(gpu.queue.clone(), Some(lease)),
             status,
             loss: gpu.loss.clone(),
@@ -205,12 +210,31 @@ impl GpuDenoiseInput {
         commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
         output: wgpu::Buffer,
     ) -> std::result::Result<GpuDenoiseOutput, String> {
+        let size = self.size;
+        self.submit_reconstructed(commands, output, size)
+    }
+
+    /// Submit a GPU-resident reconstruction at an exact extent between 1 and
+    /// 3 times the temporal input size. Non-temporal filters retain their
+    /// input extent. Pixels follow the same bottom-row-first RGBA32F contract.
+    pub fn submit_reconstructed(
+        self,
+        commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+        output: wgpu::Buffer,
+        size: [u32; 2],
+    ) -> std::result::Result<GpuDenoiseOutput, String> {
+        if size != self.size && (self.temporal.is_none() ||
+            (0..2).any(|axis| size[axis] < self.size[axis] || size[axis] > self.size[axis].saturating_mul(3)) ||
+            size.iter().any(|edge| *edge > self.device.limits().max_texture_dimension_2d)) {
+            self.status.reject();
+            return Err("Invalid resident reconstruction extent".into());
+        }
         if self.cancel.is_cancelled() {
             self.status.reject();
             return Err("Custom GPU frame was cancelled".into());
         }
         self.loss.check().map_err(|e| e.to_string())?;
-        let bytes = self.size[0] as u64 * self.size[1] as u64 * 16;
+        let bytes = size[0] as u64 * size[1] as u64 * 16;
         if output.size() < bytes || !output.usage().contains(wgpu::BufferUsages::COPY_SRC) {
             self.status.reject();
             return Err("Invalid resident custom denoiser output buffer".into());
@@ -232,7 +256,6 @@ impl GpuDenoiseInput {
         let validation = pollster::block_on(scope.pop());
         let status = self.status.clone();
         let id = self.id;
-        let size = self.size;
         let held_result = frozen.clone();
         gpu.on_submitted_work_done(move || {
             // Foreign SDK/Drop code never runs inside a wgpu poll callback.

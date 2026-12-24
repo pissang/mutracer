@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import {Engine, Render, getRecommendedDeviceDescriptor} from '../../src/main';
 import {THREESync, fromTHREECamera} from '../../src/three';
-import {TemporalDenoiser} from '../../src/temporal';
+import {BuiltinTemporalDenoiser} from '../../src/temporal/builtin';
 import {studio} from '../../cli/examples/studio.js';
 
 function check(ok, message) { if (!ok) throw Error(message); }
@@ -50,9 +50,9 @@ window.runBenchmark = async variant => {
   const render = new Render(engine,{width,height,maxSamples:samples});
   const budget = variant === 'adaptiveBudget';
   const half = ['halfShort','adaptiveHalf'].includes(variant);
-  const temporal = new TemporalDenoiser(engine, {strength:half ? .5 : 1,
+  const temporal = new BuiltinTemporalDenoiser(engine, {strength:half ? .5 : 1,
     memoryBudget: budget ? 55200000 : undefined,
-    reflectionMotion:true, denoiser:{type:'oidn',model:'cleanAuxLarge',weightsBaseUrl:'/oidn/weights/'}});
+    reflectionMotion:true, spatial:{type:'oidn',model:'cleanAuxLarge',weightsBaseUrl:'/oidn/weights/'}});
   const highFrequencyRetention = variant.startsWith('adaptive') ? 'adaptive' : variant === 'fixed' ? 'fixed' : 'baseline';
   const count = variant === 'adaptiveOne' || variant === 'oneLong' ? 1
     : half || budget || variant === 'adaptiveShort' || variant === 'shortLong' ? 3 : 48;
@@ -85,7 +85,7 @@ window.runBenchmark = async variant => {
   }
   try {
     for (let i=0; i<count; i++) {
-      if ([12,24,36].includes(i)) temporal.cut();
+      if ([12,24,36].includes(i)) temporal.reset();
       key.intensity = i === 21 ? 50 : i >= 12 && i < 21 ? 12 + .55*(i-12) : 14;
       bar.position.x = i >= 24 && i < 36 ? (i-29.5)*.27 : -1.5;
       if (i === 41) ball.material.color.setHex(0xf83024);

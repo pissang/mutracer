@@ -530,15 +530,16 @@ typedef enum mt_denoise_schedule {
 } mt_denoise_schedule;
 /* Render-only backend using the included oidn-webgpu Rust runtime.
  * mt_denoiser_* continues to accept only mt_denoise_backend. */
-enum { MT_DENOISE_OIDN_WEBGPU = 5 };
+enum { MT_DENOISE_OIDN_WEBGPU = 5, MT_DENOISE_OIDN3_TEMPORAL = 6 };
 /* OIDN on a library thread, or oidn-webgpu on the rendering device. */
 typedef struct mt_render_denoiser {
   uint32_t struct_size;
-  uint32_t backend; /* mt_denoise_backend or MT_DENOISE_OIDN_WEBGPU. Default MT_DENOISE_AUTO. */
+  uint32_t backend; /* mt_denoise_backend, MT_DENOISE_OIDN_WEBGPU or MT_DENOISE_OIDN3_TEMPORAL. Default MT_DENOISE_AUTO. */
   uint32_t schedule; /* mt_denoise_schedule. Default MT_DENOISE_CONVERGED. */
   uint32_t reserved; /* Must be 0. */
   const char *library; /* OIDN library path; NULL uses the mutracer-denoise.h search.
     * For MT_DENOISE_OIDN_WEBGPU, a TZA weights path; NULL uses rt_hdr_alb_nrm.
+    * For MT_DENOISE_OIDN3_TEMPORAL, a Temporal TZA path; NULL uses the bundled model.
     * Default NULL. */
 } mt_render_denoiser;
 MT_ENGINE_LAYOUT(mt_render_denoiser, 16 + sizeof(void *));
@@ -546,6 +547,15 @@ int32_t mt_render_denoiser_default(mt_render_denoiser *output);
 /* Replaces the denoiser; NULL disables denoising. Default none.
  * Entering or leaving OIDN restarts accumulation at the next update or render. */
 int32_t mt_render_set_denoiser(mt_render render, const mt_render_denoiser *denoiser, char *error, size_t capacity);
+/* OIDN 3 Temporal on the rendering GPU. NULL weights selects the bundled model.
+ * Both dimensions zero select the tracing extent; otherwise specify exact output
+ * dimensions between 1 and 3 times the input. Full-frame pinhole camera required.
+ * Inference uses an independent one-sample frame. */
+int32_t mt_render_set_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,
+  uint32_t schedule, char *error, size_t capacity);
+/* Clear the temporal history before the next frame without replacing the model. */
+int32_t mt_render_reset_temporal_history(mt_render render, char *error, size_t capacity);
+
 
 /* Custom filters replace built-in denoisers. Worker inputs/output are linear RGBA32F,
  * bottom row first, raw per-sample color (including background) + path coverage

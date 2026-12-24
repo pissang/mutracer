@@ -271,20 +271,12 @@ rendering cost and image-quality limitations.
 
 ## TemporalDenoiser
 
-Its options are `OfflineTemporalDenoiserOptions`, the default, or
-`InteractiveTemporalDenoiserOptions` with `mode: 'interactive'`. In offline mode,
-raise `strength` (0 to 1, default 0.5) for flicker on stationary surfaces or
-lower it for trails; reflection motion turns on automatically for smooth
-reflectors. In interactive mode,
-`denoiser: { type: 'atrous', iterations?, strength?, specular? }` selects the
-built-in à-trous filter. Set `taa: true` to add temporal antialiasing to it.
-Offline renders use `push()`, `drain()` and `flush()`. In interactive mode,
-`prepare(render)` allocates history and compiles shaders before the first frame,
-and `denoise(render)` returns each frame. See the
-[animation workflow](./temporal-denoising.md#render-an-animation), the
-[interactive preview](./temporal-denoising.md#interactive-preview) and the
-[temporal options](./temporal-denoising.md#options) for defaults, applicability
-and memory cost.
+`TemporalDenoiser` supports `type: 'builtin'` (default), `'oidn'` and `'custom'`.
+Use `denoiseFrames(render, {frameCount, renderFrame})` to filter an animation.
+OIDN and custom also support attached single-frame `denoise(render, {upscale})`
+for immediate reconstruction. Both workflows return frames accepted by
+`Display.present()` and `Display.toBlob()`. See [temporal denoising](./temporal-denoising.md)
+for options, borrowing and memory costs.
 
 ## RenderLoop and Sync
 
@@ -407,7 +399,7 @@ Repeated `present()` calls apply the latest completed reading. For same-frame
 offline output, await `display.updateExposure(render, index / fps)` before
 presenting or exporting each render. Call `display.resetExposure()` at a cut
 or to resume real-time metering. Temporal frames carry their own `exposureEV`
-through the output delay. Use the temporal denoiser’s `cut()` between shots.
+through the output delay. Use the temporal denoiser’s `reset()` between shots.
 
 Metering uses scene-linear HDR, preferring filtered color where available.
 Focus with a depth AOV can require

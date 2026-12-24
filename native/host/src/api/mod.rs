@@ -18,6 +18,8 @@ pub(crate) mod abi;
 mod aov_render;
 mod custom_denoise;
 mod interactive_preview;
+mod oidn3_temporal;
+pub use oidn3_temporal::{Oidn3TemporalDenoiser, Oidn3TemporalOptions, Oidn3Upscale};
 mod offline;
 #[doc(hidden)]
 pub use offline::TemporalWindows;
@@ -90,9 +92,9 @@ pub use post_process::{
 pub use render::{
     AdaptiveResolution, AlphaBlendStrategy, AovResolution, CancelToken, CausticSettings,
     CommitKind, ConvergeOptions, ConvergeProgress, ConvergeResult, ConvergeStage,
-    DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport, DenoiseSchedule, DenoiserOptions,
-    Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions, Render, RenderRegion, RenderSettings,
-    RenderSize, RenderStatus, SampleEvent, SamplingPattern,
+    DENOISE_OIDN3_TEMPORAL, DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport,
+    DenoiseSchedule, DenoiserOptions, Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions,
+    Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent, SamplingPattern,
 };
 pub use render_loop::{
     LoopRender, LoopSubscription, RenderLoop, RenderLoopOptions, RenderLoopStatus, SelectInfo,

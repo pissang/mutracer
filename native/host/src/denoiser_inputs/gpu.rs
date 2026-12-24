@@ -21,6 +21,8 @@ pub enum Guide {
     LinearDepth,
     /// Previous-current unjittered input pixels, x right and y down.
     Motion,
+    /// Raw backward XY in input pixels and previous-minus-current linear depth in Z.
+    ViewportMotion,
     /// Not currently produced; consult capabilities before requesting it.
     SpecularHitDistance,
     /// `temporal_validity` bit flags, not an SDK-specific validity encoding.
@@ -33,7 +35,8 @@ impl Guide {
             Self::NoisyColor
             | Self::NormalRoughness
             | Self::DiffuseAlbedo
-            | Self::SpecularAlbedo => Rgba32Float,
+            | Self::SpecularAlbedo
+            | Self::ViewportMotion => Rgba32Float,
             Self::LinearDepth | Self::SpecularHitDistance => R32Float,
             Self::Motion => Rg32Float,
             Self::Validity => R32Uint,

@@ -6,9 +6,17 @@ import {planTemporalMemory} from '../../src/temporal/memoryPlan';
 import {effectiveStrength} from '../../src/temporal/strength';
 import {isSmoothReflector} from '../../src/temporal/reflectionAuto';
 
+// The shared fixtures use the native option names; Web has its own public API.
+function nativeOptions(input: {denoiser?: unknown; [key: string]: unknown}) {
+  const {denoiser, ...options} = input;
+  return 'denoiser' in input ? {...options, spatial: denoiser} : options;
+}
+
 it('normalizes offline options shared with the native host', () => {
   for (const {input, expected} of fixture.options) {
-    expect(normalizeWithWindows(input)).toEqual(expected);
+    const {mode, ...options} = expected;
+    expect(mode).toBe('offline');
+    expect(normalizeWithWindows(nativeOptions(input))).toEqual({type: 'builtin', ...nativeOptions(options)});
   }
   for (const input of fixture.invalid) expect(() => normalizeWithWindows(input)).toThrow();
 });
@@ -24,7 +32,7 @@ it('matches the offline readiness and flush boundaries', () => {
 it('matches memory tiers and exact allocation sizes', () => {
   for (const row of fixture.memory) {
     const limits = {...fixture.limits, ...row.overrides};
-    expect(planTemporalMemory(row.width, row.height, normalizeWithWindows(row.input), limits, row.materials))
+    expect(planTemporalMemory(row.width, row.height, normalizeWithWindows(nativeOptions(row.input)), limits, row.materials))
       .toEqual(row.expected);
   }
 });

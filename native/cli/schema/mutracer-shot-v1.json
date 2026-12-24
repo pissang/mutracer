@@ -595,7 +595,11 @@
     },
     "output": {
       "type": "object",
-      "allOf": [{"if": {"required": ["denoise"], "properties": {"denoise": {"const": "temporal"}}}, "then": {"required": ["sampleSequence"], "properties": {"sampleSequence": {"const": "frame"}}}}],
+      "allOf": [
+        {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "temporal"}}}, "then": {"required": ["sampleSequence"], "properties": {"sampleSequence": {"const": "frame"}}}},
+        {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "oidn3Temporal"}}}, "then": {"required": ["spp"], "properties": {"spp": {"const": 1}}}},
+        {"if": {"required": ["upscale"], "properties": {"upscale": {"exclusiveMinimum": 1}}}, "then": {"required": ["denoise"], "properties": {"denoise": {"const": "oidn3Temporal"}}}}
+      ],
       "properties": {
         "size": {
           "type": "array",
@@ -683,7 +687,8 @@
             }
           }
         },
-        "denoise": {"enum": ["oidn", "cleanAuxLarge", "none", "temporal"], "default": "oidn"},
+        "denoise": {"enum": ["oidn", "cleanAuxLarge", "none", "temporal", "oidn3Temporal"], "default": "oidn"},
+        "upscale": {"type": "number", "minimum": 1, "maximum": 3, "default": 1},
         "render": {"$ref": "#/$defs/render"},
         "tracer": {
           "enum": ["hardware", "software"],

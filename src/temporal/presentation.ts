@@ -11,8 +11,6 @@ export interface TemporalFrameSource {
   readonly settings: Required<DisplayFields>;
   /** Packed inputs; shared repacked inputs stay valid until the next call. */
   inputs(): PresentationInputs;
-  /** Retained color an interactive replay may already hold. */
-  readonly retained?: GPUBuffer;
   /** Bytes the source retains. */
   readonly bytes: number;
   release(): void;
@@ -32,8 +30,8 @@ export class PresentationPacker {
     this.params = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
   }
 
-  static async create(device: GPUDevice, width: number, height: number, windowedGuides: boolean, interactiveAlbedo: boolean) {
-    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(windowedGuides, interactiveAlbedo)});
+  static async create(device: GPUDevice, width: number, height: number, windowedGuides: boolean) {
+    const module = device.createShaderModule({label: 'Temporal composition pack', code: createComposePackWGSL(windowedGuides)});
     const pipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module, entryPoint: 'main'}});
     return new PresentationPacker(device, pipeline, width, height);
   }
@@ -100,7 +98,7 @@ export class PresentationPacker {
 
 /** A finished frame source that retains its packed inputs. */
 export function retainedSource(inputs: PresentationInputs, samples: number, settings: Required<DisplayFields>): TemporalFrameSource {
-  return {samples, settings, retained: inputs.color, inputs: () => inputs, bytes: inputs.color.size * 3,
+  return {samples, settings, inputs: () => inputs, bytes: inputs.color.size * 3,
     release: () => { for (const buffer of Object.values(inputs)) buffer.destroy(); }};
 }
 

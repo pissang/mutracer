@@ -7,6 +7,7 @@ vi.hoisted(() => {
   vi.stubGlobal('location', {href: 'https://viewer.example.com/', search: '', hash: '', pathname: '/'});
   vi.stubGlobal('document', {baseURI: 'https://viewer.example.com/'});
   vi.stubGlobal('window', {});
+  vi.stubEnv('MUTRACER_OIDN3_AVAILABLE', 'true');
 });
 
 import { WebEngine } from '../src/engine/WebEngine';
@@ -20,13 +21,13 @@ it.each([true, false])('keeps GPU frame timing only while temporal preview can r
   const preview = new Render(engine, {maxSamples: 1});
   const final = new Render(engine, {maxSamples: 1});
   const temporal = new TemporalPreview(engine);
-  const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
-    clamping: 0, caustics: undefined, denoiser: null};
+  const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
+    clamping: 0, caustics: undefined};
   const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare');
   if (failed) prepare.mockRejectedValueOnce(new Error('GPU validation failed'));
   else prepare.mockResolvedValue(undefined);
   const viewer = Object.assign(Object.create(WebEngine.prototype), {
-    engine, preview, final, temporal, settings: {...DEFAULT_SETTINGS, temporalPreview: true, previewEnabled: true},
+    engine, preview, final, temporal, settings: {...DEFAULT_SETTINGS, temporalPreview: true, previewEnabled: true, denoise: true, denoiseWhileConverging: true},
   }) as WebEngine;
   try {
     await temporal.prepare(config).catch(() => {});

@@ -9,7 +9,8 @@ Temporal denoising for animations and interactive previews, scene volumes and ad
 
 ### Added
 
-- `TemporalDenoiser` from `@meimu/mutracer/temporal` stabilizes WebGPU animation. Offline mode uses lookahead history with a single `strength` setting and automatic reflection motion; interactive mode uses past history with `prepare(render)` and `denoise(render)`, the small OIDN network by default and an optional à-trous filter with TAA. See [temporal denoising](docs/temporal-denoising.md).
+- `TemporalDenoiser` from `@meimu/mutracer/temporal` supports `type: 'builtin'` (default), `'oidn'` for OIDN 3 Temporal, and `'custom'` for caller-owned GPU filters. `denoiseFrames()` processes animations in order, with `spatial` denoising and lookahead for builtin, or optional 1–3× reconstruction for OIDN and custom. The latter also support single-frame `denoise()`. See [temporal denoising](docs/temporal-denoising.md).
+- Native Rust/C SDK and CLI support OIDN 3 Temporal with 1–3× reconstruction for full-frame pinhole views. The Native Viewer has an adjustable preview frame budget (default 100 ms), preview bounces and final handoff samples. See [native denoising](native/docs/denoising.md#oidn-3-temporal).
 - `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
 - `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
 - `agxContrast` display setting adjusts the Blender-style AgX transform.
@@ -18,9 +19,10 @@ Temporal denoising for animations and interactive previews, scene volumes and ad
 
 ### Changed
 
-- Offline and interactive temporal OIDN now reduce clusters of bright noise on moving surfaces.
+- Offline temporal OIDN reduces clusters of bright noise on moving surfaces.
+- WebGPU Viewer automatically uses OIDN 3 Temporal and adapts tracing and reconstruction resolutions toward an adjustable frame budget (default 100 ms), with configurable preview bounces and final handoff samples.
 - OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
-- OIDN integration moves to `oidn-webgpu` 0.7.1. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
+- OIDN integration moves to `oidn-webgpu` 0.8.0-alpha.0. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
 - **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` when no current value is available.
 - The `motion` AOV tracks deforming meshes and reports the previous-frame camera depth in `z`, which was 0. See [surface outputs](docs/api.md#surface-outputs).
 - OIDN guides follow separate paths through clear and rough glass, so denoised glass keeps more detail.

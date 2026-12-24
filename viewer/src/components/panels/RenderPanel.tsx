@@ -1,3 +1,5 @@
+import {MAX_HANDOFF_SAMPLES} from '../../engine/temporalHandoff';
+import {PREVIEW_FRAME_BUDGET_RANGE} from '../../engine/temporalPreviewPolicy';
 import { AGX_CONTRAST_RANGE, toneMappingOptions } from '../../toneMapping';
 import { useState } from 'react';
 import { Aperture, Monitor, Palette, RotateCcw, Sparkles, Sun } from 'lucide-react';
@@ -64,29 +66,15 @@ export function RenderPanel() {
       </Section>
 
       <Section title="Viewport" icon={<Monitor size={14} />}>
-        <Switch label="Interactive preview" checked={s.previewEnabled} onChange={(v) => update({ previewEnabled: v })}>
-          <span className="field-label">Interactive preview</span>
-        </Switch>
-        {s.previewEnabled && <>
-          <Scrub label="Max preview scale" title="Preview scale relative to the full viewport, independent of final resolution" value={s.previewMaxResolutionScale} min={0.25} max={1} onChange={(v) => update({ previewMaxResolutionScale: v })} />
-          {(webgpu || native) && <Switch label="Temporal preview" checked={s.temporalPreview} onChange={(v) => update({ temporalPreview: v })}>
-            <span className="field-label">Temporal preview</span>
-          </Switch>}
-          {webgpu && !native && s.temporalPreview && <Select
-            label="Preview denoiser"
-            prefix="Denoiser"
-            value={s.temporalDenoiser}
-            disabled={!s.denoise || !s.denoiseWhileConverging}
-            options={[
-              { value: 'oidn', label: 'OIDN small' },
-              { value: 'atrous', label: 'À-trous + TAA' }
-            ]}
-            onChange={(v) => update({ temporalDenoiser: v })}
-          />}
+        {(native || webgpu) && <>
+          <Scrub label="Preview frame budget" title="Target time per interactive preview frame. A higher budget allows more detail at lower FPS."
+            value={s.previewFrameBudgetMs} min={PREVIEW_FRAME_BUDGET_RANGE[0]} max={PREVIEW_FRAME_BUDGET_RANGE[1]} step={1} unit="ms"
+            onChange={previewFrameBudgetMs => update({previewFrameBudgetMs})} />
+          <Scrub label="Preview bounces" title="Path bounces during interactive preview"
+            value={s.previewBounces} min={1} max={MAX_PATH_EVENTS_WGPU} step={1} onChange={previewBounces => update({previewBounces})} />
+          <Scrub label="Final handoff samples" title="Minimum final-render samples before replacing the interactive preview"
+            value={s.previewHandoffSamples} min={1} max={MAX_HANDOFF_SAMPLES} step={1} onChange={previewHandoffSamples => update({previewHandoffSamples})} />
         </>}
-        <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
-          <span className="field-label">Display upscale</span>
-        </Switch>
       </Section>
 
       <Section title="Caustics" icon={<Sun size={14} />} actions={<Switch label="Caustics" checked={s.caustics} onChange={v=>update({caustics:v})}/> }>

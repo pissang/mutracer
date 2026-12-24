@@ -1,3 +1,4 @@
+import {PREVIEW_MIN_SCALE} from './temporalPreviewPolicy';
 import {causticOptions} from '../caustics';
 import * as THREE from 'three';
 import { DEFAULT_JNLM_OPTIONS, VERSION, type DenoiserOptions } from '@meimu/mutracer';
@@ -47,7 +48,6 @@ export interface CodeSnapshot {
 
 /** Library defaults the code leaves out. */
 const RENDER_DEFAULTS = { maxSamples: 2048, bounces: 3, resolutionScale: 1, samplingPattern: 'sobol', clamping: 0 };
-const PREVIEW_DEFAULTS = { resolutionScale: 0.5, minScale: 0.125, bounces: 2 };
 const DISPLAY_DEFAULTS: [keyof Settings, string, unknown][] = [
   ['toneMapping', 'toneMapping', 'agx'], ['exposure', 'toneMappingExposure', 1], ['contrast', 'contrast', 1],
   ['agxContrast', 'agxContrast', 1],
@@ -99,11 +99,9 @@ export function generateCode(snapshot: CodeSnapshot): string {
   const lens = !ortho && s.fStop > 0;
   const lines: string[] = [];
   const out = (...rows: string[]) => lines.push(...rows);
-  const upscale = s.displayUpscale && s.resolutionScale < 1 && s.output === 'final';
   const imports = ['Engine', 'RenderLoop'];
   if (lens || snapshot.animation) imports.push('Sync');
   if (procedural) imports.push('ProceduralSky');
-  if (upscale) imports.push('createEasuPass');
 
   const placeholders = [
     ...(snapshot.modelUrl ? [] : ['./model.glb']),
@@ -299,35 +297,28 @@ export function generateCode(snapshot: CodeSnapshot): string {
     if (s[key] !== fallback) final[key] = s[key];
   }
   if (s.caustics) final.caustics = causticOptions(s);
-  if (upscale) {final.aovs = ['depth','diffuseColor','specularColor'];final.aovResolution = 'display';}
-  else if (aovs.length) final.aovs = aovs;
+  if (aovs.length) final.aovs = aovs;
   final.denoiser = denoiser(s, false);
-  let preview: Record<string, unknown> | false = false;
-  if (s.previewEnabled) {
-    const scale = s.previewMaxResolutionScale;
-    const minScale = Math.min(PREVIEW_DEFAULTS.minScale, scale);
-    preview = {
-      aovs: aovs.length ? aovs : undefined,
-      resolutionScale: scale !== PREVIEW_DEFAULTS.resolutionScale ? scale : undefined,
-      adaptiveResolution: minScale !== PREVIEW_DEFAULTS.minScale ? {targetFrameMs: 80, minScale} : undefined,
-      bounces: Math.min(PREVIEW_DEFAULTS.bounces, s.bounces) !== PREVIEW_DEFAULTS.bounces ? s.bounces : undefined,
-      samplingPattern: s.samplingPattern !== RENDER_DEFAULTS.samplingPattern ? s.samplingPattern : undefined,
-      clamping: s.clamping !== RENDER_DEFAULTS.clamping ? s.clamping : undefined,
-      caustics: causticOptions(s),
-      denoiser: denoiser(s, true)
-    };
-  }
+  const preview: Record<string, unknown> = {
+    aovs: aovs.length ? aovs : undefined,
+    resolutionScale: 1,
+    adaptiveResolution: {targetFrameMs: s.previewFrameBudgetMs, minScale: PREVIEW_MIN_SCALE},
+    timeBudgetMs: s.previewFrameBudgetMs,
+    bounces: s.previewBounces,
+    samplingPattern: s.samplingPattern !== RENDER_DEFAULTS.samplingPattern ? s.samplingPattern : undefined,
+    clamping: s.clamping !== RENDER_DEFAULTS.clamping ? s.clamping : undefined,
+    caustics: causticOptions(s),
+    denoiser: denoiser(s, true)
+  };
   const loopOptions = [syncs.length > 1 ? `sync: [${syncs.join(', ')}]` : 'sync'];
-  if (preview === false) loopOptions.push('preview: false');
-  else if (object(preview) !== '{}') loopOptions.push(`preview: ${object(preview)}`);
+  loopOptions.push(`preview: ${object(preview)}`);
   if (object(final) !== '{}') loopOptions.push(`final: ${object(final)}`);
-  if (s.previewEnabled && s.denoiseWhileConverging && s.denoise) loopOptions.push('coalesceSceneUpdates: true');
+  if (s.denoiseWhileConverging && s.denoise) loopOptions.push('coalesceSceneUpdates: true');
   out(
     'const loop = new RenderLoop(engine, {',
     ...loopOptions.map((option, i) => `  ${option}${i < loopOptions.length - 1 ? ',' : ''}`),
     '});',
     '',
-    ...(upscale ? ['engine.display.addPostProcess(createEasuPass({albedoDetail: true}), {outputSize: (_, display) => display});', ''] : []),
     'new ResizeObserver(() => {',
     '  const scale = Math.min(devicePixelRatio, 2);',
     '  engine.display.setSize(Math.round(canvas.clientWidth * scale), Math.round(canvas.clientHeight * scale));',

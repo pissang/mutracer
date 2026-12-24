@@ -3,9 +3,12 @@ import {
   MIN_METALNESS_FOR_GUIDES, OPAQUE_GUIDE_DIFFUSE_ALPHA, OPAQUE_GUIDE_DIFFUSE_FRACTION, SPECULAR_GUIDE_ROUGHNESS_RANGE
 } from '../../denoisingGuidePolicy.js';
 
-export function denoisingGuidesWgsl(transmissionGuides: boolean, radianceInstrumentation = false, pairGuides = false, opaqueGuides = false) {
+export function denoisingGuidesWgsl(transmissionGuides: boolean, radianceInstrumentation = false, pairGuides = false, opaqueGuides = false, viewport = false) {
   const [fullRoughness, zeroRoughness] = SPECULAR_GUIDE_ROUGHNESS_RANGE;
   const metalTint = '(*ma).specularWeight * (*ma).baseWeight * (*ma).baseColor';
+  const finishBlend = (normal: string) => /* wgsl */ `    (*aux).albedo = (*aux).guideBlendAlbedo + (*aux).guideRemain * (*aux).guideTint;
+    let n = (*aux).guideBlendNormal + (*aux).guideRemain * ${normal};
+    (*aux).normal = select((*aux).guideOwnNormal, normalize(n), dot(n, n) > 1e-8);`;
   return /* wgsl */ `
 struct RayTraceAuxiliary {
   // Denoising guides and auxiliary pixel classification.
@@ -50,11 +53,13 @@ fn primaryDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<functio
 
 // A path that ends inside a partial blend keeps the guides blended so far and
 // sees the untraced share as white through the accumulated metal tint.
-fn finishDenoisingGuides(si: ptr<function, SurfaceInteraction>, aux: ptr<function, RayTraceAuxiliary>) {
+${pairGuides ? `fn finishGuideBlend(aux: ptr<function, RayTraceAuxiliary>, normal: vec3f) {
+${finishBlend('normal')}
+}
+
+` : ''}fn finishDenoisingGuides(si: ptr<function, SurfaceInteraction>, aux: ptr<function, RayTraceAuxiliary>) {
   if ((*aux).guideRemain < 1.0) {
-    (*aux).albedo = (*aux).guideBlendAlbedo + (*aux).guideRemain * (*aux).guideTint;
-    let n = (*aux).guideBlendNormal + (*aux).guideRemain * denoisingGuideNormal(si);
-    (*aux).normal = select((*aux).guideOwnNormal, normalize(n), dot(n, n) > 1e-8);
+${pairGuides ? '    finishGuideBlend(aux, denoisingGuideNormal(si));' : finishBlend('denoisingGuideNormal(si)')}
   }
   (*si).albedoSampled = true;
 ${pairGuides ? '  applyGuidePair(aux);\n' : ''}}
@@ -93,6 +98,9 @@ ${transmissionGuides ? /* wgsl */ `    if (glass) {
       let reflection = opaqueGuideReflection(ma, abs(dot(ownNormal, view)));
       w = reflection.w;
       tint = reflection.rgb;
+    }
+` : ''}${viewport ? `    if (captureGuide && depth > 0) {
+      captureGuideHit(si, ma, view, (*aux).guideRemain * (1.0 - w), (*aux).guideTint);
     }
 ` : ''}    if ((w <= 0.0) & ((*aux).guideRemain >= 1.0)) {
       (*aux).albedo = (*aux).guideTint * ownAlbedo;

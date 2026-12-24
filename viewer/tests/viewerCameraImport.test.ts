@@ -21,6 +21,7 @@ vi.mock('../src/engine/environment', async (importOriginal) => ({
 }));
 import { loaders, setupSketch } from '../src/engine/sketchModule';
 import { WebEngine } from '../src/engine/WebEngine';
+import { TemporalPreviewResolution } from '../src/engine/temporalPreviewPolicy';
 import type { ViewerHostAdapter } from '../src/engine/viewerHostAdapter';
 import { Environment, loadHDR, type EquirectData } from '../src/engine/environment';
 import { DEFAULT_SETTINGS, VIEWER_AOVS, setSettings, useViewer, type Settings } from '../src/store';
@@ -42,6 +43,7 @@ function engine() {
     materials: { flush: vi.fn(), setModel: vi.fn() }, lights: { setModel: vi.fn() },
     loop: { removeSync: vi.fn(), addSync: vi.fn() }, sync: { dispose: vi.fn() },
     handoff: { cancel: vi.fn(), settingsChanged: vi.fn() },
+    temporalResolution: new TemporalPreviewResolution(),
     createSync: () => ({ dispose: vi.fn() }),
     applyStudioRig: vi.fn(), applyBackground: vi.fn(), requestAutofocus: vi.fn(),
     saveCamera: vi.fn(), restoreCamera: vi.fn(() => false)
@@ -83,6 +85,17 @@ describe('AOV preview settings', () => {
       expect(preview.aovs).toEqual(VIEWER_AOVS.filter(kind => kind === output));
     }
   );
+});
+
+it('updates the preview budget without changing the final render budget', () => {
+  const viewer = engine();
+  const final = {timeBudgetMs: 21}, preview = {timeBudgetMs: 100, adaptiveResolution: undefined as unknown};
+  Object.assign(viewer, {engine: {display: {canvas: {height: 1}}}, final, preview});
+  const apply = viewer as unknown as {applySettings(s: Settings, previous: Settings): void};
+  apply.applySettings({...DEFAULT_SETTINGS, previewFrameBudgetMs: 160}, DEFAULT_SETTINGS);
+  expect(preview.timeBudgetMs).toBe(160);
+  expect(preview.adaptiveResolution).toMatchObject({targetFrameMs: 160});
+  expect(final.timeBudgetMs).toBe(21);
 });
 
 describe('imported camera choice', () => {
@@ -194,9 +207,11 @@ describe('imported camera choice', () => {
     orbit.controls = controls;
     Object.assign(viewer, { engine: { display: { canvas: { height: 1 } } }, final: {}, preview: {}, focusQueryVersion: 0 });
     viewer.applyModelCamera(source.uuid);
+    const cut = vi.spyOn(orbit.host, 'cutTemporalPreview');
     // Exercise the real settings path that previously disabled scene-camera input.
     controls.enabled = false;
     orbit.applySettings(useViewer.getState().settings, { ...useViewer.getState().settings, cameraIndex: -1 });
+    expect(cut).toHaveBeenCalledOnce();
     expect(controls.enabled).toBe(true);
     controls.addEventListener('start', () => orbit.beginOrbit());
     source.updateWorldMatrix(true, false);
@@ -212,6 +227,7 @@ describe('imported camera choice', () => {
     });
     try { controls.dispatchEvent({ type: 'start' }); } finally { unsubscribe(); }
     const camera = orbit.activeCamera();
+    expect(cut).toHaveBeenCalledOnce();
     expect(useViewer.getState().settings).toMatchObject({ cameraIndex: -1, projection });
     expect(camera).not.toBe(source);
     expect(camera.position.distanceTo(position)).toBeLessThan(1e-8);
@@ -508,30 +524,5 @@ describe('initial link and preset precedence',()=>{
   const replacement=model(0);replacement.lighting=data.lighting;
   await viewer.loadModel(replacement);
   expect(useViewer.getState().settings).toMatchObject({lighting:'environment',envId:'model',envIntensity:1,envRotation:0});
- });
-});
-
-describe('display upscale policy',()=>{
- it.each(['webgpu'])('enables display AOVs only for reduced beauty on %s',backend=>{
-  const remove=vi.fn(), add=vi.fn(()=>remove),dispose=vi.fn();
-  const viewer=Object.assign(Object.create(WebEngine.prototype),{
-   engine:{backend,display:{addPostProcess:add}},final:{resolutionScale:.5},
-   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose})
-  });
-  viewer.configureUpscale();
-  expect(viewer.final.aovs).toEqual(backend==='webgpu'?['depth','diffuseColor','specularColor']:[]);
-  expect(add).toHaveBeenCalledTimes(backend==='webgpu'?1:0);
-  viewer.settings.displayUpscale=false;viewer.configureUpscale();
-  expect(viewer.final.aovs).toEqual([]);expect(dispose).toHaveBeenCalled();
-  if(backend==='webgpu')expect(remove).toHaveBeenCalledOnce();
- });
- it('keeps the pass for a reduced preview but traces no detail AOVs for a full-resolution final',()=>{
-  const add=vi.fn(()=>vi.fn());
-  const viewer=Object.assign(Object.create(WebEngine.prototype),{
-   engine:{backend:'webgpu',display:{addPostProcess:add}},final:{resolutionScale:1},
-   settings:{...DEFAULT_SETTINGS},upscalePass:Object.assign(vi.fn(),{dispose:vi.fn()})
-  });
-  viewer.configureUpscale();
-  expect(add).toHaveBeenCalledOnce();expect(viewer.final.aovs).toEqual([]);expect(viewer.final.aovResolution).toBe('render');
  });
 });
