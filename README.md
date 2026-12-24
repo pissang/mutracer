@@ -87,8 +87,6 @@ The native SDK is experimental and implements a subset of the browser API. See
 - **Native viewer and video CLI** for macOS arm64, Linux x64 and Windows x64. See [platforms](#platforms).
 - **Temporal denoising**: [`TemporalDenoiser`](./docs/temporal-denoising.md) from
   `@meimu/mutracer/temporal` stabilizes WebGPU animations and interactive previews.
-- **Radiance cache**: [`radianceCache`](./docs/progressive-rendering.md#reuse-indirect-lighting)
-  reuses indirect lighting between a preview and its final render.
 - **Scene volumes**: bounded [fog and smoke](./docs/api.md#scenevolume) on WebGPU, converted from Three.js volume meshes.
 - `agxContrast`, fixed-frame render regions, `directLightCandidates: 'auto'` and
   [`createOIDNFilter()`](./docs/denoising.md) for your own GPU buffers.

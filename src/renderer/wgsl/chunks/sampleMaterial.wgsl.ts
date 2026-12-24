@@ -5,13 +5,12 @@ import {queryState, pendingSceneQueryRef} from './queryPoints.wgsl.js';
 // Next-event estimation with resampled importance sampling over the light
 // candidates, followed by BSDF (or phase function) sampling, as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Direct_Lighting.html#EstimatingtheDirectLightingIntegral
-export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, radianceCache=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false, packedPaneFlags = false, lightTree = false) {
+export function createSampleMaterialWgsl(hasAnisotropyDirections = true, hasCoatNormals = false, caustics = false, researchContribution = '',photonMapping=false, channelIndependentRis=false, sharedGraphEmission=false, queryPoints=false, earlyScattering=false, radianceOutputs=false, volumeMode?: VolumeMode, pairGuides = false, transparentShadows = false, packedPaneFlags = false, lightTree = false) {
   const hasVolumes = volumeMode !== undefined;
   const tracking = volumeMode === 'tracking';
   earlyScattering &&= queryPoints;
   const pendingQuery = pendingSceneQueryRef(earlyScattering);
   const continuation: Record<string, string> = {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f', mediumSampled: 'bool'};
-  if (radianceCache) continuation.cacheEligible = 'bool';
   if (earlyScattering) { continuation.scattering = 'ScatteringWork'; continuation.discrete = 'bool'; }
   else { continuation.prepared = 'OpenPbrPreparedBsdf'; }
   const state = queryState(queryPoints, 'MaterialQueryState', 'materialQueryState', continuation, queryPoints);
@@ -397,13 +396,13 @@ fn opaqueSheet(index: i32, transmission: f32, subsurface: f32) -> bool {
 fn SampleMaterial(
   si: ptr<function, SurfaceInteraction>,
   ma: ptr<function, OpenPbrResolvedMaterial>,
-  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${radianceCache ? ', atBounceLimit: bool' : ''}${guideParam}
+  path: ptr<function, Path>${queryPoints ? ', resume: bool' : ''}${guideParam}
 ) {
 ${transparentShadows ? `  passedStraightPane = false;
   let pane = straightPaneHit(si, path);
   if (pane && sampleStraightPane(si, path, (*ma).transmissionWeight)) { return; }
 ` : ''}${queryPoints ? `  var crossedBoundary = false;
-  if (!resume) {\n` : ''}${surfaceFrame(state, hasCoatNormals, radianceCache)}${transparentShadows ? `  // Orient both sides as entering the sheet before evaluating the opaque branch.
+  if (!resume) {\n` : ''}${surfaceFrame(state, hasCoatNormals)}${transparentShadows ? `  // Orient both sides as entering the sheet before evaluating the opaque branch.
   if (pane) { (*ma).transmissionWeight = 0.0; }
 ` : ''}  (*path).scatteringIsDelta = false;
   ${state.init('mediumSampled', 'false', false, false)}
@@ -476,11 +475,7 @@ ${caustics?`    let emissionWeight=emissiveHitMisWeight(si,path);
   ${queryPoints && !earlyScattering ? state.init('prepared', 'OpenPbrPreparedBsdf()', false, false) : 'var prepared: OpenPbrPreparedBsdf;'}
   if (!${mediumSampled}) {
 ${prepareSurface(hasAnisotropyDirections, prepared, ffnormal)}  }
-${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && samplingBounce >= 1u &&
-    (atBounceLimit || !cacheLookedUp || cacheTraining) && !${mediumSampled} &&
-    (*si).mediumType == 0 && (*ma).alpha >= 0.999 && (*ma).transmissionWeight == 0.0 &&
-    (*ma).subsurfaceWeight == 0.0 && ${prepared}.probabilities[OPENPBR_LOBE_DIFFUSE] >= 0.5`, true, false)}
-` : ''}${earlyScattering ? `${pairedScatter}  ${state.refs.scattering} = ${pairGuides ? 'scattered' : scatter};
+${earlyScattering ? `${pairedScatter}  ${state.refs.scattering} = ${pairGuides ? 'scattered' : scatter};
   ${state.refs.discrete} = ${discrete};
 ` : ''}${queryPoints ? `  }${earlyScattering ? ` else {
     if (!${pendingQuery}.occluded) { (*path).li += ${pendingQuery}.contribution * ${pendingQuery}.weight;${radianceOutputs ? `
@@ -489,15 +484,7 @@ ${radianceCache ? /* wgsl */ `  ${state.init('cacheEligible', `cacheActive && sa
   }` : ''}
   var scatteringPdf: f32;
   var scatterDir: vec3f;\n` : ''}${researchContribution}${photonMapping?/* wgsl */ `  if(!${mediumSampled}){let value=(*path).beta*photonContribution(*si,${prepared},(*path).fromEye,!(*path).causticHasReceiver);causticEstimateRecord(value,1u);(*path).li+=value;}
-` : ''}${pairGuides && !earlyScattering ? pairedScatter : `  let scattered = ${earlyScattering ? state.refs.scattering : scatter};\n`}${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}${radianceCache ? /* wgsl */ `  if (${state.refs.cacheEligible}) {
-    if (cacheTraining && !atBounceLimit) {
-      cacheRecordVertex((*si).position, (*si).faceNormal, path);
-    } else if (cacheLookup((*si).position, (*si).faceNormal, path, atBounceLimit)) {
-      (*path).abort = true;
-      return;
-    }
-  }
-` : ''}  scatterDir = scattered.direction;
+` : ''}${pairGuides && !earlyScattering ? pairedScatter : `  let scattered = ${earlyScattering ? state.refs.scattering : scatter};\n`}${queryPoints ? `  if (${pendingQuery}.pending) { return; }\n` : ''}  scatterDir = scattered.direction;
   scatteringPdf = scattered.pdf;
 ${radianceOutputs ? `  if ((*path).fromEye) {
     primarySpecularFraction = scattered.specularFraction;
@@ -570,14 +557,12 @@ ${hasVolumes ? /* wgsl */ `  if (!${mediumSampled} && crossedBoundary) { (*si).v
 }
 
 // Keep the guide-only walk on the same shading frames and IOR as beauty.
-function surfaceFrame(state: ReturnType<typeof queryState>, hasCoatNormals: boolean, radianceCache = false, ray = '(*path).ray') {
+function surfaceFrame(state: ReturnType<typeof queryState>, hasCoatNormals: boolean, ray = '(*path).ray') {
   const {originalFace, ndv1, ffnormal} = state.refs;
   return /* wgsl */ `${hasCoatNormals ? /* wgsl */ `
   ${state.init('originalFace', '(*si).faceNormal', true, false)}
   let originalNormal = (*si).normal;
-` : ''}${radianceCache ? /* wgsl */ `
-  // Read the incoming segment before medium sampling moves the ray origin.
-  if (cacheActive && samplingBounce >= 1u) { cacheAdvanceSpread((*si).position, (*si).faceNormal, path); }` : ''}
+` : ''}
   ${state.init('ndv1', `-dot((*si).faceNormal, ${ray}.d)`, false, true)}
   var ndv2: f32 = -dot((*si).normal, ${ray}.d);
   if ((((*ma).transmissionWeight > 0.0) | ((*ma).subsurfaceWeight > 0.0)) & (*ma).thinWalled) {
@@ -631,7 +616,7 @@ export function guideSurfaceWgsl(hasAnisotropyDirections: boolean, hasCoatNormal
   const state = queryState(false, '', '', {originalFace: 'vec3f', ndv1: 'f32', ffnormal: 'vec3f'});
   return /* wgsl */ `
 fn prepareGuideSurface(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, incoming: Ray) -> OpenPbrPreparedBsdf {
-  ${surfaceFrame(state, hasCoatNormals, false, 'incoming')}
+  ${surfaceFrame(state, hasCoatNormals, 'incoming')}
   ${prepareSurface(hasAnisotropyDirections, 'let prepared', 'ffnormal', 'incoming')}
   return prepared;
 }

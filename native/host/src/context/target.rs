@@ -8,7 +8,6 @@ pub(crate) struct TargetOptions<'a> {
     pub(crate) window: Option<crate::api::RenderWindow>,
     pub(crate) center_material: bool,
     pub(crate) reflected_metal_guides: bool,
-    pub(crate) radiance_cache: radiance_cache::Options,
 }
 /// Links context `handle` to the scene of context `owner` as a render target
 /// with its own size, settings, quality flags and camera, restarting its
@@ -23,7 +22,7 @@ pub(crate) fn set_target(
     alpha_blend_strategy: u32,
     camera: &[u8; 128],
     capture_reflections: bool,
-    mut options: TargetOptions<'_>,
+    options: TargetOptions<'_>,
 ) -> Result<()> {
     let snapshot = with_registry(|registry| {
         let (current, source) = target_contexts(registry, handle, owner)?;
@@ -31,15 +30,6 @@ pub(crate) fn set_target(
         let loss = source.gpu.loss.clone();
         loss.check()?;
         let scene = ready(source)?;
-        // Only the base native trace layout has no active volumes. Resolve
-        // both the cache and continuation against the committed scene, leaving
-        // the requested cutoff intact for the next scene.
-        if scene.display_trace.len() != layout::ray_uniform::BYTES {
-            options.radiance_cache.samples = 0;
-        }
-        let cache = options.radiance_cache.samples != 0
-            && scene.supports_radiance_cache(capture_reflections, options.pixel_list);
-        let bevel_samples = scene.bevel_samples(quality, settings);
         let volume = continuation::request(
             scene,
             &options,
@@ -54,11 +44,10 @@ pub(crate) fn set_target(
             loss,
             publication,
             current.publication.clone(),
-            cache.then_some(bevel_samples),
             volume,
         ))
     })?;
-    let (retained, hardware, loss, scene_publication, target_publication, cache, volume) = snapshot;
+    let (retained, hardware, loss, scene_publication, target_publication, volume) = snapshot;
     // Both the target packet and its packed sample sequence wait for the shared
     // AOT thread. Keep the registry free for other contexts' render/poll/cancel.
     let packet = std::panic::catch_unwind(AssertUnwindSafe(|| {
@@ -75,23 +64,9 @@ pub(crate) fn set_target(
                     false,
                     capture_reflections,
                     options.center_material,
-                    cache.is_some(),
                     options.window,
                     mode,
                 )
-            })
-            .and_then(|packet| {
-                let cache = cache
-                    .map(|bevel_samples| -> Result<_> {
-                        Ok(radiance_cache::Request {
-                            options: options.radiance_cache,
-                            bevel_samples,
-                            photon_radius: settings.photon_map_radius,
-                            source: radiance_cache::source(&loss)?,
-                        })
-                    })
-                    .transpose()?;
-                Ok((packet, cache))
             })
             .map_err(rejected)
     }));
@@ -107,7 +82,7 @@ pub(crate) fn set_target(
             ));
         }
         let scene = ready(source)?;
-        let (mut packet, cache) = packet
+        let mut packet = packet
             .unwrap_or_else(|_| {
                 current.failed = true;
                 Err(fail(
@@ -130,8 +105,7 @@ pub(crate) fn set_target(
         let previous = current.target.take();
         current.job = None;
         current.failed = true;
-        let mut target =
-            scene.target_with_list(packet, size, previous, options.pixel_list, cache)?;
+        let mut target = scene.target_with_list(packet, size, previous, options.pixel_list)?;
         if let Some((tiles, tile)) = options.sample_tiles {
             scene.set_sample_tiles(&mut target, tiles, tile)?;
         }

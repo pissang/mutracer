@@ -85,41 +85,6 @@ it runs, object edits and scene/camera replacement have no effect on tracing.
 Call it once after updating your scene and controls, even when several renders
 are refined that frame. See [scene updates](updates.md) for notifications.
 
-## Reuse indirect lighting
-
-Enable `radianceCache` on both preview and final to carry indirect lighting
-learned during interaction into the final render.
-
-```ts
-const preview = new Render(engine, {resolutionScale: 0.5, bounces: 2, radianceCache: true});
-const final = new Render(engine, {fallback: preview, radianceCache: true});
-```
-
-The [cache option](api.md#render) is off by default. Compatible renders on the
-same engine share the cache even with different bounce limits. Clamping,
-caustics and bevel shading can require separate tables. Set
-`radianceCache: {shareAcrossRenders: false}` to isolate a render for a comparison
-or an export from a different viewpoint. Each accumulation uses the cache for
-up to eight samples by default. For raw output without OIDN, set
-`radianceCache: {maxCachedSamples: 64}` to favor quality within a fixed GPU
-budget. The 64-sample option improved raw output by about 2.5 dB at equal GPU
-time in the five-scene evaluation.
-
-The cache sizes its cells in metres from `camera.metersPerUnit`. For a scene
-modelled in other units, set it to match, for example `0.01` for centimetres.
-
-Camera movement keeps the cache warm. Changing `metersPerUnit` clears it. Committing changes to geometry,
-materials, lights, the environment or the background clears it. Each table
-uses 1.5 MiB of GPU memory. A scene with [volumes](api.md#scenevolume) does
-not use the cache. Early samples can blur or locally brighten
-indirect lighting, and can vary between runs with the same sample sequence.
-The bias fades as full-path samples accumulate. With OIDN, the benefit in
-the final render is concentrated in the first few frames. Disable the option for repeatable comparisons or
-low-sample renders that need the full spatial detail of indirect lighting.
-
-See the [radiance cache design](technical/radiance-cache.md) for the algorithm
-and measured limits.
-
 ## Sample batching
 
 Without batching, each call advances one sample or tile, so a fast GPU can idle

@@ -11,7 +11,6 @@ export interface TemporalPreviewConfig {
   samplingPattern: Render['samplingPattern'];
   clamping: number;
   caustics: Render['caustics'];
-  radianceCache: boolean;
   denoiser: TemporalSpatialDenoiser;
   taa?: boolean;
 }
@@ -26,19 +25,18 @@ const COMPILE_RECHECK_MS = 500;
  */
 export type TemporalPreviewState = 'idle' | 'preparing' | 'ready' | 'running' | 'failed';
 
-/** What fixes a history: a new canvas size, scale, filter or cache use starts another. */
+/** What fixes a history: a new canvas size, scale, or filter starts another. */
 interface HistoryShot {
   width: number;
   height: number;
   resolutionScale: number;
   denoiser: TemporalSpatialDenoiser;
-  radianceCache: boolean;
   taa: boolean | undefined;
 }
 
 function sameShot(a: HistoryShot, b: HistoryShot) {
   return a.width === b.width && a.height === b.height && a.resolutionScale === b.resolutionScale &&
-    a.radianceCache === b.radianceCache && a.taa === b.taa && sameOptions(a.denoiser, b.denoiser);
+    a.taa === b.taa && sameOptions(a.denoiser, b.denoiser);
 }
 
 /** Compares flat option objects by value. */
@@ -84,8 +82,8 @@ export class TemporalPreview {
    */
   prepare(config: TemporalPreviewConfig): Promise<void> | undefined {
     const {width, height} = this.engine.display.canvas;
-    const {resolutionScale, denoiser, radianceCache, taa} = config;
-    const shot: HistoryShot = {width, height, resolutionScale, denoiser, radianceCache, taa};
+    const {resolutionScale, denoiser, taa} = config;
+    const shot: HistoryShot = {width, height, resolutionScale, denoiser, taa};
     if ((this.shot && sameShot(shot, this.shot)) || this.disposed) return;
     if (this.failedShot) {
       if (sameShot(shot, this.failedShot)) return;
@@ -98,7 +96,6 @@ export class TemporalPreview {
     this.restart(config, shot);
     this.render.resolutionScale = config.resolutionScale;
     this.render.maxSamples = config.samples;
-    this.render.radianceCache = config.radianceCache;
     // Match the first step so preparation compiles the shaders it uses.
     this.apply(config);
     this.cutPending = false;

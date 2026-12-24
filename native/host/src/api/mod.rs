@@ -90,9 +90,9 @@ pub use post_process::{
 pub use render::{
     AdaptiveResolution, AlphaBlendStrategy, AovResolution, CancelToken, CausticSettings,
     CommitKind, ConvergeOptions, ConvergeProgress, ConvergeResult, ConvergeStage,
-    DEFAULT_RADIANCE_CACHE_SAMPLES, DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport,
-    DenoiseSchedule, DenoiserOptions, Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions,
-    Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent, SamplingPattern,
+    DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport, DenoiseSchedule, DenoiserOptions,
+    Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions, Render, RenderRegion, RenderSettings,
+    RenderSize, RenderStatus, SampleEvent, SamplingPattern,
 };
 pub use render_loop::{
     LoopRender, LoopSubscription, RenderLoop, RenderLoopOptions, RenderLoopStatus, SelectInfo,
@@ -163,8 +163,6 @@ mod backlog_tests;
 
 #[cfg(test)]
 mod lifecycle_tests;
-#[cfg(test)]
-mod radiance_cache_tests;
 
 #[cfg(test)]
 mod aov_tests;

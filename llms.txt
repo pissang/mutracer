@@ -28,7 +28,6 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - Three.js: use `new THREESync(engine, {scene?, camera?, controls?})` with RenderLoop; use GLTFLoader for glTF. [Three.js](docs/threejs.md).
 - [Viewer sketches](docs/sketches.md): `.mjs` scene modules with camera choices, controls and click scripts; `mutracer-node` renders the same file.
 - Preview: explicit `new Render(engine, {resolutionScale:.5, adaptiveResolution:{targetFrameMs:20,minScale:.25},bounces:2,bevel:false,dispersionWavelengths:1,directLightCandidates:2})`. Give the final render `fallback: preview`; [fallback rules](docs/progressive-rendering.md#caveats).
-- Radiance cache: set `radianceCache:true` on WebGPU preview and final to reuse indirect lighting. [Usage and limits](docs/progressive-rendering.md#reuse-indirect-lighting).
 - Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` or `{type:'oidn',model:'standard'}`. Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).
 - Use the WebGPU-only `TemporalDenoiser` from `@meimu/mutracer/temporal` with offline lookahead or interactive past history; offline renders push and drain each frame and flush each shot; interactive previews call `prepare(render)` once, then converge and `denoise(render)` each frame. [Usage and memory](docs/temporal-denoising.md).
 - Interactive previews can use `denoiser: {type:'atrous'}` with optional `taa: true` for smoother edges. [Options](docs/temporal-denoising.md#interactive-à-trous-filter).
@@ -74,7 +73,7 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - [MaterialX parsing](docs/materialx.md): import `parseMaterialX` from `@meimu/mutracer/materialx` to read `.mtlx` text and resolve its image references in your application.
 - [InstancedMesh](docs/updates.md#instanced-meshes): shared geometry/materials, active count, local Float32 transforms/colors; markUpdated notifies both arrays, markTransformsUpdated/markColorsUpdated avoids unrelated work; then engine.update.
 - [Three.js](docs/threejs.md): `THREESync`, conversions, skinning, instancing, `userData` keys
-- [Progressive rendering](docs/progressive-rendering.md): independent renders, sample batching, fallbacks, radiance cache, regions
+- [Progressive rendering](docs/progressive-rendering.md): independent renders, sample batching, fallbacks, regions
 - [Denoising](docs/denoising.md): JNLM and OIDN, options, weight hosting, denoising while converging
 - [Temporal denoising](docs/temporal-denoising.md): offline and interactive `TemporalDenoiser`, options, memory
 - [Caustics](docs/caustics.md): light tracing and photon mapping (WebGPU)

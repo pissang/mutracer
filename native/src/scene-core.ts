@@ -29,7 +29,7 @@ import {vec3} from '../../src/math.js';
 import {markDeformedGeometry} from '../../src/scene/geometryChanges.js';
 import {sameInstanceMembership} from '../../src/renderer/packedMeshInstances.js';
 import {hardwareOpaqueGeometryFlags} from './hwrt-eligibility.js';
-import {ERROR_CODE, VERSION, RESOURCE, KIND, FORMAT, RADIANCE_CACHE, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
+import {ERROR_CODE, VERSION, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
 import {nativePathIntersections} from './path-diagnostics.wgsl.js';
 import {nativeFrameInputHooks} from './frame-inputs.wgsl.js';
 import type IESProfile from '../../src/scene/IESProfile.js';
@@ -270,9 +270,6 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     if (raster) frameFeatures.rasterWindow = true;
     if (radianceOutputs) frameFeatures.radianceOutputs = true;
     if (centerMaterialAov) frameFeatures.centerMaterialAov = true;
-    const radianceCache = !frameInputs && !!(configuration.variants & RADIANCE_CACHE.TARGET_VARIANT);
-    if (constants.HAS_VOLUMES && radianceCache) throw new Error('Scene volumes require radiance cache samples set to zero.');
-    if (radianceCache) frameFeatures.radianceCache = true;
     const targetConstants: Record<string,boolean|number>={...constants, SAMPLING_PATTERN:configuration.sampling.code,BEVEL_SAMPLES:configuration.bevelSamples};
     const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, transparentShadows:false, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
     // Independently traced frame guides use the original PT scene bindings.
@@ -292,8 +289,8 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
     const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
-      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && !frameInputs && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov && !radianceCache);
-    const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||radianceCache||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
+      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && !frameInputs && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
+    const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,frameFeatures,configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,frameFeatures,true,
         shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');

@@ -1635,8 +1635,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     invalidateDenoisedOutput() { cancelDenoise(); denoiseValid = false; preserveDenoisedOutput = false; },
     configure(settings: TraceSettings) {
       const timingKeys = ['bounces', 'bevel', 'bevelSamples', 'directLightCandidates', 'dispersionWavelengths', 'alphaBlendStrategy', 'samplingPattern', 'clamping', 'transmissiveOutputAlphaMin', 'caustics'] as const;
-      if (!execution || !!execution.radianceCache !== !!settings.radianceCache ||
-        timingKeys.some(key => execution![key] !== settings[key])) invalidateTilePrediction();
+      if (!execution || timingKeys.some(key => execution![key] !== settings[key])) invalidateTilePrediction();
       if (settings.aovs?.length && (!Number.isInteger(settings.aovSamples ?? 16) || (settings.aovSamples ?? 16) < 1)) throw new RangeError('aovSamples must be a positive integer');
       const previousMask = aovMask(execution?.aovs ?? []), nextMask = aovMask(settings.aovs ?? []);
       if (previousMask !== nextMask || execution?.aovSamples !== settings.aovSamples || execution?.aovResolution !== settings.aovResolution) aov.reset();
@@ -1984,7 +1983,6 @@ export function makeWGPURenderTargets(canvas: HTMLCanvasElement | OffscreenCanva
     return target;
   }, scratch);
   return {...renderPipeline,
-    invalidateRadianceCache: () => rayTracePass.invalidateRadianceCache(),
     getOIDNBufferGuides: () => getOIDNGuidePasses(scratch, device, true)
   };
 }

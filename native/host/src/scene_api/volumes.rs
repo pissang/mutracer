@@ -199,7 +199,6 @@ impl Scene {
     /// Replaces all volumes (default empty). Accepts up to eight. Invalid values
     /// leave the scene unchanged. Changes require a full scene update.
     /// Fog attenuates surface caustics from light tracing and photon mapping.
-    /// The radiance cache is inactive while any volume has positive density.
     pub fn set_volumes(&mut self, volumes: &[SceneVolume]) -> Result<()> {
         if volumes.len() > LIMIT {
             return Err(invalid("Too many scene volumes"));
@@ -486,7 +485,6 @@ mod tests {
                     false,
                     false,
                     false,
-                    false,
                     None,
                     request,
                 )
@@ -546,54 +544,6 @@ mod tests {
         }
         eprintln!("Sun through fog, shaded/lit {halves:?}");
         assert!(halves[1] > 0.02 && halves[0] < 0.25 * halves[1]);
-    }
-
-    #[test]
-    #[ignore = "requires a hardware ray query GPU"]
-    fn active_volumes_suspend_and_restore_the_requested_cache() {
-        let _lock = crate::abi_test_lock();
-        for backend in [Backend::Software, Backend::Hardware] {
-            let engine = Engine::new(EngineOptions { backend }).unwrap();
-            let render = Render::new(
-                &engine,
-                RenderSettings {
-                    max_samples: 2,
-                    radiance_cache_samples: 2,
-                    size: RenderSize::Fixed {
-                        width: 32,
-                        height: 32,
-                    },
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let mut scene = fixture();
-            let mut noisy = fog(0.2);
-            noisy.noise = Some(SceneVolumeNoise::new([1.; 3]));
-            for volumes in [
-                vec![],
-                vec![fog(0.2)],
-                vec![noisy],
-                vec![fog(0.)],
-                vec![fog(0.1)],
-                vec![],
-            ] {
-                scene.set_volumes(&volumes).unwrap();
-                engine.set_scene_object(&scene).unwrap();
-                engine.update().unwrap();
-                super::super::gpu_tests::wait_for_commit(&render);
-                render.converge(ConvergeOptions::new(2)).unwrap();
-                assert_eq!(render.settings().unwrap().radiance_cache_samples, 2);
-                let id = render.test_context_id().unwrap();
-                let table =
-                    crate::context::blocking(|| crate::context::radiance_cache_buffer(id)).unwrap();
-                assert_eq!(
-                    table.is_some(),
-                    volumes.iter().all(|v| v.density == 0.),
-                    "{backend:?}"
-                );
-            }
-        }
     }
 
     #[test]

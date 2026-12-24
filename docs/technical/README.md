@@ -24,11 +24,11 @@ limits. Usage stays in the [guides](../).
 - [Preview à-trous filter](./preview-atrous.md): SVGF-style interactive
   filter, specular split, history clamp and fix, public sources.
 - [Preview temporal antialiasing](./preview-taa.md) for interactive WebGPU edges.
+- [Removed radiance cache](./radiance-cache.md): historical design and measurements.
 - [Temporal preview performance](./preview-performance.md): frame cost,
   measurement, traversal limits and rejected speedups.
 - [Path guiding findings](./path-guiding-findings.md): evaluated guides,
   ceiling measurement and why guiding was not adopted.
-- [Radiance cache](./radiance-cache.md): diffuse suffix reuse, recursive training and limits.
 - [Conditional ReSTIR PT findings](./restir-pt-findings.md): suffix replay,
   geometric reconnection and why ordinary PT stayed the baseline.
 - [PBRT import mapping](./pbrt-import.md): coordinate, material, light and

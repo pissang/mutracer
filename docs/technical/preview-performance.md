@@ -4,9 +4,9 @@ This note records an attempt to halve the GPU time of the WebGPU temporal
 preview: where the frame time goes, how to measure it, what was tried and why
 the defaults stayed unchanged. None of the experiments was merged.
 
-The measurements used the viewer's temporal preview (half resolution, one
-sample, two bounces, radiance cache on, small OIDN) on an Apple M4 Max in
-Chrome with WebGPU on Metal. The scenes were window-lit interiors, a mirror
+The measurements used the viewer's temporal preview with the now-removed
+radiance cache enabled (half resolution, one sample, two bounces, small OIDN)
+on an Apple M4 Max in Chrome with WebGPU on Metal. The scenes were window-lit interiors, a mirror
 and glass living room, a dark staircase wall and a Cornell box, each with a
 fixed camera and a drag path.
 
@@ -136,15 +136,8 @@ unchanged.
 
 ## Outcome
 
-The defaults are unchanged. The fastest combination (primary cache lookup on
+The fastest combination (primary cache lookup on
 every eligible pixel with center-pass replacement) reached 64–70% of the
 baseline frame time without OIDN, with losses of up to 3.4 dB. Small losses are reachable only near
 80–90% of the baseline. The remaining fixed costs are incoherent traversal
 and the OIDN network.
-
-Before resuming this work:
-
-- Time the residual-corrected primary lookup and compare it with the slower
-  mean alone.
-- Weigh any gain against the frame budget that interactive resolution scaling
-  already manages.

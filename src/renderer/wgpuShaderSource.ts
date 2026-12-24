@@ -27,7 +27,6 @@ export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
   displayAovStorage?: boolean;
   centerMaterialAov?: boolean;
   radianceOutputs?: boolean;
-  radianceCache?: boolean;
   hasDisplacement: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;

@@ -91,8 +91,7 @@ been clamped to `[0.0005, 0.9995]`, which brightened the white furnace by
 
 ## Follow-up
 
-Path termination with a world-space radiance cache addresses the
-long-path variance directly. In the same scenes, it gained 1.3 to 2.5 dB at
-64 spp while reducing GPU time per sample by a third or more. It is evaluated
-separately because a cache introduces bias and must still converge with the
-sample count.
+The since-removed world-space radiance cache addressed long-path variance
+directly. In the same scenes, it gained 1.3 to 2.5 dB at 64 spp while
+reducing GPU time per sample by a third or more. The evaluation measured
+it separately because the cache introduced bias.

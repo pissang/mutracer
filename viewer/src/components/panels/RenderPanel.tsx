@@ -87,10 +87,6 @@ export function RenderPanel() {
         <Switch label="Display upscale" checked={s.displayUpscale} onChange={(v) => update({ displayUpscale: v })}>
           <span className="field-label">Display upscale</span>
         </Switch>
-        {(native || webgpu) && <Switch label="Radiance cache" checked={s.radianceCache}
-          onChange={(radianceCache) => update({radianceCache})}>
-          <span className="field-label">Radiance cache</span>
-        </Switch>}
       </Section>
 
       <Section title="Caustics" icon={<Sun size={14} />} actions={<Switch label="Caustics" checked={s.caustics} onChange={v=>update({caustics:v})}/> }>

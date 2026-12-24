@@ -127,9 +127,7 @@ fn reset_render_options_clears_all_overrides() {
         None,
     )
     .unwrap();
-    let mut settings = RenderSettings::fixed(64, 48);
-    settings.radiance_cache_samples = 8;
-    settings.radiance_cache_share_across_renders = false;
+    let settings = RenderSettings::fixed(64, 48);
     let mut options = render_options(&settings);
     let mut handle = 0;
     let err = std::ptr::null_mut();

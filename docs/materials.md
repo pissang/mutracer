@@ -112,9 +112,8 @@ depends on the IOR. At `specularIor: 1.5`, roughness `0.004` qualifies
 and `0.005` does not. For a coated pane, use a smooth coat, full transmission
 and no maps. Rough glass can require substantially more samples when a
 small light shines through it. Rough or solid glass, material graphs and
-other texture maps use ordinary scattering. Spectral and volume
-rendering, and renders with the radiance cache enabled also use ordinary
-scattering.
+other texture maps use ordinary scattering. Spectral and volume rendering
+also use ordinary scattering.
 
 **Interior media.** Transmission describes a homogeneous volume:
 `transmissionColor` is the color that survives one `transmissionDepth`, and

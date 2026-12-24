@@ -546,11 +546,9 @@ pub struct MtRenderOptions {
     light_photons: u32,
     photon_map_photons: u32,
     photon_map_radius: f32,
-    radiance_cache_samples: u32,
-    radiance_cache_isolated: u32,
+    reserved_tail: [u32; 2],
 }
-const RENDER_OPTIONS_V1_BYTES: usize =
-    std::mem::offset_of!(MtRenderOptions, radiance_cache_samples);
+const RENDER_OPTIONS_V1_BYTES: usize = std::mem::offset_of!(MtRenderOptions, reserved_tail);
 const RENDER_OPTIONS_BYTES: usize = std::mem::size_of::<MtRenderOptions>();
 
 fn check_render_options_size(size: usize) -> Result<()> {
@@ -714,17 +712,15 @@ fn render_options(settings: &RenderSettings) -> MtRenderOptions {
         photon_map_photons: settings.caustics.photon_map_photons,
         photon_map_radius: settings.caustics.photon_map_radius,
         aov_resolution: settings.aov_resolution as u32,
-        radiance_cache_samples: settings.radiance_cache_samples,
-        radiance_cache_isolated: u32::from(!settings.radiance_cache_share_across_renders),
+        reserved_tail: [0; 2],
     }
 }
 fn render_settings(options: &MtRenderOptions) -> Result<RenderSettings> {
-    if options.radiance_cache_isolated > 1
-        || options.caustic_flags & !6 != 0
+    if options.caustic_flags & !6 != 0
         || options.bevel > 1
         || options.allow_multiple_samples_per_frame > 1
     {
-        return Err(invalid("Reserved fields must be 0 and flags 0 or 1"));
+        return Err(invalid("Invalid caustic flags or boolean render option"));
     }
     let size = match (options.width, options.height) {
         (0, 0) => RenderSize::Scale(options.resolution_scale),
@@ -782,8 +778,6 @@ fn render_settings(options: &MtRenderOptions) -> Result<RenderSettings> {
                 min_scale: options.adaptive_min_scale,
             }),
         capture_reflections: false,
-        radiance_cache_samples: options.radiance_cache_samples,
-        radiance_cache_share_across_renders: options.radiance_cache_isolated == 0,
     };
     settings.validate()?;
     Ok(settings)
@@ -2888,24 +2882,18 @@ mod tests {
             assert_eq!(status, Status::Ok as i32);
             let options = unsafe { read_render_options(pointer) }.unwrap();
             assert_eq!(options.struct_size as usize, size);
+            assert_eq!(options.reserved_tail, [0; 2]);
             assert_eq!(
                 render_settings(&options).unwrap(),
                 RenderSettings::default()
             );
             assert!(output[size / 8..].iter().all(|word| *word == 0xdeadbeef));
             let mut next = options;
-            next.radiance_cache_samples = 8;
-            next.radiance_cache_isolated = 1;
+            // Older callers can still supply their former cache settings.
+            next.reserved_tail = [8, 1];
             unsafe { write_render_options(pointer, size, next) }.unwrap();
             let got = unsafe { read_render_options(pointer) }.unwrap();
-            assert_eq!(
-                got.radiance_cache_samples,
-                if size == RENDER_OPTIONS_BYTES { 8 } else { 0 }
-            );
-            assert_eq!(
-                got.radiance_cache_isolated,
-                u32::from(size == RENDER_OPTIONS_BYTES)
-            );
+            assert_eq!(render_settings(&got).unwrap(), RenderSettings::default());
             assert!(output[size / 8..].iter().all(|word| *word == 0xdeadbeef));
             for bad_size in [0, 104, 112, 127, 129, 137] {
                 assert_eq!(
@@ -2950,8 +2938,6 @@ mod tests {
             |o: &mut MtRenderOptions| o.caustic_flags = 8,
             |o: &mut MtRenderOptions| o.photon_map_radius = -1.,
             |o: &mut MtRenderOptions| o.photon_map_radius = f32::NAN,
-            |o: &mut MtRenderOptions| o.radiance_cache_samples = 16385,
-            |o: &mut MtRenderOptions| o.radiance_cache_isolated = 2,
         ] {
             let mut invalid = options;
             edit(&mut invalid);

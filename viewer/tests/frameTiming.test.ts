@@ -21,7 +21,7 @@ it('reports the successful temporal presentation and resets cadence after return
   const denoise = vi.spyOn(TemporalDenoiser.prototype, 'denoise')
     .mockResolvedValueOnce(frame(false)).mockResolvedValue(frame(true));
   const config: TemporalPreviewConfig = {resolutionScale: .5, samples: 1, bounces: 2, samplingPattern: 'sobol',
-    clamping: 0, caustics: undefined, denoiser: null, radianceCache: false};
+    clamping: 0, caustics: undefined, denoiser: null};
   try {
     await preview.converge({samples: 1});
     await temporal.prepare(config);

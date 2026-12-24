@@ -36,7 +36,6 @@ impl PreparedState {
             frame_inputs,
             false,
             false,
-            false,
             None,
             0,
         )
@@ -53,7 +52,6 @@ impl PreparedState {
         frame_inputs: bool,
         capture_reflections: bool,
         center_material: bool,
-        radiance_cache: bool,
         window: Option<crate::api::RenderWindow>,
         volume_request: usize,
     ) -> Result<TargetPacket> {
@@ -68,10 +66,7 @@ impl PreparedState {
                 "Invalid render target size, quality or alpha strategy",
             ));
         }
-        let mut variants = if frame_inputs { 31 } else { 15 };
-        if radiance_cache {
-            variants |= layout::radiance_cache::TARGET_VARIANT as u32;
-        }
+        let variants = if frame_inputs { 31 } else { 15 };
         let mut input = settings.wire(variants | volume_request as u32)?;
         let shader = if hardware {
             res::HWRT_SHADER

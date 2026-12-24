@@ -5,12 +5,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 0.5.0 - Unreleased
 
-Temporal denoising for animations and interactive previews, a shared radiance cache, scene volumes and adjustable AgX contrast.
+Temporal denoising for animations and interactive previews, scene volumes and adjustable AgX contrast.
 
 ### Added
 
 - `TemporalDenoiser` from `@meimu/mutracer/temporal` stabilizes WebGPU animation. Offline mode uses lookahead history with a single `strength` setting and automatic reflection motion; interactive mode uses past history with `prepare(render)` and `denoise(render)`, the small OIDN network by default and an optional à-trous filter with TAA. See [temporal denoising](docs/temporal-denoising.md).
-- `radianceCache` render option reuses indirect lighting on WebGPU, shared between compatible renders such as a preview and its final render. See [reuse indirect lighting](docs/progressive-rendering.md#reuse-indirect-lighting).
 - `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
 - `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
 - `agxContrast` display setting adjusts the Blender-style AgX transform.

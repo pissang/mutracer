@@ -57,8 +57,7 @@ earlier temporal frames.
 On observed queues, the renderer saves completed samples before each
 subsequent batch. This uses GPU bandwidth and 96 extra bytes per pixel per
 render target. Light tracing adds 32 bytes per pixel, reflected radiance
-adds 16, and a private radiance cache adds 1.5 MiB. Recovery can clear a
-shared cache and slow other renders.
+adds 16 bytes per pixel.
 
 Hang recovery requires a responsive device and an observed queue that still
 accepts work. Use an SDK-created queue or import one with `Engine::on_metal`

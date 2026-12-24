@@ -52,9 +52,9 @@ describe('native Engine boundary', () => {
             expect(click).toHaveBeenLastCalledWith(0.25, 0.8, alt);
         }
     });
-    it('preserves the requested cache setting across volume uploads', async () => {
+    it('uploads volume edits without resending render settings', async () => {
         const { host, commands, uploads } = setup();
-        const render = new NativeRender(host, { radianceCache: true });
+        const render = new NativeRender(host);
         host.finalId = render.id;
         host.scene!.volumes = [{ bounds: { min: [-1,-1,-1], max: [1,1,1] }, density: 0.1 }];
         await host.flush();
@@ -62,7 +62,7 @@ describe('native Engine boundary', () => {
         host.scene!.volumes = [];
         await host.flush();
         const commits = commands.filter(c => c.command === 'commit');
-        expect(commits[0].args.settings).toMatchObject({ targets: [{ settings: { radianceCache: true } }] });
+        expect(commits[0].args.settings).toMatchObject({ targets: [{ settings: { maxSamples: 2048 } }] });
         expect(commits[1].args.settings).toBeUndefined();
     });
     it('reports native presentations separately from samples and keeps GPU stages', async () => {
@@ -84,24 +84,6 @@ describe('native Engine boundary', () => {
         expect(canvas.dispatchEvent(menu())).toBe(false);
         host.dispose();
         expect(canvas.dispatchEvent(menu())).toBe(true);
-    });
-    it('sends radiance cache changes for each target without creating a browser GPU', async () => {
-        const {host, commands, gpu} = setup();
-        const viewport = new NativeRender(host, {radianceCache: true});
-        const exportRender = new NativeRender(host, {width: 96, height: 64, radianceCache: false});
-        host.finalId = viewport.id;
-        const targets = () => (commands.filter(command => command.command === 'commit' && command.args.settings).at(-1)?.args.settings as {targets?: unknown})?.targets;
-        await host.flush();
-        expect(targets()).toEqual(expect.arrayContaining([
-            expect.objectContaining({id: viewport.id, settings: expect.objectContaining({radianceCache: true})}),
-            expect.objectContaining({id: exportRender.id, settings: expect.objectContaining({radianceCache: false})})
-        ]));
-        viewport.radianceCache = {shareAcrossRenders: false, maxCachedSamples: 64};
-        await host.flush();
-        expect(targets()).toEqual(expect.arrayContaining([
-            expect.objectContaining({id: viewport.id, settings: expect.objectContaining({radianceCache: {shareAcrossRenders: false, maxCachedSamples: 64}})})
-        ]));
-        expect(gpu).not.toHaveBeenCalled();
     });
     it('keeps context failure, sample counters and restart available through the native bridge', async () => {
         const {host, commands} = setup();
