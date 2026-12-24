@@ -1,6 +1,6 @@
 // Compiled by typecheck:examples; validates the discriminant and inferred capabilities.
 import {TemporalDenoiser, type CustomTemporalFilter, type TemporalDenoiserOptions, type TemporalDenoiserType} from '../src/temporal.js';
-import {loadTemporalDenoiser} from 'oidn-viewport';
+import {loadTemporalDenoiser} from 'oidn-webgpu';
 import type Engine from '../src/Engine.js';
 import type Render from '../src/Render.js';
 

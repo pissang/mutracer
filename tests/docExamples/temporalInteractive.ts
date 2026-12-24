@@ -1,15 +1,14 @@
-// Compiled copy of the OIDN animation example; the pinned OIDN contract is checked in tests/temporalOptionTypes.ts.
+// Compiled copy of the OIDN animation example.
 import type { Engine } from '@meimu/mutracer';
-import type { OIDNTemporalModel } from '@meimu/mutracer/temporal';
 declare const engine: Engine;
 declare const weightsURL: string;
 declare const frameCount: number;
-declare function loadTemporalDenoiser(source: string, options: {device: GPUDevice; priority: 'throughput'}): Promise<OIDNTemporalModel>;
 declare function pose(index: number): void;
 declare function writeFrame(index: number, png: Blob): Promise<void>;
 
 import { Render } from '@meimu/mutracer';
 import { TemporalDenoiser } from '@meimu/mutracer/temporal';
+import { loadTemporalDenoiser } from 'oidn-webgpu';
 
 const render = new Render(engine, { width: 320, height: 192, maxSamples: 1 });
 const temporal = new TemporalDenoiser(engine, {

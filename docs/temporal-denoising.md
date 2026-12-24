@@ -62,15 +62,14 @@ iterator advances or closes. Await export or readback within the loop. Use
 
 ## OIDN 3 Temporal and manual preview
 
-Use an OIDN WebGPU build exporting `loadTemporalDenoiser` (for example the
-[OIDN 3 viewport revision](https://github.com/pissang/oidn-webgpu/commit/58d72e8338a7e91238289cf7ff8a6c41f7a5e4d2))
-and a [Temporal weight file](https://github.com/RenderKit/oidn-weights/blob/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza).
-Use `import { loadTemporalDenoiser } from 'oidn-webgpu'` and supply a loader or
-a loaded model on the engine's device.
+Use `oidn-webgpu@0.8.0-alpha.0` or a later compatible release and a
+[Temporal weight file](https://github.com/RenderKit/oidn-weights/blob/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza).
+Supply a loader or a loaded model on the engine's device.
 
 ```ts
 import { Render } from '@meimu/mutracer';
 import { TemporalDenoiser } from '@meimu/mutracer/temporal';
+import { loadTemporalDenoiser } from 'oidn-webgpu';
 
 const render = new Render(engine, { width: 320, height: 192, maxSamples: 1 });
 const temporal = new TemporalDenoiser(engine, {
