@@ -1,3 +1,4 @@
+import {usesOIDNGuides, validateCustomGuides} from './renderer/denoisingGuidePolicy.js';
 import {previewJitter, usesPreviewJitter, type PreviewJitter} from './renderer/previewJitter.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {aovMask, AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';
@@ -54,6 +55,8 @@ export interface DenoiseInput {
 }
 /** Third-party WebGPU filter. */
 export interface CustomDenoiserOptions {
+  /** Use OIDN reflection and transmission guides for albedo and normal. Default false. */
+  oidnGuides?: boolean;
   /** Optional AOV inputs; automatically enables their passes for this render. Default []. */ aovs?: readonly AovKind[];
   /** Required implementation selector. */ type: 'custom';
   /** Required caller-owned instance, keyed by object identity; never serialized or released by Render/Engine. */ denoiser: Denoiser;
@@ -156,12 +159,13 @@ function validateDenoiserOptions(options: DenoiserOptions) {
   if (!options || typeof options !== 'object' || (options.type !== 'jnlm' && options.type !== 'oidn' && options.type !== 'custom')) throw new Error('Denoiser type must be jnlm, oidn or custom.');
   const allowed = options.type === 'jnlm'
     ? ['type', 'schedule', ...Object.keys(DEFAULT_JNLM_OPTIONS)]
-    : options.type === 'custom' ? ['type', 'schedule', 'denoiser', 'aovs']
+    : options.type === 'custom' ? ['type', 'schedule', 'denoiser', 'aovs', 'oidnGuides']
     : ['type', 'schedule', ...OIDN_OPTION_KEYS];
   for (const key of Object.keys(options)) if (!allowed.includes(key)) throw new Error(`Denoiser field ${key} does not belong to ${options.type}.`);
   if (options.schedule !== undefined && !['converged', 'progressive', 'every-sample'].includes(options.schedule)) throw new Error('Unknown denoise schedule.');
   if (options.type === 'jnlm') createJNLMDenoiser(options);
   else if (options.type === 'custom') {
+    validateCustomGuides(options);
     aovMask(options.aovs ?? []);
     if (!options.denoiser || typeof options.denoiser !== 'object' || typeof options.denoiser.denoise !== 'function' || (options.denoiser.prepare !== undefined && typeof options.denoiser.prepare !== 'function')) throw new Error('Custom denoiser must implement denoise and optional prepare.');
   } else {
@@ -240,11 +244,9 @@ export default class Render {
   /** Frozen configuration snapshot. Default null. Change it with {@link Render.setDenoiser}. */
   get denoiser(): Readonly<DenoiserOptions> | null { return this._denoiserOptions; }
   /**
-   * Replaces the denoising configuration; null disables denoising. Invalid options throw synchronously
-   * before replacing any state. Resolves when the filter is ready to use (after OIDN weights load) or this
-   * configuration is replaced; rejects when loading fails. An equal configuration returns the current
-   * promise without reloading. OIDN uses different metal denoising guides, so switching between OIDN and
-   * another type or null restarts accumulation; other changes keep the samples.
+   * Pass null to disable denoising. Invalid options throw synchronously and preserve the current filter.
+   * Resolves when ready or replaced. Loading failures reject. Equal settings reuse the current promise.
+   * Switching between OIDN and standard guides restarts accumulation.
    */
   setDenoiser(options: DenoiserOptions | null): Promise<void> {
     if (options !== null) validateDenoiserOptions(options);
@@ -252,6 +254,7 @@ export default class Render {
     const current = this._denoiserOptions;
     if (current === null && next === null) return this._denoiserReady;
     if (next && current && denoiserKey(next) === denoiserKey(current)
+      && usesOIDNGuides(next) === usesOIDNGuides(current)
       && (next.type !== 'custom' || current.type === 'custom' && aovMask(next.aovs ?? [])===aovMask(current.aovs ?? []))
       && next.schedule === current.schedule && (next.type !== 'oidn' ||
         (current.type === 'oidn' && next.signal === current.signal))) return this._denoiserReady;
@@ -586,18 +589,15 @@ export default class Render {
   private _settings(sampleCap = this.maxSamples): TraceSettings {
     const settings=collectTraceSettings(this,sampleCap);
     settings.batchSamples = this._refineOptions?.batchSamples ?? settings.batchSamples;
-    settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(this._temporalAovs ?? [])])];
-    settings.reflectedMetalGuides = this._reflectedMetalGuides(); settings.viewportGuides = this._temporalOptions?.viewportGuides;
+    settings.reflectedMetalGuides = this._reflectedMetalGuides();
+    settings.viewportGuides = this._temporalOptions?.viewportGuides && (this.aovs.length ? 'separate' : true);
+    settings.aovs=[...new Set([...this.aovs,...(this._denoiserOptions?.type==='custom' ? this._denoiserOptions.aovs ?? [] : []),...(settings.viewportGuides === 'separate' ? [] : this._temporalAovs ?? [])])];
     return settings;
   }
-  /**
-   * @internal Guides follow the denoiser that filters this render's samples: an
-   * attached temporal denoiser, otherwise this render's own. Only OIDN uses
-   * reflected metal guides; JNLM and custom filters keep the original rule.
-   */
+  /** @internal The attached temporal filter takes precedence over the render's own filter. */
   _reflectedMetalGuides() {
     if (this._engine.backend !== 'webgpu') return false;
-    return this._temporalAovs ? !!this._temporalOptions?.oidn : this._denoiserOptions?.type === 'oidn';
+    return this._temporalAovs ? !!this._temporalOptions?.oidn : usesOIDNGuides(this._denoiserOptions);
   }
   private _synchronize(sampleCap = this.maxSamples, offline = false) {
     this._validate();

@@ -789,7 +789,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
       }
     }
     if (rayTracePass.isCompilingShader() || !rayTracePass.isPipelineReady()) return true;
-    return !skipAovs && !!execution?.aovs?.length && !rayTracePass.prepareAovs(execution.aovs, compactAov());
+    return !skipAovs && !!execution?.aovs?.length && !rayTracePass.prepareAovs(execution.aovs, compactAov(), execution.viewportGuides);
   }
 
   function trace(camera: Camera, maxSamples: number) {
@@ -1201,20 +1201,19 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     useAovRecords: boolean
   ) {
     if (disposed || !resolvedSamples) throw new Error('Temporal capture requires a complete render.');
-    if (requestedAovs.length && (aov.width !== renderWidth || aov.height !== renderHeight)) {
+    const captureAov = useAovRecords ? aov.viewportCapture : aov;
+    if (requestedAovs.length && (captureAov.width !== renderWidth || captureAov.height !== renderHeight)) {
       throw new Error('Temporal capture requires AOVs at the render resolution.');
     }
     if (useAovRecords) {
-      if (!aov.center || !aov.accumulation || !aov.primary || aov.compact || !aov.samples) {
-        throw new Error('Direct temporal capture requires full-resolution primary and accumulated AOV records.');
-      }
+      const records = captureAov.captureRecords();
       const specular = temporalReflections ? rayTracePass.getOutputBuffer() : undefined;
-      if (specular && (!specular.reflectedRadiance || !aov.reflections)) {
+      if (specular && (!specular.reflectedRadiance || !captureAov.reflections)) {
         throw new Error('Temporal capture requires converged reflected radiance and center-ray records.');
       }
       await capture({width: renderWidth, height: renderHeight,
         color: getFrameInput('color'), albedo: getFrameInput('albedo'), normal: getFrameInput('normal'),
-        records: {center: aov.center, accumulation: aov.accumulation, samples: aov.samples},
+        records,
         flatBackground: resolvedFlatBackground[3] > 0.5,
         ...(specular ? {specular: {radiance: specular.reflectedRadiance!, albedo: specular.albedo, samples: sampleCount}} : {})});
       return;
@@ -1613,6 +1612,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
         timingKeys.some(key => execution![key] !== settings[key])) invalidateTilePrediction();
       if (settings.aovs?.length && (!Number.isInteger(settings.aovSamples ?? 16) || (settings.aovSamples ?? 16) < 1)) throw new RangeError('aovSamples must be a positive integer');
       const previousMask = aovMask(execution?.aovs ?? []), nextMask = aovMask(settings.aovs ?? []);
+      if (execution?.viewportGuides !== settings.viewportGuides) { aov.releaseViewport(); aov.reset(); aov.history.clear(); }
       if (previousMask !== nextMask || execution?.aovSamples !== settings.aovSamples || execution?.aovResolution !== settings.aovResolution) aov.reset();
       execution = { ...settings, aovs: [...(settings.aovs ?? [])] };
       // Presentation may still name the previous preview's AOV. Drop that

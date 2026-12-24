@@ -1,3 +1,4 @@
+import {validateCustomGuides} from '../renderer/denoisingGuidePolicy.js';
 import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
 import type {OIDNTemporalModel, CustomTemporalFilter} from './interactiveModel.js';
 import {DEFAULT_TEMPORAL_STRENGTH, strengthSettings} from './strength.js';
@@ -163,6 +164,7 @@ export function normalizeTemporalOptions(options: BuiltinTemporalDenoiserOptions
     throw new Error('Temporal spatial denoising requires an OIDN or custom denoiser.');
   }
   if (denoiser && 'schedule' in denoiser) throw new Error('Temporal spatial denoiser schedule is fixed.');
+  if (denoiser?.type === 'custom') validateCustomGuides(denoiser);
   const spatial = denoiser && Object.freeze({...denoiser});
   const accumulateGuides = windows?.accumulateGuides === undefined ? false : windows.accumulateGuides;
   if (typeof accumulateGuides !== 'boolean') throw new TypeError('accumulateGuides must be a boolean.');

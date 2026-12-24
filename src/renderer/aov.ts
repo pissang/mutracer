@@ -20,6 +20,9 @@ export const AOV_COLOR_MASK = 384;
 export const AOV_PRIMARY_MASK = 3584;
 /** Internal AOV trace policy for an external temporal reconstruction model. */
 export const AOV_VIEWPORT_GUIDES_BIT = 0x40000000;
+/** Keep public first-surface AOVs in a separate pass when requested with viewport guides. */
+export type ViewportGuideMode = boolean | 'separate';
+export const VIEWPORT_AOVS: readonly AovKind[] = ['centerDepth', 'centerNormal', 'motion', 'roughness', 'diffuseAlbedo', 'specularAlbedo'];
 /** Whether a kind uses one unjittered pinhole sample. */
 export function isCenterAov(kind: AovKind): boolean {
   return kind === 'id' || kind === 'motion' || kind === 'centerNormal' || kind === 'centerDepth' || kind === 'centerPosition';

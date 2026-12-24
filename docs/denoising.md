@@ -58,21 +58,26 @@ increases or reflections broaden. This costs no extra rays, but reflected
 detail can look noisy at low sample counts. In scenes with volumes, opaque
 nonmetals keep their own surface guides.
 
-For fully covered clear glass at the first camera hit, WebGPU OIDN blends
-reflection and transmission guides when both are valid. This applies to thin
-and solid glass, including rough surfaces. Blending can preserve fine
-reflections but soften details behind the glass. Finding the second guide
-can cost up to five extra bounces per sample. Raw HDR is unchanged.
+For fully covered clear glass at the first camera hit, spatial WebGPU OIDN
+blends reflection and transmission guides when both are valid. This can preserve
+fine reflections but soften detail behind the glass. For clear, unlayered thin
+glass with roughness up to 0.02, both guides can follow the stronger path at
+later smooth interfaces. This reduces grain on overlapping panes but can omit
+a weaker reflection. Each guide can cost up to five extra bounces per sample.
+Other eligible glass, including rough and solid glass, costs up to five extra
+bounces in total. Guide rays contribute no light to raw HDR.
 
-Spectral rendering and samples without a valid pair follow the sampled path.
-On rough glass, samples that undergo multiple scattering at the surface
-also follow the sampled path. Glass with internal scattering and glass in
-scenes with volumes use the surface guide. Smooth metals use
+Spectral rendering and surface multiple scattering follow the sampled path.
+If a guide cannot reach a receiver, it can fall back to the glass surface.
+Glass with internal scattering and glass in scenes with volumes use the
+surface guide. Smooth metals use
 [reflected guides](./technical/metal-denoising-guides.md) tinted by the metal color.
 
-JNLM, custom denoisers and unfiltered renders use the glass surface and keep
-the metal's own guide above roughness 0.02. An attached temporal denoiser
-uses its spatial filter's rule. Switching to or from OIDN restarts accumulation.
+JNLM, unfiltered renders and custom spatial filters with default settings use
+the glass surface and keep the metal's own guide above roughness 0.02.
+The builtin temporal filter uses the guide rule of its `spatial` option.
+Changing the guide rule restarts accumulation.
+For past-only filters, see [OIDN 3 Temporal and manual preview](./temporal-denoising.md#oidn-3-temporal-and-manual-preview).
 
 ## Options
 
@@ -265,11 +270,17 @@ final.setDenoiser({
 });
 ```
 
-The required `type` and `denoiser` choose this branch; `schedule` defaults to
-`converged`. Optional `prepare({device, width, height})` runs before the first
-inference and whenever the instance's last prepared device or dimensions
-change. It can preallocate resources. A shared instance switching between
-render sizes is prepared again. `DenoiseInput` contains these buffers:
+Set `oidnGuides: true` on a custom filter that expects OIDN-style combined
+albedo and normal, such as an OIDN 3 Spatial adapter. This enables
+[reflection and transmission guides](#reflection-and-transmission-guides)
+without changing the buffer layout or requested surface AOVs. The default is
+`false`. For a model expecting signed normals, decode valid RGB as
+`2 * rgb - 1` and use zero for misses.
+
+The required `type` and `denoiser` select the filter. The schedule defaults
+to `converged`. Optional `prepare({device, width, height})` runs before the
+first inference and whenever the instance changes device or dimensions.
+`DenoiseInput` provides the following buffers.
 
 | Buffer | Data |
 | --- | --- |

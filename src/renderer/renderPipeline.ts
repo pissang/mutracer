@@ -8,7 +8,7 @@ import type { TargetPipeline } from './accumulationTarget.js';
 
 /** Immutable execution settings restored before every operation on a target. */
 export interface TraceSettings {
-  viewportGuides?: boolean;
+  viewportGuides?: import('./aov.js').ViewportGuideMode;
   aovs?: readonly import('./aov.js').AovKind[]; aovSamples?: number; aovResolution?: 'render' | 'display';
   transmissiveOutputAlphaMin: number;
   bounces: number; clamping: number; bevel: boolean; bevelSamples: number;

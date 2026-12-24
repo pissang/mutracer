@@ -38,7 +38,7 @@ import {
 import {AovPrimitiveCache} from './AovPrimitiveCache.js';
 import {WGPUAov} from './WGPUAov.js';
 import {packAovScene} from './aovScene.js';
-import {aovMask, AOV_PRIMARY_MASK, AOV_ACCUMULATED_MASK, AOV_REFLECTANCE_MASK, AOV_VIEWPORT_GUIDES_BIT, COMPACT_AOV_KINDS, type AovKind} from './aov.js';
+import {aovMask, AOV_PRIMARY_MASK, AOV_ACCUMULATED_MASK, AOV_REFLECTANCE_MASK, AOV_VIEWPORT_GUIDES_BIT, VIEWPORT_AOVS, COMPACT_AOV_KINDS, type AovKind, type ViewportGuideMode} from './aov.js';
 import {proceduralEnvironmentPower} from './proceduralEnvironmentPower.js';
 import type {WGPUSkyBaker} from './WGPUSkyBaker.js';
 import {
@@ -1293,12 +1293,13 @@ class WGPURayTracePass {
     return pipelines;
   }
 
-  prepareAovs(kinds: readonly AovKind[], compact = false) {
+  prepareAovs(kinds: readonly AovKind[], compact = false, viewportGuides: ViewportGuideMode = false): boolean {
     const pipelines = this._prepareAovPipelines(kinds, compact);
-    return !!pipelines?.accumulation && !!pipelines.center;
+    return !!pipelines?.accumulation && !!pipelines.center && (viewportGuides !== 'separate' || this.prepareAovs(VIEWPORT_AOVS));
   }
 
-  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}, jitter?: PreviewJitter, viewportGuides = false) {
+  renderAovs(state: WGPUAov, camera: Camera, samples: number, cap: number, kinds: readonly AovKind[], resolution?: {width: number; height: number}, jitter?: PreviewJitter, viewportGuides: ViewportGuideMode = false): boolean {
+    if (viewportGuides === 'separate') return state.renderBoth((target, viewport) => this.renderAovs(target, camera, samples, cap, viewport ? VIEWPORT_AOVS : kinds, viewport ? undefined : resolution, jitter, viewport));
     const groups = this._rayTraceBindGroups;
     if (!groups || !this._tlas || !this._preparedMeshData || !kinds.length) return false;
     state.history.captureDeformation = kinds.includes('motion');
@@ -1311,8 +1312,7 @@ class WGPURayTracePass {
     const target = Math.min(samples, cap);
     if (state.centerReady && state.samples >= target) return true;
     if (!state.frame) {
-      // Only the center pass reads primitive IDs and compact display AOVs skip
-      // it; building the map walks every BVH leaf on the main thread.
+      // Compact display AOVs skip primitive IDs and their main-thread BVH walk.
       const primitiveIds = compact ? undefined : this._aovPrimitiveCache.get(this._preparedMeshData, this._tlas, this._blasBase / 16);
       const projection = this._raster && windowProjection(camera, this._raster);
       const jittered = jitter && jitteredProjection(projection ?? camera.getProjectionMatrix(this._targetAspect),

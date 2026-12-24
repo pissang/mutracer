@@ -3,6 +3,7 @@ import Camera from '../../src/scene/Camera';
 import displayOrder from '../fixtures/display-order.json';
 import type {DisplayParityTarget} from '../../src/renderer/displayParityDiagnostics';
 import {exposureOptions, meterCPU} from '../../src/renderer/exposure';
+import {verifyViewportPairedGuides} from './viewportPairedGuides';
 
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -19,7 +20,7 @@ export async function runPreviewReconstructionTests() {
       new OpenPBRMaterial({baseColor: [.7, .4, .2], specularRoughness: .6}));
     surface.transform[0] = .6; surface.transform[5] = .48;
     await verifyReconstructedPreview(engine, surface, new AmbientLight({intensity: 1}));
-    return {reconstruction: true};
+    return {reconstruction: true, pairedGuides: await verifyViewportPairedGuides(engine)};
   } finally { engine.dispose(); }
 }
 

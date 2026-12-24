@@ -17,6 +17,7 @@ export class WGPUAov {
   private readonly borrowed = new Map<AovKind, {image: GPUTexture; pipeline: GPUComputePipeline | GPURenderPipeline; samples: number; revision: number}>();
   accumulation?: GPUBuffer; center?: GPUBuffer; previousCenter?: GPUBuffer; scene?: GPUBuffer;
   frame?: AovFrameSnapshot;
+  private viewport?: WGPUAov;
   private displayPipeline?: GPUComputePipeline;
   private displayTexture?: GPUTexture;
   private readonly resolvePipelines = new Map<string, GPUComputePipeline>();
@@ -28,7 +29,22 @@ export class WGPUAov {
   private resolveCode(code: string) {
     return this.compact ? compactAovResolveCode(code) : code;
   }
+  /** The viewport pass can share this allocation until public AOVs are requested. */
+  get viewportCapture(): WGPUAov { return this.viewport ?? this; }
+  renderBoth(render: (target: WGPUAov, viewport: boolean) => boolean): boolean {
+    if (!render(this, false)) return false;
+    this.viewport ??= new WGPUAov(this.device);
+    return render(this.viewport, true);
+  }
+  releaseViewport() { this.viewport?.dispose(); this.viewport = undefined; }
+  captureRecords() {
+    if (!this.center || !this.accumulation || !this.primary || this.compact || !this.samples) {
+      throw new Error('Direct temporal capture requires full-resolution primary and accumulated AOV records.');
+    }
+    return {center: this.center, accumulation: this.accumulation, samples: this.samples};
+  }
   reset() {
+    this.viewport?.reset();
     this.revision++;
     if (!this.compact && this.centerReady && this.center && this.previousCenter) {
       const encoder=this.device.createCommandEncoder();encoder.copyBufferToBuffer(this.center,0,this.previousCenter,0,this.previousCenter.size);this.device.queue.submit([encoder.finish()]);
@@ -79,7 +95,7 @@ export class WGPUAov {
     if (words.byteLength > snapshotOffset) this.device.queue.writeBuffer(this.scene, snapshotOffset, words.subarray(snapshotOffset / 4));
     this.scenePrimitives = primitiveIds; this.scenePrimitiveOffset = primitiveOffset;
   }
-  get bytes() { return (this.accumulation?.size ?? 0) + (this.center?.size ?? 0) + (this.previousCenter?.size ?? 0) + (this.scene?.size ?? 0) + (this.displayTexture ? this.width*this.height*8 : 0) + [...this.borrowed.values()].reduce((bytes, entry) => bytes + textureBytes(entry.image), 0) + [...this.snapshotBuffers].reduce((bytes, buffer) => bytes + buffer.size, 0); }
+  get bytes(): number { return (this.viewport?.bytes ?? 0) + (this.accumulation?.size ?? 0) + (this.center?.size ?? 0) + (this.previousCenter?.size ?? 0) + (this.scene?.size ?? 0) + (this.displayTexture ? this.width*this.height*8 : 0) + [...this.borrowed.values()].reduce((bytes, entry) => bytes + textureBytes(entry.image), 0) + [...this.snapshotBuffers].reduce((bytes, buffer) => bytes + buffer.size, 0); }
   snapshot(kinds: readonly AovKind[]): Partial<Record<AovKind,GPUBuffer>> {
     if(!this.accumulation || !this.center || !this.samples) throw new Error('AOV output is not ready');
     const device = this.device;
@@ -249,6 +265,7 @@ export class WGPUAov {
     } finally { if (staging.mapState === 'mapped') staging.unmap(); staging.destroy(); }
   }
   dispose() {
+    this.releaseViewport();
     const borrowed = [...this.borrowed.values()];this.borrowed.clear();
     const texture=this.displayTexture;this.displayTexture=undefined;
     this.snapshotGeneration++;

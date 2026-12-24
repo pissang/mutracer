@@ -1,5 +1,6 @@
 import type Engine from '../Engine.js';
 import type Render from '../Render.js';
+import {VIEWPORT_AOVS} from '../renderer/aov.js';
 import {invalidateTemporalHistory, type PreviousTemporalFrame} from './invalidation.js';
 import {GUIDE_GROUP_SIZE, interactiveGuides, oidnJitter, VIEWPORT_IMAGES, type Jitter} from './interactiveGuides.js';
 import {interactiveResolution, sameExtent, type InteractiveResolution} from './interactiveResolution.js';
@@ -37,7 +38,7 @@ export class RealtimeTemporalDenoiser {
     if (render.region) throw new Error('Past-only temporal denoising requires a full-frame render.');
     if (render.denoiser) throw new Error('Past-only temporal denoising requires a render without a spatial denoiser.');
     if (this.options.type === 'custom') this.clearHistory();
-    const detach = render._attachTemporal(['centerDepth', 'centerNormal', 'motion', 'roughness', 'diffuseAlbedo', 'specularAlbedo'],
+    const detach = render._attachTemporal(VIEWPORT_AOVS,
       {jitter: true, viewportGuides: true});
     this.attached = render;
     this.detachRender = detach;

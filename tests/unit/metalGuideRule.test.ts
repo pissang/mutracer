@@ -33,6 +33,26 @@ describe('metal guide rule', () => {
     expect(render._reflectedMetalGuides()).toBe(false);
     detachCustom(); warn.mockRestore(); engine.dispose();
   });
+  it('lets a custom spatial or offline filter opt into OIDN guides without changing its identity', async () => {
+    const {engine} = renderFixture();
+    const filter = {type: 'custom', denoiser: custom} as const;
+    const render = new Render(engine, {denoiser: filter});
+    render.refine();
+    await render.setDenoiser({...filter, oidnGuides: true});
+    render.refine();
+    expect(render.samples).toBe(1);
+    expect(render._reflectedMetalGuides()).toBe(true);
+    expect(() => render.setDenoiser({...filter, oidnGuides: 1 as unknown as boolean})).toThrow(/oidnGuides/);
+    expect(render._reflectedMetalGuides()).toBe(true);
+    await render.setDenoiser(null);
+    const temporal = new BuiltinTemporalDenoiser(engine, {spatial: {...filter, oidnGuides: true}});
+    const detach = temporal.attach(render);
+    expect(render._reflectedMetalGuides()).toBe(true);
+    detach();
+    expect(render._reflectedMetalGuides()).toBe(false);
+    temporal.dispose();
+    engine.dispose();
+  });
   it('restarts accumulation from zero only when the rule changes', async () => {
     const {engine, targets} = renderFixture();
     const render = new Render(engine, {denoiser: {type: 'jnlm'}});

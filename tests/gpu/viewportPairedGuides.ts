@@ -1,0 +1,127 @@
+import {Engine, Camera, Mesh, OpenPBRMaterial, Render, createPlaneGeometry} from '../../src/main';
+import {TemporalDenoiser, type OIDNTemporalModel} from '../../src/temporal';
+import type {TemporalModelGuide, TemporalModelInputs} from '../../src/temporal/interactiveModel';
+
+type Captured = Record<'diffuseAlbedo' | 'specularAlbedo' | 'normal' | 'roughness' | 'depth' | 'motion', number[]>;
+
+async function centerGuide(device: GPUDevice, guide: TemporalModelGuide) {
+  const index = (guide.width * (guide.height >> 1) + (guide.width >> 1)) * guide.channels;
+  const size = guide.channels * 4;
+  const staging = device.createBuffer({size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+  try {
+    const encoder = device.createCommandEncoder();
+    encoder.copyBufferToBuffer(guide.data, index * 4, staging, 0, size);
+    device.queue.submit([encoder.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    return Array.from(new Float32Array(staging.getMappedRange()));
+  } finally { staging.destroy(); }
+}
+
+function near(actual: number, expected: number, tolerance: number, description: string) {
+  if (!Number.isFinite(actual) || Math.abs(actual - expected) > tolerance) {
+    throw new Error(`${description}: expected ${expected}, got ${actual}`);
+  }
+}
+
+/** Read the actual OIDN 3 GPU buffers and verify that public AOVs retain their first-hit semantics. */
+export async function verifyViewportPairedGuides(engine: Engine) {
+  const device = engine.device!;
+  const geometry = createPlaneGeometry(4, 4, 'vertical');
+  const glassMaterial = new OpenPBRMaterial({thinWalled: true, transmissionWeight: 1, specularIor: 1.21, specularRoughness: 0});
+  const glass = new Mesh(geometry, glassMaterial);
+  const blue = new Mesh(geometry, new OpenPBRMaterial({baseColor: [0, 0, 1], specularWeight: 0, specularRoughness: .8}));
+  const red = new Mesh(geometry, new OpenPBRMaterial({baseColor: [1, 0, 0], specularWeight: 0, specularRoughness: .4, doubleSided: true}));
+  blue.position = [0, 0, -1]; red.position = [0, 0, 4];
+  const camera = new Camera({projection: 'orthographic', left: -1, right: 1, top: 1, bottom: -1});
+  camera.position = [0, 0, 3]; camera.lookAt([0, 0, 0]);
+  engine.camera = camera;
+  engine.scene = {meshes: [glass, blue, red], lights: [], background: [0, 0, 0, 1]};
+  engine.update();
+  const width = 64, height = 64, center = 4 * (width * (height >> 1) + (width >> 1));
+  const render = new Render(engine, {width, height, maxSamples: 1, aovs: ['centerDepth', 'diffuseAlbedo', 'motion']});
+  let captured: Captured;
+  const model: OIDNTemporalModel = {
+    getDevice: () => device, createInstance: () => model, prepareForImage: async () => {},
+    async denoise(inputs: TemporalModelInputs) {
+      const keys = ['diffuseAlbedo', 'specularAlbedo', 'normal', 'roughness', 'depth', 'motion'] as const;
+      captured = Object.fromEntries(await Promise.all(keys.map(async key => [key, await centerGuide(device, inputs[key])]))) as Captured;
+    },
+    reset() {}, dispose() {}
+  };
+  const temporal = new TemporalDenoiser(engine, {type: 'oidn', model});
+  temporal.attach(render);
+  try {
+    async function frame(index: number, expectedGlassDepth = 3) {
+      engine.update();
+      await render.converge({samples: 1, sampleSequenceOffset: index});
+      await temporal.denoise(render);
+      near((await render.readPixels('centerDepth')).data[center], expectedGlassDepth, .001, 'Public center depth');
+      if (render.aovs.includes('diffuseAlbedo')) near((await render.readPixels('diffuseAlbedo')).data[center + 2], 0, .001, 'Public glass diffuse');
+      return captured;
+    }
+    const single = ((1.21 - 1) / (1.21 + 1)) ** 2;
+    const fresnel = 2 * single / (1 + single);
+    const share = (tint: number) => Math.sqrt(fresnel) / (Math.sqrt(fresnel) + Math.sqrt((1 - fresnel) * tint));
+    const verifyPair = (input: Captured, tint: number) => {
+      const w = share(tint);
+      near(input.diffuseAlbedo[0], w, .015, 'Paired red reflection');
+      near(input.diffuseAlbedo[2], 1 - w, .015, 'Paired blue transmission');
+      near(input.roughness[0], .4 * w + .8 * (1 - w), .015, 'Paired roughness');
+    };
+    const first = await frame(0);
+    verifyPair(first, 1);
+    near(first.depth[0], 4, .001, 'Transmitted depth');
+    near(first.motion[2], -4, .001, 'Invalid first-frame transmitted depth delta');
+    blue.position = [.125, 0, -1.2];
+    const moved = await frame(1);
+    near(moved.depth[0], 4.2, .001, 'Moved transmitted depth');
+    near(moved.motion[0], -4, .005, 'Moved transmitted x');
+    near(moved.motion[2], -.2, .001, 'Moved transmitted depth delta');
+
+    glassMaterial.transmissionColor = [.001, .001, .001];
+    temporal.reset();
+    const reflected = await frame(2);
+    verifyPair(reflected, .001);
+    near(reflected.depth[0], 7, .001, 'Virtual reflected depth');
+    red.position = [.125, 0, 4.2];
+    const reflectedMoved = await frame(3);
+    near(reflectedMoved.depth[0], 7.2, .001, 'Moved virtual reflected depth');
+    near(reflectedMoved.motion[0], -4, .005, 'Moved virtual reflected x');
+    near(reflectedMoved.motion[2], -.2, .001, 'Moved virtual reflected depth delta');
+    glass.position = [0, 0, .1];
+    const movedPane = await frame(4, 2.9);
+    near(movedPane.depth[0], 7, .001, 'Virtual depth after moving the reflector');
+    near(movedPane.motion[2], .2, .001, 'Virtual depth delta after moving the reflector');
+
+    glassMaterial.specularIor = 1;
+    glassMaterial.transmissionColor = [1, 1, 1];
+    render.aovs = ['centerDepth', 'diffuseColor'];
+    temporal.reset();
+    const clear = await frame(5, 2.9);
+    near(clear.diffuseAlbedo[2], 1, .015, 'Null boundary guide');
+    near(clear.depth[0], 4.2, .001, 'Null boundary depth');
+    near((await render.readPixels('diffuseColor')).data[center + 3], 0, .001, 'Public diffuseColor glass validity');
+    glassMaterial.specularIor = 1.21;
+    glassMaterial.specularRoughness = .019;
+    const inner = new Mesh(geometry, new OpenPBRMaterial({
+      thinWalled: true, transmissionWeight: 1, specularIor: 1.5, specularRoughness: 0
+    }));
+    inner.position = [0, 0, -.5];
+    engine.scene = {meshes: [glass, inner, blue, red], lights: [], background: [0, 0, 0, 1]};
+    temporal.reset();
+    await frame(6, 2.9);
+    const stacked = await frame(7, 2.9);
+    verifyPair(stacked, 1);
+    near(stacked.depth[0], 4.2, .001, 'Stacked transmission');
+    for (const component of stacked.motion) near(component, 0, .001, 'Stationary sheet motion');
+    for (const [index, reason] of ['rough', 'solid', 'coated'].entries()) {
+      glassMaterial.specularRoughness = reason === 'rough' ? .3 : .001;
+      glassMaterial.thinWalled = reason !== 'solid';
+      glassMaterial.coatWeight = reason === 'coated' ? .5 : 0;
+      const entry = await frame(8 + index, 2.9);
+      near(entry.depth[0], 2.9, .001, reason + ' entry depth');
+      near(entry.diffuseAlbedo[2], 0, .001, reason + ' entry material');
+    }
+    return {stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear};
+  } finally { temporal.dispose(); render.dispose(); }
+}

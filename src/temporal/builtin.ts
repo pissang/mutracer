@@ -1,6 +1,7 @@
 import Engine from '../Engine.js';
 import {FrameHistory, frameInfoSlots} from './frameHistory.js';
 import Render from '../Render.js';
+import {usesOIDNGuides} from '../renderer/denoisingGuidePolicy.js';
 import {runTemporalCustomDenoise} from './custom.js';
 import {type OIDNFilterOptions} from '../oidnOptions.js';
 import {mat4} from '../math.js';
@@ -133,7 +134,7 @@ export class BuiltinTemporalDenoiser {
     const denoiser = this.activeOptions.spatial;
     const custom = denoiser?.type === 'custom' ? denoiser.aovs ?? [] : [];
     const detach = render._attachTemporal([...new Set([...CAPTURE_AOVS, 'centerPosition' as const, ...custom])],
-      {reflectionMotion: this.activeOptions.reflectionMotion, oidn: denoiser?.type === 'oidn'});
+      {reflectionMotion: this.activeOptions.reflectionMotion, oidn: usesOIDNGuides(denoiser)});
     this.attached = render;
     this.detachRender = () => {
       if (this.attached !== render) return;

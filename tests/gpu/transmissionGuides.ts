@@ -193,7 +193,7 @@ async function checkPairs(engine: Engine, failures: string[]) {
     return mesh;
   };
   const red = card(8, new OpenPBRMaterial({baseColor: [1, 0, 0], doubleSided: true}));
-  const blue = card(-1, new OpenPBRMaterial({baseColor: [0, 0, 1]}));
+  const blue = card(-1, new OpenPBRMaterial({baseColor: [0, 0, 1], emissionColor: [0, 0, 1], emissionLuminance: 1}));
   const catcher = card(3, new OpenPBRMaterial({shadowCatcher: true, doubleSided: true}));
   const cutout = card(4, new OpenPBRMaterial({alphaMode: 'mask', opacity: 0, alphaCutoff: .5, doubleSided: true}));
   // Index-matched boundaries consume guide depth without changing direction.
@@ -202,6 +202,9 @@ async function checkPairs(engine: Engine, failures: string[]) {
   })));
   const tests = [
     {name: 'thin pair', thin: true},
+    {name: 'overlapping thin sheets', thin: true, stacked: true},
+    {name: 'overlapping thin sheets with random sampling', thin: true, stacked: true, random: true},
+    {name: 'partial metal blend at the guide limit', thin: true, partial: true, layers: 4},
     {name: 'reflection through a masked surface', thin: true, masked: true},
     {name: 'solid entrance', thin: false},
     {name: 'deferred receiver behind glass', thin: true, layered: true},
@@ -213,7 +216,7 @@ async function checkPairs(engine: Engine, failures: string[]) {
     {name: 'miss at fifth hop', thin: true, layers: 4, miss: true},
     {name: 'unresolved fifth hop', thin: true, layers: 5, fallback: true},
     {name: 'unsupported reflection', thin: true, catcher: true, fallback: true},
-    {name: 'offline pair', thin: true, offline: true}
+    {name: 'offline pair through a second pane', thin: true, offline: true, stacked: true}
   ];
   try {
     // Cover oblique reflections from the rough pane.
@@ -225,17 +228,37 @@ async function checkPairs(engine: Engine, failures: string[]) {
         transmissionWeight: 1, specularIor: test.matched ? 1 : 1.5, specularRoughness: .001,
         thinWalled: test.thin, transmissionColor: test.tint ? [test.tint, test.tint, test.tint] : [1, 1, 1]
       }));
+      const inner = card(-.5, new OpenPBRMaterial({
+        transmissionWeight: 1, thinWalled: true, specularRoughness: .01, specularIor: 1.5, doubleSided: true
+      }));
+      const partial = card(8, new OpenPBRMaterial({
+        baseMetalness: 1, baseColor: [...darkMetal], specularRoughness: .14, doubleSided: true
+      }));
+      render.samplingPattern = test.random ? 'random' : 'sobol';
       const receiver = test.layered ? layeredReceiver(blue.materials[0]) : blue;
-      engine.scene = {meshes: [glass, receiver, ...test.masked ? [cutout] : [],
-        ...test.miss ? [] : [test.catcher ? catcher : red], ...layers.slice(0, test.layers ?? 0)],
+      engine.scene = {meshes: [glass, receiver, ...test.stacked ? [inner] : [], ...test.masked ? [cutout] : [],
+        ...test.miss ? [] : [test.catcher ? catcher : test.partial ? partial : red], ...layers.slice(0, test.layers ?? 0)],
         lights: [], background: [0, 0, 0, 1]};
       engine.update();
+      let reference: Float32Array | undefined;
+      if (test.stacked) {
+        await render.setDenoiser(null);
+        await render.converge({samples: 1, sampleSequenceOffset: 0});
+        reference = (await render.readPixels('hdr')).data.slice();
+        if (!test.offline) await render.setDenoiser(oidnOptions);
+      }
       if (test.offline) {
         await render.setDenoiser(null);
         temporal.attach(render);
       }
       await render.converge({samples: 1, sampleSequenceOffset: 0});
       const a = (await render.readPixels('albedo')).data;
+      if (reference) {
+        const hdr = (await render.readPixels('hdr')).data;
+        if (!hdr.some((v, i) => i % 4 === 2 && v > 0) || !hdr.every((v, i) => v === reference[i])) {
+          failures.push(test.name + ': empty or changed HDR');
+        }
+      }
       const w = reflectionShare(test.thin, test.matched ? 1 : 1.5, test.tint);
       let invalid = 0, transmitted = 0, reflected = 0;
       for (let i = 0; i < a.length; i += 4) {
@@ -244,7 +267,11 @@ async function checkPairs(engine: Engine, failures: string[]) {
         const isBlue = a[i] === 0 && a[i + 1] === 0 && a[i + 2] === 1;
         const isRed = a[i] === 1 && a[i + 1] === 0 && a[i + 2] === 0;
         const white = a[i] === 1 && a[i + 1] === 1 && a[i + 2] === 1;
-        const paired = Math.abs(a[i] - w) < .001 && Math.abs(a[i + 1] - (test.miss ? w : 0)) < .001 &&
+        // An unfinished partial blend sees white through the metal tint,
+        // giving the same color as the metal's own share.
+        const paired = test.partial ? darkMetal.every((value, channel) =>
+          Math.abs(a[i + channel] - (w * value + (channel === 2 ? 1 - w : 0))) < .001)
+          : Math.abs(a[i] - w) < .001 && Math.abs(a[i + 1] - (test.miss ? w : 0)) < .001 &&
           Math.abs(a[i + 2] - (test.miss ? 1 : 1 - w)) < .001;
         if (test.fallback ? !(isBlue || isRed || white) : !paired) invalid++;
         if (isBlue) transmitted++;

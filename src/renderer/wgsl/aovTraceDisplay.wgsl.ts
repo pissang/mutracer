@@ -2,11 +2,15 @@ import {createAovTraceWgsl} from './aovTrace.wgsl.js';
 import type {MaterialShaderHooks} from './materialShaderHooks.js';
 import {aovCompactStorage} from './aovCompact.wgsl.js';
 
-// Web-only storage specialization. The default shader (also used by native)
-// remains byte-identical; geometry/material evaluation comes from that source.
-export function createAovTraceDisplayWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, cameraWindow = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides = false) { return aovCompactStorage + '\noverride AOV_DISPLAY: bool = false;\n' + createAovTraceWgsl(materialHooks, reflections, coatNormals, false, cameraWindow, true, previewJitter, transmissionGuides, callable, viewportGuides)
-  .replace(`var<storage, read_write> aovAccum: array<AovAccumulation>;`, `var<storage, read_write> aovAccum: array<u32>;`)
-  .replace(`fn aovMatrix(`, /* wgsl */ `fn aovLoad(index: u32) -> AovAccumulation {
+// Geometry and material evaluation stay in the common generator. Display
+// storage can also pack the accumulation and request raw texture colors.
+export function createAovTraceDisplayWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, cameraWindow = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false) {
+  return aovCompactStorage + '\noverride AOV_DISPLAY: bool = false;\n' +
+    createAovTraceWgsl(materialHooks, reflections, coatNormals, false, cameraWindow, true, previewJitter,
+      transmissionGuides, callable, viewportGuides, {access: displayAccess, color: displayColor});
+}
+
+const displayAccess = /* wgsl */ `fn aovLoad(index: u32) -> AovAccumulation {
   if(AOV_COMPACT){
     let o=index*6u;
     return AovAccumulation(vec4f(bitcast<f32>(aovAccum[o]),0,0,0),vec4f(0,0,0,bitcast<f32>(aovAccum[o+1u])),
@@ -28,18 +32,9 @@ fn aovStore(index: u32,pixel: AovAccumulation){
     for(var lane=0u;lane<4u;lane++){for(var channel=0u;channel<4u;channel++){aovAccum[index*16u+lane*4u+channel]=bitcast<u32>(lanes[lane][channel]);}}
   }
 }
-fn aovMatrix(`)
-  .replace(`if (sample == 0u) { aovAccum[index] = AovAccumulation(); }`, `var pixel=AovAccumulation(); if(sample>0u){pixel=aovLoad(index);}`)
-  .replace(`if (!aovSurface(ray, &si, &material)) { return; }`, `if (!aovSurface(ray, &si, &material)) { aovStore(index,pixel); return; }`)
-  .split(`aovAccum[index].`).join(`pixel.`)
-  .replace(`pixel.position += vec4f(si.position, 1.0);`, `pixel.position += vec4f(si.position, 1.0); aovStore(index,pixel);`)
-  .replace(`(material.transmissionDispersionScale > 0.0);`, `(material.transmissionDispersionScale > 0.0) | (AOV_DISPLAY && material.transmissionWeight > 0.0);`)
-  // Texture colors are resolved material inputs, not directional quadrature.
-  // Web requests them as diffuseColor/specularColor (mask bits 7-8); native
-  // display AOVs (AOV_DISPLAY) still request them through the albedo bits.
-  // Uniform layer factors cancel in detail ratios, so coat, fuzz, sheen-like
-  // and anisotropic surfaces stay valid; transmission and cutouts do not.
-  .replace(`if (AOV_REFLECTANCE && (aovParameters.w & 24u) != 0u && !unsupported) {`, /* wgsl */ `let colorMask = select((aovParameters.w >> 7u) & 3u, (aovParameters.w >> 3u) & 3u, AOV_DISPLAY);
+`;
+
+const displayColor = /* wgsl */ `let colorMask = select((aovParameters.w >> 7u) & 3u, (aovParameters.w >> 3u) & 3u, AOV_DISPLAY);
   if (colorMask != 0u) {
     let blocked = (material.materialType != STANDARD) | (material.alpha < 1.0) | (material.transmissionWeight > 0.0) |
       (dot(material.mediumScattering, material.mediumScattering) > 0.0);
@@ -52,8 +47,5 @@ fn aovMatrix(`)
       if ((colorMask & 2u) != 0u) { pixel.specular += vec4f(layer * (metal * base + (1.0 - metal) * material.specularWeight * material.specularColor * f * f), 1.0); }
     }
   }
-  if (!AOV_DISPLAY && AOV_REFLECTANCE && (aovParameters.w & 24u) != 0u && !unsupported) {`)
-  .replace(`pixel.diffuse+=vec4f(reflectance.diffuse,1.0);`, `if ((aovParameters.w & 8u) != 0u) { pixel.diffuse+=vec4f(reflectance.diffuse,1.0); }`)
-  .replace(`pixel.specular+=vec4f(reflectance.specular,1.0);`, `if ((aovParameters.w & 16u) != 0u) { pixel.specular+=vec4f(reflectance.specular,1.0); }`);
-}
+`;
 export default createAovTraceDisplayWgsl();

@@ -1,7 +1,8 @@
 # Metal denoising guides
 
-OIDN and JNLM read an albedo and a normal guide for each pixel. This note covers
-reflections on smooth metals and opaque dielectrics.
+Spatial OIDN and JNLM read an albedo and a normal guide for each pixel.
+This note covers reflected and transmitted guides, including the OIDN 3
+viewport variant.
 
 ## Why reflected guides
 
@@ -18,15 +19,14 @@ at roughness 0.04 still had a flat guide.
 
 ## Rule
 
-The rule below applies when OIDN filters the render: the render's own OIDN
-denoiser, or the spatial OIDN of an attached temporal denoiser. JNLM, custom
-denoisers and no denoiser keep the original rule: a metal up to
-roughness 0.02 passes the next guide through untinted, rougher metals keep their
-own (see [JNLM](#jnlm)). `RayTraceUniform.reflectedMetalGuides` selects the rule at run time, so switching does not compile a
-shader. Zero selects the original rule. The native SDK sets the same field
-from its built-in or offline temporal spatial denoiser. A render restarts
-accumulation when its rule changes, since the guides use the beauty's sample
-count and normals share storage with the variance moments.
+Spatial OIDN and custom spatial filters with `oidnGuides` use the reflected guide
+rule below. The builtin temporal denoiser selects the rule through
+its spatial filter. Other custom spatial filters, JNLM and unfiltered renders pass
+the next guide through untinted for metals up to roughness 0.02 and keep
+rougher metals' own guides (see [JNLM](#jnlm)).
+`RayTraceUniform.reflectedMetalGuides` selects the rule at run time. A change
+restarts accumulation because the guides share the beauty sample count and
+normals share storage with variance moments.
 
 For a surface with `baseMetalness > 0.98` and transmission at most 0.5:
 
@@ -80,26 +80,69 @@ either glass branch. MuTracer keeps its world-space normal convention and
 normalizes the blended direction. Cycles writes weighted camera-space
 normals. The guides are therefore not interchangeable.
 
-### Glass over a metal
+### Paired glass guides
 
-For a fully covered RGB camera hit with just specular reflection and
-transmission, G6 takes the actual BSDF draw and samples the missing lobe
-with the same microfacet draw. It traces only that guide. For lobe
-probabilities `r` and `t`, the reflection share is
-`sqrt(r) / (sqrt(r) + sqrt(t))`. The square root gives weak reflections
-more influence. Linear albedo and normal vectors use the same shares before
-sample averaging, normal normalization and prefiltering.
+The [OIDN 3 auxiliary image guide](https://github.com/RenderKit/oidn/blob/b5a6e467afdffc92e51150243b482e4d6ae2704e/doc/api.md#albedos)
+suggests splitting at the first delta dielectric when a sampled guide is
+noisy. For a fully covered RGB camera hit with just specular reflection and
+transmission, spatial OIDN takes the actual BSDF draw and samples the missing
+lobe with the same microfacet draw. MuTracer weights reflection by
+`sqrt(r) / (sqrt(r) + sqrt(t))` for lobe probabilities `r` and `t`. This gives
+weak reflections more influence than a linear Fresnel blend. Linear albedo
+and normal vectors use the same shares before sample averaging.
 
 The BSDF reserves the start of the transmission interval for dielectric
 multiple scattering. Draws in that part keep the original guide. The other
 draws remain eligible as roughness and view angle change. When transmission
-is missing, G6 samples the midpoint of the single-scattering part of the
+is missing, the guide samples the midpoint of the single-scattering part of the
 interval. The weight still uses the full transmission probability `t`.
 
-A receiver on the fifth bounce counts. An unfinished blend at that limit
-does not. A miss uses the ordinary metal finish above. If either lobe is
-unavailable, the extra walk fails or the normals cancel, the original
-sampled guide survives.
+Ordinarily the sampled branch follows beauty and only the missing branch
+costs another walk. For sharp, unlayered thin sheets, both branches run
+independently of lighting, roulette and cache termination.
+
+A second pane can reflect the transmitted branch back outside, leaving two
+white environment guides even after a successful camera pair. A white
+fallback at every later dielectric would also erase the view through
+overlapping sheets.
+
+These two walks keep the BSDF direction draws. At each later sharp, clear
+dielectric with two supported lobes they select the dominant lobe, including
+refraction at a solid interface. This trades weaker secondary features for
+lower guide variance without recursively splitting. Each branch accepts a
+receiver through bounce five. An interrupted partial blend retains the
+accumulated color and treats its remaining share as white through the tint.
+If the complementary branch fails or the normals cancel, the sampled branch
+keeps its own guide. If the sampled replay fails, the first surface supplies
+the guide. The fused and deferred kernels use the same walk and preserve
+the beauty random stream.
+
+### OIDN 3 viewport
+
+OIDN 3 and custom temporal filters use the same viewport guides.
+The viewport shares the spatial pair's sheet eligibility, lobe probabilities,
+reflection share, ray origins, material queries and five-bounce budget.
+It uses ideal directions for sharp sheets because reprojecting an off-axis
+microfacet sample creates apparent motion even on a static plane. A later
+sheet continues straight through only when transmission dominates. A second
+reflector or a solid refractor would need a different virtual image, so the
+viewport walk stops there.
+
+The pair mixes diffuse albedo, specular albedo, roughness and normal with the
+same shares. The center record follows the dominant path's endpoint, so linear
+depth and backward motion describe the same world point for straight
+transmission or the same tangent-plane virtual image for reflection. The
+previous reflected image uses both the receiver's previous position and the
+reflector's previous rigid transform. A missing endpoint falls back to the
+sheet. A deforming reflector invalidates its virtual motion. There is no single
+geometric motion that describes two independently moving images, so the
+dominant-path choice approximates the mixed material guide.
+
+Thick refractors and broad glossy lobes require a different reprojection model.
+Their viewport record remains at the entry surface. The viewport's internal
+records share the first-surface AOV allocation when the render has no public
+AOVs. A render requesting public AOVs uses a second pass so their first-hit
+semantics do not depend on whether the temporal denoiser is attached.
 
 ## Transition range
 
@@ -135,7 +178,7 @@ was trained with noisy guides and does not show this.
 
 ## Limits
 
-- An unresolved walk at the guide depth limit retains the first-hit guide.
+- An unresolved walk without a partial blend retains the first-hit guide.
   A miss or roulette inside a partial blend uses the finish described above.
 - Reflected guides change with the sampled reflection direction, so a rough
   metal at partial weight has a noisier guide than its own.
