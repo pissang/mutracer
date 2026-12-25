@@ -91,8 +91,13 @@ try {
 }
 ```
 
-Use a full-frame render without a spatial denoiser. For preview, optionally
-call `await sequence.prepare()` before the first frame. Set `upscale` on
+Use a full-frame render without a spatial denoiser. The first `push()` runs
+eight extra independently sampled inputs at the initial pose by default and
+returns one output at index zero. Set `begin(render, {warmupFrames: 0})` to
+disable this or choose an integer through 64. This increases first-frame
+render and inference time and advances automatic sample offsets. For interactive
+preview, disable frame warmup and optionally call `await sequence.prepare()`
+before the first frame to prepare GPU resources. Set `upscale` on
 `begin()` to a factor from 1 to 3 (default 1) or an exact output size in
 that range on each axis.
 

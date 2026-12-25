@@ -638,6 +638,13 @@
             "mode": {
               "const": "offline"
             },
+            "warmupFrames": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 64,
+              "default": 8,
+              "description": "Extra independently sampled inputs at the initial pose for OIDN 3 Temporal. Zero disables warmup."
+            },
             "strength": {
               "type": "number",
               "minimum": 0,

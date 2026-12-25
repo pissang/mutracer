@@ -77,6 +77,11 @@ for i in 0..frame_count {
 
 In C, call `mt_render_begin_oidn3_temporal`, then `mt_render_push_oidn3_temporal`
 after each convergence. Finish with `mt_render_end_oidn3_temporal`.
+The first push renders eight extra one-sample inputs at the initial pose before
+returning output zero. Use `begin_with_warmup` in Rust or
+`mt_render_begin_oidn3_temporal_with_warmup` in C to choose 0–64 extra inputs.
+Zero disables warmup. Extra inputs increase first-frame time and advance
+automatic sample offsets.
 For automatic preview filtering, use `Render::set_oidn3_temporal` or
 `mt_render_set_oidn3_temporal`.
 

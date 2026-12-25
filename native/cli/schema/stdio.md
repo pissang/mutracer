@@ -51,7 +51,8 @@ group comes from the shot or uses the v1 defaults for a descriptor.
 For descriptor input, display tracks are evaluated at the supplied `t`.
 
 With `oidn3-temporal`, set `denoise: "oidn3Temporal"` and `spp: 1`.
-Each render returns a single `frame`. Send `cut` before a hard cut and
+Each render returns a single `frame`. Set `settings.temporal.warmupFrames`
+to override the [initial warmup](../guide.md#oidn-3-temporal). Send `cut` before a hard cut and
 `flush` to end the sequence before changing render settings.
 
 With `temporal-offline`, set `denoise: "temporal"`.

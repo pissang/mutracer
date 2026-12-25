@@ -123,7 +123,7 @@ function args() {
     allowPositionals: true,
     options: {
       output: {type: 'string', short: 'o'}, help: {type: 'boolean', short: 'h'},
-      size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
+      size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, 'warmup-frames': {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
       t: {type: 'string'}, set: {type: 'string', multiple: true}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
       bounces: {type: 'string'}, format: {type: 'string'}, 'sample-sequence': {type: 'string'},
       'keep-frames': {type: 'string'}, 'contact-sheet': {type: 'string'},
@@ -236,7 +236,12 @@ function options(input, command, values) {
   if (values['artifact-scan'] && (values['timing-only'] || denoise !== 'temporal')) {
     throw new Error('--artifact-scan requires temporal denoising and sidecar output.');
   }
-  const temporal = denoise === 'temporal' && experimental ? {...input.temporal} : input.temporal && {...input.temporal};
+  const temporal = denoise === 'temporal' && experimental || values['warmup-frames'] !== undefined ? {...input.temporal} : input.temporal && {...input.temporal};
+  if (values['warmup-frames'] !== undefined) {
+    if (denoise !== 'oidn3Temporal') throw new Error('--warmup-frames requires OIDN 3 Temporal.');
+    temporal.warmupFrames = number(values['warmup-frames'], 'warmup frames', 0, 64);
+  }
+  if (temporal?.warmupFrames !== undefined) number(temporal.warmupFrames, 'warmup frames', 0, 64);
   const projection = values['reflection-motion'];
   if (projection !== undefined) {
     if (!temporal || denoise !== 'temporal' || !['off','planar','curved'].includes(projection)) {
@@ -606,7 +611,7 @@ async function main() {
     }
     const early = await checkReplay();
     const canCheck = worker.info.capabilities.includes('check-settings');
-    let denoiserWeights, directLightCandidates;
+    let denoiserWeights, directLightCandidates, warmupFrames = 0;
     if (canCheck || command === 'validate') {
       const descriptor = await frame(timeA,indexA);
       await worker.scene(descriptor,cameraRange(descriptor));
@@ -615,12 +620,13 @@ async function main() {
         const {header} = await worker.request('check',{t:command === 'still' ? time : index/fps,frame:index,settings});
         denoiserWeights = header.denoiserWeights ?? undefined;
         directLightCandidates = header.directLightCandidates;
+        warmupFrames = header.warmupFrames ?? 0;
       } else if (settings.render || settings.display || settings.sampleSequence || settings.denoise === 'cleanAuxLarge') {
         throw new Error('Update the native CLI to validate the requested render settings.');
       }
     }
     if (command === 'validate') {
-      emit({event:'validated',module:file,directLightCandidates,pixelSamples:settings.size[0]*settings.size[1]*settings.spp*(last-first+1)});
+      emit({event:'validated',module:file,directLightCandidates,pixelSamples:settings.size[0]*settings.size[1]*settings.spp*(last-first+1+warmupFrames)});
       return;
     }
     const retryGpu = async (nextFrame, operation) => {

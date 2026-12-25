@@ -49,7 +49,7 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     reset() {}, dispose() {}
   };
   const filter = new TemporalDenoiser(engine, {type: 'oidn', model});
-  const temporal = filter.begin(render);
+  const temporal = filter.begin(render, {warmupFrames: 0});
   try {
     async function frame(index: number, expectedGlassDepth = 3, samples = 1) {
       render.maxSamples = samples;

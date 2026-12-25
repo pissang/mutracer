@@ -29,7 +29,9 @@ at the effective samples per pixel. `sampleSequence` defaults to `"frame"` for
 `"temporal"` and `"oidn3Temporal"`, otherwise `"fixed"`. The seed mode defaults
 to `"fixed"` and the base offset to 0. Sample indices must fit in an unsigned 32-bit
 integer. To keep the sampling ranges used by another renderer, match its
-frame index, seed, sample count and offset.
+frame index, seed, sample count and offset. OIDN 3's initial warmup advances
+the frame sample sequence by the configured warmup count. See
+[OIDN 3 Temporal](../guide.md#oidn-3-temporal).
 
 Set `output.display.toneMapping` and `toneMappingExposure` to use the browser
 tone-mapping name and a nonnegative linear exposure multiplier. A multiplier
@@ -63,7 +65,8 @@ model. To use `"cleanAuxLarge"`, put `rt_hdr_calb_cnrm_large.tza`,
 [oidn-weights 2.3.0-1](https://cdn.jsdelivr.net/npm/oidn-weights@2.3.0-1/).
 Large takes more time and GPU memory because it filters the guides first.
 
-For past-only OIDN 3 reconstruction, see [OIDN 3 Temporal](../guide.md#oidn-3-temporal).
+For past-only OIDN 3 reconstruction, including `output.temporal.warmupFrames`, see
+[OIDN 3 Temporal](../guide.md#oidn-3-temporal).
 
 For builtin denoising, set `output.denoise` to `"temporal"`. Use `render` at stride 1.
 The CLI uses the Large weights above when available. Otherwise it uses bundled weights and reports warning `W3`.

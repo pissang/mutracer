@@ -92,7 +92,7 @@ pub use post_process::{
 pub use render::{
     AdaptiveResolution, AlphaBlendStrategy, AovResolution, CancelToken, CausticSettings,
     CommitKind, ConvergeOptions, ConvergeProgress, ConvergeResult, ConvergeStage,
-    DENOISE_OIDN3_TEMPORAL, DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport,
+    DEFAULT_OIDN3_WARMUP_FRAMES, DENOISE_OIDN3_TEMPORAL, DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport,
     DenoiseSchedule, DenoiserOptions, Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions,
     Oidn3Sequence, Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent,
     SamplingPattern, TemporalSequence,

@@ -102,8 +102,34 @@ pub unsafe extern "C" fn mt_render_begin_oidn3_temporal(
     error_out: *mut c_char,
     capacity: usize,
 ) -> i32 {
+    unsafe {
+        mt_render_begin_oidn3_temporal_with_warmup(
+            handle,
+            weights,
+            width,
+            height,
+            DEFAULT_OIDN3_WARMUP_FRAMES,
+            error_out,
+            capacity,
+        )
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_render_begin_oidn3_temporal_with_warmup(
+    handle: u64,
+    weights: *const c_char,
+    width: u32,
+    height: u32,
+    warmup_frames: u32,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
     call(error_out, capacity, || {
-        render_of(handle)?.start_oidn3(unsafe { oidn3_options(weights, width, height)? })
+        render_of(handle)?.start_oidn3(
+            unsafe { oidn3_options(weights, width, height)? },
+            warmup_frames,
+        )
     })
 }
 

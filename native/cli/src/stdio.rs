@@ -688,12 +688,12 @@ impl Session {
                     ));
                 }
                 settings.validate(defaults.map_or(1., |o| o.duration), "/settings")?;
-                settings.offset(frame, "/settings")?;
                 let config = overrides
                     .temporal
                     .or_else(|| defaults.map(|o| o.temporal.clone()))
                     .unwrap_or_default();
                 config.validate("/settings/temporal", defaults.map(|o| o.duration), fps)?;
+                config.check_offset(settings, frame, "/settings")?;
                 if overrides.region.is_none() {
                     config.check_budget(settings, 0, "/settings/temporal")?;
                 }
@@ -889,7 +889,7 @@ impl Session {
                         render_settings::denoiser_identity(settings.denoise, "/settings/denoise")?;
                     return reply(
                         writer,
-                        json!({"type":"ok","id":id,"directLightCandidates":settings.render.direct_light_candidates(),"denoiserWeights":weights,"warnings":request_warnings}),
+                        json!({"type":"ok","id":id,"directLightCandidates":settings.render.direct_light_candidates(),"denoiserWeights":weights,"warmupFrames":config.warmup_count(settings.denoise),"warnings":request_warnings}),
                         None,
                     );
                 }

@@ -66,7 +66,9 @@ export class RealtimeTemporalDenoiser {
     } finally { this.end(); }
   }
 
-  async denoise(render: Render, options: TemporalFrameOptions = {}) {
+  get isOIDN() { return this.options.type === 'oidn'; }
+
+  async denoise(render: Render, options: TemporalFrameOptions = {}, publish = true) {
     this.begin(render);
     try {
       const signal = this.signal(options);
@@ -121,7 +123,7 @@ export class RealtimeTemporalDenoiser {
         throw new Error('Temporal render or device changed during denoising.');
       }
       this.previous = {jitter, frameSequence: metadata.frameSequence, custom, detailFrames: detailPipeline ? historyFrames + 1 : 0};
-      return this.frame = new InteractiveTemporalFrame(render, detailPipeline ? coveredColor : output, metadata.frameSequence, this.index++, resolution.frame);
+      if (publish) return this.frame = new InteractiveTemporalFrame(render, detailPipeline ? coveredColor : output, metadata.frameSequence, this.index++, resolution.frame);
     } catch (error) {
       try { this.clearHistory(); } finally { if (!this.prepared) this.discardPreparation(); }
       throw error;

@@ -362,8 +362,10 @@ mod tests {
             upscale: Oidn3Upscale::Size([64, 48]),
             ..Default::default()
         };
-        control.set_oidn3_temporal(Some(options.clone()), DenoiseSchedule::Converged).unwrap();
-        let mut sequence = options.clone().begin(&render).unwrap();
+        control
+            .set_oidn3_temporal(Some(options.clone()), DenoiseSchedule::Converged)
+            .unwrap();
+        let mut sequence = options.clone().begin_with_warmup(&render, 0).unwrap();
         assert!(options.clone().begin(&render).is_err());
         assert!(sequence.push().is_err());
         assert!(render.converge(ConvergeOptions::new(2)).is_err());
@@ -416,8 +418,41 @@ mod tests {
             assert_eq!([width, height], [64, 48]);
         }
         drop(sequence);
-        let mut next = options.begin(&render).unwrap();
-        render.converge(ConvergeOptions::new(1)).unwrap();
+        drop(control);
+        drop(render);
+        let render = make_render();
+        let control = make_render();
+        assert!(options.clone().begin_with_warmup(&render, 65).is_err());
+        let mut next = options.clone().begin(&render).unwrap();
+        let mut manual = options.begin_with_warmup(&control, 0).unwrap();
+        // Automatic warmup must match a stream of independently sampled inputs at the same camera override.
+        let mut override_camera = camera;
+        override_camera.world_matrix[12] += 0.1;
+        let input = || {
+            let mut options = ConvergeOptions::new(1);
+            options.camera = Some(override_camera);
+            options
+        };
+        render.converge(input()).unwrap();
         assert_eq!(next.push().unwrap(), 0);
+        for i in 0..=crate::api::DEFAULT_OIDN3_WARMUP_FRAMES {
+            control.converge(input()).unwrap();
+            assert_eq!(manual.push().unwrap(), i);
+        }
+        assert!(
+            render.read_pixels(PixelKind::Denoised).unwrap().data
+                == control.read_pixels(PixelKind::Denoised).unwrap().data,
+            "Warmed frame differs from the manual sequence"
+        );
+        assert!(next.push().is_err());
+        render.converge(input()).unwrap();
+        assert_eq!(next.push().unwrap(), 1);
+        control.converge(input()).unwrap();
+        manual.push().unwrap();
+        assert!(
+            render.read_pixels(PixelKind::Denoised).unwrap().data
+                == control.read_pixels(PixelKind::Denoised).unwrap().data,
+            "Next frame differs from the manual sequence"
+        );
     }
 }

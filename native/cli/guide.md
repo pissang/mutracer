@@ -161,6 +161,10 @@ Use `--denoise oidn3-temporal --spp 1` for one output per input.
 Add `--upscale 2` to trace at half resolution on each axis and keep the
 requested output size. The equivalent shot settings are
 `denoise: "oidn3Temporal"`, `spp: 1` and `upscale: 2`.
+The initial pose is rendered eight extra times before the first exported frame.
+Set `output.temporal.warmupFrames` to an integer from 0 through 64 to change
+this cost. Zero disables warmup. With frame sampling, the extra samples
+advance the subsequent sample indices.
 
 Scene edits keep history. Mark hard cuts with `output.temporal.cuts`.
 Use a full-frame pinhole camera. Upscaled surface AOV export is unavailable.

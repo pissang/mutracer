@@ -25,7 +25,11 @@ type PushResult<T extends TemporalDenoiserType> = T extends 'builtin' ? BuiltinT
 
 /** Options fixed for a sequence. Builtin always outputs at the render resolution. */
 export type TemporalSequenceOptions<T extends TemporalDenoiserType = TemporalDenoiserType> =
-  Pick<TemporalFrameOptions, 'signal'> & (T extends 'builtin' ? {upscale?: never} : Pick<TemporalFrameOptions, 'upscale'>);
+  Pick<TemporalFrameOptions, 'signal'> & (T extends 'builtin' ? {upscale?: never} : Pick<TemporalFrameOptions, 'upscale'>) &
+  (T extends 'oidn' ? {
+    /** Extra independently sampled inputs at the initial pose before returning frame zero. Integer 0–64, default 8. */
+    warmupFrames?: number;
+  } : {warmupFrames?: never});
 
 /** WebGPU temporal denoising. Builtin uses a bidirectional window, OIDN and custom produce one output per input. */
 export class TemporalDenoiser<T extends TemporalDenoiserType = 'builtin'> {
@@ -96,12 +100,17 @@ export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserT
     if (filter instanceof BuiltinTemporalDenoiser && options.upscale !== undefined) {
       throw new Error('Builtin temporal denoising does not support upscale.');
     }
+    const oidn = filter instanceof RealtimeTemporalDenoiser && filter.isOIDN;
+    const warmupFrames = options.warmupFrames ?? (oidn ? 8 : 0);
+    if (!Number.isInteger(warmupFrames) || warmupFrames < 0 || warmupFrames > 64 || (!oidn && options.warmupFrames !== undefined)) {
+      throw new RangeError('warmupFrames requires OIDN temporal denoising and an integer from 0 through 64.');
+    }
     options.signal?.throwIfAborted();
     const detach = filter.attach(render);
     try {
       filter.beginSequence();
       options.signal?.throwIfAborted();
-      return new TemporalSequence<T>(filter, render, options, () => {
+      return new TemporalSequence<T>(filter, render, options, warmupFrames, () => {
         if (releaseOwner()) filter.dispose();
         else {
           try { if (filter instanceof BuiltinTemporalDenoiser) filter.discard(); }
@@ -112,7 +121,7 @@ export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserT
   }
 
   private constructor(private readonly implementation: Implementation, private readonly render: Render,
-    options: TemporalFrameOptions, private readonly detach: () => void) {
+    options: TemporalFrameOptions, private readonly warmupFrames: number, private readonly detach: () => void) {
     this.consumed = render._temporalMetadata.frameSequence;
     this.signal = options.signal ? AbortSignal.any([options.signal, this.lifetime.signal]) : this.lifetime.signal;
     const scale = options.upscale;
@@ -127,7 +136,7 @@ export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserT
     return this.implementation instanceof BuiltinTemporalDenoiser ? this.implementation.plan : undefined;
   }
 
-  /** Optional OIDN/custom warmup. Builtin allocates on the first push. */
+  /** Optionally prepare OIDN/custom GPU resources. Builtin allocates on the first push. */
   async prepare() {
     this.check();
     if (this.implementation instanceof RealtimeTemporalDenoiser) {
@@ -141,7 +150,7 @@ export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserT
    * Use each borrowed output before the next scene update, convergence, push, flush or disposal. */
   async push(): Promise<PushResult<T>> {
     this.check();
-    const {frameSequence} = this.render._temporalMetadata;
+    const {frameSequence, camera, samples} = this.render._temporalMetadata;
     if (this.consumed === frameSequence) throw new Error('Temporal push requires a new completed Render.converge() call.');
     this.busy = true;
     try {
@@ -150,9 +159,17 @@ export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserT
       if (filter instanceof BuiltinTemporalDenoiser) {
         await filter.push(this.render);
         this.current = filter.take();
-      } else this.current = await filter.denoise(this.render, this.options);
+      } else {
+        if (!this.current && this.warmupFrames && camera && samples) {
+          for (let i = 0; i < this.warmupFrames; i++) {
+            await filter.denoise(this.render, this.options, false);
+            await this.render.converge({samples, camera, signal: this.signal});
+          }
+        }
+        this.current = await filter.denoise(this.render, this.options);
+      }
       this.signal.throwIfAborted();
-      this.consumed = frameSequence;
+      this.consumed = this.render._temporalMetadata.frameSequence;
       return this.current as PushResult<T>;
     } catch (error) { this.dispose(); throw error; }
     finally { this.settle(); }

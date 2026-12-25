@@ -237,7 +237,7 @@ impl Input {
 
     fn estimate(&self, settings: Settings, frames: u32) -> serde_json::Value {
         let pixels = u64::from(settings.size[0]) * u64::from(settings.size[1]);
-        let workload = pixels * u64::from(settings.spp) * u64::from(frames);
+        let workload = pixels * u64::from(settings.spp) * (u64::from(frames) + u64::from(self.shot.output.temporal.warmup_count(settings.denoise)));
         let complex = self
             .shot
             .objects
@@ -316,7 +316,7 @@ pub struct Renderer {
     pub render: api::Render,
     pub(crate) camera: Option<api::Camera>,
     pub(crate) last_time: Option<f64>,
-    pub(crate) oidn3: Option<api::Oidn3Sequence>,
+    pub(crate) oidn3: Option<crate::temporal::Oidn3Export>,
     pub(crate) tracker: Option<report::Tracker>,
 }
 impl Renderer {
@@ -458,7 +458,7 @@ impl Renderer {
                 .map_err(|e| Error::gpu(e.to_string()))?;
         }
         let mut converge = api::ConvergeOptions::new(settings.spp);
-        converge.sample_sequence_offset = settings.offset(frame, "/output")?;
+        converge.sample_sequence_offset = crate::temporal::oidn3_sample_offset(settings, frame, self.oidn3.as_ref())?;
         converge.on_progress = self.tracker.as_ref().map(|t| t.begin(frame));
         match tiles {
             Some(tiles) => self.render.experimental_converge_tiles(converge, tiles),

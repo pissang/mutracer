@@ -15,6 +15,9 @@ use std::{sync::mpsc, thread, time::Duration};
 pub struct Config {
     pub mode: Option<String>,
     pub cuts: Vec<Cut>,
+    /// OIDN 3 initial warmup; the SDK supplies the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warmup_frames: Option<u32>,
     /// History to trust, 0 through 1. Default 0.5.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
@@ -35,6 +38,21 @@ pub enum Cut {
     Time { time: f64 },
 }
 impl Config {
+    pub fn warmup_count(&self, denoise: Denoise) -> u32 {
+        if denoise == Denoise::Oidn3Temporal {
+            self.warmup_frames
+                .unwrap_or(api::DEFAULT_OIDN3_WARMUP_FRAMES)
+        } else {
+            0
+        }
+    }
+    pub fn check_offset(&self, settings: Settings, frame: u32, pointer: &str) -> Result<()> {
+        let offset = settings.offset(frame, pointer)?;
+        if settings.denoise == Denoise::Oidn3Temporal {
+            reserved_oidn3_offset(offset, self.warmup_count(settings.denoise), pointer)?;
+        }
+        Ok(())
+    }
     fn request(&self) -> api::TemporalRequest {
         api::TemporalRequest {
             strength: self.strength,
@@ -101,6 +119,13 @@ impl Config {
     }
 
     pub fn validate(&self, pointer: &str, duration: Option<f64>, fps: u32) -> Result<()> {
+        if self.warmup_frames.is_some_and(|frames| frames > 64) {
+            return Err(Error::validation(
+                format!("{pointer}/warmupFrames"),
+                "OIDN 3 warmup frames must be 0–64",
+                "Choose an integer from 0 through 64.",
+            ));
+        }
         if self.mode.as_deref().is_some_and(|m| m != "offline") {
             return Err(Error::validation(
                 format!("{pointer}/mode"),
@@ -189,6 +214,56 @@ impl Config {
             .map_err(gpu)?;
         Ok(denoiser)
     }
+}
+
+pub(crate) struct Oidn3Export {
+    sequence: api::Oidn3Sequence,
+    warmup_frames: u32,
+    published: bool,
+}
+
+impl Oidn3Export {
+    pub fn push(&mut self) -> api::Result<u32> {
+        let index = self.sequence.push()?;
+        self.published = true;
+        Ok(index)
+    }
+
+    pub fn reset(&mut self) -> api::Result<()> {
+        self.sequence.reset()
+    }
+}
+
+pub(crate) fn oidn3_sample_offset(
+    settings: Settings,
+    frame: u32,
+    stream: Option<&Oidn3Export>,
+) -> Result<u32> {
+    let offset = settings.offset(frame, "/output")?;
+    let Some(stream) = stream else {
+        return Ok(offset);
+    };
+    let reserved = reserved_oidn3_offset(offset, stream.warmup_frames, "/output")?;
+    Ok(
+        if stream.published && settings.sample_sequence == SampleSequence::Frame {
+            reserved
+        } else {
+            offset
+        },
+    )
+}
+
+fn reserved_oidn3_offset(offset: u32, warmup_frames: u32, pointer: &str) -> Result<u32> {
+    offset
+        .checked_add(warmup_frames)
+        .filter(|&value| value < u32::MAX)
+        .ok_or_else(|| {
+            Error::validation(
+                format!("{pointer}/sampleSequenceOffset"),
+                "OIDN 3 warmup exceeds the sample sequence range",
+                "Reduce the offset or warmupFrames.",
+            )
+        })
 }
 pub fn validate_settings(settings: Settings, pointer: &str) -> Result<()> {
     if settings.denoise == Denoise::Temporal {
@@ -317,6 +392,7 @@ impl crate::run::Renderer {
         if settings.denoise != Denoise::Oidn3Temporal {
             return Ok(());
         }
+        let warmup_frames = config.warmup_count(settings.denoise);
         if self.oidn3.is_none() {
             let options = api::Oidn3TemporalOptions {
                 weights: None,
@@ -326,7 +402,19 @@ impl crate::run::Renderer {
                     api::Oidn3Upscale::Input
                 },
             };
-            self.oidn3 = Some(options.begin(&self.render).map_err(gpu)?);
+            self.oidn3 = Some(Oidn3Export {
+                sequence: options
+                    .begin_with_warmup(&self.render, warmup_frames)
+                    .map_err(gpu)?,
+                warmup_frames,
+                published: false,
+            });
+        } else if self.oidn3.as_ref().unwrap().warmup_frames != warmup_frames {
+            return Err(Error::validation(
+                "/output/temporal/warmupFrames",
+                "An OIDN 3 sequence is active",
+                "Finish the sequence before changing warmupFrames.",
+            ));
         } else if self
             .last_time
             .is_some_and(|previous| config.cuts_at(frame, previous, time))

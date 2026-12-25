@@ -103,10 +103,11 @@ async function verifyMaterialDetail(engine: Engine) {
   engine.camera = camera;
   engine.scene = {meshes: [new Mesh(createPlaneGeometry(2, 2, 'vertical'), material)], lights: [], background: [0, 0, 0, 1]};
   engine.update();
-  let light = 1;
+  let light = 1, calls = 0;
   const model: OIDNTemporalModel = {
     getDevice: () => device, createInstance: () => model, prepareForImage: async () => {},
     async denoise(_inputs, {output}) {
+      calls++;
       const {width, height} = output;
       const values = new Float32Array(width * height * 4).fill(light);
       for (let i = 3; i < values.length; i += 4) values[i] = .5;
@@ -116,11 +117,11 @@ async function verifyMaterialDetail(engine: Engine) {
   };
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model});
   const render = new Render(engine, {width: 64, height: 64});
-  let sequence = temporal.begin(render);
+  let sequence = temporal.begin(render, {warmupFrames: 0});
   try {
     for (const [samples, upscale, brightness] of [[8, 1, 1], [8, 1, .1], [1, 1, 1], [8, 2, 1]]) {
       render.maxSamples = samples;
-      if (upscale !== 1) { sequence.dispose(); sequence = temporal.begin(render, {upscale}); }
+      if (upscale !== 1) { sequence.dispose(); sequence = temporal.begin(render, {upscale, warmupFrames: 0}); }
       light = brightness;
       await render.converge({samples});
       const frame = await sequence.push();
@@ -138,5 +139,18 @@ async function verifyMaterialDetail(engine: Engine) {
         check(min < .99 && max > 1.01 && min > .6 && max < 1.4, 'Expected material contrast under current lighting');
       } else check(min === 1 && max === 1, 'Single samples and upscaling must preserve the model output');
     }
+    sequence.dispose();
+    render.maxSamples = 1;
+    calls = 0;
+    sequence = temporal.begin(render);
+    await render.converge({samples: 1});
+    check((await sequence.push()).index === 0 && calls === 9, 'Default OIDN warmup must publish only frame zero after eight extra inputs');
+    await render.converge({samples: 1});
+    check((await sequence.push()).index === 1 && Number(calls) === 10, 'OIDN warmup must run only on the first push');
+    sequence.dispose();
+    calls = 0;
+    sequence = temporal.begin(render, {warmupFrames: 2});
+    await render.converge({samples: 1});
+    check((await sequence.push()).index === 0 && calls === 3, 'OIDN warmup must honor the requested input count');
   } finally { temporal.dispose(); render.dispose(); }
 }

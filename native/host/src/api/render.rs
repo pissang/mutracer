@@ -8,7 +8,7 @@ use super::engine::{
 use super::interactive_preview;
 mod temporal_backend;
 mod sequence;
-pub use sequence::{Oidn3Sequence, TemporalSequence};
+pub use sequence::{DEFAULT_OIDN3_WARMUP_FRAMES, Oidn3Sequence, TemporalSequence};
 use temporal_backend::interactive_filter;
 use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};

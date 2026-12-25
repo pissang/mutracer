@@ -14,6 +14,10 @@ pub(super) struct Inputs {
     next_index: u32,
     ready: bool,
     timeout: Duration,
+    warmup_frames: u32,
+    camera: Option<Camera>,
+    cancel: Option<CancelToken>,
+    pushing: bool,
 }
 
 impl Inputs {
@@ -42,6 +46,8 @@ impl Inputs {
     pub(super) fn complete(&mut self, options: &ConvergeOptions) {
         self.next_offset = options.sample_sequence_offset.wrapping_add(options.samples);
         self.timeout = Duration::from_millis(options.timeout_ms.max(1));
+        self.camera = options.camera;
+        self.cancel = options.cancel.clone();
         self.ready = true;
     }
 }
@@ -83,7 +89,7 @@ impl Render {
 }
 
 impl Render {
-    fn attach_sequence(&self, mode: Mode, first: u32) -> Result<()> {
+    fn attach_sequence(&self, mode: Mode, first: u32, warmup_frames: u32) -> Result<()> {
         self.with(|state, id| {
             let r = state.renders.get_mut(&id).unwrap();
             if r.busy || r.sequence.is_some() {
@@ -109,12 +115,16 @@ impl Render {
                 next_offset: 0,
                 ready: false,
                 timeout: Duration::ZERO,
+                warmup_frames,
+                camera: None,
+                cancel: None,
+                pushing: false,
             });
             Ok(())
         })
     }
 
-    fn claim_input(&self, builtin: bool) -> Result<u32> {
+    fn claim_input(&self, builtin: bool, publish: bool) -> Result<u32> {
         self.with(|state, id| {
             let r = state.renders.get_mut(&id).unwrap();
             if r.busy || r.samples == 0 || !r.current(state.scene_revision, state.camera_revision) {
@@ -129,9 +139,11 @@ impl Render {
                 .filter(|s| matches!(s.mode, Mode::Builtin { .. }) == builtin && s.ready)
                 .ok_or_else(|| error(Status::InvalidState, "Push requires a fresh convergence"))?;
             let index = input.next_index;
-            input.next_index = index
-                .checked_add(1)
-                .ok_or_else(|| error(Status::InvalidState, "Frame index overflow"))?;
+            if publish {
+                input.next_index = index
+                    .checked_add(1)
+                    .ok_or_else(|| error(Status::InvalidState, "Frame index overflow"))?;
+            }
             input.ready = false;
             Ok(index)
         })
@@ -144,8 +156,18 @@ impl Render {
         });
     }
 
-    pub(in crate::api) fn start_oidn3(&self, options: Oidn3TemporalOptions) -> Result<()> {
-        self.attach_sequence(Mode::Oidn3, 0)?;
+    pub(in crate::api) fn start_oidn3(
+        &self,
+        options: Oidn3TemporalOptions,
+        warmup_frames: u32,
+    ) -> Result<()> {
+        if warmup_frames > 64 {
+            return Err(error(
+                Status::InvalidArgument,
+                "OIDN 3 warmup frames must be 0–64",
+            ));
+        }
+        self.attach_sequence(Mode::Oidn3, 0, warmup_frames)?;
         if let Err(e) = self.set_oidn3_temporal(Some(options), DenoiseSchedule::Converged) {
             self.detach_sequence();
             return Err(e);
@@ -154,11 +176,58 @@ impl Render {
     }
 
     pub(in crate::api) fn push_oidn3(&self) -> Result<u32> {
-        let index = self.claim_input(false)?;
+        let (warmup_frames, camera, cancel, timeout, revisions) = self.with(|state, id| {
+            let revisions = (state.scene_revision, state.camera_revision);
+            let input = state
+                .renders
+                .get_mut(&id)
+                .unwrap()
+                .sequence
+                .as_mut()
+                .filter(|s| matches!(s.mode, Mode::Oidn3) && s.ready && !s.pushing)
+                .ok_or_else(|| error(Status::InvalidState, "Push requires a fresh convergence"))?;
+            input.pushing = true;
+            Ok((
+                if input.next_index == 0 {
+                    input.warmup_frames
+                } else {
+                    0
+                },
+                input.camera,
+                input.cancel.clone(),
+                input.timeout,
+                revisions,
+            ))
+        })?;
+        let result = (|| {
+            for _ in 0..warmup_frames {
+                self.claim_input(false, false)?;
+                self.wait_oidn3_input(revisions)?;
+                let mut options = ConvergeOptions::new(1);
+                options.camera = camera;
+                options.cancel = cancel.clone();
+                options.timeout_ms = timeout.as_millis() as u64;
+                self.converge(options)?;
+            }
+            let index = self.claim_input(false, true)?;
+            self.wait_oidn3_input(revisions)?;
+            Ok(index)
+        })();
+        let _ = self.with(|state, id| {
+            if let Some(input) = state.renders.get_mut(&id).unwrap().sequence.as_mut() {
+                input.pushing = false;
+            }
+            Ok(())
+        });
+        result
+    }
+
+    fn wait_oidn3_input(&self, revisions: (u64, u64)) -> Result<()> {
         let start = Instant::now();
         self.wait_for_filter(|state, id| {
             let r = &state.renders[&id];
             if r.denoise.oidn3.is_none()
+                || (state.scene_revision, state.camera_revision) != revisions
                 || !r.current(state.scene_revision, state.camera_revision)
                 || r.samples != 1
             {
@@ -174,8 +243,7 @@ impl Render {
                 return Err(error(Status::Timeout, "Timed out waiting for OIDN 3"));
             }
             Ok(())
-        })?;
-        Ok(index)
+        })
     }
 
     pub(in crate::api) fn end_oidn3(&self) -> Result<()> {
@@ -184,7 +252,7 @@ impl Render {
             if !r
                 .sequence
                 .as_ref()
-                .is_some_and(|s| matches!(s.mode, Mode::Oidn3))
+                .is_some_and(|s| matches!(s.mode, Mode::Oidn3) && !s.pushing)
             {
                 return Err(error(Status::InvalidState, "No OIDN 3 sequence"));
             }
@@ -205,10 +273,19 @@ pub struct Oidn3Sequence {
     render: Render,
 }
 
+/// Additional OIDN 3 inputs traced at the initial pose before publishing frame zero.
+pub const DEFAULT_OIDN3_WARMUP_FRAMES: u32 = 8;
+
 impl Oidn3TemporalOptions {
-    /// Bind a full-frame pinhole render without another filter. Call before the first one-sample convergence.
+    /// Bind a full-frame pinhole render without another filter. Call before the first one-sample convergence. Uses eight warmup frames.
     pub fn begin(self, render: &Render) -> Result<Oidn3Sequence> {
-        render.start_oidn3(self)?;
+        self.begin_with_warmup(render, DEFAULT_OIDN3_WARMUP_FRAMES)
+    }
+
+    /// Like begin, with 0–64 extra one-sample inputs traced at the initial pose on the first push.
+    /// Zero disables warmup. Warmup advances automatic sample offsets and leaves output indices unchanged.
+    pub fn begin_with_warmup(self, render: &Render, warmup_frames: u32) -> Result<Oidn3Sequence> {
+        render.start_oidn3(self, warmup_frames)?;
         Ok(Oidn3Sequence {
             render: Render::view(render.engine(), render.id()),
         })
@@ -254,7 +331,7 @@ impl TemporalDenoiser {
         if self.options().reflection_motion && !render.settings()?.capture_reflections {
             return Err("Enable capture_reflections for reflection motion before beginning".into());
         }
-        render.attach_sequence(Mode::Builtin { oidn_guides: guide }, first)?;
+        render.attach_sequence(Mode::Builtin { oidn_guides: guide }, first, 0)?;
         Ok(TemporalSequence {
             filter: self,
             render: Render::view(render.engine(), render.id()),
@@ -269,7 +346,7 @@ impl TemporalSequence {
         if self.closed {
             return Err("Temporal sequence has ended".into());
         }
-        let index = self.render.claim_input(true)?;
+        let index = self.render.claim_input(true, true)?;
         self.filter.push(index, &self.render)?;
         Ok(self.filter.drain())
     }

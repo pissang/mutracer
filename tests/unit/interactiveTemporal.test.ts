@@ -152,7 +152,7 @@ it.each([
       if (model.reset.mock.calls.length) cuts.push(frame.index);
     }
     expect(cuts).toEqual(policy.cuts);
-    expect(model.denoise).toHaveBeenCalledTimes(10);
+    expect(model.denoise).toHaveBeenCalledTimes(policy.type === 'oidn' ? 18 : 10);
   } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
 });
 
@@ -344,16 +344,16 @@ it('requires fresh inputs and advances variable sample ranges across cuts and ex
   try {
     const sequence = temporal.begin(render);
     await expect(sequence.push()).rejects.toThrow(/new completed/);
-    for (const [samples, base, expected] of [[2, undefined, 0], [4, undefined, 2], [1, undefined, 6],
-      [3, 20, 20], [2, undefined, 23], [1, 0, 0]] as const) {
+    for (const [samples, base, expected] of [[2, undefined, 0], [4, undefined, 18], [1, undefined, 22],
+      [3, 40, 40], [2, undefined, 43], [1, 0, 0]] as const) {
       await render.converge({samples, sampleSequenceOffset: base});
       expect(render._temporalMetadata.sampleSequenceOffset).toBe(expected);
       await sequence.push();
       await expect(sequence.push()).rejects.toThrow(/new completed/);
-      if (expected === 2) sequence.reset();
+      if (expected === 18) sequence.reset();
     }
     sequence.dispose();
-    const next = temporal.begin(render);
+    const next = temporal.begin(render, {warmupFrames: 0});
     await render.converge({samples: 2});
     expect(render._temporalMetadata.sampleSequenceOffset).toBe(0);
     expect((await next.push()).index).toBe(0);

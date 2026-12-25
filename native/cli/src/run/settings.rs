@@ -38,7 +38,8 @@ impl Settings {
         shot.output
             .temporal
             .check_budget(this, shot.objects.len(), "/output/temporal")?;
-        this.offset(
+        shot.output.temporal.check_offset(
+            this,
             shot::frame_count(shot.output.duration, this.fps)? - 1,
             "/output",
         )?;

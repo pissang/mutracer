@@ -111,7 +111,7 @@ export class TemporalPreview {
     this.apply(config);
     this.cutPending = false;
     this.current = 'preparing';
-    this.sequence = this.temporal.begin(this.render, {upscale: shot.output});
+    this.sequence = this.temporal.begin(this.render, {upscale: shot.output, warmupFrames: 0});
     return this.sequence.prepare().catch((error: unknown) => {
       if (this.shot === shot) {
         this.fail(shot);
