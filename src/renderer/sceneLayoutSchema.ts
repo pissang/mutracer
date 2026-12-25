@@ -1,5 +1,8 @@
 import {MAX_VOLUMES} from '../scene/SceneVolume.js';
 import {makeRayTraceUniform, makeVolumeTraceUniform} from './wgpuSceneUniform.js';
+import {AOV_LAYOUT, AOV_VIEWPORT_GUIDES_BIT, VIEWPORT_AOVS, aovMask} from './aov.js';
+import {viewportGuideRule, viewportRecordVectors} from './guideLayout.js';
+import {PREVIEW_JITTER_BIT} from './previewJitter.js';
 
 type Field = readonly [string, number];
 const field = (name: string, words = 1): Field => [name, words];
@@ -14,6 +17,9 @@ function record(fields: Field[]): Record<string, number> {
 // One source for native wire records, resource identities and shared WebGPU
 // bindings. Descriptor offsets are u32 words; uniform offsets are bytes.
 export const WORD_BYTES = 4;
+export const viewportLayout = {GUIDE_RULE: viewportGuideRule, RECORD_VECTORS: viewportRecordVectors,
+  AOV_MASK: aovMask(VIEWPORT_AOVS) | AOV_VIEWPORT_GUIDES_BIT, CENTER_BYTES: AOV_LAYOUT.centerBytes,
+  PRIMARY_BYTES: AOV_LAYOUT.primaryBytes, JITTER_BIT: PREVIEW_JITTER_BIT};
 export const volumeShapes = {BOX: 0, ELLIPSOID: 1};
 export const protocolVersions = {SCENE: 9, RESOURCE_PACKET: 1, RESOURCE_WRITES: 3,TARGET_PACKET:4, GEOMETRY_KERNELS: 1};
 export function sceneRecords() {

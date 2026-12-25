@@ -31,7 +31,7 @@ import {sameInstanceMembership} from '../../src/renderer/packedMeshInstances.js'
 import {hardwareOpaqueGeometryFlags} from './hwrt-eligibility.js';
 import {ERROR_CODE, VERSION, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
 import {nativePathIntersections} from './path-diagnostics.wgsl.js';
-import {nativeFrameInputHooks} from './frame-inputs.wgsl.js';
+import {nativeFrameFeatures, nativeFrameInputHooks} from './frame-inputs.wgsl.js';
 import type IESProfile from '../../src/scene/IESProfile.js';
 import {computeDisplacementMinmax, computeTrianglesDisplacementRange} from '../../src/renderer/displacementPreparation.js';
 import {releaseNativeScene} from './scene-sync.js';
@@ -291,9 +291,9 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
       configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && !frameInputs && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
     const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
-    const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,frameFeatures,configuration.variants,()=>
-      (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,frameFeatures,true,
-        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks(targetConstants)),state.shader.graphs?.key??'');
+    const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
+      (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,
+        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
     const shader = frameInputs ? frameShader() : variant ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
       constants: targetConstants}) : new Uint8Array(0);
@@ -785,10 +785,10 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
       transparentShadows => nativePathIntersections({...features, transparentShadows}, capacity === 0, true, !!hardware, opaqueClosest), true));
   }
   if (configuration.variants & 16) {
-    shader(RESOURCE.SOFTWARE_FRAME_SHADER, () => wgpuShaderSource(constants, features, true,
-      undefined, false, nativeFrameInputHooks(constants)));
-    shader(RESOURCE.HWRT_FRAME_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, features, true,
-      transparentShadows => nativeIntersections({...features, transparentShadows}, capacity === 0, false, false, !!hardware, opaqueClosest), false, nativeFrameInputHooks(constants)));
+    shader(RESOURCE.SOFTWARE_FRAME_SHADER, () => wgpuShaderSource(constants, nativeFrameFeatures(features), true,
+      undefined, false, nativeFrameInputHooks()));
+    shader(RESOURCE.HWRT_FRAME_SHADER, () => 'enable wgpu_ray_query;\n' + wgpuShaderSource(constants, nativeFrameFeatures(features,true), true,
+      transparentShadows => nativeIntersections({...features, transparentShadows}, capacity === 0, false, false, !!hardware, opaqueClosest), false, nativeFrameInputHooks()));
   }
   // Both AS inputs remain explicitly indexed. Production retains source index
   // lookup; leaf-order regression diagnostics use sequence indices.

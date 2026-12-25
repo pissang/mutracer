@@ -7,7 +7,7 @@ import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation.
 export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false,
-    display?: {access: string; color: string; volumeMode?: VolumeMode}) {
+    display?: {access: string; color: string; volumeMode?: VolumeMode; nativeHardwareIndices?: boolean}) {
   const instanceOffset = (surface: string) => `52u + u32(${surface}.instanceIndex) * 24u`;
   const viewportPaired = viewportGuides === 'paired';
   const pixel = display ? 'pixel' : 'aovAccum[index]';
@@ -77,7 +77,7 @@ fn aovSurface(rayInput: Ray, si: ptr<function, SurfaceInteraction>, material: pt
   }
   return false;
 }
-${viewportGuides ? viewportBackground(display?.volumeMode) : ''}${viewportPaired ? viewportProjection + (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
+${viewportGuides ? viewportBackground(display?.volumeMode) : ''}${viewportPaired ? viewportProjection(display?.nativeHardwareIndices) + (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
 // A narrow lobe can carry a bright highlight even if it reflects little light
 // on average. Keep the narrower of the base and coat lobes that can contribute.
 fn aovDielectricGloss(ray: Ray, si: SurfaceInteraction, material: OpenPbrResolvedMaterial) -> f32 {
@@ -244,8 +244,8 @@ ${reflections ? `  aovCenter[reflectionIndex] = traceReflection(id.xy, size, ray
   var transform = aovMatrix(offset+4u); var projectionTransform=transform;
   var oldWorld=transform*vec4f(si.position,1.0); var projectionPoint=si.position; var oldFace=si.faceNormal;
   if (aovScene[offset+3u] != 0u) {
-    let record=bvhBuffer[u32(si.triangleIndex)];
-    let indices=bitcast<vec3u>(record.xyz);
+${display?.nativeHardwareIndices ? '    let indices=vec3u(mtIndices(si.instanceIndex,si.triangleIndex) - vec3i(bitcast<i32>(instancesBuffer[si.instanceIndex*10].y)));' : `    let record=bvhBuffer[u32(si.triangleIndex)];
+    let indices=bitcast<vec3u>(record.xyz);`}
     let p0=aovSnapshotVertex(aovScene[offset+3u],indices.x);
     let p1=aovSnapshotVertex(aovScene[offset+3u],indices.y);
     let p2=aovSnapshotVertex(aovScene[offset+3u],indices.z);

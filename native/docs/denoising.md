@@ -82,8 +82,9 @@ For automatic preview filtering, use `Render::set_oidn3_temporal` or
 
 Lighting, visibility and scene changes preserve history. Abrupt changes can
 leave trails. Call `sequence.reset()` or `mt_render_reset_temporal_history`
-before a cut. Reconstruction supports 1–3× per axis. Native motion guides
-follow the first surface, which can leave trails in reflections and refractions.
+before a cut. Reconstruction supports 1–3× per axis. OIDN 3 uses the same
+[reflection and transmission guides](../../docs/temporal-denoising.md#oidn-3-temporal-and-manual-preview)
+as WebGPU. Curved reflectors and overlapping reflections can still leave trails.
 
 ## JNLM display filtering
 

@@ -10,6 +10,7 @@ mod glass;
 mod gpu;
 mod history;
 mod producer;
+mod viewport;
 
 pub use glass::*;
 pub use gpu::Guide;
@@ -226,5 +227,7 @@ pub mod validity {
 mod motion_tests;
 #[cfg(test)]
 mod producer_tests;
+#[cfg(test)]
+mod viewport_tests;
 #[cfg(test)]
 mod tests;

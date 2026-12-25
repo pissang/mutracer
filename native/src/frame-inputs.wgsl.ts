@@ -1,7 +1,12 @@
 import {FRAME_INPUT_BINDING, framePixelStruct, GROUP} from './layout.js';
 import type {RayTraceInputHooks} from '../../src/renderer/wgsl/rayTrace.compute.js';
-import {viewportBackground} from '../../src/renderer/wgsl/aovViewportGuides.wgsl.js';
-import {volumeShaderMode} from '../../src/renderer/wgpuShaderSource.js';
+import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
+
+/** The native frame shader uses the same viewport guide walk and AOV capture as WebGPU. */
+export function nativeFrameFeatures(features: WGPUShaderFeatures, hardware = false): WGPUShaderFeatures {
+  return {...features, opaqueReflectionGuides: true, displayAovStorage: true, previewJitter: true,
+    nativeHardwareIndices: hardware};
+}
 
 export const frameCorrespondence = /* wgsl */ `
 struct Correspondence {
@@ -17,8 +22,7 @@ struct Correspondence {
 // Internal diagnostic record. It contains resolved first-surface data rather
 // than reusing OIDN's possibly downstream guides. BaseColor and directional
 // reflectance are distinct fields; optical path branches remain separate.
-export function nativeFrameInputHooks(constants: Record<string, boolean | number>): RayTraceInputHooks {
-  const mode = constants.HAS_VOLUMES ? volumeShaderMode(constants) : undefined;
+export function nativeFrameInputHooks(): RayTraceInputHooks {
   return {
     uniformJitter: true,
     begin: '  mtFrameBegin(idx);\n',
@@ -31,7 +35,6 @@ ${framePixelStruct('MtFramePixel')}
 ${frameCorrespondence}
 @group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.BACKGROUND_MOTION}) var<storage, read_write> mtBackgroundMotion: array<vec4f>;
 @group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.CORRESPONDENCE}) var<uniform> correspondence: Correspondence;
-${viewportBackground(mode)}
 var<private> mtFrameIndex: u32;
 var<private> mtFrameCaptured: bool;
 

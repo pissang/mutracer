@@ -9,7 +9,8 @@ mod pipelines;
 mod resolve;
 use crate::*;
 pub(crate) use metadata::reproject_metadata;
-use pipelines::{create_pipelines, display_source};
+pub(crate) use pipelines::create_pipelines;
+use pipelines::display_source;
 pub(crate) use resolve::read_denoise_aov;
 use wgpu::util::DeviceExt;
 

@@ -342,6 +342,14 @@ pub mod frame_input_binding {
     pub const BACKGROUND_MOTION: usize = 5;
     pub const CORRESPONDENCE: usize = 6;
 }
+pub mod viewport {
+    pub const GUIDE_RULE: usize = 2;
+    pub const RECORD_VECTORS: usize = 2;
+    pub const AOV_MASK: usize = 1073743452;
+    pub const CENTER_BYTES: usize = 32;
+    pub const PRIMARY_BYTES: usize = 32;
+    pub const JITTER_BIT: usize = 2147483648;
+}
 pub mod ray_uniform {
     pub const OUTPUT_SIZE: usize = 0;
     pub const SAMPLE_COUNT: usize = 8;

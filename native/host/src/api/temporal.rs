@@ -47,6 +47,7 @@ impl TemporalFrame {
 }
 pub(crate) struct Request<'a> {
     pub reproject_edits: bool,
+    pub viewport: bool,
     pub context: u64,
     pub size: [u32; 2],
     pub camera: &'a [u8],
@@ -61,6 +62,7 @@ pub(crate) struct State {
     history: frame::GpuFrameHistory,
     pending: Option<frame::FrameSubmission<frame::GpuFrameResources>>,
     producer: Option<frame::FrameProducer>,
+    viewport: bool,
     source: String,
     sequence: u32,
     last: Option<Instant>,
@@ -72,6 +74,7 @@ impl State {
             history: frame::GpuFrameHistory::new(gpu.frame_device, size),
             pending: None,
             producer: None,
+            viewport: false,
             source: String::new(),
             sequence: 0,
             last: None,
@@ -112,12 +115,14 @@ impl State {
             0,
         )?;
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
-        if self.producer.is_none() || self.source != source {
+        if self.producer.is_none() || self.source != source || self.viewport != request.viewport {
             self.producer = Some(frame::FrameProducer::new_snapshot(
                 &snapshot,
                 source.clone(),
+                request.viewport,
             )?);
             self.source = source;
+            self.viewport = request.viewport;
         }
         let camera_values: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(&packet.camera);
         let raw = Camera::from_bytes(request.camera).ok_or("Invalid temporal camera")?;

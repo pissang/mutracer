@@ -33,13 +33,14 @@ impl ProducerScene {
 pub(crate) struct FrameProducer {
     trace: CachedPipeline,
     resolve: wgpu::ComputePipeline,
+    viewport: Option<super::viewport::Capture>,
     device: DeviceKey,
 }
 impl FrameProducer {
     pub fn new(scene: &GpuScene, source: String) -> Result<Self> {
-        Self::new_snapshot(&ProducerScene::snapshot(scene), source)
+        Self::new_snapshot(&ProducerScene::snapshot(scene), source, false)
     }
-    pub fn new_snapshot(scene: &ProducerScene, source: String) -> Result<Self> {
+    pub fn new_snapshot(scene: &ProducerScene, source: String, viewport: bool) -> Result<Self> {
         let mut description = scene.scene.clone();
         use layout::frame_input_binding as binding;
         let correspondence = wgpu::BindGroupLayoutEntry {
@@ -97,9 +98,13 @@ impl FrameProducer {
             return Err(error.to_string().into());
         }
         let (trace, _) = trace?;
+        let viewport = viewport
+            .then(|| super::viewport::Capture::new(&scene.gpu, &trace))
+            .transpose()?;
         Ok(Self {
             trace,
             resolve,
+            viewport,
             device: scene.gpu.frame_device,
         })
     }
@@ -215,6 +220,9 @@ impl FrameProducer {
             0,
         )?;
         let mut trace = trace.to_vec();
+        let viewport = self.viewport.is_some();
+        let flags =
+            u32::from_le_bytes(trace[layout::ray_uniform::SCENE_FEATURE_FLAGS..][..4].try_into()?);
         let mut word =
             |at: usize, value: u32| trace[at..at + 4].copy_from_slice(&value.to_le_bytes());
         use layout::ray_uniform as u;
@@ -236,6 +244,17 @@ impl FrameProducer {
             word(u::SCALE_OFFSET + i * 4, value.to_bits());
         }
         word(u::ADAPTIVE_SAMPLING, 0);
+        if viewport {
+            word(
+                u::REFLECTED_METAL_GUIDES,
+                layout::viewport::GUIDE_RULE as u32,
+            );
+            word(
+                u::SCENE_FEATURE_FLAGS,
+                flags | layout::viewport::JITTER_BIT as u32,
+            );
+            word(u::VARIANCE_MOMENTS, 0);
+        }
         let uniform = |label, data| {
             gpu.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -256,10 +275,15 @@ impl FrameProducer {
                 mapped_at_creation: false,
             })
         };
+        let guide_bytes = if viewport {
+            super::viewport::Capture::output_size(pixels * 16)
+        } else {
+            pixels * 16
+        };
         let outputs = [
             allocate(pixels * 16),
-            allocate(pixels * 16),
-            allocate(pixels * 16),
+            allocate(guide_bytes),
+            allocate(guide_bytes),
             allocate(pixels * 48),
             allocate(pixels * size_of::<FramePixelRecord>() as u64),
         ];
@@ -425,18 +449,33 @@ impl FrameProducer {
             pass.set_bind_group(0, &resolve_group, &[]);
             pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         }
+        let viewport_buffers = self.viewport.as_ref().map_or_else(Vec::new, |viewport| {
+            viewport.encode(
+                gpu,
+                &mut resolve,
+                [&scene.groups[0], &scene.groups[1], &frame_group],
+                &outputs[1],
+                &outputs[2],
+                metadata_words,
+                &metadata,
+                previous.map(|p| &p.metadata),
+                &resources,
+            )
+        });
         resources.gpu_bytes += outputs.iter().map(|b| b.size()).sum::<u64>()
             + camera.size()
             + trace.size()
             + resolve_parameters.size()
             + motion_metadata.size()
             + stable_ids.size()
-            + empty_ids.size();
+            + empty_ids.size()
+            + viewport_buffers.iter().map(|b| b.size()).sum::<u64>();
         resources.producer_buffers.extend([camera, trace]);
         resources.producer_buffers.extend(outputs);
         resources.producer_buffers.push(resolve_parameters);
         resources.producer_buffers.push(motion_metadata);
         resources.producer_buffers.push(empty_ids);
+        resources.producer_buffers.extend(viewport_buffers);
         resources.stable_ids = Some(stable_ids);
         let frame = history.prepare(metadata, geometry, resources)?;
         let dependency = ProducerDependency::Commands {

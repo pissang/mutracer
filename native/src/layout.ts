@@ -342,6 +342,14 @@ export const FRAME_INPUT_BINDING = {
   "BACKGROUND_MOTION": 5,
   "CORRESPONDENCE": 6
 } as const;
+export const VIEWPORT = {
+  "GUIDE_RULE": 2,
+  "RECORD_VECTORS": 2,
+  "AOV_MASK": 1073743452,
+  "CENTER_BYTES": 32,
+  "PRIMARY_BYTES": 32,
+  "JITTER_BIT": 2147483648
+} as const;
 export const RAY_UNIFORM = {
   "OUTPUT_SIZE": 0,
   "SAMPLE_COUNT": 8,

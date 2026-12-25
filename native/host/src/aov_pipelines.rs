@@ -10,7 +10,7 @@ const OUTPUT_BINDINGS: [(u32, wgpu::BufferBindingType); 5] = [
     (9, wgpu::BufferBindingType::Storage { read_only: true }),
 ];
 
-pub(super) fn create_pipelines(
+pub(crate) fn create_pipelines(
     gpu: &GpuDevice,
     layouts: &[wgpu::BindGroupLayout],
     module: &wgpu::ShaderModule,

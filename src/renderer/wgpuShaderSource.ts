@@ -25,6 +25,8 @@ export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
   shareSpectralPrefix?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
+  /** Native ray-query triangle records use global vertex indices. */
+  nativeHardwareIndices?: boolean;
   centerMaterialAov?: boolean;
   radianceOutputs?: boolean;
   hasDisplacement: boolean;

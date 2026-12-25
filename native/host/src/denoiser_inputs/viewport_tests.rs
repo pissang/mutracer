@@ -1,0 +1,209 @@
+use super::producer_tests::{camera_metadata, read_texture, values};
+use super::*;
+use crate::{
+    GpuDevice, GpuScene, RenderOptions, api::Camera, hardware, scene, scene_api, settings,
+};
+
+fn quad() -> scene_api::Geometry {
+    let mut geometry = scene_api::Geometry::new(
+        vec![-20., -20., 0., 20., -20., 0., 20., 20., 0., -20., 20., 0.],
+        vec![0, 1, 2, 0, 2, 3],
+    );
+    geometry.normals = vec![0., 0., 1.].repeat(4).into();
+    geometry
+}
+
+#[test]
+#[ignore = "requires real GPU and hardware ray queries"]
+fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
+    let _lock = crate::abi_test_lock();
+    for backend in [0, 1] {
+        let gpu = GpuDevice::with_backend(backend).unwrap();
+        for mirror in [false, true] {
+            let mut scene_object = scene_api::Scene::new();
+            scene_object
+                .add_light(scene_api::Light::Directional {
+                    color: [1.; 3],
+                    intensity: 2.,
+                    transform: glam::Mat4::IDENTITY,
+                })
+                .unwrap();
+            let mut surface = scene_api::OpenPbrMaterial::default();
+            if mirror {
+                surface.values.metalness = 1.;
+                surface.values.roughness = 0.;
+            } else {
+                surface.values.color = [0.8, 0.2, 0.1];
+                surface.values.roughness = 0.17;
+                surface.values.metalness = 0.48;
+                surface.values.layers.coat_weight = 1.;
+                surface.values.layers.coat_roughness = 0.095;
+            }
+            let surface = scene_object.add_material(surface).unwrap();
+            let plane = scene_object.add_geometry(quad()).unwrap();
+            scene_object
+                .add_mesh(scene_api::Mesh::new(plane, surface))
+                .unwrap();
+            if mirror {
+                let mut receiver = scene_api::OpenPbrMaterial::default();
+                receiver.values.color = [0.1, 0.8, 0.2];
+                receiver.values.layers.specular_weight = 0.;
+                receiver.values.double_sided = true;
+                let receiver = scene_object.add_material(receiver).unwrap();
+                let mut mesh = scene_api::Mesh::new(plane, receiver);
+                mesh.transform = glam::Mat4::from_translation(glam::Vec3::new(0., 0., 4.));
+                scene_object.add_mesh(mesh).unwrap();
+            }
+            let descriptor = scene_object.descriptor().unwrap();
+            let (mut description, mut assets, retained) =
+                scene::prepare_retained(&descriptor, backend == 1).unwrap();
+            if backend == 1 {
+                description.hwrt = Some(
+                    hardware::capture_from_resources(
+                        &mut assets,
+                        description.native_layout.as_ref().unwrap(),
+                    )
+                    .unwrap(),
+                );
+            }
+            let (scene_gpu, _) = GpuScene::new(
+                description,
+                &RenderOptions {
+                    flags: if backend == 1 { 4 } else { 0 },
+                    ..Default::default()
+                },
+                &assets,
+                gpu.clone(),
+            )
+            .unwrap();
+            let snapshot = ProducerScene::snapshot(&scene_gpu);
+            // Odd dimensions exercise the record-copy path without an aligned binding offset.
+            let size = [9, 9];
+            let settings = settings::RenderSettings {
+                bounces: 6,
+                ..Default::default()
+            };
+            let mut camera = Camera::default();
+            camera.world_matrix[14] = 3.;
+            let mut history = GpuFrameHistory::new(gpu.frame_device, size);
+            let mut producer = None;
+            for i in 0..2 {
+                camera.world_matrix[12] = 0.1 * i as f32;
+                let camera_bytes = camera.to_bytes();
+                let packet = retained
+                    .target_with_reflections(
+                        &settings,
+                        size,
+                        0,
+                        0,
+                        backend == 1,
+                        &camera_bytes,
+                        &gpu.loss,
+                        true,
+                        false,
+                        false,
+                        None,
+                        0,
+                    )
+                    .unwrap();
+                let words = retained
+                    .aov_metadata_for(&camera_bytes, size, false, None, Default::default())
+                    .unwrap()
+                    .into_full_words()
+                    .unwrap();
+                let mut metadata = super::tests::metadata();
+                metadata.input_extent = size;
+                metadata.output_extent = size;
+                metadata.camera = camera_metadata(&packet.camera, false);
+                metadata.sample_index = i;
+                // Avoid the diagonal shared edge of the two plane triangles.
+                metadata.jitter_pixels = [0.17 - 0.2 * i as f32, 0.10 + 0.3 * i as f32];
+                if producer.is_none() {
+                    producer = Some(
+                        FrameProducer::new_snapshot(
+                            &snapshot,
+                            packet.shader.clone().unwrap(),
+                            true,
+                        )
+                        .unwrap(),
+                    );
+                }
+                let frame_geometry = GeometrySnapshot {
+                    aov_words: words,
+                    ..Default::default()
+                };
+                let (frame, dependency) = producer
+                    .as_ref()
+                    .unwrap()
+                    .produce_snapshot(
+                        &snapshot,
+                        &mut history,
+                        metadata.clone(),
+                        frame_geometry,
+                        &packet.camera,
+                        &packet.trace,
+                        None,
+                    )
+                    .unwrap();
+                let read = |kind| {
+                    values(&read_texture(
+                        &gpu,
+                        &frame.current.resources.guide(kind).unwrap().texture,
+                    ))
+                };
+                let depth = read(Guide::LinearDepth);
+                let diffuse = read(Guide::DiffuseAlbedo);
+                let specular = read(Guide::SpecularAlbedo);
+                let normal = read(Guide::NormalRoughness);
+                let motion = read(Guide::ViewportMotion);
+                let center = (size[0] * size[1] / 2) as usize;
+                let expected_depth = if mirror { 7. } else { 3. };
+                assert!(
+                    (depth[center] - expected_depth).abs() < 0.02,
+                    "backend={backend}, mirror={mirror}: depth {}",
+                    depth[center]
+                );
+                if mirror {
+                    for (actual, expected) in diffuse[center * 4..center * 4 + 3]
+                        .iter()
+                        .zip([0.08, 0.64, 0.16])
+                    {
+                        assert!(
+                            (actual - expected).abs() < 0.02,
+                            "mirror receiver diffuse {actual}, expected {expected}"
+                        );
+                    }
+                    assert!(
+                        (normal[center * 4 + 2] + 1.).abs() < 0.02,
+                        "mirror receiver normal"
+                    );
+                } else {
+                    assert!(
+                        diffuse[center * 4] > 0.05 && specular[center * 4] > 0.05,
+                        "coated material guide is empty"
+                    );
+                }
+                if i == 1 {
+                    assert!(frame.reset_reasons.is_empty());
+                    let expected_x =
+                        0.1 * metadata.camera.projection[0] * size[0] as f32 * 0.5 / expected_depth;
+                    let actual = &motion[center * 4..center * 4 + 3];
+                    assert!(
+                        (actual[0] - expected_x).abs() < 0.03
+                            && actual[1].abs() < 0.03
+                            && actual[2].abs() < 0.03,
+                        "backend={backend}, mirror={mirror}: expected {expected_x}, motion {actual:?}"
+                    );
+                }
+                history
+                    .evaluate_and_submit(&gpu, dependency, |_| {
+                        Ok(EvaluatedCommands {
+                            native: vec![],
+                            consumer: vec![],
+                        })
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}

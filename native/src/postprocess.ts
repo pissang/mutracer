@@ -233,6 +233,7 @@ ${createCompositeDenoiseDisplayMain('srgb')}
 `;
 
 import frameResolve from './frame-resolve.wgsl.js';
+import frameViewportResolve from './frame-viewport-resolve.wgsl.js';
 import {areaDownsampleShader, easuShader} from '../../src/renderer/wgsl/easu.wgsl.js';
 import {albedoDownsampleShader, easuDetailShader, guidedCoefficientShader, toneLutShader, EASU_DETAIL, TONE_LUT_SIZE} from '../../src/renderer/wgsl/easuDetail.wgsl.js';
 import {specializeMotionIndices} from './shader-variants.js';
@@ -299,7 +300,7 @@ export function postprocessParameters(): Uint8Array {
       sparkleScan: createVetoShader(true),
       idSnapshot: idSnapshot, guideSnapshot: guideSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
     exposure: [exposureShader(true, false), exposureShader(true, true)], bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
-    normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve,
+    normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve, frame_viewport_resolve: frameViewportResolve,
     oidn_composition: [nativeDisplayEffectsShader(false, 'linear'), nativeDisplayEffectsShader(false, 'albedo')],
     region_display: [nativeDisplayEffectsShader(false, 'display', true), nativeDisplayEffectsShader(true, 'display', true)],
     region_composition: [nativeDisplayEffectsShader(false, 'linear', true), nativeDisplayEffectsShader(false, 'albedo', true)],

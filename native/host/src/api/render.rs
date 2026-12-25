@@ -2225,6 +2225,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 temporal
                     .produce(super::temporal::Request {
                         reproject_edits: render.denoise.reproject_edits,
+                        viewport: oidn3,
                         context: render.context,
                         size,
                         camera: &render.aov_camera,
@@ -2411,7 +2412,6 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     render.denoise.worker = Some((render.samples, receive));
     Ok(())
 }
-
 type DenoiseInputs = ([u32; 2], Vec<f32>, Vec<f32>, Vec<f32>);
 fn denoise_inputs(context: u64) -> Result<DenoiseInputs> {
     Ok((
