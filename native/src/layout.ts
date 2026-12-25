@@ -337,6 +337,11 @@ export const FORMAT = {
   "R32_FLOAT": 3,
   "RG32_FLOAT": 4
 } as const;
+export const FRAME_INPUT_BINDING = {
+  "PIXELS": 4,
+  "BACKGROUND_MOTION": 5,
+  "CORRESPONDENCE": 6
+} as const;
 export const RAY_UNIFORM = {
   "OUTPUT_SIZE": 0,
   "SAMPLE_COUNT": 8,

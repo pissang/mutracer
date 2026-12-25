@@ -1,7 +1,7 @@
 struct Params {
     inputSize: vec2u,
     recordVectors: u32,
-    padding: u32,
+    reset: u32,
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var color: texture_2d<f32>;
@@ -29,7 +29,12 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let diffuseValue = textureLoad(diffuse, pixel, 0).rgb;
     let specularValue = textureLoad(specular, pixel, 0).rgb;
     let normalValue = textureLoad(normalRoughness, pixel, 0);
-    let motionValue = textureLoad(motion, pixel, 0).rgb;
+    let linearDepth = textureLoad(depth, pixel, 0).r;
+    var motionValue = textureLoad(motion, pixel, 0).rgb;
+    if (linearDepth <= 0.) {
+        // As on WebGPU, a miss can warp color but cannot validate a depth test.
+        motionValue = vec3f(select(motionValue.xy, vec2f(0.), params.reset != 0u), -3.402823466e38);
+    }
     for (var channel = 0u; channel < 3u; channel++) {
         diffuseOut[index * 3u + channel] = saturate(diffuseValue[channel]);
         specularOut[index * 3u + channel] = saturate(specularValue[channel]);
@@ -37,5 +42,5 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         motionOut[index * 3u + channel] = motionValue[channel];
     }
     roughnessOut[index] = saturate(normalValue.a);
-    depthOut[index] = textureLoad(depth, pixel, 0).r;
+    depthOut[index] = linearDepth;
 }

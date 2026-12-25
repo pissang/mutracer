@@ -111,6 +111,9 @@ return rayTraceUniform;
 }
 export const uniformSizes = {CAMERA_BYTES: 144, LIGHT_BYTES: 0};
 
+// Additional OUTPUT bindings for the native one-sample trace.
+export const frameInputBindings = {PIXELS: 4, BACKGROUND_MOTION: 5, CORRESPONDENCE: 6};
+
 // The primary-surface ABI, shared by the trace hook, resolve shader and Rust.
 export const framePixelFields = [
   ['noisyColor', 'noisy_color', 'vec4f', 'Linear HDR radiance, alpha 1.'],

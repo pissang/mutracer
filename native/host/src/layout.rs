@@ -337,6 +337,11 @@ pub mod format {
     pub const R32_FLOAT: usize = 3;
     pub const RG32_FLOAT: usize = 4;
 }
+pub mod frame_input_binding {
+    pub const PIXELS: usize = 4;
+    pub const BACKGROUND_MOTION: usize = 5;
+    pub const CORRESPONDENCE: usize = 6;
+}
 pub mod ray_uniform {
     pub const OUTPUT_SIZE: usize = 0;
     pub const SAMPLE_COUNT: usize = 8;

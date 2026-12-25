@@ -169,7 +169,7 @@ impl Oidn3TemporalDenoiser {
             size[0],
             size[1],
             (std::mem::size_of::<crate::denoiser_inputs::FramePixelRecord>() / 16) as u32,
-            0,
+            u32::from(reset),
         ]);
         let guides = [
             TemporalGuide::NoisyColor,

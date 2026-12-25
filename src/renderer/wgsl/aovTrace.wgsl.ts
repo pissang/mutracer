@@ -182,7 +182,8 @@ ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y
     if (AOV_PRIMARY && aovViewportEnabled()) {
       // The viewport's unused position on a miss carries previous clip XYW.
       // Keep hit validity and both surface depths zero.
-      aovCenter[primaryIndex].motion = vec4f(previousBackgroundClip(ray, size), 0.0);
+      aovCenter[primaryIndex].motion = vec4f(previousBackgroundClip(ray, size,
+        aovMatrix(20u), aovMatrix(0u), aovVector(36u), aovVector(44u)), 0.0);
     }` : ''} return; }
 ${viewportPaired ? /* wgsl */ `  let pane = si;
   var imagePosition = si.position;

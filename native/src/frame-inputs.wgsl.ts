@@ -1,11 +1,24 @@
-import {framePixelStruct} from './layout.js';
+import {FRAME_INPUT_BINDING, framePixelStruct, GROUP} from './layout.js';
 import type {RayTraceInputHooks} from '../../src/renderer/wgsl/rayTrace.compute.js';
-import {GROUP} from './layout.js';
+import {viewportBackground} from '../../src/renderer/wgsl/aovViewportGuides.wgsl.js';
+import {volumeShaderMode} from '../../src/renderer/wgpuShaderSource.js';
+
+export const frameCorrespondence = /* wgsl */ `
+struct Correspondence {
+    currentViewProjection: mat4x4f,
+    previousViewProjection: mat4x4f,
+    previousEye: vec4f,
+    previousForward: vec4f,
+    previousJitter: vec4f,
+    enabled: vec4u,
+}
+`;
 
 // Internal diagnostic record. It contains resolved first-surface data rather
 // than reusing OIDN's possibly downstream guides. BaseColor and directional
 // reflectance are distinct fields; optical path branches remain separate.
-export function nativeFrameInputHooks(): RayTraceInputHooks {
+export function nativeFrameInputHooks(constants: Record<string, boolean | number>): RayTraceInputHooks {
+  const mode = constants.HAS_VOLUMES ? volumeShaderMode(constants) : undefined;
   return {
     uniformJitter: true,
     begin: '  mtFrameBegin(idx);\n',
@@ -14,7 +27,11 @@ export function nativeFrameInputHooks(): RayTraceInputHooks {
     end: '  mtFramePixels[mtFrameIndex].noisyColor = liAndAlpha;\n  mtFramePixels[mtFrameIndex].rngState = s0;\n  mtFramePixels[mtFrameIndex].rngDimensions = vec4u(hashedCounter, samplingBounce, pixelSampleIndex, rtUniform.sequenceSeed);\n',
     declarations: /* wgsl */ `
 ${framePixelStruct('MtFramePixel')}
-@group(${GROUP.OUTPUT}) @binding(4) var<storage, read_write> mtFramePixels: array<MtFramePixel>;
+@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.PIXELS}) var<storage, read_write> mtFramePixels: array<MtFramePixel>;
+${frameCorrespondence}
+@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.BACKGROUND_MOTION}) var<storage, read_write> mtBackgroundMotion: array<vec4f>;
+@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.CORRESPONDENCE}) var<uniform> correspondence: Correspondence;
+${viewportBackground(mode)}
 var<private> mtFrameIndex: u32;
 var<private> mtFrameCaptured: bool;
 
@@ -27,7 +44,19 @@ fn mtFrameBegin(index: u32) {
 fn mtFrameSurface(si: SurfaceInteraction, material: OpenPbrResolvedMaterial, ray: Ray) {
   if (mtFrameCaptured) { return; }
   mtFrameCaptured = true;
-  if (!si.hit) { return; }
+  if (!si.hit) {
+    if (correspondence.enabled.x == 0u) { return; }
+    let current = correspondence.currentViewProjection;
+    let clip = previousBackgroundClip(ray, vec2u(rtUniform.outputSize), current,
+      correspondence.previousViewProjection, cameraUniform.viewInv[3].xyz, correspondence.previousEye.xyz);
+    if (clip.z > 0.) {
+      // Both matrices are unjittered. Project the same sampled direction in each.
+      let here = current * vec4f(ray.d, 0.);
+      let delta = (clip.xy / clip.z - here.xy / here.w) * vec2f(.5, -.5) * rtUniform.outputSize;
+      mtBackgroundMotion[mtFrameIndex] = vec4f(delta, 0., 0.);
+    }
+    return;
+  }
   var face = si.faceNormal;
   var normal = si.normal;
   var faceCosine = -dot(face, ray.d);

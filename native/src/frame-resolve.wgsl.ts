@@ -1,3 +1,4 @@
+import {frameCorrespondence} from './frame-inputs.wgsl.js';
 import {framePixelStruct} from './layout.js';
 export default `${framePixelStruct('FramePixel')}
 @group(0) @binding(0) var<storage, read> pixels: array<FramePixel>;
@@ -8,14 +9,7 @@ export default `${framePixelStruct('FramePixel')}
 @group(0) @binding(5) var diffuse: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(6) var specular: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(7) var motion: texture_storage_2d<rg32float, write>;
-struct Correspondence {
-    currentViewProjection: mat4x4f,
-    previousViewProjection: mat4x4f,
-    previousEye: vec4f,
-    previousForward: vec4f,
-    previousJitter: vec4f,
-    enabled: vec4u,
-}
+${frameCorrespondence}
 @group(0) @binding(8) var<uniform> correspondence: Correspondence;
 @group(0) @binding(9) var<storage, read> previousPixels: array<FramePixel>;
 @group(0) @binding(10) var<storage,read> stableMetadata: array<u32>;
@@ -79,18 +73,23 @@ fn main(@builtin(global_invocation_id) p: vec3u) {
     let size = textureDimensions(color);
     if (any(p.xy >= size)) { return; }
     // The integrator stores bottom-row-first; all frame textures are top-row-first.
-    let pixel = pixels[p.x + (size.y - 1u - p.y) * size.x];
-    stableIds[p.x+(size.y-1u-p.y)*size.x]=stableIdentity(pixel);
+    let index = p.x + (size.y - 1u - p.y) * size.x;
+    let pixel = pixels[index];
     textureStore(color, vec2i(p.xy), vec4f(pixel.noisyColor.rgb, 1.0));
     textureStore(normal, vec2i(p.xy), pixel.normalRoughness);
     textureStore(depth, vec2i(p.xy), vec4f(pixel.positionDepth.w));
     let correspondenceMotion = cameraMotion(pixel, size);
+    var raw = vec4f(correspondenceMotion.raw, 0.);
     var flags = pixel.identity.w;
     if ((flags & 1u) != 0u) {
         flags |= select(64u, 2u, correspondenceMotion.accepted);
+    } else {
+        // Trace uses this slot for miss motion until we publish the stable identity.
+        raw = bitcast<vec4f>(stableIds[index]);
     }
+    stableIds[index] = stableIdentity(pixel);
     textureStore(motion, vec2i(p.xy), vec4f(select(vec2f(0.0), correspondenceMotion.raw.xy, correspondenceMotion.accepted), 0.0, 0.0));
-    textureStore(viewportMotion, vec2i(p.xy), vec4f(correspondenceMotion.raw, 0.0));
+    textureStore(viewportMotion, vec2i(p.xy), raw);
     textureStore(validity, vec2i(p.xy), vec4u(flags));
     textureStore(diffuse, vec2i(p.xy), pixel.diffuseAlbedo);
     textureStore(specular, vec2i(p.xy), pixel.specularAlbedo);

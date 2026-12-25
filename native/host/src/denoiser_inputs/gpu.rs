@@ -22,6 +22,8 @@ pub enum Guide {
     /// Previous-current unjittered input pixels, x right and y down.
     Motion,
     /// Raw backward XY in input pixels and previous-minus-current linear depth in Z.
+    /// On a miss, XY may track the background or fog. Z stays zero and the
+    /// motion validity bit stays clear.
     ViewportMotion,
     /// Not currently produced; consult capabilities before requesting it.
     SpecularHitDistance,

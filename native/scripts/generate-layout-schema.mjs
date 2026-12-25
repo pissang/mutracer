@@ -13,6 +13,7 @@ const continuation={TARGET_PACKET:5, BOX:64, COMPACT:128, COUNT:256, SURFACE:512
   CAPACITY:queue.continuationCapacity, EDGE:queue.WORKGROUP_SIZE, SURVEY_HEIGHT:queue.surveyLanes / queue.WORKGROUP_SIZE};
 const errors=JSON.parse(readFileSync(resolve(root,'native/schemas/scene-error-schema.json'),'utf8'));
 const groups={ERROR_PACKET:errors.packet,ERROR_CODE:errors.codes,...schema.sceneRecords(), VOLUME_SHAPE:schema.volumeShapes, VERSION:schema.protocolVersions, RESOURCE:schema.resourceIds, SAMPLER:schema.samplerIds, KIND:schema.packetKinds, FORMAT:schema.textureFormats,
+  FRAME_INPUT_BINDING:schema.frameInputBindings,
   RAY_UNIFORM:schema.rayTraceUniformOffsets(), UNIFORM_SIZE:schema.uniformSizes, HWRT_BINDING:schema.hwrtBindings,
   LIGHT_SAMPLING:{ALIAS:4096, TREE:8192}, CONTINUATION:continuation, GROUP:Object.fromEntries(schema.bindGroups.map((g,i)=>[g.name,i]))};
 for(const group of schema.bindGroups)groups[group.name+'_BINDING']=Object.fromEntries(group.bindings.map(b=>[b.name,b.layout.binding]));

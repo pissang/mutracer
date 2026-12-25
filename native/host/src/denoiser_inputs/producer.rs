@@ -41,9 +41,24 @@ impl FrameProducer {
     }
     pub fn new_snapshot(scene: &ProducerScene, source: String) -> Result<Self> {
         let mut description = scene.scene.clone();
+        use layout::frame_input_binding as binding;
+        let correspondence = wgpu::BindGroupLayoutEntry {
+            binding: binding::CORRESPONDENCE as u32,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
         description.bind_groups[layout::group::OUTPUT]
             .layout
-            .push(storage_layout(4, false));
+            .extend([
+                storage_layout(binding::PIXELS as u32, false),
+                storage_layout(binding::BACKGROUND_MOTION as u32, false),
+                correspondence,
+            ]);
         let scope = scene
             .gpu
             .device
@@ -270,24 +285,6 @@ impl FrameProducer {
                 &scene.buffers[&layout::resource::LIGHT_UNIFORM],
             ],
         );
-        let output_group = bind_buffers(layout::group::OUTPUT, &outputs.iter().collect::<Vec<_>>());
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.trace.pipeline);
-            for (i, group) in [
-                &scene.groups[0],
-                &scene.groups[1],
-                &frame_group,
-                &output_group,
-            ]
-            .iter()
-            .enumerate()
-            {
-                pass.set_bind_group(i as u32, *group, &[]);
-            }
-            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-        }
         let stable = !geometry.aov_words.is_empty();
         let previous = history.previous_snapshot().filter(|previous| {
             previous.metadata.camera.same_projection(&metadata.camera)
@@ -348,6 +345,28 @@ impl FrameProducer {
             0,
         ]));
         let resolve_parameters = uniform("Frame correspondence parameters", &resolve_parameters);
+        // The trace writes background motion into the fresh, zeroed ID buffer.
+        // Resolve consumes it before publishing the stable IDs in the same slots.
+        let mut trace_outputs: Vec<_> = outputs.iter().collect();
+        trace_outputs.extend([&stable_ids, &resolve_parameters]);
+        let output_group = bind_buffers(layout::group::OUTPUT, &trace_outputs);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.trace.pipeline);
+            for (i, group) in [
+                &scene.groups[0],
+                &scene.groups[1],
+                &frame_group,
+                &output_group,
+            ]
+            .iter()
+            .enumerate()
+            {
+                pass.set_bind_group(i as u32, *group, &[]);
+            }
+            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        }
         let previous_pixels = previous.map_or(&outputs[4], |p| &p.resources.producer_buffers[6]);
         let mut resolve_entries = vec![wgpu::BindGroupEntry {
             binding: 0,
@@ -391,7 +410,8 @@ impl FrameProducer {
         resolve_entries.push(wgpu::BindGroupEntry {
             binding: 13,
             resource: wgpu::BindingResource::TextureView(
-                &resources.guide(Guide::ViewportMotion).unwrap().view),
+                &resources.guide(Guide::ViewportMotion).unwrap().view,
+            ),
         });
         let resolve_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
