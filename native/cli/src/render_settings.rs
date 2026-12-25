@@ -190,6 +190,13 @@ pub enum SampleSequence {
 }
 
 impl SampleSequence {
+    pub fn resolve(value: Option<Self>, denoise: Denoise) -> Self {
+        value.unwrap_or(match denoise {
+            Denoise::Temporal | Denoise::Oidn3Temporal => Self::Frame,
+            _ => Self::Fixed,
+        })
+    }
+
     pub fn offset(self, base: u32, spp: u32, frame: u32, pointer: &str) -> Result<u32> {
         let offset = match self {
             Self::Fixed => Some(base),

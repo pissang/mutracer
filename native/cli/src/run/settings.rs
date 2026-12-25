@@ -15,6 +15,7 @@ impl Settings {
         };
         let mut render = output.render;
         render.bounces = overrides.bounces.or(render.bounces);
+        let denoise = overrides.denoise.unwrap_or(defaults.2);
         let this = Self {
             size: overrides.size.unwrap_or(defaults.0),
             spp: overrides.spp.unwrap_or(defaults.1),
@@ -24,10 +25,10 @@ impl Settings {
             seed: overrides.seed.unwrap_or(output.seed),
             seed_value: output.seed_value,
             sample_sequence_offset: output.sample_sequence_offset,
-            sample_sequence: overrides.sample_sequence.unwrap_or(output.sample_sequence),
+            sample_sequence: SampleSequence::resolve(overrides.sample_sequence.or(output.sample_sequence), denoise),
             sequence_stride: None,
             render,
-            denoise: overrides.denoise.unwrap_or(defaults.2),
+            denoise,
             format: overrides.format,
             aovs: overrides.aovs,
             tracer: overrides.tracer.unwrap_or(output.tracer),

@@ -20,18 +20,15 @@ vi.mock('@meimu/mutracer/temporal', () => ({
     latency = 2;
     plan = plan;
     constructor(_: unknown, options: unknown) { calls.init(options); }
-    async *denoiseFrames(_: unknown, options: {frameCount: number; signal: AbortSignal; renderFrame(index: number, signal: AbortSignal): Promise<void>}) {
-      let next = 0;
-      try {
-        for (let i = 0; i < options.frameCount; i++) {
-          options.signal.throwIfAborted();
-          await options.renderFrame(i, options.signal);
-          if (i >= this.latency) yield {index: next++};
-        }
-        while (next < options.frameCount) yield {index: next++};
-      } finally { calls.detach(); }
+    begin() {
+      let next = 0, count = 0;
+      return {
+        latency: this.latency, plan,
+        push: async () => count++ >= this.latency ? {index: next++} : undefined,
+        async *flush() { while (next < count) yield {index: next++}; }
+      };
     }
-    dispose = calls.dispose;
+    dispose() { calls.detach(); calls.dispose(); }
   }
 }));
 
@@ -51,11 +48,11 @@ function shot(cancel = false) {
   return {zip, converge, filtering, encoded, firstOutput};
 }
 
-it('uses separate sample sequences and appends the delayed tail in order', async () => {
+it('lets the sequence assign sample ranges and appends the delayed tail in order', async () => {
   const {zip, converge, filtering, encoded, firstOutput} = shot();
   const frames = unzipSync(new Uint8Array(await (await zip).arrayBuffer()));
   expect(Object.values(frames).map(bytes => new TextDecoder().decode(bytes))).toEqual(['0','1','2','3']);
-  expect(converge.mock.calls.map(([c]) => c.sampleSequenceOffset)).toEqual([0,5,10,15]);
+  expect(converge.mock.calls.map(([c]) => c.sampleSequenceOffset)).toEqual(Array(4).fill(undefined));
   expect(firstOutput).toHaveBeenCalledWith(3, plan);
   expect(filtering.mock.calls.flat()).toEqual([0,1,2,3]);
   expect(encoded.mock.calls.flat()).toEqual([1,2,3,4]);

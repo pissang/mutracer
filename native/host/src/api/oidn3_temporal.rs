@@ -354,19 +354,19 @@ mod tests {
             )
             .unwrap();
             render
-                .set_oidn3_temporal(
-                    Some(Oidn3TemporalOptions {
-                        upscale: Oidn3Upscale::Size([64, 48]),
-                        ..Default::default()
-                    }),
-                    DenoiseSchedule::Converged,
-                )
-                .unwrap();
-            render
         };
-        // Trace the same sequence with a second model reset on every frame.
+        // Compare explicit pushes to scheduled filtering with an explicit cut every frame.
         let render = make_render();
         let control = make_render();
+        let options = Oidn3TemporalOptions {
+            upscale: Oidn3Upscale::Size([64, 48]),
+            ..Default::default()
+        };
+        control.set_oidn3_temporal(Some(options.clone()), DenoiseSchedule::Converged).unwrap();
+        let mut sequence = options.clone().begin(&render).unwrap();
+        assert!(options.clone().begin(&render).is_err());
+        assert!(sequence.push().is_err());
+        assert!(render.converge(ConvergeOptions::new(2)).is_err());
         for i in 0..6 {
             match i {
                 1 => scene.set_mesh_visible(foreground, false).unwrap(),
@@ -378,7 +378,7 @@ mod tests {
                     );
                 }
                 4 => camera.fov += 0.5,
-                5 => render.reset_temporal_history().unwrap(),
+                5 => sequence.reset().unwrap(),
                 _ => {}
             }
             engine.set_scene_object(&scene).unwrap();
@@ -387,13 +387,17 @@ mod tests {
             engine.set_camera(Some(camera)).unwrap();
             engine.update().unwrap();
             render.converge(ConvergeOptions::new(1)).unwrap();
+            assert_eq!(sequence.push().unwrap(), i);
+            assert!(sequence.push().is_err());
             let report = render.denoise_report().expect("native OIDN 3 report");
             assert_eq!(report.backend, "oidn3-temporal");
             assert!(report.error.is_none(), "{:?}", report.error);
             let raw = render.read_pixels(PixelKind::Hdr).unwrap();
             assert_eq!([raw.width, raw.height], [32, 24]);
             let reconstructed = render.read_pixels(PixelKind::Denoised).unwrap();
-            control.converge(ConvergeOptions::new(1)).unwrap();
+            let mut input = ConvergeOptions::new(1);
+            input.sample_sequence_offset = i;
+            control.converge(input).unwrap();
             let cold = control.read_pixels(PixelKind::Denoised).unwrap();
             assert_eq!(
                 reconstructed.data == cold.data,
@@ -411,5 +415,9 @@ mod tests {
             let (width, height, _) = engine.display().read_rgba8(&render).unwrap();
             assert_eq!([width, height], [64, 48]);
         }
+        drop(sequence);
+        let mut next = options.begin(&render).unwrap();
+        render.converge(ConvergeOptions::new(1)).unwrap();
+        assert_eq!(next.push().unwrap(), 0);
     }
 }

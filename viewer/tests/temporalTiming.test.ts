@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { Render } from '@meimu/mutracer';
-import { TemporalDenoiser } from '@meimu/mutracer/temporal';
+import { TemporalSequence } from '@meimu/mutracer/temporal';
 import { renderFixture } from '../../tests/helpers/renderPipeline';
 
 vi.hoisted(() => {
@@ -23,7 +23,7 @@ it.each([true, false])('keeps GPU frame timing only while temporal preview can r
   const temporal = new TemporalPreview(engine);
   const config: TemporalPreviewConfig = {resolutionScale: .5, outputScale: 1, samples: 1, bounces: 2, samplingPattern: 'sobol',
     clamping: 0, caustics: undefined};
-  const prepare = vi.spyOn(TemporalDenoiser.prototype, 'prepare');
+  const prepare = vi.spyOn(TemporalSequence.prototype, 'prepare');
   if (failed) prepare.mockRejectedValueOnce(new Error('GPU validation failed'));
   else prepare.mockResolvedValue(undefined);
   const viewer = Object.assign(Object.create(WebEngine.prototype), {

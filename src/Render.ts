@@ -276,7 +276,7 @@ export default class Render {
   private _filterPending?: Promise<void>;
   private _temporalAovs?: readonly AovKind[];
   private _lastPreviewJitter?: PreviewJitter;
-  private _temporalOptions?: {reflectionMotion?: boolean; oidn?: boolean; jitter?: boolean; viewportGuides?: boolean};
+  private _temporalOptions?: {reflectionMotion?: boolean; oidn?: boolean; jitter?: boolean; viewportGuides?: boolean; nextOffset?: number};
   private _lastConvergeCamera?: Camera;
   private _lastSequenceOffset?: number;
   private _lastSampleTiles?: OfflineSampleTiles;
@@ -366,7 +366,7 @@ export default class Render {
     if (this._busy || !this._lastConvergeCamera || frameSequence !== this._temporalFrameSequence) {
       throw new Error('Temporal push requires a completed converge call for the current accumulation.');
     }
-    if (!this.converged || !this._target?.captureTemporalInput) throw new Error('Temporal push requires a converged WebGPU render.');
+    if (!this.samples || !this._target?.captureTemporalInput) throw new Error('Temporal push requires a converged WebGPU render.');
     this._target.activate();
     this._engine.display._configure(this);
     // Direct record capture uses the color and guides resolved by the final trace.
@@ -394,12 +394,11 @@ export default class Render {
   _attachTemporal(aovs: readonly AovKind[], options: NonNullable<Render['_temporalOptions']> = {}) {
     if (this._temporalAovs) throw new Error('This render is already attached to a temporal denoiser.');
     const request = this._temporalAovs = Object.freeze([...aovs]);
-    this._temporalOptions = options;
+    this._temporalOptions = {...options};
     this.restart();
     return () => {
       if (this._temporalAovs !== request) return;
-      this._temporalAovs = undefined;
-      this._temporalOptions = undefined;
+      this._temporalAovs = this._temporalOptions = undefined;
       if (!this._disposed) this.restart();
     };
   }
@@ -919,7 +918,7 @@ export default class Render {
     return this._converge(options, {...tiles, targets: tiles.targets.slice()});
   }
   /** @internal Submits temporal preview samples for capture on the same WebGPU queue. */
-  async _submitTemporalSamples(samples: number, sampleSequenceOffset: number) {
+  async _submitTemporalSamples(samples: number, sampleSequenceOffset?: number) {
     if (this._engine.backend !== 'webgpu' || !this._temporalAovs || this._denoiserOptions) {
       throw new Error('Temporal sample submission requires an attached WebGPU render without a spatial filter.');
     }
@@ -937,7 +936,7 @@ export default class Render {
     const samples = Math.max(1, Math.round(options.samples));
     if (!Number.isFinite(samples)) throw new Error('samples must be finite and positive.');
     const batchLimit = Math.max(1, Math.round(options.samplesPerBatch ?? 8));
-    const sequenceOffset = Math.max(0, Math.round(options.sampleSequenceOffset ?? 0));
+    const temporal = this._temporalOptions, sequenceOffset = Math.max(0, Math.round(options.sampleSequenceOffset ?? temporal?.nextOffset ?? 0));
     const timeout = Math.max(1, options.timeoutMs ?? 600000);
     const check = () => {
       if (this._disposed) throw new Error('Render is disposed.');
@@ -1028,6 +1027,7 @@ export default class Render {
       }
       this._lastConvergeCamera = camera;
       this._lastSequenceOffset = sequenceOffset;
+      if (temporal) temporal.nextOffset = sequenceOffset + result.samples + (fixed ? 0 : result.pilotSamples);
       this._lastPreviewJitter = jitter;
       this._lastSampleTiles = sampleTiles;
       this._temporalFrameSequence++;

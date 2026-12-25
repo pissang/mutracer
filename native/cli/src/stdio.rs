@@ -195,7 +195,7 @@ struct Session {
 }
 
 struct Stream {
-    filter: mutracer_native::api::TemporalDenoiser,
+    filter: mutracer_native::api::TemporalSequence,
     config: crate::temporal::Config,
     region: Option<mutracer_native::api::RenderRegion>,
     settings: Settings,
@@ -267,7 +267,7 @@ fn supplement_frame(
             base_max,
             targets,
             supplement.compact,
-            &stream.filter,
+            stream.filter.experimental_sampling(),
         )?;
     }
     let trace_ms = traced.elapsed().as_secs_f64() * 1000.;
@@ -356,6 +356,10 @@ impl Session {
                 )
             }
             Request::Cut { id } => {
+                if let Some(sequence) = self.renderer.as_mut().and_then(|(_, r)| r.oidn3.as_mut()) {
+                    sequence.reset().map_err(crate::temporal::gpu)?;
+                    return reply(writer, json!({"type":"ok","id":id}), None);
+                }
                 let stream = self
                     .temporal
                     .as_mut()
@@ -363,7 +367,7 @@ impl Session {
                 if stream.flushing {
                     return Err(invalid("/type", "Finish flushing the current stream"));
                 }
-                stream.filter.cut();
+                stream.filter.reset();
                 reply(writer, json!({"type":"ok","id":id}), None)
             }
             Request::Camera { id, bytes } => {
@@ -378,18 +382,12 @@ impl Session {
                 reply(writer, json!({"type":"ok","id":id}), None)
             }
             Request::Flush { id } => {
+                if let Some((_, renderer)) = self.renderer.as_mut() {
+                    renderer.oidn3 = None;
+                    renderer.last_time = None;
+                }
                 let Some(stream) = self.temporal.as_mut() else {
-                    return temporal_reply(
-                        writer,
-                        id,
-                        None,
-                        Format::Png,
-                        true,
-                        0,
-                        None,
-                        None,
-                        None,
-                    );
+                    return temporal_reply(writer, id, None, Format::Png, true, 0, None, None, None);
                 };
                 stream.flushing = true;
                 let latency = stream.filter.latency();
@@ -412,7 +410,7 @@ impl Session {
                 reply(
                     writer,
                     json!({"type":"ok","id":id,"protocol":1,"shotVersion":1,"descriptorVersions":[SCENE_ABI],
-                    "capabilities":["shot-json","descriptor-v9","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","descriptor-camera","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
+                    "capabilities":["shot-json","descriptor-v9","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","oidn3-temporal","descriptor-camera","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
                     "maxHeaderBytes":MAX_HEADER,"maxPayloadBytes":MAX_PAYLOAD,"build":env!("MUTRACER_CLI_BUILD_ID")}),
                     None,
                 )
@@ -492,7 +490,9 @@ impl Session {
                         ));
                     }
                     // Avoid carrying a shot camera override into a descriptor.
-                    self.renderer = None;
+                    if !self.renderer.as_ref().is_some_and(|(_, r)| r.oidn3.is_some()) {
+                        self.renderer = None;
+                    }
                 }
                 self.scene = Some(scene);
                 self.camera = None;
@@ -643,6 +643,7 @@ impl Session {
                 if !t.is_finite() || t < 0. || defaults.is_some_and(|out| t > out.duration) {
                     return Err(invalid("/t", "Time is outside the shot"));
                 }
+                let denoise = overrides.denoise.or_else(|| defaults.map(|o| o.denoise)).unwrap_or_default();
                 let settings = Settings {
                     size: overrides
                         .size
@@ -651,9 +652,7 @@ impl Session {
                         .spp
                         .unwrap_or_else(|| defaults.map_or(32, |o| o.spp)),
                     upscale: overrides.upscale.or_else(|| defaults.and_then(|o| o.upscale)),
-                    denoise: overrides
-                        .denoise
-                        .unwrap_or_else(|| defaults.map_or(Denoise::Oidn, |o| o.denoise)),
+                    denoise,
                     seed: overrides
                         .seed
                         .unwrap_or_else(|| defaults.map_or(Seed::Fixed, |o| o.seed)),
@@ -663,9 +662,10 @@ impl Session {
                     sample_sequence_offset: overrides
                         .sample_sequence_offset
                         .unwrap_or_else(|| defaults.map_or(0, |o| o.sample_sequence_offset)),
-                    sample_sequence: overrides.sample_sequence.unwrap_or_else(|| {
-                        defaults.map_or(SampleSequence::Fixed, |o| o.sample_sequence)
-                    }),
+                    sample_sequence: SampleSequence::resolve(
+                        overrides.sample_sequence.or_else(|| defaults.and_then(|o| o.sample_sequence)),
+                        denoise,
+                    ),
                     sequence_stride: overrides.experimental_sequence_stride,
                     render: overrides.render.unwrap_or_else(|| {
                         defaults.map_or_else(RenderOptions::default, |o| o.render)
@@ -923,6 +923,7 @@ impl Session {
                         renderer.prepare_shot(input, settings, t, display)?
                     }
                     Scene::Descriptor(bytes) => {
+                        renderer.camera = None;
                         renderer
                             .engine
                             .set_scene_shared(bytes.clone())
@@ -959,6 +960,7 @@ impl Session {
                 let prepare_ms = prepare_started.elapsed().as_secs_f64() * 1000.;
                 let mut supplement_report = None;
                 let mut plan = None;
+                let mut ready = None;
                 let image = if settings.denoise == Denoise::Temporal {
                     let base_started = Instant::now();
                     if self.temporal.is_none() {
@@ -973,7 +975,7 @@ impl Session {
                             filter.experimental_supplement_sparse(s.sparse);
                         }
                         self.temporal = Some(Stream {
-                            filter,
+                            filter: filter.begin_at(&renderer.render, frame).map_err(crate::temporal::gpu)?,
                             config: config.clone(),
                             region,
                             settings,
@@ -990,22 +992,17 @@ impl Session {
                     match (supplement, &need_map) {
                         (Some(s), Some(map)) if s.mode == SupplementMode::History => {
                             let counts = map.iter().map(|&n| settings.spp + u32::from(n)).collect();
-                            renderer.converge_pixels(settings, frame, counts, &stream.filter)?;
+                            renderer.converge_pixels(settings, frame, counts, stream.filter.experimental_sampling())?;
                         }
-                        _ => renderer.converge_with_tiles(
-                            settings,
-                            frame,
-                            tiles,
-                            Some(&stream.filter),
-                        )?,
+                        _ => renderer.converge_with_tiles(settings, frame, tiles)?,
                     }
                     if config.cuts_at(frame, stream.last_time, t) {
-                        stream.filter.cut();
+                        stream.filter.reset();
                     }
                     let base_ms = base_started.elapsed().as_secs_f64() * 1000.;
                     let push_started = Instant::now();
                     let first = stream.filter.plan().is_none();
-                    crate::temporal::push(&mut stream.filter, frame, &renderer.render)?;
+                    ready = crate::temporal::push(&mut stream.filter)?;
                     if first {
                         plan = Some(config.device_plan(&stream.filter, &renderer.render));
                     }
@@ -1033,6 +1030,7 @@ impl Session {
                     stream.last_time = t;
                     None
                 } else {
+                    renderer.prepare_oidn3(settings, &config, frame, t)?;
                     Some(renderer.timed_capture(settings, frame, prepare_ms)?)
                 };
                 if let Some(traversal) =
@@ -1056,7 +1054,7 @@ impl Session {
                     return temporal_reply(
                         writer,
                         id,
-                        stream.filter.drain(),
+                        ready,
                         settings.format,
                         false,
                         stream.filter.latency(),

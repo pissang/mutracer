@@ -155,12 +155,12 @@ Import `Worker` from `@meimu/mutracer-cli` in Node or `Session` from
 yields objects with `frame` and `bytes`. Python yields `(index, bytes)` pairs.
 Both iterators flush the final frames when the input ends.
 
-## OIDN 3 Temporal preview sequences
+## OIDN 3 Temporal
 
-Use `--denoise oidn3-temporal --spp 1 --upscale 2` for past-only OIDN 3
-reconstruction. The requested `--size` remains the output resolution; tracing
-uses a smaller input when the scale exceeds 1. The equivalent shot output
-settings are `denoise: "oidn3Temporal"`, `spp: 1` and `upscale: 2`.
-The model is bundled. Frames in a sequence share history and known cuts reset it.
-Reconstruction requires a full-frame pinhole camera. Upscaled public surface
-AOV exports are currently unavailable.
+Use `--denoise oidn3-temporal --spp 1` for one output per input.
+Add `--upscale 2` to trace at half resolution on each axis and keep the
+requested output size. The equivalent shot settings are
+`denoise: "oidn3Temporal"`, `spp: 1` and `upscale: 2`.
+
+Scene edits keep history. Mark hard cuts with `output.temporal.cuts`.
+Use a full-frame pinhole camera. Upscaled surface AOV export is unavailable.

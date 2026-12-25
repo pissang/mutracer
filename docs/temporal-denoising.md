@@ -10,11 +10,10 @@
 
 ## Render an animation
 
-All implementations use `denoiseFrames()`. Supply a frame count and a callback
-that poses the scene, commits the inputs, and awaits `Render.converge()` for
-each index. The iterator attaches the render, yields frames in order and
-finishes the builtin tail automatically. Builtin output may trail input by
-`temporal.latency` frames; OIDN and custom emit one output per input.
+Start with `const sequence = temporal.begin(render)`. After each `converge()`, call
+`await sequence.push()` once. OIDN and custom return a frame immediately.
+Builtin can return `undefined` while waiting for future inputs. Iterate
+`sequence.flush()` to save the remaining frames.
 
 ```ts
 import { Render } from '@meimu/mutracer';
@@ -26,18 +25,22 @@ let outputIndex = 0;
 
 async function renderShot(shot: Shot) {
   const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
+  const sequence = temporal.begin(render);
   try {
-    for await (const frame of temporal.denoiseFrames(render, {
-      frameCount: shot.frameCount,
-      async renderFrame(i, signal) {
-        shot.pose(i);
-        engine.update();
-        await render.converge({ samples: SAMPLES, sampleSequenceOffset: i * SAMPLES, signal });
-      }
-    })) {
+    for (let i = 0; i < shot.frameCount; i++) {
+      shot.pose(i);
+      engine.update();
+      await render.converge({ samples: SAMPLES });
+      const frame = await sequence.push();
+      if (frame) await writeFrame(outputIndex++, await engine.display.toBlob(frame));
+    }
+    for await (const frame of sequence.flush()) {
       await writeFrame(outputIndex++, await engine.display.toBlob(frame));
     }
-  } finally { render.dispose(); }
+  } finally {
+    sequence.dispose();
+    render.dispose();
+  }
 }
 
 try {
@@ -45,20 +48,15 @@ try {
 } finally { temporal.dispose(); }
 ```
 
-Each iterator starts at frame index zero. The result is borrowed until the
-iterator advances or closes. Await export or readback within the loop. Use
-`engine.display.present(frame)` to preview the output.
-
-- Use a distinct `sampleSequenceOffset` per input frame to average independent
-  noise. Set `Render.maxSamples` to the per-frame sample target.
-- To cut between shots within one iterator, call `temporal.reset()` in the
-  frame callback before converging the first frame of the new shot. Builtin
-  retains pending frames and excludes history across the cut.
-- An optional `signal` on `denoiseFrames()` cancels capture and tail work at safe
-  checkpoints. The callback receives a signal which also responds to disposal.
-  Pass it into convergence. An early break, failure or cancellation releases
-  unconsumed frames and detaches the render. Await the iterator's closure before
-  starting another sequence on the same denoiser.
+- Each sequence starts at frame zero and advances the sample offset automatically.
+  Set `sampleSequenceOffset` on `converge()` to choose a different range.
+- Finish displaying, reading or exporting each borrowed frame before the next
+  update, convergence or iterator step.
+- Call `sequence.reset()` before a cut. Indices continue and pending builtin
+  frames still arrive in order.
+- A render and denoiser can each have one active sequence. Flushing closes it.
+  `sequence.dispose()` discards pending frames. To cancel both rendering and
+  filtering, pass the same `signal` to `begin()` and `converge()`.
 
 ## OIDN 3 Temporal and manual preview
 
@@ -78,15 +76,12 @@ const temporal = new TemporalDenoiser(engine, {
 });
 
 try {
-  for await (const frame of temporal.denoiseFrames(render, {
-    frameCount,
-    upscale: { width: 640, height: 384 },
-    async renderFrame(i, signal) {
-      pose(i);
-      engine.update();
-      await render.converge({ samples: 1, sampleSequenceOffset: i, signal });
-    }
-  })) {
+  const sequence = temporal.begin(render, { upscale: { width: 640, height: 384 } });
+  for (let i = 0; i < frameCount; i++) {
+    pose(i);
+    engine.update();
+    await render.converge({ samples: 1 });
+    const frame = await sequence.push();
     engine.display.present(frame);
     await writeFrame(frame.index, await engine.display.toBlob(frame));
   }
@@ -96,38 +91,21 @@ try {
 }
 ```
 
-For an interactive loop with OIDN or custom, call `attach(render)` once, optionally
-`await prepare(render, {upscale})` to warm up, then call `await render.converge(...)`
-and `await temporal.denoise(render, {upscale})` for each frame. The attached render
-must be full-frame, use the same engine and have no spatial denoiser of its own.
-Use the returned detach function when the loop ends.
+Use a full-frame render without a spatial denoiser. For preview, optionally
+call `await sequence.prepare()` before the first frame. Set `upscale` on
+`begin()` to a factor from 1 to 3 (default 1) or an exact output size in
+that range on each axis.
 
-The manual frame is valid until a scene or camera commit, another convergence or
-denoise, a size change, detach or disposal. `reset()` clears past history and
-keeps compatible model allocations. Changing input or output dimensions also
-starts a new history. `readPixels()` returns reconstructed scene-linear RGBA
-float32 with coverage; `readPixels('accumulated')` reads the unfiltered input at
-tracing resolution. Display export applies current exposure and display settings.
+OIDN 3 keeps history across lighting, visibility, camera and scene changes.
+Sudden changes can leave trails or delay brightness changes. Use
+`sequence.reset()` for hard cuts. Resizing or skipping a converged input
+starts a new history.
 
-| Option | Default | Effect |
-| --- | --- | --- |
-| `model` | Required | OIDN Temporal model on the rendering device, or a device-to-model loader. |
-| `upscale` on `denoiseFrames()`, `prepare()` and `denoise()` | `1` | A scale from 1 to 3, including fractional scales, or exact `{width, height}` within that range per axis. |
+`frame.readPixels()` returns reconstructed scene-linear RGBA float32.
+`frame.readPixels('accumulated')` reads the unfiltered input at tracing resolution.
 
-OIDN 3 keeps history across consecutive frames, even when you replace
-`engine.scene`, add or hide meshes, change lighting or animate the camera.
-Omit `historyInvalidation` for OIDN 3. Both `'auto'` and `'manual'` have the
-same effect. In a manual loop, denoise each converged frame once. Skipping
-or repeating a rendered frame starts a new history.
-
-Abrupt changes can leave faint outlines or delay brightness changes. Call
-`temporal.reset()` before a hard cut, including when switching to a different
-scene within one sequence.
-
-MuTracer owns and disposes the model returned by a loader. When supplied a loaded
-model, it creates and owns an independent history instance; the original model
-remains caller-owned. OIDN resources and the reconstructed texture must fit GPU
-memory. Larger outputs increase processing cost.
+MuTracer owns models returned by a loader. If you supply a loaded model,
+you keep ownership. Larger outputs increase GPU memory use and filtering time.
 
 At 1× with multiple samples per pixel, MuTracer restores fine patterns
 after OIDN 3 denoising. This uses an extra 8 bytes of GPU memory per
@@ -182,7 +160,7 @@ yourself. Both modes reset on frame gaps and jitter mode changes.
 | `strength` | `0.5` | How much history to trust, from 0 to 1. See [strength](#strength). |
 | `reflectionMotion` | `'auto'` | Follows apparent reflection motion, with curvature correction in perspective views. `'auto'` enables it at sequence start when the scene has a visible smooth reflector and the device supports it. `true` fails on devices that cannot. |
 | `spatial` | OIDN `cleanAuxLarge`. | Spatial filter applied to the accumulated frame. Accepts the same OIDN options as `Render`, a custom denoiser, or `null`. |
-| `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce history locally. Call `reset()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
+| `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce history locally. Call `sequence.reset()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
 | `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget first turns off automatic reflection motion, then lowers the effective strength reported in `plan`. |
 
 ### Strength
@@ -210,8 +188,8 @@ reaches.
 The default plan budgets about 4.44 GB at 1080p. At 720p, reflection motion
 adds about 789 MB, including its render inputs. The first frame above 16
 samples adds about 3.63 MiB for the rest of the shot. Other renderer and OIDN
-allocations are additional. Inspect `latency` and, after the first captured frame,
-`plan` for the effective strength, radii, reflection motion and GPU byte
+allocations are additional. After the first push, inspect
+`sequence.latency` and `sequence.plan` for the effective strength, radii, reflection motion and GPU byte
 estimate.
 
 With `strength` above 0.5, the renderer can add a longer window for stationary
@@ -239,9 +217,6 @@ can retain more noise where motion is uncertain.
 
 ## Limits and workflows
 
-- Consecutive shots at the same resolution can keep one render and call
-  `reset()` inside the sequence’s frame callback at each shot boundary. Pending
-  frames from the earlier shot still finish in order using only their own shot’s history.
 - Use render-resolution surface outputs for builtin denoising. After device loss,
   create a new builtin temporal denoiser.
 - Reflection motion requires 10 storage buffers per shader stage, or 11 with
@@ -265,5 +240,5 @@ can retain more noise where motion is uncertain.
   that become hidden can have fewer usable samples and retain more noise.
 - Moving shadows, reflections and refraction can leave trails. Use per-frame
   OIDN on `Render` for the sharpest edges, or lower `strength` to limit
-  trails. For a known abrupt lighting change, call `reset()` at the boundary
+  trails. For a known abrupt lighting change, call `sequence.reset()` at the boundary
   to prevent any reuse across it.

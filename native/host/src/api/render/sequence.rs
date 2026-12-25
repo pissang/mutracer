@@ -1,0 +1,335 @@
+use super::*;
+use crate::api::{
+    OfflineFrame, Oidn3TemporalOptions, TemporalDenoiser, TemporalOptions, TemporalPlan,
+};
+
+enum Mode {
+    Builtin { oidn_guides: bool },
+    Oidn3,
+}
+
+pub(super) struct Inputs {
+    mode: Mode,
+    next_offset: u32,
+    next_index: u32,
+    ready: bool,
+    timeout: Duration,
+}
+
+impl Inputs {
+    pub(super) fn aovs(&self) -> u32 {
+        if matches!(self.mode, Mode::Builtin { .. }) {
+            TemporalDenoiser::AOVS
+        } else {
+            0
+        }
+    }
+
+    pub(super) fn start(&mut self, options: &mut ConvergeOptions) -> Result<bool> {
+        if matches!(self.mode, Mode::Oidn3) && options.samples != 1 {
+            return Err(error(
+                Status::InvalidArgument,
+                "OIDN 3 Temporal requires one sample per input",
+            ));
+        }
+        if options.sample_sequence_offset == u32::MAX {
+            options.sample_sequence_offset = self.next_offset;
+        }
+        self.ready = false;
+        Ok(matches!(self.mode, Mode::Builtin { oidn_guides: true }))
+    }
+
+    pub(super) fn complete(&mut self, options: &ConvergeOptions) {
+        self.next_offset = options.sample_sequence_offset.wrapping_add(options.samples);
+        self.timeout = Duration::from_millis(options.timeout_ms.max(1));
+        self.ready = true;
+    }
+}
+
+impl Render {
+    pub(super) fn wait_for_filter(&self, check: impl Fn(&State, u64) -> Result<()>) -> Result<()> {
+        loop {
+            self.engine.poll_device();
+            let done = self.with(|state, id| {
+                check(state, id)?;
+                crate::api::checked_gpu(&self.engine.inner.gpu, "converge denoising", || {
+                    denoise(state, id, true)
+                })?;
+                let render = &state.renders[&id];
+                if let Some(message) = render.denoise.report.as_ref().and_then(|r| r.error.clone())
+                {
+                    return Err(error(Status::Error, message));
+                }
+                Ok(render.denoise.options.is_none() || denoised_samples(render) == render.samples)
+            });
+            match done {
+                Ok(true) => return Ok(()),
+                Ok(false) => std::thread::sleep(Duration::from_millis(2)),
+                Err(e) => {
+                    let _ = self.with(|state, id| {
+                        let r = state.renders.get_mut(&id).unwrap();
+                        r.denoise.cancel.cancel();
+                        if let Some(status) = r.denoise.frame_status.take() {
+                            status.reject();
+                        }
+                        r.denoise.worker = None;
+                        Ok(())
+                    });
+                    return Err(e);
+                }
+            }
+        }
+    }
+}
+
+impl Render {
+    fn attach_sequence(&self, mode: Mode, first: u32) -> Result<()> {
+        self.with(|state, id| {
+            let r = state.renders.get_mut(&id).unwrap();
+            if r.busy || r.sequence.is_some() {
+                return Err(error(Status::InvalidState, "Render already in use"));
+            }
+            if matches!(mode, Mode::Builtin { .. })
+                && r.settings.aov_resolution == AovResolution::Display
+            {
+                return Err(error(
+                    Status::InvalidArgument,
+                    "Temporal capture needs render-resolution AOVs",
+                ));
+            }
+            if matches!(mode, Mode::Oidn3) && r.denoise.options.is_some() {
+                return Err(error(
+                    Status::InvalidArgument,
+                    "Begin OIDN 3 on a render without a denoiser",
+                ));
+            }
+            r.sequence = Some(Inputs {
+                mode,
+                next_index: first,
+                next_offset: 0,
+                ready: false,
+                timeout: Duration::ZERO,
+            });
+            Ok(())
+        })
+    }
+
+    fn claim_input(&self, builtin: bool) -> Result<u32> {
+        self.with(|state, id| {
+            let r = state.renders.get_mut(&id).unwrap();
+            if r.busy || r.samples == 0 || !r.current(state.scene_revision, state.camera_revision) {
+                return Err(error(
+                    Status::InvalidState,
+                    "Expected a current converged input",
+                ));
+            }
+            let input = r
+                .sequence
+                .as_mut()
+                .filter(|s| matches!(s.mode, Mode::Builtin { .. }) == builtin && s.ready)
+                .ok_or_else(|| error(Status::InvalidState, "Push requires a fresh convergence"))?;
+            let index = input.next_index;
+            input.next_index = index
+                .checked_add(1)
+                .ok_or_else(|| error(Status::InvalidState, "Frame index overflow"))?;
+            input.ready = false;
+            Ok(index)
+        })
+    }
+
+    fn detach_sequence(&self) {
+        let _ = self.with(|state, id| {
+            state.renders.get_mut(&id).unwrap().sequence = None;
+            Ok(())
+        });
+    }
+
+    pub(in crate::api) fn start_oidn3(&self, options: Oidn3TemporalOptions) -> Result<()> {
+        self.attach_sequence(Mode::Oidn3, 0)?;
+        if let Err(e) = self.set_oidn3_temporal(Some(options), DenoiseSchedule::Converged) {
+            self.detach_sequence();
+            return Err(e);
+        }
+        self.reset_temporal_history()
+    }
+
+    pub(in crate::api) fn push_oidn3(&self) -> Result<u32> {
+        let index = self.claim_input(false)?;
+        let start = Instant::now();
+        self.wait_for_filter(|state, id| {
+            let r = &state.renders[&id];
+            if r.denoise.oidn3.is_none()
+                || !r.current(state.scene_revision, state.camera_revision)
+                || r.samples != 1
+            {
+                return Err(error(
+                    Status::InvalidState,
+                    "OIDN 3 input changed before push",
+                ));
+            }
+            if r.sequence
+                .as_ref()
+                .is_none_or(|s| start.elapsed() > s.timeout)
+            {
+                return Err(error(Status::Timeout, "Timed out waiting for OIDN 3"));
+            }
+            Ok(())
+        })?;
+        Ok(index)
+    }
+
+    pub(in crate::api) fn end_oidn3(&self) -> Result<()> {
+        self.with(|state, id| {
+            let r = state.renders.get_mut(&id).unwrap();
+            if !r
+                .sequence
+                .as_ref()
+                .is_some_and(|s| matches!(s.mode, Mode::Oidn3))
+            {
+                return Err(error(Status::InvalidState, "No OIDN 3 sequence"));
+            }
+            r.sequence = None;
+            if r.denoise.oidn3.is_some() {
+                cancel_denoise(r);
+                r.denoise = Denoise::default();
+                r.denoiser_revision += 1;
+                r.temporal = None;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// A zero-latency OIDN 3 export. Keep the render alive until the sequence is dropped.
+pub struct Oidn3Sequence {
+    render: Render,
+}
+
+impl Oidn3TemporalOptions {
+    /// Bind a full-frame pinhole render without another filter. Call before the first one-sample convergence.
+    pub fn begin(self, render: &Render) -> Result<Oidn3Sequence> {
+        render.start_oidn3(self)?;
+        Ok(Oidn3Sequence {
+            render: Render::view(render.engine(), render.id()),
+        })
+    }
+}
+
+impl Oidn3Sequence {
+    /// Filter one fresh convergence, returning its zero-based index. Read or display the
+    /// render's denoised output before the next update, convergence or drop. No tail.
+    pub fn push(&mut self) -> Result<u32> {
+        self.render.push_oidn3()
+    }
+
+    /// Clear history before a cut. The next index and sample offset are unchanged.
+    pub fn reset(&mut self) -> Result<()> {
+        self.render.reset_temporal_history()
+    }
+}
+
+impl Drop for Oidn3Sequence {
+    fn drop(&mut self) {
+        let _ = self.render.end_oidn3();
+    }
+}
+
+/// Builtin window bound to one render. Keep the render alive until flush returns None
+/// or drop the sequence to discard pending outputs.
+pub struct TemporalSequence {
+    filter: TemporalDenoiser,
+    render: Render,
+    closed: bool,
+}
+
+impl TemporalDenoiser {
+    /// Begin before the first convergence. Use render-resolution AOVs on the same engine.
+    pub fn begin(self, render: &Render) -> crate::Result<TemporalSequence> {
+        self.begin_at(render, 0)
+    }
+
+    /// Like begin, with an explicit initial output index for a subrange.
+    pub fn begin_at(self, render: &Render, first: u32) -> crate::Result<TemporalSequence> {
+        let guide = self.guide_rule(render)?;
+        if self.options().reflection_motion && !render.settings()?.capture_reflections {
+            return Err("Enable capture_reflections for reflection motion before beginning".into());
+        }
+        render.attach_sequence(Mode::Builtin { oidn_guides: guide }, first)?;
+        Ok(TemporalSequence {
+            filter: self,
+            render: Render::view(render.engine(), render.id()),
+            closed: false,
+        })
+    }
+}
+
+impl TemporalSequence {
+    /// Consume the latest fresh convergence. None means more future frames are needed.
+    pub fn push(&mut self) -> crate::Result<Option<OfflineFrame>> {
+        if self.closed {
+            return Err("Temporal sequence has ended".into());
+        }
+        let index = self.render.claim_input(true)?;
+        self.filter.push(index, &self.render)?;
+        Ok(self.filter.drain())
+    }
+
+    /// Mark a cut without discarding pending frames or restarting the index.
+    pub fn reset(&mut self) {
+        self.filter.cut();
+    }
+
+    /// Return one remaining frame per call. None ends the sequence and releases the render.
+    pub fn flush(&mut self) -> crate::Result<Option<OfflineFrame>> {
+        if self.closed {
+            return Ok(None);
+        }
+        let frame = self.filter.flush()?;
+        if frame.is_none() {
+            self.close();
+        }
+        Ok(frame)
+    }
+
+    /// Required future inputs, adjusted to the selected plan after the first push.
+    pub fn latency(&self) -> u32 {
+        self.filter.latency()
+    }
+    /// Window selected on the first push.
+    pub fn plan(&self) -> Option<TemporalPlan> {
+        self.filter.plan()
+    }
+    /// Requested builtin settings before memory budgeting.
+    pub fn options(&self) -> TemporalOptions {
+        self.filter.options()
+    }
+    #[doc(hidden)]
+    pub fn experimental_supplement_need(&mut self) -> crate::Result<crate::api::SupplementNeed> {
+        self.filter.experimental_supplement_need()
+    }
+    #[doc(hidden)]
+    pub fn experimental_supplement_attach(
+        &mut self,
+        pixels: &[u32],
+        render: &Render,
+    ) -> crate::Result<()> {
+        self.filter.experimental_supplement_attach(pixels, render)
+    }
+    #[doc(hidden)]
+    pub fn experimental_sampling(&self) -> &TemporalDenoiser {
+        &self.filter
+    }
+
+    fn close(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            self.render.detach_sequence();
+        }
+    }
+}
+
+impl Drop for TemporalSequence {
+    fn drop(&mut self) {
+        self.close();
+    }
+}

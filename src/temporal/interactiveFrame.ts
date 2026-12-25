@@ -2,9 +2,9 @@ import type Render from '../Render.js';
 import type {TemporalPixelKind} from './frame.js';
 import type {OutputCrop} from '../renderer/rasterWindow.js';
 
-/** A borrowed, GPU-resident interactive frame. Present or export it before another render or denoise call. */
+/** A borrowed, GPU-resident interactive frame. Present or export it before the next update, convergence or push. */
 export class InteractiveTemporalFrame {
-  /** Consecutive denoise index, starting at zero. */
+  /** Sequence index, starting at zero. */
   readonly index: number;
   /** Reconstructed frame width in pixels. */
   readonly width: number;

@@ -94,7 +94,8 @@ pub use render::{
     CommitKind, ConvergeOptions, ConvergeProgress, ConvergeResult, ConvergeStage,
     DENOISE_OIDN3_TEMPORAL, DENOISE_OIDN_WEBGPU, DISPLAY_AOV_SAMPLE_CAP, DenoiseReport,
     DenoiseSchedule, DenoiserOptions, Image, OIDN_WEBGPU_AVAILABLE, PixelKind, RefineOptions,
-    Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent, SamplingPattern,
+    Oidn3Sequence, Render, RenderRegion, RenderSettings, RenderSize, RenderStatus, SampleEvent,
+    SamplingPattern, TemporalSequence,
 };
 pub use render_loop::{
     LoopRender, LoopSubscription, RenderLoop, RenderLoopOptions, RenderLoopStatus, SelectInfo,

@@ -23,7 +23,8 @@ class ShotTests(unittest.TestCase):
             with self.assertRaises(RenderError) as error:
                 scene.render(base / "result.mp4", frames=2, max_minutes=2e-11, progress=events.append)
             self.assertEqual(error.exception.returncode, 4)
-            self.assertEqual(events[0]["cost"]["frames"], 1)
+            plan = next(event for event in events if event["event"] == "plan")
+            self.assertEqual(plan["cost"]["frames"], 1)
 
     @unittest.skipUnless(os.environ.get("MUTRACER_BIN"), "requires the native CLI")
     def test_random_sampling_check_has_no_warning(self):
@@ -61,6 +62,20 @@ class ShotTests(unittest.TestCase):
         output = scene.to_dict()["output"]
         self.assertEqual(output["sampleSequence"], "frame")
         self.assertEqual(output["temporal"], {"strength": 0.75, "cuts": [3]})
+
+    @unittest.skipUnless(os.environ.get("MUTRACER_BIN"), "requires the native CLI")
+    def test_oidn3_sequence_uses_shot_settings_and_flushes_without_a_tail(self):
+        scene = shot(Mesh("tri", shape="box"))
+        scene.output = Output(1, size=(64, 48), fps=3, spp=1, denoise="oidn3Temporal",
+                              upscale=2, tracer="software")
+        with Session() as session:
+            session.scene(scene.to_dict())
+            frames = session._temporal_frames([(0, 0), (1, 1/3)], None, None)
+            index, image = next(frames)
+            self.assertEqual(index, 0)
+            self.assertEqual(struct.unpack(">II", image[16:24]), (64, 48))
+            session.cut()
+            self.assertEqual([i for i, _ in frames], [1])
 
     def test_builder_writes_canonical_material_and_display_fields(self):
         scene = shot(Mesh("tri", shape="box", material={

@@ -11,40 +11,29 @@ import type {InteractiveTemporalFrame} from './temporal/interactiveFrame.js';
 
 export type {BuiltinTemporalDenoiserOptions, OIDNTemporalDenoiserOptions, CustomTemporalDenoiserOptions,
   TemporalDenoiserBaseOptions, TemporalDenoiserOptions, TemporalDenoiserType, TemporalHistoryRadius, TemporalSpatialDenoiser} from './temporal/options.js';
-export type {TemporalFrameOptions, OIDNTemporalModel, CustomTemporalFilter, CustomTemporalPrepareContext, CustomTemporalContext,
+export type {OIDNTemporalModel, CustomTemporalFilter, CustomTemporalPrepareContext, CustomTemporalContext,
   TemporalModelGuide, TemporalModelInputs, TemporalUpscale} from './temporal/interactiveModel.js';
 export type {TemporalPixelKind} from './temporal/frame.js';
 export type {BuiltinTemporalFrame, InteractiveTemporalFrame, TemporalPlan};
 /** A borrowed result from a temporal denoiser. */
 export type TemporalFrame = BuiltinTemporalFrame | InteractiveTemporalFrame;
 
-type RealtimeType = 'oidn' | 'custom';
+type Implementation = BuiltinTemporalDenoiser | RealtimeTemporalDenoiser;
 type OptionsFor<T extends TemporalDenoiserType> = T extends 'builtin' ? BuiltinTemporalDenoiserOptions : Extract<TemporalDenoiserOptions, {type: T}>;
-type FrameFor<T extends TemporalDenoiserType> = T extends 'builtin' ? BuiltinTemporalFrame : InteractiveTemporalFrame;
+type TailFrame<T extends TemporalDenoiserType> = T extends 'builtin' ? BuiltinTemporalFrame : never;
+type PushResult<T extends TemporalDenoiserType> = T extends 'builtin' ? BuiltinTemporalFrame | undefined : InteractiveTemporalFrame;
 
-/** Render and filter one complete animation in order with automatic attachment and tail handling. */
-export type TemporalDenoiseFramesOptions<T extends TemporalDenoiserType = TemporalDenoiserType> = {
-  /** Number of input frames, a non-negative integer. Required. */
-  frameCount: number;
-  /** Commit the scene and camera, then await render.converge() for the indexed frame. Required. */
-  renderFrame(index: number, signal: AbortSignal): void | Promise<void>;
-  /** Cancellation signal, default none. The callback receives a signal including disposal. */
-  signal?: AbortSignal;
-} & (T extends 'builtin' ? {upscale?: never} : Pick<TemporalFrameOptions, 'upscale'>);
-
-interface Sequence {
-  busy: boolean;
-  current?: TemporalFrame;
-}
+/** Options fixed for a sequence. Builtin always outputs at the render resolution. */
+export type TemporalSequenceOptions<T extends TemporalDenoiserType = TemporalDenoiserType> =
+  Pick<TemporalFrameOptions, 'signal'> & (T extends 'builtin' ? {upscale?: never} : Pick<TemporalFrameOptions, 'upscale'>);
 
 /** WebGPU temporal denoising. Builtin uses a bidirectional window, OIDN and custom produce one output per input. */
 export class TemporalDenoiser<T extends TemporalDenoiserType = 'builtin'> {
   /** Selected implementation. Default 'builtin'. */
   readonly type: T;
-  private readonly implementation: BuiltinTemporalDenoiser | RealtimeTemporalDenoiser;
-  private readonly lifetime = new AbortController();
+  private readonly implementation: Implementation;
   private disposed = false;
-  private sequence?: Sequence;
+  private sequence?: TemporalSequence<T>;
 
   constructor(engine: Engine, ...args: [options: TemporalDenoiserOptions & {type: T}] | [options: OptionsFor<T>] |
     (T extends 'builtin' ? [options?: BuiltinTemporalDenoiserOptions] : never)) {
@@ -55,86 +44,21 @@ export class TemporalDenoiser<T extends TemporalDenoiserType = 'builtin'> {
       ? new RealtimeTemporalDenoiser(engine, options) : new BuiltinTemporalDenoiser(engine, options);
   }
 
-  /** Future input frames needed before an output is available. Zero for OIDN and custom. */
-  get latency() { return this.implementation instanceof BuiltinTemporalDenoiser ? this.implementation.latency : 0; }
-  /** Actual builtin allocation after the first frame, or undefined until then and for OIDN/custom. */
-  get plan(): TemporalPlan | undefined {
-    return this.implementation instanceof BuiltinTemporalDenoiser ? this.implementation.plan : undefined;
-  }
-
-  /** OIDN/custom only. Attach a full-frame render on the same engine for manual single-frame denoising. Returns a detach function. */
-  attach(this: TemporalDenoiser<RealtimeType>, render: Render) {
+  /** Start an independent sequence before the first convergence. Only one sequence can use a render or denoiser at a time. */
+  begin(render: Render, options: TemporalSequenceOptions<T> = {}): TemporalSequence<T> {
     this.assertAvailable();
-    return this.realtime().attach(render);
+    return this.sequence = TemporalSequence._begin<T>(this.implementation, render, options, () => {
+      this.sequence = undefined;
+      return this.disposed;
+    });
   }
 
-  /** OIDN/custom only. Optional warmup for an attached render. Default reconstruction scale 1. */
-  async prepare(this: TemporalDenoiser<RealtimeType>, render: Render, options: TemporalFrameOptions = {}) {
-    this.assertAvailable();
-    return this.realtime().prepare(render, options);
-  }
-
-  /** OIDN/custom only. Filter a converged attached render; the result is borrowed until the next input commit, convergence, denoise, size change, detach or disposal. Default scale 1. */
-  async denoise(this: TemporalDenoiser<RealtimeType>, render: Render, options: TemporalFrameOptions = {}) {
-    this.assertAvailable();
-    return this.realtime().denoise(render, options);
-  }
-
-  /** Render a sequence starting at index zero. Yields each output in order, including the builtin window's tail. The current frame is borrowed until the iterator advances or is closed. */
-  async *denoiseFrames(render: Render, options: TemporalDenoiseFramesOptions<T>): AsyncGenerator<FrameFor<T>, void, undefined> {
-    this.assertAvailable();
-    if (!Number.isSafeInteger(options.frameCount) || options.frameCount < 0 || typeof options.renderFrame !== 'function') {
-      throw new TypeError('denoiseFrames requires a non-negative integer frameCount and renderFrame callback.');
-    }
-    const builtin = this.implementation instanceof BuiltinTemporalDenoiser;
-    if (builtin && options.upscale !== undefined) throw new Error('Builtin temporal denoising does not support upscale.');
-    const signal = options.signal ? AbortSignal.any([options.signal, this.lifetime.signal]) : this.lifetime.signal;
-    signal.throwIfAborted();
-    if (!options.frameCount) return;
-    const implementation = this.implementation;
-    const detach = implementation.attach(render);
-    const state: Sequence = {busy: true};
-    this.sequence = state;
-    try {
-      implementation.beginSequence();
-      for (let index = 0; index < options.frameCount; index++) {
-        signal.throwIfAborted();
-        await options.renderFrame(index, signal);
-        signal.throwIfAborted();
-        if (implementation instanceof BuiltinTemporalDenoiser) {
-          await implementation.push(render);
-          signal.throwIfAborted();
-          yield* this.borrow(implementation.drain(), state, signal);
-        } else {
-          const frame = await implementation.denoise(render, {upscale: options.upscale, signal});
-          yield* this.borrow([frame], state, signal);
-        }
-      }
-      signal.throwIfAborted();
-      if (implementation instanceof BuiltinTemporalDenoiser) yield* this.borrow(implementation.flush(), state, signal);
-    } finally {
-      try {
-        if (this.disposed) implementation.dispose();
-        else {
-          try { if (implementation instanceof BuiltinTemporalDenoiser) implementation.discard(); }
-          finally { detach(); }
-        }
-      } finally { this.sequence = undefined; }
-    }
-  }
-
-  /** Mark a cut before the next frame. Builtin preserves pending outputs from the earlier shot; OIDN/custom clear history and retain prepared resources. */
-  reset() { this.assertAlive(); this.implementation.reset(); }
-
-  /** Rejects new work, cancels the active sequence and releases owned GPU resources after active work settles. Safe to repeat. */
+  /** Cancel the active sequence and release owned resources after active work settles. Safe to repeat. */
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
-    this.lifetime.abort(new Error('Temporal denoiser is disposed.'));
-    if (!this.sequence?.busy) {
-      this.sequence?.current?._release();
-      this.implementation.dispose();
-    }
+    if (this.sequence) this.sequence.dispose();
+    else this.implementation.dispose();
   }
 
   /** @internal Explicit builtin windows for research examples. */
@@ -151,21 +75,128 @@ export class TemporalDenoiser<T extends TemporalDenoiserType = 'builtin'> {
     this.implementation._configureOfflineSampling(options);
   }
 
-  private async *borrow(frames: AsyncIterable<TemporalFrame> | Iterable<TemporalFrame>, state: Sequence, signal: AbortSignal): AsyncGenerator<FrameFor<T>, void, undefined> {
-    for await (const frame of frames) {
-      signal.throwIfAborted();
-      state.current = frame;
-      state.busy = false;
-      try { yield frame as FrameFor<T>; }
-      finally { frame._release(); state.current = undefined; state.busy = true; }
-      signal.throwIfAborted();
+  private assertAlive() { if (this.disposed) throw new Error('Temporal denoiser is disposed.'); }
+  private assertAvailable() { this.assertAlive(); if (this.sequence) throw new Error('A temporal animation sequence is already active.'); }
+}
+
+/** One ordered stream of converged inputs. Finish with flush() or cancel with dispose(). */
+export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserType> {
+  private readonly lifetime = new AbortController();
+  private readonly options: TemporalFrameOptions;
+  private readonly signal: AbortSignal;
+  private consumed: number;
+  private current?: TemporalFrame;
+  private busy = false;
+  private flushing = false;
+  private closed = false;
+
+  /** @internal */
+  static _begin<T extends TemporalDenoiserType>(filter: Implementation, render: Render,
+    options: TemporalSequenceOptions<T>, releaseOwner: () => boolean) {
+    if (filter instanceof BuiltinTemporalDenoiser && options.upscale !== undefined) {
+      throw new Error('Builtin temporal denoising does not support upscale.');
+    }
+    options.signal?.throwIfAborted();
+    const detach = filter.attach(render);
+    try {
+      filter.beginSequence();
+      options.signal?.throwIfAborted();
+      return new TemporalSequence<T>(filter, render, options, () => {
+        if (releaseOwner()) filter.dispose();
+        else {
+          try { if (filter instanceof BuiltinTemporalDenoiser) filter.discard(); }
+          finally { detach(); }
+        }
+      });
+    } catch (error) { detach(); throw error; }
+  }
+
+  private constructor(private readonly implementation: Implementation, private readonly render: Render,
+    options: TemporalFrameOptions, private readonly detach: () => void) {
+    this.consumed = render._temporalMetadata.frameSequence;
+    this.signal = options.signal ? AbortSignal.any([options.signal, this.lifetime.signal]) : this.lifetime.signal;
+    const scale = options.upscale;
+    this.options = {upscale: typeof scale === 'object' ? {...scale} : scale, signal: this.signal};
+    this.signal.addEventListener('abort', this.close, {once: true});
+  }
+
+  /** Future inputs needed per output. Zero for OIDN and custom. Builtin may reduce latency after its first push. */
+  get latency() { return this.implementation instanceof BuiltinTemporalDenoiser ? this.implementation.latency : 0; }
+  /** Effective builtin allocation after the first push, otherwise undefined. */
+  get plan(): TemporalPlan | undefined {
+    return this.implementation instanceof BuiltinTemporalDenoiser ? this.implementation.plan : undefined;
+  }
+
+  /** Optional OIDN/custom warmup. Builtin allocates on the first push. */
+  async prepare() {
+    this.check();
+    if (this.implementation instanceof RealtimeTemporalDenoiser) {
+      this.busy = true;
+      try { await this.implementation.prepare(this.render, this.options); this.signal.throwIfAborted(); }
+      finally { this.settle(); }
     }
   }
 
-  private realtime() {
-    if (!(this.implementation instanceof RealtimeTemporalDenoiser)) throw new Error('Single-frame denoising requires type oidn or custom.');
-    return this.implementation;
+  /** Consume the latest new convergence. Builtin returns undefined while waiting for future inputs.
+   * Use each borrowed output before the next scene update, convergence, push, flush or disposal. */
+  async push(): Promise<PushResult<T>> {
+    this.check();
+    const {frameSequence} = this.render._temporalMetadata;
+    if (this.consumed === frameSequence) throw new Error('Temporal push requires a new completed Render.converge() call.');
+    this.busy = true;
+    try {
+      this.current?._release();
+      const filter = this.implementation;
+      if (filter instanceof BuiltinTemporalDenoiser) {
+        await filter.push(this.render);
+        this.current = filter.take();
+      } else this.current = await filter.denoise(this.render, this.options);
+      this.signal.throwIfAborted();
+      this.consumed = frameSequence;
+      return this.current as PushResult<T>;
+    } catch (error) { this.dispose(); throw error; }
+    finally { this.settle(); }
   }
-  private assertAlive() { if (this.disposed) throw new Error('Temporal denoiser is disposed.'); }
-  private assertAvailable() { this.assertAlive(); if (this.sequence) throw new Error('A temporal animation sequence is already active.'); }
+
+  /** Mark a cut before the next input. Pending outputs, indices and the sample sequence are preserved. */
+  reset() { this.check(); this.implementation.reset(); }
+
+  /** Yield remaining builtin frames in order and close the sequence. OIDN/custom have no tail.
+   * Consume each frame before advancing. Breaking the loop discards remaining frames. */
+  async *flush(): AsyncGenerator<TailFrame<T>, void, undefined> {
+    this.check();
+    this.flushing = true;
+    try {
+      while (this.implementation instanceof BuiltinTemporalDenoiser) {
+        this.signal.throwIfAborted();
+        this.current?._release();
+        this.busy = true;
+        try { this.current = await this.implementation.flushNext(); }
+        finally { this.settle(); }
+        this.signal.throwIfAborted();
+        if (!this.current) return;
+        yield this.current as TailFrame<T>;
+      }
+    } finally { this.dispose(); }
+  }
+
+  /** Discard pending frames and release the render once outstanding work settles. Safe to repeat. */
+  dispose() { this.lifetime.abort(new Error('Temporal sequence is disposed.')); }
+
+  private check() {
+    this.signal.throwIfAborted();
+    if (this.busy || this.flushing) throw new Error('A temporal operation is already active.');
+  }
+
+  private settle() {
+    this.busy = false;
+    if (this.signal.aborted) this.close();
+  }
+
+  private readonly close = () => {
+    if (this.busy || this.closed) return;
+    this.closed = true;
+    this.current?._release();
+    this.detach();
+  };
 }

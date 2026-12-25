@@ -134,7 +134,8 @@ test('temporal plans distinguish requested auto, scene selection and shot v1 def
   try {
     for (const [specularRoughness, temporal, expected] of [
       [0.01, {reflectionMotion: 'auto'}, true],
-      [0.01, {}, false],
+      [0.01, {}, true],
+      [0.01, {reflectionMotion:false}, false],
       [0.9, {reflectionMotion: 'auto'}, false],
       [0.9, {reflectionMotion: true}, true],
     ]) {
@@ -146,7 +147,7 @@ test('temporal plans distinguish requested auto, scene selection and shot v1 def
       await worker.request('scene', {format: 'shot-json'}, Buffer.from(JSON.stringify(scene)));
       const {header} = await worker.request('render', {frame: 0, t: 0, settings: {temporal}});
       const plan = header.plan.temporal;
-      assert.equal(plan.requested.reflectionMotion, temporal.reflectionMotion ?? false);
+      assert.equal(plan.requested.reflectionMotion, temporal.reflectionMotion ?? 'auto');
       assert.equal(plan.selected.reflectionMotion, expected);
       assert.equal(plan.reduced, false);
       await worker.request('flush');
@@ -155,4 +156,31 @@ test('temporal plans distinguish requested auto, scene selection and shot v1 def
   } finally {
     await worker.close();
   }
+});
+
+test('OIDN 3 outputs immediately, preserves the stream across edits and accepts explicit cuts', {skip: !originalBinary}, async () => {
+  const worker = await Worker.open();
+  try {
+    const scene = {
+      version: 1, output: {size: [64,48], duration: 1, fps: 4, spp: 1},
+      objects: [{name:'ball', shape:'sphere'}], camera: {position:[0,0,3], target:'ball'}
+    };
+    const settings = {denoise:'oidn3Temporal', upscale:2, tracer:'software'};
+    const load = () => worker.request('scene', {format:'shot-json'}, Buffer.from(JSON.stringify(scene)));
+    await load();
+    const seen = [];
+    async function* inputs() {
+      yield {frame:0, t:0};
+      await load();
+      await assert.rejects(worker.request('render', {frame:1, t:.25, settings:{...settings, upscale:1}}), /Flush/);
+      yield {frame:1, t:.25};
+      yield {frame:2, t:.5, cut:true};
+    }
+    for await (const {frame,bytes} of worker.temporalFrames(inputs(), settings)) {
+      assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)], [64,48]);
+      seen.push(frame);
+    }
+    assert.deepEqual(seen, [0,1,2]);
+    await assert.rejects(worker.request('cut', {}), /Start a temporal render/);
+  } finally { await worker.close(); }
 });

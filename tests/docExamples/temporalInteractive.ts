@@ -17,15 +17,12 @@ const temporal = new TemporalDenoiser(engine, {
 });
 
 try {
-  for await (const frame of temporal.denoiseFrames(render, {
-    frameCount,
-    upscale: { width: 640, height: 384 },
-    async renderFrame(i, signal) {
-      pose(i);
-      engine.update();
-      await render.converge({ samples: 1, sampleSequenceOffset: i, signal });
-    }
-  })) {
+  const sequence = temporal.begin(render, { upscale: { width: 640, height: 384 } });
+  for (let i = 0; i < frameCount; i++) {
+    pose(i);
+    engine.update();
+    await render.converge({ samples: 1 });
+    const frame = await sequence.push();
     engine.display.present(frame);
     await writeFrame(frame.index, await engine.display.toBlob(frame));
   }

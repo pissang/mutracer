@@ -85,12 +85,15 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
   };
   const indices: number[] = [], images: Float32Array[] = [];
   try {
-    check(builtin.latency > 3, 'Builtin short clip did not exercise delayed output');
-    for await (const frame of builtin.denoiseFrames(render, {frameCount: 3, async renderFrame(i) {
-      if (i === 1) builtin.reset();
+    const clip = builtin.begin(render);
+    check(clip.latency > 3, 'Builtin short clip did not exercise delayed output');
+    for (let i = 0; i < 3; i++) {
+      if (i === 1) clip.reset();
       light.intensity = i === 0 ? .2 : 2;
       await pose(i);
-    }})) {
+      check(!await clip.push(), 'Unexpected early output');
+    }
+    for await (const frame of clip.flush()) {
       indices.push(frame.index);
       const pixels = await frame.readPixels('accumulated');
       images.push(pixels.data);
@@ -99,10 +102,13 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
     }
     check(JSON.stringify(indices) === '[0,1,2]', 'Builtin short clip lost or reordered its tail');
     for (const [start, frameCount] of [[0, 1], [1, 2]]) {
-      for await (const frame of builtin.denoiseFrames(render, {frameCount, async renderFrame(i) {
+      const isolated = builtin.begin(render);
+      for (let i = 0; i < frameCount; i++) {
         light.intensity = start ? 2 : .2;
         await pose(start + i);
-      }})) {
+        await isolated.push();
+      }
+      for await (const frame of isolated.flush()) {
         const data = (await frame.readPixels('accumulated')).data;
         const expected = images[start + frame.index];
         const mae = data.reduce((sum, value, i) => sum + Math.abs(value - expected[i]), 0) / data.length;
@@ -110,26 +116,35 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
       }
     }
     let held: TemporalFrame | undefined;
-    for await (const frame of builtin.denoiseFrames(render, {frameCount: 2, renderFrame: pose})) { held = frame; break; }
+    const longer = builtin.begin(render);
+    for (let i = 0; i <= longer.latency; i++) { await pose(i); held = await longer.push(); }
+    check(held?.index === 0, 'Builtin push did not deliver the first ready frame');
+    for await (const frame of longer.flush()) { held = frame; break; }
     let expired = false; try { await held!.readPixels(); } catch { expired = true; }
     check(expired, 'Breaking the animation retained a borrowed frame');
     const abort = new AbortController();
     let cancelled = false, cancelledOutputs = 0;
     try {
-      for await (const frame of builtin.denoiseFrames(render, {frameCount: 3, signal: abort.signal, async renderFrame(i) {
+      const cancelledClip = builtin.begin(render, {signal: abort.signal});
+      for (let i = 0; i < 3; i++) {
         await pose(i);
         if (i === 1) abort.abort();
-      }})) { void frame; cancelledOutputs++; }
+        if (await cancelledClip.push()) cancelledOutputs++;
+      }
     } catch (error) { cancelled = error instanceof DOMException && error.name === 'AbortError'; }
     check(cancelled && !cancelledOutputs, 'Cancelling a delayed animation emitted or retained its tail');
     const resumed: number[] = [];
-    for await (const frame of builtin.denoiseFrames(render, {frameCount: 1, renderFrame: pose})) resumed.push(frame.index);
+    const restart = builtin.begin(render);
+    await pose(0);
+    await restart.push();
+    for await (const frame of restart.flush()) resumed.push(frame.index);
     check(JSON.stringify(resumed) === '[0]', 'Builtin animation failed to restart after an early break');
     const customIndices: number[] = [];
-    for await (const frame of custom.denoiseFrames(render, {frameCount: 3, upscale: {width: 61, height: 33}, async renderFrame(i) {
-      if (i === 2) custom.reset();
+    const live = custom.begin(render, {upscale: {width: 61, height: 33}});
+    for (let i = 0; i < 3; i++) {
+      if (i === 2) live.reset();
       camera.position = [i * .012, 0, 3]; camera.lookAt([0, 0, 0]); await pose(i);
-    }})) {
+      const frame = await live.push();
       customIndices.push(frame.index);
       const image = await createImageBitmap(await engine.display.toBlob(frame));
       check(image.width === 61 && image.height === 33, 'Custom temporal export did not preserve exact reconstruction size'); image.close();
@@ -137,6 +152,7 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
       check(pixels.width === 61 && pixels.height === 33 && pixels.data.every(Number.isFinite), 'Custom output readback is invalid');
       check(engine.display.present(frame) === frame, 'Custom sequence presentation failed');
     }
+    for await (const _ of live.flush()) throw new Error('Unexpected custom tail');
     check(JSON.stringify(customIndices) === '[0,1,2]' && customFilter.blends === 1, 'Custom history did not advance and reset at the cut');
     return {builtin: indices, cancelled, restarted: resumed, custom: customIndices, customBlends: customFilter.blends, customResets: customFilter.resets};
   } finally { builtin.dispose(); custom.dispose(); customFilter.dispose(); render.dispose(); engine.dispose(); }

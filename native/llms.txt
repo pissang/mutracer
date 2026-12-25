@@ -43,7 +43,7 @@
 
 ## Denoising
 
-- Offline animation: enable `output.denoise: "temporal"` and `sampleSequence: "frame"` for a sequence, or use the [Rust streaming interface](docs/denoising.md#offline-animation).
+- [Rust animation export](docs/denoising.md#offline-animation) uses `begin` and `push`. The [CLI](cli/guide.md#render-a-temporally-denoised-clip) supports `temporal` and `oidn3Temporal`.
 - OIDN schedules on renders, custom filters, standalone `mutracer-denoise.h`, runtime lookup (`MUTRACER_OIDN_LIBRARY`): [denoising](docs/denoising.md).
 
 ## Low-level context

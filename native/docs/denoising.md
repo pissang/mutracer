@@ -61,36 +61,29 @@ After device loss, create a new engine.
 
 ## OIDN 3 Temporal
 
-Use the bundled OIDN 3 Temporal model for a GPU-resident one-sample sequence.
-Each render retains its model and history. An optional TZA path selects another
-compatible Temporal model.
+For animation export, use a full-frame pinhole render with no other denoiser.
+Each push filters one sample and makes the result available immediately.
 
 ```rust
-use mutracer_native::api::{DenoiseSchedule, Oidn3TemporalOptions, Oidn3Upscale};
-
-render.set_oidn3_temporal(Some(Oidn3TemporalOptions {
-    upscale: Oidn3Upscale::Scale(2.0),
-    ..Default::default()
-}), DenoiseSchedule::Converged)?;
-// Commit the next scene and camera, then converge one sample per animation frame.
+let mut sequence = Oidn3TemporalOptions::default().begin(&render)?;
+for i in 0..frame_count {
+    pose(i);
+    engine.update()?;
+    render.converge(ConvergeOptions::new(1))?;
+    let index = sequence.push()?;
+    save(index, render.read_pixels(PixelKind::Denoised)?)?;
+}
 ```
 
-The C equivalent is `mt_render_set_oidn3_temporal`, or select
-`MT_DENOISE_OIDN3_TEMPORAL` with `mt_render_set_denoiser` for 1×.
-Read or present the reconstructed frame through the existing Display and
-Denoised image calls.
+In C, call `mt_render_begin_oidn3_temporal`, then `mt_render_push_oidn3_temporal`
+after each convergence. Finish with `mt_render_end_oidn3_temporal`.
+For automatic preview filtering, use `Render::set_oidn3_temporal` or
+`mt_render_set_oidn3_temporal`.
 
-OIDN 3 keeps history across scene and camera edits, including visibility,
-topology and field-of-view changes. Sudden changes can leave faint outlines
-or delay brightness changes. Call `Render::reset_temporal_history` or
-`mt_render_reset_temporal_history` before a hard cut, including when switching
-scenes on the same render.
-
-The native temporal guide producer currently requires a full-frame pinhole
-camera and traces an independent one-sample frame. Its primary-surface
-correspondence does not yet include the browser's paired optical paths.
-Reconstruction supports 1–3× per axis and adds GPU memory for its own guides,
-history and output. Device and texture limits can reduce the usable extent.
+Lighting, visibility and scene changes preserve history. Abrupt changes can
+leave trails. Call `sequence.reset()` or `mt_render_reset_temporal_history`
+before a cut. Reconstruction supports 1–3× per axis. Native motion guides
+follow the first surface, which can leave trails in reflections and refractions.
 
 ## JNLM display filtering
 
@@ -210,26 +203,21 @@ matching AMD HIP runtime; see
 
 ## Offline animation
 
-Create a Rust `TemporalDenoiser` on the render's engine with options from
-`TemporalRequest::resolve_for`, called after the first `Engine::update`, and
-enable `TemporalDenoiser::AOVS` at render resolution. For each frame, update the
-scene, converge with a fresh sample range using
-[`TemporalDenoiser::converge`](../host/src/api/offline/mod.rs), and call
-`push(index, &render)`.
-Drain ready frames after each push. At the end, call `flush()` until it
-returns `None`. Each `OfflineFrame` keeps its original index. Read the
-denoised image with `read_pixels(false)` or pre-spatial HDR with
-`read_pixels(true)`. Offline OIDN filters scene-linear HDR and limits isolated
-bright outliers before applying exposure, tone mapping and bloom. Its denoised
-readback contains the resulting display-linear colors.
+After committing the first pose, call `TemporalRequest::resolve_for` and
+create a Rust `TemporalDenoiser` on the same engine. Use render-resolution
+AOVs and set `RenderSettings::capture_reflections` to the resolved
+`reflection_motion`. Call `denoiser.begin(&render)` before rendering.
 
-Call `cut()` before the first input of a new segment or at a known lighting
-jump that must share no history. Automatic history invalidation can reduce
-history locally after light edits and abrupt mesh emission changes.
+- Call `sequence.push()?` after each `render.converge()`. Sample ranges advance
+  automatically. Save each `Some(frame)` by `frame.index`.
+- Call `sequence.reset()` before a cut. Earlier outputs stay queued.
+- Call `sequence.flush()?` until it returns `None` to save the last frames.
+  Dropping the sequence discards pending outputs.
 
-A full output queue holds four frames. The effective `plan()` and `latency()`
-are available after the first push. Wider windows delay output and use more
-GPU memory. Smooth metals blend in more surface history as roughness increases.
+`frame.read_pixels(false)` returns display-linear colors with offline OIDN.
+Use `frame.read_pixels(true)` for scene-linear HDR before spatial filtering.
+
+Wider windows delay output and use more GPU memory. Smooth metals blend in more surface history as roughness increases.
 Near mirrors use mostly the current frame where reflection history is unavailable.
 Newly visible surfaces have less history. See the
 [shot options](../cli/schema/shot.md#output-and-animation) for video settings.
@@ -238,7 +226,6 @@ Newly visible surfaces have less history. See the
 lag, and `reflection_motion` defaults to automatic, following smooth reflectors
 in the committed scene. Save `TemporalRequest` as JSON to reuse the
 [web options](../../docs/temporal-denoising.md#strength) across shots.
-Call `resolve_for` after committing each shot's first scene.
 For shimmering window frames or stair edges, raise `strength` above 0.5.
 At 720p, 0.75 adds eight frames of latency and about 690 MB of estimated GPU memory.
 Call `estimate_scene` on the resolved options with the material and mesh counts
@@ -256,9 +243,7 @@ IES profiles can retain history. Other light types can interrupt reuse
 on every lighting edit. Moving reflections and shadows on stationary
 surfaces can still leave trails.
 
-Before rendering the first frame, set `RenderSettings::capture_reflections`
-to the resolved `TemporalOptions::reflection_motion`. Check
-`TemporalDenoiser::plan()` after the first push. A tight memory budget can
+Check `sequence.plan()` after the first push. A tight memory budget can
 disable automatic reflection motion. At 720p with the default strength,
 enabling it reserves about 804 MB more GPU memory and adds processing time.
 Curvature correction is available in perspective views. Moving highlights

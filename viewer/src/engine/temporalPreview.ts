@@ -1,5 +1,5 @@
 import { Render, createEasuPass, type Engine } from '@meimu/mutracer';
-import { TemporalDenoiser } from '@meimu/mutracer/temporal';
+import { TemporalDenoiser, type TemporalSequence } from '@meimu/mutracer/temporal';
 
 const WEIGHTS = 'https://media.githubusercontent.com/media/RenderKit/oidn-weights/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza';
 import type { GpuFrameStage } from './frameGpuTimer';
@@ -53,7 +53,7 @@ export class TemporalPreview {
   private temporal?: TemporalDenoiser<'oidn'>;
   /** The live history's shot; undefined once it is reset. */
   private shot?: HistoryShot;
-  private frame = 0;
+  private sequence?: TemporalSequence<'oidn'>;
   private current: TemporalPreviewState = 'idle';
   /** The shot whose history failed; the same shot is not prepared again. */
   private failedShot?: HistoryShot;
@@ -101,8 +101,8 @@ export class TemporalPreview {
         const {loadTemporalDenoiser} = await import('./oidn3Runtime');
         return loadTemporalDenoiser(WEIGHTS, {device, priority: 'throughput'});
       }});
-      this.temporal.attach(this.render);
-    } else this.temporal.reset();
+    }
+    this.sequence?.dispose();
     this.shot = shot;
     this.compiled = '';
     this.render.resolutionScale = config.resolutionScale;
@@ -111,7 +111,8 @@ export class TemporalPreview {
     this.apply(config);
     this.cutPending = false;
     this.current = 'preparing';
-    return this.temporal.prepare(this.render, {upscale: shot.output}).catch((error: unknown) => {
+    this.sequence = this.temporal.begin(this.render, {upscale: shot.output});
+    return this.sequence.prepare().catch((error: unknown) => {
       if (this.shot === shot) {
         this.fail(shot);
         throw error;
@@ -125,11 +126,11 @@ export class TemporalPreview {
    */
   async step(config: TemporalPreviewConfig, stage?: (stage: GpuFrameStage) => void,
     canPresent?: () => boolean, onComplete?: () => Promise<void>): Promise<boolean> {
-    if (this.current !== 'ready' || this.disposed || !this.temporal) return false;
-    const temporal = this.temporal;
+    if (this.current !== 'ready' || this.disposed || !this.sequence) return false;
+    const sequence = this.sequence;
     this.apply(config);
     if (this.cutPending) {
-      temporal.reset();
+      sequence.reset();
       this.cutPending = false;
     }
     this.current = 'running';
@@ -137,12 +138,12 @@ export class TemporalPreview {
     try {
       const render = this.render;
       // Independent sequences let the history average noise across frames.
-      await render._submitTemporalSamples(config.samples, this.frame++ * config.samples);
+      await render._submitTemporalSamples(config.samples);
       let shown = false;
       if (this.live(shot) && !this.cutPending && canPresent?.() !== false) {
         stage?.('temporal');
         stage?.('denoise');
-        const frame = await temporal.denoise(render, {upscale: shot!.output});
+        const frame = await sequence.push();
         if (!this.cutPending && this.live(shot) && canPresent?.() !== false) {
           stage?.('present');
           this.upscaling = !sameExtent(shot!, shot!.output);
@@ -209,7 +210,7 @@ export class TemporalPreview {
   reset() {
     this.shot = undefined;
     if (this.current === 'running' || this.current === 'preparing') return;
-    this.temporal?.dispose(); this.temporal = undefined;
+    this.temporal?.dispose(); this.temporal = this.sequence = undefined;
     this.current = this.failedShot ? 'failed' : 'idle';
     this.cutPending = false;
   }

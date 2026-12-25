@@ -1,5 +1,5 @@
 // Compiled by typecheck:examples; validates the discriminant and inferred capabilities.
-import {TemporalDenoiser, type CustomTemporalFilter, type TemporalDenoiserOptions, type TemporalDenoiserType} from '../src/temporal.js';
+import {TemporalDenoiser, TemporalSequence, type CustomTemporalFilter, type TemporalDenoiserOptions, type TemporalDenoiserType} from '../src/temporal.js';
 import {loadTemporalDenoiser} from 'oidn-webgpu';
 import type Engine from '../src/Engine.js';
 import type Render from '../src/Render.js';
@@ -42,30 +42,39 @@ async function useTemporal(engine: Engine, render: Render) {
   const oidnType: 'oidn' = oidnFilter.type; void oidnType;
   const customFilter = new TemporalDenoiser(engine, {type: 'custom', denoiser});
   const customType: 'custom' = customFilter.type; void customType;
-  // @ts-expect-error Single-frame denoising is unavailable for builtin.
+  // @ts-expect-error Only begin creates sequences.
+  new TemporalSequence();
+  // @ts-expect-error OIDN has no automatic scene invalidation policy.
+  new TemporalDenoiser(engine, {type: 'oidn', model, historyInvalidation: 'auto'});
+  // @ts-expect-error Per-frame denoising belongs to the sequence.
   await defaultFilter.denoise(render);
-  // @ts-expect-error Builtin has its own sequence attachment.
+  // @ts-expect-error begin owns the attachment.
   defaultFilter.attach(render);
   // @ts-expect-error Builtin does not accept upscale.
-  defaultFilter.denoiseFrames(render, {frameCount: 1, renderFrame() {}, upscale: 2});
-  // @ts-expect-error Push/drain/flush are internal.
+  defaultFilter.begin(render, {upscale: 2});
+  // @ts-expect-error Push belongs to the sequence.
   defaultFilter.push(render);
   // @ts-expect-error No mode compatibility alias.
   new TemporalDenoiser(engine, {mode: 'interactive', model});
   // @ts-expect-error An explicit OIDN type parameter needs its options.
   new TemporalDenoiser<'oidn'>(engine);
-  const detach = oidnFilter.attach(render);
-  await oidnFilter.prepare(render, {upscale: 1.5});
+  const sequence = oidnFilter.begin(render, {upscale: {width: 640, height: 384}});
+  await sequence.prepare();
   await render.converge({samples: 1});
-  const frame = await oidnFilter.denoise(render, {upscale: {width: 640, height: 384}});
+  const frame = await sequence.push();
   engine.display.present(frame); await engine.display.toBlob(frame);
-  detach();
-  for await (const frame of defaultFilter.denoiseFrames(render, {frameCount: 2, async renderFrame() {await render.converge({samples: 1});}})) {
-    await engine.display.toBlob(frame);
-  }
-  for await (const frame of customFilter.denoiseFrames(render, {frameCount: 2, upscale: 2, async renderFrame() {await render.converge({samples: 1});}})) {
-    await frame.readPixels();
-  }
-  defaultFilter.reset(); oidnFilter.dispose(); defaultFilter.dispose(); customFilter.dispose();
+  sequence.dispose();
+  const offline = defaultFilter.begin(render);
+  await render.converge({samples: 1});
+  const delayed = await offline.push();
+  // @ts-expect-error Builtin outputs can be delayed.
+  await delayed.readPixels();
+  if (delayed) await engine.display.toBlob(delayed);
+  for await (const frame of offline.flush()) await frame.readPixels();
+  const live = customFilter.begin(render, {upscale: 2});
+  await render.converge({samples: 1});
+  await (await live.push()).readPixels();
+  live.reset();
+  oidnFilter.dispose(); defaultFilter.dispose(); customFilter.dispose();
 }
 void useTemporal;

@@ -134,17 +134,19 @@ async function* frames(options: Settings, start: number, end: number, stopped: (
   };
   try {
     if (temporal) {
-      const controller = new AbortController();
-      try {
-        for await (const frame of temporal.denoiseFrames(render, {
-          frameCount: end - start, signal: controller.signal,
-          async renderFrame(index) {
-            if (stopped()) { controller.abort(); return; }
-            await renderFrame(start + index);
-            if (stopped()) controller.abort();
-          }
-        })) { if (stopped()) break; yield {image: frame, index: start + frame.index}; }
-      } catch (error) { if (!controller.signal.aborted) throw error; }
+      const sequence = temporal.begin(render);
+      for (let i = start; i < end; i++) {
+        if (stopped()) return;
+        await renderFrame(i);
+        if (stopped()) return;
+        const frame = await sequence.push();
+        if (stopped()) return;
+        if (frame) yield {image: frame, index: start + frame.index};
+      }
+      for await (const frame of sequence.flush()) {
+        if (stopped()) return;
+        yield {image: frame, index: start + frame.index};
+      }
     } else {
       for (let i = start; i < end && !stopped(); i++) {
         await renderFrame(i);

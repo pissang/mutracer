@@ -42,16 +42,16 @@ it('warms and reuses an independent OIDN model instance, preserves exact output 
   const source = {...model, createInstance: vi.fn(() => model), dispose: vi.fn()};
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: source});
   const render = new Render(engine, {width: 321, height: 193, maxSamples: 1});
-  const detach = temporal.attach(render);
+  const sequence = temporal.begin(render);
   try {
-    expect(temporal.type).toBe('oidn'); expect(temporal.latency).toBe(0); expect(temporal.plan).toBeUndefined();
-    await temporal.prepare(render);
+    expect(temporal.type).toBe('oidn'); expect(sequence.latency).toBe(0); expect(sequence.plan).toBeUndefined();
+    await sequence.prepare();
     expect(source.createInstance).toHaveBeenCalledOnce();
     expect(model.prepareForImage).toHaveBeenCalledWith(336, 208, {upscale: {width: 336, height: 208}});
     expect(model.denoise).not.toHaveBeenCalled();
     await render.converge({samples: 1});
     expect(targets[0].configure).toHaveBeenLastCalledWith(expect.objectContaining({reflectedMetalGuides: true, viewportGuides: true}));
-    const frame = await temporal.denoise(render);
+    const frame = await sequence.push();
     expect([frame.width, frame.height, frame.index]).toEqual([321, 193, 0]);
     expect(model.prepareForImage).toHaveBeenCalledOnce();
     const applyPostProcesses = targets[0].applyPostProcesses = vi.fn();
@@ -61,19 +61,23 @@ it('warms and reuses an independent OIDN model instance, preserves exact output 
     expect(pixels).toMatchObject({width: 321, height: 193});
     expect(pixels.data).toHaveLength(321 * 193 * 4);
     expect(copyTextureToBuffer).toHaveBeenCalledWith(expect.objectContaining({origin: {x: 7, y: 7}}), expect.anything(), {width: 321, height: 193});
-    temporal.reset();
+    sequence.reset();
     expect(engine.display.present(frame)).toBe(frame);
-    await temporal.prepare(render);
+    await sequence.prepare();
     expect(model.prepareForImage).toHaveBeenCalledOnce();
     await render.converge({samples: 1, sampleSequenceOffset: 1});
     expect(() => engine.display.present(frame)).toThrow(/no longer borrowed/);
-    const second = await temporal.denoise(render, {upscale: 1.5});
-    expect([second.width, second.height, second.index]).toEqual([482, 290, 1]);
+    expect((await sequence.push()).index).toBe(1);
+    sequence.dispose();
+    const scaled = temporal.begin(render, {upscale: 1.5});
+    await render.converge({samples: 1});
+    const second = await scaled.push();
+    expect([second.width, second.height, second.index]).toEqual([482, 290, 0]);
     expect(model.prepareForImage).toHaveBeenLastCalledWith(336, 208, {upscale: {width: 505, height: 313}});
     expect(device.createComputePipelineAsync).toHaveBeenCalledOnce();
     expect(source.createInstance).toHaveBeenCalledOnce();
     expect(engine.display.present(second)).toBe(second);
-    detach();
+    scaled.dispose();
     await expect(second.readPixels()).rejects.toThrow(/no longer borrowed/);
     expect(model.dispose).not.toHaveBeenCalled();
   } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
@@ -87,12 +91,12 @@ it('keeps OIDN history across scene replacement and sample changes until a rende
   engine.scene = {meshes: [], lights: [light]};
   const render = new Render(engine, {width: 32, height: 16, maxSamples: 1});
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: async () => model});
-  temporal.attach(render);
+  const sequence = temporal.begin(render);
   let offset = 0;
   async function step() {
     engine.update();
     await render.converge({samples: render.maxSamples, sampleSequenceOffset: offset++});
-    await temporal.denoise(render);
+    await sequence.push();
   }
   try {
     await step();
@@ -117,8 +121,6 @@ it('keeps OIDN history across scene replacement and sample changes until a rende
 
 it.each([
   {type: 'oidn', historyInvalidation: undefined, cuts: [8]},
-  {type: 'oidn', historyInvalidation: 'auto', cuts: [8]},
-  {type: 'oidn', historyInvalidation: 'manual', cuts: [8]},
   {type: 'custom', historyInvalidation: 'auto', cuts: [1, 2, 3, 4, 5, 6, 7, 8]},
   {type: 'custom', historyInvalidation: 'manual', cuts: [8]},
 ] as const)('cuts $type animation history at the expected frames with $historyInvalidation', async policy => {
@@ -129,26 +131,24 @@ it.each([
   engine.scene = {meshes: [mesh], lights: [light]};
   const render = new Render(engine, {width: 32, height: 16, maxSamples: 4});
   const temporal = policy.type === 'oidn'
-    ? new TemporalDenoiser(engine, {type: 'oidn', model: () => model, historyInvalidation: policy.historyInvalidation})
+    ? new TemporalDenoiser(engine, {type: 'oidn', model: () => model})
     : new TemporalDenoiser(engine, {type: 'custom', denoiser: model, historyInvalidation: policy.historyInvalidation});
   const cuts: number[] = [];
   try {
-    for await (const frame of temporal.denoiseFrames(render, {
-      frameCount: 10,
-      async renderFrame(i) {
-        model.reset.mockClear(); // Exclude attachment and count only cuts within the sequence.
-        if (i === 1) light.intensity = .95;
-        if (i === 2) material.emissionLuminance = 0;
-        if (i === 3) mesh.visible = false;
-        if (i === 4) engine.scene = {...engine.scene!};
-        if (i === 5) engine.scene!.meshes.push(new Mesh(mesh.geometry, material));
-        if (i === 6) engine.scene!.meshes.reverse();
-        if (i === 7) engine.scene!.background = [.2, .2, .2, 1];
-        if (i === 8) temporal.reset();
-        engine.update();
-        await render.converge({samples: 4, sampleSequenceOffset: i * 4});
-      }
-    })) {
+    const sequence = temporal.begin(render);
+    for (let i = 0; i < 10; i++) {
+      model.reset.mockClear(); // Exclude attachment and count only cuts within the sequence.
+      if (i === 1) light.intensity = .95;
+      if (i === 2) material.emissionLuminance = 0;
+      if (i === 3) mesh.visible = false;
+      if (i === 4) engine.scene = {...engine.scene!};
+      if (i === 5) engine.scene!.meshes.push(new Mesh(mesh.geometry, material));
+      if (i === 6) engine.scene!.meshes.reverse();
+      if (i === 7) engine.scene!.background = [.2, .2, .2, 1];
+      if (i === 8) sequence.reset();
+      engine.update();
+      await render.converge({samples: 4, sampleSequenceOffset: i * 4});
+      const frame = await sequence.push();
       if (model.reset.mock.calls.length) cuts.push(frame.index);
     }
     expect(cuts).toEqual(policy.cuts);
@@ -160,27 +160,28 @@ it('reuses material history across resets and releases it when switching to one 
   const {engine, device, model} = fixture();
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: async () => model});
   const render = new Render(engine, {width: 32, height: 16, maxSamples: 4});
-  temporal.attach(render);
+  const sequence = temporal.begin(render);
   const histories = () => vi.mocked(device.createBuffer).mock.results.map(result => result.value as GPUBuffer)
     .filter(buffer => buffer.label === 'OIDN 3 material history');
   try {
     await render.converge({samples: 4});
-    await temporal.denoise(render);
-    temporal.reset();
+    await sequence.push();
+    sequence.reset();
     await render.converge({samples: 4, sampleSequenceOffset: 4});
-    await temporal.denoise(render);
+    await sequence.push();
     expect(histories()).toHaveLength(1);
     const [first] = histories();
     expect(first.destroy).not.toHaveBeenCalled();
     render.maxSamples = 1;
     await render.converge({samples: 1, sampleSequenceOffset: 8});
-    await temporal.denoise(render);
+    await sequence.push();
     expect(first.destroy).toHaveBeenCalledOnce();
     render.maxSamples = 4;
     await render.converge({samples: 4, sampleSequenceOffset: 9});
-    await temporal.denoise(render);
+    await sequence.push();
     expect(histories()).toHaveLength(2);
-    await temporal.prepare(render, {upscale: 2});
+    sequence.dispose();
+    await temporal.begin(render, {upscale: 2}).prepare();
     expect(histories()[1].destroy).toHaveBeenCalledOnce();
   } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
 });
@@ -190,16 +191,18 @@ it('prepares and denoises lazily and clears history for an exact size change', a
   const loader = vi.fn(async () => model);
   const render = new Render(engine, {resolutionScale: .5, maxSamples: 1});
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: loader});
-  temporal.attach(render);
+  const sequence = temporal.begin(render, {upscale: {width: 800, height: 600}});
   try {
     expect(loader).not.toHaveBeenCalled();
     await render.converge({samples: 1});
-    const first = await temporal.denoise(render, {upscale: {width: 800, height: 600}});
+    const first = await sequence.push();
     expect(loader).toHaveBeenCalledWith(device);
     expect(model.prepareForImage).toHaveBeenCalledOnce();
     expect([first.width, first.height]).toEqual([800, 600]);
-    await render.converge({samples: 1, sampleSequenceOffset: 1});
-    const second = await temporal.denoise(render, {upscale: {width: 801, height: 601}});
+    sequence.dispose();
+    const resized = temporal.begin(render, {upscale: {width: 801, height: 601}});
+    await render.converge({samples: 1});
+    const second = await resized.push();
     expect([second.width, second.height]).toEqual([801, 601]);
     expect(model.reset).toHaveBeenCalledOnce();
     expect(model.prepareForImage).toHaveBeenCalledTimes(2);
@@ -216,17 +219,17 @@ it('rejects concurrent operations and releases a model that finishes loading aft
   const started = Promise.withResolvers<void>();
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: () => {started.resolve(); return loading.promise;}});
   const render = new Render(engine, {maxSamples: 1});
-  temporal.attach(render);
-  const preparing = temporal.prepare(render);
+  const sequence = temporal.begin(render);
+  const preparing = sequence.prepare();
   await started.promise;
-  await expect(temporal.prepare(render)).rejects.toThrow(/already active/);
-  await expect(temporal.denoise(render)).rejects.toThrow(/already active/);
-  expect(() => temporal.reset()).toThrow(/already active/);
+  await expect(sequence.prepare()).rejects.toThrow(/already active/);
+  await expect(sequence.push()).rejects.toThrow(/already active/);
+  expect(() => sequence.reset()).toThrow(/already active/);
   temporal.dispose();
   loading.resolve(model);
   await expect(preparing).rejects.toThrow(/disposed/);
   expect(model.dispose).toHaveBeenCalledOnce();
-  await expect(temporal.prepare(render)).rejects.toThrow(/disposed/);
+  await expect(sequence.prepare()).rejects.toThrow(/disposed/);
   render.dispose(); engine.dispose();
 });
 
@@ -240,14 +243,12 @@ it('rejects incompatible options, wrong modes, missing attachment and a differen
     for (const field of ['strength', 'denoiser', 'taa', 'modelSpec', 'historyRadius', 'memoryBudget']) {
       expect(() => new TemporalDenoiser(engine, {type: 'oidn', model, [field]: 1} as never)).toThrow(/Unknown oidn/);
     }
-    await expect(temporal.prepare(render)).rejects.toThrow(/attached/);
-    temporal.attach(render);
-    await expect(temporal.prepare(render)).rejects.toThrow(/different WebGPU device/);
+    const sequence = temporal.begin(render);
+    await expect(sequence.prepare()).rejects.toThrow(/different WebGPU device/);
     for (const removed of ['push', 'drain', 'flush', 'cut']) expect(removed in temporal).toBe(false);
     const offline = new TemporalDenoiser(engine) as unknown as TemporalDenoiser<'oidn'>;
-    await expect(offline.prepare(render)).rejects.toThrow(/oidn or custom/);
-    await expect(offline.denoise(render)).rejects.toThrow(/oidn or custom/);
-    expect(() => offline.reset()).not.toThrow();
+    expect(() => offline.begin(render, {upscale: 2})).toThrow(/upscale/);
+    expect(() => offline.begin(render)).toThrow(/attached/);
     offline.dispose();
   } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
 });
@@ -257,24 +258,26 @@ it('drives a custom sequence with ordered, borrowed results and reuses resources
   const render = new Render(engine, {width: 32, height: 16, maxSamples: 1});
   const prepare = vi.fn(async () => {}), denoise = vi.fn(async () => {}), reset = vi.fn();
   const temporal = new TemporalDenoiser(engine, {type: 'custom', denoiser: {prepare, denoise, reset}});
-  const options = {frameCount: 3, upscale: {width: 61, height: 31}, async renderFrame(index: number) {
-    if (index === 1) temporal.reset();
-    await render.converge({samples: 1, sampleSequenceOffset: index});
-  }};
+  const options = {upscale: {width: 61, height: 31}};
   try {
-    let first;
-    for await (const frame of temporal.denoiseFrames(render, options)) {
-      first = frame;
-      expect([frame.index, frame.width, frame.height]).toEqual([0, 61, 31]);
-      await expect(temporal.denoiseFrames(render, options).next()).rejects.toThrow(/already active/);
-      break;
-    }
-    await expect(first!.readPixels()).rejects.toThrow(/borrowed/);
+    const early = temporal.begin(render, options);
+    await render.converge({samples: 1});
+    const first = await early.push();
+    expect([first.index, first.width, first.height]).toEqual([0, 61, 31]);
+    expect(() => temporal.begin(render)).toThrow(/already active/);
+    early.dispose();
+    await expect(first.readPixels()).rejects.toThrow(/borrowed/);
     const indices: number[] = [];
-    for await (const frame of temporal.denoiseFrames(render, options)) {
+    const sequence = temporal.begin(render, options);
+    for (let i = 0; i < 3; i++) {
+      if (i === 1) sequence.reset();
+      await render.converge({samples: 1});
+      const frame = await sequence.push();
       expect(engine.display.present(frame)).toBe(frame);
       indices.push(frame.index);
     }
+    expect(await sequence.flush().next()).toEqual({done: true, value: undefined});
+    await expect(sequence.push()).rejects.toThrow(/disposed/);
     expect(indices).toEqual([0, 1, 2]);
     expect(prepare).toHaveBeenCalledOnce();
     expect(denoise).toHaveBeenCalledTimes(4);
@@ -292,43 +295,70 @@ it('cleans a cancelled or failed animation and allows the next sequence to start
   const start = async () => render.converge({samples: 1});
   try {
     const controller = new AbortController();
-    const sequence = temporal.denoiseFrames(render, {frameCount: 3, signal: controller.signal, async renderFrame(index) {
-      if (index === 1) controller.abort(new Error('cancelled clip'));
-      await start();
-    }});
-    const first = await sequence.next(); expect(first.value!.index).toBe(0);
-    await expect(sequence.next()).rejects.toThrow(/cancelled clip/);
-    await expect(first.value!.readPixels()).rejects.toThrow(/borrowed/);
-    const failing = temporal.denoiseFrames(render, {frameCount: 2, async renderFrame(index) {
-      if (index === 1) throw new Error('failed callback');
-      await start();
-    }});
-    expect((await failing.next()).value!.index).toBe(0);
-    await expect(failing.next()).rejects.toThrow(/failed callback/);
+    const sequence = temporal.begin(render, {signal: controller.signal});
+    await start();
+    const first = await sequence.push();
+    controller.abort(new Error('cancelled clip'));
+    await expect(sequence.push()).rejects.toThrow(/cancelled clip/);
+    await expect(first.readPixels()).rejects.toThrow(/borrowed/);
+    const failing = temporal.begin(render);
+    await start();
+    model.denoise.mockRejectedValueOnce(new Error('failed model'));
+    await expect(failing.push()).rejects.toThrow(/failed model/);
     const indices = [];
-    for await (const frame of temporal.denoiseFrames(render, {frameCount: 2, renderFrame: async () => {await start();}})) indices.push(frame.index);
+    const resumed = temporal.begin(render);
+    for (let i = 0; i < 2; i++) { await start(); indices.push((await resumed.push()).index); }
     expect(indices).toEqual([0, 1]);
     expect(model.dispose).not.toHaveBeenCalled();
   } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
   expect(model.dispose).toHaveBeenCalledOnce();
 });
 
-it('releases a borrowed yielded frame immediately on dispose and cancels an active callback', async () => {
+it('releases borrowed output and aborts in-flight custom work on disposal', async () => {
   const {engine, model} = fixture();
   const render = new Render(engine, {width: 32, height: 16, maxSamples: 1});
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: () => model});
-  const sequence = temporal.denoiseFrames(render, {frameCount: 2, async renderFrame() {await render.converge({samples: 1});}});
-  const first = await sequence.next(); expect(first.value!.index).toBe(0);
+  const sequence = temporal.begin(render);
+  await render.converge({samples: 1});
+  const first = await sequence.push();
   temporal.dispose();
-  await expect(first.value!.readPixels()).rejects.toThrow(/borrowed/);
-  await sequence.return(undefined);
+  await expect(first.readPixels()).rejects.toThrow(/borrowed/);
   expect(model.dispose).toHaveBeenCalledOnce();
-  const next = new TemporalDenoiser(engine, {type: 'custom', denoiser: {reset() {}, async denoise() {}}});
   const started = Promise.withResolvers<AbortSignal>(), done = Promise.withResolvers<void>();
-  const active = next.denoiseFrames(render, {frameCount: 1, async renderFrame(_index, signal) {started.resolve(signal); await done.promise;}});
-  const pending = active.next();
+  const next = new TemporalDenoiser(engine, {type: 'custom', denoiser: {reset() {}, async denoise(_, {signal}) {
+    started.resolve(signal); await done.promise;
+  }}});
+  const active = next.begin(render);
+  await render.converge({samples: 1});
+  const pending = active.push();
   const signal = await started.promise;
   next.dispose(); expect(signal.aborted).toBe(true);
   done.resolve(); await expect(pending).rejects.toThrow(/disposed/);
   render.dispose(); engine.dispose();
+});
+
+it('requires fresh inputs and advances variable sample ranges across cuts and explicit overrides', async () => {
+  const {engine, model} = fixture();
+  const render = new Render(engine, {width: 32, height: 16, maxSamples: 8});
+  const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: () => model});
+  try {
+    const sequence = temporal.begin(render);
+    await expect(sequence.push()).rejects.toThrow(/new completed/);
+    for (const [samples, base, expected] of [[2, undefined, 0], [4, undefined, 2], [1, undefined, 6],
+      [3, 20, 20], [2, undefined, 23], [1, 0, 0]] as const) {
+      await render.converge({samples, sampleSequenceOffset: base});
+      expect(render._temporalMetadata.sampleSequenceOffset).toBe(expected);
+      await sequence.push();
+      await expect(sequence.push()).rejects.toThrow(/new completed/);
+      if (expected === 2) sequence.reset();
+    }
+    sequence.dispose();
+    const next = temporal.begin(render);
+    await render.converge({samples: 2});
+    expect(render._temporalMetadata.sampleSequenceOffset).toBe(0);
+    expect((await next.push()).index).toBe(0);
+    next.dispose();
+    await render.converge({samples: 1});
+    expect(render._temporalMetadata.sampleSequenceOffset).toBe(0);
+  } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
 });

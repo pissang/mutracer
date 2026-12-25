@@ -5,7 +5,7 @@ import type {TemporalFrameSource} from './presentation.js';
 export type TemporalPixelKind = 'denoised' | 'accumulated';
 
 /**
- * A borrowed builtin frame, valid until the animation iterator advances or closes.
+ * A borrowed builtin frame, valid until the next push, flush step or disposal.
  */
 export class TemporalFrame {
   /** Input frame index in the animation, starting at zero. */

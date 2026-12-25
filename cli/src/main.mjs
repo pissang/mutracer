@@ -123,7 +123,7 @@ function args() {
     allowPositionals: true,
     options: {
       output: {type: 'string', short: 'o'}, help: {type: 'boolean', short: 'h'},
-      size: {type: 'string'}, spp: {type: 'string'}, fps: {type: 'string'}, frames: {type: 'string'},
+      size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
       t: {type: 'string'}, set: {type: 'string', multiple: true}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
       bounces: {type: 'string'}, format: {type: 'string'}, 'sample-sequence': {type: 'string'},
       'keep-frames': {type: 'string'}, 'contact-sheet': {type: 'string'},
@@ -192,8 +192,13 @@ function options(input, command, values) {
   const spp = number(values.spp ?? (preview ? 8 : input.spp ?? 32), 'spp', 1, 16384);
   const seed = values.seed ?? input.seed ?? 'fixed';
   if (!['fixed','frame'].includes(seed)) throw new Error('Use --seed fixed or frame.');
-  const denoise = values.denoise ?? (preview ? 'none' : input.denoise ?? 'oidn');
-  if (!['oidn','cleanAuxLarge','temporal','none'].includes(denoise)) throw new Error('Use --denoise oidn, cleanAuxLarge, temporal or none.');
+  const denoise = values.denoise === 'oidn3-temporal' ? 'oidn3Temporal' : values.denoise ?? (preview ? 'none' : input.denoise ?? 'oidn');
+  const upscale = values.upscale === undefined ? input.upscale : Number(values.upscale);
+  if (upscale !== undefined && (!Number.isFinite(upscale) || upscale < 1 || upscale > 3 || (upscale > 1 && denoise !== 'oidn3Temporal'))) {
+    throw new Error('Use --upscale 1–3 with --denoise oidn3-temporal.');
+  }
+  if (denoise === 'oidn3Temporal' && spp !== 1) throw new Error('OIDN 3 Temporal requires --spp 1.');
+  if (!['oidn','cleanAuxLarge','temporal','oidn3Temporal','none'].includes(denoise)) throw new Error('Use --denoise oidn, cleanAuxLarge, temporal, oidn3-temporal or none.');
   const tracer = values.tracer ?? input.tracer ?? 'hardware';
   if (!['hardware','software'].includes(tracer)) throw new Error('Use --tracer hardware or software.');
   const seedValue = number(values['seed-value'] ?? input.seedValue ?? 12345, 'seedValue', 0, 0xffffffff);
@@ -215,7 +220,8 @@ function options(input, command, values) {
       throw new Error(`output.${name} must be an object.`);
     }
   }
-  const sampleSequence = values['sample-sequence'] ?? input.sampleSequence;
+  const sampleSequence = values['sample-sequence'] ?? input.sampleSequence ??
+    (denoise === 'temporal' || denoise === 'oidn3Temporal' ? 'frame' : undefined);
   if (sampleSequence !== undefined && !['fixed','frame'].includes(sampleSequence)) {
     throw new Error('Use sampleSequence fixed or frame.');
   }
@@ -278,7 +284,7 @@ function options(input, command, values) {
   }
   return {duration, fps, first, last, time, sampleBudget, sampleFloor, stride: preview ? 2 : 1,
     supplementMap: supplement?.map,
-    settings: {size:[w,h], spp, seed, denoise, seedValue, sampleSequenceOffset:offset, tracer,
+    settings: {size:[w,h], spp, seed, denoise, upscale, seedValue, sampleSequenceOffset:offset, tracer,
       sampleSequence, ...(experimental && {experimentalCapture:true}), ...(region && {region}),
       ...(supplement && {experimentalSupplement: {goal:supplement.goal, cap:supplement.cap, mode:supplement.mode, compact:supplement.compact, radius:supplement.radius, hold:supplement.hold, sparse:supplement.sparse}}),
       ...(values['artifact-scan'] && {experimentalScan:true}),
@@ -687,13 +693,14 @@ async function main() {
       }
       await atomic(manifest,key + '\n');
     }
-    if (settings.denoise === 'temporal') {
+    const pastOnly = settings.denoise === 'oidn3Temporal';
+    if (settings.denoise === 'temporal' || pastOnly) {
       // Submit the surrounding shot context even when only a subrange is exported.
-      const latency = temporalLatency(settings);
+      const latency = pastOnly ? 0 : temporalLatency(settings);
       const end = Math.min(Math.ceil(duration*fps)-1,last+latency);
       let next = first, windowKey, begin, canTrim = false;
       const checkWindow = (index, {plan}) => {
-        if (index !== begin) return;
+        if (pastOnly || index !== begin) return;
         if (!plan?.temporal?.selected) throw new Error('Update the native CLI to verify the selected temporal windows.');
         const key = hashJson(plan.temporal.selected);
         if (next > first && key !== windowKey) throw new Error('Temporal radii changed during GPU retry. Restart the render.');
@@ -709,10 +716,10 @@ async function main() {
       await retryGpu(() => Math.min(next,last), async () => {
         // The three symmetric windows compose. Include the preceding input for
         // motion, stationary intervals and lighting transitions at the left edge.
-        begin = Math.max(0,(canTrim ? next : first)-latency-1);
+        begin = pastOnly ? first : Math.max(0,(canTrim ? next : first)-latency-1);
         const sources = new Map();
         async function* inputs() {
-          for (let index=begin; index<=end; index++) {
+          for (let index=begin; index<=end; index+=stride) {
             const descriptor = await frame(index/fps,index);
             if (index>=next && index<=last) sources.set(index,digest(descriptor));
             yield {frame:index,t:index/fps,descriptor,camera:cameraRange(descriptor)};
@@ -720,16 +727,17 @@ async function main() {
         }
         let expected = begin;
         for await (const {frame:index,bytes,actualExposure} of worker.temporalFrames(inputs(),settings,checkWindow)) {
-          if (index !== expected++) throw new NativeError(`Unexpected temporal frame ${index}.`);
+          if (index !== expected) throw new NativeError(`Unexpected temporal frame ${index}.`);
+          expected += stride;
           if (index<next || index>last) continue;
           const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
           await atomic(path,bytes);
           await atomic(path+'.json',JSON.stringify({source:sources.get(index),png:digest(bytes)}));
           sources.delete(index);
           emit({event:'frame',frame:index,t:index/fps,path,samples:settings.spp,actualExposure});
-          next++;
+          next += stride;
         }
-        if (expected !== end+1) throw new NativeError('Incomplete temporal sequence.');
+        if (expected <= end) throw new NativeError('Incomplete temporal sequence.');
       });
     } else for (let index=first;index<=last;index+=stride) {
       const t = index / fps;

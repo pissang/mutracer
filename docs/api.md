@@ -221,7 +221,7 @@ fallback is not traced again. Fallback chains and cycles are rejected.
 | `targetBatchTimeMs` | undefined | Adapt batch sizes on WebGPU |
 | `roulette` | `'standard'` | On WebGPU, `'sqrt'` keeps more dim indirect paths alive. This can reduce noise at the cost of longer renders. |
 | `adaptiveSampling` | undefined | On WebGPU, pass `true` for a fixed budget or an object for detailed settings. Omit it or pass `false` for uniform spp. |
-| `sampleSequenceOffset` | `0` | Sequence base; disjoint ranges for independent frames |
+| `sampleSequenceOffset` | Next range in a temporal sequence, otherwise `0` | First sample index for this convergence |
 | `previewIntervalMs` | undefined | Minimum delay between intermediate resolved images; never implicitly presents |
 | `onProgress` | undefined | `{stage: 'pilot' | 'final' | 'denoising', samples, targetSamples}` |
 | `signal` | undefined | Cancellation signal |
@@ -271,12 +271,10 @@ rendering cost and image-quality limitations.
 
 ## TemporalDenoiser
 
-`TemporalDenoiser` supports `type: 'builtin'` (default), `'oidn'` and `'custom'`.
-Use `denoiseFrames(render, {frameCount, renderFrame})` to filter an animation.
-OIDN and custom also support attached single-frame `denoise(render, {upscale})`
-for immediate reconstruction. Both workflows return frames accepted by
-`Display.present()` and `Display.toBlob()`. See [temporal denoising](./temporal-denoising.md)
-for options, borrowing and memory costs.
+`temporal.begin(render, options?)` starts a [temporal sequence](./temporal-denoising.md).
+After each convergence, `await sequence.push()` returns a borrowed frame for
+`Display.present()` or `Display.toBlob()`. Builtin can delay output.
+Iterate `sequence.flush()` to finish or call `sequence.dispose()` to cancel.
 
 ## RenderLoop and Sync
 

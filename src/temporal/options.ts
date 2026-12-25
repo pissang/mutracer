@@ -66,11 +66,6 @@ export interface OIDNTemporalDenoiserOptions {
   type: 'oidn';
   /** Existing model on the engine's device (MuTracer owns a separate instance), or a loader returning a model owned by MuTracer. Required. */
   model: OIDNTemporalModel | ((device: GPUDevice) => OIDNTemporalModel | Promise<OIDNTemporalModel>);
-  /**
-   * @deprecated Omit this option for OIDN 3. The default and both values keep
-   * history across scene and camera edits. Call reset() before a cut.
-   */
-  historyInvalidation?: 'auto' | 'manual';
   spatial?: never;
   denoiser?: never;
 }
@@ -94,18 +89,18 @@ export type TemporalDenoiserOptions = BuiltinTemporalDenoiserOptions | OIDNTempo
 export type RealtimeTemporalDenoiserOptions = OIDNTemporalDenoiserOptions | CustomTemporalDenoiserOptions;
 
 export function normalizeRealtimeOptions(options: RealtimeTemporalDenoiserOptions) {
-  const keys = new Set(['type', options.type === 'oidn' ? 'model' : 'denoiser', 'historyInvalidation']);
+  const keys = new Set(options.type === 'oidn' ? ['type', 'model'] : ['type', 'denoiser', 'historyInvalidation']);
   for (const key of Object.keys(options)) if (!keys.has(key)) throw new Error(`Unknown ${options.type} temporal denoiser option ${key}.`);
   if (options.type === 'oidn') {
     if (!options.model || (typeof options.model !== 'function' && typeof options.model.createInstance !== 'function')) {
       throw new TypeError('OIDN temporal denoising requires an OIDN 3 Temporal model or loader.');
     }
+    return Object.freeze({type: options.type, model: options.model});
   } else if (!options.denoiser || typeof options.denoiser.denoise !== 'function' || typeof options.denoiser.reset !== 'function') {
     throw new TypeError('Custom temporal denoising requires a denoiser with denoise() and reset().');
   }
   const historyInvalidation = options.historyInvalidation ?? 'auto';
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
-  if (options.type === 'oidn') return Object.freeze({type: options.type, model: options.model});
   return Object.freeze({...options, historyInvalidation});
 }
 

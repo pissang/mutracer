@@ -1908,3 +1908,41 @@ fn temporal_compute_replays_preserve_history_and_stop_after_one_retry() {
     assert!(hook.lock().unwrap().hangs.is_empty());
     assert!(reference.drain().is_none());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn builtin_sequence_pushes_fresh_inputs_and_flushes_subranges() {
+    let (engine, render) = execution_fixture();
+    let filter = || TemporalDenoiser::new(
+        &engine,
+        TemporalOptions {
+            history_radius: HistoryRadius::Fixed(1),
+            post_radius: 0,
+            stabilize_sparkle: false,
+            ..Default::default()
+        },
+        TemporalSpatial::None,
+    ).unwrap();
+    let mut settings = render.settings().unwrap();
+    settings.aovs = 0;
+    render.set_settings(settings).unwrap();
+    let mut shot = filter().begin_at(&render, 17).unwrap();
+    assert!(filter().begin(&render).is_err());
+    assert!(shot.push().is_err());
+    let mut indices = Vec::new();
+    for i in 0..5 {
+        if i == 2 { shot.reset(); }
+        render.converge(ConvergeOptions::new(1 + i % 2)).unwrap();
+        if let Some(frame) = shot.push().unwrap() { indices.push(frame.index); }
+        assert!(shot.push().is_err());
+    }
+    assert!(!indices.is_empty());
+    while let Some(frame) = shot.flush().unwrap() { indices.push(frame.index); }
+    assert_eq!(indices, [17, 18, 19, 20, 21]);
+    assert!(shot.push().is_err());
+    let mut next = filter().begin(&render).unwrap();
+    render.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(next.push().unwrap().is_none());
+    assert_eq!(next.flush().unwrap().unwrap().index, 0);
+}

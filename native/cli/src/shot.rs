@@ -312,7 +312,7 @@ pub struct Output {
     #[serde(default)]
     pub sample_sequence_offset: u32,
     #[serde(default)]
-    pub sample_sequence: SampleSequence,
+    pub sample_sequence: Option<SampleSequence>,
     #[serde(default)]
     pub render: RenderOptions,
     #[serde(default)]
@@ -695,7 +695,7 @@ impl Shot {
         check_size(self.output.size)?;
         check_samples(self.output.spp, self.output.sample_sequence_offset)?;
         let frames = frame_count(duration, self.output.fps)?;
-        self.output.sample_sequence.offset(
+        SampleSequence::resolve(self.output.sample_sequence, self.output.denoise).offset(
             self.output.sample_sequence_offset,
             self.output.spp,
             frames - 1,

@@ -50,9 +50,12 @@ replaces its corresponding shot setting as a group. When omitted, the
 group comes from the shot or uses the v1 defaults for a descriptor.
 For descriptor input, display tracks are evaluated at the supplied `t`.
 
-With the `temporal-offline` capability, select `denoise: "temporal"` and
-`sampleSequence: "frame"`. Submit consecutive frame indices with the same
-render settings. A `frames` reply has a `frames` array and the effective
+With `oidn3-temporal`, set `denoise: "oidn3Temporal"` and `spp: 1`.
+Each render returns a single `frame`. Send `cut` before a hard cut and
+`flush` to end the sequence before changing render settings.
+
+With `temporal-offline`, set `denoise: "temporal"`.
+Submit consecutive frame indices with the same render settings. A `frames` reply has a `frames` array and the effective
 `latency`. The first render reply includes the device plan in `plan`.
 Compare `plan.temporal.requested` with `plan.temporal.selected` to check
 for a reduction. Each array entry has `frame`, `format`, `offset` and `bytes`

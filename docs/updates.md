@@ -6,7 +6,7 @@ values and restarts at its next refine when those values change.
 
 Replacing the camera with one that has the same transform, projection and
 lens settings preserves accumulated samples and temporal history. Use
-[`temporal.reset()`](./temporal-denoising.md) to start a new shot. See
+[`sequence.reset()`](./temporal-denoising.md) to start a new shot. See
 [progressive rendering](./progressive-rendering.md) for preview selection.
 
 ## What to do after a change

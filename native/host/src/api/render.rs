@@ -7,6 +7,8 @@ use super::engine::{
 };
 use super::interactive_preview;
 mod temporal_backend;
+mod sequence;
+pub use sequence::{Oidn3Sequence, TemporalSequence};
 use temporal_backend::interactive_filter;
 use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};
@@ -707,7 +709,7 @@ pub struct ConvergeOptions {
     pub samples: u32,
     /// Camera for this output only. Default the committed engine camera.
     pub camera: Option<Camera>,
-    /// Deterministic sequence base. Default 0.
+    /// Default u32::MAX selects the next temporal sample range, or zero outside a sequence.
     pub sample_sequence_offset: u32,
     /// Maximum samples per submitted batch, clamped to 1–64. Default 8.
     pub samples_per_batch: u32,
@@ -728,7 +730,7 @@ impl ConvergeOptions {
         Self {
             samples,
             camera: None,
-            sample_sequence_offset: 0,
+            sample_sequence_offset: u32::MAX,
             samples_per_batch: 8,
             target_batch_time_ms: None,
             preview_interval_ms: None,
@@ -912,6 +914,7 @@ pub(super) struct RenderState {
     pub(super) context: u64,
     pub(super) aov: Option<crate::aov::Output>,
     temporal: Option<super::temporal::State>,
+    sequence: Option<sequence::Inputs>,
     pub(super) aov_camera: [u8; 128],
     viewer_handoff_samples: Option<u32>,
     /// Display size at the latest commit, for display-resolution AOVs.
@@ -958,7 +961,7 @@ impl RenderState {
         } else {
             0
         };
-        self.settings.aovs | self.denoise.custom_aovs | preview
+        self.settings.aovs | self.denoise.custom_aovs | preview | self.sequence.as_ref().map_or(0, sequence::Inputs::aovs)
     }
 
     fn target_settings(&self, samples: u32, offset: u32) -> L0Settings {
@@ -2484,6 +2487,7 @@ impl Render {
                 context,
                 aov: None,
                 temporal: None,
+                sequence: None,
                 aov_camera: [0; 128],
                 viewer_handoff_samples: None,
                 aov_display: [0; 2],
@@ -2792,6 +2796,9 @@ impl Render {
         }
         self.with(|state, id| {
             let render = state.renders.get_mut(&id).unwrap();
+            if render.sequence.is_some() {
+                return Err(error(Status::InvalidState, "End the temporal sequence before replacing the filter"));
+            }
             if render.denoise.custom.0.is_none()
                 && render.denoise.interactive.is_none()
                 && render.denoise.options == options
@@ -2851,6 +2858,9 @@ impl Render {
         }
         self.with(|state, id| {
             let render = state.renders.get_mut(&id).unwrap();
+            if render.sequence.is_some() && (oidn3.is_none() || render.denoise.options.is_some()) {
+                return Err(error(Status::InvalidState, "End the temporal sequence before replacing the filter"));
+            }
             if requested_aovs != 0 && render.settings.aov_resolution == AovResolution::Display {
                 return Err(error(
                     Status::InvalidArgument,
@@ -3163,6 +3173,7 @@ impl Render {
             ));
         }
         let batch = options.samples_per_batch.clamp(1, MAX_BATCH);
+        let mut offline_oidn = offline_oidn;
         let key = self.with(|state, id| {
             if state.renders[&id].busy {
                 return Err(error(Status::InvalidState, "Converge is already running"));
@@ -3199,6 +3210,11 @@ impl Render {
                     ));
                 }
             }
+            if let Some(sequence) = &mut render.sequence {
+                offline_oidn = Some(sequence.start(&mut options)?);
+            } else if options.sample_sequence_offset == u32::MAX {
+                options.sample_sequence_offset = 0;
+            }
             key.sample_tiles = sample_tiles;
             key.reflected_metal_guides = offline_oidn.unwrap_or(key.reflected_metal_guides);
             render.busy = true;
@@ -3233,7 +3249,12 @@ impl Render {
             let render = state.renders.get_mut(&id).unwrap();
             render.busy = false;
             match &result {
-                Ok(_) => render.status = RenderStatus::Finished,
+                Ok(_) => {
+                    render.status = RenderStatus::Finished;
+                    if let Some(sequence) = &mut render.sequence {
+                        sequence.complete(&options);
+                    }
+                }
                 Err(_) if render.published.is_none() => render.status = RenderStatus::Idle,
                 Err(_) => {
                     render.status = RenderStatus::Error;
@@ -3403,39 +3424,7 @@ impl Render {
                     target_samples: target,
                 });
             }
-            loop {
-                self.engine.poll_device();
-                let done = self.with(|state, id| {
-                    check(state, id)?;
-                    super::checked_gpu(&self.engine.inner.gpu, "converge denoising", || {
-                        denoise(state, id, true)
-                    })?;
-                    let render = &state.renders[&id];
-                    if let Some(message) =
-                        render.denoise.report.as_ref().and_then(|r| r.error.clone())
-                    {
-                        return Err(error(Status::Error, message));
-                    }
-                    Ok(render.denoise.options.is_none()
-                        || denoised_samples(render) == render.samples)
-                });
-                match done {
-                    Ok(true) => break,
-                    Ok(false) => std::thread::sleep(Duration::from_millis(2)),
-                    Err(e) => {
-                        let _ = self.with(|state, id| {
-                            let r = state.renders.get_mut(&id).unwrap();
-                            r.denoise.cancel.cancel();
-                            if let Some(status) = r.denoise.frame_status.take() {
-                                status.reject();
-                            }
-                            r.denoise.worker = None;
-                            Ok(())
-                        });
-                        return Err(e);
-                    }
-                }
-            }
+            self.wait_for_filter(check)?;
         }
         // Converge is a blocking call: wait here for display AOV pipelines
         // that compile on a worker, then complete the AOVs.
@@ -3629,14 +3618,14 @@ impl Render {
                 || r.busy
                 || r.error
                 || !r.current(state.scene_revision, state.camera_revision)
-                || r.samples < r.settings.max_samples
+                || r.samples == 0 || (r.sequence.is_none() && r.samples < r.settings.max_samples)
             {
                 return Err(error(
                     Status::InvalidState,
                     "Temporal push requires a finished, converged render",
                 ));
             }
-            if r.settings.aovs & TemporalDenoiser::AOVS != TemporalDenoiser::AOVS
+            if r.aov_mask() & TemporalDenoiser::AOVS != TemporalDenoiser::AOVS
                 || r.settings.aov_resolution == AovResolution::Display
             {
                 return Err(error(

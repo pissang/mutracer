@@ -24,8 +24,10 @@ class ShotSchemaTest(unittest.TestCase):
     def test_temporal_shot(self):
         shot = json.loads((CLI / "examples" / "turntable.json").read_text())
         output = shot["output"]
-        output.update(denoise="temporal", sampleSequence="frame", temporal={"cuts": [0, {"time": 0.5}]})
+        output.update(denoise="temporal", temporal={"cuts": [0, {"time": 0.5}]})
+        output.pop("sampleSequence", None)
         self.validator.validate(shot)
+        output["sampleSequence"] = "frame"
         for motion in [True, False, "auto"]:
             output["temporal"]["reflectionMotion"] = motion
             self.validator.validate(shot)

@@ -73,7 +73,7 @@ export class RealtimeTemporalDenoiser {
       signal.throwIfAborted();
       this.invalidateFrame();
       const metadata = render._temporalMetadata;
-      if (!metadata.camera || !render.converged) throw new Error('Temporal denoise requires a completed Render.converge() call.');
+      if (!metadata.camera || !metadata.samples) throw new Error('Temporal denoise requires a completed Render.converge() call.');
       const {resolution, detailPipeline} = await this.ensurePrepared(render, options, signal, metadata.samples);
       const device = this.engine.device!, output = this.output!;
       const custom = this.advanceHistory(metadata);

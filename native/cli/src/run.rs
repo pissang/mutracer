@@ -314,8 +314,9 @@ pub fn validate(file: &Path) -> Result<()> {
 pub struct Renderer {
     pub engine: api::Engine,
     pub render: api::Render,
-    camera: Option<api::Camera>,
-    last_time: Option<f64>,
+    pub(crate) camera: Option<api::Camera>,
+    pub(crate) last_time: Option<f64>,
+    pub(crate) oidn3: Option<api::Oidn3Sequence>,
     pub(crate) tracker: Option<report::Tracker>,
 }
 impl Renderer {
@@ -358,14 +359,7 @@ impl Renderer {
                 .set_auto_direct_light_candidates(true)
                 .map_err(|e| Error::gpu(e.to_string()))?;
         }
-        if settings.denoise == Denoise::Oidn3Temporal {
-            render.set_oidn3_temporal(Some(api::Oidn3TemporalOptions {
-                weights: None,
-                upscale: if settings.upscale.unwrap_or(1.) > 1. {
-                    api::Oidn3Upscale::Size(settings.size)
-                } else { api::Oidn3Upscale::Input },
-            }), api::DenoiseSchedule::Converged).map_err(|e| Error::gpu(e.to_string()))?;
-        } else if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
+        if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge) {
             render
                 .set_denoiser(Some(api::DenoiserOptions {
                     backend: api::DENOISE_OIDN_WEBGPU,
@@ -382,6 +376,7 @@ impl Renderer {
             render,
             camera: None,
             last_time: None,
+            oidn3: None,
             tracker: None,
         })
     }
@@ -404,13 +399,9 @@ impl Renderer {
         t: f64,
         display: Option<api::DisplaySettings>,
     ) -> Result<Vec<u8>> {
-        if settings.denoise == Denoise::Oidn3Temporal &&
-            (self.last_time.is_none() || input.shot.output.temporal.cuts_at(frame, self.last_time.unwrap(), t)) {
-            self.render.reset_temporal_history().map_err(|e| Error::gpu(e.to_string()))?;
-        }
+        self.prepare_oidn3(settings, &input.shot.output.temporal, frame, t)?;
         self.prepare_shot(input, settings, t, display)?;
         self.converge(settings, frame)?;
-        self.last_time = Some(t);
         self.encode(settings)
     }
     pub fn prepare_shot(
@@ -446,15 +437,14 @@ impl Renderer {
             Format::Png => self.png(),
         }
     }
-    pub fn converge(&self, settings: Settings, frame: u32) -> Result<()> {
-        self.converge_with_tiles(settings, frame, None, None)
+    pub fn converge(&mut self, settings: Settings, frame: u32) -> Result<()> {
+        self.converge_with_tiles(settings, frame, None)
     }
     pub fn converge_with_tiles(
-        &self,
+        &mut self,
         settings: Settings,
         frame: u32,
         tiles: Option<Vec<u32>>,
-        temporal: Option<&api::TemporalDenoiser>,
     ) -> Result<()> {
         let mut options = self
             .render
@@ -470,15 +460,13 @@ impl Renderer {
         let mut converge = api::ConvergeOptions::new(settings.spp);
         converge.sample_sequence_offset = settings.offset(frame, "/output")?;
         converge.on_progress = self.tracker.as_ref().map(|t| t.begin(frame));
-        match (temporal, tiles) {
-            (Some(filter), Some(tiles)) => {
-                filter.experimental_converge_tiles(&self.render, converge, tiles)
-            }
-            (Some(filter), None) => filter.converge(&self.render, converge),
-            (None, Some(tiles)) => self.render.experimental_converge_tiles(converge, tiles),
-            (None, None) => self.render.converge(converge),
+        match tiles {
+            Some(tiles) => self.render.experimental_converge_tiles(converge, tiles),
+            None => self.render.converge(converge),
+        }.map_err(crate::temporal::gpu)?;
+        if let Some(sequence) = &mut self.oidn3 {
+            crate::temporal::watched_gpu("OIDN 3 input", || sequence.push())?;
         }
-        .map_err(|e| Error::gpu(e.to_string()))?;
         if let Some(tracker) = &self.tracker {
             tracker.converged(&self.render, &settings);
         }
@@ -639,11 +627,12 @@ pub fn still(args: Still, worker: bool) -> Result<()> {
             &mut seen_warnings,
         );
         renderer.prepare_shot(&mut input, settings, args.t, None)?;
-        let mut stream = input.shot.output.temporal.start(&renderer, false)?;
-        renderer.converge_with_tiles(settings, frame, None, Some(&stream))?;
-        crate::temporal::push(&mut stream, frame, &renderer.render)?;
+        let mut stream = input.shot.output.temporal.start(&renderer, false)?
+            .begin_at(&renderer.render, frame).map_err(crate::temporal::gpu)?;
+        renderer.converge(settings, frame)?;
+        let ready = crate::temporal::push(&mut stream)?;
         progress(input.shot.output.temporal.device_plan(&stream, &renderer.render));
-        let finished = crate::temporal::flush(&mut stream)?
+        let finished = match ready { Some(frame) => Some(frame), None => crate::temporal::flush(&mut stream)? }
             .ok_or_else(|| Error::gpu("Missing still frame"))?;
         crate::temporal::encode(&finished, settings.format)?
     } else {
@@ -905,8 +894,8 @@ fn temporal_sequence(
     if auto {
         renderer.prepare_shot(input, settings, 0., None)?;
     }
-    let mut stream = config.start(&renderer, false)?;
-    let latency = stream.latency();
+    let filter = config.start(&renderer, false)?;
+    let latency = filter.latency();
     let end = missing
         .last()
         .unwrap()
@@ -941,21 +930,22 @@ fn temporal_sequence(
     };
     // One preceding camera primes the motion field at the edge of the history window.
     let begin = start.saturating_sub(latency + 1);
+    let mut stream = filter.begin_at(&renderer.render, begin).map_err(crate::temporal::gpu)?;
     tracker.set_total(end - begin + 1);
     for i in begin..=end {
         if i != 0 || !auto {
             let time = f64::from(i) / f64::from(settings.fps);
             renderer.prepare_shot(input, settings, time, None)?;
         }
-        renderer.converge_with_tiles(settings, i, None, Some(&stream))?;
+        renderer.converge(settings, i)?;
         if config.cuts_at(
             i,
             (f64::from(i) - 1.) / f64::from(settings.fps),
             f64::from(i) / f64::from(settings.fps),
         ) {
-            stream.cut();
+            stream.reset();
         }
-        crate::temporal::push(&mut stream, i, &renderer.render)?;
+        let ready = crate::temporal::push(&mut stream)?;
         if i == begin {
             let plan = config.device_plan(&stream, &renderer.render);
             progress(plan.clone());
@@ -966,7 +956,7 @@ fn temporal_sequence(
             let guide = quality::capture_guide(&renderer.render)?;
             lifetime::publish(|| guide(&frame_path(directory, i).with_extension("aov")))?;
         }
-        while let Some(frame) = stream.drain() {
+        if let Some(frame) = ready {
             publish(frame)?;
         }
     }

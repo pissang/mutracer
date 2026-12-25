@@ -596,7 +596,7 @@
     "output": {
       "type": "object",
       "allOf": [
-        {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "temporal"}}}, "then": {"required": ["sampleSequence"], "properties": {"sampleSequence": {"const": "frame"}}}},
+        {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "temporal"}}}, "then": {"properties": {"sampleSequence": {"const": "frame"}}}},
         {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "oidn3Temporal"}}}, "then": {"required": ["spp"], "properties": {"spp": {"const": 1}}}},
         {"if": {"required": ["upscale"], "properties": {"upscale": {"exclusiveMinimum": 1}}}, "then": {"required": ["denoise"], "properties": {"denoise": {"const": "oidn3Temporal"}}}}
       ],
@@ -621,7 +621,7 @@
         "seed": {"enum": ["fixed", "frame"], "default": "fixed"},
         "seedValue": {"type": "integer", "minimum": 0, "maximum": 4294967295, "default": 12345},
         "sampleSequenceOffset": {"type": "integer", "minimum": 0, "maximum": 4294967295, "default": 0},
-        "sampleSequence": {"enum": ["fixed", "frame"], "default": "fixed"},
+        "sampleSequence": {"enum": ["fixed", "frame"]},
         "temporal": {
           "type": "object",
           "if": {

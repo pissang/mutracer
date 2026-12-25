@@ -160,8 +160,7 @@ pub struct SupplementNeed {
     /// Past frames of the same history epoch that the estimate used.
     pub past_frames: u32,
 }
-/// Offline GPU history bound to one engine. Push converged frames, drain in order,
-/// then call flush until it returns None. Queue capacity is four finished frames.
+/// Builtin temporal window. Call [Self::begin] before rendering the first input.
 pub struct TemporalDenoiser {
     engine: Engine,
     options: TemporalOptions,
@@ -270,15 +269,11 @@ impl TemporalDenoiser {
             .latency()
     }
     /// Marks a boundary before the next input, preserving pending output.
-    pub fn cut(&mut self) {
+    pub(super) fn cut(&mut self) {
         self.epoch += 1;
     }
-    /// Converges a render on the same engine for a subsequent [`Self::push`].
-    /// Uses the temporal stream's spatial filter to select the guides and
-    /// skips the render's own denoiser. See [`Render::converge`] for sampling
-    /// options and errors. A render on a different engine returns
-    /// [`Status::InvalidArgument`].
-    pub fn converge(
+    #[cfg(test)]
+    pub(super) fn converge(
         &self,
         render: &Render,
         options: ConvergeOptions,
@@ -311,7 +306,7 @@ impl TemporalDenoiser {
         render.converge_pixels(options, base, targets, compact, Some(oidn))
     }
 
-    fn guide_rule(&self, render: &Render) -> super::Result<bool> {
+    pub(super) fn guide_rule(&self, render: &Render) -> super::Result<bool> {
         if !Arc::ptr_eq(&self.engine.inner, &render.engine().inner) {
             return Err(super::error(
                 Status::InvalidArgument,
@@ -321,10 +316,7 @@ impl TemporalDenoiser {
         Ok(matches!(self.spatial, TemporalSpatial::Oidn(_)))
     }
 
-    /// Pushes a converged render from this engine, using its sampled guides.
-    /// Use [`Self::converge`] before pushing to select guides for this stream.
-    /// Index gaps start a new history epoch.
-    pub fn push(&mut self, index: u32, render: &Render) -> Result<()> {
+    pub(super) fn push(&mut self, index: u32, render: &Render) -> Result<()> {
         self.check_push()?;
         let capture = super::checked_gpu(&self.engine.inner.gpu, "temporal input capture", || {
             render.offline_capture(
@@ -662,11 +654,11 @@ impl TemporalDenoiser {
         Ok(())
     }
     /// Removes the oldest ready frame without advancing the shot.
-    pub fn drain(&mut self) -> Option<OfflineFrame> {
+    pub(super) fn drain(&mut self) -> Option<OfflineFrame> {
         self.finished.pop_front()
     }
     /// Finishes the shot with truncated windows. Call until None before reusing the denoiser.
-    pub fn flush(&mut self) -> Result<Option<OfflineFrame>> {
+    pub(super) fn flush(&mut self) -> Result<Option<OfflineFrame>> {
         if self.failed {
             return Err("Recreate the temporal denoiser after a failed frame".into());
         }

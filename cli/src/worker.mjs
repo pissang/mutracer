@@ -192,6 +192,10 @@ export class Worker {
   async *temporalFrames(inputs, settings, submitted) {
     if (!this.info.capabilities.includes('temporal-offline')) throw new NativeError('Update the native CLI for offline temporal rendering.', 2);
     const unpack = function* ({header, bytes}) {
+      if (header.type === 'frame' && settings?.denoise === 'oidn3Temporal') {
+        yield {frame:header.frame, bytes};
+        return;
+      }
       if (header.type !== 'frames') throw new NativeError('Expected a temporal frame batch.');
       for (const item of header.frames) yield {frame:item.frame, actualExposure:item.actualExposure, bytes:bytes.subarray(item.offset, item.offset + item.bytes)};
     };

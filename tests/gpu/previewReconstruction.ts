@@ -116,13 +116,14 @@ async function verifyMaterialDetail(engine: Engine) {
   };
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model});
   const render = new Render(engine, {width: 64, height: 64});
-  temporal.attach(render);
+  let sequence = temporal.begin(render);
   try {
     for (const [samples, upscale, brightness] of [[8, 1, 1], [8, 1, .1], [1, 1, 1], [8, 2, 1]]) {
       render.maxSamples = samples;
+      if (upscale !== 1) { sequence.dispose(); sequence = temporal.begin(render, {upscale}); }
       light = brightness;
       await render.converge({samples});
-      const frame = await temporal.denoise(render, {upscale});
+      const frame = await sequence.push();
       const {data, width} = await frame.readPixels();
       const center = width * width / 2;
       let min = Infinity, max = -Infinity;

@@ -25,8 +25,9 @@ to fix the count.
 
 `seed: "frame"` uses `seedValue + i` modulo 2³². With
 `sampleSequence: "frame"`, frame `i` uses `sampleSequenceOffset + i × spp`
-at the effective samples per pixel. Both modes default to `"fixed"`, and
-the base offset defaults to 0. Sample indices must fit in an unsigned 32-bit
+at the effective samples per pixel. `sampleSequence` defaults to `"frame"` for
+`"temporal"` and `"oidn3Temporal"`, otherwise `"fixed"`. The seed mode defaults
+to `"fixed"` and the base offset to 0. Sample indices must fit in an unsigned 32-bit
 integer. To keep the sampling ranges used by another renderer, match its
 frame index, seed, sample count and offset.
 
@@ -62,11 +63,10 @@ model. To use `"cleanAuxLarge"`, put `rt_hdr_calb_cnrm_large.tza`,
 [oidn-weights 2.3.0-1](https://cdn.jsdelivr.net/npm/oidn-weights@2.3.0-1/).
 Large takes more time and GPU memory because it filters the guides first.
 
-For past-only OIDN 3 reconstruction, see [OIDN 3 Temporal preview sequences](../guide.md#oidn-3-temporal-preview-sequences).
+For past-only OIDN 3 reconstruction, see [OIDN 3 Temporal](../guide.md#oidn-3-temporal).
 
-For an offline animation, set `output.denoise` to `"temporal"` and `sampleSequence` to
-`"frame"`. Use `render` at stride 1. Temporal uses the Large weights above
-when available. Otherwise it uses bundled weights and reports warning `W3`.
+For builtin denoising, set `output.denoise` to `"temporal"`. Use `render` at stride 1.
+The CLI uses the Large weights above when available. Otherwise it uses bundled weights and reports warning `W3`.
 
 | `output.temporal` option | Behavior |
 | --- | --- |

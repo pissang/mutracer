@@ -14,7 +14,7 @@ impl Renderer {
     /// Converges and encodes one frame. `convergeMs` covers target preparation,
     /// tracing and denoising; `encodeMs` the readback and image encoding.
     pub fn timed_capture(
-        &self,
+        &mut self,
         settings: Settings,
         frame: u32,
         prepare_ms: f64,

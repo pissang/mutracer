@@ -224,9 +224,10 @@ pub fn served(
     settings: Settings,
 ) -> crate::error::Result<Option<Value>> {
     if slot.as_ref().is_some_and(|(old, _)| {
-        (old.size, old.spp, old.denoise, old.tracer, &old.render)
+        (old.size, old.upscale, old.spp, old.denoise, old.tracer, &old.render)
             == (
                 settings.size,
+                settings.upscale,
                 settings.spp,
                 settings.denoise,
                 settings.tracer,
@@ -234,6 +235,9 @@ pub fn served(
             )
     }) {
         return Ok(None);
+    }
+    if slot.as_ref().is_some_and(|(_, r)| r.oidn3.is_some()) {
+        return Err(crate::error::Error::validation("/settings", "An OIDN 3 sequence is active", "Flush before changing render settings."));
     }
     let renderer = Renderer::new(settings)?;
     let (record, text) = device(&renderer.engine, &settings);

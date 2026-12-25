@@ -48,16 +48,17 @@ async function renderShot() {
     render = new Render(engine, { width, height, maxSamples: samples, bounces: 5 });
     const spatial = { type: 'oidn', model: 'cleanAuxLarge', weightsBaseUrl: '/oidn/weights/' } as const;
     denoiser = new TemporalDenoiser(engine, {spatial});
-    for await (const frame of denoiser.denoiseFrames(render, {
-      frameCount,
-      async renderFrame(i) {
-        const angle = 2 * Math.PI * i / frameCount;
-        sphere.position = [1.2 * Math.sin(angle), .72, .22 * Math.cos(angle)];
-        engine.update();
-        await render!.converge({samples, sampleSequenceOffset: i * samples});
-        status.textContent = `Rendering frame ${i + 1} / ${frameCount}`;
-      }
-    })) engine.display.present(frame);
+    const sequence = denoiser.begin(render);
+    for (let i = 0; i < frameCount; i++) {
+      const angle = 2 * Math.PI * i / frameCount;
+      sphere.position = [1.2 * Math.sin(angle), .72, .22 * Math.cos(angle)];
+      engine.update();
+      await render.converge({samples});
+      status.textContent = `Rendering frame ${i + 1} / ${frameCount}`;
+      const frame = await sequence.push();
+      if (frame) engine.display.present(frame);
+    }
+    for await (const frame of sequence.flush()) engine.display.present(frame);
     status.textContent = `Finished ${frameCount} frames.`;
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : String(error);

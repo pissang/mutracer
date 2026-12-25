@@ -136,7 +136,8 @@ fn reply(proxy: &EventLoopProxy<Message>, session: u64, payload: Value) {
 impl Shot {
     fn run(self, receiver: mpsc::Receiver<Job>, options: api::TemporalOptions) {
         let spatial = api::TemporalSpatial::Oidn(Some(wire::weight_path(wire::CLEAN_AUX_LARGE)));
-        let mut filter = api::TemporalDenoiser::new(&self.engine, options, spatial);
+        let mut filter = api::TemporalDenoiser::new(&self.engine, options, spatial)
+            .and_then(|filter| filter.begin(&self.render));
         for job in receiver {
             let result = match filter.as_mut() {
                 Ok(filter) => {
@@ -160,17 +161,14 @@ impl Shot {
 
     fn process(
         &self,
-        filter: &mut api::TemporalDenoiser,
+        filter: &mut api::TemporalSequence,
         input: Option<(u32, api::Camera)>,
     ) -> FilterResult<Value> {
         let mut outputs = Vec::new();
-        if let Some((index, camera)) = input {
+        if let Some((_, camera)) = input {
             self.engine.update()?;
             let mut config = api::ConvergeOptions::new(self.samples);
             config.camera = Some(camera);
-            config.sample_sequence_offset = index
-                .checked_mul(self.samples)
-                .ok_or("Sample offset overflow")?;
             config.cancel = Some(self.cancel.clone());
             let (proxy, session, target) = (self.proxy.clone(), self.session, self.target);
             config.on_progress = Some(Box::new(move |p| {
@@ -182,9 +180,8 @@ impl Shot {
                     }}),
                 );
             }));
-            filter.converge(&self.render, config)?;
-            filter.push(index, &self.render)?;
-            while let Some(frame) = filter.drain() {
+            self.render.converge(config)?;
+            if let Some(frame) = filter.push()? {
                 outputs.push(self.encode(frame)?);
             }
         } else if let Some(frame) = filter.flush()? {

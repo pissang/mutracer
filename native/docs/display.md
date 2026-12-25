@@ -21,7 +21,7 @@ for relative stops and screen coordinates.
 Present repeatedly for real-time adaptation. Reset at a camera cut with
 `Display::reset_exposure` or `mt_display_reset_exposure`. Each new reading waits
 for the GPU. For offline temporal OIDN, supply the input frame time before
-pushing, use `TemporalDenoiser::cut` between shots and read
+pushing, use `TemporalSequence::reset` between shots and read
 `OfflineFrame::actual_exposure` on the corresponding output. Offline metering
 uses screen weights without depth. Scene-linear exports retain their original values.
 

@@ -190,6 +190,7 @@ class Output:
     render: dict | None = None
     sample_sequence: str | None = None
     temporal: dict | None = None
+    upscale: float | None = None
 
 
 def _json_value(value, directory: Path):

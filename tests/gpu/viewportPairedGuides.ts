@@ -1,5 +1,5 @@
 import {Engine, Camera, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry, type SceneVolume} from '../../src/main';
-import {TemporalDenoiser, type OIDNTemporalModel} from '../../src/temporal';
+import {TemporalDenoiser, type TemporalSequence, type OIDNTemporalModel} from '../../src/temporal';
 import type {TemporalModelGuide, TemporalModelInputs} from '../../src/temporal/interactiveModel';
 
 type Captured = Record<'diffuseAlbedo' | 'specularAlbedo' | 'normal' | 'roughness' | 'depth' | 'motion', number[]>;
@@ -48,14 +48,14 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     },
     reset() {}, dispose() {}
   };
-  const temporal = new TemporalDenoiser(engine, {type: 'oidn', model});
-  temporal.attach(render);
+  const filter = new TemporalDenoiser(engine, {type: 'oidn', model});
+  const temporal = filter.begin(render);
   try {
     async function frame(index: number, expectedGlassDepth = 3, samples = 1) {
       render.maxSamples = samples;
       engine.update();
       await render.converge({samples, sampleSequenceOffset: index});
-      await temporal.denoise(render);
+      await temporal.push();
       near((await render.readPixels('centerDepth')).data[center], expectedGlassDepth, .001, 'Public center depth');
       if (render.aovs.includes('diffuseAlbedo')) near((await render.readPixels('diffuseAlbedo')).data[center + 2], 0, .001, 'Public glass diffuse');
       return captured;
@@ -291,10 +291,10 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     render.aovs = ['centerDepth', 'motion'];
     await verifyBackgroundMotion(engine, temporal, render, center, frame);
     return {reflectedMetal, metalMotion, stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear, underwater, through, translated};
-  } finally { temporal.dispose(); render.dispose(); }
+  } finally { filter.dispose(); render.dispose(); }
 }
 
-async function verifyBackgroundMotion(engine: Engine, temporal: TemporalDenoiser<'oidn'>, render: Render,
+async function verifyBackgroundMotion(engine: Engine, temporal: TemporalSequence<'oidn'>, render: Render,
   center: number, frame: (index: number, depth: number) => Promise<Captured>) {
   const camera = new Camera({projection: 'perspective', fov: 90, aspect: 1});
   engine.camera = camera;

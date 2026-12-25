@@ -44,8 +44,9 @@ class DownloadTest(unittest.TestCase):
 
     def test_identifies_worker_for_assets_and_shot(self):
         self.responses.extend([(200, b"mesh", 4), (200, b"{}", 2)])
-        shot = handler.prepare({"files": {"data/a.bin": self.url + "a"},
-                                "shotUrl": self.url + "shot"}, self.root)
+        command, shot = handler.prepare({"files": {"data/a.bin": self.url + "a"},
+                                         "shotUrl": self.url + "shot"}, self.root)
+        self.assertEqual(command, "mutracer")
         self.assertEqual((self.root / "data/a.bin").read_bytes(), b"mesh")
         self.assertEqual(shot.read_bytes(), b"{}")
         self.assertEqual(len(self.requests), 2)

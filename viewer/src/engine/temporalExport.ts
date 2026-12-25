@@ -42,27 +42,25 @@ export async function* temporalFrames(render: Render, shot: Shot, weightsBaseUrl
   const warm = createOIDNFilter(render.engine, network).then(
     lease => ({lease}), error => ({error})
   );
-  let next = 0, reported = false;
-  const report = () => {
-    if (reported) return;
-    reported = true;
-    shot.firstOutput(Math.min(shot.count, filter.latency + 1), filter.plan);
-  };
+  let next = 0;
   try {
-    for await (const frame of filter.denoiseFrames(render, {
-      frameCount: shot.count, signal: shot.signal,
-      async renderFrame(i, signal) {
-        if (i === 1) report();
-        const options = shot.pose(i);
-        await render.converge({...options, sampleSequenceOffset: i * options.samples, signal});
+    const sequence = filter.begin(render, {signal: shot.signal});
+    async function* outputs() {
+      for (let i = 0; i < shot.count; i++) {
+        shot.signal.throwIfAborted();
+        await render.converge({...shot.pose(i), signal: shot.signal});
         if (!i) {
           const ready = await warm;
           shot.signal.throwIfAborted();
           if ('error' in ready) throw ready.error;
         }
+        const frame = await sequence.push();
+        if (!i) shot.firstOutput(Math.min(shot.count, sequence.latency + 1), sequence.plan);
+        if (frame) yield frame;
       }
-    })) {
-      report();
+      yield* sequence.flush();
+    }
+    for await (const frame of outputs()) {
       if (frame.index !== next++) throw new Error('Unexpected temporal frame order.');
       shot.filtering(frame.index);
       yield await render.engine.display.toBlob(frame, {type: 'image/png'});

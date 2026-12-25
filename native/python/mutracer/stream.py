@@ -23,6 +23,7 @@ class Session:
 
     def __init__(self):
         self._id = 0
+        self._denoise = None
         self._stderr = tempfile.TemporaryFile()
         try:
             self._proc = subprocess.Popen([binary(), "serve", "--stdio"], stdin=subprocess.PIPE,
@@ -112,6 +113,7 @@ class Session:
         payload = json.dumps(shot, allow_nan=False, separators=(",", ":")).encode()
         header, _ = self._request("scene", format="shot-json", payload=payload,
                                   baseDir=str(Path(base_directory).resolve()))
+        self._denoise = shot.get("output", {}).get("denoise")
         return header["sceneHash"]
 
     def asset(self, name: str, format: str, *, path=None, data=None):
@@ -139,6 +141,9 @@ class Session:
 
         def unpack(reply):
             header, data = reply
+            if header["type"] == "frame" and (settings or {}).get("denoise", self._denoise) == "oidn3Temporal":
+                yield header["frame"], data
+                return
             if header["type"] != "frames":
                 raise ValueError("Enable temporal denoising in the shot or render settings.")
             for item in header["frames"]:
@@ -227,7 +232,8 @@ def render_frames(shot, base: Path, directory: Path, callback, settings, fps, pr
             else:
                 _atomic_bytes(manifest, json.dumps(job, sort_keys=True).encode())
 
-            if settings.get("denoise", shot["output"].get("denoise")) == "temporal":
+            denoise = settings.get("denoise", shot["output"].get("denoise"))
+            if denoise in ("temporal", "oidn3Temporal"):
                 keys = {}
 
                 def inputs():

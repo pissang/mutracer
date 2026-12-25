@@ -554,6 +554,16 @@ int32_t mt_render_set_denoiser(mt_render render, const mt_render_denoiser *denoi
  * history. Call mt_render_reset_temporal_history before a cut. */
 int32_t mt_render_set_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,
   uint32_t schedule, char *error, size_t capacity);
+/* Begin explicit export before convergence on a render without another filter.
+ * Weights, dimensions and camera restrictions are as above. One sequence per render. */
+int32_t mt_render_begin_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,
+  char *error, size_t capacity);
+/* Filter one fresh 1-spp convergence. index may be NULL or receives the zero-based
+ * frame index. Read the denoised image before updating, converging or ending.
+ * Missing or repeated input returns MT_ERROR_INVALID_STATE. */
+int32_t mt_render_push_oidn3_temporal(mt_render render, uint32_t *index, char *error, size_t capacity);
+/* Release the active export. OIDN 3 has no delayed frames. */
+int32_t mt_render_end_oidn3_temporal(mt_render render, char *error, size_t capacity);
 /* Clear the temporal history before the next frame without replacing the model. */
 int32_t mt_render_reset_temporal_history(mt_render render, char *error, size_t capacity);
 
@@ -674,7 +684,7 @@ typedef void (*mt_converge_callback)(uint32_t stage, uint32_t samples, uint32_t 
 typedef struct mt_converge_options {
   uint32_t struct_size;
   uint32_t samples; /* Final complete samples, 1..16384. Required. */
-  uint32_t sample_sequence_offset; /* Default 0. */
+  uint32_t sample_sequence_offset; /* Default UINT32_MAX selects the next temporal range or 0 outside a sequence. */
   uint32_t samples_per_batch; /* Clamped to 1..64. Default 8. */
   uint32_t use_camera; /* 1 renders this output with camera. Default 0 (engine camera). */
   uint32_t reserved; /* Must be 0. */

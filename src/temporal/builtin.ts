@@ -159,11 +159,10 @@ export class BuiltinTemporalDenoiser {
     if (this.engine.backend !== 'webgpu' || !this.engine.device) throw new Error('Temporal denoising requires WebGPU.');
     this.checkDevice();
     if (render !== this.attached) throw new Error('Temporal push requires the attached render.');
-    if (!render.converged) throw new Error('Temporal push requires a converged render.');
     if (this.finished.length >= TEMPORAL_MAX_FINISHED) throw new Error('Too many finished temporal frames are waiting; drain output before pushing.');
     this.replay.checkSize(render.width, render.height, this.frames > 0);
     const metadata = render._temporalMetadata;
-    if (!metadata.camera) throw new Error('Temporal push requires a completed converge call.');
+    if (!metadata.camera || !metadata.samples) throw new Error('Temporal push requires a completed converge call.');
     const needsTiles = this.sampleTileSize !== undefined;
     if (needsTiles !== !!metadata.sampleTiles) throw new Error('The render and temporal window must use the same offline sampling mode.');
     // Capture includes the spatial context discarded by presentation.
@@ -247,6 +246,22 @@ export class BuiltinTemporalDenoiser {
     await this.process(false);
   }
 
+  take() { return this.finished.shift(); }
+
+  async flushNext() {
+    const end = this.beginOperation('flush');
+    try { return await this.finishNext(); } finally { end(); }
+  }
+
+  private async finishNext() {
+    if (!this.finished.length && (this.pendingAdaptive || this.nextOutput < this.frames)) {
+      await this.process(true);
+      this.assertAlive();
+      if (!this.finished.length) throw new Error('Temporal flush made no progress.');
+    }
+    return this.take();
+  }
+
   /** Yields every currently finished frame in order. */
   async *drain(): AsyncGenerator<OfflineTemporalFrame, void, undefined> {
     this.assertAlive();
@@ -260,16 +275,12 @@ export class BuiltinTemporalDenoiser {
   async *flush(): AsyncGenerator<OfflineTemporalFrame, void, undefined> {
     const end = this.beginOperation('flush');
     const operation = this.operation!;
-    operation.running = false;
     try {
-      while (this.finished.length || this.pendingAdaptive || this.nextOutput < this.frames) {
-        if (!this.finished.length) {
-          operation.running = true;
-          try { await this.process(true); } finally { operation.running = false; this.settle(); }
-          this.assertAlive();
-        }
-        if (!this.finished.length) throw new Error('Temporal flush made no progress.');
-        yield* this.drain();
+      for (;;) {
+        const frame = await this.finishNext();
+        if (!frame) break;
+        operation.running = false;
+        try { yield frame; } finally { frame._release(); operation.running = true; }
         this.assertAlive();
       }
       this.resetShot();

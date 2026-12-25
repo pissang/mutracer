@@ -14,18 +14,22 @@ let outputIndex = 0;
 
 async function renderShot(shot: Shot) {
   const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
+  const sequence = temporal.begin(render);
   try {
-    for await (const frame of temporal.denoiseFrames(render, {
-      frameCount: shot.frameCount,
-      async renderFrame(i, signal) {
-        shot.pose(i);
-        engine.update();
-        await render.converge({ samples: SAMPLES, sampleSequenceOffset: i * SAMPLES, signal });
-      }
-    })) {
+    for (let i = 0; i < shot.frameCount; i++) {
+      shot.pose(i);
+      engine.update();
+      await render.converge({ samples: SAMPLES });
+      const frame = await sequence.push();
+      if (frame) await writeFrame(outputIndex++, await engine.display.toBlob(frame));
+    }
+    for await (const frame of sequence.flush()) {
       await writeFrame(outputIndex++, await engine.display.toBlob(frame));
     }
-  } finally { render.dispose(); }
+  } finally {
+    sequence.dispose();
+    render.dispose();
+  }
 }
 
 try {

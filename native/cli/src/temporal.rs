@@ -89,7 +89,7 @@ impl Config {
         }
     }
 
-    pub fn device_plan(&self, stream: &api::TemporalDenoiser, render: &api::Render) -> Value {
+    pub fn device_plan(&self, stream: &api::TemporalSequence, render: &api::Render) -> Value {
         let plan = stream.plan().expect("first temporal push produced a plan");
         json!({
             "event": "temporal",
@@ -251,11 +251,8 @@ fn watched<T>(timeout: Duration, stage: &str, operation: impl FnOnce() -> T) -> 
 // Match the convergence budget for a single operation, including cold pipelines.
 const TEMPORAL_TIMEOUT: Duration = Duration::from_secs(600);
 
-pub fn push(filter: &mut api::TemporalDenoiser, index: u32, render: &api::Render) -> Result<()> {
-    watched(TEMPORAL_TIMEOUT, "temporal input", || {
-        filter.push(index, render)
-    })
-    .map_err(gpu)
+pub fn push(filter: &mut api::TemporalSequence) -> Result<Option<api::OfflineFrame>> {
+    watched_gpu("temporal input", || filter.push())
 }
 
 /// Runs one temporal GPU operation under the same deadline as a push.
@@ -266,7 +263,7 @@ pub fn watched_gpu<T, E: std::fmt::Display>(
     watched(TEMPORAL_TIMEOUT, stage, operation).map_err(gpu)
 }
 
-pub fn flush(filter: &mut api::TemporalDenoiser) -> Result<Option<api::OfflineFrame>> {
+pub fn flush(filter: &mut api::TemporalSequence) -> Result<Option<api::OfflineFrame>> {
     watched(TEMPORAL_TIMEOUT, "temporal flush", || filter.flush()).map_err(gpu)
 }
 
@@ -307,6 +304,38 @@ pub fn encode(frame: &api::OfflineFrame, format: Format) -> Result<Vec<u8>> {
         return crate::quality::encode_hdr(image);
     }
     mutracer_native::scene_api::viewer_support::encode_temporal_png(image).map_err(gpu)
+}
+
+impl crate::run::Renderer {
+    pub fn prepare_oidn3(
+        &mut self,
+        settings: Settings,
+        config: &Config,
+        frame: u32,
+        time: f64,
+    ) -> Result<()> {
+        if settings.denoise != Denoise::Oidn3Temporal {
+            return Ok(());
+        }
+        if self.oidn3.is_none() {
+            let options = api::Oidn3TemporalOptions {
+                weights: None,
+                upscale: if settings.upscale.unwrap_or(1.) > 1. {
+                    api::Oidn3Upscale::Size(settings.size)
+                } else {
+                    api::Oidn3Upscale::Input
+                },
+            };
+            self.oidn3 = Some(options.begin(&self.render).map_err(gpu)?);
+        } else if self
+            .last_time
+            .is_some_and(|previous| config.cuts_at(frame, previous, time))
+        {
+            self.oidn3.as_mut().unwrap().reset().map_err(gpu)?;
+        }
+        self.last_time = Some(time);
+        Ok(())
+    }
 }
 
 #[cfg(test)]

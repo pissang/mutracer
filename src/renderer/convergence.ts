@@ -12,7 +12,7 @@ export interface ConvergeOptions {
    */
   adaptiveSampling?: boolean | Omit<OfflineAdaptiveSamplingOptions, 'maxSamples'>;
   /** WebGPU path survival. 'sqrt' keeps more indirect paths at extra cost. Default 'standard'. */ roulette?: 'standard' | 'sqrt';
-  /** Deterministic sequence base. Default 0. */ sampleSequenceOffset?: number;
+  /** Sample offset. Defaults to the next unused range in a temporal sequence and 0 otherwise. */ sampleSequenceOffset?: number;
   /** Maximum samples per submission batch. Default 8. */ samplesPerBatch?: number;
   /** WebGPU target batch completion time in milliseconds. Default undefined (fixed batch size). */ targetBatchTimeMs?: number;
   /** Delay between intermediate resolved images in milliseconds. Default undefined (resolve only at the end). */ previewIntervalMs?: number;
