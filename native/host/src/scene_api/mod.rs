@@ -1,12 +1,17 @@
 //! Scene construction with checked, generational handles. Arrays are shared; edits
 //! take effect when the scene is passed to `Engine::set_scene_object` and updated.
+#[doc(hidden)]
+pub mod descriptor_transport;
 mod encoder;
+pub(crate) use descriptor_transport::SceneDelta;
 pub(crate) mod volumes;
 pub use volumes::{SceneVolume, SceneVolumeNoise, VolumeBounds, VolumeShape};
 mod material_graph;
 pub use material_graph::schema as graph_schema;
 pub use material_graph::{GraphInput, GraphNode, GraphTerminal, MaterialGraph};
 mod picking;
+mod predict;
+pub(crate) use predict::{predict_with, predict_with_hints, textures_unchanged};
 mod types;
 pub use picking::{Ray, RaycastHit, RaycastOptions, ScenePicker};
 #[cfg(feature = "viewer-support")]
@@ -493,19 +498,6 @@ impl Changes {
         self.materials.extend(&other.materials);
         self.meshes.extend(&other.meshes);
         self.lights.extend(&other.lights);
-    }
-}
-/// Changes from recent descriptors of one scene to the descriptor it travels
-/// with. A weak entry never matches a descriptor other than the one it names.
-#[derive(Default)]
-pub(crate) struct SceneDelta(Vec<(std::sync::Weak<Vec<u8>>, Changes)>);
-impl SceneDelta {
-    /// Changes since `previous`, or None when it is not a recent descriptor.
-    pub(crate) fn since(&self, previous: &Arc<Vec<u8>>) -> Option<&Changes> {
-        self.0
-            .iter()
-            .find(|(base, _)| std::ptr::eq(base.as_ptr(), Arc::as_ptr(previous)))
-            .map(|(_, changes)| changes)
     }
 }
 /// Descriptors a delta may still describe; older engines compare whole scenes.
@@ -1286,18 +1278,27 @@ impl Scene {
         let (dense, delta) = match (changes, cache.take()) {
             (Some(changes), Some(c)) => {
                 let mut entries = Vec::with_capacity(DELTA_HISTORY);
-                for (base, previous) in c.delta.0.iter().rev().take(DELTA_HISTORY - 1).rev() {
+                for (base, previous) in c.delta.records.iter().rev().take(DELTA_HISTORY - 1).rev() {
                     let mut previous = previous.clone();
                     previous.extend(&changes);
                     entries.push((base.clone(), previous));
                 }
                 entries.push((Arc::downgrade(&bytes), Changes::default()));
-                (c.dense, SceneDelta(entries))
+                (
+                    c.dense,
+                    SceneDelta {
+                        records: entries,
+                        validated: None,
+                    },
+                )
             }
             _ if mode == DirtyMode::Off => (self.dense(), SceneDelta::default()),
             _ => (
                 self.dense(),
-                SceneDelta(vec![(Arc::downgrade(&bytes), Changes::default())]),
+                SceneDelta {
+                    records: vec![(Arc::downgrade(&bytes), Changes::default())],
+                    validated: None,
+                },
             ),
         };
         let delta = Arc::new(delta);
@@ -1364,190 +1365,6 @@ fn valid_instances(m: &Mesh) -> bool {
             .as_ref()
             .is_none_or(|c| c.len() == i.transforms.len() * 3)
     })
-}
-/// Predicts the commit kind of `next` over `previous`; with `changes`, only the
-/// listed records can differ.
-pub(crate) fn predict_with(previous: &[u8], next: &[u8], changes: Option<&Changes>) -> CommitKind {
-    fn aligned(bytes: &[u8]) -> std::borrow::Cow<'_, [u32]> {
-        match bytemuck::try_cast_slice(bytes) {
-            Ok(words) => std::borrow::Cow::Borrowed(words),
-            Err(_) => std::borrow::Cow::Owned(bytemuck::pod_collect_to_vec::<u8, u32>(bytes)),
-        }
-    }
-    let a = aligned(previous);
-    let b = aligned(next);
-    if a[h::MATERIAL_COUNT] != b[h::MATERIAL_COUNT] || a[h::GEOMETRY_COUNT] > b[h::GEOMETRY_COUNT] {
-        return CommitKind::Full;
-    }
-    let geometry_append = b[h::GEOMETRY_COUNT] > a[h::GEOMETRY_COUNT];
-    if geometry_append {
-        let old_geometry_count = a[h::GEOMETRY_COUNT] as usize;
-        let old_mesh_count = a[h::MESH_COUNT] as usize;
-        let new_mesh_count = b[h::MESH_COUNT] as usize;
-        if new_mesh_count <= old_mesh_count || a[h::TEXTURE_COUNT] != b[h::TEXTURE_COUNT] {
-            return CommitKind::Full;
-        }
-        if let Some(changes) = changes {
-            if !changes.materials.is_empty()
-                || changes.geometries.iter().any(|&i| i < old_geometry_count)
-                || changes.meshes.iter().any(|&i| i < old_mesh_count)
-            {
-                return CommitKind::Full;
-            }
-        }
-        // Existing geometry and mesh records must remain semantically identical.
-        for i in 0..old_geometry_count {
-            if crate::commit_plan::geometry_unchanged_payload(
-                bytemuck::cast_slice(&a),
-                bytemuck::cast_slice(&b),
-                i,
-            ) != Some(true)
-            {
-                return CommitKind::Full;
-            }
-        }
-        let mut referenced_append = false;
-        let mut referenced_geometries =
-            vec![false; b[h::GEOMETRY_COUNT] as usize - old_geometry_count];
-        for i in 0..new_mesh_count {
-            let mo = b[h::MESH_OFFSET] as usize + i * m::WORDS;
-            let geometry = b[mo + m::GEOMETRY] as usize;
-            if geometry >= old_geometry_count {
-                referenced_append = true;
-                referenced_geometries[geometry - old_geometry_count] = true;
-                let material_count = b[mo + m::MATERIAL_COUNT];
-                if i < old_mesh_count || material_count > 1 {
-                    return CommitKind::Full;
-                }
-                let material_index = if material_count == 0 {
-                    b[mo + crate::layout::mesh::MATERIAL] as usize
-                } else {
-                    let table = b[mo + m::MATERIAL_TABLE] as usize;
-                    b[table] as usize
-                };
-                let material = b[h::MATERIAL_OFFSET] as usize
-                    + material_index * crate::layout::material::WORDS;
-                let ext = b[material + crate::layout::material::EXTENSION_OFFSET] as usize;
-                let ext_count = b[material + crate::layout::material::EXTENSION_COUNT] as usize;
-                for e in 0..ext_count {
-                    let x = ext + e * crate::layout::extension::WORDS;
-                    if b[x + crate::layout::extension::ID] == 59 {
-                        if b[x + crate::layout::extension::X] != u32::MAX {
-                            return CommitKind::Full;
-                        }
-                    }
-                }
-            } else if i >= old_mesh_count {
-                return CommitKind::Full;
-            }
-        }
-        for i in old_geometry_count..b[h::GEOMETRY_COUNT] as usize {
-            let go = b[h::GEOMETRY_OFFSET] as usize + i * crate::layout::geometry::WORDS;
-            if b[go + crate::layout::geometry::MATERIAL_INDEX] != 0 {
-                return CommitKind::Full;
-            }
-        }
-        if !referenced_append || referenced_geometries.iter().any(|used| !used) {
-            return CommitKind::Full;
-        }
-        let sync = crate::scene::SceneSync {
-            meshes: 2,
-            lights: true,
-            background: true,
-            camera: true,
-            resolution: false,
-            quality: false,
-            visibility: vec![],
-            transforms: vec![],
-            colors: vec![],
-            geometries: (old_geometry_count..b[h::GEOMETRY_COUNT] as usize).collect(),
-            materials: vec![],
-        };
-        return if crate::commit_plan::plan_with(previous, next, &sync, true, changes.is_some())
-            .is_some()
-        {
-            CommitKind::Incremental
-        } else {
-            CommitKind::Full
-        };
-    }
-    if a[h::MESH_COUNT] != b[h::MESH_COUNT] {
-        return CommitKind::Incremental;
-    }
-    let n = b[h::MESH_COUNT] as usize;
-    // Changed records keep their identities; otherwise every mesh is a candidate.
-    let meshes: Vec<usize> = match changes {
-        Some(c) => c.meshes.iter().copied().collect(),
-        None => (0..n).collect(),
-    };
-    let mut structural = false;
-    for &i in &meshes {
-        let ao = a[h::MESH_OFFSET] as usize + i * m::WORDS;
-        let bo = b[h::MESH_OFFSET] as usize + i * m::WORDS;
-        if a[ao..ao + 4] != b[bo..bo + 4] {
-            structural = true;
-        }
-    }
-    let mut colors = Vec::new();
-    for &i in &meshes {
-        let (aa, bb) = (a[h::BATCH_OFFSET] as usize, b[h::BATCH_OFFSET] as usize);
-        if (aa == 0) != (bb == 0) {
-            structural = true;
-            continue;
-        }
-        if aa != 0 {
-            let ao = aa + i * crate::layout::batch::WORDS;
-            let bo = bb + i * crate::layout::batch::WORDS;
-            if a[ao] != b[bo] {
-                structural = true;
-                continue;
-            }
-            if b[bo] != u32::MAX {
-                let (ac, bc) = (a[ao + 2] as usize, b[bo + 2] as usize);
-                let count = b[bo] as usize * 3;
-                if (ac == 0) != (bc == 0) {
-                    structural = true;
-                } else if ac != 0 && a[ac..ac + count] != b[bc..bc + count] {
-                    colors.push(i);
-                }
-            }
-        }
-    }
-    let sync = crate::scene::SceneSync {
-        meshes: if structural { 2 } else { 1 },
-        lights: true,
-        background: true,
-        camera: true,
-        resolution: false,
-        quality: false,
-        visibility: meshes
-            .iter()
-            .copied()
-            .filter(|&i| {
-                a[a[h::MESH_OFFSET] as usize + i * m::WORDS + m::FLAGS]
-                    != b[b[h::MESH_OFFSET] as usize + i * m::WORDS + m::FLAGS]
-            })
-            .collect(),
-        transforms: meshes,
-        colors,
-        geometries: match changes {
-            Some(c) => c.geometries.iter().copied().collect(),
-            None => (0..b[h::GEOMETRY_COUNT] as usize).collect(),
-        },
-        materials: match changes {
-            Some(c) => c.materials.iter().copied().collect(),
-            None => (0..b[h::MATERIAL_COUNT] as usize).collect(),
-        },
-    };
-    // Changes never include textures: texture edits encode the whole scene.
-    let textures_unchanged = changes.is_some();
-    if (textures_unchanged || !crate::commit_plan::displacement_map_changed(previous, next))
-        && crate::commit_plan::plan_with(previous, next, &sync, true, textures_unchanged).is_some()
-    {
-        CommitKind::Incremental
-    } else {
-        CommitKind::Full
-    }
 }
 #[cfg(test)]
 mod tests {
@@ -1829,7 +1646,6 @@ mod gpu_tests;
 mod gltf;
 #[cfg(feature = "gltf")]
 pub use gltf::{ImportedScene, Names};
-
 mod abi;
 impl OpenPbrMaterial {
     /// Sets a float/color/vec2 property by its frozen native property ID. Unused

@@ -265,9 +265,7 @@ for (const auto of [false, true]) test(`temporal retry rebuilds history and publ
       }
       export function frame({scene,camera,t,frame}) {
         if (retry) {
-          // Next output 28 needs 21 past frames and their motion predecessor.
-          // Adaptive exposure needs the entire prefix.
-          if (frame !== ${auto ? 0 : 6}) throw Error('Unexpected restart at ' + frame);
+          console.warn('Temporal replay input ' + frame);
           retry = false;
         } else if (process.env.MT_TEST_PID && frame === 49) {
           const pid = Number(readFileSync(process.env.MT_TEST_PID,'utf8'));
@@ -282,15 +280,22 @@ for (const auto of [false, true]) test(`temporal retry rebuilds history and publ
     const render = (name, env) => run(process.execPath, [binary,'render',file,'-o',join(dir,name+'.mp4')], {env});
     await render('reference', {...process.env, MT_TEST_PID:undefined});
     const wrapper = join(dir, 'worker');
-    await writeFile(wrapper, '#!/bin/sh\nif [ "$1" = serve ]; then echo $$ > "$MT_TEST_PID"; fi\nexec "$MT_TEST_NATIVE" "$@"\n', {mode:0o755});
+    await writeFile(wrapper, '#!/bin/sh\nif [ "$1" = serve ] && [ -n "$MT_TEST_PID" ]; then echo $$ > "$MT_TEST_PID"; fi\nexec "$MT_TEST_NATIVE" "$@"\n', {mode:0o755});
     const pid = join(dir,'pid');
     const replay = render('replay', {...process.env, MUTRACER_BIN:wrapper, MT_TEST_NATIVE:native, MT_TEST_PID:pid});
-    const {stdout} = await replay;
+    const {stdout,stderr} = await replay;
     const events = stdout.trim().split('\n').map(line => JSON.parse(line));
     const plan = events.find(e => e.event === 'temporal');
     assert.equal(plan.latency, 21);
     assert.equal(plan.temporal.selected.stabilizationRadius, 2);
-    assert.deepEqual(events.filter(e => e.event === 'retry').map(e => e.frame), [28]);
+    const retries = events.filter(e => e.event === 'retry');
+    assert.equal(retries.length,1);
+    const next = retries[0].frame;
+    // Prefetch and pending encoders may leave up to three additional frames
+    // unpublished when the worker is killed. Rebuild from the first missing output.
+    assert.ok(next >= 25 && next <= 28);
+    assert.equal(events.slice(0,events.indexOf(retries[0])).filter(e=>e.event==='frame').length,next);
+    assert.match(stderr,new RegExp('Temporal replay input '+(auto ? 0 : next-22)+'(?:\\n|$)'));
     const published = events.filter(e => e.event === 'frame').map(e => e.frame);
     assert.deepEqual(published, Array.from({length:54}, (_,i) => i));
     for (const i of published) {

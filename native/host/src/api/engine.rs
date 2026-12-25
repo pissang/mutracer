@@ -602,7 +602,7 @@ impl Engine {
     pub fn set_scene_shared(&self, descriptor: Arc<Vec<u8>>) -> Result<()> {
         self.set_scene_delta(descriptor, None)
     }
-    fn set_scene_delta(
+    pub(crate) fn set_scene_delta(
         &self,
         descriptor: Arc<Vec<u8>>,
         delta: Option<Arc<crate::scene_api::SceneDelta>>,

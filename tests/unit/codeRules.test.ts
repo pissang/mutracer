@@ -142,15 +142,15 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 4800,
-    'native/host/src/context.rs': 3256,
+    'native/host/src/api/render.rs': 4798,
+    'native/host/src/context.rs': 3254,
     'src/renderer/WGPURayTracePass.ts': 3112,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 3012,
     'native/host/src/lib.rs': 2296,
     'src/renderer/WGPURenderingPipeline.ts': 1962,
     'native/src/scene-core.ts': 2029,
-    'native/host/src/scene_api/mod.rs': 1962,
+    'native/host/src/scene_api/mod.rs': 1778,
     'src/renderer/wgsl/chunks/openPbrBsdf.wgsl.ts': 1756,
     'src/renderer/wgsl/chunks/intersect.wgsl.ts': 1660,
     'native/host/src/hardware.rs': 1634,
@@ -159,9 +159,9 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/scene_api/gltf/model.rs': 1449,
     'src/util/fromTHREE.ts': 1442,
     'src/renderer/wgsl/rayTrace.compute.ts': 1256,
-    'native/cli/src/stdio.rs': 1308,
-    'native/cli/src/run.rs': 1021,
-    'native/host/src/display.rs': 1139,
+    'native/cli/src/stdio.rs': 1265,
+    'native/cli/src/run.rs': 963,
+    'native/host/src/display.rs': 1091,
     'native/cli/src/shot.rs': 981,
     'src/Render.ts': 1042,
     'native/host/src/api/offline/gpu.rs': 947,
@@ -205,6 +205,16 @@ describe('code structure rules (AGENTS.md)', () => {
     for (const file of tests) count += read(file).match(/\b[a-zA-Z]+\._[a-zA-Z]\w*\s*=[^=]/g)?.length ?? 0;
     expect(count, 'Test through public APIs or an injected seam (AGENTS.md, Code structure rules).').toBeLessThanOrEqual(MAX_PRIVATE_FIELD_ASSIGNMENTS);
     expect(count, `Lower MAX_PRIVATE_FIELD_ASSIGNMENTS to ${count}.`).toBe(MAX_PRIVATE_FIELD_ASSIGNMENTS);
+  });
+
+  it('keeps native scene encoding and word-span transport in the shared modules', () => {
+    const sources = [...list('native/src', '.ts'), ...list('viewer/src', '.ts'), ...list('cli/src', '.mjs')];
+    expect(sources.filter(file => /\bclass NativeSceneEncoder\b/.test(read(file)))).toEqual(['native/src/scene-descriptor.ts']);
+    expect(sources.filter(file => /\bfunction descriptorUpdate\b/.test(read(file)))).toEqual(['native/src/descriptor-transport.ts']);
+    for (const file of ['cli/src/main.mjs', 'viewer/src/engine/NativeRenderHost.ts']) {
+      expect(read(file)).toMatch(/encoder\.prepare\(/);
+      expect(read(file)).not.toMatch(/encoder\.encode\(/);
+    }
   });
 
   it('keeps GPL code and modeling runtimes out of the repository and package dependencies', () => {

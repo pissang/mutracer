@@ -18,9 +18,13 @@ pub(super) struct Inputs {
     camera: Option<Camera>,
     cancel: Option<CancelToken>,
     pushing: bool,
+    direct: bool,
 }
 
 impl Inputs {
+    pub(super) fn direct(&self) -> bool {
+        self.direct
+    }
     pub(super) fn aovs(&self) -> u32 {
         if matches!(self.mode, Mode::Builtin { .. }) {
             TemporalDenoiser::AOVS
@@ -29,7 +33,7 @@ impl Inputs {
         }
     }
 
-    pub(super) fn start(&mut self, options: &mut ConvergeOptions) -> Result<bool> {
+    pub(super) fn start(&mut self, options: &mut ConvergeOptions, direct: bool) -> Result<bool> {
         if matches!(self.mode, Mode::Oidn3) && options.samples != 1 {
             return Err(error(
                 Status::InvalidArgument,
@@ -40,6 +44,7 @@ impl Inputs {
             options.sample_sequence_offset = self.next_offset;
         }
         self.ready = false;
+        self.direct = direct;
         Ok(matches!(self.mode, Mode::Builtin { oidn_guides: true }))
     }
 
@@ -54,13 +59,32 @@ impl Inputs {
 
 impl Render {
     pub(super) fn wait_for_filter(&self, check: impl Fn(&State, u64) -> Result<()>) -> Result<()> {
+        self.wait_for_filter_mode(check, false)
+    }
+
+    fn wait_for_filter_mode(
+        &self,
+        check: impl Fn(&State, u64) -> Result<()>,
+        deferred: bool,
+    ) -> Result<()> {
         loop {
             self.engine.poll_device();
             let done = self.with(|state, id| {
                 check(state, id)?;
-                crate::api::checked_gpu(&self.engine.inner.gpu, "converge denoising", || {
-                    denoise(state, id, true)
-                })?;
+                if deferred {
+                    let recording = crate::native_completion::Recording::new();
+                    denoise(state, id, true)?;
+                    state
+                        .renders
+                        .get_mut(&id)
+                        .unwrap()
+                        .viewport_completion
+                        .push(recording.finish());
+                } else {
+                    crate::api::checked_gpu(&self.engine.inner.gpu, "converge denoising", || {
+                        denoise(state, id, true)
+                    })?;
+                }
                 let render = &state.renders[&id];
                 if let Some(message) = render.denoise.report.as_ref().and_then(|r| r.error.clone())
                 {
@@ -119,6 +143,7 @@ impl Render {
                 camera: None,
                 cancel: None,
                 pushing: false,
+                direct: false,
             });
             Ok(())
         })
@@ -176,41 +201,49 @@ impl Render {
     }
 
     pub(in crate::api) fn push_oidn3(&self) -> Result<u32> {
-        let (warmup_frames, camera, cancel, timeout, revisions) = self.with(|state, id| {
-            let revisions = (state.scene_revision, state.camera_revision);
-            let input = state
-                .renders
-                .get_mut(&id)
-                .unwrap()
-                .sequence
-                .as_mut()
-                .filter(|s| matches!(s.mode, Mode::Oidn3) && s.ready && !s.pushing)
-                .ok_or_else(|| error(Status::InvalidState, "Push requires a fresh convergence"))?;
-            input.pushing = true;
-            Ok((
-                if input.next_index == 0 {
-                    input.warmup_frames
-                } else {
-                    0
-                },
-                input.camera,
-                input.cancel.clone(),
-                input.timeout,
-                revisions,
-            ))
-        })?;
+        self.push_oidn3_mode(false)
+    }
+
+    fn push_oidn3_mode(&self, deferred: bool) -> Result<u32> {
+        let (warmup_frames, camera, cancel, timeout, revisions, direct) =
+            self.with(|state, id| {
+                let revisions = (state.scene_revision, state.camera_revision);
+                let input = state
+                    .renders
+                    .get_mut(&id)
+                    .unwrap()
+                    .sequence
+                    .as_mut()
+                    .filter(|s| matches!(s.mode, Mode::Oidn3) && s.ready && !s.pushing)
+                    .ok_or_else(|| {
+                        error(Status::InvalidState, "Push requires a fresh convergence")
+                    })?;
+                input.pushing = true;
+                Ok((
+                    if input.next_index == 0 {
+                        input.warmup_frames
+                    } else {
+                        0
+                    },
+                    input.camera,
+                    input.cancel.clone(),
+                    input.timeout,
+                    revisions,
+                    input.direct,
+                ))
+            })?;
         let result = (|| {
             for _ in 0..warmup_frames {
                 self.claim_input(false, false)?;
-                self.wait_oidn3_input(revisions)?;
+                self.wait_oidn3_input(revisions, false)?;
                 let mut options = ConvergeOptions::new(1);
                 options.camera = camera;
                 options.cancel = cancel.clone();
                 options.timeout_ms = timeout.as_millis() as u64;
-                self.converge(options)?;
+                self.converge_inner(options, None, None, direct)?;
             }
             let index = self.claim_input(false, true)?;
-            self.wait_oidn3_input(revisions)?;
+            self.wait_oidn3_input(revisions, deferred)?;
             Ok(index)
         })();
         let _ = self.with(|state, id| {
@@ -222,27 +255,46 @@ impl Render {
         result
     }
 
-    fn wait_oidn3_input(&self, revisions: (u64, u64)) -> Result<()> {
+    fn wait_oidn3_input(&self, revisions: (u64, u64), deferred: bool) -> Result<()> {
         let start = Instant::now();
-        self.wait_for_filter(|state, id| {
-            let r = &state.renders[&id];
-            if r.denoise.oidn3.is_none()
-                || (state.scene_revision, state.camera_revision) != revisions
-                || !r.current(state.scene_revision, state.camera_revision)
-                || r.samples != 1
-            {
-                return Err(error(
-                    Status::InvalidState,
-                    "OIDN 3 input changed before push",
-                ));
+        self.wait_for_filter_mode(
+            |state, id| {
+                let r = &state.renders[&id];
+                if r.denoise.oidn3.is_none()
+                    || (state.scene_revision, state.camera_revision) != revisions
+                    || !r.current(state.scene_revision, state.camera_revision)
+                    || r.samples != 1
+                {
+                    return Err(error(
+                        Status::InvalidState,
+                        "OIDN 3 input changed before push",
+                    ));
+                }
+                if r.sequence
+                    .as_ref()
+                    .is_none_or(|s| start.elapsed() > s.timeout)
+                {
+                    return Err(error(Status::Timeout, "Timed out waiting for OIDN 3"));
+                }
+                Ok(())
+            },
+            deferred,
+        )?;
+        if !deferred {
+            for mut batch in self.take_viewport_completion()? {
+                super::super::context_result(
+                    batch.verify_stage(&self.engine.inner.gpu, "OIDN 3 frame"),
+                )?;
             }
-            if r.sequence
-                .as_ref()
-                .is_none_or(|s| start.elapsed() > s.timeout)
-            {
-                return Err(error(Status::Timeout, "Timed out waiting for OIDN 3"));
-            }
-            Ok(())
+        }
+        Ok(())
+    }
+
+    fn take_viewport_completion(&self) -> Result<Vec<crate::native_completion::Batch>> {
+        self.with(|state, id| {
+            Ok(std::mem::take(
+                &mut state.renders.get_mut(&id).unwrap().viewport_completion,
+            ))
         })
     }
 
@@ -262,6 +314,14 @@ impl Render {
                 r.denoise = Denoise::default();
                 r.denoiser_revision += 1;
                 r.temporal = None;
+                r.viewport_completion.clear();
+                if r.viewport_direct {
+                    r.viewport_direct = false;
+                    r.samples = 0;
+                    r.captured = 0;
+                    r.capture_key = None;
+                    r.published = None;
+                }
             }
             Ok(())
         })
@@ -297,6 +357,54 @@ impl Oidn3Sequence {
     /// render's denoised output before the next update, convergence or drop. No tail.
     pub fn push(&mut self) -> Result<u32> {
         self.render.push_oidn3()
+    }
+
+    /// Converge and filter one frame, returning its zero-based output index.
+    /// Requires one sample per frame. Reuses the temporal input for the raw image
+    /// when no additional AOVs or JNLM are requested.
+    /// Read or display the output before the next frame or dropping the sequence.
+    pub fn render_frame(&mut self, options: ConvergeOptions) -> Result<u32> {
+        self.render_frame_mode(options, false)
+    }
+
+    /// Render one frame, queue its display readback and encode PNG asynchronously.
+    /// Returns the zero-based frame index and an owned job. Wait on the job for
+    /// execution or encoding errors. Submit subsequent frames in order and bound
+    /// the number of outstanding jobs. Uses the supplied lossless compression.
+    pub fn render_frame_png(
+        &mut self,
+        options: ConvergeOptions,
+        compression: super::super::PngCompression,
+    ) -> Result<(u32, super::super::PngEncoding)> {
+        let frame = self.render_frame_mode(options, true)?;
+        let completion = self.render.take_viewport_completion()?;
+        let job = self.render.engine().display().encode_png_with_completion(
+            &self.render,
+            compression,
+            completion,
+        )?;
+        Ok((frame, job))
+    }
+
+    fn render_frame_mode(&mut self, mut options: ConvergeOptions, deferred: bool) -> Result<u32> {
+        let direct = self.render.with(|state, id| {
+            let r = &state.renders[&id];
+            Ok(r.settings.aovs == 0
+                && r.jnlm.is_none()
+                && r.settings.region.is_none()
+                && r.settings.caustics == CausticSettings::default())
+        })?;
+        let progress = direct.then(|| options.on_progress.take()).flatten();
+        self.render.converge_inner(options, None, None, direct)?;
+        let frame = self.render.push_oidn3_mode(deferred && direct)?;
+        if let Some(mut progress) = progress {
+            progress(ConvergeProgress {
+                stage: ConvergeStage::Final,
+                samples: 1,
+                target_samples: 1,
+            });
+        }
+        Ok(frame)
     }
 
     /// Clear history before a cut. The next index and sample offset are unchanged.

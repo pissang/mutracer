@@ -62,24 +62,31 @@ After device loss, create a new engine.
 ## OIDN 3 Temporal
 
 For animation export, use a full-frame render with no other denoiser.
-Perspective depth of field is supported. Each convergence supplies one sample;
-`push()` returns the next output without waiting for future frames.
+Perspective depth of field is supported. In Rust, `render_frame` converges
+one sample and filters it without waiting for future frames. Read the
+denoised output before the next frame.
 
 ```rust
 let mut sequence = Oidn3TemporalOptions::default().begin(&render)?;
 for i in 0..frame_count {
     pose(i);
     engine.update()?;
-    render.converge(ConvergeOptions::new(1))?;
-    let index = sequence.push()?;
+    let index = sequence.render_frame(ConvergeOptions::new(1))?;
     save(index, render.read_pixels(PixelKind::Denoised)?)?;
 }
 ```
 
+Use `render_frame_png` with a `PngCompression` choice to queue rendering,
+display readback and PNG encoding together. Limit the number of outstanding
+jobs to control memory and CPU usage. Wait on each returned `PngEncoding`
+to retrieve the image and detect an execution or encoding failure. If an
+execution fails, start a fresh sequence and replay from the initial pose
+before publishing more frames.
+
 In C, call `mt_render_begin_oidn3_temporal`, then `mt_render_push_oidn3_temporal`
 after each convergence. Finish with `mt_render_end_oidn3_temporal`.
-The first push renders eight extra one-sample inputs at the initial pose before
-returning output zero. Use `begin_with_warmup` in Rust or
+The first output renders eight extra one-sample inputs at the initial pose.
+Use `begin_with_warmup` in Rust or
 `mt_render_begin_oidn3_temporal_with_warmup` in C to choose 0–64 extra inputs.
 Zero disables warmup. Extra inputs increase first-frame time and advance
 automatic sample offsets.

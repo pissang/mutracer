@@ -279,7 +279,7 @@ impl TemporalDenoiser {
         options: ConvergeOptions,
     ) -> super::Result<ConvergeResult> {
         let oidn = self.guide_rule(render)?;
-        render.converge_inner(options, None, Some(oidn))
+        render.converge_inner(options, None, Some(oidn), false)
     }
 
     #[doc(hidden)]

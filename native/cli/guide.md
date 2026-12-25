@@ -102,6 +102,10 @@ queries occasionally miss a complete sample, especially while other work
 uses the GPU. Software traversal can be slower on large scenes. Changing
 the tracer requires a separate frame directory.
 
+Video frames are encoded as lossless PNGs asynchronously.
+Use `--png-compression fast|balanced|high|none` (default `fast`).
+Higher compression can reduce download size at the cost of CPU time.
+
 The CLI renders with the native GPU driver. macOS and Windows use their system encoders.
 On Linux the CLI uses ffmpeg when available and leaves the PNG sequence
 when it is absent. To encode separately, run

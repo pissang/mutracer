@@ -784,15 +784,12 @@ fn commit_inner(
         return Ok(CommitOutcome::Deferred);
     }
     if let Some((retained, previous)) = candidate {
-        // The TS core trusts validated descriptors only. Validation and sync
-        // failures fall through to full preparation, which reports them.
         let started = std::time::Instant::now();
-        // A scene object's delta lists every record that may differ from `previous`.
         let changes = delta.and_then(|d| d.since(&previous));
-        // Records identical to the validated previous descriptor skip element scans.
-        let unchanged = match changes {
-            Some(changes) => commit_plan::unchanged_records_with(&previous, bytes, changes),
-            None => commit_plan::unchanged_records(&previous, bytes),
+        let unchanged = match (delta.and_then(|d| d.validation_hints(&previous)), changes) {
+            (Some(hints), _) => hints.to_vec(),
+            (None, Some(changes)) => commit_plan::unchanged_records_with(&previous, bytes, changes),
+            (None, None) => commit_plan::unchanged_records(&previous, bytes),
         };
         let hinted = started.elapsed();
         let valid = scene::validate_changed(bytes, &unchanged).is_ok();
@@ -800,8 +797,9 @@ fn commit_inner(
         // One copy of the caller's descriptor serves the sync and, once applied, the context.
         let next = shared.cloned().unwrap_or_else(|| Arc::new(bytes.to_vec()));
         let copied = started.elapsed();
+        let static_textures = valid && (changes.is_some() || crate::scene_api::textures_unchanged(bytes, &unchanged));
         let compatible = valid
-            && crate::scene_api::predict_with(&previous, bytes, changes)
+            && crate::scene_api::predict_with_hints(&previous, bytes, changes, &unchanged)
                 == crate::api::CommitKind::Incremental;
         let structural = started.elapsed();
         let compatible = compatible
@@ -824,7 +822,7 @@ fn commit_inner(
             .flatten();
         let synced = started.elapsed();
         let mut steps = sync.and_then(|sync| {
-            commit_plan::plan_with(&previous, bytes, &sync, scene_only, changes.is_some())
+            commit_plan::plan_with(&previous, bytes, &sync, scene_only, static_textures)
         });
         let planned = started.elapsed();
         // Build the candidate's CPU packets outside the registry. The old scene

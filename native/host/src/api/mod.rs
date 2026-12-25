@@ -55,7 +55,7 @@ pub use custom_gpu::{
 #[cfg(target_os = "windows")]
 pub mod d3d12_export;
 mod depth;
-mod display;
+pub(crate) mod display;
 mod exposure;
 mod selection;
 pub use exposure::{AutoExposure, Metering};
@@ -78,7 +78,7 @@ pub use crate::display::jnlm::Options as JnlmOptions;
 pub use crate::status::{Status, StatusError as Error};
 pub use depth::{DEPTH_SAMPLE_COUNT, DEPTH_SAMPLE_GRID, DepthSampleArea, SurfaceHit, SurfacePick};
 pub use display::{
-    AovDisplayOptions, AovIdComponent, Channel, Display, DisplaySettings, Presented, ToneMapping,
+    AovDisplayOptions, AovIdComponent, Channel, Display, DisplaySettings, PngCompression, PngEncoding, PngResult, Presented, ToneMapping,
 };
 pub use easu::{EasuOptions, EasuPass};
 pub use engine::{

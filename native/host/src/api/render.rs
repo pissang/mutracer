@@ -938,6 +938,8 @@ pub(super) struct RenderState {
     refine_options: RefineOptions,
     refill_cancel: Option<CancelToken>,
     pub(super) capture: Option<Capture>,
+    viewport_direct: bool,
+    viewport_completion: Vec<crate::native_completion::Batch>,
     pub(super) output: super::post_process::OutputState,
     capture_key: Option<TargetKey>,
     captured: u32,
@@ -1088,6 +1090,7 @@ impl RenderState {
             .expect("Custom input generation exhausted");
         self.output.invalidate();
         self.published = Some(key);
+        self.viewport_direct = false;
         self.failed = None;
         self.error = false;
         self.samples = 0;
@@ -1132,6 +1135,7 @@ impl RenderState {
     }
 }
 fn cancel_denoise(render: &mut RenderState) {
+    render.viewport_completion.clear();
     if let Some(temporal) = &mut render.temporal {
         temporal.reject();
     }
@@ -1307,7 +1311,7 @@ pub(super) fn synchronize(state: &mut State, id: u64, inputs_changed: bool) {
     let Some(key) = state.renders.get(&id).and_then(|r| desired(state, r)) else {
         return;
     };
-    if state.renders[&id].busy {
+    if state.renders[&id].busy || state.renders[&id].sequence.as_ref().is_some_and(sequence::Inputs::direct) {
         return;
     }
     if let Err(e) = commit(state, id, key, false) {
@@ -1598,7 +1602,7 @@ pub(super) fn scene_step(
 fn refresh_targets(state: &mut State, events: &mut Vec<EngineEvent>) {
     let ids: Vec<u64> = state.renders.keys().copied().collect();
     for id in ids {
-        if state.renders[&id].busy {
+        if state.renders[&id].busy || state.renders[&id].sequence.as_ref().is_some_and(sequence::Inputs::direct) {
             continue;
         }
         if let Some(key) = desired(state, &state.renders[&id]) {
@@ -1847,6 +1851,7 @@ fn capture(render: &mut RenderState) -> Result<bool> {
             render.capture.as_mut().unwrap().set_window(window);
             render.needs_capture = false;
             render.capture_key = render.published.clone();
+            render.viewport_direct = false;
             render.captured = render.samples;
             render.output.invalidate();
             // Progressive schedules keep presenting the last denoised image, which
@@ -2019,7 +2024,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             error: outcome.as_ref().err().cloned(),
         });
         match outcome {
-            Ok(pixels) => {
+            Ok(mut pixels) => {
                 if let Some(capture) = render.capture.as_mut() {
                     match &pixels {
                         DenoisedImage::Cpu(pixels, _) => capture.upload(pixels),
@@ -2039,8 +2044,11 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     }
                     .map_err(|e| error(Status::Error, e.to_string()))?;
                 }
-                if let DenoisedImage::Resident(output) = &pixels {
+                if let DenoisedImage::Resident(output) = &mut pixels {
                     output.status.accept();
+                    if render.viewport_direct {
+                        render.viewport_completion.extend(output.completion.take());
+                    }
                 }
                 if let DenoisedImage::Cpu(_, Some(status)) = &pixels {
                     status.accept();
@@ -2176,6 +2184,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     let custom = render.denoise.custom.0.clone();
     let input_mode = render.denoise.custom_mode;
     let oidn3 = render.denoise.oidn3.is_some();
+    let direct_oidn3 = oidn3 && render.viewport_direct;
     let gpu = state.gpu.clone();
     let cancel = CancelToken::new();
     render.denoise.cancel = cancel.clone();
@@ -2187,12 +2196,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
         super::aov_render::update_aovs(render, None)?;
     }
     let resident = if let Some(custom) = &custom {
-        let buffers = render
-            .capture
-            .as_mut()
-            .ok_or_else(|| error(Status::InvalidState, "Missing custom denoiser capture"))?
-            .denoise_buffers()
-            .map_err(|e| error(Status::Error, e.to_string()))?;
+        let buffers = temporal_backend::denoise_buffers(render)?;
         let mut input = super::GpuDenoiseInput::new(
             &gpu,
             render.context,
@@ -2214,30 +2218,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             input.retain_buffers();
         }
         if input_mode == super::DenoiseInputMode::TemporalGpu {
-            let key = render
-                .published
-                .as_ref()
-                .ok_or_else(|| error(Status::InvalidState, "No temporal target"))?;
-            let temporal = render
-                .temporal
-                .get_or_insert_with(|| super::temporal::State::new(&gpu, size));
-            input.temporal = Some(
-                temporal
-                    .produce(super::temporal::Request {
-                        reproject_edits: render.denoise.reproject_edits,
-                        viewport: oidn3,
-                        context: render.context,
-                        size,
-                        camera: &render.aov_camera,
-                        window: key.window,
-                        settings: &key.settings,
-                        quality: key.quality,
-                        alpha: key.alpha_blend_strategy as u32,
-                        scene_revision: key.scene,
-                        camera_revision: key.camera,
-                    })
-                    .map_err(|e| error(Status::Error, e.to_string()))?,
-            );
+            input.temporal = Some(temporal_backend::take_input(render, &gpu, size, oidn3)?);
             input.retain_buffers();
         }
         Some(input)
@@ -2280,22 +2261,24 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     };
                     let (color, normal, albedo, resident) = if resident_mode {
                         let mut input = resident.unwrap();
-                        let pipeline = gpu
-                            .custom_snapshot_pipeline
-                            .get_or_init(|| super::custom_gpu::snapshot_pipeline(&gpu.device));
-                        input.buffers = super::custom_gpu::snapshot_buffers(
-                            &gpu,
-                            pipeline,
-                            [
-                                &input.buffers.color,
-                                &input.buffers.normal,
-                                &input.buffers.albedo,
-                            ],
-                            size,
-                            input.samples,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        input.retain_buffers();
+                        if !direct_oidn3 {
+                            let pipeline = gpu
+                                .custom_snapshot_pipeline
+                                .get_or_init(|| super::custom_gpu::snapshot_pipeline(&gpu.device));
+                            input.buffers = super::custom_gpu::snapshot_buffers(
+                                &gpu,
+                                pipeline,
+                                [
+                                    &input.buffers.color,
+                                    &input.buffers.normal,
+                                    &input.buffers.albedo,
+                                ],
+                                size,
+                                input.samples,
+                            )
+                            .map_err(|e| e.to_string())?;
+                            input.retain_buffers();
+                        }
                         (Vec::new(), Vec::new(), Vec::new(), Some(input))
                     } else {
                         let snapshot = resident.as_ref().unwrap();
@@ -2505,6 +2488,8 @@ impl Render {
                 refine_options: RefineOptions::default(),
                 refill_cancel: None,
                 capture: None,
+                viewport_direct: false,
+                viewport_completion: Vec::new(),
                 output: Default::default(),
                 capture_key: None,
                 captured: 0,
@@ -3085,7 +3070,7 @@ impl Render {
     /// tracing hang. Retrying separate surface AOVs preserves beauty samples. Unrecovered
     /// execution errors on an observed Metal queue return [`Status::ContextFailed`].
     pub fn converge(&self, options: ConvergeOptions) -> Result<ConvergeResult> {
-        self.converge_inner(options, None, None)
+        self.converge_inner(options, None, None, false)
     }
 
     /// Converge using top-first 4×4 tile counts in 3..=8. The max is the dispatch count.
@@ -3111,7 +3096,7 @@ impl Render {
             compact: false,
         };
         options.samples = plan.counts.iter().copied().max().unwrap_or(0);
-        self.converge_inner(options, Some(plan), offline_oidn)
+        self.converge_inner(options, Some(plan), offline_oidn, false)
     }
 
     /// Experimental per-pixel sample targets, top row first. `base` is the
@@ -3145,7 +3130,7 @@ impl Render {
             compact,
         };
         options.samples = plan.counts.iter().copied().max().unwrap_or(0);
-        self.converge_inner(options, Some(plan), offline_oidn)
+        self.converge_inner(options, Some(plan), offline_oidn, false)
     }
 
     pub(super) fn converge_inner(
@@ -3153,6 +3138,7 @@ impl Render {
         mut options: ConvergeOptions,
         sample_tiles: Option<OfflineSampleTiles>,
         offline_oidn: Option<bool>,
+        direct: bool,
     ) -> Result<ConvergeResult> {
         self.engine.poll_device();
         if !(1..=MAX_TOTAL_SAMPLES).contains(&options.samples) {
@@ -3211,7 +3197,7 @@ impl Render {
                 }
             }
             if let Some(sequence) = &mut render.sequence {
-                offline_oidn = Some(sequence.start(&mut options)?);
+                offline_oidn = Some(sequence.start(&mut options, direct)?);
             } else if options.sample_sequence_offset == u32::MAX {
                 options.sample_sequence_offset = 0;
             }
@@ -3230,6 +3216,7 @@ impl Render {
             timeout,
             batch,
             offline_oidn.is_some(),
+            direct,
         );
         let _ = self.with(|state, id| {
             if let Err(e) = &result {
@@ -3291,6 +3278,7 @@ impl Render {
         timeout: Duration,
         batch: u32,
         offline: bool,
+        direct: bool,
     ) -> Result<ConvergeResult> {
         let target = options.samples;
         let cancel = options.cancel.clone();
@@ -3348,6 +3336,13 @@ impl Render {
             }
             Ok(())
         })?;
+        if direct {
+            self.with(|state, id| {
+                check(state, id)?;
+                temporal_backend::capture_viewport_frame(state, id)
+            })?;
+            return Ok(ConvergeResult { samples: 1 });
+        }
         let wake = std::sync::Arc::new(crate::native_completion::Wake::default());
         let mut reported = 0;
         let mut captured_at = Instant::now();
@@ -3806,7 +3801,10 @@ impl Render {
                 _ => unreachable!(),
             };
             let [width, height] = context_size(render.context)?;
-            let data = if code == 0 {
+            let data = if render.viewport_direct {
+                render.capture.as_ref().ok_or_else(|| error(Status::InvalidState, "No captured input"))?
+                    .read_raw_kind(code).map_err(|e| error(Status::Error, e.to_string()))?
+            } else if code == 0 {
                 context_blocking(|| context::read_hdr(render.context))?
             } else {
                 context_blocking(|| context::read_pixels(render.context, code))?

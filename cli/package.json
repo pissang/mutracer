@@ -6,8 +6,8 @@
   "description": "Render scene modules written with Three.js or MuTracer objects through MuTracer's native video CLI",
   "engines": {"node": ">=22"},
   "bin": {"mutracer-node": "./dist/main.mjs"},
-  "main": "./src/worker.mjs",
-  "files": ["dist/main.mjs", "src/worker.mjs", "examples", "README.md"],
+  "main": "./dist/worker.mjs",
+  "files": ["dist/main.mjs", "dist/worker.mjs", "examples", "README.md"],
   "scripts": {
     "build": "node build.mjs",
     "test": "npm run build && node --test tests/*.test.mjs"

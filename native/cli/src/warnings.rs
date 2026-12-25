@@ -93,22 +93,14 @@ pub fn predicted_caustic_graph_warnings(targets: &[MaterialGraphTarget]) -> Vec<
 }
 
 pub fn descriptor_material_graph_targets(bytes: &[u8]) -> Vec<MaterialGraphTarget> {
-    const HEADER_WORDS: usize = 32;
-    const MESH_WORDS: usize = 21;
-    const MATERIAL_WORDS: usize = 24;
-    const MESH_MATERIAL: usize = 1;
-    const MESH_MATERIAL_TABLE: usize = 2;
-    const MESH_MATERIAL_COUNT: usize = 3;
-    const MATERIAL_GRAPH: usize = 21;
+    use mutracer_native::layout::{header as h, material as m, mesh};
     if bytes.len() % 4 != 0 {
         return Vec::new();
     }
-    let words = bytes
-        .chunks_exact(4)
-        .map(|word| u32::from_le_bytes(word.try_into().unwrap()) as usize)
-        .collect::<Vec<_>>();
-    let word = |index: usize| words.get(index).copied();
-    if words.len() < HEADER_WORDS || word(0) != Some(mutracer_native::layout::version::SCENE) {
+    let len = bytes.len() / 4;
+    let word = |index: usize| bytes.get(index * 4..index * 4 + 4)
+        .map(|data| u32::from_le_bytes(data.try_into().unwrap()) as usize);
+    if len < h::WORDS || word(h::VERSION) != Some(mutracer_native::layout::version::SCENE) {
         return Vec::new();
     }
     let (
@@ -118,43 +110,44 @@ pub fn descriptor_material_graph_targets(bytes: &[u8]) -> Vec<MaterialGraphTarge
         Some(material_offset),
         Some(mesh_ids_offset),
         Some(material_ids_offset),
-    ) = (word(5), word(6), word(10), word(11), word(24), word(25))
+    ) = (word(h::MESH_COUNT), word(h::MATERIAL_COUNT), word(h::MESH_OFFSET), word(h::MATERIAL_OFFSET), word(h::MESH_AOV_IDS), word(h::MATERIAL_AOV_IDS))
     else {
         return Vec::new();
     };
     if mesh_offset
-        .checked_add(mesh_count.saturating_mul(MESH_WORDS))
-        .is_none_or(|end| end > words.len())
+        .checked_add(mesh_count.saturating_mul(mesh::WORDS))
+        .is_none_or(|end| end > len)
         || material_offset
-            .checked_add(scene_material_count.saturating_mul(MATERIAL_WORDS))
-            .is_none_or(|end| end > words.len())
+            .checked_add(scene_material_count.saturating_mul(m::WORDS))
+            .is_none_or(|end| end > len)
         || mesh_ids_offset
             .checked_add(mesh_count)
-            .is_none_or(|end| end > words.len())
+            .is_none_or(|end| end > len)
         || material_ids_offset
             .checked_add(scene_material_count)
-            .is_none_or(|end| end > words.len())
+            .is_none_or(|end| end > len)
     {
         return Vec::new();
     }
     let graph_materials = (0..scene_material_count)
-        .filter(|index| words[material_offset + index * MATERIAL_WORDS + MATERIAL_GRAPH] != 0)
+        .filter(|index| word(material_offset + index * m::WORDS + m::GRAPH) != Some(0))
         .collect::<HashSet<_>>();
+    if graph_materials.is_empty() { return Vec::new(); }
     let mut targets = Vec::new();
     for mesh_index in 0..mesh_count {
-        let start = mesh_offset + mesh_index * MESH_WORDS;
-        let mesh_aov_id = words[mesh_ids_offset + mesh_index];
-        let mesh_material_count = words[start + MESH_MATERIAL_COUNT];
-        let table = words[start + MESH_MATERIAL_TABLE];
-        let mut material_indices = vec![words[start + MESH_MATERIAL]];
+        let start = mesh_offset + mesh_index * mesh::WORDS;
+        let mesh_aov_id = word(mesh_ids_offset + mesh_index).unwrap();
+        let mesh_material_count = word(start + mesh::MATERIAL_COUNT).unwrap();
+        let table = word(start + mesh::MATERIAL_TABLE).unwrap();
+        let mut material_indices = vec![word(start + mesh::MATERIAL).unwrap()];
         if mesh_material_count > 0 {
             let Some(end) = table
                 .checked_add(mesh_material_count)
-                .filter(|end| *end <= words.len())
+                .filter(|end| *end <= len)
             else {
                 continue;
             };
-            material_indices.extend_from_slice(&words[table..end]);
+            material_indices.extend((table..end).map(|i| word(i).unwrap()));
         }
         material_indices.sort_unstable();
         material_indices.dedup();
@@ -163,7 +156,7 @@ pub fn descriptor_material_graph_targets(bytes: &[u8]) -> Vec<MaterialGraphTarge
                 continue;
             }
             if graph_materials.contains(&material_index) {
-                let material_id = words[material_ids_offset + material_index] as u32;
+                let material_id = word(material_ids_offset + material_index).unwrap() as u32;
                 targets.push(MaterialGraphTarget {
                     material_id,
                     object_name: format!("mesh index {mesh_index} (AOV ID {mesh_aov_id})"),

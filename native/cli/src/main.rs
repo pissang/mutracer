@@ -227,6 +227,9 @@ fn run(cli: Cli) -> Result<()> {
 }
 
 fn main() -> ExitCode {
+    if ["MUTRACER_NATIVE_PROFILE", "MUTRACER_NATIVE_GPU_TIMESTAMPS"].iter().any(|name| std::env::var_os(name).is_some_and(|v| v == "1")) {
+        mutracer_native::logging::stderr();
+    }
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(e) => {

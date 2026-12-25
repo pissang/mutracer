@@ -251,7 +251,9 @@ impl GpuDenoiseInput {
         let mut copy = self.device.create_command_encoder(&Default::default());
         copy.copy_buffer_to_buffer(&output, 0, &frozen, 0, bytes);
         let gpu = self.gpu.0.clone();
+        let recording = self.temporal.as_ref().map(|_| crate::native_completion::Recording::new());
         self.gpu.submit(commands.into_iter().chain([copy.finish()]));
+        let completion = recording.map(|recording| recording.finish());
         // Resolving a validation scope does not wait for GPU completion.
         let validation = pollster::block_on(scope.pop());
         let status = self.status.clone();
@@ -270,6 +272,7 @@ impl GpuDenoiseInput {
             size,
             buffer: frozen,
             status,
+            completion,
         })
     }
 }
@@ -342,6 +345,7 @@ pub struct GpuDenoiseOutput {
     pub(super) size: [u32; 2],
     pub(super) buffer: wgpu::Buffer,
     pub(super) status: DenoiseFrameStatus,
+    pub(super) completion: Option<crate::native_completion::Batch>,
 }
 impl Drop for GpuDenoiseOutput {
     fn drop(&mut self) {

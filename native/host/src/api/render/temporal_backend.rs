@@ -1,5 +1,86 @@
 use super::*;
 
+pub(super) fn take_input(
+    render: &mut RenderState,
+    gpu: &crate::GpuDevice,
+    size: [u32; 2],
+    viewport: bool,
+) -> Result<super::super::TemporalFrame> {
+    let key = render
+        .published
+        .as_ref()
+        .ok_or_else(|| error(Status::InvalidState, "No temporal target"))?;
+    let temporal = render
+        .temporal
+        .get_or_insert_with(|| super::super::temporal::State::new(gpu, size));
+    if let Some(frame) = temporal.prepared.take() {
+        return Ok(frame);
+    }
+    temporal
+        .produce(super::super::temporal::Request {
+            reproject_edits: render.denoise.reproject_edits,
+            viewport,
+            context: render.context,
+            size,
+            camera: &render.aov_camera,
+            window: key.window,
+            settings: &key.settings,
+            quality: key.quality,
+            alpha: key.alpha_blend_strategy as u32,
+            scene_revision: key.scene,
+            camera_revision: key.camera,
+        })
+        .map_err(|e| error(Status::Error, e.to_string()))
+}
+
+/// The same one-sample viewport input supplies both the unfiltered display and temporal filter.
+pub(super) fn capture_viewport_frame(state: &mut State, id: u64) -> Result<()> {
+    let gpu = &state.gpu;
+    let render = state.renders.get_mut(&id).unwrap();
+    let size = context_size(render.context)?;
+    let recording = crate::native_completion::Recording::new();
+    let frame = take_input(render, gpu, size, true)?;
+    if render
+        .capture
+        .as_ref()
+        .is_none_or(|capture| capture.size != size || capture.owner != render.context)
+    {
+        let mut display = crate::display::Display::new(gpu.clone(), size);
+        display.owner = render.context;
+        render.capture = Some(display);
+    }
+    let display = render.capture.as_mut().unwrap();
+    display.set_jnlm(None);
+    display.set_window(None);
+    frame.capture_display(display);
+    render.viewport_completion.push(recording.finish());
+    render.temporal.as_mut().unwrap().prepared = Some(frame);
+    render.viewport_direct = true;
+    render.samples = 1;
+    render.captured = 1;
+    render.needs_capture = false;
+    render.capture_key = render.published.clone();
+    render.output.invalidate();
+    Ok(())
+}
+
+pub(super) fn denoise_buffers(render: &mut RenderState) -> Result<super::super::DenoiseBuffers> {
+    if let Some(frame) = render
+        .temporal
+        .as_ref()
+        .and_then(|state| state.prepared.as_ref())
+    {
+        // The independent viewport outputs are already immutable for this input.
+        return Ok(frame.raw_buffers());
+    }
+    render
+        .capture
+        .as_mut()
+        .ok_or_else(|| error(Status::InvalidState, "Missing custom denoiser capture"))?
+        .denoise_buffers()
+        .map_err(|e| error(Status::Error, e.to_string()))
+}
+
 pub(super) fn interactive_filter(
     gpu: &crate::GpuDevice,
     scene: &Arc<Vec<u8>>,

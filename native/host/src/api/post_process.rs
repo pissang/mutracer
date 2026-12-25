@@ -123,7 +123,6 @@ pub(super) struct Composed {
     pub(super) id: u64,
     pub(super) texture: wgpu::Texture,
     pub(super) premultiplied: bool,
-    pub(super) settings: DisplaySettings,
     pub(super) presented: Presented,
     pub(super) pass_revision: u64,
 }
@@ -211,6 +210,12 @@ impl Display {
         render: &Render,
         fallback: bool,
         hdr: bool,
+    ) -> Result<Option<Composed>> {
+        self.compose_mode_with_alpha(render, fallback, hdr, false)
+    }
+
+    pub(super) fn compose_mode_with_alpha(
+        &self, render: &Render, fallback: bool, hdr: bool, straight: bool,
     ) -> Result<Option<Composed>> {
         self.check(render)?;
         let mut state = self.engine.live()?;
@@ -307,7 +312,7 @@ impl Display {
             let capture = if reconstructed { r.presentation_capture_mut().unwrap() } else { r.capture.as_mut().unwrap() };
             if hdr {
                 context_result(capture.compose_hdr(&settings.composition()))?
-            } else if passes.is_empty() && region.is_none() {
+            } else if !straight && passes.is_empty() && region.is_none() {
                 context_result(capture.compose_with(&settings.composition()))?;
                 capture.texture.clone()
             } else {
@@ -464,6 +469,7 @@ impl Display {
             .get_mut(&selected)
             .ok_or_else(|| error(Status::InvalidHandle, "Render is disposed"))?;
         let premultiplied = region.is_none()
+            && !straight
             && !hdr
             && aov_kind.is_none()
             && (passes.is_empty() || failure.is_some());
@@ -484,7 +490,6 @@ impl Display {
             id: selected,
             texture: image,
             premultiplied,
-            settings,
             pass_revision,
             presented: Presented {
                 fallback: selected != id,

@@ -223,10 +223,16 @@ pub(crate) struct Oidn3Export {
 }
 
 impl Oidn3Export {
-    pub fn push(&mut self) -> api::Result<u32> {
-        let index = self.sequence.push()?;
+    pub fn render_frame(&mut self, options: api::ConvergeOptions) -> api::Result<u32> {
+        let index = self.sequence.render_frame(options)?;
         self.published = true;
         Ok(index)
+    }
+
+    pub fn render_frame_png(&mut self, options: api::ConvergeOptions, compression: api::PngCompression) -> api::Result<api::PngEncoding> {
+        let (_,job) = self.sequence.render_frame_png(options, compression)?;
+        self.published = true;
+        Ok(job)
     }
 
     pub fn reset(&mut self) -> api::Result<()> {
@@ -368,6 +374,11 @@ pub fn capture_inputs(render: &api::Render, scan: bool) -> Result<([u32; 2], Vec
         bytes.extend(ids.iter().flat_map(|word| word.to_le_bytes()));
         Ok(([hdr.width, hdr.height], bytes))
     })
+}
+
+pub fn encode_png_async(frame: &api::OfflineFrame, compression: api::PngCompression) -> Result<api::PngEncoding> {
+    let image = watched(TEMPORAL_TIMEOUT, "temporal readback", || frame.read_pixels(false)).map_err(gpu)?;
+    api::PngEncoding::from_linear_image(image, compression).map_err(gpu)
 }
 
 pub fn encode(frame: &api::OfflineFrame, format: Format) -> Result<Vec<u8>> {

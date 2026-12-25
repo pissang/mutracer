@@ -9,9 +9,9 @@ import type { ModelSource, LoadedModel, LoadProgress } from './loadModel';
 import type { NativeGltfManifest } from './nativeGltf';
 import type { DepthSampleArea } from '../../../src/renderer/depthQuery';
 import type Camera from '../../../src/scene/Camera';
-import { SceneChangeDetector, type SceneChanges } from '../../../src/renderer/sceneChangeDetector';
+import { type SceneChanges } from '../../../src/renderer/sceneChangeDetector';
 import {hostGeometries} from './nativeResources';
-import { NativeSceneEncoder, cameraWords } from './nativeScene';
+import { NativeSceneEncoder, cameraWords } from '../../../native/src/scene-descriptor';
 import { nativeSceneBrowserPixels } from './nativeSceneBrowserPixels';
 import type { NavigationInput } from './firstPersonNavigation';
 import { NativeTransport, type NativeReply, pointerPacket } from './nativeTransport';
@@ -59,7 +59,6 @@ export class NativeRenderHost extends Engine {
     readonly targets = new Map<number, NativeRender>();
     capabilities?: NativeCapabilities;
     phase: RenderLoopStatus = 'preparing';
-    private detector = new SceneChangeDetector();
     private encoder = new NativeSceneEncoder(async (source) => {
         const result = await this.transport.request<{
             blob: string;
@@ -395,7 +394,7 @@ export class NativeRenderHost extends Engine {
         if(this.waitingForModel){if(!useViewer.getState().model)return false;this.waitingForModel=false;}
         if (this.stopped || this.updating || !this.remoteInfo)
             return false;
-        this.updating = this.synchronize().catch(error => { this.syncError = error; this.phase = 'error'; this.detector.reset(); this.encoder.reset(); this.lastCamera = ''; this.lastSettings = ''; this._notifyError(error); }).finally(() => { this.updating = undefined; });
+        this.updating = this.synchronize().catch(error => { this.syncError = error; this.phase = 'error'; this.encoder.reset(); this.lastCamera = ''; this.lastSettings = ''; this._notifyError(error); }).finally(() => { this.updating = undefined; });
         return true;
     }
     private cameraUpdate(source: Camera, changes?: SceneChanges) {
@@ -415,7 +414,7 @@ export class NativeRenderHost extends Engine {
         this.syncError = undefined;
         if (!this.camera)
             return;
-        const changes = this.scene ? this.detector.detect(this.scene) : undefined;
+        const changes = this.scene ? this.encoder.detect(this.scene) : undefined;
         // A native drag can arrive during upload. Keep the pose, pivot and revision together.
         const camera = this.cameraUpdate(this.camera, changes);
         const sceneChanged = changes && (changes.meshes !== 'none' || changes.lights || changes.background || !!changes.volumes);
@@ -435,9 +434,7 @@ export class NativeRenderHost extends Engine {
             });
             if (camera.words && this.nativeCamera === camera.echo) this.nativeCamera = undefined;
             encoded?.accept();
-            if (sceneChanged && !this.scene?.meshes.length) this.encoder.reset();
-            if (sceneChanged)
-                this.detector.commit();
+            if (sceneChanged && !this.scene?.meshes.length) this.encoder.acceptClear();
             this.lastCamera = camera.key;
             this.lastSettings = key;
         }

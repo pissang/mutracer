@@ -15,3 +15,12 @@ await build({
   banner: {js: '#!/usr/bin/env node'},
 });
 await chmod(outfile, 0o755);
+
+await build({
+  entryPoints: [fromHere('./src/worker.mjs')],
+  outfile: fromHere('./dist/worker.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+});

@@ -24,6 +24,7 @@ use anyhow::{Context, Result, bail, ensure};
 #[cfg(target_os = "linux")]
 use gtk::prelude::*;
 use mutracer_native::api;
+use mutracer_native::scene_api::descriptor_transport::{ValidatedDescriptor, decode_packet};
 use serde_json::{Value, json};
 use std::{
     borrow::Cow,
@@ -88,6 +89,7 @@ pub(crate) struct Host {
     pub(crate) proxy: EventLoopProxy<Message>,
     pub(crate) sky: sky::Baker,
     pub(crate) descriptor: Option<Arc<Vec<u8>>>,
+    pub(crate) validated_descriptor: Option<ValidatedDescriptor>,
     pub(crate) camera: api::Camera,
     pub(crate) rect: [u32; 4],
     pub(crate) logical_height: f32,
@@ -430,6 +432,7 @@ impl Host {
             proxy: command_proxy,
             sky,
             descriptor: None,
+            validated_descriptor: None,
             camera: api::Camera::default(),
             rect: [0, 0, 640, 400],
             logical_height: 400.,

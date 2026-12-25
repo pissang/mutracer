@@ -6,6 +6,11 @@ render's image with display settings, presents it, and exports RGBA8 or PNG
 `DisplaySettings` / `mt_display_settings` and
 `AovDisplayOptions` / `mt_display_aov_options`.
 
+For Rust animation exports, `Display::encode_png_async` queues GPU readback
+and lossless CPU encoding and returns a `PngEncoding` job. Choose a
+`PngCompression` level and wait for the bytes after scheduling subsequent
+frames. Limit outstanding jobs to control CPU usage and memory.
+
 For SDR AgX, set `DisplaySettings::agx_contrast` in Rust or call
 `mt_display_set_agx_contrast` in C. See [AgX contrast](../../docs/api.md#agx-contrast)
 for the Blender settings and saturation behavior.

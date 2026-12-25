@@ -1,8 +1,6 @@
-import {createHash} from 'node:crypto';
 import {temporalWindows} from './temporal-windows.mjs';
 import {OfflineGeometryHistory, offlineSampleTileSize} from '../../src/temporal/offlineSamplePlan.ts';
 import {AOV_LAYOUT} from '../../src/renderer/aov.ts';
-import {CAMERA, HEADER, WORD_BYTES} from '../../native/src/layout.ts';
 
 export function decodeOfflineGeometry(header, bytes, size, reflections) {
   const [stride, rows] = size;
@@ -37,10 +35,9 @@ export async function planSampling(worker, shot, settings, fps, begin, end, aver
   for (let index = begin; index <= end; index++) {
     const started = performance.now();
     const t = index / fps;
-    const descriptor = await shot.frame(t,index);
-    const camera = descriptor.readUInt32LE(HEADER.CAMERA_OFFSET * WORD_BYTES) * WORD_BYTES;
-    sources.push(createHash('sha256').update(descriptor).digest('hex'));
-    await worker.scene(descriptor, [camera, camera + CAMERA.WORDS * WORD_BYTES]);
+    const scene = await shot.frame(t,index);
+    sources.push(await scene.source);
+    await worker.scene(scene);
     const {header,bytes} = await worker.request('render',{frame:index,t,settings:pilot});
     const cut = shot.geometryCuts.includes(index) || settings.temporal?.cuts?.some(value => typeof value === 'number' ?
       value === index : (index - 1) / fps < value.time && value.time <= t);

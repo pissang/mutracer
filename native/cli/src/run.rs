@@ -1,4 +1,5 @@
 mod manifest;
+mod png_frames;
 mod worker;
 use crate::{
     assets::{self, Assets},
@@ -113,6 +114,9 @@ pub struct Sequence {
     #[arg(long, value_name = "FILE.png")]
     /// Write a PNG contact sheet of up to 16 selected frames. Omit to skip.
     pub contact_sheet: Option<PathBuf>,
+    #[arg(long, default_value = "fast", value_parser = png_frames::parse_compression)]
+    /// Lossless PNG compression: fast, balanced, high, or none.
+    pub png_compression: api::PngCompression,
     #[command(flatten)]
     pub options: Overrides,
 }
@@ -437,53 +441,6 @@ impl Renderer {
             Format::Png => self.png(),
         }
     }
-    pub fn converge(&mut self, settings: Settings, frame: u32) -> Result<()> {
-        self.converge_with_tiles(settings, frame, None)
-    }
-    pub fn converge_with_tiles(
-        &mut self,
-        settings: Settings,
-        frame: u32,
-        tiles: Option<Vec<u32>>,
-    ) -> Result<()> {
-        let mut options = self
-            .render
-            .settings()
-            .map_err(|e| Error::gpu(e.to_string()))?;
-        let seed = settings.seed(frame);
-        if options.seed != seed {
-            options.seed = seed;
-            self.render
-                .set_settings(options)
-                .map_err(|e| Error::gpu(e.to_string()))?;
-        }
-        let mut converge = api::ConvergeOptions::new(settings.spp);
-        converge.sample_sequence_offset = crate::temporal::oidn3_sample_offset(settings, frame, self.oidn3.as_ref())?;
-        converge.on_progress = self.tracker.as_ref().map(|t| t.begin(frame));
-        match tiles {
-            Some(tiles) => self.render.experimental_converge_tiles(converge, tiles),
-            None => self.render.converge(converge),
-        }.map_err(crate::temporal::gpu)?;
-        if let Some(sequence) = &mut self.oidn3 {
-            crate::temporal::watched_gpu("OIDN 3 input", || sequence.push())?;
-        }
-        if let Some(tracker) = &self.tracker {
-            tracker.converged(&self.render, &settings);
-        }
-        if matches!(settings.denoise, Denoise::Oidn | Denoise::CleanAuxLarge | Denoise::Oidn3Temporal) {
-            match self.render.denoise_report() {
-                Some(report) if report.samples == settings.spp && report.error.is_none() => {}
-                Some(report) => {
-                    return Err(Error::gpu(report.error.unwrap_or_else(|| {
-                        "OIDN did not finish the requested samples".into()
-                    })));
-                }
-                None => return Err(Error::gpu("OIDN did not return a result")),
-            }
-        }
-        Ok(())
-    }
-
     /// Converges the main render to per-pixel targets, top row first. `extra`
     /// shifts the sample sequence past samples traced elsewhere for this frame.
     pub fn converge_pixels(
@@ -750,7 +707,8 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
     let directory = cache_dir(&args);
     let indices: Vec<u32> = (first..=last).step_by(settings.stride as usize).collect();
     let files: Vec<_> = indices.iter().map(|&i| frame_path(&directory, i)).collect();
-    let manifest = input.manifest(settings)?;
+    let mut manifest = input.manifest(settings)?;
+    manifest["pngCompression"] = json!(args.png_compression);
     let graph_targets = input.prepared.material_graph_targets(&input.shot);
     let mut seen_warnings = HashSet::new();
     if warnings::caustics_enabled(settings.render) {
@@ -766,10 +724,11 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
         let _worker_lock = lock(&directory.join("worker.lock"), true)?;
         verify_manifest(&directory, &manifest, false)?;
         if settings.denoise == Denoise::Temporal {
-            return temporal_sequence(&mut input, settings, &directory, first, last, count);
+            return temporal_sequence(&mut input, settings, &directory, first, last, count, args.png_compression);
         }
         let mut renderer = None;
         let tracker = report::Tracker::new(indices.len() as u32);
+        let mut png = png_frames::PngFrames::default();
         for (&frame, path) in indices.iter().zip(&files) {
             let t = f64::from(frame) / f64::from(settings.fps);
             let exr = path.with_extension("exr");
@@ -788,32 +747,25 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
             }
             let tick = Instant::now();
             let renderer = renderer.as_mut().unwrap();
-            let image = renderer.shot_frame(&mut input, settings, frame, t)?;
+            renderer.prepare_oidn3(settings, &input.shot.output.temporal, frame, t)?;
+            renderer.prepare_shot(&mut input, settings, t, None)?;
+            let job = if settings.format == Format::Png {
+                renderer.render_png_frame(settings, frame, args.png_compression)?
+            } else {
+                renderer.converge(settings, frame)?;
+                let image = renderer.encode(settings)?;
+                lifetime::publish(|| encode::atomic_bytes(&exr, |file| file.write_all(&image))
+                    .map_err(|e| encode::failure(e.to_string())))?;
+                renderer.engine.display().encode_png_async(&renderer.render, args.png_compression).map_err(crate::temporal::gpu)?
+            };
             warnings::emit_file(renderer.graph_warnings(&graph_targets), &mut seen_warnings);
-            let write_guide = settings
-                .aovs
-                .then(|| quality::capture_guide(&renderer.render))
-                .transpose()?;
-            let display = (settings.format == Format::Exr)
-                .then(|| renderer.png())
-                .transpose()?;
-            lifetime::publish(|| {
-                if let Some(write_guide) = write_guide {
-                    write_guide(&guide)?;
-                }
-                if display.is_some() {
-                    encode::atomic_bytes(&exr, |file| file.write_all(&image))
-                        .map_err(|e| encode::failure(e.to_string()))?;
-                }
-                encode::atomic_bytes(path, |file| {
-                    file.write_all(display.as_deref().unwrap_or(&image))
-                })
-                .map_err(|e| encode::failure(e.to_string()))
-            })?;
-            progress(
-                json!({"event":"frame","frame":frame,"t":t,"path":path,"samples":settings.spp,"elapsedMs":ms(tick)}),
-            );
+            if settings.aovs {
+                let write_guide = quality::capture_guide(&renderer.render)?;
+                lifetime::publish(|| write_guide(&guide))?;
+            }
+            png.submit(frame, path, job, tick, settings)?;
         }
+        png.flush(settings)?;
         return Ok(());
     }
 
@@ -868,6 +820,7 @@ fn temporal_sequence(
     first: u32,
     last: u32,
     count: u32,
+    compression: api::PngCompression,
 ) -> Result<()> {
     let mut missing = std::collections::BTreeSet::new();
     for i in first..=last {
@@ -903,30 +856,18 @@ fn temporal_sequence(
         .min(count - 1);
     let targets = input.prepared.material_graph_targets(&input.shot);
     let mut seen = HashSet::new();
-    // Charge lookahead, filtering and encoding once, at the next published frame.
-    let mut tick = Instant::now();
+    let mut png = png_frames::PngFrames::default();
     let mut publish = |frame: api::OfflineFrame| -> Result<()> {
-        if !missing.contains(&frame.index) {
-            return Ok(());
-        }
+        if !missing.contains(&frame.index) { return Ok(()); }
+        let tick = Instant::now();
         let path = frame_path(directory, frame.index);
-        let png = crate::temporal::encode(&frame, Format::Png)?;
-        let exr = (settings.format == Format::Exr)
-            .then(|| crate::temporal::encode(&frame, Format::Exr))
-            .transpose()?;
-        lifetime::publish(|| {
-            if let Some(bytes) = exr {
-                encode::atomic_bytes(&path.with_extension("exr"), |f| f.write_all(&bytes))
-                    .map_err(|e| encode::failure(e.to_string()))?;
-            }
-            encode::atomic_bytes(&path, |f| f.write_all(&png))
-                .map_err(|e| encode::failure(e.to_string()))
-        })?;
-        progress(
-            json!({"event":"frame","frame":frame.index,"t":f64::from(frame.index)/f64::from(settings.fps),"path":path,"samples":settings.spp,"elapsedMs":ms(tick)}),
-        );
-        tick = Instant::now();
-        Ok(())
+        let job = crate::temporal::encode_png_async(&frame, compression)?;
+        if settings.format == Format::Exr {
+            let exr = crate::temporal::encode(&frame, Format::Exr)?;
+            lifetime::publish(|| encode::atomic_bytes(&path.with_extension("exr"), |file| file.write_all(&exr))
+                .map_err(|e| encode::failure(e.to_string())))?;
+        }
+        png.submit(frame.index, &path, job, tick, settings)
     };
     // One preceding camera primes the motion field at the edge of the history window.
     let begin = start.saturating_sub(latency + 1);
@@ -963,7 +904,8 @@ fn temporal_sequence(
     while let Some(frame) = crate::temporal::flush(&mut stream)? {
         publish(frame)?;
     }
-    Ok(())
+    png.flush(settings)
+
 }
 
 #[cfg(test)]

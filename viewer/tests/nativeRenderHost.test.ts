@@ -5,7 +5,7 @@ import { fromTHREEScene } from '../../src/three';
 import { Attribute } from '../../src/scene/Geometry';
 import {hostMaterials,hostThreeGeometries} from '../src/engine/nativeResources';
 import {HEADER as H} from '../../native/src/layout';
-import { cameraWords,NativeSceneEncoder } from '../src/engine/nativeScene';
+import { cameraWords,NativeSceneEncoder } from '../../native/src/scene-descriptor';
 import { NativeRenderHost, NativeRender } from '../src/engine/NativeRenderHost';
 import { createCameraTargetReader } from '../src/engine/modelCamera';
 import { changeNativeDevice, nativeWindowAction, notifyNativeViewportLayout } from '../src/engine/nativeCapabilities';

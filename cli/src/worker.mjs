@@ -2,9 +2,11 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createRequire} from 'node:module';
 import {dirname, join} from 'node:path';
+import {rawDescriptorUpdate, joinDescriptorParts} from '../../native/src/descriptor-transport.ts';
 
 const maxHeader = 1024 ** 2;
 const maxPayload = 512 * 1024 ** 2;
+const payloadLength = parts => parts.reduce((total, part) => total + part.byteLength, 0);
 
 export class NativeError extends Error {
   constructor(message, code = 5) {
@@ -72,8 +74,10 @@ export class Worker {
   #next = 0;
   #warnings = new Set();
   #queue = Promise.resolve();
-  // A copy of the last descriptor the worker accepted, for camera-only updates.
+  // Raw clients do not have encoder snapshots, so keep their last input.
   #descriptor;
+  #sceneRevision;
+  #cameraOverride = false;
 
   static async open() {
     const worker = new Worker();
@@ -105,30 +109,62 @@ export class Worker {
     this.child.stdin.on('error', () => {});
   }
 
-  /**
-   * Send a v9 descriptor, or only its camera record when nothing else changed.
-   * `camera` is the record's [start, end) byte range in this descriptor.
-   */
-  async scene(input, [start, end]) {
-    const descriptor = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-    const previous = this.#descriptor;
-    this.#descriptor = undefined;
-    if (previous && start > 0 && end - start === 128 && this.info?.capabilities.includes('descriptor-camera') &&
-        previous.length === descriptor.length && end <= descriptor.length &&
-        descriptor.compare(previous, 0, start, 0, start) === 0 &&
-        descriptor.compare(previous, end, descriptor.length, end, descriptor.length) === 0) {
-      await this.request('camera', {}, descriptor.subarray(start, end));
-      previous.set(descriptor.subarray(start, end), start);
-      this.#descriptor = previous;
-      return;
+  /** Publish an encoder update or a complete v9 descriptor from a raw client. */
+  async scene(input, cameraRange) {
+    let raw, rawBase;
+    if (!input.parts) {
+      raw = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+      if (raw.byteLength % 4) {
+        await this.#sendDescriptor('descriptor-v9', raw);
+        return;
+      }
+      const asWords = data => {
+        const aligned = data.byteOffset % 4 === 0 ? data : Uint8Array.from(data);
+        return new Uint32Array(aligned.buffer, aligned.byteOffset, aligned.byteLength / 4);
+      };
+      const [start, end] = cameraRange ?? [];
+      const range = start > 0 && start % 4 === 0 && end - start === 128 && end <= raw.length
+        ? [start / 4, end / 4] : undefined;
+      rawBase = this.#descriptor;
+      input = {
+        ...rawDescriptorUpdate(rawBase && asWords(rawBase), asWords(raw), range),
+        descriptor: raw, previous: rawBase && this.#sceneRevision, revision: {},
+      };
     }
-    const copy = Buffer.from(descriptor);
-    await this.request('scene', {format: 'descriptor-v9'}, descriptor);
-    this.#descriptor = copy;
+
+    const sameBase = this.#sceneRevision !== undefined && this.#sceneRevision === input.previous;
+    if (sameBase && input.cameraOnly && this.info.capabilities.includes('descriptor-camera')) {
+      await this.request('camera', {}, new Uint8Array(input.camera.buffer, input.camera.byteOffset, input.camera.byteLength));
+      this.#cameraOverride = true;
+      this.#descriptor = rawBase;
+    } else if (this.info.capabilities.includes('descriptor-delta')) {
+      // Include the complete camera when publishing edits after a camera override.
+      const parts = sameBase && !input.full ? (this.#cameraOverride ? input.withCamera() : input.parts) : undefined;
+      if (parts && payloadLength(parts) < input.descriptor.byteLength) {
+        await this.#sendDescriptor('descriptor-delta', joinDescriptorParts(parts));
+      } else {
+        const full = input.fullParts();
+        if (payloadLength(full) <= maxPayload) await this.#sendDescriptor('descriptor-delta', full);
+        else await this.#sendDescriptor('descriptor-v9', input.descriptor);
+      }
+    } else {
+      await this.#sendDescriptor('descriptor-v9', input.descriptor);
+    }
+    this.#sceneRevision = input.revision;
+    if (raw && !this.#cameraOverride) this.#descriptor = Buffer.from(raw);
+  }
+
+  #sendDescriptor(format,bytes) {
+    const skipSceneHash = this.info.capabilities.includes('optional-scene-hash');
+    return this.request('scene',{format,...(skipSceneHash && {skipSceneHash:true})},bytes);
   }
 
   request(type, fields, bytes) {
-    if (type === 'scene') this.#descriptor = undefined;
+    if (type === 'scene' || type === 'camera') {
+      this.#descriptor = undefined;
+      this.#sceneRevision = undefined;
+      this.#cameraOverride = false;
+    }
     const result = this.#queue.then(() => this.#send(type, fields, bytes));
     this.#queue = result.catch(() => {});
     return result;
@@ -137,9 +173,11 @@ export class Worker {
   async #send(type, fields, bytes) {
     const id = ++this.#next;
     const header = {type, id, ...fields};
+    const parts = bytes ? (Array.isArray(bytes) ? bytes : [bytes]) : [];
     if (bytes) {
-      if (bytes.length > maxPayload) throw new NativeError('Request payload exceeds 512 MiB.', 4);
-      header.bytes = bytes.length;
+      const length = payloadLength(parts);
+      if (length > maxPayload) throw new NativeError('Request payload exceeds 512 MiB.', 4);
+      header.bytes = length;
     }
     const line = Buffer.from(JSON.stringify(header) + '\n');
     if (line.length > maxHeader) throw new NativeError('Request header exceeds 1 MiB.', 4);
@@ -150,9 +188,9 @@ export class Worker {
       await write(line);
       if (bytes) {
         const prefix = Buffer.alloc(4);
-        prefix.writeUInt32LE(bytes.length);
+        prefix.writeUInt32LE(header.bytes);
         await write(prefix);
-        await write(bytes);
+        for (const part of parts) await write(part);
       }
       for (;;) {
         const response = JSON.parse((await this.reader.line()).toString());
@@ -189,23 +227,43 @@ export class Worker {
   }
 
   /** Submit one input at a time and yield finished frames in display order. */
-  async *temporalFrames(inputs, settings, submitted) {
+  async *temporalFrames(inputs, settings, submitted, {prefetch = false} = {}) {
     if (!this.info.capabilities.includes('temporal-offline')) throw new NativeError('Update the native CLI for offline temporal rendering.', 2);
     const unpack = function* ({header, bytes}) {
       if (header.type === 'frame' && settings?.denoise === 'oidn3Temporal') {
-        yield {frame:header.frame, bytes};
+        yield {frame:header.frame, timing:header.timing, bytes};
         return;
       }
       if (header.type !== 'frames') throw new NativeError('Expected a temporal frame batch.');
-      for (const item of header.frames) yield {frame:item.frame, actualExposure:item.actualExposure, bytes:bytes.subarray(item.offset, item.offset + item.bytes)};
+      for (const item of header.frames) yield {frame:item.frame, actualExposure:item.actualExposure, timing:item.timing, bytes:bytes.subarray(item.offset, item.offset + item.bytes)};
     };
-    for await (const {frame, t, descriptor, camera, cut, tiles} of inputs) {
-      if (descriptor) await this.scene(descriptor, camera);
-      if (cut) await this.request('cut', {});
-      const result = await this.request('render', {frame, t, settings}, tiles);
-      if (result.header.plan) this.onPlan?.(result.header.plan);
-      await submitted?.(frame, result.header);
-      yield* unpack(result);
+    const iterator = inputs[Symbol.asyncIterator]?.() ?? inputs[Symbol.iterator]();
+    let next = await iterator.next();
+    let ahead;
+    try {
+      while (!next.done) {
+        const {frame,t,scene,descriptor,camera,cut,tiles} = next.value;
+        const sceneStarted = performance.now();
+        if (scene || descriptor) await this.scene(scene ?? descriptor, camera);
+        if (cut) await this.request('cut', {});
+        const sceneTransferMs = performance.now() - sceneStarted;
+        const renderStarted = performance.now();
+        const rendering = this.request('render', {frame,t,settings}, tiles);
+        if (prefetch) {
+          // Scene authoring and source hashing can run while the native worker renders.
+          ahead = Promise.resolve().then(() => iterator.next());
+          ahead.catch(() => {});
+        }
+        const result = await rendering;
+        if (result.header.plan) this.onPlan?.(result.header.plan);
+        await submitted?.(frame, result.header, {sceneTransferMs,requestMs:performance.now()-renderStarted});
+        yield* unpack(result);
+        next = await (ahead ?? iterator.next());
+        ahead = undefined;
+      }
+    } finally {
+      if (ahead) await ahead.catch(() => {});
+      await iterator.return?.();
     }
     for (;;) {
       const result = await this.request('flush', {});

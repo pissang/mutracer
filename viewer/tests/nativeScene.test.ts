@@ -1,8 +1,8 @@
-import { SceneChangeDetector } from '../../src/renderer/sceneChangeDetector';
 import { describe, it, expect } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { NativeSceneEncoder, cameraWords, descriptorDelta, descriptorDeltaParts } from '../src/engine/nativeScene';
+import { NativeSceneEncoder, cameraWords } from '../../native/src/scene-descriptor';
+import { DescriptorReplica, rawDescriptorUpdate, joinDescriptorParts } from '../../native/src/descriptor-transport';
 import { Camera, Geometry, Mesh, InstancedMesh, OpenPBRMaterial, Texture, MaterialGraph, RectLight, EnvironmentLight, AmbientLight, SphereLight, SpotLight, DiskLight, CylinderLight } from '../../src/main';
 import { HEADER as H, MATERIAL as M, GEOMETRY as G, TEXTURE as T, LIGHT as L } from '../../native/src/layout';
 import { decodeMaterial, decodeGeometry, decodeTexture } from '../../native/src/scene-records';
@@ -62,11 +62,11 @@ describe('native scene descriptor boundary', () => {
         const { scene, camera } = fixture();
         const ambient = new AmbientLight({ color: [0, 0, 0] });
         scene.lights = [ambient];
-        const enc = encoder(), detector = new SceneChangeDetector();
-        const prepare = async () => enc.prepare(scene, camera, [32, 32], detector.detect(scene));
+        const enc = encoder();
+        const prepare = async () => enc.prepare(scene, camera, [32, 32]);
         const initial = await prepare();
         expect(new Uint32Array(initial.parts[0].buffer, initial.parts[0].byteOffset)[1]).toBe(1);
-        initial.accept(); detector.commit();
+        initial.accept();
         const meshIds = [42];
         const materialIds = [73];
 
@@ -77,7 +77,7 @@ describe('native scene descriptor boundary', () => {
         expect(enabledWords[H.ENVIRONMENT_TEXTURE]).toBeGreaterThan(0);
         expect(Array.from(enabledWords.subarray(enabledWords[H.MESH_AOV_IDS], enabledWords[H.MESH_AOV_IDS] + 1))).toEqual(meshIds);
         expect(Array.from(enabledWords.subarray(enabledWords[H.MATERIAL_AOV_IDS], enabledWords[H.MATERIAL_AOV_IDS] + 1))).toEqual(materialIds);
-        enabled.accept(); detector.commit();
+        enabled.accept();
 
         ambient.color = [0, 0, 0];
         const disabled = await prepare();
@@ -143,19 +143,15 @@ describe('native scene descriptor boundary', () => {
         save('graph-instances', words);
     });
     it('applies incremental edits exactly like a fresh descriptor without resending geometry', async () => {
-        const {scene, camera, geometry, material} = fixture(), enc = encoder(), detector = new SceneChangeDetector();
-        let committed: Uint32Array | undefined;
+        const {scene, camera, geometry, material} = fixture(), enc = encoder();
+        const replica = new DescriptorReplica();
         const check = async (delta?: boolean) => {
-            const update = await enc.prepare(scene, camera, [320,192], detector.detect(scene));
-            const packet = new Uint8Array(update.parts.reduce((n,p) => n + p.byteLength, 0));
-            let at = 0; for (const part of update.parts) {packet.set(part,at); at += part.byteLength;}
-            const u = new Uint32Array(packet.buffer);
-            if (delta !== undefined) expect(u[1]).toBe(delta ? 0 : 1);
-            const next = u[1] ? new Uint32Array(u[2]) : committed!.slice();
-            at = 4; for (let i = 0; i < u[3]; i++) {const offset=u[at++], length=u[at++]; next.set(u.subarray(at,at+length),offset); at+=length;}
+            const update = await enc.prepare(scene, camera, [320,192]);
+            if (delta !== undefined) expect(update.full).toBe(!delta);
+            const next = replica.apply(update.parts);
             expect(next).toEqual(await encoder().encode(scene,camera,[320,192]));
-            update.accept(); detector.commit(); committed = next;
-            return packet.byteLength;
+            update.accept();
+            return update.parts.reduce((n,p)=>n+p.byteLength,0);
         };
         await check(false);
         material.specularRoughness = .7;
@@ -178,21 +174,45 @@ describe('native scene descriptor boundary', () => {
         material.baseMetalness = .33; await check(true);
     });
     it('keeps a material edit packet bounded for a large geometry and image', async () => {
-        const {scene,camera,material} = fixture(), enc = encoder(), detector = new SceneChangeDetector();
+        const {scene,camera,material} = fixture(), enc = encoder();
         scene.meshes[0].geometry = new Geometry({position:new Attribute(new Float32Array(3 * 300000),3)});
         material.map = new Texture({width:1024,height:1024,data:new Uint8Array(1024*1024*4)});
         material.map.colorSpace = 'linear';
-        const initial = await enc.prepare(scene,camera,[32,32],detector.detect(scene));
+        const initial = await enc.prepare(scene,camera,[32,32]);
         expect(initial.parts.some(part => part.buffer === scene.meshes[0].geometry.position.array.buffer)).toBe(true);
-        initial.accept(); detector.commit();
+        initial.accept();
         material.baseMetalness = .9;
-        const edited = await enc.prepare(scene,camera,[32,32],detector.detect(scene));
+        const edited = await enc.prepare(scene,camera,[32,32]);
         expect(new Uint32Array(edited.parts[0].buffer)[1]).toBe(0);
         expect(edited.parts.reduce((n,p)=>n+p.byteLength,0)).toBeLessThan(128);
     });
+    it('shares ordered IDs, camera overrides, and materialized snapshots between transports', async () => {
+        const {scene,camera,material} = fixture();
+        const enc = new NativeSceneEncoder(async()=>{throw Error('unexpected sky');},undefined,'ordered');
+        const local = new DescriptorReplica(), remote = new DescriptorReplica();
+        const first = await enc.prepare(scene,camera,[32,32]);
+        const initial = local.apply(first.parts); remote.apply(first.parts); first.accept();
+        expect(initial[initial[H.MESH_AOV_IDS]]).toBe(1);
+        camera.position = [1,2,3];
+        const moved = await enc.prepare(scene,camera,[32,32]);
+        expect(moved.cameraOnly).toBe(true);
+        const expected = local.apply(moved.parts);
+        moved.accept();
+        // The remote camera message changes the pose independently of the descriptor.
+        material.specularRoughness=.7;
+        const edited = await enc.prepare(scene,camera,[32,32]);
+        expect(edited.cameraOnly).toBe(false);
+        expect(remote.apply(edited.withCamera())).toEqual(local.apply(edited.parts));
+        expect(expected[expected[H.MATERIAL_AOV_IDS]]).toBe(1);
+        edited.accept();
+        enc.reset();
+        const fresh = await enc.prepare(scene,camera,[32,32]);
+        expect(fresh.full).toBe(true);
+        expect(local.apply(fresh.parts)).toEqual(remote.apply(fresh.parts));
+    });
     it('streams full descriptors as views without duplicating the payload', () => {
         const next = new Uint32Array([3, 7, 11, 19]);
-        const parts = descriptorDeltaParts(undefined, next);
+        const {parts} = rawDescriptorUpdate(undefined, next);
         expect(parts[2].buffer).toBe(next.buffer);
         expect(Array.from(parts[2])).toEqual(Array.from(new Uint8Array(next.buffer)));
         expect(parts.reduce((n, p) => n + p.length, 0)).toBe(next.byteLength + 24);
@@ -206,11 +226,11 @@ describe('native scene descriptor boundary', () => {
         const a = new Uint32Array(2048), b = a.slice();
         b[0] = 3;
         b[2000] = 6;
-        const full = descriptorDelta(undefined, a), delta = descriptorDelta(a, b);
+        const full = joinDescriptorParts(rawDescriptorUpdate(undefined, a).parts), delta = joinDescriptorParts(rawDescriptorUpdate(a, b).parts);
         expect(delta.byteLength).toBeLessThan(80);
         expect(apply(apply(undefined, full), delta)).toEqual(b);
         const shorter = new Uint32Array([3, 4]);
-        expect(apply(b, descriptorDelta(b, shorter))).toEqual(shorter);
+        expect(apply(b, joinDescriptorParts(rawDescriptorUpdate(b, shorter).parts))).toEqual(shorter);
     });
 });
 

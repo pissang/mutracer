@@ -29,7 +29,8 @@ The CLI skips `behavior`. Assign properties from time, frame index or
 control values. The CLI checks that revisiting a time produces the
 same scene. For a glTF clip, use an `AnimationMixer` with `setTime(t)`.
 For a directly authored MuTracer scene, return `scene: {meshes, lights}`
-with a MuTracer or Three.js camera.
+with a MuTracer or Three.js camera. Follow the [scene update rules](../docs/updates.md)
+when mutating geometry, texture pixels or instance arrays in place.
 
 For [Three.js fog](../docs/threejs.md#volumes), assign volume descriptors to
 `scene.userData.mutracerVolumes` or set `material.userData.mutracerVolume`
@@ -78,8 +79,12 @@ animated graph inputs, edit the returned `graph` in `frame()`. Use a
 For an OpenEXR still, use `still --format exr -o frame.exr`. Temporal
 denoising produces display-linear output. For scene-linear HDR, see
 [EXR output options](../native/cli/video-output.md).
-Preview uses 384 × 216, 8 spp and every second frame. Frames stay beside the
-video or under `--keep-frames`, and rerunning with the same inputs reuses them.
+Preview uses 384 × 216, 8 spp and every second frame. Set `output.pngCompression`
+or use `--png-compression` to choose the [native CLI compression options](../native/cli/guide.md).
+Frames stay beside the video or under `--keep-frames`, and rerunning with the
+same inputs reuses them.
+Sequence frame events report time between published frames and per-frame
+stage timings. Asynchronous stage times can overlap.
 See the [native CLI guide](../native/cli/guide.md) for the output and cost rules.
 
 The glTF animation example includes a procedural CC0 1.0 asset. The turntable

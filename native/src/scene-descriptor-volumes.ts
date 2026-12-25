@@ -1,6 +1,6 @@
-import {VOLUME as V, VOLUME_SHAPE as Shape, VOLUME_TABLE as T} from '../../../native/src/layout';
-import type {SceneVolume} from '../../../src/scene/SceneVolume';
-import {normalizeVolumeNoise, packVolumes} from '../../../src/renderer/volumeData';
+import {VOLUME as V, VOLUME_SHAPE as Shape, VOLUME_TABLE as T} from './layout';
+import type {SceneVolume} from '../../src/scene/SceneVolume';
+import {normalizeVolumeNoise, packVolumes} from '../../src/renderer/volumeData';
 
 export function encodeNativeVolumes(volumes?: readonly SceneVolume[]) {
     if (volumes === undefined || (Array.isArray(volumes) && !volumes.length)) return;

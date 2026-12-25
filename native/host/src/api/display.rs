@@ -1,8 +1,10 @@
 //! Display settings, presentation and export over the shared display composition.
-use super::engine::{Engine, State};
-use super::render::{Render, readiness};
+use super::engine::Engine;
+use super::render::Render;
 use super::{Result, Status, error};
 use crate::GpuDevice;
+pub(crate) mod png_encode;
+pub use png_encode::{PngCompression, PngEncoding, PngResult};
 
 /// Tone mapping transform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -696,31 +698,20 @@ impl Display {
     /// first. Leaves the presentation texture unchanged.
     pub fn read_rgba8(&self, render: &Render) -> Result<(u32, u32, Vec<u8>)> {
         let result = super::checked_gpu(&self.engine.inner.gpu, "display readback", || {
-            let composed = self.compose(render, false)?.unwrap();
-            let state = self.engine.live()?;
-            if composed.settings.channel.aov_kind().is_some() {
-                let rgba = crate::display::read_image(&self.engine.inner.gpu, &composed.texture)
-                    .map_err(|e| error(Status::Error, e.to_string()))?;
-                return Ok((composed.presented.width, composed.presented.height, rgba));
-            }
-            let capture = Self::complete(&state, composed.id, composed.settings.channel)?;
-            let rgba = if composed.premultiplied {
-                capture.read_rgba(&composed.settings.composition())
-            } else {
-                capture.read_image(&composed.texture)
-            }
-            .map_err(|e| error(Status::Error, e.to_string()))?;
-            // Display passes can change the image size.
-            let size = if composed.premultiplied {
-                capture.size
-            } else {
-                [composed.texture.width(), composed.texture.height()]
-            };
-            Ok((size[0], size[1], rgba))
+            let readback = self.queue_rgba8(render)?;
+            let [width, height] = readback.size;
+            let rgba = readback.wait().map_err(|e| error(Status::Error, e.to_string()))?;
+            Ok((width, height, rgba))
         });
         self.engine.flush();
         result
     }
+    fn queue_rgba8(&self, render: &Render) -> Result<crate::display::PendingReadback> {
+        let composed = self.compose_mode_with_alpha(render, false, false, true)?.unwrap();
+        crate::display::queue_image(&self.engine.inner.gpu, &composed.texture)
+            .map_err(|e| error(Status::Error, e.to_string()))
+    }
+
     /// Composes this render as straight-alpha linear scRGB RGBA16Float, including
     /// HDR display passes, without attaching or presenting a window. Default
     /// composition uses the render size. Returns None before a complete image.
@@ -749,15 +740,42 @@ impl Display {
     /// [`Display::read_rgba8`] encoded as PNG.
     pub fn encode_png(&self, render: &Render) -> Result<Vec<u8>> {
         let (width, height, rgba) = self.read_rgba8(render)?;
-        let mut bytes = Vec::new();
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder
-            .write_header()
-            .and_then(|mut writer| writer.write_image_data(&rgba))
-            .map_err(|e| error(Status::Error, format!("PNG encoding failed: {e}")))?;
-        Ok(bytes)
+        png_encode::encode(width, height, &rgba, PngCompression::default())
+    }
+    /// Queue display readback and lossless PNG encoding. Returns after GPU
+    /// submission; the readback and CPU encoding finish independently.
+    pub fn encode_png_async(
+        &self,
+        render: &Render,
+        compression: PngCompression,
+    ) -> Result<PngEncoding> {
+        self.encode_png_with_completion(render, compression, Vec::new())
+    }
+
+    pub(super) fn encode_png_with_completion(
+        &self,
+        render: &Render,
+        compression: PngCompression,
+        mut completion: Vec<crate::native_completion::Batch>,
+    ) -> Result<PngEncoding> {
+        let recording = crate::native_completion::Recording::new();
+        let readback = self.queue_rgba8(render)?;
+        completion.push(recording.finish());
+        self.engine.flush();
+        let gpu = self.engine.inner.gpu.clone();
+        PngEncoding::spawn(move || {
+            let started = std::time::Instant::now();
+            let [width, height] = readback.size;
+            let rgba = readback
+                .wait_async()
+                .map_err(|e| error(Status::Error, e.to_string()))?;
+            for batch in &mut completion {
+                super::context_result(batch.verify_stage(&gpu, "asynchronous PNG"))?;
+            }
+            png_encode::timed_encode(started.elapsed().as_secs_f64() * 1000., || {
+                png_encode::encode(width, height, &rgba, compression)
+            })
+        })
     }
     pub(super) fn check(&self, render: &Render) -> Result<()> {
         if !std::sync::Arc::ptr_eq(&render.engine().inner, &self.engine.inner) {
@@ -768,16 +786,5 @@ impl Display {
         }
         Ok(())
     }
-    fn complete(state: &State, id: u64, channel: Channel) -> Result<&crate::display::Display> {
-        if !state.renders.contains_key(&id) {
-            return Err(error(Status::InvalidHandle, "Render is disposed"));
-        }
-        if !readiness(state, id).complete {
-            return Err(error(Status::InvalidState, "Render has no complete image"));
-        }
-        let render = &state.renders[&id];
-        Ok(if matches!(channel, Channel::Final | Channel::Shadow) {
-            render.presentation_capture().unwrap()
-        } else { render.capture.as_ref().unwrap() })
-    }
+
 }

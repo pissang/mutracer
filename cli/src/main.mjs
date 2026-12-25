@@ -1,6 +1,6 @@
 import {sketchControlValues} from '../../src/util/sketchControls.ts';
 import {applyLens, createMaterialXBinding} from '../../src/util/shot.ts';
-import {createHash} from 'node:crypto';
+import {createHash, webcrypto} from 'node:crypto';
 import {mkdir, open, readFile, readdir, rename, unlink, writeFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
@@ -9,8 +9,9 @@ import * as THREE from 'three';
 import * as mutracer from '../../src/main.ts';
 import {validateSketchVolumes} from '../../src/util/threeVolumes.ts';
 import {THREESync, fromTHREECamera} from '../../src/three.ts';
-import {CAMERA as C, HEADER as H, WORD_BYTES} from '../../native/src/layout.ts';
-import {NativeSceneEncoder} from '../../viewer/src/engine/nativeScene.ts';
+import {CAMERA as C} from '../../native/src/layout.ts';
+import {NativeSceneEncoder} from '../../native/src/scene-descriptor.ts';
+import {DescriptorReplica,fullPacketParts} from '../../native/src/descriptor-transport.ts';
 import {createSketchLibraries} from '../../viewer/src/engine/sketchLibraries.ts';
 import {loaders} from './load.mjs';
 import {strictConversion} from './strict.mjs';
@@ -38,12 +39,7 @@ const openWorker = async () => {
   return worker;
 };
 const digest = data => createHash('sha256').update(data).digest('hex');
-// The [start, end) bytes of a v9 descriptor's camera record.
-const cameraRange = descriptor => {
-  const start = new DataView(descriptor.buffer, descriptor.byteOffset, descriptor.byteLength)
-    .getUint32(H.CAMERA_OFFSET * WORD_BYTES, true) * WORD_BYTES;
-  return [start, start + C.WORDS * WORD_BYTES];
-};
+const digestAsync = async data => Buffer.from(await webcrypto.subtle.digest('SHA-256', data)).toString('hex');
 const hashJson = object => digest(JSON.stringify(object));
 const number = (value, label, min, max) => {
   const n = Number(value);
@@ -125,7 +121,7 @@ function args() {
       output: {type: 'string', short: 'o'}, help: {type: 'boolean', short: 'h'},
       size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, 'warmup-frames': {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
       t: {type: 'string'}, set: {type: 'string', multiple: true}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
-      bounces: {type: 'string'}, format: {type: 'string'}, 'sample-sequence': {type: 'string'},
+      bounces: {type: 'string'}, format: {type: 'string'}, 'png-compression': {type:'string'}, 'sample-sequence': {type: 'string'},
       'keep-frames': {type: 'string'}, 'contact-sheet': {type: 'string'},
       'seed-value': {type: 'string'}, 'sample-stride': {type: 'string'},
       'reflection-motion': {type: 'string'}, 'history-radius': {type: 'string'},
@@ -287,7 +283,10 @@ function options(input, command, values) {
   if (format !== undefined && (command !== 'still' || !['png','exr'].includes(format))) {
     throw new Error('Use --format png or exr for a still.');
   }
-  return {duration, fps, first, last, time, sampleBudget, sampleFloor, stride: preview ? 2 : 1,
+  if (values['png-compression'] !== undefined && !['render','preview'].includes(command)) throw new Error('Use --png-compression with render or preview.');
+  const pngCompression = values['png-compression'] ?? input.pngCompression ?? 'fast';
+  if (!['fast','balanced','high','none'].includes(pngCompression)) throw new Error('Use --png-compression fast, balanced, high or none.');
+  return {duration, fps, first, last, time, pngCompression, sampleBudget, sampleFloor, stride: preview ? 2 : 1,
     supplementMap: supplement?.map,
     settings: {size:[w,h], spp, seed, denoise, upscale, seedValue, sampleSequenceOffset:offset, tracer,
       sampleSequence, ...(experimental && {experimentalCapture:true}), ...(region && {region}),
@@ -318,15 +317,6 @@ function approximateLegacy(material) {
     alphaMode: material.transparent ? 'blend' : 'auto',
     emissionColor: material.emissive.toArray(), emissionLuminance: material.emissiveIntensity,
   });
-}
-
-function normalizeAovIds(bytes) {
-  for (const [offset,count] of [[H.MESH_AOV_IDS,H.MESH_COUNT],[H.MATERIAL_AOV_IDS,H.MATERIAL_COUNT]]) {
-    if (bytes[offset]) {
-      for (let i = 0; i < bytes[count]; i++) bytes[bytes[offset] + i] = i + 1;
-    }
-  }
-  return Buffer.from(bytes.buffer,bytes.byteOffset,bytes.byteLength);
 }
 
 const libraries = createSketchLibraries(bytes =>
@@ -361,7 +351,27 @@ async function prepare(module, url, worker, settings, defaults) {
       if (original.name) materialNames.set(converted, original.name);
     },
   }) : undefined;
-  const encoder = new NativeSceneEncoder(async () => {throw new Error('Use a loaded HDR texture for the environment.');});
+  const encoder = new NativeSceneEncoder(async () => {throw new Error('Use a loaded HDR texture for the environment.');}, undefined, 'ordered');
+  const replica = new DescriptorReplica();
+  let revision;
+  async function encodeFrame(scene, lens, forceFull) {
+    if (forceFull) {
+      encoder.reset();
+      replica.reset();
+      revision = undefined;
+    }
+    const prepared = await encoder.prepare(scene,lens,settings.size);
+    const descriptor = replica.apply(prepared.parts);
+    const data = Buffer.from(descriptor.buffer,descriptor.byteOffset,descriptor.byteLength);
+    // Preserve the full-descriptor identity for replay and resuming. WebCrypto
+    // snapshots its input synchronously, so the next pose can reuse the replica.
+    const source = digestAsync(data);
+    source.catch(() => {});
+    const previous = revision;
+    revision = {};
+    prepared.accept();
+    return {...prepared,descriptor:data,source,previous,revision,fullParts:()=>fullPacketParts(descriptor.length,[descriptor])};
+  }
   return {
     geometryCuts: module.experimentalGeometryCuts ?? [],
     artifactEvents: module.artifactEvents ?? [],
@@ -378,7 +388,7 @@ async function prepare(module, url, worker, settings, defaults) {
         .map(mesh => [mesh.name, mesh.materials.map(material => materials.indexOf(material) + 1)]));
     },
     get assets() { return [...dependencies.entries()].sort(([a],[b]) => a.localeCompare(b)); },
-    async frame(t, index) {
+    async frame(t, index, forceFull = false) {
       await module.frame({t,frame:index,scene,camera,state:{...defaults}});
       if (threeCamera) {
         camera.aspect = settings.size[0] / settings.size[1];
@@ -386,7 +396,7 @@ async function prepare(module, url, worker, settings, defaults) {
       }
       if (!sync) {
         const lens = threeCamera ? applyLens(THREE, fromTHREECamera(camera),camera,undefined) : camera;
-        return normalizeAovIds(await encoder.encode(scene,lens,settings.size));
+        return encodeFrame(scene,lens,forceFull);
       }
       scene.traverseVisible(node => {
         const materials = Array.isArray(node.material) ? node.material : [node.material];
@@ -403,7 +413,7 @@ async function prepare(module, url, worker, settings, defaults) {
       nativeCamera.fStop = 0;
       nativeCamera.focusDistance = 10;
       nativeCamera.sensorHeight = 24;
-      return normalizeAovIds(await encoder.encode(sink.scene, applyLens(THREE, nativeCamera,camera,scene),settings.size));
+      return encodeFrame(sink.scene,applyLens(THREE,nativeCamera,camera,scene),forceFull);
     },
     dispose() {sync?.dispose();},
   };
@@ -510,17 +520,16 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
     for (let index = begin; index <= end; index++) {
       tick = performance.now();
       const t = index / fps;
-      const descriptor = await shot.frame(t,index);
+      const scene = await shot.frame(t,index);
       const plan = planning?.plans[index - begin];
-      if (plan && digest(descriptor) !== planning.sources[index - begin]) {
+      if (plan && await scene.source !== planning.sources[index - begin]) {
         throw new Error(`frame(${index}) changed when replayed after the geometry pilot.`);
       }
-      const camera = cameraRange(descriptor);
-      const words = new Float32Array(descriptor.buffer, descriptor.byteOffset + camera[0], C.WORDS);
+      const words = new Float32Array(scene.camera.buffer,scene.camera.byteOffset,C.WORDS);
       cameras[index] = {transform: [...words.slice(C.TRANSFORM)], fov: words[C.FOV], zoom: words[C.ZOOM]};
       const map = opts.supplementMap &&
         await supplementMap(opts.supplementMap, index, settings.size, settings.experimentalSupplement.cap);
-      yield {frame:index,t,descriptor,camera,tiles:map ?? (plan && Buffer.from(plan.targets.buffer))};
+      yield {frame:index,t,scene,tiles:map ?? (plan && Buffer.from(plan.targets.buffer))};
     }
   }
   async function submitted(index, header) {
@@ -537,8 +546,8 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
     }
     if (expected !== end + 1) throw new NativeError('Incomplete capture sequence.');
   } else {
-    for await (const {frame,t,descriptor,camera} of inputs()) {
-      await worker.scene(descriptor,camera);
+    for await (const {frame,t,scene} of inputs()) {
+      await worker.scene(scene);
       const {header,bytes} = await worker.request('render',{frame,t,settings});
       await submitted(frame,header);
       await saveOutput(frame,bytes);
@@ -558,6 +567,7 @@ async function main() {
   if (!command) {
     console.log('Usage: mutracer-node validate|still|preview|render|capture SHOT.mjs [-o FILE] [--size WxH] [--spp N] [--frames N|A-B] [--set NAME=VALUE]\n' +
       'Frame indices are zero-based. Ranges are inclusive. By default, use the whole shot.\n' +
+      'render and preview accept --png-compression fast|balanced|high|none.\n' +
       'capture --region x,y,width,height selects a top-left rectangle within --size.');
     return;
   }
@@ -588,21 +598,25 @@ async function main() {
     }
     await setupShot();
     const {settings,fps,duration,first,last,time,stride} = opts;
-    const frame = (t,index) => shot.frame(t,index);
+    if (['render','preview'].includes(command)) {
+      if (!worker.info.capabilities.includes('async-png')) throw new NativeError('Update the native CLI for asynchronous PNG encoding.', 2);
+      settings.pngCompression = opts.pngCompression;
+    }
+    const frame = (t,index,forceFull) => shot.frame(t,index,forceFull);
     const timeA = command === 'still' ? time : first / fps;
     const indexA = command === 'still' ? Math.floor(time * fps) : first;
     const other = Math.min(duration,timeA + 1 / fps);
     let orderedReplay = false;
     async function checkReplay() {
-      const early = digest(await frame(timeA,indexA));
+      const early = await (await frame(timeA,indexA,true)).source;
       if (orderedReplay) return early;
-      await frame(other,Math.floor(other * fps));
-      if (digest(await frame(timeA,indexA)) === early) return early;
+      await frame(other,Math.floor(other * fps),true);
+      if (await (await frame(timeA,indexA,true)).source === early) return early;
       if (command === 'capture') {
         // Capture can replay identical frame sequences from a fresh setup,
         // even when a shot's transforms retain floating-point pose state.
         await setupShot();
-        if (digest(await frame(timeA,indexA)) === early) {
+        if (await (await frame(timeA,indexA,true)).source === early) {
           orderedReplay = true;
           return early;
         }
@@ -613,8 +627,8 @@ async function main() {
     const canCheck = worker.info.capabilities.includes('check-settings');
     let denoiserWeights, directLightCandidates, warmupFrames = 0;
     if (canCheck || command === 'validate') {
-      const descriptor = await frame(timeA,indexA);
-      await worker.scene(descriptor,cameraRange(descriptor));
+      const scene = await frame(timeA,indexA);
+      await worker.scene(scene);
       if (canCheck) {
         const index = command === 'still' ? indexA : first + Math.floor((last-first)/stride)*stride;
         const {header} = await worker.request('check',{t:command === 'still' ? time : index/fps,frame:index,settings});
@@ -641,8 +655,8 @@ async function main() {
         }
       }
     };
-    const render = (descriptor, index, t) => retryGpu(() => index, async () => {
-      await worker.scene(descriptor,cameraRange(descriptor));
+    const render = (scene, index, t) => retryGpu(() => index, async () => {
+      await worker.scene(scene);
       return worker.request('render',{t,frame:index,settings});
     });
     const output = resolve(values.output);
@@ -663,8 +677,8 @@ async function main() {
       return;
     }
     if (command === 'still' && settings.denoise === 'temporal') {
-      const descriptor = await frame(time,indexA);
-      const inputs = [{frame:indexA,t:time,descriptor,camera:cameraRange(descriptor)}];
+      const scene = await frame(time,indexA);
+      const inputs = [{frame:indexA,t:time,scene}];
       const bytes = await retryGpu(() => indexA, async () => {
         let image;
         for await (const result of worker.temporalFrames(inputs,settings)) {
@@ -699,6 +713,12 @@ async function main() {
       }
       await atomic(manifest,key + '\n');
     }
+    let publishedAt = performance.now();
+    const published = event => {
+      const now = performance.now();
+      emit({...event,elapsedMs:now-publishedAt});
+      publishedAt = now;
+    };
     const pastOnly = settings.denoise === 'oidn3Temporal';
     if (settings.denoise === 'temporal' || pastOnly) {
       // Submit the surrounding shot context even when only a subrange is exported.
@@ -726,50 +746,80 @@ async function main() {
         const sources = new Map();
         async function* inputs() {
           for (let index=begin; index<=end; index+=stride) {
-            const descriptor = await frame(index/fps,index);
-            if (index>=next && index<=last) sources.set(index,digest(descriptor));
-            yield {frame:index,t:index/fps,descriptor,camera:cameraRange(descriptor)};
+            const started = performance.now();
+            const scene = await frame(index/fps,index);
+            if (index>=next && index<=last) {
+              sources.set(index,{source:scene.source,started,sceneMs:performance.now()-started});
+            }
+            yield {frame:index,t:index/fps,scene};
           }
         }
+        const submitted = (index,header,timing) => {
+          checkWindow(index,header);
+          const source = sources.get(index);
+          if (source) Object.assign(source,timing);
+        };
         let expected = begin;
-        for await (const {frame:index,bytes,actualExposure} of worker.temporalFrames(inputs(),settings,checkWindow)) {
+        for await (const {frame:index,bytes,actualExposure,timing} of worker.temporalFrames(inputs(),settings,submitted,{prefetch:true})) {
           if (index !== expected) throw new NativeError(`Unexpected temporal frame ${index}.`);
           expected += stride;
           if (index<next || index>last) continue;
           const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
+          const writeStarted = performance.now();
+          const {source,started,sceneMs,sceneTransferMs,requestMs} = sources.get(index);
           await atomic(path,bytes);
-          await atomic(path+'.json',JSON.stringify({source:sources.get(index),png:digest(bytes)}));
+          await atomic(path+'.json',JSON.stringify({source:await source,png:digest(bytes)}));
           sources.delete(index);
-          emit({event:'frame',frame:index,t:index/fps,path,samples:settings.spp,actualExposure});
+          published({event:'frame',frame:index,t:index/fps,path,samples:settings.spp,actualExposure,
+            timing:{...timing,sceneMs,sceneTransferMs,requestMs,writeMs:performance.now()-writeStarted,totalMs:performance.now()-started}});
           next += stride;
         }
         if (expected <= end) throw new NativeError('Incomplete temporal sequence.');
       });
-    } else for (let index=first;index<=last;index+=stride) {
-      const t = index / fps;
-      const frameStarted = performance.now();
-      const descriptor = await frame(t,index);
-      const sceneMs = performance.now() - frameStarted;
-      const source = digest(descriptor);
-      const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
-      const sidecar = path + '.json';
-      try {
-        const cache = JSON.parse(await readFile(sidecar,'utf8'));
-        if (cache.source !== source) throw new Error(`Frame ${index} changed. Use a new frame directory.`);
-        if (digest(await readFile(path)) === cache.png) {
-          emit({event:'reused',frame:index,path});
-          continue;
+    } else {
+      const completed = new Set();
+      let current = first;
+      await retryGpu(() => current, async () => {
+        const pending = new Map();
+        async function* inputs() {
+          for (let index=first; index<=last; index+=stride) {
+            if (completed.has(index)) continue;
+            const started = performance.now();
+            const t = index / fps;
+            const scene = await frame(t,index);
+            const source = scene.source;
+            const path = resolve(directory,`frame_${String(index).padStart(6,'0')}.png`);
+            const sidecar = path + '.json';
+            try {
+              const cache = JSON.parse(await readFile(sidecar,'utf8'));
+              if (cache.source !== await source) throw new Error(`Frame ${index} changed. Use a new frame directory.`);
+              if (digest(await readFile(path)) === cache.png) {
+                completed.add(index);
+                emit({event:'reused',frame:index,path});
+                continue;
+              }
+            } catch (error) {
+              if (error.code !== 'ENOENT') throw error;
+            }
+            pending.set(index,{source,path,sidecar,t,started,sceneMs:performance.now()-started});
+            current = pending.keys().next().value;
+            yield {frame:index,t,scene};
+          }
         }
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-      }
-      const requestStarted = performance.now();
-      const {header,bytes} = await render(descriptor,index,t);
-      const requestMs = performance.now() - requestStarted;
-      await atomic(path,bytes);
-      await atomic(sidecar,JSON.stringify({source,png:digest(bytes)}));
-      const timing = {...header.timing, sceneMs, requestMs, totalMs:performance.now() - frameStarted};
-      emit({event:'frame',frame:index,t,path,elapsedMs:header.elapsedMs,samples:settings.spp,timing});
+        const submitted = (index,_header,timing) => Object.assign(pending.get(index),timing);
+        for await (const {frame:index,bytes,timing} of worker.temporalFrames(inputs(),settings,submitted,{prefetch:true})) {
+          if (index !== pending.keys().next().value) throw new NativeError(`Unexpected frame ${index}.`);
+          const {source,path,sidecar,t,started,sceneMs,sceneTransferMs,requestMs} = pending.get(index);
+          const writeStarted = performance.now();
+          await atomic(path,bytes);
+          await atomic(sidecar,JSON.stringify({source:await source,png:digest(bytes)}));
+          pending.delete(index);
+          completed.add(index);
+          published({event:'frame',frame:index,t,path,samples:settings.spp,timing:{...timing,sceneMs,sceneTransferMs,requestMs,writeMs:performance.now()-writeStarted,totalMs:performance.now()-started}});
+          current = pending.keys().next().value ?? index + stride;
+        }
+        if (pending.size) throw new NativeError('Incomplete PNG sequence.');
+      });
     }
     const encode = ['encode',directory,'--fps',String(fps),'-o',output];
     if (stride !== 1) encode.push('--stride',String(stride));

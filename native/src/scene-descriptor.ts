@@ -1,29 +1,31 @@
-// Private viewer adapter. Wire offsets and property IDs are the SDK's frozen contracts.
-import { HEADER as H, GEOMETRY as G, MATERIAL as M, MESH, TEXTURE as T, LIGHT as L, GRAPH, VERSION } from '../../../native/src/layout';
-import {encodeNativeVolumes} from './nativeVolumes';
-import properties from '../../../native/schemas/material-properties.json';
-import type { SceneChanges } from '../../../src/renderer/sceneChangeDetector';
-import type { Scene } from '../../../src/scene/Scene';
-import Camera from '../../../src/scene/Camera';
-import Texture, { isTextureDataSource } from '../../../src/scene/Texture';
-import type OpenPBRMaterial from '../../../src/scene/OpenPBRMaterial';
-import type { EnvironmentSource, EnvironmentMapSource, ProceduralEnvironmentSource } from '../../../src/renderer/envMapDistribution';
-import { generateEnvMapFromSceneComponents, generateBackgroundMapFromSceneBackground } from '../../../src/renderer/envMapCreation';
-import { normalizeGraph } from '../../../src/renderer/materialGraph/normalize';
-import { flattenGraph } from '../../../src/renderer/materialGraph/flatten';
-import { textureWrapIndex } from '../../../src/scene/TextureState';
-import {hostGeometries,hostTextures} from './nativeResources';
+// Shared native descriptor encoder for scene-module rendering and the viewer.
+import { HEADER as H, GEOMETRY as G, MATERIAL as M, MESH, TEXTURE as T, LIGHT as L, GRAPH, VERSION } from './layout';
+import {encodeNativeVolumes} from './scene-descriptor-volumes';
+import properties from '../schemas/material-properties.json';
+import { SceneChangeDetector, type SceneChanges } from '../../src/renderer/sceneChangeDetector';
+import type { Scene } from '../../src/scene/Scene';
+import Camera from '../../src/scene/Camera';
+import Texture, { isTextureDataSource } from '../../src/scene/Texture';
+import type OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
+import type { EnvironmentSource, EnvironmentMapSource, ProceduralEnvironmentSource } from '../../src/renderer/envMapDistribution';
+import { generateEnvMapFromSceneComponents, generateBackgroundMapFromSceneBackground } from '../../src/renderer/envMapCreation';
+import { normalizeGraph } from '../../src/renderer/materialGraph/normalize';
+import { flattenGraph } from '../../src/renderer/materialGraph/flatten';
+import { textureWrapIndex } from '../../src/scene/TextureState';
+import {hostGeometries,hostTextures} from './scene-descriptor-resources';
+import { changedWordSpans, descriptorUpdate, fullPacketParts, type WordSpan } from './descriptor-transport';
 const EMPTY_PIXELS = new Uint8Array();
 const NONE = 0xffffffff;
 const colorMaps = new Set(['map', 'emissiveMap', 'fuzzColorMap', 'specularColorMap']);
 const aliases: Record<string, string> = { opacity: 'geometryOpacity', thinWalled: 'geometryThinWalled' };
+interface MaterialRange { start: number; end: number; records: WordSpan[]; }
 interface Encoding {
     length: number;
     records: Map<number, Uint32Array>;
     payloads: Map<number, { source: ArrayLike<number>; length: number }>;
     materials: OpenPBRMaterial[];
     textureOrder: Texture[];
-    materialRanges: {start: number; end: number}[];
+    materialRanges: MaterialRange[];
     environment?: EnvironmentMapSource;
     background?: EnvironmentMapSource;
 }
@@ -35,10 +37,10 @@ class Words {
     length = 0;
     materials: OpenPBRMaterial[] = [];
     textureOrder: Texture[] = [];
-    materialRanges: {start: number; end: number}[] = [];
+    materialRanges: MaterialRange[] = [];
     environment?: EnvironmentMapSource;
     background?: EnvironmentMapSource;
-    constructor(readonly previous?: Encoding) { this.records = new Map(previous?.records); }
+    constructor(readonly previous?: Encoding) { this.records = new Map(); }
     reserve(length: number) {
         const at = this.length, old = this.previous?.records.get(at);
         const data = old?.length === length ? old.slice() : new Uint32Array(length);
@@ -57,6 +59,7 @@ class Words {
         if (floats && data instanceof Float32Array || !floats && data instanceof Uint32Array)
             words = new Uint32Array(data.buffer, data.byteOffset, data.length);
         else { words = new Uint32Array(data.length); (floats ? new Float32Array(words.buffer) : words).set(data); }
+        if (!payload && ArrayBuffer.isView(data)) words = words.slice();
         this.chunks.push({at, data: words}); this.length += words.length;
         if (!payload) this.records.set(at, words);
         return at;
@@ -82,6 +85,14 @@ class Words {
         if (!old || old.length !== length) throw new LayoutChanged();
         this.payloads.set(at, old); this.length += length; return at;
     }
+    reuseMaterial(range: MaterialRange) {
+        for (const {at,data} of range.records) this.records.set(at,data);
+        this.length = range.end;
+        this.materialRanges.push(range);
+    }
+    recordMaterial(start: number, firstChunk: number) {
+        this.materialRanges.push({start,end:this.length,records:this.chunks.slice(firstChunk)});
+    }
     snapshot(): Encoding {
         return {length: this.length, records: this.records, payloads: this.payloads,
             materials: this.materials, textureOrder: this.textureOrder, materialRanges: this.materialRanges,
@@ -95,31 +106,20 @@ class Words {
     }
     fullParts(): Uint8Array[] {
         if (this.length > NONE) throw new Error('Scene exceeds the SDK descriptor word limit');
-        const bytes = (u:Uint32Array) => new Uint8Array(u.buffer,u.byteOffset,u.byteLength);
-        // The wire has one full span; its body can be streamed from the existing
-        // record/attribute/image buffers without allocating a scene-sized array.
-        return [bytes(new Uint32Array([1,1,this.length,1])), bytes(new Uint32Array([0,this.length])),
-            ...this.chunks.slice().sort((a,b)=>a.at-b.at).map(chunk=>bytes(chunk.data))];
+        return fullPacketParts(this.length, this.chunks.slice().sort((a,b)=>a.at-b.at).map(chunk=>chunk.data));
     }
-    deltaParts(): Uint8Array[] {
+    deltaSpans(): WordSpan[] {
         if (this.length !== this.previous?.length) throw new LayoutChanged();
-        const spans: {at:number; data:Uint32Array}[] = [];
-        for (const chunk of this.chunks) {
-            const old = this.previous.records.get(chunk.at), next = chunk.data;
-            if (!next.length) continue;
-            if (!old || old.length !== next.length) {spans.push(chunk); continue;}
-            for (let at = 0; at < next.length;) {
-                if (old[at] === next[at]) {at++; continue;}
-                const start = at++;
-                while (at < next.length && old[at] !== next[at]) at++;
-                spans.push({at:chunk.at + start, data:next.subarray(start, at)});
-            }
+        const spans: WordSpan[] = [];
+        for (const {at, data} of this.chunks) {
+            const old = this.previous?.records.get(at);
+            if (!data.length) continue;
+            if (!old || old.length !== data.length) spans.push({at,data});
+            else for (const span of changedWordSpans(old,data,at)) spans.push(span);
         }
-        spans.sort((a,b) => a.at - b.at);
-        const bytes = (u:Uint32Array) => new Uint8Array(u.buffer, u.byteOffset, u.byteLength);
-        return [bytes(new Uint32Array([1, 0, this.length, spans.length])),
-            ...spans.flatMap(span => [bytes(new Uint32Array([span.at, span.data.length])), bytes(span.data)])];
+        return spans.sort((a,b)=>a.at-b.at);
     }
+
 }
 export function cameraWords(camera: Camera) {
     const u = new Uint32Array(32), f = new Float32Array(u.buffer);
@@ -132,17 +132,26 @@ export type ImagePixels = (image: Texture['image']) => Uint8Array;
 export type SkyResolver = (source: ProceduralEnvironmentSource) => Promise<EnvironmentMapSource>;
 export class NativeSceneEncoder {
     private committed?: Encoding;
-    reset() {this.committed = undefined;}
-    async prepare(scene: Scene, camera: Camera, size: [number, number], changes: SceneChanges) {
-        let w: Words, parts: Uint8Array[];
+    private detector = new SceneChangeDetector();
+    reset() {this.committed = undefined; this.detector.reset();}
+    acceptClear() {this.committed = undefined; this.detector.commit();}
+    detect(scene: Scene) { return this.detector.detect(scene); }
+    async prepare(scene: Scene, camera: Camera, size: [number, number], changes = this.detect(scene)) {
+        let w: Words, spans: WordSpan[] | undefined;
         if (this.committed && changes.meshes !== 'full') {
-            try {w = await this.build(scene, camera, size, this.committed, changes); parts = w.deltaParts();}
-            catch (error) {if (!(error instanceof LayoutChanged)) throw error; w = await this.build(scene, camera, size); parts = w.fullParts();}
-        } else {w = await this.build(scene, camera, size); parts = w.fullParts();}
+            try {w = await this.build(scene, camera, size, this.committed, changes); spans = w.deltaSpans();}
+            catch (error) {if (!(error instanceof LayoutChanged)) throw error; w = await this.build(scene, camera, size);}
+        } else {w = await this.build(scene, camera, size);}
         const snapshot = w.snapshot();
         const geometries=[...new Set(scene.meshes.map(mesh=>mesh.geometry))].flatMap((geometry,index)=>{const ref=hostGeometries.get(geometry);return ref?[{index,model:ref.model,id:ref.id}]:[];});
         const textures=snapshot.textureOrder.flatMap((texture,index)=>{const ref=hostTextures.get(texture);return ref?[{index,model:ref.model,id:ref.id}]:[];});
-        return {parts, refs:{geometries,textures}, accept: () => {this.committed = snapshot;}};
+        const cameraOffset = w.records.get(0)![H.CAMERA_OFFSET];
+        const cameraRecord = w.records.get(cameraOffset)!;
+        return {
+            ...descriptorUpdate(w.length, spans, () => w.fullParts(), {at: cameraOffset, data: cameraRecord}),
+            refs:{geometries,textures},
+            accept: () => {this.committed = snapshot; this.detector.commit();}
+        };
     }
     async encode(scene: Scene, camera: Camera, size: [number, number]): Promise<Uint32Array> {
         return (await this.build(scene, camera, size)).finish();
@@ -155,7 +164,7 @@ export class NativeSceneEncoder {
     private graphs = new WeakMap<OpenPBRMaterial, {graph: NonNullable<OpenPBRMaterial['graph']>; revision: number; normalized: ReturnType<typeof normalizeGraph>; ir: ReturnType<typeof flattenGraph>}>();
     private canonicalPixels = new WeakMap<Texture, Map<string, {raw: Uint8Array | Float32Array; linear: boolean; data: Uint8Array | Float32Array}>>();
     private skyCache = new Map<string, Promise<EnvironmentMapSource>>();
-    constructor(private sky: SkyResolver, private imagePixels?: ImagePixels) { }
+    constructor(private sky: SkyResolver, private imagePixels?: ImagePixels, private ids: 'scene' | 'ordered' = 'scene') { }
     private readPixels(texture: Texture): Uint8Array | Float32Array {
         const cached = this.pixels.get(texture);
         if (cached?.image === texture.image && cached.version === texture.version)
@@ -175,6 +184,7 @@ export class NativeSceneEncoder {
     }
     private async build(scene: Scene, camera: Camera, size: [number, number], previous?: Encoding, changes?: SceneChanges): Promise<Words> {
         const w = new Words(previous), header = w.reserve(H.WORDS), h = header.u;
+        h.fill(0);
         const geometries = [...new Set(scene.meshes.map(mesh => mesh.geometry))];
         const materials = [...new Set(scene.meshes.flatMap(mesh => mesh.materials))] as OpenPBRMaterial[];
         w.materials = materials;
@@ -289,6 +299,7 @@ export class NativeSceneEncoder {
         h[H.CAMERA_OFFSET] = w.append(cameraWords(camera));
         geometries.forEach((g, i) => {
             const o = i * G.WORDS;
+            gs.u.fill(0,o,o+G.WORDS);
             const retained=hostGeometries.get(g);
             if(retained){gs.u[o+G.VERTEX_COUNT]=retained.vertices;gs.u[o+G.INDEX_COUNT]=retained.indices;return;}
             gs.u[o + G.VERTEX_COUNT] = g.position.array.length / g.position.itemSize;
@@ -306,8 +317,8 @@ export class NativeSceneEncoder {
             }
         });
         scene.meshes.forEach((mesh, i) => { const o = i * MESH.WORDS; ms.u[o + MESH.GEOMETRY] = geometryIds.get(mesh.geometry)!; ms.u[o + MESH.MATERIAL] = materialIds.get(mesh.materials[0] as OpenPBRMaterial)!; ms.f.set(mesh.transform, o + MESH.TRANSFORM); ms.u[o + MESH.FLAGS] = Number(!mesh.visible); ms.u[o + MESH.MATERIAL_COUNT] = mesh.materials.length; ms.u[o + MESH.MATERIAL_TABLE] = w.append(mesh.materials.map(m => materialIds.get(m as OpenPBRMaterial)!)); });
-        h[H.MESH_AOV_IDS] = w.append(scene.meshes.map(m => m.aovId));
-        h[H.MATERIAL_AOV_IDS] = w.append(materials.map(m => m.aovId));
+        h[H.MESH_AOV_IDS] = w.append(scene.meshes.map((m,i) => this.ids === 'ordered' ? i + 1 : m.aovId));
+        h[H.MATERIAL_AOV_IDS] = w.append(materials.map((m,i) => this.ids === 'ordered' ? i + 1 : m.aovId));
         if (scene.meshes.some(m => m.instanceData)) {
             const batches = w.reserve(scene.meshes.length * 4);
             h[H.BATCH_OFFSET] = batches.at;
@@ -322,9 +333,11 @@ export class NativeSceneEncoder {
             const old = previous?.materialRanges[i];
             if (previous && !changes?.materials.includes(material)) {
                 if (!old || old.start !== start) throw new LayoutChanged();
-                w.length = old.end; w.materialRanges.push(old); return;
+                w.reuseMaterial(old); return;
             }
+            const firstChunk = w.chunks.length;
             const o = i * M.WORDS;
+            mats.u.fill(0,o,o+M.WORDS);
             for (const [key, field] of [['baseColor', M.BASE_COLOR], ['specularRoughness', M.ROUGHNESS], ['baseMetalness', M.METALNESS], ['transmissionWeight', M.TRANSMISSION], ['specularIor', M.IOR], ['emissionColor', M.EMISSION_COLOR], ['emissionLuminance', M.EMISSION_LUMINANCE], ['coatWeight', M.COAT_WEIGHT], ['coatRoughness', M.COAT_ROUGHNESS], ['geometryOpacity', M.OPACITY]] as const) {
                 const value = material[key];
                 mats.f.set(typeof value === 'number' ? [value] : value, o + field);
@@ -360,7 +373,7 @@ export class NativeSceneEncoder {
                 u[GRAPH.AUTHOR_IDS] = ids.at;
                 graph.normalized.nodes.forEach((node, j) => { const text = new TextEncoder().encode(node.id); ids.u[j * 2] = w.bytes(text); ids.u[j * 2 + 1] = text.length; });
             }
-            w.materialRanges.push({start, end:w.length});
+            w.recordMaterial(start,firstChunk);
         });
         const pixelOffsets = new Map<Uint8Array | Float32Array, number>();
         textures.forEach(({ texture, pixels }, i) => { const o = i * T.WORDS; ts.u[o + T.WIDTH] = texture.image.width; ts.u[o + T.HEIGHT] = texture.image.height; ts.u[o + T.STORAGE] = Number(pixels instanceof Float32Array); let offset = pixelOffsets.get(pixels); if (offset === undefined) {
@@ -369,6 +382,7 @@ export class NativeSceneEncoder {
         } ts.u[o + T.PIXELS] = offset; ts.u[o + T.FLIP_Y] = Number(texture.flipY); ts.u[o + T.UV_CHANNEL] = texture.uvChannel; ts.f.set(texture.uvScale, o + T.UV_SCALE); ts.f.set(texture.uvOffset, o + T.UV_OFFSET); ts.u[o + T.WRAP_S] = textureWrapIndex(texture.wrapS); ts.u[o + T.WRAP_T] = textureWrapIndex(texture.wrapT); ts.u[o + T.UDIM] = Number(!!texture.udim); });
         lights.forEach((light, i) => {
             const o = i * L.WORDS;
+            ls.u.fill(0,o,o+L.WORDS);
             ls.u[o + L.TYPE] = ['RectLight', 'SphereLight', 'DirectionalLight', 'SpotLight', 'DiskLight', 'CylinderLight'].indexOf(light.type);
             ls.f.set(light.color, o + L.COLOR);
             ls.f[o + L.INTENSITY] = light.intensity;
@@ -415,35 +429,4 @@ export class NativeSceneEncoder {
         h[H.LENGTH] = w.length;
         return w;
     }
-}
-// Transport deltas operate on byte ranges of the SDK descriptor. The SDK still
-// classifies scene changes itself; this wire layer never chooses a render plan.
-export function descriptorDeltaParts(previous: Uint32Array | undefined, next: Uint32Array): Uint8Array[] {
-    const spans: {
-        at: number;
-        data: Uint32Array;
-    }[] = [];
-    if (!previous || previous.length !== next.length)
-        spans.push({ at: 0, data: next });
-    else
-        for (let at = 0; at < next.length;) {
-            if (previous[at] === next[at]) {
-                at++;
-                continue;
-            }
-            const start = at++;
-            while (at < next.length && (previous[at] !== next[at] || at + 1 < next.length && previous[at + 1] !== next[at + 1]))
-                at++;
-            spans.push({ at: start, data: next.subarray(start, at) });
-        }
-    const bytes = (words: Uint32Array) => new Uint8Array(words.buffer, words.byteOffset, words.byteLength);
-    return [bytes(new Uint32Array([1, Number(!previous || previous.length !== next.length), next.length, spans.length])),
-        ...spans.flatMap(span => [bytes(new Uint32Array([span.at, span.data.length])), bytes(span.data)])];
-}
-export function descriptorDelta(previous: Uint32Array | undefined, next: Uint32Array): Uint8Array {
-    const parts = descriptorDeltaParts(previous, next);
-    const packet = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
-    let offset = 0;
-    for (const part of parts) { packet.set(part, offset); offset += part.byteLength; }
-    return packet;
 }

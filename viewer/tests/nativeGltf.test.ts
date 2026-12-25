@@ -4,7 +4,7 @@ import { fromTHREEScene } from '../../src/three';
 import { Attribute } from '../../src/scene/Geometry';
 import { SceneChangeDetector } from '../../src/renderer/sceneChangeDetector';
 import * as THREE from 'three';
-import { NativeSceneEncoder } from '../src/engine/nativeScene';
+import { NativeSceneEncoder } from '../../native/src/scene-descriptor';
 import { buildNativeGltf, type NativeGltfManifest } from '../src/engine/nativeGltf';
 import { HEADER as H } from '../../native/src/layout';
 import { hostGeometries, hostThreeGeometries, hostMaterials, hostTextures } from '../src/engine/nativeResources';

@@ -184,3 +184,90 @@ test('OIDN 3 outputs immediately, preserves the stream across edits and accepts 
     await assert.rejects(worker.request('cut', {}), /Start a temporal render/);
   } finally { await worker.close(); }
 });
+
+test('asynchronous PNG replies preserve frame order through flush', {skip: !originalBinary}, async () => {
+  const worker = await Worker.open();
+  try {
+    const scene = {
+      version:1, output:{size:[64,48],duration:1,fps:4,spp:1,denoise:'none'},
+      objects:[{name:'ball',shape:'sphere'}],camera:{position:[0,0,3],target:'ball'}
+    };
+    const {header} = await worker.request('scene',{format:'shot-json',skipSceneHash:true},Buffer.from(JSON.stringify(scene)));
+    assert.equal(header.sceneHash,undefined);
+    const settings = {denoise:'none',tracer:'software',pngCompression:'high'};
+    const seen = [];
+    for await (const {frame,bytes,timing} of worker.temporalFrames([0,1,2].map(frame => ({frame,t:frame/4})), settings)) {
+      assert.deepEqual([bytes.readUInt32BE(16),bytes.readUInt32BE(20)], [64,48]);
+      assert.equal(typeof timing.encodeMs, 'number');
+      seen.push(frame);
+    }
+    assert.deepEqual(seen,[0,1,2]);
+  } finally { await worker.close(); }
+});
+
+test('prepared scene transport preserves camera overrides and reconnects from a complete packet', async () => {
+  const {rawDescriptorUpdate} = await import('../../native/src/descriptor-transport.ts');
+  const directory = await mkdtemp(join(tmpdir(),'mutracer-scene-'));
+  const executable = join(directory,'worker.mjs');
+  const log = join(directory,'requests.jsonl');
+  await writeFile(executable, `#!/usr/bin/env node
+import {appendFileSync} from 'node:fs';
+let pending=Buffer.alloc(0),header;
+process.stdin.on('data',chunk=>{
+  pending=Buffer.concat([pending,chunk]);
+  for (;;) {
+    if(!header){
+      const end=pending.indexOf(10);
+      if(end<0)return;
+      header=JSON.parse(pending.subarray(0,end));
+      pending=pending.subarray(end+1);
+    }
+    const size=header.bytes===undefined?0:4+header.bytes;
+    if(pending.length<size)return;
+    const payload=size?Array.from({length:header.bytes/4},(_,i)=>pending.readUInt32LE(4+i*4)):[];
+    appendFileSync(${JSON.stringify(log)},JSON.stringify({type:header.type,format:header.format,payload})+'\\n');
+    pending=pending.subarray(size);
+    process.stdout.write(JSON.stringify({type:'ok',id:header.id,protocol:1,capabilities:['descriptor-v9','image-decode','descriptor-camera','descriptor-delta']})+'\\n');
+    header=undefined;
+  }
+});
+`);
+  await chmod(executable,0o755);
+  process.env.MUTRACER_BIN=executable;
+  const worker=await Worker.open();
+  const camera=[8,40];
+  let previous,revision;
+  const frame=words=>{
+    const base=previous,prior=revision;
+    previous=words; revision={};
+    return {
+      ...rawDescriptorUpdate(base, words, camera),
+      previous:prior,revision,descriptor:new Uint8Array(words.buffer),
+    };
+  };
+  try {
+    const first=new Uint32Array(64);
+    await worker.scene(frame(first));
+    const moved=first.slice(); moved[10]=5;
+    await worker.scene(frame(moved));
+    const edited=moved.slice(); edited[55]=7;
+    await worker.scene(frame(edited));
+    await worker.request('scene',{format:'descriptor-v9'},new Uint8Array(first.buffer));
+    const after=edited.slice(); after[56]=9;
+    await worker.scene(frame(after));
+    const {readFile}=await import('node:fs/promises');
+    const requests=(await readFile(log,'utf8')).trim().split('\n').map(JSON.parse).slice(1);
+    assert.deepEqual(requests.map(({type,format})=>[type,format]),[
+      ['scene','descriptor-delta'],['camera',undefined],['scene','descriptor-delta'],
+      ['scene','descriptor-v9'],['scene','descriptor-delta'],
+    ]);
+    assert.equal(requests[0].payload[1],1);
+    assert.equal(requests[1].payload[2],5);
+    assert.deepEqual(requests[2].payload.slice(0,6),[1,0,64,2,8,32]);
+    assert.equal(requests[2].payload[8],5);
+    assert.equal(requests[4].payload[1],1);
+  } finally {
+    await worker.close();
+    await rm(directory,{recursive:true,force:true});
+  }
+});

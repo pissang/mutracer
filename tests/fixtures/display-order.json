@@ -17,6 +17,7 @@
     "backend": "webgpu",
     "opaqueBackground": [0.13, 0.22, 0.36, 1],
     "offlineCaptureCompositions": 1,
+    "nativePngCompositions": 1,
     "webgpuReconstructed": ["TemporalDenoise:SceneLinear", "Compose:DisplayLinear+DisplayEncoded"],
     "webgpuReconstructedCatcher": ["TemporalDenoise:SceneLinear", "CorrectLayers:SceneLinear", "Compose:DisplayLinear+DisplayEncoded"],
     "nativeInteractiveTrace": ["TemporalAccumulate:SceneLinear", "Denoise:SceneLinear", "Compose:DisplayEncoded"],

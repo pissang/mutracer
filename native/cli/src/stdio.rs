@@ -12,7 +12,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     io::{self, BufRead, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::mpsc,
     thread,
     time::Instant,
 };
@@ -30,6 +30,7 @@ fn invalid(pointer: &str, message: impl Into<String>) -> Error {
 enum SceneFormat {
     ShotJson,
     DescriptorV9,
+    DescriptorDelta,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -100,6 +101,7 @@ struct Overrides {
     render: Option<RenderOptions>,
     display: Option<shot::Display>,
     format: Option<Format>,
+    png_compression: Option<mutracer_native::api::PngCompression>,
     tracer: Option<Tracer>,
 }
 
@@ -138,6 +140,8 @@ enum Request {
         bytes: u32,
         #[serde(rename = "baseDir")]
         base_dir: Option<PathBuf>,
+        #[serde(default, rename = "skipSceneHash")]
+        skip_scene_hash: bool,
     },
     Asset {
         id: u32,
@@ -172,16 +176,18 @@ enum Request {
 }
 
 mod packet;
+mod scene;
 use packet::*;
 
 enum Scene {
     Shot { input: Box<Input>, raw: Value },
-    Descriptor(Arc<Vec<u8>>),
+    Descriptor(mutracer_native::scene_api::descriptor_transport::ValidatedDescriptor),
 }
 
 #[derive(Default)]
 struct Session {
     hello: bool,
+    png: png_queue::PngQueue,
     temporal: Option<Stream>,
     capture_ready: bool,
     scan_ready: bool,
@@ -197,6 +203,7 @@ struct Session {
 struct Stream {
     filter: mutracer_native::api::TemporalSequence,
     config: crate::temporal::Config,
+    png_compression: Option<mutracer_native::api::PngCompression>,
     region: Option<mutracer_native::api::RenderRegion>,
     settings: Settings,
     last: u32,
@@ -208,6 +215,7 @@ struct Stream {
     supplement_render: Option<mutracer_native::api::Render>,
 }
 mod frames;
+mod png_queue;
 use frames::temporal_reply;
 
 /// Selects, traces and attaches the supplemental samples of the frame just pushed.
@@ -382,6 +390,11 @@ impl Session {
                 reply(writer, json!({"type":"ok","id":id}), None)
             }
             Request::Flush { id } => {
+                if let Some(stream) = self.temporal.as_mut() { stream.flushing = true; }
+                if !self.png.is_empty() {
+                    let latency = self.temporal.as_ref().map_or(0, |s| s.filter.latency());
+                    return self.png.respond(writer, png_queue::batch(id, latency), true);
+                }
                 if let Some((_, renderer)) = self.renderer.as_mut() {
                     renderer.oidn3 = None;
                     renderer.last_time = None;
@@ -394,6 +407,11 @@ impl Session {
                 let frame = crate::temporal::flush(&mut stream.filter)?;
                 let done = frame.is_none();
                 let format = stream.settings.format;
+                if let (Some(compression), Some(frame)) = (stream.png_compression, frame.as_ref()) {
+                    let job = crate::temporal::encode_png_async(frame, compression)?;
+                    self.png.enqueue(job, json!({"frame":frame.index,"actualExposure":frame.actual_exposure}));
+                    return self.png.respond(writer, png_queue::batch(id, latency), false);
+                }
                 if done {
                     self.temporal = None;
                 }
@@ -410,98 +428,13 @@ impl Session {
                 reply(
                     writer,
                     json!({"type":"ok","id":id,"protocol":1,"shotVersion":1,"descriptorVersions":[SCENE_ABI],
-                    "capabilities":["shot-json","descriptor-v9","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","oidn3-temporal","descriptor-camera","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
+                    "capabilities":["shot-json","descriptor-v9","asset-path","asset-bytes","shot-edit","png","oidn","image-decode","exr","render-settings","display-settings","frame-sample-sequence","check-settings","oidn-clean-aux-large","structured-warnings","temporal-offline","oidn3-temporal","descriptor-camera","optional-scene-hash","descriptor-delta","async-png","experimental-capture","capture-region","experimental-sample-tiles","experimental-artifact-scan"],
                     "maxHeaderBytes":MAX_HEADER,"maxPayloadBytes":MAX_PAYLOAD,"build":env!("MUTRACER_CLI_BUILD_ID")}),
                     None,
                 )
             }
-            Request::Scene {
-                id,
-                format,
-                bytes,
-                base_dir,
-            } => {
-                if bytes == 0 || bytes as usize != payload.len() {
-                    return Err(invalid("/bytes", "Expected a scene payload"));
-                }
-                let scene = match format {
-                    SceneFormat::ShotJson => {
-                        let mut raw: Value = serde_json::from_slice(&payload)
-                            .map_err(|e| invalid("", e.to_string()))?;
-                        // Parse the original bytes too, so duplicate and unknown
-                        // fields are detected before replacing registered paths.
-                        shot::parse(&payload)?;
-                        if let Some(assets) = raw.get_mut("assets").and_then(Value::as_object_mut) {
-                            for (name, item) in assets {
-                                for field in ["gltf", "hdr", "image"] {
-                                    if let Some(value) = item.get_mut(field) {
-                                        if let Some(asset) =
-                                            value.as_str().and_then(|v| v.strip_prefix("asset:"))
-                                        {
-                                            let path =
-                                                self.registered.get(asset).ok_or_else(|| {
-                                                    Error::asset(
-                                                        format!(
-                                                            "/assets/{}/{field}",
-                                                            crate::error::escape(name)
-                                                        ),
-                                                        format!("Unregistered asset {asset:?}"),
-                                                    )
-                                                })?;
-                                            *value = json!(path);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        let edited = serde_json::to_vec(&raw).expect("serializable shot");
-                        let input = Input::from_bytes(
-                            &edited,
-                            base_dir.as_deref().unwrap_or(Path::new(".")),
-                        )?;
-                        Scene::Shot {
-                            input: Box::new(input),
-                            raw,
-                        }
-                    }
-                    SceneFormat::DescriptorV9 => {
-                        if base_dir.is_some() || !payload.starts_with(&SCENE_ABI.to_le_bytes()) {
-                            return Err(invalid("/format", "Expected v9 bytes without baseDir"));
-                        }
-                        mutracer_native::scene_api::Scene::validate_descriptor(&payload)
-                            .map_err(|e| invalid("/format", e.to_string()))?;
-                        Scene::Descriptor(Arc::new(payload))
-                    }
-                };
-                let scene_hash = match &scene {
-                    Scene::Shot { input, .. } => {
-                        crate::assets::digest(&serde_json::to_vec(&input.scene_identity()).unwrap())
-                    }
-                    Scene::Descriptor(bytes) => crate::assets::digest(bytes),
-                };
-                if !matches!(
-                    (&self.scene, &scene),
-                    (Some(Scene::Descriptor(_)), Scene::Descriptor(_))
-                ) {
-                    if self.temporal.is_some() {
-                        return Err(invalid(
-                            "/type",
-                            "Flush the temporal stream before replacing this scene",
-                        ));
-                    }
-                    // Avoid carrying a shot camera override into a descriptor.
-                    if !self.renderer.as_ref().is_some_and(|(_, r)| r.oidn3.is_some()) {
-                        self.renderer = None;
-                    }
-                }
-                self.scene = Some(scene);
-                self.camera = None;
-                reply(
-                    writer,
-                    json!({"type":"ok","id":id,"sceneHash":scene_hash}),
-                    None,
-                )
-            }
+            Request::Scene { id, format, bytes, base_dir, skip_scene_hash } =>
+                self.set_scene(id, format, bytes, base_dir, skip_scene_hash, payload, writer),
             Request::Asset {
                 id,
                 name,
@@ -839,6 +772,7 @@ impl Session {
                         s.flushing
                             || s.settings != settings
                             || s.config != config
+                            || s.png_compression != overrides.png_compression
                             || s.region != region
                             || s.planar != overrides.experimental_planar
                             || s.sample_tiles != sample_tiles
@@ -884,6 +818,9 @@ impl Session {
                     }
                     request_warnings.push(warning);
                 }
+                if overrides.png_compression.is_some() && settings.format != Format::Png {
+                    return Err(invalid("/settings/pngCompression", "Asynchronous PNG requires PNG output"));
+                }
                 if check_only {
                     let weights =
                         render_settings::denoiser_identity(settings.denoise, "/settings/denoise")?;
@@ -892,6 +829,9 @@ impl Session {
                         json!({"type":"ok","id":id,"directLightCandidates":settings.render.direct_light_candidates(),"denoiserWeights":weights,"warmupFrames":config.warmup_count(settings.denoise),"warnings":request_warnings}),
                         None,
                     );
+                }
+                if !self.png.is_empty() && overrides.png_compression.is_none() {
+                    return Err(invalid("/settings/pngCompression", "Flush pending PNG frames first"));
                 }
                 let device = crate::report::served(&mut self.renderer, settings)?;
                 let renderer = &mut self.renderer.as_mut().unwrap().1;
@@ -924,10 +864,7 @@ impl Session {
                     }
                     Scene::Descriptor(bytes) => {
                         renderer.camera = None;
-                        renderer
-                            .engine
-                            .set_scene_shared(bytes.clone())
-                            .map_err(|e| Error::gpu(e.to_string()))?;
+                        bytes.publish(&renderer.engine).map_err(crate::temporal::gpu)?;
                         renderer
                             .engine
                             .set_camera(self.camera)
@@ -977,6 +914,7 @@ impl Session {
                         self.temporal = Some(Stream {
                             filter: filter.begin_at(&renderer.render, frame).map_err(crate::temporal::gpu)?,
                             config: config.clone(),
+                            png_compression: overrides.png_compression,
                             region,
                             settings,
                             last: frame,
@@ -1031,7 +969,7 @@ impl Session {
                     None
                 } else {
                     renderer.prepare_oidn3(settings, &config, frame, t)?;
-                    Some(renderer.timed_capture(settings, frame, prepare_ms)?)
+                    Some(renderer.timed_capture(settings, frame, prepare_ms, overrides.png_compression)?)
                 };
                 if let Some(traversal) =
                     crate::report::traversal(device.is_some(), &renderer.render, &settings)
@@ -1049,8 +987,19 @@ impl Session {
                         request_warnings.push(warning);
                     }
                 }
-                let Some((image, timing)) = image else {
+                let Some(capture) = image else {
                     let stream = self.temporal.as_mut().unwrap();
+                    if let Some(compression) = overrides.png_compression {
+                        if let Some(frame) = ready {
+                            let job = crate::temporal::encode_png_async(&frame, compression)?;
+                            self.png.enqueue(job, json!({"frame":frame.index,"actualExposure":frame.actual_exposure}));
+                        }
+                        let mut header = png_queue::batch(id, stream.filter.latency());
+                        if let Some(plan) = plan { header["plan"] = plan; }
+                        if let Some(supplement) = supplement_report { header["supplement"] = supplement; }
+                        if overrides.experimental_capture { header["elapsedMs"] = json!(tick.elapsed().as_secs_f64()*1000.); }
+                        return self.png.respond(writer, header, false);
+                    }
                     return temporal_reply(
                         writer,
                         id,
@@ -1064,6 +1013,13 @@ impl Session {
                         supplement_report,
                         plan,
                     );
+                };
+                let (image, timing) = match capture {
+                    crate::frame_timing::Capture::Ready(image, timing) => (image, timing),
+                    crate::frame_timing::Capture::Encoding(job, timing) => {
+                        self.png.enqueue(job, json!({"frame":frame,"timing":timing}));
+                        return self.png.respond(writer, png_queue::batch(id, 0), false);
+                    }
                 };
                 let [width, height] = region.map_or(settings.size, |r| [r.width, r.height]);
                 reply(
@@ -1281,6 +1237,7 @@ mod tests {
             format: SceneFormat::DescriptorV9,
             bytes: descriptor.len() as u32,
             base_dir: None,
+            skip_scene_hash: false,
         };
         session.handle(scene(2), descriptor.to_vec(), &mut out).unwrap();
         assert!(session.handle(Request::Camera { id: 3, bytes: 64 }, camera[..64].to_vec(), &mut out).is_err());

@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { Engine, Render, MaterialGraph, Texture, RectLight, EnvironmentLight, OpenPBRMaterial } from '../../src/main';
 import { THREESync } from '../../src/three';
-import { NativeSceneEncoder } from '../../viewer/src/engine/nativeScene';
+import { NativeSceneEncoder } from '../src/scene-descriptor';
 import { parseMaterialXGraph } from '../../viewer/src/engine/materialxGraph';
 const save = async (name: string, body: BodyInit) => { const r = await fetch('/evidence/' + name, { method: 'POST', body }); if (!r.ok)
     throw Error('Evidence write failed'); };

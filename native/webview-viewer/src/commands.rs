@@ -44,7 +44,8 @@ impl Host {
             let id = c["id"].as_u64().unwrap();
             if self.target_configs.get(&id) != Some(c) {
                 let target = &self.targets[&id];
-                target.set_viewer_handoff_samples(c["handoffSamples"].as_u64().unwrap_or(4) as u32)?;
+                target
+                    .set_viewer_handoff_samples(c["handoffSamples"].as_u64().unwrap_or(4) as u32)?;
                 let fallback = c["fallback"].as_u64().and_then(|id| self.targets.get(&id));
                 target.set_fallback(fallback.map(Arc::as_ref))?;
                 #[cfg(all(target_os = "windows", feature = "dlss-rr"))]
@@ -315,7 +316,7 @@ impl Host {
             "commit" => {
                 let next = if let Some(key) = args["blob"].as_str() {
                     let bytes = self.binary.lock().unwrap().take(key)?;
-                    Some(Arc::new(wire::delta_owned(
+                    Some(Arc::new(decode_packet(
                         self.descriptor.as_deref().map(Vec::as_slice),
                         bytes,
                     )?))
@@ -337,7 +338,7 @@ impl Host {
                         || args["refs"]["textures"]
                             .as_array()
                             .is_some_and(|a| !a.is_empty());
-                    if retained {
+                    let (bytes, active) = if retained {
                         let hydrate_started = Instant::now();
                         let (bytes, active) =
                             self.models.lock().unwrap().hydrate(&next, &args["refs"])?;
@@ -352,12 +353,17 @@ impl Host {
                                 })
                             );
                         }
-                        self.engine.set_scene_shared(Arc::new(bytes))?;
-                        self.active_models = active;
+                        (Arc::new(bytes), active)
                     } else {
-                        self.engine.set_scene_shared(next.clone())?;
-                        self.active_models.clear();
-                    }
+                        (next.clone(), Default::default())
+                    };
+                    let validated = ValidatedDescriptor::from_shared(
+                        self.validated_descriptor.as_ref(),
+                        bytes,
+                    )?;
+                    validated.publish(&self.engine)?;
+                    self.validated_descriptor = Some(validated);
+                    self.active_models = active;
                     self.models.lock().unwrap().collect(&self.active_models);
                     self.publish_first_sample = true;
                     self.descriptor = Some(next);
@@ -366,6 +372,7 @@ impl Host {
                     self.last_surface = None;
                     self.engine.clear_scene()?;
                     self.descriptor = None;
+                    self.validated_descriptor = None;
                     self.active_models.clear();
                     self.models.lock().unwrap().collect(&self.active_models);
                 }
@@ -741,6 +748,7 @@ impl Host {
             self.engine.clear_scene()?;
             self.engine.update()?;
             self.descriptor = None;
+            self.validated_descriptor = None;
             self.active_models.clear();
             self.models.lock().unwrap().clear();
             self.binary.lock().unwrap().clear();

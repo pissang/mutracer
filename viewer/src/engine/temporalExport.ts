@@ -2,7 +2,7 @@ import type { ConvergeOptions, Render } from '@meimu/mutracer';
 import { createOIDNFilter } from '@meimu/mutracer/oidn';
 import { TemporalDenoiser, type TemporalPlan } from '@meimu/mutracer/temporal';
 import { NativeRender } from './NativeRenderHost';
-import { cameraWords } from './nativeScene';
+import { cameraWords } from '../../../native/src/scene-descriptor';
 
 /** Sent unchanged to the web or native temporal denoiser. */
 export interface TemporalExportSettings {

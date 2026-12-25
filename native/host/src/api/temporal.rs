@@ -17,6 +17,7 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct TemporalFrame {
     pub(crate) frame: Arc<frame::GpuFrame>,
+    display_metadata: crate::display::Metadata,
 }
 impl TemporalFrame {
     /// Current unjittered camera, jitter, sequence and capability declarations.
@@ -44,6 +45,14 @@ impl TemporalFrame {
     pub fn pixel_records(&self) -> &wgpu::Buffer {
         &self.frame.current.resources.producer_buffers[6]
     }
+    pub(super) fn raw_buffers(&self) -> super::DenoiseBuffers {
+        let buffers = &self.frame.current.resources.producer_buffers;
+        super::DenoiseBuffers { color: buffers[2].clone(), normal: buffers[3].clone(), albedo: buffers[4].clone() }
+    }
+    pub(super) fn capture_display(&self, display: &mut crate::display::Display) {
+        let buffers = &self.frame.current.resources.producer_buffers;
+        display.capture(&buffers[2], &buffers[3], &buffers[4], &buffers[5], self.display_metadata, 1);
+    }
 }
 pub(crate) struct Request<'a> {
     pub reproject_edits: bool,
@@ -61,6 +70,7 @@ pub(crate) struct Request<'a> {
 pub(crate) struct State {
     history: frame::GpuFrameHistory,
     pending: Option<frame::FrameSubmission<frame::GpuFrameResources>>,
+    pub(super) prepared: Option<TemporalFrame>,
     producer: Option<frame::FrameProducer>,
     viewport: bool,
     source: String,
@@ -73,6 +83,7 @@ impl State {
         Self {
             history: frame::GpuFrameHistory::new(gpu.frame_device, size),
             pending: None,
+            prepared: None,
             producer: None,
             viewport: false,
             source: String::new(),
@@ -82,6 +93,7 @@ impl State {
         }
     }
     pub fn reject(&mut self) {
+        self.prepared = None;
         if let Some(receipt) = self.pending.take() {
             let _ = self.history.reject(receipt.key());
         }
@@ -239,7 +251,7 @@ impl State {
             .checked_add(1)
             .ok_or("Temporal sample sequence exhausted")?;
         self.last = Some(Instant::now());
-        Ok(TemporalFrame { frame })
+        Ok(TemporalFrame { frame, display_metadata: crate::display::Metadata::from_trace(&packet.trace) })
     }
 }
 fn halton(mut index: u32, base: u32) -> f32 {

@@ -1,4 +1,4 @@
-import type { ImagePixels } from './nativeScene';
+import type { ImagePixels } from '../../../native/src/scene-descriptor';
 
 export const nativeSceneBrowserPixels: ImagePixels = image => {
     const canvas = document.createElement('canvas');

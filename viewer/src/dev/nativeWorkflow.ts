@@ -7,9 +7,8 @@ import {NativeRenderHost} from '../engine/NativeRenderHost';
 import {setSettings,setUi,useViewer} from '../store';
 import type {TreeNode} from '../store';
 import {undo,redo} from '../history';
-import {NativeSceneEncoder} from '../engine/nativeScene';
+import {NativeSceneEncoder} from '../../../native/src/scene-descriptor';
 import { nativeSceneBrowserPixels } from '../engine/nativeSceneBrowserPixels';
-import {SceneChangeDetector} from '../../../src/renderer/sceneChangeDetector';
 const pause=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 export async function run(engine:WebEngine,sketches:boolean){
  if(!(engine.engine instanceof NativeRenderHost))throw Error('Native workflow needs the native host');
@@ -49,7 +48,7 @@ export async function run(engine:WebEngine,sketches:boolean){
    const encoder=new NativeSceneEncoder(async source=>{const result=await host.transport.request<{blob:string}>('sky',source);return {width:source.width,height:source.height,data:new Float32Array(await host.download(result.blob))};},nativeSceneBrowserPixels);
    const size:[number,number]=[host.display.canvas.width,host.display.canvas.height];
    const descriptor=await encoder.encode(host.scene,host.camera,size);
-   const encoded=await encoder.prepare(host.scene,host.camera,size,new SceneChangeDetector().detect(host.scene));
+   const encoded=await encoder.prepare(host.scene,host.camera,size);
    await artifact('window-scene','f32',new Uint8Array(descriptor.buffer));
    await artifact('window-refs','json',new TextEncoder().encode(JSON.stringify(encoded.refs)));
    await artifact('window-settings','json',new TextEncoder().encode(JSON.stringify({benchmark,render:{bounces:engine.final.bounces,bevel:engine.final.bevel,dispersionWavelengths:engine.final.dispersionWavelengths,directLightCandidates:engine.final.directLightCandidates}})));

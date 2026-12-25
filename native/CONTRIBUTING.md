@@ -457,6 +457,13 @@ filtering of the same inputs.
 
 ### Incremental preparation
 
+The viewer and scene-module CLI share `native/src/scene-descriptor.ts` for
+change detection, descriptor packing and snapshot acceptance, and
+`native/src/descriptor-transport.ts` for word-span packets. Keep client
+adapters responsible only for transport and reconnect handling. Native
+descriptor hydration, when needed, precedes shared validation and publication
+in `native/host/src/scene_api/descriptor_transport.rs`.
+
 The staged TS adapters reuse the original camera math, material repacking,
 environment distributions, light PMFs and emissive caches. Acknowledge candidate
 state only after layout validation and GPU upload or reset. Transform and vertex

@@ -436,8 +436,9 @@ mod tests {
             options.camera = Some(override_camera);
             options
         };
-        render.converge(input()).unwrap();
-        assert_eq!(next.push().unwrap(), 0);
+        assert_eq!(next.render_frame(input()).unwrap(), 0);
+        let raw = render.read_pixels(PixelKind::Hdr).unwrap();
+        assert_eq!([raw.width, raw.height], [32, 24]);
         for i in 0..=crate::api::DEFAULT_OIDN3_WARMUP_FRAMES {
             control.converge(input()).unwrap();
             assert_eq!(manual.push().unwrap(), i);
@@ -448,8 +449,22 @@ mod tests {
             "Warmed frame differs from the manual sequence"
         );
         assert!(next.push().is_err());
-        render.converge(input()).unwrap();
-        assert_eq!(next.push().unwrap(), 1);
+        let _ = crate::display::effects_tests::take_order();
+        let (index, png) = next.render_frame_png(input(), crate::api::PngCompression::Fast).unwrap();
+        let order = crate::display::effects_tests::take_order();
+        let table: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/fixtures/display-order.json")).unwrap();
+        assert_eq!(order.iter().filter(|pass| pass.starts_with("Compose:")).count(), table["temporalPresentation"]["nativePngCompositions"].as_u64().unwrap() as usize);
+        assert_eq!(index, 1);
+        let reference = engine.display().read_rgba8(&render).unwrap().2;
+        control.converge(input()).unwrap();
+        manual.push().unwrap();
+        assert!(render.read_pixels(PixelKind::Denoised).unwrap().data == control.read_pixels(PixelKind::Denoised).unwrap().data, "First async model output differs from the manual sequence");
+        let (index, later) = next.render_frame_png(input(), crate::api::PngCompression::High).unwrap();
+        assert_eq!(index, 2);
+        let next_reference = engine.display().read_rgba8(&render).unwrap().2;
+        let decode = |bytes: Vec<u8>| image::load_from_memory(&bytes).unwrap().into_rgba8().into_raw();
+        assert!(decode(png.wait().unwrap()) == reference, "First queued PNG differs from its display image");
+        assert!(decode(later.wait().unwrap()) == next_reference, "Second queued PNG differs from its display image");
         control.converge(input()).unwrap();
         manual.push().unwrap();
         assert!(
