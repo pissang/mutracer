@@ -133,7 +133,7 @@ pub(super) fn camera_metadata(camera: &[u8], ortho: bool) -> CameraSnapshot {
         } else {
             Projection::Perspective
         },
-        aperture_radius: 0.0,
+        aperture_radius: f[32],
     }
 }
 pub(super) use crate::test_support::read_texture;

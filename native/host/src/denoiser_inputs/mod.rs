@@ -97,8 +97,8 @@ impl CameraSnapshot {
             })
     }
     fn validate(&self) -> crate::Result<()> {
-        if self.aperture_radius != 0.0 {
-            return Err("Frame inputs require a pinhole camera".into());
+        if !self.aperture_radius.is_finite() || self.aperture_radius < 0.0 {
+            return Err("Invalid frame camera aperture radius".into());
         }
         if !self.near.is_finite()
             || !self.far.is_finite()
@@ -228,6 +228,6 @@ mod motion_tests;
 #[cfg(test)]
 mod producer_tests;
 #[cfg(test)]
-mod viewport_tests;
-#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod viewport_tests;

@@ -87,7 +87,8 @@ impl<R> Snapshot<R> {
 fn invalid_frames_do_not_consume_ids_or_replace_previous() {
     let mut history = FrameHistory::new(DeviceKey::new(), [8, 8]);
     for mutate in [
-        |m: &mut FrameMetadata| m.camera.aperture_radius = 0.1,
+        |m: &mut FrameMetadata| m.camera.aperture_radius = -0.1,
+        |m: &mut FrameMetadata| m.camera.aperture_radius = f32::NAN,
         |m: &mut FrameMetadata| m.camera.view[0] = f32::NAN,
         |m: &mut FrameMetadata| m.camera.projection = [0.0; 16],
         |m: &mut FrameMetadata| m.output_extent = [16, 16],

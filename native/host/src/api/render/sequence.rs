@@ -277,7 +277,7 @@ pub struct Oidn3Sequence {
 pub const DEFAULT_OIDN3_WARMUP_FRAMES: u32 = 8;
 
 impl Oidn3TemporalOptions {
-    /// Bind a full-frame pinhole render without another filter. Call before the first one-sample convergence. Uses eight warmup frames.
+    /// Bind a full-frame render without another filter. Perspective depth of field is supported. Call before the first one-sample convergence. Uses eight warmup frames.
     pub fn begin(self, render: &Render) -> Result<Oidn3Sequence> {
         self.begin_with_warmup(render, DEFAULT_OIDN3_WARMUP_FRAMES)
     }

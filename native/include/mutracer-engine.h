@@ -549,7 +549,8 @@ int32_t mt_render_denoiser_default(mt_render_denoiser *output);
 int32_t mt_render_set_denoiser(mt_render render, const mt_render_denoiser *denoiser, char *error, size_t capacity);
 /* OIDN 3 Temporal on the rendering GPU. NULL weights selects the bundled model.
  * Both dimensions zero select the tracing extent; otherwise specify exact output
- * dimensions between 1 and 3 times the input. Full-frame pinhole camera required.
+ * dimensions between 1 and 3 times the input. Full-frame rendering required;
+ * perspective depth of field is supported.
  * Inference uses an independent one-sample frame. Scene and camera edits keep
  * history. Call mt_render_reset_temporal_history before a cut. */
 int32_t mt_render_set_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,

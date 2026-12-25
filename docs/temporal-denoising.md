@@ -105,6 +105,8 @@ OIDN 3 keeps history across lighting, visibility, camera and scene changes.
 Sudden changes can leave trails or delay brightness changes. Use
 `sequence.reset()` for hard cuts. Resizing or skipping a converged input
 starts a new history.
+Perspective cameras support depth of field. Center depth and motion still
+follow the center ray, so heavily defocused edges can leave trails.
 
 `frame.readPixels()` returns reconstructed scene-linear RGBA float32.
 `frame.readPixels('accumulated')` reads the unfiltered input at tracing resolution.

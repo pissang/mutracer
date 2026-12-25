@@ -290,8 +290,45 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     near(rotating.diffuseAlbedo[0], .8, .005, 'Varying normals still use the reflected material');
     render.aovs = ['centerDepth', 'motion'];
     await verifyBackgroundMotion(engine, temporal, render, center, frame);
-    return {reflectedMetal, metalMotion, stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear, underwater, through, translated};
+    const depthOfField = await verifyDepthOfField(engine, temporal, render, frame);
+    return {reflectedMetal, metalMotion, stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear, underwater, through, translated, depthOfField};
   } finally { filter.dispose(); render.dispose(); }
+}
+
+async function verifyDepthOfField(engine: Engine, temporal: TemporalSequence<'oidn'>, render: Render,
+  frame: (index: number, depth: number) => Promise<Captured>) {
+  const camera = new Camera({projection: 'perspective', fov: 90});
+  camera.focusDistance = 10; camera.metersPerUnit = .005;
+  camera.position = [0, 0, 3];
+  engine.camera = camera;
+  const halves = ([[1, 0, 0], [0, 0, 1]] as [number, number, number][]).map((color, i) => {
+    const material = new OpenPBRMaterial({baseColor: color, specularWeight: 0, emissionColor: color, emissionLuminance: 1});
+    const mesh = new Mesh(createPlaneGeometry(1, 1, 'vertical'), material);
+    mesh.transform[0] = mesh.transform[5] = 20;
+    mesh.position = [i === 0 ? -20 : 20, 0, 0];
+    return mesh;
+  });
+  engine.scene = {meshes: halves, lights: [], background: [0, 0, 0, 1]};
+  temporal.reset();
+  await frame(60, 3);
+  const pinhole = (await render.readPixels('hdr')).data;
+  camera.fStop = 1;
+  const defocused = await frame(61, 3);
+  near(defocused.depth[0], 3, .002, 'Defocus retains pinhole center depth');
+  near(defocused.motion[0], 0, .005, 'Aperture change keeps static center motion');
+  const {data: lens, width, height} = await render.readPixels('hdr');
+  let changed = 0;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (Math.abs(x - width / 2 + .5) < 3) continue;
+    const p = 4 * (y * width + x);
+    if ((pinhole[p] > pinhole[p + 2]) !== (lens[p] > lens[p + 2])) changed++;
+  }
+  if (changed < 20) throw Error(`Expected independent aperture sampling across the colored boundary, got ${changed}`);
+  camera.position = [.1, 0, 3];
+  const moved = await frame(62, 3);
+  near(moved.motion[0], width * .1 / 6, .02, 'Defocused camera motion in input pixels');
+  near(moved.motion[1], 0, .01, 'Defocused camera motion Y');
+  return {changed, motion: moved.motion};
 }
 
 async function verifyBackgroundMotion(engine: Engine, temporal: TemporalSequence<'oidn'>, render: Render,

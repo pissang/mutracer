@@ -167,4 +167,5 @@ this cost. Zero disables warmup. With frame sampling, the extra samples
 advance the subsequent sample indices.
 
 Scene edits keep history. Mark hard cuts with `output.temporal.cuts`.
-Use a full-frame pinhole camera. Upscaled surface AOV export is unavailable.
+Use a full-frame render. Perspective depth of field is supported. Upscaled
+surface AOV export is unavailable.

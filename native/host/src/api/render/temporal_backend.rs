@@ -99,7 +99,7 @@ impl Render {
 
 impl Render {
     /// Installs a GPU-resident OIDN 3 Temporal filter. Supply a full-frame
-    /// pinhole render; each inference traces an independent one-sample frame.
+    /// render, with optional perspective depth of field. Each inference traces an independent one-sample frame.
     /// Scene and camera edits keep history. Use Render::reset_temporal_history
     /// for cuts. Changing input or output dimensions starts a new sequence.
     pub fn set_oidn3_temporal(

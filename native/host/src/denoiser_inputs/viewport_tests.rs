@@ -15,6 +15,169 @@ fn quad() -> scene_api::Geometry {
 
 #[test]
 #[ignore = "requires real GPU and hardware ray queries"]
+fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
+    let _lock = crate::abi_test_lock();
+    for backend in [0, 1] {
+        let gpu = GpuDevice::with_backend(backend).unwrap();
+        let mut scene_object = scene_api::Scene::new();
+        let plane = scene_object.add_geometry(quad()).unwrap();
+        for (i, color) in [[1., 0., 0.], [0., 0., 1.]].into_iter().enumerate() {
+            let mut material = scene_api::OpenPbrMaterial::default();
+            material.values.color = color;
+            material.values.emission = color;
+            material.values.emission_strength = 1.;
+            material.values.layers.specular_weight = 0.;
+            let material = scene_object.add_material(material).unwrap();
+            let mut mesh = scene_api::Mesh::new(plane, material);
+            mesh.transform = glam::Mat4::from_translation(glam::Vec3::new(
+                if i == 0 { -20. } else { 20. },
+                0.,
+                0.,
+            ));
+            scene_object.add_mesh(mesh).unwrap();
+        }
+        let descriptor = scene_object.descriptor().unwrap();
+        let (mut description, mut assets, retained) =
+            scene::prepare_retained(&descriptor, backend == 1).unwrap();
+        if backend == 1 {
+            description.hwrt = Some(
+                hardware::capture_from_resources(
+                    &mut assets,
+                    description.native_layout.as_ref().unwrap(),
+                )
+                .unwrap(),
+            );
+        }
+        let (scene_gpu, _) = GpuScene::new(
+            description,
+            &RenderOptions {
+                flags: if backend == 1 { 4 } else { 0 },
+                ..Default::default()
+            },
+            &assets,
+            gpu.clone(),
+        )
+        .unwrap();
+        let snapshot = ProducerScene::snapshot(&scene_gpu);
+        let size = [64, 64];
+        let settings = settings::RenderSettings::default();
+        let mut camera = Camera {
+            fov: 90.,
+            focus_distance: 10.,
+            meters_per_unit: 0.005,
+            ..Default::default()
+        };
+        camera.world_matrix[14] = 3.;
+        let mut history = GpuFrameHistory::new(gpu.frame_device, size);
+        let mut producer = None;
+        let mut pinhole = Vec::new();
+        for i in 0..3 {
+            camera.f_stop = if i == 0 { 0. } else { 1. };
+            camera.world_matrix[12] = if i == 2 { 0.1 } else { 0. };
+            let camera_bytes = camera.to_bytes();
+            let packet = retained
+                .target_with_reflections(
+                    &settings,
+                    size,
+                    0,
+                    0,
+                    backend == 1,
+                    &camera_bytes,
+                    &gpu.loss,
+                    true,
+                    false,
+                    false,
+                    None,
+                    0,
+                )
+                .unwrap();
+            let words = retained
+                .aov_metadata_for(&camera_bytes, size, false, None, Default::default())
+                .unwrap()
+                .into_full_words()
+                .unwrap();
+            let mut metadata = super::tests::metadata();
+            metadata.input_extent = size;
+            metadata.output_extent = size;
+            metadata.camera = camera_metadata(&packet.camera, false);
+            metadata.sample_index = i;
+            metadata.jitter_pixels = [0.17 - 0.2 * i as f32, 0.1 - 0.2 * i as f32];
+            assert_eq!(metadata.camera.aperture_radius > 0., i != 0);
+            let producer = producer.get_or_insert_with(|| {
+                FrameProducer::new_snapshot(&snapshot, packet.shader.clone().unwrap(), true)
+                    .unwrap()
+            });
+            let (frame, dependency) = producer
+                .produce_snapshot(
+                    &snapshot,
+                    &mut history,
+                    metadata,
+                    GeometrySnapshot {
+                        aov_words: words,
+                        ..Default::default()
+                    },
+                    &packet.camera,
+                    &packet.trace,
+                    None,
+                )
+                .unwrap();
+            let read = |kind| {
+                values(&read_texture(
+                    &gpu,
+                    &frame.current.resources.guide(kind).unwrap().texture,
+                ))
+            };
+            let color = read(Guide::NoisyColor);
+            let depth = read(Guide::LinearDepth);
+            let motion = read(Guide::ViewportMotion);
+            let center = (size[0] * (size[1] / 2) + size[0] / 2) as usize;
+            assert!((depth[center] - 3.).abs() < 0.002);
+            if i == 0 {
+                pinhole = color;
+            } else {
+                assert!(frame.reset_reasons.is_empty());
+                let expected = if i == 2 {
+                    size[0] as f32 * 0.1 / 6.
+                } else {
+                    0.
+                };
+                assert!(
+                    (motion[center * 4] - expected).abs() < 0.02,
+                    "backend={backend}, motion={:?}",
+                    &motion[center * 4..center * 4 + 3]
+                );
+                assert!(motion[center * 4 + 1].abs() < 0.01);
+                if i == 1 {
+                    let changed = pinhole
+                        .chunks_exact(4)
+                        .zip(color.chunks_exact(4))
+                        .enumerate()
+                        .filter(|(pixel, (a, b))| {
+                            let x = (pixel % size[0] as usize) as f32;
+                            (x - size[0] as f32 * 0.5 + 0.5).abs() >= 3.
+                                && (a[0] > a[2]) != (b[0] > b[2])
+                        })
+                        .count();
+                    assert!(
+                        changed >= 20,
+                        "backend={backend}: only {changed} pixels crossed the material boundary with aperture sampling"
+                    );
+                }
+            }
+            history
+                .evaluate_and_submit(&gpu, dependency, |_| {
+                    Ok(EvaluatedCommands {
+                        native: vec![],
+                        consumer: vec![],
+                    })
+                })
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires real GPU and hardware ray queries"]
 fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
     let _lock = crate::abi_test_lock();
     for backend in [0, 1] {

@@ -100,7 +100,7 @@ inertia and the in-flight preview frame finish before final accumulation starts.
 Scene edits need 150 ms without changes. Opaque SDR views briefly fade into the
 final image when reduced motion is off. Previews include ground shadows when enabled.
 
-The Native Viewer uses bundled OIDN 3 Temporal weights for full-frame pinhole
+The Native Viewer uses bundled OIDN 3 Temporal weights for full-frame
 views. It adjusts tracing and reconstruction resolutions to the same frame
 budget using the time between displayed previews. Reconstruction ranges from
 1× to 3× and can fall below viewport resolution. The same preview bounces and

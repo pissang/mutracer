@@ -428,6 +428,9 @@ mod tests {
         // Automatic warmup must match a stream of independently sampled inputs at the same camera override.
         let mut override_camera = camera;
         override_camera.world_matrix[12] += 0.1;
+        override_camera.f_stop = 2.;
+        override_camera.focus_distance = 4.;
+        override_camera.meters_per_unit = 0.05;
         let input = || {
             let mut options = ConvergeOptions::new(1);
             options.camera = Some(override_camera);

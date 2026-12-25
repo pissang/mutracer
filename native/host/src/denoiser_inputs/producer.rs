@@ -148,10 +148,18 @@ impl FrameProducer {
         {
             return Err("Frame producer device/camera/trace mismatch".into());
         }
-        if f32::from_le_bytes(camera[128..132].try_into()?) != 0.0 {
-            return Err("Frame producer requires the actual pinhole camera".into());
-        }
         let packed: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(camera);
+        if packed[32] != metadata.camera.aperture_radius {
+            return Err("Frame camera metadata does not match the actual aperture".into());
+        }
+        // The OIDN viewport passes use the same lens-sampled color and material
+        // inputs and pinhole center reprojection as WebGPU. The separate
+        // first-surface correspondence contract still requires a pinhole lens.
+        if self.viewport.is_none() && packed[32] != 0.0 {
+            return Err(
+                "Frame producer requires a pinhole camera for first-surface correspondence".into(),
+            );
+        }
         let size = metadata.input_extent;
         let mut actual_inverse = glam::Mat4::from_cols_slice(&packed[..16]);
         let mut raster_size = size;

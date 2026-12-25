@@ -61,8 +61,9 @@ After device loss, create a new engine.
 
 ## OIDN 3 Temporal
 
-For animation export, use a full-frame pinhole render with no other denoiser.
-Each push filters one sample and makes the result available immediately.
+For animation export, use a full-frame render with no other denoiser.
+Perspective depth of field is supported. Each convergence supplies one sample;
+`push()` returns the next output without waiting for future frames.
 
 ```rust
 let mut sequence = Oidn3TemporalOptions::default().begin(&render)?;
