@@ -15,7 +15,11 @@ impl Capture {
             &trace.layouts,
             &trace._shader,
             false,
-            &[("DEPTH_QUERY_MODE", 1.), ("AOV_PRIMARY", 1.)],
+            &[
+                ("DEPTH_QUERY_MODE", 1.),
+                ("AOV_PRIMARY", 1.),
+                ("AOV_TILE_OFFSET", 1.),
+            ],
         )?;
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = gpu
@@ -52,8 +56,10 @@ impl Capture {
     pub(super) fn encode(
         &self,
         gpu: &GpuDevice,
-        encoder: &mut wgpu::CommandEncoder,
-        groups: [&wgpu::BindGroup; 3],
+        resolve: wgpu::CommandEncoder,
+        commands: &mut Vec<wgpu::CommandBuffer>,
+        scene_groups: [&wgpu::BindGroup; 2],
+        tiles: &[(wgpu::BindGroup, u32)],
         color: &wgpu::Buffer,
         normal: &wgpu::Buffer,
         albedo: &wgpu::Buffer,
@@ -64,6 +70,7 @@ impl Capture {
         previous: Option<&FrameMetadata>,
         resources: &GpuFrameResources,
     ) -> Vec<wgpu::Buffer> {
+        let mut resolve = resolve;
         let size = metadata.input_extent;
         let pixels = size[0] as u64 * size[1] as u64;
         let plane = pixels * 16;
@@ -92,8 +99,8 @@ impl Capture {
             "Viewport center",
             pixels * (layout::CENTER_BYTES + layout::PRIMARY_BYTES) as u64,
         );
-        encoder.copy_buffer_to_buffer(albedo, plane, &material, 0, records);
-        encoder.copy_buffer_to_buffer(normal, plane, &receivers, 0, records);
+        resolve.copy_buffer_to_buffer(albedo, plane, &material, 0, records);
+        resolve.copy_buffer_to_buffer(normal, plane, &receivers, 0, records);
 
         shift_projection(&mut scene_words[20..36], metadata.jitter_pixels, size);
         let correction = previous.map_or([0.; 2], |prior| {
@@ -105,6 +112,18 @@ impl Capture {
             bytemuck::cast_slice(&scene_words),
             wgpu::BufferUsages::STORAGE,
         );
+        // Bound ray-query AOV passes on Metal with the same raster tiles used
+        // for beauty sampling so no single command buffer spans a large frame.
+        let tiled = tiles.len() > 1;
+        if tiled {
+            commands.push(resolve.finish());
+            gpu.queue.submit(std::mem::take(commands));
+            resolve = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("MuTracer temporal guide resolve"),
+                });
+        }
         // The paired spatial walk already accumulated material records. Match
         // WebGPU's capped independent AOV sampling for pixels needing a fallback.
         let mut parameters = Vec::new();
@@ -130,12 +149,32 @@ impl Capture {
             });
             let center = (sample == 0).then_some(&self.aov.center);
             for pipeline in center.into_iter().chain([&self.aov.trace]) {
-                let mut pass = encoder.begin_compute_pass(&Default::default());
-                pass.set_pipeline(pipeline);
-                for (i, group) in groups.into_iter().chain([&group]).enumerate() {
-                    pass.set_bind_group(i as u32, group, &[]);
+                for (frame_group, height) in tiles {
+                    let mut tile_encoder = tiled.then(|| {
+                        gpu.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("MuTracer temporal AOV"),
+                            })
+                    });
+                    let encoder = tile_encoder.as_mut().unwrap_or(&mut resolve);
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(pipeline);
+                    for (i, group) in scene_groups
+                        .into_iter()
+                        .chain([frame_group, &group])
+                        .enumerate()
+                    {
+                        pass.set_bind_group(i as u32, group, &[]);
+                    }
+                    pass.dispatch_workgroups(size[0].div_ceil(8), *height, 1);
+                    drop(pass);
+                    if let Some(encoder) = tile_encoder {
+                        commands.push(encoder.finish());
+                    }
                 }
-                pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+                if tiled {
+                    gpu.queue.submit(std::mem::take(commands));
+                }
             }
             parameters.push(params);
         }
@@ -203,11 +242,12 @@ impl Capture {
             layout: &self.resolve.get_bind_group_layout(0),
             entries: &entries,
         });
-        let mut pass = encoder.begin_compute_pass(&Default::default());
+        let mut pass = resolve.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.resolve);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         drop(pass);
+        commands.push(resolve.finish());
         parameters.extend([material, receivers, center, scene, resolve_params]);
         parameters
     }

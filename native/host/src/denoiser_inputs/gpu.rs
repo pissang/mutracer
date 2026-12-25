@@ -54,6 +54,7 @@ pub(crate) struct GpuFrameResources {
     device: DeviceKey,
     pub extent: [u32; 2],
     pub stable_ids: Option<wgpu::Buffer>,
+    pub pixel_records: Option<wgpu::Buffer>,
     pub guides: Vec<GuideTexture>,
     /// Only allocated for explicitly requested optical records.
     pub glass: Option<wgpu::Buffer>,
@@ -145,6 +146,7 @@ impl GpuFrameResources {
         Ok(Self {
             device: gpu.frame_device,
             stable_ids: None,
+            pixel_records: None,
             extent,
             guides,
             glass: buffer(glass_bytes),
@@ -152,6 +154,24 @@ impl GpuFrameResources {
             gpu_bytes,
             producer_buffers: Vec::new(),
         })
+    }
+    /// Retain only the buffers needed to reproject the next frame (`stable_ids`
+    /// and `pixel_records`), releasing guide textures and intermediate beauty
+    /// buffers once a frame moves into temporal history.
+    pub fn compact_for_history(&self) -> Self {
+        let gpu_bytes = self.stable_ids.as_ref().map_or(0, wgpu::Buffer::size)
+            + self.pixel_records.as_ref().map_or(0, wgpu::Buffer::size);
+        Self {
+            device: self.device,
+            extent: self.extent,
+            stable_ids: self.stable_ids.clone(),
+            pixel_records: self.pixel_records.clone(),
+            guides: Vec::new(),
+            glass: None,
+            optical_events: None,
+            gpu_bytes,
+            producer_buffers: Vec::new(),
+        }
     }
     pub fn guide(&self, kind: Guide) -> Option<&GuideTexture> {
         self.guides.iter().find(|g| g.kind == kind)
@@ -233,6 +253,11 @@ fn check_device(gpu: &GpuDevice, frame: &GpuFrame) -> Result<()> {
 }
 
 impl GpuFrameHistory {
+    /// Accept a pending GPU frame while compacting its retained history snapshot
+    /// to only the buffers needed for next-frame reprojection.
+    pub fn accept_gpu(&mut self, receipt: &FrameSubmission<GpuFrameResources>) -> Result<()> {
+        self.accept_with(receipt, |resources| Some(resources.compact_for_history()))
+    }
     /// Evaluate/encode errors reject the pending frame and invalidate backend
     /// history. A previously submitted producer retains its lease until done.
     pub fn evaluate_and_submit(
@@ -293,7 +318,7 @@ impl GpuFrameHistory {
                     return Err(error);
                 }
                 if accept {
-                    self.accept(&receipt)?;
+                    self.accept_gpu(&receipt)?;
                 }
                 Ok(receipt)
             }

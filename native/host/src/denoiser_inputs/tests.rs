@@ -223,6 +223,48 @@ fn history_has_no_recursive_resource_chain_and_leases_outlive_target() {
 }
 
 #[test]
+fn accept_with_compacts_retained_history_without_losing_metadata() {
+    let dropped_ephemeral = Arc::new(AtomicUsize::new(0));
+    let dropped_retained = Arc::new(AtomicUsize::new(0));
+    struct Split {
+        _ephemeral: Option<DropCount>,
+        retained: Arc<DropCount>,
+    }
+    let mut state = FrameHistory::new(DeviceKey::new(), [8, 8]);
+    let f1 = frame(
+        &mut state,
+        Split {
+            _ephemeral: Some(DropCount(dropped_ephemeral.clone())),
+            retained: Arc::new(DropCount(dropped_retained.clone())),
+        },
+    );
+    let receipt = FrameSubmission::test_submission(f1.clone());
+    state
+        .accept_with(&receipt, |resources| {
+            Some(Split {
+                _ephemeral: None,
+                retained: resources.retained.clone(),
+            })
+        })
+        .unwrap();
+    drop(receipt);
+    drop(f1);
+    assert_eq!(dropped_ephemeral.load(Ordering::SeqCst), 1);
+    assert_eq!(dropped_retained.load(Ordering::SeqCst), 0);
+    assert_eq!(state.previous_frame_id(), Some(1));
+    assert!(
+        state
+            .previous_snapshot()
+            .unwrap()
+            .resources()
+            ._ephemeral
+            .is_none()
+    );
+    drop(state);
+    assert_eq!(dropped_retained.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn glass_capabilities_do_not_conflate_data_correspondence_and_rr() {
     let mut c = GlassCapabilities::default();
     assert_eq!(

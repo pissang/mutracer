@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 /// Only data required for correspondence, copied or versioned before publication.
 /// Stable IDs refer to scene objects, never to reordered BVH node/leaf indices.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct GeometrySnapshot {
     pub aov_words: Vec<u32>,
     pub instances: Vec<InstanceSnapshot>,
@@ -11,11 +11,13 @@ pub(crate) struct GeometrySnapshot {
     /// Retains the exact publication without copying an entire scene every frame.
     pub publication: Arc<()>,
 }
+#[derive(Clone)]
 pub(crate) struct InstanceSnapshot {
     pub stable_id: u64,
     pub topology_revision: u64,
     pub transform: [f32; 16],
 }
+#[derive(Clone)]
 pub(crate) struct DeformationSnapshot {
     pub stable_geometry_id: u64,
     pub topology_revision: u64,
@@ -142,11 +144,27 @@ impl<R> FrameHistory<R> {
     /// Only the GPU submission path can mint a receipt. Encode/evaluate and
     /// queue submission must succeed before this call; completion is not required.
     pub fn accept(&mut self, receipt: &FrameSubmission<R>) -> crate::Result<()> {
+        self.accept_with(receipt, |_| None)
+    }
+    pub fn accept_with(
+        &mut self,
+        receipt: &FrameSubmission<R>,
+        retain: impl FnOnce(&R) -> Option<R>,
+    ) -> crate::Result<()> {
         if self.lost {
             return Err("Cannot accept a frame from a lost device".into());
         }
         self.pending(receipt.key())?;
-        self.previous = Some(self.pending.take().unwrap().current.clone());
+        let current = self.pending.take().unwrap().current.clone();
+        self.previous = Some(match retain(&current.resources) {
+            Some(resources) => Arc::new(Snapshot {
+                key: current.key,
+                metadata: current.metadata.clone(),
+                geometry: current.geometry.clone(),
+                resources,
+            }),
+            None => current,
+        });
         self.reset_reasons.clear();
         Ok(())
     }

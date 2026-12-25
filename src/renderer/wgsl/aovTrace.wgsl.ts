@@ -11,9 +11,14 @@ export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, refl
   const instanceOffset = (surface: string) => `52u + u32(${surface}.instanceIndex) * 24u`;
   const viewportPaired = viewportGuides === 'paired';
   const pixel = display ? 'pixel' : 'aovAccum[index]';
+  const coord = viewportGuides ? 'coord' : 'id.xy';
+  const coordIndex = viewportGuides ? 'coord.x + coord.y * size.x' : 'id.x + id.y * size.x';
+  const coordDecl = viewportGuides
+    ? '\n  let coord = vec2u(id.x, id.y + select(0u, u32(rtUniform.scaleOffset.w), AOV_TILE_OFFSET));'
+    : '';
   return /* wgsl */ `
 override AOV_REFLECTANCE: bool = true;
-override AOV_PRIMARY: bool = false;
+override AOV_PRIMARY: bool = false;${viewportGuides ? '\noverride AOV_TILE_OFFSET: bool = false;' : ''}
 struct AovAccumulation {
   depthRoughness: vec4f,
   position: vec4f,
@@ -96,10 +101,10 @@ fn aovDielectricGloss(ray: Ray, si: SurfaceInteraction, material: OpenPbrResolve
 }
 ` : ''}@compute @workgroup_size(8, 8)
 fn aovTrace(@builtin(global_invocation_id) id: vec3u) {${callable ? ` aovTracePixel(id); }
-fn aovTracePixel(id: vec3u) {` : ''}
+fn aovTracePixel(id: vec3u) {` : ''}${coordDecl}
   let size = aovParameters.xy;
-  if (any(id.xy >= size)) { return; }
-  let index = id.x + id.y * size.x;
+  if (any(${coord} >= size)) { return; }
+  let index = ${coordIndex};
   let sample = aovParameters.z;
 ${viewportGuides && display ? /* wgsl */ `  var pixel = AovAccumulation();
   if (aovViewportEnabled()) {
@@ -109,17 +114,17 @@ ${viewportGuides && display ? /* wgsl */ `  var pixel = AovAccumulation();
     if (pixel.position.w < 0.0) { return; }
   } else if (sample > 0u) { pixel = aovLoad(index); }
 ` : `  ${display ? 'var pixel=AovAccumulation(); if(sample>0u){pixel=aovLoad(index);}' : 'if (sample == 0u) { aovAccum[index] = AovAccumulation(); }'}
-`}${cameraWindow ? `  let rayPixel = rasterPixel(id.xy);
+`}${cameraWindow ? `  let rayPixel = rasterPixel(${coord});
   let raySize = rasterSize(vec2f(size));
-` : ''}  samplingPixel = ${cameraWindow ? 'rayPixel' : 'id.xy'}; pixelSampleIndex = sample + rtUniform.sampleSequenceOffset;
+` : ''}  samplingPixel = ${cameraWindow ? 'rayPixel' : coord}; pixelSampleIndex = sample + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
-  rng_initialize(${cameraWindow ? 'rayPixel' : 'id.xy'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
-${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + .5;
+  rng_initialize(${cameraWindow ? 'rayPixel' : coord}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
+${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : coord}) + .5;
   let raster = ${cameraWindow ? 'raySize' : 'vec2f(size)'};
   var uv: vec2f;
   if (hasPreviewJitter()) { uv = px / raster + previewSampleOffset(sample, raster); }
-  else { uv = (vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + sample2D(CAMERA_PIXEL)) / raster; }`
-    : `  let uv = (vec2f(${cameraWindow ? 'rayPixel' : 'id.xy'}) + sample2D(CAMERA_PIXEL)) / ${cameraWindow ? 'raySize' : 'vec2f(size)'};`}
+  else { uv = (vec2f(${cameraWindow ? 'rayPixel' : coord}) + sample2D(CAMERA_PIXEL)) / raster; }`
+    : `  let uv = (vec2f(${cameraWindow ? 'rayPixel' : coord}) + sample2D(CAMERA_PIXEL)) / ${cameraWindow ? 'raySize' : 'vec2f(size)'};`}
   var ray = initCameraRay(uv);
   if (cameraUniform.apertureRadius > 0.0) {
     let eye = cameraUniform.viewInv[3].xyz;
@@ -165,17 +170,17 @@ ${display ? `    if ((aovParameters.w & 8u) != 0u) { pixel.diffuse+=vec4f(reflec
 }
 ${reflections ? aovReflectionWgsl(coatNormals, endpointEligibility) : ''}@compute @workgroup_size(8, 8)
 fn aovTraceCenter(@builtin(global_invocation_id) id: vec3u) {${callable ? ` aovTraceCenterPixel(id); }
-fn aovTraceCenterPixel(id: vec3u) {` : ''}
+fn aovTraceCenterPixel(id: vec3u) {` : ''}${coordDecl}
   let size = aovParameters.xy;
-  if (any(id.xy >= size)) { return; }
-  let index = id.x + id.y * size.x;
+  if (any(${coord} >= size)) { return; }
+  let index = ${coordIndex};
   aovCenter[index] = AovCenter(vec4u(0xffffffffu), vec4f(0.0));
   // Optional tail shares the binding without changing identity/history layout.
   let primaryIndex = index + size.x * size.y;
   if (AOV_PRIMARY) { aovCenter[primaryIndex] = AovCenter(vec4u(0u), vec4f(0.0)); }
 ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y, AOV_PRIMARY);
   aovCenter[reflectionIndex] = AovCenter(vec4u(0u), vec4f(1e20));
-` : ''}  let uv = (vec2f(${cameraWindow ? 'rasterPixel(id.xy)' : 'id.xy'}) + 0.5) / ${cameraWindow ? 'rasterSize(vec2f(size))' : 'vec2f(size)'};
+` : ''}  let uv = (vec2f(${cameraWindow ? `rasterPixel(${coord})` : coord}) + 0.5) / ${cameraWindow ? 'rasterSize(vec2f(size))' : 'vec2f(size)'};
   let ray = initCameraRay(uv${previewJitter ? ' + select(vec2f(0.), rtUniform.jitter, hasPreviewJitter())' : ''});
   var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
   if (!aovSurface(ray, &si, &material)) {${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''}${viewportGuides ? /* wgsl */ `
@@ -190,7 +195,7 @@ ${viewportPaired ? /* wgsl */ `  let pane = si;
   var reflectedImage = false;
   var refracted = false;
   var thickness = 0.0;
-  var projectedPixel = vec2f(id.xy) + 0.5;
+  var projectedPixel = vec2f(coord) + 0.5;
   let interfaceNormal = faceForward(pane.normal, ray.d, pane.normal);
   let eta = select(material.specularIor, 1.0 / material.specularIor, dot(pane.faceNormal, ray.d) < 0.0);
   if (aovViewportEnabled()) {
@@ -233,7 +238,7 @@ ${centerMaterial ? `  if ((aovParameters.w & 0x80000000u) != 0u) {
     aovAccum[index].position = vec4f(si.position, 1.0);
   }
 ` : ''}  let offset = ${instanceOffset('si')};
-${reflections ? `  aovCenter[reflectionIndex] = traceReflection(id.xy, size, ray, si, material, offset);
+${reflections ? `  aovCenter[reflectionIndex] = traceReflection(${coord}, size, ray, si, material, offset);
 ` : ''}  let materialOffset = aovScene[16u];
   let primitiveOffset = aovScene[17u];
   aovCenter[index].identity = vec4u(aovScene[offset], aovScene[offset+1u],
@@ -279,7 +284,7 @@ ${viewportPaired ? /* wgsl */ `  if (reflectedImage || refracted) {
   let oldNdc=oldClip.xyz/oldClip.w;
   let oldPixel=(oldNdc.xy*0.5+0.5)*vec2f(size);
 ${viewportGuides ? /* wgsl */ `  if (aovViewportEnabled()) {
-    let motion = (oldPixel - ${viewportPaired ? 'projectedPixel' : '(vec2f(id.xy) + 0.5)'}) * vec2f(1.0, -1.0);
+    let motion = (oldPixel - ${viewportPaired ? 'projectedPixel' : '(vec2f(coord) + 0.5)'}) * vec2f(1.0, -1.0);
     let previousDepth = dot(oldWorld.xyz - aovVector(44u), aovVector(48u));
     aovCenter[index].motion = vec4f(motion, aovCenter[index].motion.z, previousDepth);
     return;
@@ -291,7 +296,7 @@ ${viewportGuides ? /* wgsl */ `  if (aovViewportEnabled()) {
   let planeDepth = aovPlaneDepthAtPreviousCenter(projectionPoint, oldFace, projectionTransform, vec2f(size),
     max(aovCenter[index].motion.z, 1e-3) * 1e-2, origin);
   if (planeDepth <= 0.0 || abs(previous.motion.z-planeDepth)>max(1e-4,planeDepth*1e-3)) { return; }
-  let motion=(oldPixel-(vec2f(id.xy)+0.5))*vec2f(1.0,-1.0);
+  let motion=(oldPixel-(vec2f(${coord})+0.5))*vec2f(1.0,-1.0);
   let previousDepth = dot(oldWorld.xyz-aovVector(44u),aovVector(48u));
   aovCenter[index].motion=vec4f(motion,aovCenter[index].motion.z,previousDepth);
 }

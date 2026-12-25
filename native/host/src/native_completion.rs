@@ -542,7 +542,9 @@ fn metal_hang(domain: &str, code: isize, description: &str) -> bool {
     domain == "MTLCommandBufferErrorDomain"
         && (code == Error::Timeout.0 as isize
             || (code == Error::Internal.0 as isize
-                && description.contains("kIOGPUCommandBufferCallbackErrorInnocentVictim")))
+                && (description.contains("kIOGPUCommandBufferCallbackErrorInnocentVictim")
+                    || description
+                        .contains("kIOGPUCommandBufferCallbackErrorImpactingInteractivity"))))
 }
 
 #[cfg(test)]
@@ -554,8 +556,10 @@ mod tests {
     fn only_metal_timeouts_and_collateral_discards_are_hangs() {
         let domain = "MTLCommandBufferErrorDomain";
         let victim = "Discarded (00000005:kIOGPUCommandBufferCallbackErrorInnocentVictim)";
+        let interactivity = "Impacting Interactivity (0000000e:kIOGPUCommandBufferCallbackErrorImpactingInteractivity)";
         assert!(metal_hang(domain, 2, "Caused GPU Hang Error"));
         assert!(metal_hang(domain, 1, victim));
+        assert!(metal_hang(domain, 1, interactivity));
         assert!(!metal_hang(domain, 1, "Internal error"));
         assert!(!metal_hang(domain, 3, victim));
         assert!(!metal_hang("other", 2, "Caused GPU Hang Error"));

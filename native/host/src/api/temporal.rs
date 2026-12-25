@@ -43,7 +43,7 @@ impl TemporalFrame {
     }
     /// First-surface, optical and RNG records; each pixel occupies 240 bytes.
     pub fn pixel_records(&self) -> &wgpu::Buffer {
-        &self.frame.current.resources.producer_buffers[6]
+        self.frame.current.resources.pixel_records.as_ref().unwrap()
     }
     pub(super) fn raw_buffers(&self) -> super::DenoiseBuffers {
         let buffers = &self.frame.current.resources.producer_buffers;
@@ -116,7 +116,7 @@ impl State {
     }
     pub fn accept(&mut self) -> crate::Result<()> {
         if let Some(receipt) = self.pending.take() {
-            self.history.accept(&receipt)?;
+            self.history.accept_gpu(&receipt)?;
         }
         Ok(())
     }

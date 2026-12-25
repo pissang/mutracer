@@ -389,12 +389,11 @@ impl FrameProducer {
         let mut trace_outputs: Vec<_> = outputs.iter().collect();
         trace_outputs.extend([&stable_ids, &resolve_parameters]);
         let output_group = bind_buffers(layout::group::OUTPUT, &trace_outputs);
-        let tile_height =
-            if viewport && metadata.sample_count > 1 && gpu.info.backend == wgpu::Backend::Metal {
-                viewport_tile_height(size)
-            } else {
-                size[1]
-            };
+        let tile_height = if viewport && gpu.info.backend == wgpu::Backend::Metal {
+            viewport_tile_height(size)
+        } else {
+            size[1]
+        };
         let mut tiles = Vec::new();
         let mut tile_uniforms = Vec::new();
         for y in (0..size[1]).step_by(tile_height as usize) {
@@ -446,11 +445,13 @@ impl FrameProducer {
                 }
                 commands.push(encoder.finish());
             }
-            if metadata.sample_count > 1 {
+            if tiles.len() > 1 || metadata.sample_count > 1 {
                 gpu.queue.submit(std::mem::take(&mut commands));
             }
         }
-        let previous_pixels = previous.map_or(&outputs[4], |p| &p.resources.producer_buffers[6]);
+        let previous_pixels = previous
+            .and_then(|p| p.resources.pixel_records.as_ref())
+            .unwrap_or(&outputs[4]);
         let mut resolve_entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: outputs[4].as_entire_binding(),
@@ -512,11 +513,13 @@ impl FrameProducer {
             pass.set_bind_group(0, &resolve_group, &[]);
             pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         }
-        let viewport_buffers = self.viewport.as_ref().map_or_else(Vec::new, |viewport| {
+        let viewport_buffers = if let Some(viewport) = self.viewport.as_ref() {
             viewport.encode(
                 gpu,
-                &mut resolve,
-                [&scene.groups[0], &scene.groups[1], &frame_group],
+                resolve,
+                &mut commands,
+                [&scene.groups[0], &scene.groups[1]],
+                &tiles,
                 &outputs[0],
                 &outputs[1],
                 &outputs[2],
@@ -527,7 +530,10 @@ impl FrameProducer {
                 previous.map(|p| &p.metadata),
                 &resources,
             )
-        });
+        } else {
+            commands.push(resolve.finish());
+            Vec::new()
+        };
         resources.gpu_bytes += outputs.iter().map(|b| b.size()).sum::<u64>()
             + camera.size()
             + trace.size()
@@ -537,6 +543,7 @@ impl FrameProducer {
             + empty_ids.size()
             + viewport_buffers.iter().map(|b| b.size()).sum::<u64>()
             + tile_uniforms.iter().map(|b| b.size()).sum::<u64>();
+        resources.pixel_records = Some(outputs[4].clone());
         resources.producer_buffers.extend([camera, trace]);
         resources.producer_buffers.extend(outputs);
         resources.producer_buffers.push(resolve_parameters);
@@ -546,7 +553,6 @@ impl FrameProducer {
         resources.producer_buffers.extend(tile_uniforms);
         resources.stable_ids = Some(stable_ids);
         let frame = history.prepare(metadata, geometry, resources)?;
-        commands.push(resolve.finish());
         let dependency = ProducerDependency::Commands {
             frame: frame.clone(),
             commands,

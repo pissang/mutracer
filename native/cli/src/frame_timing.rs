@@ -8,6 +8,12 @@ use mutracer_native::api::{self, PngCompression, PngEncoding};
 use serde_json::{Value, json};
 use std::time::Instant;
 
+// On macOS Metal, keeping at most two frames in flight still overlaps CPU PNG
+// encoding with GPU rendering while avoiding multi-frame queue saturation and
+// transient allocation peaks that trigger Impacting Interactivity.
+#[cfg(target_os = "macos")]
+pub(crate) const MAX_PENDING_PNG_FRAMES: usize = 2;
+#[cfg(not(target_os = "macos"))]
 pub(crate) const MAX_PENDING_PNG_FRAMES: usize = 3;
 
 fn ms(since: Instant) -> f64 {
