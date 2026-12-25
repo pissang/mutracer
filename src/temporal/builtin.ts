@@ -1,7 +1,7 @@
 import Engine from '../Engine.js';
 import {FrameHistory, frameInfoSlots} from './frameHistory.js';
 import Render from '../Render.js';
-import {usesOIDNGuides} from '../renderer/denoisingGuidePolicy.js';
+import {usesOIDNGuides} from '../renderer/denoisingGuides.browser.js';
 import {runTemporalCustomDenoise} from './custom.js';
 import {type OIDNFilterOptions} from '../oidnOptions.js';
 import {mat4} from '../math.js';

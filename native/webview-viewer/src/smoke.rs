@@ -68,10 +68,13 @@ pub fn run(dir: &std::path::Path) -> Result<()> {
             },
         )?;
         wire::denoiser(&preview, &json!({"type":"temporal","cut":0}))?;
-        for frame in 0..3 {
+        for frame in 0..4 {
             camera.world_matrix[12] = frame as f32 * 0.02;
             engine.set_camera(Some(camera))?;
             engine.update()?;
+            if frame == 1 {
+                wire::denoiser(&preview, &json!({"type":"temporal","cut":0,"upscale":1.5}))?;
+            }
             if frame == 2 {
                 wire::denoiser(&preview, &json!({"type":"temporal","cut":1}))?;
             }
@@ -83,8 +86,9 @@ pub fn run(dir: &std::path::Path) -> Result<()> {
                 report.error
             );
             let image = preview.read_pixels(api::PixelKind::Denoised)?;
+            let edge = if frame == 1 { 48 } else { 64 };
             ensure!(
-                [image.width, image.height] == [64, 64]
+                [image.width, image.height] == [edge, edge]
                     && image.data.iter().all(|v| v.is_finite())
                     && image.data.chunks_exact(4).any(|p| p[0] > 0.01),
                 "Invalid reconstructed preview"

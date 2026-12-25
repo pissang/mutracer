@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 pub(crate) struct Timing {
     pub enabled: bool,
     pub temporal: bool,
+    pub preview_revision: Option<String>,
     last: Option<(&'static str, Instant)>,
     capture: Option<Capture>,
     free: Vec<Capture>,
@@ -121,6 +122,9 @@ impl Timing {
         };
         let now = Instant::now();
         let mut event = json!({"source": source});
+        if preview && let Some(revision) = &self.preview_revision {
+            event["previewRevision"] = json!(revision);
+        }
         if let Some((previous, time)) = self.last.replace((source, now)) {
             if source == previous {
                 event["intervalMs"] = json!((now - time).as_secs_f64() * 1000.);

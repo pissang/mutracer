@@ -1010,9 +1010,9 @@ dependencies = [
 
 [[package]]
 name = "oidn-webgpu-native"
-version = "0.4.0-alpha.0"
+version = "0.4.0-alpha.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f0afa076f09b73469418b02928da24ed24f0031968d39b9bd1928bd270f4b98"
+checksum = "e60cecf76df89ce23d48389b145fefd51c4fde5cd5b81b047cc11e52cc24c73e"
 dependencies = [
  "ash",
  "libloading",

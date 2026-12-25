@@ -77,8 +77,7 @@ impl Render {
             if Adaptive::new(&settings).configured != render.adaptive.configured {
                 render.adaptive = Adaptive::new(&settings);
             } else if settings.adaptive_resolution != render.settings.adaptive_resolution {
-                render.adaptive.frame = None;
-                render.adaptive.fast_frames = 0;
+                render.adaptive.retarget(settings.adaptive_resolution);
             }
             if settings.aov_samples < render.settings.aov_samples
                 || settings.aov_resolution != render.settings.aov_resolution

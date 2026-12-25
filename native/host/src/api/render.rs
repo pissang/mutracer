@@ -295,8 +295,8 @@ impl RefineOptions {
         Ok(())
     }
 }
-/// Browser `adaptiveResolution`: after each observed batch the scale moves
-/// toward `target_frame_ms`; it grows only after four fast batches, by at most 25%.
+/// Adapt tracing resolution to recent batch times. Increases require at least
+/// four measurements at the current scale and are limited to 25% per change.
 /// Frame timing includes completion of the enabled denoiser.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AdaptiveResolution {
@@ -835,51 +835,10 @@ struct AdaptiveFrame {
     elapsed_ms: f64,
     scale: f64,
 }
-/// Browser adaptive-resolution state of one render.
-struct Adaptive {
-    /// Current scale; the image uses min(scale, the configured scale).
-    scale: f64,
-    /// The configured scale it was reset to.
-    configured: f64,
-    fast_frames: u32,
-    /// Last observed batch, extended through inference completion before use.
-    frame: Option<AdaptiveFrame>,
-}
-impl Adaptive {
-    fn new(settings: &RenderSettings) -> Self {
-        let configured = match settings.size {
-            RenderSize::Scale(scale) => scale,
-            RenderSize::Fixed { .. } => 1.,
-        };
-        Self {
-            scale: configured,
-            configured,
-            fast_frames: 0,
-            frame: None,
-        }
-    }
-}
-/// Browser `nextPreviewScale`: the scale whose frame time would meet the target,
-/// rounded to 1/16 (1/128 below 0.25), kept unless it differs by at least 15%.
-pub(super) fn next_preview_scale(
-    measured_scale: f64,
-    frame_ms: f64,
-    target_ms: f64,
-    max_scale: f64,
-    current_scale: f64,
-    min_scale: f64,
-) -> f64 {
-    let raw = measured_scale * (target_ms / frame_ms.max(0.1)).sqrt();
-    let steps = if raw < 0.25 { 128. } else { 16. };
-    let next = ((raw * steps).round() / steps)
-        .max(min_scale)
-        .min(min_scale.max(max_scale));
-    if (next / current_scale).ln().abs() >= 1.15f64.ln() {
-        next
-    } else {
-        current_scale
-    }
-}
+mod adaptive;
+use adaptive::Adaptive;
+#[cfg(test)]
+pub(super) use adaptive::next_preview_scale;
 /// Pixels or an error, the OIDN device and the filter time in milliseconds.
 enum DenoisedImage {
     Cpu(Vec<f32>, Option<super::DenoiseFrameStatus>),
@@ -1104,24 +1063,7 @@ impl RenderState {
         let Some(frame) = self.adaptive.frame.take() else {
             return;
         };
-        let next = next_preview_scale(
-            frame.scale,
-            frame.elapsed_ms,
-            adaptive.target_frame_ms,
-            max_scale,
-            self.adaptive.scale,
-            adaptive.min_scale,
-        );
-        if next > self.adaptive.scale {
-            self.adaptive.fast_frames += 1;
-            if self.adaptive.fast_frames < 4 {
-                return;
-            }
-            self.adaptive.scale = next.min(self.adaptive.scale * 1.25);
-        } else {
-            self.adaptive.scale = next;
-        }
-        self.adaptive.fast_frames = 0;
+        self.adaptive.record(frame, adaptive, max_scale, self.aov_display);
     }
     /// Destroys the target context once its GPU work has drained.
     pub(super) fn release(mut self) {

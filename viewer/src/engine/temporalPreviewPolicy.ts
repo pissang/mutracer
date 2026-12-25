@@ -121,6 +121,8 @@ export class TemporalPreviewResolution {
   private plateauBaseline?: number;
   private anchor?: Measurement;
 
+  constructor(private readonly rasterAlignment?: number) {}
+
   get resolution() { return this.current; }
 
   setFrameBudget(targetMs: number) {
@@ -134,12 +136,12 @@ export class TemporalPreviewResolution {
     if (this.viewport && sameExtent(viewport, this.viewport)) return;
     this.viewport = {width: viewport.width, height: viewport.height};
     this.candidates = [];
-    const ceiling = traceCeiling(viewport);
+    const ceiling = traceCeiling(viewport, this.rasterAlignment);
     const traces = [ceiling, ...RESOLUTION_TIERS.filter(scale => scale < ceiling)];
     for (const trace of traces) {
       if (!trace) continue;
       for (const output of RESOLUTION_TIERS) {
-        const pair = oidn3Resolution(viewport, trace, output);
+        const pair = oidn3Resolution(viewport, trace, output, this.rasterAlignment);
         if (pair && !this.candidates.some(other => sameResolution(other, pair))) this.candidates.push(pair);
       }
     }

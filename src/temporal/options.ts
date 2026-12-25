@@ -1,4 +1,4 @@
-import {validateCustomGuides} from '../renderer/denoisingGuidePolicy.js';
+import {validateCustomGuides} from '../renderer/denoisingGuides.browser.js';
 import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
 import type {OIDNTemporalModel, CustomTemporalFilter} from './interactiveModel.js';
 import {DEFAULT_TEMPORAL_STRENGTH, strengthSettings} from './strength.js';

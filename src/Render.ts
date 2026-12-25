@@ -1,4 +1,4 @@
-import {usesOIDNGuides, validateCustomGuides} from './renderer/denoisingGuidePolicy.js';
+import {usesOIDNGuides, validateCustomGuides} from './renderer/denoisingGuides.browser.js';
 import {previewJitter, usesPreviewJitter, type PreviewJitter} from './renderer/previewJitter.js';
 import {cameraApertureRadius} from './renderer/cameraLens.js';
 import {aovMask, AOV_KINDS, DISPLAY_AOV_SAMPLE_CAP, isCenterAov, type AovKind} from './renderer/aov.js';

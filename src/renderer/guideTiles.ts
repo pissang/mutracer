@@ -1,4 +1,4 @@
-import {GUIDE_OFFSET_BINDING, guideTaskVectors} from './guideLayout.js';
+import {GUIDE_OFFSET_BINDING, guideTaskVectors, viewportRecordVectors} from './guideLayout.js';
 
 export const taskBytes = guideTaskVectors * 16;
 const maxTasks = 640 * 640;
@@ -12,6 +12,13 @@ export function canStoreGuides(limits: GPUSupportedLimits) {
 export function guideBytes(width: number, height: number, edge: number) {
   const groups = Math.ceil(width / edge) * Math.ceil(height / edge);
   return taskBytes * Math.min(groups * edge * edge, maxTasks);
+}
+
+// The viewport projects history directly. Its otherwise unused previous-center
+// binding reads the same two-vector records, without a copy or a new binding.
+export function guideRecordBinding(buffer: GPUBuffer, pixels: number): GPUBufferBinding {
+  const offset = pixels * 16;
+  return {buffer, offset, size: offset * viewportRecordVectors};
 }
 
 export class GuideTiles {

@@ -10,16 +10,14 @@ export interface PreviewResolution {
   output: Extent;
 }
 
-const align = WEBGPU_RASTER_ALIGNMENT;
-const rasterEdge = (edge: number, scale: number) => Math.ceil(Math.max(1, Math.round(edge * scale)) / align) * align;
-
 /** Highest scale that fits raster tiles inside both viewport edges. */
-export function traceCeiling(viewport: Extent) {
+export function traceCeiling(viewport: Extent, align: number = WEBGPU_RASTER_ALIGNMENT) {
   return Math.min(...[viewport.width, viewport.height].map(edge => Math.floor(edge / align) * align / edge));
 }
 
 /** The trace target rounds up to raster tiles. Intermediate outputs also use tiles, except at the viewport boundary. */
-export function oidn3Resolution(viewport: Extent, scale: number, outputScale: number): PreviewResolution | undefined {
+export function oidn3Resolution(viewport: Extent, scale: number, outputScale: number, align: number = WEBGPU_RASTER_ALIGNMENT): PreviewResolution | undefined {
+  const rasterEdge = (edge: number, factor: number) => Math.ceil(Math.max(1, Math.round(edge * factor)) / align) * align;
   const input = {width: rasterEdge(viewport.width, scale), height: rasterEdge(viewport.height, scale)};
   const output = {
     width: Math.min(viewport.width, rasterEdge(viewport.width, outputScale)),

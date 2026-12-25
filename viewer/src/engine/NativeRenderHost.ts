@@ -1,3 +1,5 @@
+import { MAX_TEMPORAL_UPSCALE } from '../../../src/temporal/interactiveResolution';
+import { TemporalPreviewResolution } from './temporalPreviewPolicy';
 import { temporalDenoiseEnabled } from './denoiserSettings';
 import Engine, { type EngineInfo, type EngineDiagnostics, type WaitForMaterialGraphsOptions } from '../../../src/Engine';
 import Render, { type RenderOptions, type DenoiserOptions, type RenderStatus, type SampleEvent, type ConvergeOptions, type ConvergeResult } from '../../../src/Render';
@@ -202,7 +204,11 @@ export class NativeRenderHost extends Engine {
             if (state.diagnostics)
                 this.nativeDiagnostics = state.diagnostics;
         }
-        else if (name === 'frame') this.frames.emit('frame', value as ViewerFrame);
+        else if (name === 'frame') {
+            const frame = value as ViewerFrame & {previewRevision?: string};
+            if (this.previewId !== undefined) this.targets.get(this.previewId)?.observePreview(frame);
+            this.frames.emit('frame', frame);
+        }
         else if (name === 'timing') this.frameTiming = value as ViewerFrameTiming;
         else if(name==='openModel') this.onOpenModel?.((value as {path:string}).path);
         else if (name === 'camera') {
@@ -485,18 +491,66 @@ export class NativeRender extends Render {
         if (denoiser)
             this.remoteDenoiser = denoiser;
     }
+    private preview?: TemporalPreviewResolution;
+    private previewKey?: string;
+    private revision = 0;
+
+    observePreview(frame: ViewerFrame & {previewRevision?: string}) {
+        const preview = this.preview;
+        if (!preview || frame.previewRevision !== this.previewRevision) return;
+        // Native submits inference asynchronously. Only successive presentations
+        // include the full cost. Rust clears the interval across idle gaps.
+        if (frame.source !== 'temporal' || !frame.intervalMs) return;
+        const before = preview.resolution;
+        preview.record(frame.intervalMs);
+        if (preview.resolution !== before) this.revision++;
+    }
+
+    private get previewRevision() { return this.id + '/' + this.revision; }
+
+    private previewSettings(enabled: boolean) {
+        if (!enabled || !this.adaptiveResolution || this.fixedSize) {
+            this.preview = this.previewKey = undefined;
+            return;
+        }
+        const viewport = this.host.display.canvas;
+        const budget = this.adaptiveResolution.targetFrameMs;
+        const key = JSON.stringify([viewport.width, viewport.height, budget, this.host.temporalCut,
+            this.bounces, this.samplingPattern, this.caustics]);
+        if (this.previewKey !== key) {
+            this.previewKey = key;
+            this.revision++;
+            // Native raster dimensions round to individual pixels.
+            const preview = this.preview ??= new TemporalPreviewResolution(1);
+            preview.setViewport(viewport);
+            preview.setFrameBudget(budget);
+            preview.resetMeasurements();
+            preview.setMoving(true);
+        }
+        return this.preview?.resolution;
+    }
+
     configuration() {
         const {settings, nativeRayReconstruction} = useViewer.getState();
         const dlss = settings.denoise && this.remoteDenoiser && !this.fixedSize && nativeRayReconstruction && settings.fStop <= 0;
         const temporal = this.id === this.host.previewId && temporalDenoiseEnabled(settings) &&
             settings.fStop <= 0;
+        const pair = this.previewSettings(temporal && !dlss);
+        const renderSettings = Object.fromEntries(renderKeys.map(k => [k, this[k]]));
+        if (pair) {
+            // One controller owns both dimensions. The SDK still adapts regular previews.
+            renderSettings.resolutionScale = pair.scale;
+            renderSettings.adaptiveResolution = false;
+        }
         const denoiser = dlss ? {type: 'dlss'} : temporal ? {
             type: 'temporal',
             cut: this.host.temporalCut,
+            previewRevision: pair && this.previewRevision,
+            upscale: pair && pair.outputScale < 1 ? Math.min(MAX_TEMPORAL_UPSCALE, pair.outputScale / pair.scale) : undefined,
         } : settings.denoise ? this.remoteDenoiser : null;
         return {
             id: this.id,
-            settings: Object.fromEntries(renderKeys.map(k => [k, this[k]])),
+            settings: renderSettings,
             fixedSize: this.fixedSize,
             fallback: this.fallback ? (this.fallback as NativeRender).id : null,
             denoiser,

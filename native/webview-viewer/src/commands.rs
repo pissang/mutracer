@@ -92,14 +92,22 @@ impl Host {
         }
         let final_id = v["final"].as_u64();
         let preview_id = v["preview"].as_u64();
-        let temporal = preview_id
+        let preview_filter = preview_id
             .and_then(|id| self.target_configs.get(&id))
-            .is_some_and(|c| c["denoiser"]["type"] == "temporal");
+            .map(|c| &c["denoiser"]);
+        let temporal = preview_filter.is_some_and(|filter| filter["type"] == "temporal");
+        let revision = preview_filter
+            .and_then(|filter| filter["previewRevision"].as_str())
+            .map(str::to_owned);
         let debug = v["debug"] == true;
-        if self.timing.enabled != debug || self.timing.temporal != temporal {
+        if self.timing.enabled != debug
+            || self.timing.temporal != temporal
+            || self.timing.preview_revision != revision
+        {
             self.timing.reset();
             self.timing.enabled = debug;
             self.timing.temporal = temporal;
+            self.timing.preview_revision = revision;
         }
         let coalesce = temporal || v["coalesce"].as_bool().unwrap_or(false);
         if let Some(final_target) = final_id.and_then(|id| self.targets.get(&id)) {

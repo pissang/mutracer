@@ -14,10 +14,3 @@ export function guideOutputBytes(planeBytes: number, viewport: boolean) {
   const normal = planeBytes * (viewport ? 1 + viewportRecordVectors : 1);
   return {normal, albedo: normal + (viewport ? planeBytes : 0)};
 }
-
-// The viewport projects history directly. Its otherwise unused previous-center
-// binding reads the same two-vector records, without a copy or a new binding.
-export function guideRecordBinding(buffer: GPUBuffer, pixels: number): GPUBufferBinding {
-  const offset = pixels * 16;
-  return {buffer, offset, size: offset * viewportRecordVectors};
-}

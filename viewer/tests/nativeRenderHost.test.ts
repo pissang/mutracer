@@ -54,6 +54,40 @@ describe('native Engine boundary', () => {
         viewerState.settings.denoise = true;
         expect(preview.configuration()).toMatchObject({denoiser: {type: 'temporal'}, handoffSamples: 4});
     });
+    it('adapts native temporal reconstruction from matching presentations and ignores stale feedback', () => {
+        const {host} = setup();
+        viewerState.settings.denoise = true;
+        const preview = new NativeRender(host, {adaptiveResolution: {targetFrameMs: 40, minScale: 1 / 3}});
+        host.previewId = preview.id;
+        const initial = preview.configuration();
+        expect(initial.settings.adaptiveResolution).toBe(false);
+        const revision = () => (preview.configuration().denoiser as {previewRevision: string}).previewRevision;
+        const first = revision();
+        const send = (previewRevision: string, intervalMs: number, count: number) => {
+            for (let i = 0; i < count; i++) window.mutracerNativeReceive?.({
+                event: 'frame', value: {source: 'temporal', intervalMs, previewRevision}
+            });
+        };
+        send(first, 39, 30);
+        send(first, 800, 1);
+        send(first, 39, 30);
+        expect(revision()).toBe(first);
+        send(first, 120, 35);
+        const lower = preview.configuration();
+        expect(lower.settings.resolutionScale).toBeLessThan(Number(initial.settings.resolutionScale));
+        expect(lower.denoiser).toMatchObject({type: 'temporal', upscale: expect.any(Number)});
+        const second = revision();
+        expect(second).not.toBe(first);
+        send(first, 120, 40);
+        expect(revision()).toBe(second);
+        preview.adaptiveResolution = {targetFrameMs: 100, minScale: 1 / 3};
+        const retargeted = revision();
+        expect(retargeted).not.toBe(second);
+        send(retargeted, 20, 40);
+        expect(preview.configuration().settings.resolutionScale).toBeGreaterThan(Number(lower.settings.resolutionScale));
+        viewerState.settings.denoise = false;
+        expect(preview.configuration().settings.adaptiveResolution).toEqual(preview.adaptiveResolution);
+    });
     it('forwards the updated preview frame budget with adaptive resolution to the native render', async () => {
         const {host, commands} = setup();
         const preview = new NativeRender(host, {timeBudgetMs: 100, adaptiveResolution: {targetFrameMs: 100, minScale: 1 / 3}});

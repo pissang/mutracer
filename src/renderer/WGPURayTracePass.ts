@@ -2,8 +2,8 @@ import {getWebGPUErrorMessage, joinWebGPUErrors, isWebGPUPipelineSpecializationF
   deviceCompileProfile, shaderCompilationNow, traceDiagnostics, requestTracePipelines} from './traceCompilation.js';
 export {getWebGPUErrorMessage, isWebGPUPipelineSpecializationFailure} from './traceCompilation.js';
 import {samplingPatternCode} from './sampling.js';
-import {guideOutputBytes, guideRecordBinding, viewportGuideRule} from './guideLayout.js';
-import {GuideTiles, guideBytes, canStoreGuides} from './guideTiles.js';
+import {guideOutputBytes, viewportGuideRule} from './guideLayout.js';
+import {GuideTiles, guideBytes, canStoreGuides, guideRecordBinding} from './guideTiles.js';
 import {tileDispatch, type AdaptiveTargets} from './activeTiles.js';
 import {LightHitTree} from './lightHitTree.js';
 import {jitteredProjection, PREVIEW_JITTER_BIT, type PreviewJitter} from './previewJitter.js';

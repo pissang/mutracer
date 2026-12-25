@@ -270,7 +270,13 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
             target.set_oidn3_temporal_cut(
                 Some(api::Oidn3TemporalOptions {
                     weights: None,
-                    upscale: api::Oidn3Upscale::Display,
+                    upscale: match v["upscale"].as_f64() {
+                        Some(scale) => {
+                            ensure!((1.0..=3.0).contains(&scale), "Invalid OIDN preview upscale");
+                            api::Oidn3Upscale::Scale(scale as f32)
+                        }
+                        None => api::Oidn3Upscale::Display,
+                    },
                 }),
                 api::DenoiseSchedule::EverySample,
                 v["cut"].as_u64().unwrap_or(0),

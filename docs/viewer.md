@@ -99,12 +99,12 @@ inertia and the in-flight preview frame finish before final accumulation starts.
 Scene edits need 150 ms without changes. Opaque SDR views briefly fade into the
 final image when reduced motion is off. Previews include ground shadows when enabled.
 
-The Native Viewer uses the same preview frame budget and bundled OIDN 3 Temporal
-weights for full-frame pinhole views, reconstructing to the viewport within a
-1–3× scale.
-It also uses the same preview bounces and handoff controls. Active
-DLSS Ray Reconstruction takes precedence when denoising is enabled. Disabling
-Denoise uses raw preview samples on both backends.
+The Native Viewer uses bundled OIDN 3 Temporal weights for full-frame pinhole
+views. It adjusts tracing and reconstruction resolutions to the same frame
+budget using the time between displayed previews. Reconstruction ranges from
+1× to 3× and can fall below viewport resolution. The same preview bounces and
+handoff controls apply. Active DLSS Ray Reconstruction takes precedence when
+denoising is enabled. Disabling Denoise uses raw previews on both backends.
 
 ## MaterialX
 
