@@ -880,6 +880,7 @@ pub(super) struct Denoise {
     custom: super::custom_denoise::Filter,
     pub(super) custom_aovs: u32,
     custom_mode: super::DenoiseInputMode,
+    reproject_edits: bool,
     pub(super) interactive: Option<interactive_preview::Preview>,
     cancel: CancelToken,
     /// Kept across `set_denoiser` calls with the same library and backend.
@@ -2220,6 +2221,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             input.temporal = Some(
                 temporal
                     .produce(super::temporal::Request {
+                        reproject_edits: render.denoise.reproject_edits,
                         context: render.context,
                         size,
                         camera: &render.aov_camera,
@@ -2843,22 +2845,7 @@ impl Render {
         oidn3: Option<(super::Oidn3TemporalOptions, u64)>,
     ) -> Result<()> {
         let filter = super::custom_denoise::Filter(filter);
-        let (requested_aovs, input_mode) =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (
-                    filter.0.as_ref().map_or(0, |f| f.aovs()),
-                    filter
-                        .0
-                        .as_ref()
-                        .map_or(super::DenoiseInputMode::Cpu, |f| f.input_mode()),
-                )
-            }))
-            .map_err(|_| {
-                error(
-                    Status::InvalidArgument,
-                    "Custom denoiser input declaration panicked",
-                )
-            })?;
+        let (requested_aovs, input_mode, reproject_edits) = filter.requirements()?;
         if requested_aovs & !127 != 0 {
             return Err(error(Status::InvalidArgument, "Unknown custom AOV mask"));
         }
@@ -2886,6 +2873,7 @@ impl Render {
                 custom: filter,
                 custom_aovs: requested_aovs,
                 custom_mode: input_mode,
+                reproject_edits,
                 ..Default::default()
             };
             Ok(())

@@ -78,8 +78,13 @@ render.set_oidn3_temporal(Some(Oidn3TemporalOptions {
 The C equivalent is `mt_render_set_oidn3_temporal`, or select
 `MT_DENOISE_OIDN3_TEMPORAL` with `mt_render_set_denoiser` for 1×.
 Read or present the reconstructed frame through the existing Display and
-Denoised image calls. Use `Render::reset_temporal_history` or
-`mt_render_reset_temporal_history` before a cut.
+Denoised image calls.
+
+OIDN 3 keeps history across scene and camera edits, including visibility,
+topology and field-of-view changes. Sudden changes can leave faint outlines
+or delay brightness changes. Call `Render::reset_temporal_history` or
+`mt_render_reset_temporal_history` before a hard cut, including when switching
+scenes on the same render.
 
 The native temporal guide producer currently requires a full-frame pinhole
 camera and traces an independent one-sample frame. Its primary-surface

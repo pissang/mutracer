@@ -1,6 +1,7 @@
 import type Engine from '../Engine.js';
 import type Render from '../Render.js';
 import {VIEWPORT_AOVS} from '../renderer/aov.js';
+import {hasTemporalFrameGap} from './schedule.js';
 import {invalidateTemporalHistory, type PreviousTemporalFrame} from './invalidation.js';
 import {GUIDE_GROUP_SIZE, interactiveGuides, oidnJitter, VIEWPORT_IMAGES, type Jitter} from './interactiveGuides.js';
 import {interactiveResolution, sameExtent, type InteractiveResolution} from './interactiveResolution.js';
@@ -26,7 +27,7 @@ export class RealtimeTemporalDenoiser {
   private detailHistory?: GPUBuffer;
   private buffers: GPUBuffer[] = [];
   private prepared?: InteractiveResolution;
-  private previous?: {jitter: Jitter; frame: PreviousTemporalFrame; detailFrames: number};
+  private previous?: {jitter: Jitter; frameSequence: number; custom?: PreviousTemporalFrame; detailFrames: number};
   private frame?: InteractiveTemporalFrame;
   private index = 0;
   private busy = false;
@@ -75,10 +76,7 @@ export class RealtimeTemporalDenoiser {
       if (!metadata.camera || !render.converged) throw new Error('Temporal denoise requires a completed Render.converge() call.');
       const {resolution, detailPipeline} = await this.ensurePrepared(render, options, signal, metadata.samples);
       const device = this.engine.device!, output = this.output!;
-      const {cut, next} = invalidateTemporalHistory(this.previous?.frame, {...metadata, jittered: !!metadata.jitter,
-        emissions: this.options.historyInvalidation === 'auto' ? this.engine._temporalEmissions : undefined},
-        {mode: 'viewport', historyInvalidation: this.options.historyInvalidation});
-      if (cut) this.clearHistory();
+      const custom = this.advanceHistory(metadata);
       const {jitter, correction} = oidnJitter(metadata.jitter ?? [0, 0], this.previous?.jitter);
       const [diffuseAlbedo, specularAlbedo, normal, roughness, depth, motion, params] = this.buffers;
       const pipeline = this.pipeline!, coveredColor = this.coveredColor!;
@@ -122,7 +120,7 @@ export class RealtimeTemporalDenoiser {
       if (this.engine.device !== device || !render._temporalMetadata.camera || render._temporalMetadata.frameSequence !== metadata.frameSequence) {
         throw new Error('Temporal render or device changed during denoising.');
       }
-      this.previous = {jitter, frame: next, detailFrames: detailPipeline ? historyFrames + 1 : 0};
+      this.previous = {jitter, frameSequence: metadata.frameSequence, custom, detailFrames: detailPipeline ? historyFrames + 1 : 0};
       return this.frame = new InteractiveTemporalFrame(render, detailPipeline ? coveredColor : output, metadata.frameSequence, this.index++, resolution.frame);
     } catch (error) {
       try { this.clearHistory(); } finally { if (!this.prepared) this.discardPreparation(); }
@@ -141,6 +139,21 @@ export class RealtimeTemporalDenoiser {
     this.lifetime.abort(new Error('Temporal denoiser is disposed.'));
     this.invalidateFrame();
     if (!this.busy) this.release();
+  }
+
+  private advanceHistory(metadata: Render['_temporalMetadata']) {
+    if (this.options.type === 'oidn') {
+      // Motion points to the previous rendered frame. Scene edits and changes
+      // in sampling jitter are handled by OIDN's per-pixel reprojection.
+      if (this.previous && hasTemporalFrameGap(this.previous.frameSequence, metadata.frameSequence)) this.clearHistory();
+      return;
+    }
+    const {historyInvalidation} = this.options;
+    const {cut, next} = invalidateTemporalHistory(this.previous?.custom, {...metadata, jittered: !!metadata.jitter,
+      emissions: historyInvalidation === 'auto' ? this.engine._temporalEmissions : undefined},
+      {mode: 'custom', historyInvalidation});
+    if (cut) this.clearHistory();
+    return next;
   }
 
   private async ensurePrepared(render: Render, options: TemporalFrameOptions, signal: AbortSignal, samples = render.maxSamples) {

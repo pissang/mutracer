@@ -97,6 +97,12 @@ pub trait CustomDenoiser: Send + Sync + 'static {
     fn input_mode(&self) -> super::DenoiseInputMode {
         super::DenoiseInputMode::Cpu
     }
+    /// TemporalGpu only. Return true to handle projection and topology changes
+    /// using per-pixel motion validity. Default false resets the whole history
+    /// on these changes. Read once during registration, alongside input_mode().
+    fn handles_temporal_edits(&self) -> bool {
+        false
+    }
     /// Default false. True additionally uploads CPU inputs as GPU storage buffers
     /// on the worker. This is a readback+upload path, with extra memory/copy cost.
     /// Applies only to Cpu mode; ResidentGpu already supplies GPU snapshots.
@@ -126,6 +132,26 @@ pub(super) fn validate(pixels: Vec<f32>, size: [u32; 2]) -> std::result::Result<
 // final API-owned reference off-thread too, including failed registration.
 #[derive(Default)]
 pub(super) struct Filter(pub Option<std::sync::Arc<dyn CustomDenoiser>>);
+impl Filter {
+    pub(super) fn requirements(&self) -> super::Result<(u32, super::DenoiseInputMode, bool)> {
+        let Some(filter) = self.0.as_ref() else {
+            return Ok(Default::default());
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mode = filter.input_mode();
+            let edits =
+                mode == super::DenoiseInputMode::TemporalGpu && filter.handles_temporal_edits();
+            (filter.aovs(), mode, edits)
+        }))
+        .map_err(|_| {
+            super::error(
+                super::Status::InvalidArgument,
+                "Custom denoiser input declaration panicked",
+            )
+        })
+    }
+}
+
 impl Drop for Filter {
     fn drop(&mut self) {
         if let Some(filter) = self.0.take() {

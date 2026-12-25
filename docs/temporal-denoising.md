@@ -112,8 +112,17 @@ tracing resolution. Display export applies current exposure and display settings
 | Option | Default | Effect |
 | --- | --- | --- |
 | `model` | Required | OIDN Temporal model on the rendering device, or a device-to-model loader. |
-| `historyInvalidation` | `'auto'` | Scene and lighting changes, frame gaps and jitter changes cut history. `'manual'` uses frame gaps, jitter changes and explicit resets. |
 | `upscale` on `denoiseFrames()`, `prepare()` and `denoise()` | `1` | A scale from 1 to 3, including fractional scales, or exact `{width, height}` within that range per axis. |
+
+OIDN 3 keeps history across consecutive frames, even when you replace
+`engine.scene`, add or hide meshes, change lighting or animate the camera.
+Omit `historyInvalidation` for OIDN 3. Both `'auto'` and `'manual'` have the
+same effect. In a manual loop, denoise each converged frame once. Skipping
+or repeating a rendered frame starts a new history.
+
+Abrupt changes can leave faint outlines or delay brightness changes. Call
+`temporal.reset()` before a hard cut, including when switching to a different
+scene within one sequence.
 
 MuTracer owns and disposes the model returned by a loader. When supplied a loaded
 model, it creates and owns an independent history instance; the original model
@@ -143,10 +152,13 @@ to preserve their first-hit values.
 ## Custom temporal filter
 
 Pass a caller-owned `CustomTemporalFilter` as
-`new TemporalDenoiser(engine, {type: 'custom', denoiser: filter})`. Custom uses
-the same sequence and manual preview methods, `historyInvalidation` and `upscale`
-options as OIDN. Implement the filter's `denoise(inputs, context)` and `reset()`
-methods, and optionally `prepare(context)`.
+`new TemporalDenoiser(engine, {type: 'custom', denoiser: filter})`.
+Implement `denoise(inputs, context)` and `reset()`, and optionally `prepare(context)`.
+Custom filters use the same sequence, preview and upscaling methods as OIDN.
+The default `historyInvalidation: 'auto'` resets custom filters on scene
+replacement, changes to mesh membership, visibility, volumes, background or
+lights, and abrupt mesh emission changes. Use `'manual'` to mark those cuts
+yourself. Both modes reset on frame gaps and jitter mode changes.
 
 - Inputs are a top-first GPU texture with scene-linear RGB and coverage alpha,
   plus packed float32 GPU buffers for diffuse and specular reflectance, normals,

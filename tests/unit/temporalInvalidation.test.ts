@@ -8,19 +8,19 @@ const lit = new Map<number, ColorRGB>([[1, [1, 1, 1]]]);
 const dark = new Map<number, ColorRGB>([[1, [0, 0, 0]]]);
 const frame = (overrides: Partial<TemporalFrameMetadata> = {}): TemporalFrameMetadata => ({frameSequence: 1, scene,
   sceneRevision: 3, lightingRevision: 5, sampleSequenceOffset: 0, jittered: false, ...overrides});
-const interactive: TemporalInvalidationConfig = {mode: 'viewport', historyInvalidation: 'auto'};
+const custom: TemporalInvalidationConfig = {mode: 'custom', historyInvalidation: 'auto'};
 const offline: TemporalInvalidationConfig = {mode: 'offline', historyInvalidation: 'auto'};
-const manual: TemporalInvalidationConfig = {mode: 'viewport', historyInvalidation: 'manual'};
+const manual: TemporalInvalidationConfig = {mode: 'custom', historyInvalidation: 'manual'};
 
 /** Pushes `first`, then returns the decision for the next frame. */
-function second(next: Partial<TemporalFrameMetadata>, config = interactive, first: Partial<TemporalFrameMetadata> = {}) {
+function second(next: Partial<TemporalFrameMetadata>, config: TemporalInvalidationConfig = custom, first: Partial<TemporalFrameMetadata> = {}) {
   const previous = invalidateTemporalHistory(undefined, frame(first), config).next;
   return invalidateTemporalHistory(previous, frame({frameSequence: 2, sampleSequenceOffset: 1, ...next}), config);
 }
 
 describe('temporal history invalidation', () => {
   it('continues history across consecutive unchanged frames', () => {
-    expect(invalidateTemporalHistory(undefined, frame({frameSequence: 7}), interactive).cut).toBe(false);
+    expect(invalidateTemporalHistory(undefined, frame({frameSequence: 7}), custom).cut).toBe(false);
     expect(second({}).cut).toBe(false);
   });
 
@@ -29,18 +29,18 @@ describe('temporal history invalidation', () => {
     ['a scene revision', {sceneRevision: 4}],
     ['a skipped frame', {frameSequence: 3}],
     ['a lighting revision', {lightingRevision: 6}],
-  ])('cuts interactive history on %s', (_, change) => {
+  ])('cuts custom filter history on %s', (_, change) => {
     expect(second(change).cut).toBe(true);
   });
 
-  it('cuts interactive history on an emission step and ignores small emission edits', () => {
-    expect(second({emissions: dark}, interactive, {emissions: lit}).cut).toBe(true);
-    expect(second({emissions: new Map<number, ColorRGB>([[1, [.9, 1, 1]]])}, interactive, {emissions: lit}).cut).toBe(false);
+  it('cuts custom filter history on an emission step and ignores small emission edits', () => {
+    expect(second({emissions: dark}, custom, {emissions: lit}).cut).toBe(true);
+    expect(second({emissions: new Map<number, ColorRGB>([[1, [.9, 1, 1]]])}, custom, {emissions: lit}).cut).toBe(false);
   });
 
-  it.each([interactive, manual, offline])('handles jitter changes in $mode with $historyInvalidation invalidation', config => {
-    expect(second({jittered: true}, config).cut).toBe(config.mode === 'viewport');
-    expect(second({jittered: false}, config, {jittered: true}).cut).toBe(config.mode === 'viewport');
+  it.each([custom, manual, offline])('handles jitter changes in $mode with $historyInvalidation invalidation', config => {
+    expect(second({jittered: true}, config).cut).toBe(config.mode !== 'offline');
+    expect(second({jittered: false}, config, {jittered: true}).cut).toBe(config.mode !== 'offline');
     expect(second({jittered: true}, config, {jittered: true}).cut).toBe(false);
   });
 

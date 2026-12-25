@@ -46,6 +46,7 @@ impl TemporalFrame {
     }
 }
 pub(crate) struct Request<'a> {
+    pub reproject_edits: bool,
     pub context: u64,
     pub size: [u32; 2],
     pub camera: &'a [u8],
@@ -94,6 +95,7 @@ impl State {
     }
     pub fn produce(&mut self, request: Request<'_>) -> crate::Result<TemporalFrame> {
         self.history.resize(request.size);
+        self.history.reproject_edits = request.reproject_edits;
         let (snapshot, retained) = crate::context::temporal_query(request.context)?;
         let packet = retained.target_with_reflections(
             request.settings,
@@ -186,7 +188,10 @@ impl State {
                 Default::default(),
             )?
             .into_full_words()?;
-        if let Some(previous) = self.history.previous_snapshot() {
+        // Reprojection already excludes objects whose topology no longer matches.
+        if !request.reproject_edits
+            && let Some(previous) = self.history.previous_snapshot()
+        {
             let old = &previous.geometry.aov_words;
             let mut topology = std::collections::HashMap::new();
             if old.len() >= 52 {

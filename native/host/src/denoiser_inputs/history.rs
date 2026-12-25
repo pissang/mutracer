@@ -59,6 +59,8 @@ pub(crate) struct FrameHistory<R> {
     pending: Option<Arc<InputFrame<R>>>,
     previous: Option<Arc<Snapshot<R>>>,
     reset_reasons: Vec<ResetReason>,
+    /// The filter accepts valid reprojections across lens and local geometry edits.
+    pub reproject_edits: bool,
     lost: bool,
 }
 impl<R> FrameHistory<R> {
@@ -72,8 +74,16 @@ impl<R> FrameHistory<R> {
             pending: None,
             previous: None,
             reset_reasons: vec![ResetReason::FirstFrame],
+            reproject_edits: false,
             lost: false,
         }
+    }
+    pub fn projection_compatible(
+        &self,
+        previous: &CameraSnapshot,
+        current: &CameraSnapshot,
+    ) -> bool {
+        self.reproject_edits || previous.same_projection(current)
     }
     pub fn prepare(
         &mut self,
@@ -98,7 +108,7 @@ impl<R> FrameHistory<R> {
         if self
             .previous
             .as_ref()
-            .is_some_and(|p| !p.metadata.camera.same_projection(&metadata.camera))
+            .is_some_and(|p| !self.projection_compatible(&p.metadata.camera, &metadata.camera))
         {
             self.invalidate(ResetReason::ProjectionChanged);
         }

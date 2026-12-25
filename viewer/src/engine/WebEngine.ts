@@ -1036,10 +1036,10 @@ export class WebEngine implements ViewerEngine {
     const sketchControls = this.model?.sketch?.controls;
     if (sketchControls?.camera && changed('cameraIndex') && s.cameraIndex >= 0 && s.cameraIndex !== sketchControls.view)
       sketchControls.set(sketchControls.camera, s.cameraIndex);
-    if (prev && changed('cameraIndex')) {
-      if (s.cameraIndex >= 0) this.resetNavigationInput();
-      // Free navigation takes over the authored pose without jumping to another view.
-      if (s.cameraIndex >= 0 || this.host.isNative) this.cutTemporalPreview();
+    // Free navigation takes over the authored pose without jumping to another view.
+    if (prev && changed('cameraIndex') && s.cameraIndex >= 0) {
+      this.resetNavigationInput();
+      this.cutTemporalPreview();
     }
     if (changed('cameraIndex') || changed('outputAspect')) this.needsResize = true;
     // A focus distance set elsewhere (the slider, fitting) ends a running pull.

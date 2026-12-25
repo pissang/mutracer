@@ -97,9 +97,7 @@ export class TemporalPreview {
       return;
     }
     if (!this.temporal) {
-      // The viewer signals scene and camera cuts explicitly. Keep OIDN history
-      // through edits, including each step of a light or mesh emission fade.
-      this.temporal = new TemporalDenoiser(this.engine, {type: 'oidn', historyInvalidation: 'manual', model: async device => {
+      this.temporal = new TemporalDenoiser(this.engine, {type: 'oidn', model: async device => {
         const {loadTemporalDenoiser} = await import('./oidn3Runtime');
         return loadTemporalDenoiser(WEIGHTS, {device, priority: 'throughput'});
       }});

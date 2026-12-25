@@ -80,15 +80,16 @@ upscaled to the viewport and can lose fine detail. Brief slowdowns usually leave
 a settled preview unchanged. Frames can exceed the budget while the viewer
 adjusts or when lowering resolution saves too little time.
 
-The WebGPU preview keeps history through lighting, material and sampling edits.
-Fine details stay more stable, but sudden brightness changes can take several
-frames to catch up. Loading another scene, cutting to another camera or
-changing the tracing or output resolution starts fresh.
+On WebGPU and Native, OIDN 3 keeps preview history when you edit lights or
+materials, show or hide objects, zoom or take over a scene camera with orbit
+controls. Sudden changes can leave brief outlines or take several frames to
+reach the new brightness. Loading another model, switching cameras or changing
+the tracing or output resolution starts fresh.
 
-OIDN 3 downloads about 1.8 MB of weights on first use. The regular preview
-takes over while weights load or if OIDN 3 cannot run, for example when GPU
-memory is insufficient. Final renders and image exports use their own resolution
-and denoiser settings.
+On WebGPU, OIDN 3 downloads about 1.8 MB of weights on first use. The regular
+preview takes over while weights load or if OIDN 3 cannot run, for example
+when GPU memory is insufficient. Final renders and image exports use their
+own resolution and denoiser settings.
 
 After motion stops, WebGPU holds the last temporal image while the final render
 accumulates. Set **Render → Viewport → Final handoff samples** to choose how

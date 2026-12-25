@@ -287,7 +287,7 @@ impl FrameProducer {
         );
         let stable = !geometry.aov_words.is_empty();
         let previous = history.previous_snapshot().filter(|previous| {
-            previous.metadata.camera.same_projection(&metadata.camera)
+            history.projection_compatible(&previous.metadata.camera, &metadata.camera)
                 && previous.metadata.input_extent == size
                 && (stable
                     || (previous.metadata.scene_revision == metadata.scene_revision

@@ -1,4 +1,8 @@
 import {afterEach, expect, it, vi} from 'vitest';
+import AmbientLight from '../../src/scene/AmbientLight';
+import Mesh from '../../src/scene/Mesh';
+import OpenPBRMaterial from '../../src/scene/OpenPBRMaterial';
+import {createPlaneGeometry} from '../../src/util/commonGeometry';
 import Render from '../../src/Render';
 import {TemporalDenoiser, type OIDNTemporalModel} from '../../src/temporal';
 import {renderFixture} from '../helpers/renderPipeline';
@@ -75,6 +79,81 @@ it('warms and reuses an independent OIDN model instance, preserves exact output 
   } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
   expect(model.dispose).toHaveBeenCalledOnce();
   expect(source.dispose).not.toHaveBeenCalled();
+});
+
+it('keeps OIDN history across scene replacement and sample changes until a rendered frame is skipped', async () => {
+  const {engine, model} = fixture();
+  const light = new AmbientLight();
+  engine.scene = {meshes: [], lights: [light]};
+  const render = new Render(engine, {width: 32, height: 16, maxSamples: 1});
+  const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: async () => model});
+  temporal.attach(render);
+  let offset = 0;
+  async function step() {
+    engine.update();
+    await render.converge({samples: render.maxSamples, sampleSequenceOffset: offset++});
+    await temporal.denoise(render);
+  }
+  try {
+    await step();
+    light.intensity = .9;
+    await step();
+    light.intensity = 0;
+    await step();
+    expect(model.reset).not.toHaveBeenCalled();
+    engine.scene = {meshes: [], lights: [light]};
+    await step();
+    render.maxSamples = 16;
+    await step();
+    render.maxSamples = 1;
+    await step();
+    expect(model.reset).not.toHaveBeenCalled();
+    await render.converge({samples: 1, sampleSequenceOffset: offset++});
+    await step();
+    expect(model.reset).toHaveBeenCalledOnce();
+    expect(model.prepareForImage).toHaveBeenCalledOnce();
+  } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
+});
+
+it.each([
+  {type: 'oidn', historyInvalidation: undefined, cuts: [8]},
+  {type: 'oidn', historyInvalidation: 'auto', cuts: [8]},
+  {type: 'oidn', historyInvalidation: 'manual', cuts: [8]},
+  {type: 'custom', historyInvalidation: 'auto', cuts: [1, 2, 3, 4, 5, 6, 7, 8]},
+  {type: 'custom', historyInvalidation: 'manual', cuts: [8]},
+] as const)('cuts $type animation history at the expected frames with $historyInvalidation', async policy => {
+  const {engine, model} = fixture();
+  const light = new AmbientLight();
+  const material = new OpenPBRMaterial({emissionColor: [1, 1, 1], emissionLuminance: 1});
+  const mesh = new Mesh(createPlaneGeometry(), material);
+  engine.scene = {meshes: [mesh], lights: [light]};
+  const render = new Render(engine, {width: 32, height: 16, maxSamples: 4});
+  const temporal = policy.type === 'oidn'
+    ? new TemporalDenoiser(engine, {type: 'oidn', model: () => model, historyInvalidation: policy.historyInvalidation})
+    : new TemporalDenoiser(engine, {type: 'custom', denoiser: model, historyInvalidation: policy.historyInvalidation});
+  const cuts: number[] = [];
+  try {
+    for await (const frame of temporal.denoiseFrames(render, {
+      frameCount: 10,
+      async renderFrame(i) {
+        model.reset.mockClear(); // Exclude attachment and count only cuts within the sequence.
+        if (i === 1) light.intensity = .95;
+        if (i === 2) material.emissionLuminance = 0;
+        if (i === 3) mesh.visible = false;
+        if (i === 4) engine.scene = {...engine.scene!};
+        if (i === 5) engine.scene!.meshes.push(new Mesh(mesh.geometry, material));
+        if (i === 6) engine.scene!.meshes.reverse();
+        if (i === 7) engine.scene!.background = [.2, .2, .2, 1];
+        if (i === 8) temporal.reset();
+        engine.update();
+        await render.converge({samples: 4, sampleSequenceOffset: i * 4});
+      }
+    })) {
+      if (model.reset.mock.calls.length) cuts.push(frame.index);
+    }
+    expect(cuts).toEqual(policy.cuts);
+    expect(model.denoise).toHaveBeenCalledTimes(10);
+  } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
 });
 
 it('reuses material history across resets and releases it when switching to one sample or upscaling', async () => {
@@ -157,6 +236,7 @@ it('rejects incompatible options, wrong modes, missing attachment and a differen
   const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: {...model, getDevice: () => ({} as GPUDevice)}});
   try {
     expect(() => new TemporalDenoiser(engine, {type: 'oidn'} as never)).toThrow(/model or loader/);
+    expect(() => new TemporalDenoiser(engine, {type: 'oidn', model, historyInvalidation: 'unknown'} as never)).toThrow(/historyInvalidation/);
     for (const field of ['strength', 'denoiser', 'taa', 'modelSpec', 'historyRadius', 'memoryBudget']) {
       expect(() => new TemporalDenoiser(engine, {type: 'oidn', model, [field]: 1} as never)).toThrow(/Unknown oidn/);
     }

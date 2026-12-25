@@ -173,6 +173,27 @@ fn projection_parameters_reset_history_but_camera_motion_does_not() {
     assert!(third.key().generation > second.key().generation);
 }
 
+#[test]
+fn reprojecting_consumer_keeps_lens_edits_but_honors_explicit_cuts() {
+    let mut history = FrameHistory::new(DeviceKey::new(), [8, 8]);
+    history.reproject_edits = true;
+    let first = frame(&mut history, ());
+    accept(&mut history, &first);
+    let mut zoom = metadata();
+    zoom.camera.projection[0] = 2.;
+    zoom.camera.projection_inverse[0] = 0.5;
+    let next = history
+        .prepare(zoom, GeometrySnapshot::default(), ())
+        .unwrap();
+    assert_eq!(next.previous_frame_id(), Some(first.key().frame));
+    assert!(next.reset_reasons.is_empty());
+    accept(&mut history, &next);
+    history.invalidate(ResetReason::Explicit);
+    let cut = frame(&mut history, ());
+    assert_eq!(cut.previous_frame_id(), None);
+    assert_eq!(cut.reset_reasons, [ResetReason::Explicit]);
+}
+
 impl Drop for DropCount {
     fn drop(&mut self) {
         self.0.fetch_add(1, Ordering::SeqCst);

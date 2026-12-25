@@ -176,7 +176,9 @@ describe('imported camera choice', () => {
     expect(orbit.activeCamera().matrixWorld.determinant()).toBeGreaterThan(0);
   });
 
-  it.each((['perspective', 'orthographic'] as const).flatMap(projection => [false, true].map(reflected => ({projection, reflected}))))('continues orbiting a transformed scene camera: $projection, reflected=$reflected', async ({projection, reflected}) => {
+  it.each((['perspective', 'orthographic'] as const).flatMap(projection =>
+    [false, true].flatMap(reflected => [false, true].map(isNative => ({projection, reflected, isNative})))
+  ))('continues orbiting a transformed scene camera: $projection, reflected=$reflected, native=$isNative', async ({projection, reflected, isNative}) => {
     const viewer = engine();
     const data = model(0);
     const source = projection === 'perspective'
@@ -208,6 +210,7 @@ describe('imported camera choice', () => {
     orbit.controls = controls;
     Object.assign(viewer, { engine: { display: { canvas: { height: 1 } } }, final: {}, preview: {}, focusQueryVersion: 0 });
     viewer.applyModelCamera(source.uuid);
+    Object.assign(orbit.host, {isNative});
     const cut = vi.spyOn(orbit.host, 'cutTemporalPreview');
     // Exercise the real settings path that previously disabled scene-camera input.
     controls.enabled = false;

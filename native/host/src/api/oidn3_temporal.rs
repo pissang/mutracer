@@ -268,6 +268,9 @@ impl CustomDenoiser for Oidn3TemporalDenoiser {
     fn input_mode(&self) -> DenoiseInputMode {
         DenoiseInputMode::TemporalGpu
     }
+    fn handles_temporal_edits(&self) -> bool {
+        true
+    }
     fn denoise(&self, input: DenoiseInput, cancel: CancelToken) -> Result<DenoiseOutput, String> {
         self.filter(input, cancel).map_err(|e| format!("{e:#}"))
     }
@@ -327,32 +330,59 @@ mod tests {
                 transform: glam::Mat4::IDENTITY,
             })
             .unwrap();
+        let patch = scene
+            .add_geometry(Geometry::new(
+                vec![
+                    -0.5, -0.5, 0.7, 0.5, -0.5, 0.7, 0.5, 0.5, 0.7, -0.5, 0.5, 0.7,
+                ],
+                vec![0, 1, 2, 0, 2, 3],
+            ))
+            .unwrap();
+        let foreground = scene.add_mesh(Mesh::new(patch, material)).unwrap();
         engine.set_scene_object(&scene).unwrap();
         let mut camera = Camera::default();
         camera.world_matrix[14] = 4.;
         engine.set_camera(Some(camera)).unwrap();
         engine.display().set_size(64, 48).unwrap();
-        let render = Render::new(
-            &engine,
-            RenderSettings {
-                max_samples: 1,
-                ..RenderSettings::fixed(32, 24)
-            },
-        )
-        .unwrap();
-        render
-            .set_oidn3_temporal(
-                Some(Oidn3TemporalOptions {
-                    upscale: Oidn3Upscale::Size([64, 48]),
-                    ..Default::default()
-                }),
-                DenoiseSchedule::Converged,
+        let make_render = || {
+            let render = Render::new(
+                &engine,
+                RenderSettings {
+                    max_samples: 1,
+                    ..RenderSettings::fixed(32, 24)
+                },
             )
             .unwrap();
-        for i in 0..3 {
-            if i == 2 {
-                render.reset_temporal_history().unwrap();
+            render
+                .set_oidn3_temporal(
+                    Some(Oidn3TemporalOptions {
+                        upscale: Oidn3Upscale::Size([64, 48]),
+                        ..Default::default()
+                    }),
+                    DenoiseSchedule::Converged,
+                )
+                .unwrap();
+            render
+        };
+        // Trace the same sequence with a second model reset on every frame.
+        let render = make_render();
+        let control = make_render();
+        for i in 0..6 {
+            match i {
+                1 => scene.set_mesh_visible(foreground, false).unwrap(),
+                2 => scene.set_mesh_visible(foreground, true).unwrap(),
+                3 => {
+                    *scene.geometry_mut(patch).unwrap() = Geometry::new(
+                        vec![-0.5, -0.5, 0.7, 0.5, -0.5, 0.7, 0., 0.5, 0.7],
+                        vec![0, 1, 2],
+                    );
+                }
+                4 => camera.fov += 0.5,
+                5 => render.reset_temporal_history().unwrap(),
+                _ => {}
             }
+            engine.set_scene_object(&scene).unwrap();
+            control.reset_temporal_history().unwrap();
             camera.world_matrix[12] = i as f32 * 0.02;
             engine.set_camera(Some(camera)).unwrap();
             engine.update().unwrap();
@@ -363,6 +393,13 @@ mod tests {
             let raw = render.read_pixels(PixelKind::Hdr).unwrap();
             assert_eq!([raw.width, raw.height], [32, 24]);
             let reconstructed = render.read_pixels(PixelKind::Denoised).unwrap();
+            control.converge(ConvergeOptions::new(1)).unwrap();
+            let cold = control.read_pixels(PixelKind::Denoised).unwrap();
+            assert_eq!(
+                reconstructed.data == cold.data,
+                i == 0 || i == 5,
+                "frame {i}"
+            );
             assert_eq!([reconstructed.width, reconstructed.height], [64, 48]);
             assert!(reconstructed.data.iter().all(|v| v.is_finite()));
             assert!(

@@ -66,7 +66,10 @@ export interface OIDNTemporalDenoiserOptions {
   type: 'oidn';
   /** Existing model on the engine's device (MuTracer owns a separate instance), or a loader returning a model owned by MuTracer. Required. */
   model: OIDNTemporalModel | ((device: GPUDevice) => OIDNTemporalModel | Promise<OIDNTemporalModel>);
-  /** Automatic scene, lighting and frame-gap cuts, or explicit cuts and frame gaps only. Default 'auto'. */
+  /**
+   * @deprecated Omit this option for OIDN 3. The default and both values keep
+   * history across scene and camera edits. Call reset() before a cut.
+   */
   historyInvalidation?: 'auto' | 'manual';
   spatial?: never;
   denoiser?: never;
@@ -77,7 +80,11 @@ export interface CustomTemporalDenoiserOptions {
   type: 'custom';
   /** Custom filter instance. MuTracer calls reset at history boundaries; the caller owns its resources. Required. */
   denoiser: CustomTemporalFilter;
-  /** Automatic scene, lighting and frame-gap cuts, or explicit cuts and frame gaps only. Default 'auto'. */
+  /**
+   * Default 'auto' resets on scene replacement, mesh membership, visibility, volume,
+   * background and light changes, and abrupt mesh emission changes.
+   * 'manual' leaves these cuts to reset(). Both modes reset on frame gaps and jitter mode changes.
+   */
   historyInvalidation?: 'auto' | 'manual';
   model?: never;
   spatial?: never;
@@ -98,6 +105,7 @@ export function normalizeRealtimeOptions(options: RealtimeTemporalDenoiserOption
   }
   const historyInvalidation = options.historyInvalidation ?? 'auto';
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
+  if (options.type === 'oidn') return Object.freeze({type: options.type, model: options.model});
   return Object.freeze({...options, historyInvalidation});
 }
 
