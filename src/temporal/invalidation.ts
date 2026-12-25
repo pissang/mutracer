@@ -34,8 +34,6 @@ export interface PreviousTemporalFrame {
 export interface TemporalInvalidationConfig {
   readonly mode: 'offline' | 'viewport';
   readonly historyInvalidation: 'auto' | 'manual';
-  /** Cut history when the sample jitter turns on or off. */
-  readonly cutOnJitterChange?: boolean;
 }
 
 export interface TemporalInvalidation {
@@ -63,7 +61,7 @@ export function invalidateTemporalHistory(previous: PreviousTemporalFrame | unde
   const emissionStep = !!current.emissions && !!previous?.emissions && hasEmissionStep(previous.emissions, current.emissions);
   const emissionRevision = (previous?.emissionRevision ?? 0) + (offline && emissionStep ? 1 : 0);
   const cut = !!previous && (
-    (!!config.cutOnJitterChange && previous.jittered !== current.jittered) ||
+    (!offline && previous.jittered !== current.jittered) ||
     hasTemporalFrameGap(previous.frameSequence, current.frameSequence) ||
     (auto && (current.scene !== previous.scene || current.sceneRevision !== previous.sceneRevision ||
       (!offline && (previous.lightingRevision !== current.lightingRevision || emissionStep)))));

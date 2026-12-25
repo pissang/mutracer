@@ -1,6 +1,17 @@
+import {INSTANCE_VEC4_STRIDE} from '../bvhAccel.js';
+
 // The guide has already found the receiver. Compute its apparent position
 // in a tangent plane without intersecting the scene again.
 export const viewportProjection = /* wgsl */ `
+// A smooth sphere's interpolated normal can match its face normal at the
+// center of every triangle. Its reflection still rotates across the face.
+fn flatMirrorTriangle(si: ptr<function, SurfaceInteraction>) -> bool {
+  let offset = bitcast<i32>(instancesBuffer[(*si).instanceIndex * ${INSTANCE_VEC4_STRIDE}].y);
+  let indices = bitcast<vec3i>(bvhBuffer[(*si).triangleIndex].xyz) + vec3i(offset);
+  let n = vertexNormal(indices.x);
+  return all(n == vertexNormal(indices.y)) && all(n == vertexNormal(indices.z));
+}
+
 fn refractedImage(point: vec3f, normal: vec3f, receiver: vec3f, eta: f32, thickness: f32,
     eye: vec3f, forward: vec3f, vp: mat4x4f) -> vec4f {
   // Outside a parallel slab both segments share the incident slope.

@@ -5,8 +5,11 @@ import {invalidateTemporalHistory, type PreviousTemporalFrame} from './invalidat
 import {GUIDE_GROUP_SIZE, interactiveGuides, oidnJitter, VIEWPORT_IMAGES, type Jitter} from './interactiveGuides.js';
 import {interactiveResolution, sameExtent, type InteractiveResolution} from './interactiveResolution.js';
 import type {TemporalFrameOptions, OIDNTemporalModel, TemporalModelInputs} from './interactiveModel.js';
+import {historyDetail} from './historyDetail.js';
 import {InteractiveTemporalFrame} from './interactiveFrame.js';
-import {normalizeRealtimeOptions, type RealtimeTemporalDenoiserOptions} from './options.js';
+import {normalizeRealtimeOptions, type OIDNTemporalDenoiserOptions, type RealtimeTemporalDenoiserOptions} from './options.js';
+
+const GUIDE_PARAM_WORDS = 8;
 
 /** @internal Past-only GPU capture and reconstruction shared by OIDN and custom filters. */
 export class RealtimeTemporalDenoiser {
@@ -19,9 +22,11 @@ export class RealtimeTemporalDenoiser {
   private output?: GPUTexture;
   private coveredColor?: GPUTexture;
   private pipeline?: GPUComputePipeline;
+  private detailPipeline?: GPUComputePipeline;
+  private detailHistory?: GPUBuffer;
   private buffers: GPUBuffer[] = [];
   private prepared?: InteractiveResolution;
-  private previous?: {jitter: Jitter; frame: PreviousTemporalFrame};
+  private previous?: {jitter: Jitter; frame: PreviousTemporalFrame; detailFrames: number};
   private frame?: InteractiveTemporalFrame;
   private index = 0;
   private busy = false;
@@ -68,35 +73,30 @@ export class RealtimeTemporalDenoiser {
       this.invalidateFrame();
       const metadata = render._temporalMetadata;
       if (!metadata.camera || !render.converged) throw new Error('Temporal denoise requires a completed Render.converge() call.');
-      const resolution = await this.ensurePrepared(render, options, signal);
+      const {resolution, detailPipeline} = await this.ensurePrepared(render, options, signal, metadata.samples);
       const device = this.engine.device!, output = this.output!;
       const {cut, next} = invalidateTemporalHistory(this.previous?.frame, {...metadata, jittered: !!metadata.jitter,
         emissions: this.options.historyInvalidation === 'auto' ? this.engine._temporalEmissions : undefined},
-        {mode: 'viewport', historyInvalidation: this.options.historyInvalidation, cutOnJitterChange: true});
+        {mode: 'viewport', historyInvalidation: this.options.historyInvalidation});
       if (cut) this.clearHistory();
       const {jitter, correction} = oidnJitter(metadata.jitter ?? [0, 0], this.previous?.jitter);
       const [diffuseAlbedo, specularAlbedo, normal, roughness, depth, motion, params] = this.buffers;
       const pipeline = this.pipeline!, coveredColor = this.coveredColor!;
+      const historyFrames = this.previous?.detailFrames ?? 0;
+      const buffers = this.buffers.map(buffer => ({buffer}));
       await render._captureTemporal(async input => {
         if (!('records' in input)) throw new Error('Missing temporal guide records.');
         const {width, height, records, color, albedo} = input;
         if (!sameExtent(resolution.input, input)) throw new Error('Temporal render dimensions changed during capture.');
         const flatBackground = !!input.flatBackground;
         await checkedGPU(device, () => {
-          const words = new Uint32Array(6);
+          const words = new Uint32Array(GUIDE_PARAM_WORDS);
           words.set([width, height]);
           new Float32Array(words.buffer, 8).set(correction);
-          words[4] = Number(flatBackground);
+          words.set([Number(flatBackground), metadata.samples, historyFrames], 4);
           device.queue.writeBuffer(params, 0, words);
-          const bindings = [{buffer: records.center}, records.material,
-            ...[diffuseAlbedo, specularAlbedo, normal, roughness, depth, motion, params].map(buffer => ({buffer}))];
-          const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
-            ...bindings.map((resource, binding) => ({binding, resource})),
-            ...[color, albedo, coveredColor, input.normal].map((tex, index) => ({binding: bindings.length + index, resource: tex.createView()}))]});
-          const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
-          pass.setPipeline(pipeline); pass.setBindGroup(0, group);
-          pass.dispatchWorkgroups(Math.ceil(width / GUIDE_GROUP_SIZE), Math.ceil(height / GUIDE_GROUP_SIZE));
-          pass.end(); device.queue.submit([encoder.finish()]);
+          dispatch(device, pipeline, width, height, [{buffer: records.center}, records.material, ...buffers,
+            color.createView(), albedo.createView(), coveredColor.createView(), input.normal.createView()]);
         });
         this.assertAlive();
         signal.throwIfAborted();
@@ -106,14 +106,23 @@ export class RealtimeTemporalDenoiser {
           normal: guide(normal, 3), roughness: guide(roughness, 1), depth: guide(depth, 1), motion: guide(motion, 3)};
         if (this.options.type === 'oidn') await this.model!.denoise(images, {jitter, output, signal});
         else await this.options.denoiser.denoise(images, {device, inputSize: resolution.input, outputSize: resolution.output, jitter, output, signal});
+        // The model has consumed its input. Reuse the coverage texture for the final 1:1 image.
+        if (detailPipeline) {
+          this.detailHistory = await checkedGPU(device, () => {
+            const buffer = this.detailHistory ?? device.createBuffer({label: 'OIDN 3 material history',
+              size: width * height * 8, usage: GPUBufferUsage.STORAGE});
+            dispatch(device, detailPipeline, width, height, [output.createView(), coveredColor.createView(), ...buffers, {buffer}]);
+            return buffer;
+          });
+        }
       }, metadata.frameSequence, true);
       this.assertAlive();
       signal.throwIfAborted();
       if (this.engine.device !== device || !render._temporalMetadata.camera || render._temporalMetadata.frameSequence !== metadata.frameSequence) {
         throw new Error('Temporal render or device changed during denoising.');
       }
-      this.previous = {jitter, frame: next};
-      return this.frame = new InteractiveTemporalFrame(render, output, metadata.frameSequence, this.index++, resolution.frame);
+      this.previous = {jitter, frame: next, detailFrames: detailPipeline ? historyFrames + 1 : 0};
+      return this.frame = new InteractiveTemporalFrame(render, detailPipeline ? coveredColor : output, metadata.frameSequence, this.index++, resolution.frame);
     } catch (error) {
       try { this.clearHistory(); } finally { if (!this.prepared) this.discardPreparation(); }
       throw error;
@@ -133,7 +142,7 @@ export class RealtimeTemporalDenoiser {
     if (!this.busy) this.release();
   }
 
-  private async ensurePrepared(render: Render, options: TemporalFrameOptions, signal: AbortSignal) {
+  private async ensurePrepared(render: Render, options: TemporalFrameOptions, signal: AbortSignal, samples = render.maxSamples) {
     signal.throwIfAborted();
     await this.engine.init();
     this.assertAlive();
@@ -142,17 +151,26 @@ export class RealtimeTemporalDenoiser {
     if (this.device && this.device !== device) { this.clearHistory(); this.releaseModel(); }
     this.device = device;
     const resolution = interactiveResolution(render, options.upscale);
-    if (this.prepared && sameExtent(this.prepared.input, resolution.input) &&
-        sameExtent(this.prepared.output, resolution.output) && sameExtent(this.prepared.frame, resolution.frame)) return resolution;
+    const {input, output} = resolution;
+    const needsDetail = this.options.type === 'oidn' && samples > 1 && sameExtent(input, output);
+    if (needsDetail && !this.detailPipeline) {
+      this.detailPipeline = await device.createComputePipelineAsync({label: 'OIDN 3 material detail', layout: 'auto',
+        compute: {module: device.createShaderModule({code: historyDetail}), entryPoint: 'main'}});
+      this.assertAlive();
+      signal.throwIfAborted();
+    }
+    if (!needsDetail && this.detailHistory) this.releaseDetailHistory();
+    const detailPipeline = needsDetail ? this.detailPipeline : undefined;
+    if (this.prepared && sameExtent(this.prepared.input, input) && sameExtent(this.prepared.output, output) &&
+        sameExtent(this.prepared.frame, resolution.frame)) return {resolution, detailPipeline};
     this.invalidateFrame();
     if (this.previous) this.clearHistory();
     this.prepared = undefined;
-    if (this.options.type === 'oidn' && !this.model) await this.loadModel(device);
+    if (this.options.type === 'oidn' && !this.model) await this.loadModel(device, this.options.model);
     this.pipeline ??= await device.createComputePipelineAsync({label: 'MuTracer OIDN 3 guides', layout: 'auto',
       compute: {module: device.createShaderModule({code: interactiveGuides}), entryPoint: 'main'}});
     this.assertAlive();
     signal.throwIfAborted();
-    const {input, output} = resolution;
     await checkedGPU(device, () => {
       if (!sameExtent(this.coveredColor, input)) {
         this.releaseGuides();
@@ -160,9 +178,9 @@ export class RealtimeTemporalDenoiser {
           this.buffers.push(device.createBuffer({label: `OIDN 3 ${name}`, size: input.width * input.height * channels * 4,
             usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC}));
         }
-        this.buffers.push(device.createBuffer({size: 24, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST}));
+        this.buffers.push(device.createBuffer({size: GUIDE_PARAM_WORDS * Uint32Array.BYTES_PER_ELEMENT, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST}));
         this.coveredColor = device.createTexture({label: 'OIDN 3 color and coverage', size: input, format: 'rgba32float',
-          usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING});
+          usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC});
       }
       if (!sameExtent(this.output, output)) {
         this.output?.destroy();
@@ -177,12 +195,10 @@ export class RealtimeTemporalDenoiser {
     this.assertAlive();
     signal.throwIfAborted();
     this.prepared = resolution;
-    return resolution;
+    return {resolution, detailPipeline};
   }
 
-  private async loadModel(device: GPUDevice) {
-    if (this.options.type !== 'oidn') throw new Error('Expected an OIDN temporal model.');
-    const source = this.options.model;
+  private async loadModel(device: GPUDevice, source: OIDNTemporalDenoiserOptions['model']) {
     if (typeof source !== 'function' && source.getDevice() !== device) throw new Error('OIDN 3 model belongs to a different WebGPU device.');
     this.model = typeof source === 'function' ? await source(device) : source.createInstance();
     this.assertAlive();
@@ -223,20 +239,34 @@ export class RealtimeTemporalDenoiser {
     this.releaseGuides();
   }
   private releaseModel() {
-    this.discardPreparation(); this.pipeline = undefined; this.device = undefined;
+    this.discardPreparation(); this.pipeline = undefined; this.detailPipeline = undefined; this.device = undefined;
     this.model?.dispose(); this.model = undefined;
   }
   private release() { try { this.detach(); } finally { this.releaseModel(); } }
+  private releaseDetailHistory() {
+    this.detailHistory?.destroy(); this.detailHistory = undefined;
+    if (this.previous) this.previous.detailFrames = 0;
+  }
   private releaseGuides() {
+    this.releaseDetailHistory();
     this.coveredColor?.destroy(); this.coveredColor = undefined;
     for (const buffer of this.buffers) buffer.destroy();
     this.buffers = [];
   }
 }
 
-async function checkedGPU(device: GPUDevice, encode: () => void) {
+function dispatch(device: GPUDevice, pipeline: GPUComputePipeline, width: number, height: number, bindings: GPUBindingResource[]) {
+  const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0),
+    entries: bindings.map((resource, binding) => ({binding, resource}))});
+  const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
+  pass.setPipeline(pipeline); pass.setBindGroup(0, group);
+  pass.dispatchWorkgroups(Math.ceil(width / GUIDE_GROUP_SIZE), Math.ceil(height / GUIDE_GROUP_SIZE));
+  pass.end(); device.queue.submit([encoder.finish()]);
+}
+
+async function checkedGPU<T>(device: GPUDevice, encode: () => T) {
   device.pushErrorScope('out-of-memory'); device.pushErrorScope('validation');
-  try { encode(); }
+  try { return encode(); }
   finally {
     const errors = await Promise.all([device.popErrorScope(), device.popErrorScope()]);
     const error = errors.find(Boolean);

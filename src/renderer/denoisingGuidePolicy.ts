@@ -1,6 +1,8 @@
 export const GLASS_GUIDE_ALBEDO_THRESHOLD = 0.5;
 export const MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES = 0.98;
 export const MIN_METALNESS_FOR_GUIDES = 0.98;
+// Mixed materials can still have a dominant image for temporal reprojection.
+export const MIN_METALNESS_FOR_VIRTUAL_IMAGE = 0.95;
 export const LEGACY_MIRROR_GUIDE_ROUGHNESS = 0.02;
 export const SPECULAR_GUIDE_ROUGHNESS_RANGE = [0.08, 0.20] as const;
 export const OPAQUE_GUIDE_DIFFUSE_ALPHA = 0.15;

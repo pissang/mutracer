@@ -13,8 +13,8 @@ export function temporalLatency(options: TemporalScheduleOptions) {
   return options.historyRadius.max + options.postRadius + radius + lookahead;
 }
 
-export function hasTemporalFrameGap(previous: number | undefined, current: number) {
-  return previous !== undefined && current !== previous + 1;
+export function hasTemporalFrameGap(previous: number, current: number) {
+  return current !== previous + 1;
 }
 
 export function isTemporalCameraCut(surfacePixels: number, acceptedPixels: number) {

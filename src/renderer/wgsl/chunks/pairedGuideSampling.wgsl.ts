@@ -1,4 +1,3 @@
-import {LEGACY_MIRROR_GUIDE_ROUGHNESS} from '../../denoisingGuidePolicy.js';
 import {nullBoundaryCosine, nullBoundaryTest} from './openPbrLobes.wgsl.js';
 import {guideSurfaceWgsl} from './sampleMaterial.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
@@ -23,22 +22,6 @@ fn guidePairProbabilities(bsdf: OpenPbrPreparedBsdf) -> vec2f {
 
 fn guideSpecularDielectricOnly(probabilities: vec2f) -> bool {
   return abs(probabilities.x + probabilities.y - 1.0) <= 1e-6;
-}
-
-fn parallelGuideNormals(a: vec3f, b: vec3f) -> bool {
-  return abs(dot(a, b)) >= 0.999;
-}
-
-fn sharpGuideDielectric(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
-  return isClearGuideDielectric(ma) && (*ma).alpha >= 1.0 &&
-    (*ma).specularRoughness <= ${LEGACY_MIRROR_GUIDE_ROUGHNESS} &&
-    (*ma).coatWeight == 0.0 && (*ma).fuzzWeight == 0.0 && (*ma).thinFilmWeight == 0.0 &&
-    (*ma).specularAnisotropy == 0.0 && (*ma).transmissionDispersionScale == 0.0 &&
-    (*ma).subsurfaceWeight == 0.0 && (*ma).bevel == 0.0 && parallelGuideNormals((*si).normal, (*si).faceNormal);
-}
-
-fn sharpGuideSheet(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
-  return (*ma).thinWalled && sharpGuideDielectric(si, ma);
 }
 
 // A fresh lobe choice at each subsequent interface can send both

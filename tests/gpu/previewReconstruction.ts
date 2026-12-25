@@ -1,4 +1,5 @@
-import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, createPlaneGeometry} from '../../src/main';
+import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, Texture, createPlaneGeometry} from '../../src/main';
+import {TemporalDenoiser, type OIDNTemporalModel} from '../../src/temporal';
 import Camera from '../../src/scene/Camera';
 import displayOrder from '../fixtures/display-order.json';
 import type {DisplayParityTarget} from '../../src/renderer/displayParityDiagnostics';
@@ -20,6 +21,7 @@ export async function runPreviewReconstructionTests() {
       new OpenPBRMaterial({baseColor: [.7, .4, .2], specularRoughness: .6}));
     surface.transform[0] = .6; surface.transform[5] = .48;
     await verifyReconstructedPreview(engine, surface, new AmbientLight({intensity: 1}));
+    await verifyMaterialDetail(engine);
     return {reconstruction: true, pairedGuides: await verifyViewportPairedGuides(engine)};
   } finally { engine.dispose(); }
 }
@@ -83,4 +85,57 @@ async function verifyReconstructedPreview(engine: Engine, surface: Mesh, light: 
       target._displayParity().record();
     }
   } finally { detach(); render.dispose(); texture.destroy(); }
+}
+
+// A flat model output isolates reconstruction from model weights and noise.
+// Changing its intensity must not leave lighting from the previous frame.
+async function verifyMaterialDetail(engine: Engine) {
+  const device = engine.device!;
+  const camera = new Camera({projection: 'orthographic', left: -1, right: 1, top: 1, bottom: -1});
+  camera.position = [0, 0, 3]; camera.lookAt([0, 0, 0]);
+  const data = new Float32Array(32 * 4);
+  for (let x = 0; x < 32; x++) {
+    const v = x % 2 ? .6 : .4;
+    data.set([v, v, v, 1], x * 4);
+  }
+  const material = new OpenPBRMaterial({baseColor: [1, 1, 1], map: new Texture({width: 32, height: 1, data}),
+    specularRoughness: .7, specularWeight: 0});
+  engine.camera = camera;
+  engine.scene = {meshes: [new Mesh(createPlaneGeometry(2, 2, 'vertical'), material)], lights: [], background: [0, 0, 0, 1]};
+  engine.update();
+  let light = 1;
+  const model: OIDNTemporalModel = {
+    getDevice: () => device, createInstance: () => model, prepareForImage: async () => {},
+    async denoise(_inputs, {output}) {
+      const {width, height} = output;
+      const values = new Float32Array(width * height * 4).fill(light);
+      for (let i = 3; i < values.length; i += 4) values[i] = .5;
+      device.queue.writeTexture({texture: output}, values, {bytesPerRow: width * 16}, {width, height});
+    },
+    reset() {}, dispose() {}
+  };
+  const temporal = new TemporalDenoiser(engine, {type: 'oidn', model});
+  const render = new Render(engine, {width: 64, height: 64});
+  temporal.attach(render);
+  try {
+    for (const [samples, upscale, brightness] of [[8, 1, 1], [8, 1, .1], [1, 1, 1], [8, 2, 1]]) {
+      render.maxSamples = samples;
+      light = brightness;
+      await render.converge({samples});
+      const frame = await temporal.denoise(render, {upscale});
+      const {data, width} = await frame.readPixels();
+      const center = width * width / 2;
+      let min = Infinity, max = -Infinity;
+      for (let x = width / 4; x < width * 3 / 4; x++) {
+        const i = (center + x) * 4;
+        check(data[i + 3] === .5, 'Reconstruction changed model coverage');
+        const value = data[i] / light;
+        min = Math.min(min, value);
+        max = Math.max(max, value);
+      }
+      if (samples > 1 && upscale === 1) {
+        check(min < .99 && max > 1.01 && min > .6 && max < 1.4, 'Expected material contrast under current lighting');
+      } else check(min === 1 && max === 1, 'Single samples and upscaling must preserve the model output');
+    }
+  } finally { temporal.dispose(); render.dispose(); }
 }

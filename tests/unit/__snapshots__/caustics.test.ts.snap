@@ -1,17 +1,17 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera false/false 1`] = `"48a3b823f513f2b7ec40b6b0e44d3689d443cd88237223f1adc4b74a125dd15c"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera false/false 1`] = `"3ef37f95c4241e37ac4398f287d67bc995b642a87a82888feac9fda19abdb890"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera false/true 1`] = `"cc31152cec0d215c0693a800c1c228edd3054392887d346c1a0a432e9804fe85"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera false/true 1`] = `"460150ca5c3e9d3a16d3634982084706a30a4ab913769df2b279b83f82d1246c"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera true/false 1`] = `"d32770e95928fcef55ceac63f8260d18bb5b25f1a71322366fbe6f7436356218"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera true/false 1`] = `"cea62013c463b8b79b39d50775202c3982d9c8827dac61714e6f077e0897d6fd"`;
 
-exports[`caustic contracts > preserves published light and photon transport sources > camera true/true 1`] = `"ecc138d717fab0a68f741799c6e77359a82e4530d7245926b748dcdbc28938ad"`;
+exports[`caustic contracts > preserves published light and photon transport sources > camera true/true 1`] = `"664f78713e3583e1f7be008a75869955ca39fa19e072a1fdb3c4b1dba95674bd"`;
 
 exports[`caustic contracts > preserves published light and photon transport sources > lightTracing 1`] = `"3ae519e0a2ff16a2a47ecab167c92e84ba9ce9a3ba1ecaaafb1acce6fd15c03e"`;
 
 exports[`caustic contracts > preserves published light and photon transport sources > photonMapping 1`] = `"68a15ee3e2a4edf21d360966dc71284dc19e6c93798aaef7d437041deb74ff3d"`;
 
-exports[`caustic contracts > preserves the PM source through the internal opt-out > photon-direct-subset disabled 1`] = `"7c638b7de920eb187d68f19bb67471e2961bf421f35f52e980eeefdc4a4ef480"`;
+exports[`caustic contracts > preserves the PM source through the internal opt-out > photon-direct-subset disabled 1`] = `"f927a9990d2de88ac0a01620e4c0fa4484b1c4dbaf614a575691241f90573c00"`;
 
-exports[`caustic contracts > preserves the disabled shader across caustic switch settings > WGSL off 1`] = `"48a3b823f513f2b7ec40b6b0e44d3689d443cd88237223f1adc4b74a125dd15c"`;
+exports[`caustic contracts > preserves the disabled shader across caustic switch settings > WGSL off 1`] = `"3ef37f95c4241e37ac4398f287d67bc995b642a87a82888feac9fda19abdb890"`;

@@ -189,7 +189,9 @@ ${viewportPaired ? /* wgsl */ `  let pane = si;
   if (aovViewportEnabled()) {
     let record = aovPrevious[index];
     let point = bitcast<vec4f>(record.identity);
-    if (abs(point.w) == f32(pane.instanceIndex + 1) && sharpGuideDielectric(&si, &material)) {
+    if (abs(point.w) == f32(pane.instanceIndex + 1) &&
+        (sharpGuideDielectric(&si, &material) ||
+         (point.w < 0.0 && sharpGuideMirror(&si, &material) && flatMirrorTriangle(&si)))) {
       var image = vec4f(point.xyz, 1.0);
       if (point.w < 0.0) {
         image = vec4f(reflectionImage(pane.position, interfaceNormal, point.xyz), 1.0);

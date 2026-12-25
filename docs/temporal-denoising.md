@@ -120,14 +120,24 @@ model, it creates and owns an independent history instance; the original model
 remains caller-owned. OIDN resources and the reconstructed texture must fit GPU
 memory. Larger outputs increase processing cost.
 
+At 1× with multiple samples per pixel, MuTracer restores fine patterns
+after OIDN 3 denoising. This uses an extra 8 bytes of GPU memory per
+input pixel (about 16 MiB at 1080p). At low sample counts, patterns can
+look grainy.
+
 OIDN 3 and custom temporal filters reuse the
 [spatial OIDN guides](./denoising.md#reflection-and-transmission-guides)
-for clear glass and water. On smooth, unlayered surfaces with roughness
-up to 0.02, depth and motion can follow a reflection or a refracted object
-without tracing extra rays. Rougher surfaces and pixels without a usable
-hit keep surface depth and motion. Ripples and overlapping images that
-move independently can still leave trails. Requesting public surface AOVs
-adds a pass to preserve their first-hit values.
+for opaque reflections in scenes without volumes. Clear glass and water
+also share these guides when spectral rendering is off.
+
+On flat mirrors with metalness above 0.95 and roughness up to 0.08,
+depth and motion can follow the reflected object without extra rays.
+For clear glass and water, they can follow reflected or refracted objects
+up to roughness 0.02. Rougher surfaces, metals with varying vertex normals,
+partially transparent layers and pixels without a usable hit keep surface
+depth and motion. Fine patterns can soften in motion, and overlapping
+reflections can leave trails. Requesting public surface AOVs adds a pass
+to preserve their first-hit values.
 [Guide design](./technical/metal-denoising-guides.md#oidn-3-viewport)
 
 ## Custom temporal filter

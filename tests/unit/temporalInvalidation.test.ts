@@ -38,10 +38,10 @@ describe('temporal history invalidation', () => {
     expect(second({emissions: new Map<number, ColorRGB>([[1, [.9, 1, 1]]])}, interactive, {emissions: lit}).cut).toBe(false);
   });
 
-  it('cuts viewport history when the jitter switches', () => {
-    const jittered = {...interactive, cutOnJitterChange: true};
-    expect(second({jittered: true}, jittered).cut).toBe(true);
-    expect(second({jittered: true}, interactive).cut).toBe(false);
+  it.each([interactive, manual, offline])('handles jitter changes in $mode with $historyInvalidation invalidation', config => {
+    expect(second({jittered: true}, config).cut).toBe(config.mode === 'viewport');
+    expect(second({jittered: false}, config, {jittered: true}).cut).toBe(config.mode === 'viewport');
+    expect(second({jittered: true}, config, {jittered: true}).cut).toBe(false);
   });
 
   it('keeps offline history across lighting and emission edits and versions the frame instead', () => {
@@ -56,7 +56,7 @@ describe('temporal history invalidation', () => {
     expect(after.next.emissions).toBe(dark);
   });
 
-  it('responds only to frame gaps under manual invalidation', () => {
+  it('ignores scene and lighting changes but respects frame gaps under manual invalidation', () => {
     for (const change of [{scene: {}}, {sceneRevision: 4}, {lightingRevision: 6}, {emissions: dark}]) {
       expect(second(change, manual, {emissions: lit}).cut).toBe(false);
     }

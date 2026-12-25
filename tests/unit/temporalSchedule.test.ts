@@ -2,8 +2,7 @@ import {describe, expect, it} from 'vitest';
 import {hasTemporalFrameGap, isTemporalCameraCut} from '../../src/temporal/schedule';
 
 describe('temporal frame continuity', () => {
-  it('accepts the first and consecutive captured frames', () => {
-    expect(hasTemporalFrameGap(undefined, 0)).toBe(false);
+  it('accepts consecutive captured frames', () => {
     expect(hasTemporalFrameGap(4, 5)).toBe(false);
   });
 

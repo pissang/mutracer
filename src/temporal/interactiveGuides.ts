@@ -6,6 +6,17 @@ export const VIEWPORT_IMAGES = [
   ['depth', 1], ['motion', 3]
 ] as const;
 
+export const guideBindings = /* wgsl */ `
+@group(0) @binding(2) var<storage, read_write> diffuse: array<f32>;
+@group(0) @binding(3) var<storage, read_write> specular: array<f32>;
+@group(0) @binding(4) var<storage, read_write> normal: array<f32>;
+@group(0) @binding(5) var<storage, read_write> roughness: array<f32>;
+@group(0) @binding(6) var<storage, read_write> depth: array<f32>;
+@group(0) @binding(7) var<storage, read_write> motion: array<f32>;
+struct Params { size: vec2u, jitterCorrection: vec2f, flatBackground: u32, samples: u32, historyFrames: u32 }
+@group(0) @binding(8) var<uniform> params: Params;
+`;
+
 // The primary records are bottom-up. The resolved color and OIDN inputs are top-down.
 // Use packed scalar arrays since WGSL arrays of vec3 have a four-component stride.
 export const interactiveGuides = /* wgsl */ `
@@ -13,14 +24,7 @@ ${aovResolveRecordTypes}
 @group(0) @binding(0) var<storage, read> center: array<AovResolvedCenter>;
 struct GuideMaterial { diffuseRoughness: vec4f, specularCount: vec4f }
 @group(0) @binding(1) var<storage, read> material: array<GuideMaterial>;
-@group(0) @binding(2) var<storage, read_write> diffuse: array<f32>;
-@group(0) @binding(3) var<storage, read_write> specular: array<f32>;
-@group(0) @binding(4) var<storage, read_write> normal: array<f32>;
-@group(0) @binding(5) var<storage, read_write> roughness: array<f32>;
-@group(0) @binding(6) var<storage, read_write> depth: array<f32>;
-@group(0) @binding(7) var<storage, read_write> motion: array<f32>;
-struct Params { size: vec2u, jitterCorrection: vec2f, flatBackground: u32 }
-@group(0) @binding(8) var<uniform> params: Params;
+${guideBindings}
 @group(0) @binding(9) var rawColor: texture_2d<f32>;
 @group(0) @binding(10) var rawAlbedo: texture_2d<f32>;
 @group(0) @binding(11) var coveredColor: texture_storage_2d<rgba32float, write>;

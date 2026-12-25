@@ -2,6 +2,7 @@ import type {DenoisingGuideFeatures} from '../denoisingGuidePolicy.js';
 import {shadowBudget} from './chunks/transparentShadow.wgsl.js';
 import {activeCoordinates} from './activeCoordinates.wgsl.js';
 import {pairedGuidesWgsl, accumulateGuide, accumulateReflection, guideEntry} from './chunks/pairedGuides.wgsl.js';
+import {viewportGuideCapture} from './chunks/viewportGuideCapture.wgsl.js';
 import * as tail from './chunks/continuation.wgsl.js';
 import {analyticHitsWgsl} from './chunks/analyticHits.wgsl.js';
 import {previewJitterWGSL} from '../previewJitter.js';
@@ -154,7 +155,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
     !hasVolumes && spectral !== true && hasTransmission;
   const opaqueGuides = !!options.opaqueReflectionGuides && !hasVolumes;
   const splitGuide = !!options.splitGuide && pairGuides;
-  const viewport = pairGuides && opaqueGuides && !!options.previewJitter && !!options.displayAovStorage;
+  const viewport = opaqueGuides && !!options.previewJitter && !!options.displayAovStorage;
   const transparentShadows = !!options.transparentShadows && hasTransmission && !queryPoints &&
     !enabled && !lightTracing && !photonMapping && !hasVolumes && compactVertices && spectral !== true;
   const guideArg = pairGuides ? ', outAux' : '';
@@ -198,16 +199,14 @@ ${queryPoints ? `    if (${pendingQuery}.pending) { continue; }\n` : ''}    // R
     }
 
     if (${interaction}.hit && (${material}.materialType == STANDARD || ${material}.materialType == UNLIT)) {
-      primaryDenoisingGuides(&${interaction}, &${material}, outAux);${pairGuides ? `
-      // Check original coverage before a split can promote its front branch to full alpha.
+      primaryDenoisingGuides(&${interaction}, &${material}, outAux);${viewport ? `
+      primaryGuideAlpha = ${material}.alpha;` : ''}${pairGuides ? `
       (*outAux).pair.eligible = !SPECTRAL && rtUniform.reflectedMetalGuides != 0u &&
         ${material}.alpha >= 1.0 && isClearGuideDielectric(&${material});${viewport ? `
-      capturePrimaryGuide(&${interaction}, &${material}, (*outAux).pair.eligible);` : ''}` : ''}
+      if ((*outAux).pair.eligible) { captureDielectricGuide(&${interaction}, &${material}); }` : ''}` : ''}
     }
 
     (*outAux).isShadowCatcher = false;
-
-
   }
 `;
   const primaryGuides = primaryGuidesFor();
@@ -332,6 +331,7 @@ fn accumulateDenoiseMoments(pixelIndex: u32, value: f32) {
   outShadowCatcher[pixelIndex].moments += vec4f(value, value * value, 0.0, 0.0);
 }
 
+${viewport ? viewportGuideCapture(hasCoatNormals) : ''}
 ${denoisingGuidesWgsl(!!options.transmissionDenoisingGuides, radianceInstrumentation, pairGuides, opaqueGuides, viewport)}${pairGuides ? pairedGuidesWgsl(materialHooks, hasAnisotropyDirections, hasCoatNormals, hasSceneAlpha, splitGuide, workgroupSize, radianceOutputs, opaqueGuides, viewport) : ''}
 
 ${backgroundWgsl}fn sampleSpectralSceneBackground(ray: Ray, channel: i32) -> vec4f {

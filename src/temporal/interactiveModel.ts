@@ -19,7 +19,7 @@ export interface TemporalModelGuide {
 
 /** GPU inputs for a past-only temporal filter. MuTracer generates all guides automatically. */
 export interface TemporalModelInputs {
-  /** Scene-linear RGB and coverage alpha in an RGBA32F texture. */
+  /** Scene-linear RGB and coverage alpha. Check `color.format` for the input precision. */
   color: GPUTexture;
   /** Linear diffuse reflectance, three channels. */
   diffuseAlbedo: TemporalModelGuide;

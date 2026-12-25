@@ -74,15 +74,13 @@ fn metalGuideWeight(roughness: f32, metalness: f32) -> f32 {
   return specularGuideWeight(roughness);
 }
 
-${transmissionGuides ? /* wgsl */ `fn isClearGuideDielectric(ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
+${transmissionGuides || viewport ? /* wgsl */ `fn isClearGuideDielectric(ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
   let dielectricTransmission = (*ma).transmissionWeight * (1.0 - (*ma).baseMetalness);
   let clearMedium = !HAS_MEDIUM || all((*ma).mediumScattering == vec3f(0.0));
   return (*ma).materialType == STANDARD && clearMedium && dielectricTransmission >= ${MIN_DIELECTRIC_TRANSMISSION_FOR_GUIDES};
 }
 
-` : ''}${opaqueGuides ? opaqueReflectionWgsl : ''}fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32${opaqueGuides ? ', view: vec3f' : ''})${pairGuides ? ' -> bool' : ''} {
-  let matType = (*ma).materialType;
-  if (matType != STANDARD && matType != UNLIT) { return${pairGuides ? ' false' : ''}; }
+` : ''}${pairGuides || viewport ? sharpInterfaces : ''}${opaqueGuides ? opaqueReflectionWgsl : ''}fn updateDenoisingGuides(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>, aux: ptr<function, RayTraceAuxiliary>, depth: i32${opaqueGuides ? ', view: vec3f' : ''})${pairGuides ? ' -> bool' : ''} {
   let glass = (*ma).transmissionWeight > ${GLASS_GUIDE_ALBEDO_THRESHOLD};
 ${transmissionGuides ? '  let specularGuides = rtUniform.reflectedMetalGuides != 0u;\n' : ''}  if (!glass${transmissionGuides ? ' || specularGuides' : ''}) {
     let ownNormal = denoisingGuideNormal(si);
@@ -93,14 +91,20 @@ ${transmissionGuides ? /* wgsl */ `    if (glass) {
       // any roughness; the sampled direction already spreads the guide.
       w = select(0.0, 1.0, isClearGuideDielectric(ma));
     }
-` : ''}${opaqueGuides ? /* wgsl */ `    if (rtUniform.reflectedMetalGuides != 0u && matType == STANDARD &&
+` : ''}${opaqueGuides ? /* wgsl */ `    if (rtUniform.reflectedMetalGuides != 0u && (*ma).materialType == STANDARD &&
         (*ma).baseMetalness <= ${MIN_METALNESS_FOR_GUIDES} && (*ma).transmissionWeight == 0.0) {
       let reflection = opaqueGuideReflection(ma, abs(dot(ownNormal, view)));
       w = reflection.w;
       tint = reflection.rgb;
     }
-` : ''}${viewport ? `    if (captureGuide && depth > 0) {
-      captureGuideHit(si, ma, view, (*aux).guideRemain * (1.0 - w), (*aux).guideTint);
+` : ''}${viewport ? `    // The RGB prefix and the first wavelength form one path. Replaying
+    // the other wavelengths must not accumulate the same receiver again.
+    if (!SPECTRAL || (*si).spectralChannel <= 1 || rtUniform.dispersionWavelengths == 1) {
+      if (depth == 0) {
+        if (!glass && w > 0.0 && primaryGuideAlpha >= 1.0) { captureOpaqueGuide(si, ma, view, w); }
+      } else if (captureGuide) {
+        captureGuideHit(si, ma, view, (*aux).guideRemain * (1.0 - w), (*aux).guideTint);
+      }
     }
 ` : ''}    if ((w <= 0.0) & ((*aux).guideRemain >= 1.0)) {
       (*aux).albedo = (*aux).guideTint * ownAlbedo;
@@ -168,4 +172,29 @@ fn opaqueGuideReflection(ma: ptr<function, OpenPbrResolvedMaterial>, cosine: f32
   return vec4f(sharp, 1.0 - smoothstep(0.0, ${OPAQUE_GUIDE_DIFFUSE_FRACTION}, fraction));
 }
 
+`;
+
+const sharpInterfaces = /* wgsl */ `
+fn parallelGuideNormals(a: vec3f, b: vec3f) -> bool {
+  return abs(dot(a, b)) >= 0.999;
+}
+
+fn alignedGuidePlane(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
+  return (*ma).alpha >= 1.0 && parallelGuideNormals((*si).normal, (*si).faceNormal);
+}
+
+fn sharpGuideInterface(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
+  return alignedGuidePlane(si, ma) && (*ma).specularRoughness <= ${LEGACY_MIRROR_GUIDE_ROUGHNESS} &&
+    (*ma).coatWeight == 0.0 && (*ma).fuzzWeight == 0.0 && (*ma).thinFilmWeight == 0.0 &&
+    (*ma).specularAnisotropy == 0.0 && (*ma).transmissionDispersionScale == 0.0 &&
+    (*ma).subsurfaceWeight == 0.0 && (*ma).bevel == 0.0;
+}
+
+fn sharpGuideDielectric(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
+  return isClearGuideDielectric(ma) && sharpGuideInterface(si, ma);
+}
+
+fn sharpGuideSheet(si: ptr<function, SurfaceInteraction>, ma: ptr<function, OpenPbrResolvedMaterial>) -> bool {
+  return (*ma).thinWalled && sharpGuideDielectric(si, ma);
+}
 `;

@@ -3,13 +3,13 @@ import {CONTINUATION_BINDING} from '../../continuationLayout.js';
 import {activeCoordinates} from '../activeCoordinates.wgsl.js';
 import {MAX_DENOISING_GUIDE_DEPTH} from '../../denoisingGuidePolicy.js';
 import type {MaterialShaderHooks} from '../materialShaderHooks.js';
-import {deferredViewportCapture, viewportGuideCapture} from './viewportGuideCapture.wgsl.js';
+import {deferredViewportCapture, pairedViewportCapture} from './viewportGuideCapture.wgsl.js';
 import {pairedGuideSamplingWgsl} from './pairedGuideSampling.wgsl.js';
 
 export function pairedGuidesWgsl(hooks: MaterialShaderHooks, anisotropy: boolean, coat: boolean, hasSceneAlpha: boolean, split: boolean, edge: number, shared: boolean, opaqueGuides = false, viewport = false) {
   return /* wgsl */ `
 ${pairedGuideSamplingWgsl(anisotropy, coat, hooks, hasSceneAlpha)}
-${viewport ? viewportGuideCapture + (split ? deferredViewportCapture : '') : ''}
+${viewport ? pairedViewportCapture + (split ? deferredViewportCapture : '') : ''}
 
 // A zero share leaves the sampled guide intact.
 struct GuidePair {
@@ -218,7 +218,7 @@ fn pairedGuide(${guideEntry(edge, true)}
   let replay = task.mode == REPLAY_BOTH;
   aux.normal = select(task.normalOrOrigin, task.initialNormal, replay);
   aux.albedo = select(task.albedoOrDirection, vec3f(1.0), replay);
-${viewport ? `  beginGuideCapture(true);
+${viewport ? `  beginGuideCapture();
   if (captureGuide && !replay) { loadGuideMaterial(idx); }
 ` : ''}  resolveGuideTask(task, &aux);
   combinePair(&aux);

@@ -120,17 +120,28 @@ the beauty random stream.
 ### OIDN 3 viewport
 
 OIDN 3 and custom temporal filters consume the spatial guide walk directly.
-At each receiver, the walk records diffuse and specular reflectance and
+In scenes without volumes, the walk records diffuse and specular reflectance and
 roughness with the spatial blend shares and tint. The viewport reads those
-sums and the resolved spatial normal. An environment miss contributes zero
-reflectance and unit roughness. At mixed-coverage pixels, the material
-record averages only samples that entered the clear dielectric. Pixels
-without such samples retain the first-hit material estimate. Public AOVs
-use separate storage and retain their first-hit semantics.
+sums and the resolved world-space spatial normal. An environment miss
+contributes zero reflectance and unit roughness. At mixed-coverage pixels,
+the material record averages fully covered samples that entered a clear
+dielectric or followed an opaque reflection. Coverage is read before the
+source-over split. A partial reflection includes the local share of the
+first surface. In spectral rendering, opaque reflections use the shared
+path and the first wavelength after a split. Other wavelengths do not add
+another copy of the receiver. Pixels without a captured sample retain the
+first-hit material estimate. Public AOVs keep their first-hit semantics.
 
 The first sample supplies the reprojection receiver from the same spatial
-walk. A sharp thin sheet keeps the dominant branch. For a smooth solid
-interface, each available branch scores its spatial share times
+walk. A metal mirror can project its receiver up to the start of the
+spatial roughness blend. The metalness cutoff for projection is lower
+than the cutoff for treating the material as pure metal, so a mixed
+surface can keep its local guide contribution and track a dominant
+reflection. Shading and face normals must align, and the triangle must
+have a constant vertex normal. Fuzz and a separate
+coat normal disable that projection. A sharp thin sheet keeps the dominant
+branch. For a smooth solid interface, each available branch scores its
+spatial share times
 `d / (eyeDistance + d)`, where `d` is the distance from the interface to
 the hit. This approximates how much parallax the surface motion misses.
 A distant reflection can outweigh a nearby transmitted hit. The center

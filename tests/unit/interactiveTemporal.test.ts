@@ -77,6 +77,35 @@ it('warms and reuses an independent OIDN model instance, preserves exact output 
   expect(source.dispose).not.toHaveBeenCalled();
 });
 
+it('reuses material history across resets and releases it when switching to one sample or upscaling', async () => {
+  const {engine, device, model} = fixture();
+  const temporal = new TemporalDenoiser(engine, {type: 'oidn', model: async () => model});
+  const render = new Render(engine, {width: 32, height: 16, maxSamples: 4});
+  temporal.attach(render);
+  const histories = () => vi.mocked(device.createBuffer).mock.results.map(result => result.value as GPUBuffer)
+    .filter(buffer => buffer.label === 'OIDN 3 material history');
+  try {
+    await render.converge({samples: 4});
+    await temporal.denoise(render);
+    temporal.reset();
+    await render.converge({samples: 4, sampleSequenceOffset: 4});
+    await temporal.denoise(render);
+    expect(histories()).toHaveLength(1);
+    const [first] = histories();
+    expect(first.destroy).not.toHaveBeenCalled();
+    render.maxSamples = 1;
+    await render.converge({samples: 1, sampleSequenceOffset: 8});
+    await temporal.denoise(render);
+    expect(first.destroy).toHaveBeenCalledOnce();
+    render.maxSamples = 4;
+    await render.converge({samples: 4, sampleSequenceOffset: 9});
+    await temporal.denoise(render);
+    expect(histories()).toHaveLength(2);
+    await temporal.prepare(render, {upscale: 2});
+    expect(histories()[1].destroy).toHaveBeenCalledOnce();
+  } finally { temporal.dispose(); render.dispose(); engine.dispose(); }
+});
+
 it('prepares and denoises lazily and clears history for an exact size change', async () => {
   const {engine, device, model} = fixture();
   const loader = vi.fn(async () => model);

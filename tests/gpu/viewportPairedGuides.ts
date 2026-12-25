@@ -207,6 +207,87 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     const oblique = await frame(25, entry);
     const transmittedAngle = Math.asin(Math.sin(angle) / 1.333);
     near(oblique.depth[0], entry + 1.9 / (1.333 * Math.cos(transmittedAngle)), .001, 'Oblique refraction');
-    return {stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear, underwater, through, translated};
+    // A mirror without any transmissive meshes must follow its virtual
+    // receiver, independently of the glass sampling variant.
+    camera.position = [0, 0, 3]; camera.lookAt([0, 0, 0]);
+    const metal = new OpenPBRMaterial({baseMetalness: 1, baseColor: [.8, .8, .8], specularRoughness: 0});
+    const mirror = new Mesh(geometry, metal);
+    red.position = [0, 0, 4];
+    engine.scene = {meshes: [mirror, red], lights: [], background: [0, 0, 0, 1]};
+    temporal.reset();
+    const reflectedMetal = await frame(26, 3, 4);
+    near(reflectedMetal.depth[0], 7, .001, 'Metal virtual depth');
+    const receiverNormal = (await render.readPixels('normal')).data;
+    near(reflectedMetal.normal[2], receiverNormal[center + 2] * 2 - 1, .002, 'Shared receiver normal');
+    near(reflectedMetal.normal[2], -1, .005, 'Metal receiver world normal');
+    near(reflectedMetal.diffuseAlbedo[0], .8, .005, 'Tinted receiver diffuse');
+    near(reflectedMetal.specularAlbedo[0], 0, .005, 'Receiver specular');
+    near(reflectedMetal.roughness[0], .4, .005, 'Receiver roughness');
+    red.position = [.125, 0, 4.2];
+    const metalMotion = await frame(27, 3, 4);
+    near(metalMotion.motion[0], -4, .005, 'Metal virtual motion');
+    near(metalMotion.motion[2], -.2, .001, 'Metal virtual depth delta');
+    near((await render.readPixels('diffuseColor')).data[center], 0, .001, 'Public metal diffuse');
+    metal.specularRoughness = .12;
+    const mixed = await frame(28, 3, 16);
+    const mixedAlbedo = (await render.readPixels('albedo')).data;
+    near(mixed.diffuseAlbedo[0], mixedAlbedo[center] - mixedAlbedo[center + 1], .002, 'Shared partial reflection tint');
+    if (mixed.diffuseAlbedo[0] <= 0 || mixed.diffuseAlbedo[0] >= .8) throw Error('Missing partial reflection blend');
+    near(mixed.depth[0], 3, .001, 'Broad reflection keeps surface depth');
+    metal.specularRoughness = .3;
+    const roughMetal = await frame(29);
+    near(roughMetal.depth[0], 3, .001, 'Rough metal surface depth');
+    near(roughMetal.roughness[0], .3, .001, 'Rough metal surface roughness');
+    metal.specularRoughness = 0;
+    metal.transmissionWeight = .001;
+    const traceTransmission = await frame(30, 3, 4);
+    near(traceTransmission.diffuseAlbedo[0], .8, .005, 'Weak transmission keeps the metal receiver');
+    near(traceTransmission.depth[0], 7.2, .001, 'Weak transmission keeps virtual depth');
+    metal.transmissionWeight = 0;
+    metal.thinFilmWeight = 1;
+    metal.thinFilmThickness = .41;
+    near((await frame(31, 3, 4)).depth[0], 7.2, .001, 'Thin film preserves the reflection plane');
+    metal.transmissionDispersionScale = .7;
+    const spectral = await frame(32, 3, 4);
+    near(spectral.depth[0], 7.2, .001, 'Spectral mirror depth');
+    near(spectral.diffuseAlbedo[0], .8, .005, 'Spectral receiver counted once');
+    // Source-over evaluates a fully opaque front branch, but the visible
+    // surface at the center of this pixel is the blue plane behind it.
+    metal.transmissionDispersionScale = 0;
+    metal.thinFilmWeight = 0;
+    metal.alphaMode = 'blend';
+    metal.opacity = .1;
+    blue.position = [0, 0, -1];
+    render.alphaBlendStrategy = 'deterministic-source-over';
+    engine.scene = {meshes: [mirror, blue, red], lights: [], background: [0, 0, 0, 1]};
+    temporal.reset();
+    const partial = await frame(33, 4, 4);
+    near(partial.diffuseAlbedo[2], 1, .005, 'Partial coverage preserves the visible receiver');
+    near(partial.depth[0], 4, .001, 'Partial coverage preserves the visible depth');
+    metal.alphaMode = 'opaque';
+    metal.opacity = 1;
+    metal.baseMetalness = .96;
+    metal.specularRoughness = .08;
+    const dominant = await frame(34, 3, 4);
+    near(dominant.depth[0], 7.2, .001, 'Dominant mixed reflection follows the receiver');
+    if (!(dominant.diffuseAlbedo[1] > 0 && dominant.diffuseAlbedo[0] > .5)) {
+      throw Error('Projected reflection must retain the local diffuse share');
+    }
+    metal.baseMetalness = .95;
+    near((await frame(35, 3, 4)).depth[0], 3, .001, 'Mixed reflection keeps surface motion at the cutoff');
+    metal.baseMetalness = 1;
+    metal.specularRoughness = .09;
+    near((await frame(36, 3, 4)).depth[0], 3, .001, 'Fading metal guide keeps surface depth');
+    // Interpolation matches the face near the center even though the
+    // reflection rotates across each triangle.
+    const curved = createPlaneGeometry(1, 1, 'vertical');
+    for (let i = 0; i < 4; i++) curved.normal.array.set([i % 2 ? .1 : -.1, 0, Math.sqrt(.99)], i * 3);
+    metal.specularRoughness = .04;
+    engine.scene = {meshes: [new Mesh(curved, metal), red], lights: [], background: [0, 0, 0, 1]};
+    temporal.reset();
+    const rotating = await frame(37, 3, 4);
+    near(rotating.depth[0], 3, .001, 'Varying normals keep surface depth');
+    near(rotating.diffuseAlbedo[0], .8, .005, 'Varying normals still use the reflected material');
+    return {reflectedMetal, metalMotion, stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear, underwater, through, translated};
   } finally { temporal.dispose(); render.dispose(); }
 }
