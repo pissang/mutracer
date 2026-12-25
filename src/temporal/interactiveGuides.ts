@@ -13,7 +13,7 @@ export const guideBindings = /* wgsl */ `
 @group(0) @binding(5) var<storage, read_write> roughness: array<f32>;
 @group(0) @binding(6) var<storage, read_write> depth: array<f32>;
 @group(0) @binding(7) var<storage, read_write> motion: array<f32>;
-struct Params { size: vec2u, jitterCorrection: vec2f, flatBackground: u32, samples: u32, historyFrames: u32 }
+struct Params { size: vec2u, jitterCorrection: vec2f, flatBackground: u32, samples: u32, historyFrames: u32, backgroundMotion: u32 }
 @group(0) @binding(8) var<uniform> params: Params;
 `;
 
@@ -36,13 +36,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= size)) { return; }
   let i = id.x + id.y * size.x;
   let source = id.x + (size.y - 1u - id.y) * size.x;
-  let surface = bitcast<vec4f>(center[source + size.x * size.y].identity);
+  let primary = center[source + size.x * size.y];
+  let surface = bitcast<vec4f>(primary.identity);
   let pixel = material[source];
   let count = max(abs(pixel.specularCount.w), 1.0);
   let m = center[source].motion;
-  // An absent previous point projects to zero depth without injecting a false velocity.
+  // Directional motion helps warp background color but cannot validate a surface.
   let invalidMotion = vec3f(0.0, 0.0, -select(surface.w, 3.402823466e38, surface.w <= 0.0));
-  let delta = select(invalidMotion, vec3f(m.xy + params.jitterCorrection, m.w - surface.w), m.w > 0.);
+  var delta = select(invalidMotion, vec3f(m.xy + params.jitterCorrection, m.w - surface.w), m.w > 0.);
+  if (params.backgroundMotion != 0u && primary.motion.w == 0.0 && primary.motion.z > 0.0) {
+    let ndc = primary.motion.xy / primary.motion.z;
+    let previous = (ndc * vec2f(.5, -.5) + .5) * vec2f(size);
+    delta = vec3f(previous - (vec2f(id.xy) + .5) + params.jitterCorrection, invalidMotion.z);
+  }
   let d = saturate(pixel.diffuseRoughness.rgb / count);
   let s = saturate(pixel.specularCount.rgb / count);
   var guideNormal = surface.xyz;

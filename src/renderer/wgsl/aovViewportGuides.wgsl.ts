@@ -1,3 +1,4 @@
+import {volumeMotionWgsl, type VolumeMode} from './chunks/volume.wgsl.js';
 import {AOV_VIEWPORT_GUIDES_BIT} from '../aov.js';
 
 export const aovViewportGuides = /* wgsl */ `
@@ -27,3 +28,38 @@ fn aovViewportReflectance(material: OpenPbrResolvedMaterial, cosine: f32) -> Vie
   return ViewportReflectance(diffuse * underCoat * (1.0 - fuzz) + material.fuzzColor * fuzz, specular, roughness);
 }
 `;
+
+// A perspective background follows camera rotation and lens changes. Fog
+// can add parallax to a miss, but never move a resolved surface or validate
+// a depth test. With orthographic rays there is no unique direction-to-pixel map.
+export function viewportBackground(mode?: VolumeMode) {
+  return (mode ? volumeMotionWgsl(mode) : '') + /* wgsl */ `
+fn previousBackgroundClip(ray: Ray, size: vec2u) -> vec3f {
+  let direction = vec4f(ray.d, 0.0);
+  if ((aovMatrix(20u) * direction).w <= 0.) { return vec3f(0.); }
+  let previous = aovMatrix(0u);
+  let sky = (previous * direction).xyw;
+  if (sky.z <= 0.) { return vec3f(0.); }${mode ? /* wgsl */ `
+  let eye = aovVector(36u);
+  let travel = eye - aovVector(44u);
+  if (all(travel == vec3f(0.))) { return sky; }
+  let fog = volumeMotion(ray, INF);
+  let opacity = fog.z;
+  if (opacity <= 0.) { return sky; }
+  let mean = fog.x / opacity;
+  let variance = max(0., fog.y / opacity - mean * mean);
+  let distance = mean + length(ray.o - eye);
+  if (distance <= 0.) { return sky; }
+  // Blend inverse distance with infinity by opacity. Project camera-relative
+  // directions so a distant world origin does not amplify cancellation.
+  let shift = (previous * vec4f(travel, 0.)).xyw * (opacity / distance);
+  let point = sky + shift;
+  if (point.z <= 0.) { return sky; }
+  // Fade back to rotation as depth spread maps to a pixel of uncertainty.
+  let offset = (point.xy / point.z - sky.xy / sky.z) * .5 * vec2f(size);
+  let spread2 = dot(offset, offset) * variance / (distance * distance);
+  return sky + shift * exp(-spread2);` : `
+  return sky;`}
+}
+`;
+}

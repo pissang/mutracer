@@ -93,7 +93,8 @@ export class RealtimeTemporalDenoiser {
           const words = new Uint32Array(GUIDE_PARAM_WORDS);
           words.set([width, height]);
           new Float32Array(words.buffer, 8).set(correction);
-          words.set([Number(flatBackground), metadata.samples, historyFrames], 4);
+          const backgroundMotion = this.options.type === 'oidn' && !!this.previous;
+          words.set([Number(flatBackground), metadata.samples, historyFrames, Number(backgroundMotion)], 4);
           device.queue.writeBuffer(params, 0, words);
           dispatch(device, pipeline, width, height, [{buffer: records.center}, records.material, ...buffers,
             color.createView(), albedo.createView(), coveredColor.createView(), input.normal.createView()]);

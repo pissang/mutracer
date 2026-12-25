@@ -1,4 +1,4 @@
-import {Engine, Camera, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry} from '../../src/main';
+import {Engine, Camera, Mesh, OpenPBRMaterial, Render, createCubeGeometry, createPlaneGeometry, type SceneVolume} from '../../src/main';
 import {TemporalDenoiser, type OIDNTemporalModel} from '../../src/temporal';
 import type {TemporalModelGuide, TemporalModelInputs} from '../../src/temporal/interactiveModel';
 
@@ -288,6 +288,66 @@ export async function verifyViewportPairedGuides(engine: Engine) {
     const rotating = await frame(37, 3, 4);
     near(rotating.depth[0], 3, .001, 'Varying normals keep surface depth');
     near(rotating.diffuseAlbedo[0], .8, .005, 'Varying normals still use the reflected material');
+    render.aovs = ['centerDepth', 'motion'];
+    await verifyBackgroundMotion(engine, temporal, render, center, frame);
     return {reflectedMetal, metalMotion, stacked, transmitted: moved, reflected: reflectedMoved, movedPane, clear, underwater, through, translated};
   } finally { temporal.dispose(); render.dispose(); }
+}
+
+async function verifyBackgroundMotion(engine: Engine, temporal: TemporalDenoiser<'oidn'>, render: Render,
+  center: number, frame: (index: number, depth: number) => Promise<Captured>) {
+  const camera = new Camera({projection: 'perspective', fov: 90, aspect: 1});
+  engine.camera = camera;
+  const plane = new Mesh(createPlaneGeometry(2, 2, 'vertical'), new OpenPBRMaterial());
+  plane.position = [10, 0, -4];
+  engine.scene = {meshes: [plane], lights: [], background: [1, 1, 1, 1]};
+  let index = 38;
+  async function miss() {
+    const input = await frame(index++, 0);
+    near(input.depth[0], 0, 0, 'Background depth');
+    if (!(input.motion[2] < 0)) throw Error('Background motion must not validate surface history');
+    const publicMotion = (await render.readPixels('motion')).data;
+    for (const value of publicMotion.slice(center, center + 4)) near(value, 0, 0, 'Public background motion');
+    return input.motion;
+  }
+  temporal.reset();
+  near((await miss())[0], 0, 0, 'First background frame');
+  camera.lookAt([.125, .0625, -1]);
+  const rotated = await miss();
+  near(rotated[0], 4, .03, 'Background yaw in input pixels');
+  near(rotated[1], -2, .03, 'Top-first background pitch');
+  camera.position = [.4, 0, 0];
+  const translated = await miss();
+  near(translated[0], 0, .001, 'Infinite background has no parallax');
+  near(translated[1], 0, .001, 'Background jitter correction');
+  camera.lookAt([.4, 0, -1]);
+  temporal.reset();
+  near((await miss())[0], 0, 0, 'Reset discards background motion');
+
+  // A thin layer at z=-4 with half transmission contributes half the
+  // parallax of a solid at the same distance. Splitting the extinction
+  // across two overlapping media should not change the result.
+  const bounds: SceneVolume['bounds'] = {min: [-8, -8, -4.05], max: [8, 8, -3.95]};
+  const density = Math.LN2 / .1;
+  for (const copies of [1, 2]) {
+    engine.scene = {meshes: [plane], lights: [], background: [1, 1, 1, 1],
+      volumes: Array.from({length: copies}, () => ({bounds, density: density / copies}))};
+    temporal.reset();
+    await miss();
+    camera.position = [camera.position[0] + .25, 0, 0];
+    near((await miss())[0], 1, .02, 'Opacity-weighted fog parallax');
+  }
+  plane.position = [1, 0, -6];
+  await frame(index++, 6);
+  camera.position = [1.15, 0, 0];
+  near((await frame(index++, 6)).motion[0], 32 * .25 / 6, .002, 'Resolved surface retains its motion through fog');
+
+  plane.position = [10, 0, -4];
+  camera.lookAt([1.15, 0, 1]);
+  near((await miss())[0], 0, 0, 'Direction behind the previous camera');
+  const ortho = new Camera({projection: 'orthographic'});
+  engine.camera = ortho;
+  await miss();
+  ortho.lookAt([.1, 0, -1]);
+  near((await miss())[0], 0, 0, 'Orthographic background has no directional reprojection');
 }

@@ -1,3 +1,4 @@
+import type {VolumeMode} from './chunks/volume.wgsl.js';
 import {viewportRecordVectors} from '../guideLayout.js';
 import {createAovTraceWgsl} from './aovTrace.wgsl.js';
 import type {MaterialShaderHooks} from './materialShaderHooks.js';
@@ -5,10 +6,10 @@ import {aovCompactStorage} from './aovCompact.wgsl.js';
 
 // Geometry and material evaluation stay in the common generator. Display
 // storage can also pack the accumulation and request raw texture colors.
-export function createAovTraceDisplayWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, cameraWindow = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false) {
+export function createAovTraceDisplayWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, cameraWindow = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false, volumeMode?: VolumeMode) {
   return aovCompactStorage + '\noverride AOV_DISPLAY: bool = false;\n' +
     createAovTraceWgsl(materialHooks, reflections, coatNormals, false, cameraWindow, true, previewJitter,
-      transmissionGuides, callable, viewportGuides, {access: displayAccess(!!viewportGuides), color: displayColor});
+      transmissionGuides, callable, viewportGuides, {access: displayAccess(!!viewportGuides), color: displayColor, volumeMode});
 }
 
 // The viewport binds just the diffuse/roughness and specular/count records

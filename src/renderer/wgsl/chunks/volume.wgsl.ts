@@ -138,12 +138,59 @@ fn volumeGuides(span: vec2f, tr: f32, outAux: ptr<function, RayTraceAuxiliary>) 
   (*outAux).normal *= tr;
 }
 `;
+  return volumeExtinctionWgsl(mode, noiseMask) + volumeSweep(mode, 'material');
+}
+
+// Integrate the first two distance moments of the first interaction. These
+// are conditional on a collision in the span. Use the thin-limit series
+// where subtracting nearly equal terms would lose float precision.
+export function volumeMotionWgsl(mode: VolumeMode) {
+  return /* wgsl */ `
+fn collisionMoments(start: f32, end: f32, tau: f32) -> vec2f {
+  let width = end - start;
+  var mean = .5 - tau / 12.;
+  var variance = 1. / 12.;
+  if (tau >= .1) {
+    let tr = exp(-tau);
+    mean = 1. / tau - tr / (1. - tr);
+    variance = 1. / (tau * tau) - tr / ((1. - tr) * (1. - tr));
+  }
+  let distance = start + width * mean;
+  return vec2f(distance, distance * distance + width * width * variance);
+}
+` + (mode === 'singleBox' ? /* wgsl */ `
+fn volumeMotion(ray: Ray, maximum: f32) -> vec3f {
+  let span = volumeBoxInterval(ray, maximum);
+  let tau = volumeBoxDepth(span);
+  let opacity = 1. - exp(-tau);
+  return vec3f(opacity * collisionMoments(span.x, span.y, tau), opacity);
+}
+` : volumeSweep(mode, 'motion'));
+}
+
+function guideModulation(guide: 'motion' | 'material') {
+  if (guide === 'motion') return /* wgsl */ `
+      // Freeze the density mask at the midpoint. Tracking would give motion
+      // a different depth every frame even for a stationary medium.
+      if (volumeModulated(volume)) {
+        depth *= volumeDensityMask(ray.o + (.5 * (start + end)) * ray.d, volume);
+      }`;
+  return /* wgsl */ `
+      // Only modulated density needs tracking. Its floor would cap the
+      // optical depth of a dense homogeneous medium.
+      if (volumeModulated(volume)) {
+        depth = -log(max(volumeRecordTransmittance(ray, volume, vec2f(start, end), 0xb810u + u32(i) * 256u), ${VOLUME_GUIDE_TR_FLOOR}));
+      }`;
+}
+
+function volumeSweep(mode: VolumeMode, guide: 'motion' | 'material') {
+  const motion = guide === 'motion';
   const hasVolumeNoise = mode === 'tracking';
-  return volumeExtinctionWgsl(mode, noiseMask) + /* wgsl */ `
+  return /* wgsl */ `
 // Sweep the camera segment front to back. Each boundary changes the set
 // of contributors. Within a span, mix overlapping media by optical depth,
 // exact for homogeneous media and approximate for varying density.
-fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>) {
+${motion ? 'fn volumeMotion(ray: Ray, maximum: f32) -> vec3f' : 'fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>)'} {
   var intervals: array<vec2f, ${MAX_VOLUMES}>;
   var start = maximum;
   for (var i = 0; i < rtUniform.volumeCount; i++) {
@@ -154,10 +201,10 @@ fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>
       start = min(start, span.x);
     }
   }
-  if (start >= maximum) { return; }
-  (*outAux).isBlank = false;
-  var tr = 1.0;
-  var albedo = vec3f(0.0);
+  if (start >= maximum) { return${motion ? ' vec3f(0.)' : ''}; }
+  ${motion ? 'var moments = vec2f(0.0);' : '(*outAux).isBlank = false;'}
+  var tr = 1.0;${motion ? '' : `
+  var albedo = vec3f(0.0);`}
   for (var step = 0; step < ${2 * MAX_VOLUMES - 1}; step++) {
     var end = maximum;
     for (var i = 0; i < rtUniform.volumeCount; i++) {
@@ -166,31 +213,27 @@ fn volumeGuides(ray: Ray, maximum: f32, outAux: ptr<function, RayTraceAuxiliary>
       if (span.y > start) { end = min(end, span.y); }
     }
     var tau = 0.0;
-    var tint = vec3f(0.0);
+    ${motion ? '' : 'var tint = vec3f(0.0);'}
     for (var i = 0; i < rtUniform.volumeCount; i++) {
       if (intervals[i].x > start || intervals[i].y <= start) { continue; }
       let volume = rtUniform.volumeRecords[i];
-      ${hasVolumeNoise ? 'var' : 'let'} depth = volumeOpticalDepth(ray, volume, vec2f(start, end));${hasVolumeNoise ? /* wgsl */ `
-      // Only modulated density needs tracking. Its floor would cap the
-      // optical depth of a dense homogeneous medium.
-      if (volumeModulated(volume)) {
-        depth = -log(max(volumeRecordTransmittance(ray, volume, vec2f(start, end), 0xb810u + u32(i) * 256u), ${VOLUME_GUIDE_TR_FLOOR}));
-      }` : ''}
+      ${hasVolumeNoise ? 'var' : 'let'} depth = volumeOpticalDepth(ray, volume, vec2f(start, end));${hasVolumeNoise ? guideModulation(guide) : ''}
       tau += depth;
-      tint += depth * volume.colorAnisotropy.rgb;
+      ${motion ? '' : 'tint += depth * volume.colorAnisotropy.rgb;'}
     }
     if (tau > 0.0) {
       let next = tr * exp(-tau);
-      albedo += (tr - next) * (tint / tau);
+      ${motion ? 'moments += (tr - next) * collisionMoments(start, end, tau);' : 'albedo += (tr - next) * (tint / tau);'}
       tr = next;
     }
     if (tr == 0.0 || end >= maximum) { break; }
     start = end;
   }
-  (*outAux).albedo = tr * (*outAux).albedo + albedo;
-  (*outAux).normal *= tr;
+  ${motion ? 'return vec3f(moments, 1. - tr);' : `(*outAux).albedo = tr * (*outAux).albedo + albedo;
+  (*outAux).normal *= tr;`}
 }
-`; }
+`;
+}
 
 export function createVolumeFlightWgsl(mode: VolumeMode = 'analytic') {
   const single = mode === 'singleBox', hasVolumeNoise = mode === 'tracking';

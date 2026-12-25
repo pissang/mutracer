@@ -1,12 +1,13 @@
+import type {VolumeMode} from './chunks/volume.wgsl.js';
 import {CLEAR_TRANSMISSION_HIT} from '../denoisingGuidePolicy.js';
 import {aovReflectionWgsl, reflectionGeometryWgsl} from './aovReflection.wgsl.js';
 import {viewportProjection} from './viewportProjection.wgsl.js';
-import {aovViewportGuides} from './aovViewportGuides.wgsl.js';
+import {aovViewportGuides, viewportBackground} from './aovViewportGuides.wgsl.js';
 import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation.
 export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false,
-    display?: {access: string; color: string}) {
+    display?: {access: string; color: string; volumeMode?: VolumeMode}) {
   const instanceOffset = (surface: string) => `52u + u32(${surface}.instanceIndex) * 24u`;
   const viewportPaired = viewportGuides === 'paired';
   const pixel = display ? 'pixel' : 'aovAccum[index]';
@@ -76,7 +77,7 @@ fn aovSurface(rayInput: Ray, si: ptr<function, SurfaceInteraction>, material: pt
   }
   return false;
 }
-${viewportPaired ? viewportProjection + (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
+${viewportGuides ? viewportBackground(display?.volumeMode) : ''}${viewportPaired ? viewportProjection + (reflections ? '' : reflectionGeometryWgsl) : ''}${reflections ? /* wgsl */ `// The primary record stores two unorm8 values above the zero/miss sentinel.
 // A narrow lobe can carry a bright highlight even if it reflects little light
 // on average. Keep the narrower of the base and coat lobes that can contribute.
 fn aovDielectricGloss(ray: Ray, si: SurfaceInteraction, material: OpenPbrResolvedMaterial) -> f32 {
@@ -177,7 +178,12 @@ ${reflections ? `  let reflectionIndex = primaryIndex + select(0u, size.x*size.y
 ` : ''}  let uv = (vec2f(${cameraWindow ? 'rasterPixel(id.xy)' : 'id.xy'}) + 0.5) / ${cameraWindow ? 'rasterSize(vec2f(size))' : 'vec2f(size)'};
   let ray = initCameraRay(uv${previewJitter ? ' + select(vec2f(0.), rtUniform.jitter, hasPreviewJitter())' : ''});
   var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
-  if (!aovSurface(ray, &si, &material)) {${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''} return; }
+  if (!aovSurface(ray, &si, &material)) {${centerMaterial ? ` if ((aovParameters.w & 0x80000000u) != 0u) { aovAccum[index].depthRoughness = vec4f(0.0); aovAccum[index].position = vec4f(0.0); }` : ''}${viewportGuides ? /* wgsl */ `
+    if (AOV_PRIMARY && aovViewportEnabled()) {
+      // The viewport's unused position on a miss carries previous clip XYW.
+      // Keep hit validity and both surface depths zero.
+      aovCenter[primaryIndex].motion = vec4f(previousBackgroundClip(ray, size), 0.0);
+    }` : ''} return; }
 ${viewportPaired ? /* wgsl */ `  let pane = si;
   var imagePosition = si.position;
   var reflectedImage = false;
