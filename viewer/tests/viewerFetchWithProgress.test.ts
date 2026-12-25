@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithProgress } from '../src/engine/fetchWithProgress';
+import { retryThumbnail } from '../src/engine/githubMirror';
+import { fetchWithMirror, fetchWithProgress } from '../src/engine/fetchWithProgress';
 import { RESEARCH_MODEL_PRESETS } from '../src/engine/researchModelPresets';
 
 const sample = 'https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/yamaha-mt-09/model.glb';
@@ -96,8 +97,35 @@ describe('viewer downloads', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it('bounds retries separately for Raw and its matching model mirror', async () => {
+    const request = vi.fn(async (_url: string) => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', request);
+    const mirror = 'https://cdn.jsdelivr.net/gh/pissang/mutracer-assets@main/assets/yamaha-mt-09/model.glb';
+    const failure = expect(fetchWithProgress(sample)).rejects.toThrow('503');
+    await vi.runAllTimersAsync();
+    await failure;
+    expect(request.mock.calls.map(([url]) => url)).toEqual([sample, sample, sample, mirror, mirror, mirror]);
+  });
+
+  it('keeps request options and revision when switching a sketch asset to jsDelivr', async () => {
+    const request = vi.fn().mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(new Response('module'));
+    vi.stubGlobal('fetch', request);
+    const options = { signal: new AbortController().signal, redirect: 'error', cache: 'no-cache' } as const;
+    const url = 'https://raw.githubusercontent.com/pissang/mutracer-assets/v1.2/sources/test.mjs?v=2';
+    expect(await (await fetchWithMirror(url, options)).text()).toBe('module');
+    expect(request).toHaveBeenLastCalledWith('https://cdn.jsdelivr.net/gh/pissang/mutracer-assets@v1.2/sources/test.mjs?v=2', options);
+  });
+
+  it('switches a failed thumbnail only once', () => {
+    const image = { src: 'https://raw.githubusercontent.com/pissang/mutracer-assets/main/assets/spheres/thumbnail.webp' } as HTMLImageElement;
+    retryThumbnail(image);
+    expect(image.src).toBe('https://cdn.jsdelivr.net/gh/pissang/mutracer-assets@main/assets/spheres/thumbnail.webp');
+    retryThumbnail(image);
+    expect(image.src).toBe('https://cdn.jsdelivr.net/gh/pissang/mutracer-assets@main/assets/spheres/thumbnail.webp');
+  });
+
   it.each([
-    sample,
+    sample + '?token=private',
     'https://cdn.jsdelivr.net/gh/another/repo@main/model.glb',
     'https://example.com/model.glb'
   ])('limits failures to three attempts for %s', async (url) => {

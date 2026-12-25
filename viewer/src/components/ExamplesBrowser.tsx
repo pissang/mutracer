@@ -1,3 +1,4 @@
+import { retryThumbnail } from '../engine/githubMirror';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Button, Dialog, DialogTrigger, Popover, Tabs, TabList, Tab, TabPanel } from 'react-aria-components';
 import { ChevronDown, ExternalLink, Pin, PinOff, Sparkles } from 'lucide-react';
@@ -107,7 +108,7 @@ function ExampleSections({ category, current, onChoose }: { category: 'models' |
                 <div key={preset.id} className="ex-entry">
                   <button className="ex" data-on={current === preset.id || undefined} aria-pressed={current === preset.id}
                     onClick={() => { void getEngine()?.loadPreset(preset.id); onChoose?.(); }}>
-                    <span className="thumb"><img src={preset.thumbnail} alt="" loading="lazy" />
+                    <span className="thumb"><img src={preset.thumbnail} alt="" loading="lazy" onError={event => retryThumbnail(event.currentTarget)} />
                       {formatLabel(preset) && <span className="kind" data-kind={preset.format}>{formatLabel(preset)}</span>}</span>
                     <div>
                       <b>{preset.name}</b>

@@ -1,3 +1,4 @@
+import { fetchWithMirror } from './fetchWithProgress';
 import { createSketchLibraries, type SketchLibraries } from './sketchLibraries';
 import { disposeScene } from './disposeScene';
 import nativeSketches from './nativeSketches.json';
@@ -67,10 +68,8 @@ export function validateSketch({ setup, frame, output }: SketchModule) {
   }
 }
 
-async function asset(url: string, signal: AbortSignal) {
-  const response = await fetch(url, { signal, cache: 'no-cache', redirect: 'error' });
-  if (!response.ok) throw new Error(`${url}: ${response.status}`);
-  return response;
+function asset(url: string, signal: AbortSignal) {
+  return fetchWithMirror(url, { signal, cache: 'no-cache', redirect: 'error' });
 }
 
 async function withBlob<T>(blob: Blob, read: (url: string) => Promise<T>) {

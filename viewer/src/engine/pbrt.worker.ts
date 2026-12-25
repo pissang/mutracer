@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { fetchWithMirror } from './fetchWithProgress';
 import { inspect, urlResolver, type Resolver } from '../../../tools/pbrt/source';
 import { compactScene } from '../../../tools/pbrt/transfer';
 import { buildScene } from '../../../tools/pbrt/scene';
@@ -19,7 +20,7 @@ self.onmessage = async (event: MessageEvent) => {
       mainBytes = event.data.mainBytes;
       const sizes = event.data.sizes as Record<string, number>;
       for (const item of source.files) cached.set(item.path, item.file);
-      const remote = urlResolver();
+      const remote = urlResolver(undefined, fetchWithMirror);
       resolver = {
         async read(path) {
           if (path === source.mainPath && mainBytes) return mainBytes;

@@ -1,3 +1,4 @@
+import { retryThumbnail } from '../../viewer/src/engine/githubMirror';
 import {
   HANDOFF_HASH, isHDRFile, isModelFile, readDroppedItems, stashFiles, toPathedFiles, type PathedFile
 } from '../../viewer/src/engine/droppedFiles';
@@ -144,6 +145,7 @@ for (const item of GALLERY) {
   a.className = 'tile__link';
   a.href = `./viewer/#model=${encodeURIComponent(preset.id)}`;
   const img = document.createElement('img');
+  img.addEventListener('error', () => retryThumbnail(img), { once: true });
   img.src = preset.thumbnail;
   img.alt = `${preset.name} rendered in MuTracer`;
   img.loading = 'lazy';
@@ -218,6 +220,7 @@ for (const preset of MODEL_PRESETS) {
   thumb.className = 'card__thumb';
   if (preset.thumbnail) {
     const img = document.createElement('img');
+    img.addEventListener('error', () => retryThumbnail(img), { once: true });
     img.src = preset.thumbnail;
     img.alt = '';
     img.loading = 'lazy';
