@@ -49,7 +49,12 @@ impl Config {
     pub fn check_offset(&self, settings: Settings, frame: u32, pointer: &str) -> Result<()> {
         let offset = settings.offset(frame, pointer)?;
         if settings.denoise == Denoise::Oidn3Temporal {
-            reserved_oidn3_offset(offset, self.warmup_count(settings.denoise), pointer)?;
+            reserved_oidn3_offset(
+                offset,
+                self.warmup_count(settings.denoise),
+                settings.spp,
+                pointer,
+            )?;
         }
         Ok(())
     }
@@ -229,8 +234,12 @@ impl Oidn3Export {
         Ok(index)
     }
 
-    pub fn render_frame_png(&mut self, options: api::ConvergeOptions, compression: api::PngCompression) -> api::Result<api::PngEncoding> {
-        let (_,job) = self.sequence.render_frame_png(options, compression)?;
+    pub fn render_frame_png(
+        &mut self,
+        options: api::ConvergeOptions,
+        compression: api::PngCompression,
+    ) -> api::Result<api::PngEncoding> {
+        let (_, job) = self.sequence.render_frame_png(options, compression)?;
         self.published = true;
         Ok(job)
     }
@@ -249,7 +258,7 @@ pub(crate) fn oidn3_sample_offset(
     let Some(stream) = stream else {
         return Ok(offset);
     };
-    let reserved = reserved_oidn3_offset(offset, stream.warmup_frames, "/output")?;
+    let reserved = reserved_oidn3_offset(offset, stream.warmup_frames, settings.spp, "/output")?;
     Ok(
         if stream.published && settings.sample_sequence == SampleSequence::Frame {
             reserved
@@ -259,10 +268,11 @@ pub(crate) fn oidn3_sample_offset(
     )
 }
 
-fn reserved_oidn3_offset(offset: u32, warmup_frames: u32, pointer: &str) -> Result<u32> {
-    offset
-        .checked_add(warmup_frames)
-        .filter(|&value| value < u32::MAX)
+fn reserved_oidn3_offset(offset: u32, warmup_frames: u32, spp: u32, pointer: &str) -> Result<u32> {
+    warmup_frames
+        .checked_mul(spp)
+        .and_then(|warmup| offset.checked_add(warmup))
+        .filter(|&value| value < u32::MAX && value.checked_add(spp).is_some())
         .ok_or_else(|| {
             Error::validation(
                 format!("{pointer}/sampleSequenceOffset"),
@@ -376,8 +386,14 @@ pub fn capture_inputs(render: &api::Render, scan: bool) -> Result<([u32; 2], Vec
     })
 }
 
-pub fn encode_png_async(frame: &api::OfflineFrame, compression: api::PngCompression) -> Result<api::PngEncoding> {
-    let image = watched(TEMPORAL_TIMEOUT, "temporal readback", || frame.read_pixels(false)).map_err(gpu)?;
+pub fn encode_png_async(
+    frame: &api::OfflineFrame,
+    compression: api::PngCompression,
+) -> Result<api::PngEncoding> {
+    let image = watched(TEMPORAL_TIMEOUT, "temporal readback", || {
+        frame.read_pixels(false)
+    })
+    .map_err(gpu)?;
     api::PngEncoding::from_linear_image(image, compression).map_err(gpu)
 }
 
@@ -534,6 +550,18 @@ mod tests {
         }
         let invalid: Config = serde_json::from_str(r#"{"strength":2}"#).unwrap();
         assert!(invalid.validate("/t", None, 24).is_err());
+    }
+
+    #[test]
+    fn oidn3_warmup_reserves_complete_sample_ranges() {
+        assert_eq!(reserved_oidn3_offset(20, 8, 4, "/output").unwrap(), 52);
+        assert_eq!(reserved_oidn3_offset(20, 8, 1, "/output").unwrap(), 28);
+        assert_eq!(reserved_oidn3_offset(20, 0, 4, "/output").unwrap(), 20);
+        assert_eq!(
+            reserved_oidn3_offset(u32::MAX - 36, 8, 4, "/output").unwrap(),
+            u32::MAX - 4
+        );
+        assert!(reserved_oidn3_offset(u32::MAX - 35, 8, 4, "/output").is_err());
     }
 
     #[test]

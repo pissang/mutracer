@@ -193,7 +193,6 @@ function options(input, command, values) {
   if (upscale !== undefined && (!Number.isFinite(upscale) || upscale < 1 || upscale > 3 || (upscale > 1 && denoise !== 'oidn3Temporal'))) {
     throw new Error('Use --upscale 1–3 with --denoise oidn3-temporal.');
   }
-  if (denoise === 'oidn3Temporal' && spp !== 1) throw new Error('OIDN 3 Temporal requires --spp 1.');
   if (!['oidn','cleanAuxLarge','temporal','oidn3Temporal','none'].includes(denoise)) throw new Error('Use --denoise oidn, cleanAuxLarge, temporal, oidn3-temporal or none.');
   const tracer = values.tracer ?? input.tracer ?? 'hardware';
   if (!['hardware','software'].includes(tracer)) throw new Error('Use --tracer hardware or software.');

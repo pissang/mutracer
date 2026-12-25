@@ -119,12 +119,15 @@ async function verifyMaterialDetail(engine: Engine) {
   const render = new Render(engine, {width: 64, height: 64});
   let sequence = temporal.begin(render, {warmupFrames: 0});
   try {
-    for (const [samples, upscale, brightness] of [[8, 1, 1], [8, 1, .1], [1, 1, 1], [8, 2, 1]]) {
+    for (const [samples, upscale, brightness] of [[4, 1, 1], [8, 1, 1], [8, 1, .1], [1, 1, 1], [8, 2, 1]]) {
       render.maxSamples = samples;
       if (upscale !== 1) { sequence.dispose(); sequence = temporal.begin(render, {upscale, warmupFrames: 0}); }
       light = brightness;
       await render.converge({samples});
+      const raw = (await render.readPixels('hdr')).data;
       const frame = await sequence.push();
+      const retained = (await render.readPixels('hdr')).data;
+      check(raw.every((value, index) => value === retained[index]), 'Temporal filtering changed raw HDR');
       const {data, width} = await frame.readPixels();
       const center = width * width / 2;
       let min = Infinity, max = -Infinity;
@@ -150,7 +153,11 @@ async function verifyMaterialDetail(engine: Engine) {
     sequence.dispose();
     calls = 0;
     sequence = temporal.begin(render, {warmupFrames: 2});
-    await render.converge({samples: 1});
-    check((await sequence.push()).index === 0 && calls === 3, 'OIDN warmup must honor the requested input count');
+    render.maxSamples = 4;
+    await render.converge({samples: 4});
+    check((await sequence.push()).index === 0 && calls === 3, 'OIDN multi-sample warmup must honor the requested input count');
+    check(render.samples === 4, 'OIDN warmup must retain the requested sample count');
+    await render.converge({samples: 4});
+    check((await sequence.push()).index === 1 && Number(calls) === 4, 'OIDN multi-sample warmup must publish one output per input');
   } finally { temporal.dispose(); render.dispose(); }
 }

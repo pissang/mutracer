@@ -2,6 +2,10 @@ struct Params {
     inputSize: vec2u,
     recordVectors: u32,
     reset: u32,
+    samples: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var color: texture_2d<f32>;
@@ -25,7 +29,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let index = id.y * params.inputSize.x + id.x;
     let source = (params.inputSize.y - 1u - id.y) * params.inputSize.x + id.x;
     let center = records[source * params.recordVectors];
-    colorOut[index] = vec4f(textureLoad(color, pixel, 0).rgb, center.a);
+    let rgba = textureLoad(color, pixel, 0);
+    colorOut[index] = vec4f(rgba.rgb, select(center.a, rgba.a, params.samples > 1u));
     let diffuseValue = textureLoad(diffuse, pixel, 0).rgb;
     let specularValue = textureLoad(specular, pixel, 0).rgb;
     let normalValue = textureLoad(normalRoughness, pixel, 0);

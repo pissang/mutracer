@@ -71,9 +71,9 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
         let mut history = GpuFrameHistory::new(gpu.frame_device, size);
         let mut producer = None;
         let mut pinhole = Vec::new();
-        for i in 0..3 {
+        for i in 0..4 {
             camera.f_stop = if i == 0 { 0. } else { 1. };
-            camera.world_matrix[12] = if i == 2 { 0.1 } else { 0. };
+            camera.world_matrix[12] = if i >= 2 { 0.1 } else { 0. };
             let camera_bytes = camera.to_bytes();
             let packet = retained
                 .target_with_reflections(
@@ -101,6 +101,7 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
             metadata.output_extent = size;
             metadata.camera = camera_metadata(&packet.camera, false);
             metadata.sample_index = i;
+            metadata.sample_count = if i == 3 { 4 } else { 1 };
             metadata.jitter_pixels = [0.17 - 0.2 * i as f32, 0.1 - 0.2 * i as f32];
             assert_eq!(metadata.camera.aperture_radius > 0., i != 0);
             let producer = producer.get_or_insert_with(|| {
@@ -119,6 +120,7 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
                     &packet.camera,
                     &packet.trace,
                     None,
+                    crate::api::RenderSettings::default().aov_samples,
                 )
                 .unwrap();
             let read = |kind| {
@@ -128,6 +130,55 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
                 ))
             };
             let color = read(Guide::NoisyColor);
+            if i == 3 {
+                let buffers = &frame.current.resources.producer_buffers;
+                let plane = u64::from(size[0]) * u64::from(size[1]) * 16;
+                let raw = |index: usize| {
+                    values(
+                        &gpu.queue
+                            .read_buffer(&gpu.device, buffers[index].slice(..plane))
+                            .unwrap(),
+                    )
+                };
+                let sums = raw(2);
+                let counts = raw(3);
+                let hits = raw(4);
+                let diffuse = read(Guide::DiffuseAlbedo);
+                let mut mixed_pixels = 0;
+                for y in 0..size[1] as usize {
+                    for x in 0..size[0] as usize {
+                        let src = 4 * (x + (size[1] as usize - 1 - y) * size[0] as usize);
+                        let dst = 4 * (x + y * size[0] as usize);
+                        assert_eq!(counts[src + 3], 4.);
+                        assert_eq!(hits[src + 3], 4.);
+                        for c in 0..3 {
+                            assert!((color[dst + c] - sums[src + c] / 4.).abs() < 1e-6);
+                        }
+                        assert_eq!(color[dst + 3], sums[src + 3] / 4.);
+                        // The lens sample straddles two emissive materials. The
+                        // fallback guide must include the same four lens rays.
+                        let r = color[dst];
+                        let b = color[dst + 2];
+                        if r > 0.1 && b > 0.1 {
+                            mixed_pixels += 1;
+                            let dr = diffuse[dst];
+                            let db = diffuse[dst + 2];
+                            assert!(dr > 0. && db > 0., "fallback guide lost lens coverage");
+                            assert!((dr / (dr + db) - r / (r + b)).abs() < 0.05);
+                        }
+                    }
+                }
+                assert!(mixed_pixels > 0, "test must straddle the material boundary");
+                let records = gpu
+                    .queue
+                    .read_buffer(&gpu.device, buffers[6].slice(..))
+                    .unwrap();
+                for bytes in records.chunks_exact(std::mem::size_of::<FramePixelRecord>()) {
+                    let at = std::mem::offset_of!(FramePixelRecord, rng_dimensions) + 2 * 4;
+                    let index = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                    assert_eq!(index, 3, "first-sample position/RNG record");
+                }
+            }
             let depth = read(Guide::LinearDepth);
             let motion = read(Guide::ViewportMotion);
             let center = (size[0] * (size[1] / 2) + size[0] / 2) as usize;
@@ -279,6 +330,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                 metadata.output_extent = size;
                 metadata.camera = camera_metadata(&packet.camera, false);
                 metadata.sample_index = i;
+                metadata.sample_count = if i == 1 { 4 } else { 1 };
                 // Avoid the diagonal shared edge of the two plane triangles.
                 metadata.jitter_pixels = [0.17 - 0.2 * i as f32, 0.10 + 0.3 * i as f32];
                 if producer.is_none() {
@@ -306,6 +358,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                         &packet.camera,
                         &packet.trace,
                         None,
+                        crate::api::RenderSettings::default().aov_samples,
                     )
                     .unwrap();
                 let read = |kind| {

@@ -234,6 +234,8 @@ ${createCompositeDenoiseDisplayMain('srgb')}
 
 import frameResolve from './frame-resolve.wgsl.js';
 import frameViewportResolve from './frame-viewport-resolve.wgsl.js';
+import {createHistoryDetail} from '../../src/temporal/historyDetail.js';
+import {PREVIEW_JITTER_PHASES, PREVIEW_JITTER_SAMPLE_LIMIT, previewJitter} from '../../src/renderer/previewJitter.js';
 import {areaDownsampleShader, easuShader} from '../../src/renderer/wgsl/easu.wgsl.js';
 import {albedoDownsampleShader, easuDetailShader, guidedCoefficientShader, toneLutShader, EASU_DETAIL, TONE_LUT_SIZE} from '../../src/renderer/wgsl/easuDetail.wgsl.js';
 import {specializeMotionIndices} from './shader-variants.js';
@@ -301,6 +303,9 @@ export function postprocessParameters(): Uint8Array {
       idSnapshot: idSnapshot, guideSnapshot: guideSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
     exposure: [exposureShader(true, false), exposureShader(true, true)], bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
     normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve, frame_viewport_resolve: frameViewportResolve,
+    viewport_jitter: Array.from({length: PREVIEW_JITTER_PHASES}, (_, phase) => previewJitter(phase)),
+    viewport_jitter_max_samples: PREVIEW_JITTER_SAMPLE_LIMIT - 1,
+    viewport_history_detail: createHistoryDetail('buffer'),
     oidn_composition: [nativeDisplayEffectsShader(false, 'linear'), nativeDisplayEffectsShader(false, 'albedo')],
     region_display: [nativeDisplayEffectsShader(false, 'display', true), nativeDisplayEffectsShader(true, 'display', true)],
     region_composition: [nativeDisplayEffectsShader(false, 'linear', true), nativeDisplayEffectsShader(false, 'albedo', true)],

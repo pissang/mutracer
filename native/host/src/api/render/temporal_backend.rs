@@ -5,6 +5,7 @@ pub(super) fn take_input(
     gpu: &crate::GpuDevice,
     size: [u32; 2],
     viewport: bool,
+    samples: u32,
 ) -> Result<super::super::TemporalFrame> {
     let key = render
         .published
@@ -16,10 +17,21 @@ pub(super) fn take_input(
     if let Some(frame) = temporal.prepared.take() {
         return Ok(frame);
     }
-    temporal
-        .produce(super::super::temporal::Request {
+    context_result(
+        temporal.produce(super::super::temporal::Request {
             reproject_edits: render.denoise.reproject_edits,
             viewport,
+            samples: if viewport && render.sequence.is_some() {
+                samples
+            } else {
+                1
+            },
+            aov_samples: render.settings.aov_samples,
+            sequence_offset: render
+                .sequence
+                .as_ref()
+                .filter(|s| s.is_oidn3())
+                .map(|_| key.settings.sample_sequence_offset),
             context: render.context,
             size,
             camera: &render.aov_camera,
@@ -29,17 +41,17 @@ pub(super) fn take_input(
             alpha: key.alpha_blend_strategy as u32,
             scene_revision: key.scene,
             camera_revision: key.camera,
-        })
-        .map_err(|e| error(Status::Error, e.to_string()))
+        }),
+    )
 }
 
-/// The same one-sample viewport input supplies both the unfiltered display and temporal filter.
-pub(super) fn capture_viewport_frame(state: &mut State, id: u64) -> Result<()> {
+/// The viewport accumulation supplies both the unfiltered display and temporal filter.
+pub(super) fn capture_viewport_frame(state: &mut State, id: u64, samples: u32) -> Result<()> {
     let gpu = &state.gpu;
     let render = state.renders.get_mut(&id).unwrap();
     let size = context_size(render.context)?;
     let recording = crate::native_completion::Recording::new();
-    let frame = take_input(render, gpu, size, true)?;
+    let frame = take_input(render, gpu, size, true, samples)?;
     if render
         .capture
         .as_ref()
@@ -56,8 +68,8 @@ pub(super) fn capture_viewport_frame(state: &mut State, id: u64) -> Result<()> {
     render.viewport_completion.push(recording.finish());
     render.temporal.as_mut().unwrap().prepared = Some(frame);
     render.viewport_direct = true;
-    render.samples = 1;
-    render.captured = 1;
+    render.samples = samples;
+    render.captured = samples;
     render.needs_capture = false;
     render.capture_key = render.published.clone();
     render.output.invalidate();

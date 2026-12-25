@@ -55,6 +55,8 @@ pub struct Oidn3TemporalOptions {
     pub upscale: Oidn3Upscale,
 }
 
+mod detail;
+
 struct Workspace {
     device: wgpu::Device,
     target: u64,
@@ -62,10 +64,11 @@ struct Workspace {
     pack: wgpu::ComputePipeline,
     unpack: wgpu::ComputePipeline,
     previous: Option<DenoiseFrameStatus>,
+    detail: Option<detail::History>,
 }
 
 /// A resident past-only OIDN 3 Temporal filter. Give each render its own
-/// filter; the renderer supplies one-sample, GPU-resident temporal guides.
+/// filter; the renderer supplies GPU-resident temporal guides.
 pub struct Oidn3TemporalDenoiser {
     model: ViewportModel,
     options: Oidn3TemporalOptions,
@@ -146,6 +149,7 @@ impl Oidn3TemporalDenoiser {
                 pack: compile(include_str!("oidn3_temporal_pack.wgsl")),
                 unpack: compile(include_str!("oidn3_temporal_output.wgsl")),
                 previous: None,
+                detail: None,
             });
         }
         let work = slot.as_mut().unwrap();
@@ -158,18 +162,22 @@ impl Oidn3TemporalDenoiser {
         if cancel.is_cancelled() {
             return Err("OIDN 3 Temporal frame cancelled".into());
         }
-        let uniform = |words: [u32; 4]| {
+        let uniform = |words: &[u32]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("OIDN 3 Temporal image dimensions"),
                 contents: bytemuck::cast_slice(&words),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         };
-        let input_params = uniform([
+        let input_params = uniform(&[
             size[0],
             size[1],
             (std::mem::size_of::<crate::denoiser_inputs::FramePixelRecord>() / 16) as u32,
             u32::from(reset),
+            temporal.metadata().sample_count,
+            0,
+            0,
+            0,
         ]);
         let guides = [
             TemporalGuide::NoisyColor,
@@ -218,14 +226,38 @@ impl Oidn3TemporalDenoiser {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let output_params = uniform([output_size[0], output_size[1], 0, 0]);
+        let output_params = uniform(&[output_size[0], output_size[1], 0, 0]);
+        let samples = temporal.metadata().sample_count;
+        let detail = if samples > 1 && size == output_size {
+            Some(detail::History::get(&mut work.detail, device, size)?)
+        } else {
+            work.detail = None;
+            None
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("MuTracer OIDN 3 reconstruction"),
+        });
+        dispatch(&mut encoder, &work.pack, &pack_group, size);
+        let token = work.prepared.encode(
+            &mut encoder,
+            ViewportParams {
+                jitter,
+                reset,
+                ..Default::default()
+            },
+        )?;
+        let source = if let Some(detail) = detail {
+            detail.encode(device, &mut encoder, &work.prepared, samples, reset, size)
+        } else {
+            work.prepared.output_buffer()
+        };
         let unpack_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &work.unpack.get_bind_group_layout(0),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: work.prepared.output_buffer().as_entire_binding(),
+                    resource: source.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -237,16 +269,6 @@ impl Oidn3TemporalDenoiser {
                 },
             ],
         });
-        let mut encoder = device.create_command_encoder(&Default::default());
-        dispatch(&mut encoder, &work.pack, &pack_group, size);
-        let token = work.prepared.encode(
-            &mut encoder,
-            ViewportParams {
-                jitter,
-                reset,
-                ..Default::default()
-            },
-        )?;
         dispatch(&mut encoder, &work.unpack, &unpack_group, output_size);
         let status = frame.status();
         match frame.submit_reconstructed([encoder.finish()], output, output_size) {
@@ -368,7 +390,6 @@ mod tests {
         let mut sequence = options.clone().begin_with_warmup(&render, 0).unwrap();
         assert!(options.clone().begin(&render).is_err());
         assert!(sequence.push().is_err());
-        assert!(render.converge(ConvergeOptions::new(2)).is_err());
         for i in 0..6 {
             match i {
                 1 => scene.set_mesh_visible(foreground, false).unwrap(),
@@ -420,57 +441,132 @@ mod tests {
         drop(sequence);
         drop(control);
         drop(render);
-        let render = make_render();
-        let control = make_render();
-        assert!(options.clone().begin_with_warmup(&render, 65).is_err());
-        let mut next = options.clone().begin(&render).unwrap();
-        let mut manual = options.begin_with_warmup(&control, 0).unwrap();
-        // Automatic warmup must match a stream of independently sampled inputs at the same camera override.
-        let mut override_camera = camera;
-        override_camera.world_matrix[12] += 0.1;
-        override_camera.f_stop = 2.;
-        override_camera.focus_distance = 4.;
-        override_camera.meters_per_unit = 0.05;
-        let input = || {
-            let mut options = ConvergeOptions::new(1);
-            options.camera = Some(override_camera);
-            options
-        };
-        assert_eq!(next.render_frame(input()).unwrap(), 0);
-        let raw = render.read_pixels(PixelKind::Hdr).unwrap();
-        assert_eq!([raw.width, raw.height], [32, 24]);
-        for i in 0..=crate::api::DEFAULT_OIDN3_WARMUP_FRAMES {
+        for samples in [1, 4] {
+            let render = make_render();
+            let control = make_render();
+            assert!(options.clone().begin_with_warmup(&render, 65).is_err());
+            let options = if samples == 4 {
+                Oidn3TemporalOptions::default()
+            } else {
+                options.clone()
+            };
+            let mut next = options.clone().begin(&render).unwrap();
+            let mut manual = options.begin_with_warmup(&control, 0).unwrap();
+            // Automatic warmup must match a stream of independently sampled inputs at the same camera override.
+            let mut override_camera = camera;
+            override_camera.world_matrix[12] += 0.1;
+            override_camera.f_stop = 2.;
+            override_camera.focus_distance = 4.;
+            override_camera.meters_per_unit = 0.05;
+            let input = || {
+                let mut options = ConvergeOptions::new(samples);
+                options.camera = Some(override_camera);
+                options
+            };
+            let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let recorded = progress.clone();
+            let mut first = input();
+            // Exercise an explicit starting sample range at multiple spp.
+            if samples == 4 {
+                first.sample_sequence_offset = 17;
+            }
+            first.on_progress = Some(Box::new(move |event| {
+                recorded
+                    .lock()
+                    .unwrap()
+                    .push((event.samples, event.target_samples))
+            }));
+            assert_eq!(next.render_frame(first).unwrap(), 0);
+            assert_eq!(&*progress.lock().unwrap(), &[(samples, samples)]);
+            assert_eq!(render.samples(), samples);
+            assert_eq!(render.denoise_report().unwrap().samples, samples);
+            let raw = render.read_pixels(PixelKind::Hdr).unwrap();
+            assert_eq!([raw.width, raw.height], [32, 24]);
+            for i in 0..=crate::api::DEFAULT_OIDN3_WARMUP_FRAMES {
+                let mut options = input();
+                if samples == 4 && i == 0 {
+                    options.sample_sequence_offset = 17;
+                }
+                control.converge(options).unwrap();
+                assert_eq!(manual.push().unwrap(), i);
+            }
+            assert!(
+                render.read_pixels(PixelKind::Denoised).unwrap().data
+                    == control.read_pixels(PixelKind::Denoised).unwrap().data,
+                "Warmed frame differs from the manual sequence"
+            );
+            assert!(next.push().is_err());
+            let _ = crate::display::effects_tests::take_order();
+            let (index, png) = next
+                .render_frame_png(input(), crate::api::PngCompression::Fast)
+                .unwrap();
+            let order = crate::display::effects_tests::take_order();
+            let table: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../tests/fixtures/display-order.json"
+            ))
+            .unwrap();
+            assert_eq!(
+                order
+                    .iter()
+                    .filter(|pass| pass.starts_with("Compose:"))
+                    .count(),
+                table["temporalPresentation"]["nativePngCompositions"]
+                    .as_u64()
+                    .unwrap() as usize
+            );
+            assert_eq!(index, 1);
+            let reference = engine.display().read_rgba8(&render).unwrap().2;
             control.converge(input()).unwrap();
-            assert_eq!(manual.push().unwrap(), i);
+            manual.push().unwrap();
+            assert!(
+                render.read_pixels(PixelKind::Denoised).unwrap().data
+                    == control.read_pixels(PixelKind::Denoised).unwrap().data,
+                "First async model output differs from the manual sequence"
+            );
+            let (index, later) = next
+                .render_frame_png(input(), crate::api::PngCompression::High)
+                .unwrap();
+            assert_eq!(index, 2);
+            let next_reference = engine.display().read_rgba8(&render).unwrap().2;
+            let decode = |bytes: Vec<u8>| {
+                image::load_from_memory(&bytes)
+                    .unwrap()
+                    .into_rgba8()
+                    .into_raw()
+            };
+            assert!(
+                decode(png.wait().unwrap()) == reference,
+                "First queued PNG differs from its display image"
+            );
+            assert!(
+                decode(later.wait().unwrap()) == next_reference,
+                "Second queued PNG differs from its display image"
+            );
+            control.converge(input()).unwrap();
+            manual.push().unwrap();
+            assert!(
+                render.read_pixels(PixelKind::Denoised).unwrap().data
+                    == control.read_pixels(PixelKind::Denoised).unwrap().data,
+                "Next frame differs from the manual sequence"
+            );
+            if samples == 4 {
+                next.reset().unwrap();
+                manual.reset().unwrap();
+                assert_eq!(next.render_frame(input()).unwrap(), 3);
+                control.converge(input()).unwrap();
+                manual.push().unwrap();
+                assert_eq!(
+                    render.read_pixels(PixelKind::Denoised).unwrap().data,
+                    control.read_pixels(PixelKind::Denoised).unwrap().data
+                );
+            }
         }
-        assert!(
-            render.read_pixels(PixelKind::Denoised).unwrap().data
-                == control.read_pixels(PixelKind::Denoised).unwrap().data,
-            "Warmed frame differs from the manual sequence"
-        );
-        assert!(next.push().is_err());
-        let _ = crate::display::effects_tests::take_order();
-        let (index, png) = next.render_frame_png(input(), crate::api::PngCompression::Fast).unwrap();
-        let order = crate::display::effects_tests::take_order();
-        let table: serde_json::Value = serde_json::from_str(include_str!("../../../../tests/fixtures/display-order.json")).unwrap();
-        assert_eq!(order.iter().filter(|pass| pass.starts_with("Compose:")).count(), table["temporalPresentation"]["nativePngCompositions"].as_u64().unwrap() as usize);
-        assert_eq!(index, 1);
-        let reference = engine.display().read_rgba8(&render).unwrap().2;
-        control.converge(input()).unwrap();
-        manual.push().unwrap();
-        assert!(render.read_pixels(PixelKind::Denoised).unwrap().data == control.read_pixels(PixelKind::Denoised).unwrap().data, "First async model output differs from the manual sequence");
-        let (index, later) = next.render_frame_png(input(), crate::api::PngCompression::High).unwrap();
-        assert_eq!(index, 2);
-        let next_reference = engine.display().read_rgba8(&render).unwrap().2;
-        let decode = |bytes: Vec<u8>| image::load_from_memory(&bytes).unwrap().into_rgba8().into_raw();
-        assert!(decode(png.wait().unwrap()) == reference, "First queued PNG differs from its display image");
-        assert!(decode(later.wait().unwrap()) == next_reference, "Second queued PNG differs from its display image");
-        control.converge(input()).unwrap();
-        manual.push().unwrap();
-        assert!(
-            render.read_pixels(PixelKind::Denoised).unwrap().data
-                == control.read_pixels(PixelKind::Denoised).unwrap().data,
-            "Next frame differs from the manual sequence"
-        );
+        let render = make_render();
+        let mut sequence = options.begin_with_warmup(&render, 0).unwrap();
+        assert_eq!(sequence.render_frame(ConvergeOptions::new(4)).unwrap(), 0);
+        let image = render.read_pixels(PixelKind::Denoised).unwrap();
+        assert_eq!([image.width, image.height], [64, 48]);
+        assert!(image.data.iter().all(|v| v.is_finite()));
+        assert_eq!(render.denoise_report().unwrap().samples, 4);
     }
 }

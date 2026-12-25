@@ -597,7 +597,6 @@
       "type": "object",
       "allOf": [
         {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "temporal"}}}, "then": {"properties": {"sampleSequence": {"const": "frame"}}}},
-        {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "oidn3Temporal"}}}, "then": {"required": ["spp"], "properties": {"spp": {"const": 1}}}},
         {"if": {"required": ["upscale"], "properties": {"upscale": {"exclusiveMinimum": 1}}}, "then": {"required": ["denoise"], "properties": {"denoise": {"const": "oidn3Temporal"}}}}
       ],
       "properties": {

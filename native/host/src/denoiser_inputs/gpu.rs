@@ -6,10 +6,10 @@ use std::sync::{
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-/// Separate one-sample guide textures, top row first. Use the validity texture
+/// Separate guide textures, top row first. Use the validity texture
 /// before consuming surface data; missing guides return None.
 pub enum Guide {
-    /// Linear HDR radiance, alpha 1, before display exposure.
+    /// Linear HDR radiance before display exposure. First-surface inputs have alpha 1.
     NoisyColor,
     /// Oriented world shading normal xyz (not encoded), specular roughness w.
     NormalRoughness,

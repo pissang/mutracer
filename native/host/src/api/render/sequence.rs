@@ -22,6 +22,9 @@ pub(super) struct Inputs {
 }
 
 impl Inputs {
+    pub(super) fn is_oidn3(&self) -> bool {
+        matches!(self.mode, Mode::Oidn3)
+    }
     pub(super) fn direct(&self) -> bool {
         self.direct
     }
@@ -34,14 +37,25 @@ impl Inputs {
     }
 
     pub(super) fn start(&mut self, options: &mut ConvergeOptions, direct: bool) -> Result<bool> {
-        if matches!(self.mode, Mode::Oidn3) && options.samples != 1 {
-            return Err(error(
-                Status::InvalidArgument,
-                "OIDN 3 Temporal requires one sample per input",
-            ));
-        }
         if options.sample_sequence_offset == u32::MAX {
             options.sample_sequence_offset = self.next_offset;
+        }
+        if self.is_oidn3() {
+            let extra = if self.next_index == 0 && !self.pushing {
+                self.warmup_frames
+            } else {
+                0
+            };
+            let span = options.samples.checked_mul(extra + 1);
+            if span
+                .and_then(|n| options.sample_sequence_offset.checked_add(n))
+                .is_none()
+            {
+                return Err(error(
+                    Status::InvalidArgument,
+                    "OIDN 3 sample sequence exhausted",
+                ));
+            }
         }
         self.ready = false;
         self.direct = direct;
@@ -205,9 +219,10 @@ impl Render {
     }
 
     fn push_oidn3_mode(&self, deferred: bool) -> Result<u32> {
-        let (warmup_frames, camera, cancel, timeout, revisions, direct) =
+        let (warmup_frames, samples, camera, cancel, timeout, revisions, direct) =
             self.with(|state, id| {
                 let revisions = (state.scene_revision, state.camera_revision);
+                let samples = state.renders[&id].samples;
                 let input = state
                     .renders
                     .get_mut(&id)
@@ -225,6 +240,7 @@ impl Render {
                     } else {
                         0
                     },
+                    samples,
                     input.camera,
                     input.cancel.clone(),
                     input.timeout,
@@ -235,15 +251,15 @@ impl Render {
         let result = (|| {
             for _ in 0..warmup_frames {
                 self.claim_input(false, false)?;
-                self.wait_oidn3_input(revisions, false)?;
-                let mut options = ConvergeOptions::new(1);
+                self.wait_oidn3_input(revisions, samples, false)?;
+                let mut options = ConvergeOptions::new(samples);
                 options.camera = camera;
                 options.cancel = cancel.clone();
                 options.timeout_ms = timeout.as_millis() as u64;
                 self.converge_inner(options, None, None, direct)?;
             }
             let index = self.claim_input(false, true)?;
-            self.wait_oidn3_input(revisions, deferred)?;
+            self.wait_oidn3_input(revisions, samples, deferred)?;
             Ok(index)
         })();
         let _ = self.with(|state, id| {
@@ -255,7 +271,7 @@ impl Render {
         result
     }
 
-    fn wait_oidn3_input(&self, revisions: (u64, u64), deferred: bool) -> Result<()> {
+    fn wait_oidn3_input(&self, revisions: (u64, u64), samples: u32, deferred: bool) -> Result<()> {
         let start = Instant::now();
         self.wait_for_filter_mode(
             |state, id| {
@@ -263,7 +279,7 @@ impl Render {
                 if r.denoise.oidn3.is_none()
                     || (state.scene_revision, state.camera_revision) != revisions
                     || !r.current(state.scene_revision, state.camera_revision)
-                    || r.samples != 1
+                    || r.samples != samples
                 {
                     return Err(error(
                         Status::InvalidState,
@@ -337,12 +353,14 @@ pub struct Oidn3Sequence {
 pub const DEFAULT_OIDN3_WARMUP_FRAMES: u32 = 8;
 
 impl Oidn3TemporalOptions {
-    /// Bind a full-frame render without another filter. Perspective depth of field is supported. Call before the first one-sample convergence. Uses eight warmup frames.
+    /// Bind a full-frame render without another filter before the first convergence.
+    /// Perspective depth of field is supported. Uses eight warmup frames.
     pub fn begin(self, render: &Render) -> Result<Oidn3Sequence> {
         self.begin_with_warmup(render, DEFAULT_OIDN3_WARMUP_FRAMES)
     }
 
-    /// Like begin, with 0–64 extra one-sample inputs traced at the initial pose on the first push.
+    /// Like begin, with 0–64 extra inputs traced at the initial pose
+    /// using the first convergence's sample count.
     /// Zero disables warmup. Warmup advances automatic sample offsets and leaves output indices unchanged.
     pub fn begin_with_warmup(self, render: &Render, warmup_frames: u32) -> Result<Oidn3Sequence> {
         render.start_oidn3(self, warmup_frames)?;
@@ -360,8 +378,8 @@ impl Oidn3Sequence {
     }
 
     /// Converge and filter one frame, returning its zero-based output index.
-    /// Requires one sample per frame. Reuses the temporal input for the raw image
-    /// when no additional AOVs or JNLM are requested.
+    /// Reuses the temporal input for the raw image when no additional AOVs,
+    /// JNLM or caustic estimators are requested.
     /// Read or display the output before the next frame or dropping the sequence.
     pub fn render_frame(&mut self, options: ConvergeOptions) -> Result<u32> {
         self.render_frame_mode(options, false)
@@ -394,14 +412,15 @@ impl Oidn3Sequence {
                 && r.settings.region.is_none()
                 && r.settings.caustics == CausticSettings::default())
         })?;
+        let samples = options.samples;
         let progress = direct.then(|| options.on_progress.take()).flatten();
         self.render.converge_inner(options, None, None, direct)?;
         let frame = self.render.push_oidn3_mode(deferred && direct)?;
         if let Some(mut progress) = progress {
             progress(ConvergeProgress {
                 stage: ConvergeStage::Final,
-                samples: 1,
-                target_samples: 1,
+                samples,
+                target_samples: samples,
             });
         }
         Ok(frame)

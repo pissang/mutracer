@@ -2,9 +2,17 @@ import {GUIDE_GROUP_SIZE, guideBindings} from './interactiveGuides.js';
 
 // Reconstruct reflectance detail lost during temporal filtering. Carry only
 // relative material contrast across frames, never re-filter the model's lighting.
-export const historyDetail = /* wgsl */ `
-@group(0) @binding(0) var color: texture_2d<f32>;
+export function createHistoryDetail(storage: 'texture' | 'buffer' = 'texture') {
+  return /* wgsl */ `
+${storage === 'texture' ? `@group(0) @binding(0) var color: texture_2d<f32>;
 @group(0) @binding(1) var result: texture_storage_2d<rgba32float, write>;
+fn readColor(p: vec2i) -> vec4f { return textureLoad(color, p, 0); }
+fn writeColor(p: vec2i, value: vec4f) { textureStore(result, p, value); }` :
+`@group(0) @binding(0) var<storage, read> color: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4f>;
+fn colorIndex(p: vec2i) -> u32 { return u32(p.x) + u32(p.y) * params.size.x; }
+fn readColor(p: vec2i) -> vec4f { return color[colorIndex(p)]; }
+fn writeColor(p: vec2i, value: vec4f) { result[colorIndex(p)] = value; }`}
 ${guideBindings}
 struct Detail { contrast: u32, depth: f32 }
 @group(0) @binding(9) var<storage, read_write> history: array<Detail>;
@@ -45,7 +53,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= size)) { return; }
   let i = id.x + id.y * size.x;
   let p = vec2i(id.xy);
-  let original = textureLoad(color, p, 0);
+  let original = readColor(p);
   let n = guideNormal(i);
   let z = depth[i];
   var sum = vec3f(0);
@@ -68,7 +76,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
         gy += f32(y) * a;
         sum += a;
         second += dot(a, a);
-        radiance += textureLoad(color, q, 0).rgb;
+        radiance += readColor(q).rgb;
         count += 1.;
       }
     }
@@ -96,5 +104,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   let change = length(original.rgb - reconstructed) / (length(original.rgb) + length(reconstructed) + 1e-5);
   let weight = .86 * (1. - 1. / f32(params.samples)) * smoothstep(.005, .03, contrast) *
     smoothstep(.2, .5, roughness[i]) * smoothstep(7., 9., count) * (1. - smoothstep(.08, .22, change));
-  textureStore(result, p, vec4f(mix(original.rgb, reconstructed, weight), original.a));
+  writeColor(p, vec4f(mix(original.rgb, reconstructed, weight), original.a));
 }`;
+}
+
+export const historyDetail = createHistoryDetail();

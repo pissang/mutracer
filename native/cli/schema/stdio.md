@@ -50,7 +50,7 @@ replaces its corresponding shot setting as a group. When omitted, the
 group comes from the shot or uses the v1 defaults for a descriptor.
 For descriptor input, display tracks are evaluated at the supplied `t`.
 
-With `oidn3-temporal`, set `denoise: "oidn3Temporal"` and `spp: 1`.
+With `oidn3-temporal`, set `denoise: "oidn3Temporal"` and the desired `spp`.
 The sequence produces one output per input. Set `settings.temporal.warmupFrames`
 to override the [initial warmup](../guide.md#oidn-3-temporal). Send `cut` before a hard cut and
 `flush` to end the sequence before changing render settings.

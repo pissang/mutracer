@@ -557,14 +557,14 @@ int32_t mt_render_set_oidn3_temporal(mt_render render, const char *weights, uint
   uint32_t schedule, char *error, size_t capacity);
 /* Begin explicit export before convergence on a render without another filter.
  * Weights, dimensions and camera restrictions are as above. One sequence per render.
- * The first push traces eight extra independent one-sample inputs at the initial pose. */
+ * The first push traces eight extra inputs at the initial pose with the first convergence's sample count. */
 int32_t mt_render_begin_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,
   char *error, size_t capacity);
 /* Same export with a configurable initial warmup of 0–64 extra inputs. Zero disables it.
  * Warmup advances automatic sample offsets and preserves zero-based output indices. */
 int32_t mt_render_begin_oidn3_temporal_with_warmup(mt_render render, const char *weights, uint32_t width, uint32_t height,
   uint32_t warmup_frames, char *error, size_t capacity);
-/* Filter one fresh 1-spp convergence. index may be NULL or receives the zero-based
+/* Filter one fresh convergence. index may be NULL or receives the zero-based
  * frame index. Read the denoised image before updating, converging or ending.
  * Missing or repeated input returns MT_ERROR_INVALID_STATE. */
 int32_t mt_render_push_oidn3_temporal(mt_render render, uint32_t *index, char *error, size_t capacity);

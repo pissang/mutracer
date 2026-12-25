@@ -1,4 +1,4 @@
-//! Separate one-sample frames for resident temporal filters.
+//! Independent frames for resident temporal filters.
 use super::*;
 use crate::denoiser_inputs as frame;
 pub use crate::denoiser_inputs::{
@@ -11,7 +11,7 @@ pub use crate::denoiser_inputs::{
 use std::sync::Arc;
 use std::time::Instant;
 
-/// Immutable separate 1-spp frame. Guide textures are top row first; raw pixel
+/// Immutable independent frame. Guide textures are top row first; raw pixel
 /// records and stable RGBA32UI IDs are bottom row first. Keep this object alive
 /// until submitted work completes; never destroy or write its borrowed resources.
 #[derive(Clone)]
@@ -47,16 +47,30 @@ impl TemporalFrame {
     }
     pub(super) fn raw_buffers(&self) -> super::DenoiseBuffers {
         let buffers = &self.frame.current.resources.producer_buffers;
-        super::DenoiseBuffers { color: buffers[2].clone(), normal: buffers[3].clone(), albedo: buffers[4].clone() }
+        super::DenoiseBuffers {
+            color: buffers[2].clone(),
+            normal: buffers[3].clone(),
+            albedo: buffers[4].clone(),
+        }
     }
     pub(super) fn capture_display(&self, display: &mut crate::display::Display) {
         let buffers = &self.frame.current.resources.producer_buffers;
-        display.capture(&buffers[2], &buffers[3], &buffers[4], &buffers[5], self.display_metadata, 1);
+        display.capture(
+            &buffers[2],
+            &buffers[3],
+            &buffers[4],
+            &buffers[5],
+            self.display_metadata,
+            self.metadata().sample_count,
+        );
     }
 }
 pub(crate) struct Request<'a> {
     pub reproject_edits: bool,
     pub viewport: bool,
+    pub samples: u32,
+    pub aov_samples: u32,
+    pub sequence_offset: Option<u32>,
     pub context: u64,
     pub size: [u32; 2],
     pub camera: &'a [u8],
@@ -75,6 +89,7 @@ pub(crate) struct State {
     viewport: bool,
     source: String,
     sequence: u32,
+    next_sample: u32,
     last: Option<Instant>,
     projection: Option<(Camera, [u32; 2], glam::Mat4)>,
 }
@@ -88,6 +103,7 @@ impl State {
             viewport: false,
             source: String::new(),
             sequence: 0,
+            next_sample: 0,
             last: None,
             projection: None,
         }
@@ -177,16 +193,32 @@ impl State {
             },
             aperture_radius: camera_values[32],
         };
+        let sample_index = request.sequence_offset.unwrap_or(self.next_sample);
+        let next_sample = sample_index
+            .checked_add(request.samples)
+            .ok_or("Temporal sample sequence exhausted")?;
+        let jitter_pixels = if request.samples == 1 {
+            [
+                halton(self.sequence + 1, 2) - 0.5,
+                halton(self.sequence + 1, 3) - 0.5,
+            ]
+        } else {
+            let policy = crate::postprocess::sources()?;
+            if request.samples <= policy.viewport_jitter_max_samples {
+                let jitter =
+                    policy.viewport_jitter[self.sequence as usize % policy.viewport_jitter.len()];
+                [jitter[0], -jitter[1]]
+            } else {
+                [0.; 2]
+            }
+        };
         let metadata = frame::FrameMetadata {
             scene_revision: request.scene_revision,
             camera_revision: request.camera_revision,
             seed: request.settings.seed,
-            sample_index: self.sequence,
-            sample_count: 1,
-            jitter_pixels: [
-                halton(self.sequence + 1, 2) - 0.5,
-                halton(self.sequence + 1, 3) - 0.5,
-            ],
+            sample_index,
+            sample_count: request.samples,
+            jitter_pixels,
             input_extent: request.size,
             output_extent: request.size,
             camera,
@@ -236,6 +268,7 @@ impl State {
             &packet.camera,
             &packet.trace,
             request.window,
+            request.aov_samples,
         )?;
         let receipt = self
             .history
@@ -250,8 +283,12 @@ impl State {
             .sequence
             .checked_add(1)
             .ok_or("Temporal sample sequence exhausted")?;
+        self.next_sample = next_sample;
         self.last = Some(Instant::now());
-        Ok(TemporalFrame { frame, display_metadata: crate::display::Metadata::from_trace(&packet.trace) })
+        Ok(TemporalFrame {
+            frame,
+            display_metadata: crate::display::Metadata::from_trace(&packet.trace),
+        })
     }
 }
 fn halton(mut index: u32, base: u32) -> f32 {

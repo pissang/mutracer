@@ -47,7 +47,8 @@ with `descriptor-v9` support.
 Set `output.render`, `output.display`, `output.denoise` and
 `output.sampleSequence` using the
 [shot output fields](../native/cli/schema/shot.md#output-and-animation).
-For [OIDN 3 Temporal](../native/cli/guide.md#oidn-3-temporal), use `--denoise oidn3-temporal --spp 1`.
+For [OIDN 3 Temporal](../native/cli/guide.md#oidn-3-temporal) at four samples per frame, use
+`--denoise oidn3-temporal --spp 4`.
 Use `--warmup-frames N` to override `output.temporal.warmupFrames` (default 8, 0 disables it).
 Use `display: {toneMapping: "agx", toneMappingExposure: 1.2}`
 for AgX with a linear exposure multiplier of 1.2.

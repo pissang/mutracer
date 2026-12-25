@@ -161,11 +161,13 @@ Both iterators flush the final frames when the input ends.
 
 ## OIDN 3 Temporal
 
-Use `--denoise oidn3-temporal --spp 1` for one output per input.
+Use `--denoise oidn3-temporal --spp 4` to filter four samples per frame.
+Select 1–16384 samples. Each input produces one output.
 Add `--upscale 2` to trace at half resolution on each axis and keep the
 requested output size. The equivalent shot settings are
-`denoise: "oidn3Temporal"`, `spp: 1` and `upscale: 2`.
-The initial pose is rendered eight extra times before the first exported frame.
+`denoise: "oidn3Temporal"`, `spp: 4` and `upscale: 2`.
+The initial pose is rendered eight extra times at the requested sample count
+before the first exported frame.
 Set `output.temporal.warmupFrames` to an integer from 0 through 64 to change
 this cost. Zero disables warmup. With frame sampling, the extra samples
 advance the subsequent sample indices.

@@ -25,7 +25,10 @@ impl Settings {
             seed: overrides.seed.unwrap_or(output.seed),
             seed_value: output.seed_value,
             sample_sequence_offset: output.sample_sequence_offset,
-            sample_sequence: SampleSequence::resolve(overrides.sample_sequence.or(output.sample_sequence), denoise),
+            sample_sequence: SampleSequence::resolve(
+                overrides.sample_sequence.or(output.sample_sequence),
+                denoise,
+            ),
             sequence_stride: None,
             render,
             denoise,
@@ -57,13 +60,6 @@ impl Settings {
             error
         };
         crate::temporal::validate_settings(self, pointer)?;
-        if self.denoise == Denoise::Oidn3Temporal && self.spp != 1 {
-            return Err(Error::validation(
-                format!("{pointer}/spp"),
-                "OIDN 3 Temporal uses one sample per frame",
-                "Set spp to 1.",
-            ));
-        }
         if self.upscale.is_some_and(|v| !(1.0..=3.0).contains(&v))
             || self
                 .upscale

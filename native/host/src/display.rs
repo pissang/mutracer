@@ -15,7 +15,7 @@ pub(crate) use settings::normalize_agx_contrast;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Metadata {
     has_catcher: bool,
-    flat_background: [f32; 4],
+    pub(crate) flat_background: [f32; 4],
 }
 impl Metadata {
     pub(crate) fn opaque_background(self) -> bool {

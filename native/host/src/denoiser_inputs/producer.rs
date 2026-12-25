@@ -1,5 +1,5 @@
-//! Initial real 1-spp producer. Directional reflectance uses an opt-in numerical
-//! baseline; optical branch records remain unverified.
+//! Independent first-surface and viewport frame producer. Optical branch
+//! records remain unverified.
 use super::*;
 use crate::api::RenderWindow;
 use crate::{CachedPipeline, GpuScene, Result, compile_pipeline, layout, storage_layout};
@@ -128,6 +128,7 @@ impl FrameProducer {
             camera,
             trace,
             None,
+            1,
         )
     }
     pub fn produce_snapshot(
@@ -139,8 +140,12 @@ impl FrameProducer {
         camera: &[u8],
         trace: &[u8],
         window: Option<RenderWindow>,
+        aov_samples: u32,
     ) -> Result<(Arc<GpuFrame>, ProducerDependency)> {
         metadata.validate()?;
+        if self.viewport.is_none() && metadata.sample_count != 1 {
+            return Err("First-surface frame inputs require exactly one sample".into());
+        }
         scene.gpu.loss.check()?;
         if self.device != scene.gpu.frame_device
             || camera.len() != if window.is_some() { 160 } else { 144 }
@@ -227,6 +232,7 @@ impl FrameProducer {
             0,
             0,
         )?;
+        let flat_background = crate::display::Metadata::from_trace(trace).flat_background;
         let mut trace = trace.to_vec();
         let viewport = self.viewport.is_some();
         let flags =
@@ -263,7 +269,7 @@ impl FrameProducer {
             );
             word(u::VARIANCE_MOMENTS, 0);
         }
-        let uniform = |label, data| {
+        let uniform = |label: &str, data: &[u8]| {
             gpu.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
@@ -272,7 +278,8 @@ impl FrameProducer {
                 })
         };
         let camera = uniform("Frame immutable camera", camera);
-        let trace = uniform("Frame immutable trace parameters", &trace);
+        let trace_bytes = trace;
+        let trace = uniform("Frame immutable trace parameters", &trace_bytes);
         let allocate = |size| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Frame independent trace output"),
@@ -382,22 +389,66 @@ impl FrameProducer {
         let mut trace_outputs: Vec<_> = outputs.iter().collect();
         trace_outputs.extend([&stable_ids, &resolve_parameters]);
         let output_group = bind_buffers(layout::group::OUTPUT, &trace_outputs);
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.trace.pipeline);
-            for (i, group) in [
-                &scene.groups[0],
-                &scene.groups[1],
-                &frame_group,
-                &output_group,
-            ]
-            .iter()
-            .enumerate()
-            {
-                pass.set_bind_group(i as u32, *group, &[]);
+        let tile_height =
+            if viewport && metadata.sample_count > 1 && gpu.info.backend == wgpu::Backend::Metal {
+                viewport_tile_height(size)
+            } else {
+                size[1]
+            };
+        let mut tiles = Vec::new();
+        let mut tile_uniforms = Vec::new();
+        for y in (0..size[1]).step_by(tile_height as usize) {
+            let group = if y == 0 {
+                frame_group.clone()
+            } else {
+                let mut words = trace_bytes.clone();
+                let at = u::SCALE_OFFSET + 12;
+                words[at..at + 4].copy_from_slice(&(y as f32).to_le_bytes());
+                let parameters = uniform("Frame immutable tile parameters", &words);
+                let group = bind_buffers(
+                    layout::group::FRAME,
+                    &[
+                        &camera,
+                        &parameters,
+                        &scene.buffers[&layout::resource::LIGHT_UNIFORM],
+                    ],
+                );
+                tile_uniforms.push(parameters);
+                group
+            };
+            tiles.push((
+                group,
+                size[1].saturating_sub(y).min(tile_height).div_ceil(8),
+            ));
+        }
+
+        // Complete each sweep before queuing the next one. All pixels use their
+        // full-raster coordinates and the same sample sequence and accumulation.
+        // On Metal, bounded dispatches allow other queues to make progress.
+        let mut commands = Vec::new();
+        for _ in 0..metadata.sample_count {
+            for (group, height) in &tiles {
+                let mut encoder =
+                    gpu.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("MuTracer temporal beauty sample"),
+                        });
+                {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    pass.set_pipeline(&self.trace.pipeline);
+                    for (i, group) in [&scene.groups[0], &scene.groups[1], group, &output_group]
+                        .iter()
+                        .enumerate()
+                    {
+                        pass.set_bind_group(i as u32, *group, &[]);
+                    }
+                    pass.dispatch_workgroups(size[0].div_ceil(8), *height, 1);
+                }
+                commands.push(encoder.finish());
             }
-            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            if metadata.sample_count > 1 {
+                gpu.queue.submit(std::mem::take(&mut commands));
+            }
         }
         let previous_pixels = previous.map_or(&outputs[4], |p| &p.resources.producer_buffers[6]);
         let mut resolve_entries = vec![wgpu::BindGroupEntry {
@@ -450,7 +501,11 @@ impl FrameProducer {
             layout: &self.resolve.get_bind_group_layout(0),
             entries: &resolve_entries,
         });
-        let mut resolve = gpu.device.create_command_encoder(&Default::default());
+        let mut resolve = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("MuTracer temporal guide resolve"),
+            });
         {
             let mut pass = resolve.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.resolve);
@@ -462,8 +517,11 @@ impl FrameProducer {
                 gpu,
                 &mut resolve,
                 [&scene.groups[0], &scene.groups[1], &frame_group],
+                &outputs[0],
                 &outputs[1],
                 &outputs[2],
+                flat_background,
+                aov_samples,
                 metadata_words,
                 &metadata,
                 previous.map(|p| &p.metadata),
@@ -477,18 +535,21 @@ impl FrameProducer {
             + motion_metadata.size()
             + stable_ids.size()
             + empty_ids.size()
-            + viewport_buffers.iter().map(|b| b.size()).sum::<u64>();
+            + viewport_buffers.iter().map(|b| b.size()).sum::<u64>()
+            + tile_uniforms.iter().map(|b| b.size()).sum::<u64>();
         resources.producer_buffers.extend([camera, trace]);
         resources.producer_buffers.extend(outputs);
         resources.producer_buffers.push(resolve_parameters);
         resources.producer_buffers.push(motion_metadata);
         resources.producer_buffers.push(empty_ids);
         resources.producer_buffers.extend(viewport_buffers);
+        resources.producer_buffers.extend(tile_uniforms);
         resources.stable_ids = Some(stable_ids);
         let frame = history.prepare(metadata, geometry, resources)?;
+        commands.push(resolve.finish());
         let dependency = ProducerDependency::Commands {
             frame: frame.clone(),
-            commands: vec![encoder.finish(), resolve.finish()],
+            commands,
         }
         .submit_producer(gpu);
         let dependency = match dependency {
@@ -502,5 +563,45 @@ impl FrameProducer {
             }
         };
         Ok((frame, dependency))
+    }
+}
+
+// Full-resolution ray queries can exceed Metal's interactivity watchdog.
+// Bound each multi-sample dispatch to roughly a quarter megapixel while
+// retaining the same raster and per-pixel sample sequence. Round down to
+// whole workgroup rows so adjacent dispatches never overlap.
+fn viewport_tile_height(size: [u32; 2]) -> u32 {
+    const PIXELS_PER_DISPATCH: u32 = 256 * 1024;
+    (PIXELS_PER_DISPATCH / size[0] / 8)
+        .max(1)
+        .saturating_mul(8)
+        .min(size[1])
+}
+
+#[cfg(test)]
+mod tile_tests {
+    use super::viewport_tile_height;
+
+    #[test]
+    fn viewport_sweeps_cover_each_raster_row_once() {
+        for size in [
+            [1, 1],
+            [96, 54],
+            [1080, 1920],
+            [1920, 1080],
+            [16384, 16384],
+            [513, 1043],
+        ] {
+            let height = viewport_tile_height(size);
+            assert!(height > 0 && height <= size[1]);
+            let mut local = vec![0; size[1] as usize];
+            for y in (0..size[1]).step_by(height as usize) {
+                let rows = (size[1] - y).min(height).div_ceil(8) * 8;
+                for row in y..(y + rows).min(size[1]) {
+                    local[row as usize] += 1;
+                }
+            }
+            assert!(local.iter().all(|&n| n == 1), "raster {size:?}");
+        }
     }
 }

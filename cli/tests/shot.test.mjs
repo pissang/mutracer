@@ -31,14 +31,16 @@ test('a single frame index selects the same work as an inclusive one-frame range
 
 test('OIDN 3 warmup is included in the estimated tracing cost and can be disabled', {skip: !native}, async () => {
   const file = fileURLToPath(new URL('../examples/gltf-animation.js',import.meta.url));
-  const args = [binary,'validate',file,'--size','64x48','--spp','1','--denoise','oidn3-temporal','--frames','0'];
-  const defaults = JSON.parse((await run(process.execPath,args)).stdout);
-  const cold = JSON.parse((await run(process.execPath,[...args,'--warmup-frames','0'])).stdout);
-  const custom = JSON.parse((await run(process.execPath,[...args,'--warmup-frames','2'])).stdout);
-  assert.equal(defaults.pixelSamples,64*48*9);
-  assert.equal(cold.pixelSamples,64*48);
-  assert.equal(custom.pixelSamples,64*48*3);
-  await assert.rejects(run(process.execPath,[...args,'--warmup-frames','65']), /warmup frames must be an integer/);
+  for (const spp of [1, 4]) {
+    const args = [binary,'validate',file,'--size','64x48','--spp',String(spp),'--denoise','oidn3-temporal','--frames','0'];
+    const defaults = JSON.parse((await run(process.execPath,args)).stdout);
+    const cold = JSON.parse((await run(process.execPath,[...args,'--warmup-frames','0'])).stdout);
+    const custom = JSON.parse((await run(process.execPath,[...args,'--warmup-frames','2'])).stdout);
+    assert.equal(defaults.pixelSamples,64*48*9*spp);
+    assert.equal(cold.pixelSamples,64*48*spp);
+    assert.equal(custom.pixelSamples,64*48*3*spp);
+    await assert.rejects(run(process.execPath,[...args,'--warmup-frames','65']), /warmup frames must be an integer/);
+  }
 });
 
 test('capture rejects malformed and out-of-frame regions', async () => {

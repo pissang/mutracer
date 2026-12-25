@@ -2218,7 +2218,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             input.retain_buffers();
         }
         if input_mode == super::DenoiseInputMode::TemporalGpu {
-            input.temporal = Some(temporal_backend::take_input(render, &gpu, size, oidn3)?);
+            input.temporal = Some(temporal_backend::take_input(render, &gpu, size, oidn3, render.samples)?);
             input.retain_buffers();
         }
         Some(input)
@@ -3339,9 +3339,9 @@ impl Render {
         if direct {
             self.with(|state, id| {
                 check(state, id)?;
-                temporal_backend::capture_viewport_frame(state, id)
+                temporal_backend::capture_viewport_frame(state, id, target)
             })?;
-            return Ok(ConvergeResult { samples: 1 });
+            return Ok(ConvergeResult { samples: target });
         }
         let wake = std::sync::Arc::new(crate::native_completion::Wake::default());
         let mut reported = 0;

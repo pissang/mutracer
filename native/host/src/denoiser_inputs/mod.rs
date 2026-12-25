@@ -129,6 +129,7 @@ pub struct FrameMetadata {
     pub camera_revision: u64,
     pub seed: u32,
     pub sample_index: u32,
+    /// Beauty samples in this frame. Custom first-surface inputs use one sample.
     pub sample_count: u32,
     /// Offset from pixel centers in input pixels, x right and y down.
     pub jitter_pixels: [f32; 2],
@@ -148,8 +149,13 @@ impl FrameMetadata {
         if self.input_extent.contains(&0) || self.output_extent != self.input_extent {
             return Err("Initial frame inputs require nonempty DLAA extents".into());
         }
-        if self.sample_count != 1 {
-            return Err("Initial frame inputs require exactly one sample".into());
+        if self.sample_count == 0
+            || self
+                .sample_index
+                .checked_add(self.sample_count - 1)
+                .is_none()
+        {
+            return Err("Frame inputs require a nonempty sample range in the u32 sequence".into());
         }
         if self.pre_exposure != 1.0
             || !self.delta_seconds.is_finite()

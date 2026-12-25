@@ -27,8 +27,8 @@ export function nativeFrameInputHooks(): RayTraceInputHooks {
     uniformJitter: true,
     begin: '  mtFrameBegin(idx);\n',
     primarySurface: '  mtFrameSurface(si, ma, ray);\n',
-    unclampedColor: '  mtFramePixels[mtFrameIndex].unclampedRadiance = vec4f(liAndAlpha.rgb, 1.0);\n',
-    end: '  mtFramePixels[mtFrameIndex].noisyColor = liAndAlpha;\n  mtFramePixels[mtFrameIndex].rngState = s0;\n  mtFramePixels[mtFrameIndex].rngDimensions = vec4u(hashedCounter, samplingBounce, pixelSampleIndex, rtUniform.sequenceSeed);\n',
+    unclampedColor: '  if (mtRecordSample) { mtFramePixels[mtFrameIndex].unclampedRadiance = vec4f(liAndAlpha.rgb, 1.0); }\n',
+    end: '  if (mtRecordSample) {\n    mtFramePixels[mtFrameIndex].noisyColor = liAndAlpha;\n    mtFramePixels[mtFrameIndex].rngState = s0;\n    mtFramePixels[mtFrameIndex].rngDimensions = vec4u(hashedCounter, samplingBounce, pixelSampleIndex, rtUniform.sequenceSeed);\n  }\n',
     declarations: /* wgsl */ `
 ${framePixelStruct('MtFramePixel')}
 @group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.PIXELS}) var<storage, read_write> mtFramePixels: array<MtFramePixel>;
@@ -37,10 +37,13 @@ ${frameCorrespondence}
 @group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.CORRESPONDENCE}) var<uniform> correspondence: Correspondence;
 var<private> mtFrameIndex: u32;
 var<private> mtFrameCaptured: bool;
+var<private> mtRecordSample: bool;
 
 fn mtFrameBegin(index: u32) {
   mtFrameIndex = index;
-  mtFrameCaptured = false;
+  mtRecordSample = outNormal[index].a == 0.0;
+  mtFrameCaptured = !mtRecordSample;
+  if (!mtRecordSample) { return; }
   mtFramePixels[index] = MtFramePixel();
   mtFramePixels[index].normalRoughness.w = 1.0;
 }

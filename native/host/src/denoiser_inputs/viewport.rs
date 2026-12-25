@@ -54,8 +54,11 @@ impl Capture {
         gpu: &GpuDevice,
         encoder: &mut wgpu::CommandEncoder,
         groups: [&wgpu::BindGroup; 3],
+        color: &wgpu::Buffer,
         normal: &wgpu::Buffer,
         albedo: &wgpu::Buffer,
+        flat_background: [f32; 4],
+        aov_samples: u32,
         mut scene_words: Vec<u32>,
         metadata: &FrameMetadata,
         previous: Option<&FrameMetadata>,
@@ -102,32 +105,39 @@ impl Capture {
             bytemuck::cast_slice(&scene_words),
             wgpu::BufferUsages::STORAGE,
         );
-        let aov_parameters = [size[0], size[1], 0, layout::AOV_MASK as u32];
-        let params = initialize(
-            "Viewport AOV parameters",
-            bytemuck::cast_slice(&aov_parameters),
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let entries = [&material, &center, &scene, &params, &receivers];
-        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Viewport AOV output"),
-            layout: &self.aov.layout,
-            entries: &entries
-                .iter()
-                .enumerate()
-                .map(|(i, buffer)| wgpu::BindGroupEntry {
-                    binding: i as u32 + 5,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect::<Vec<_>>(),
-        });
-        for pipeline in [&self.aov.center, &self.aov.trace] {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            for (i, group) in groups.into_iter().chain([&group]).enumerate() {
-                pass.set_bind_group(i as u32, group, &[]);
+        // The paired spatial walk already accumulated material records. Match
+        // WebGPU's capped independent AOV sampling for pixels needing a fallback.
+        let mut parameters = Vec::new();
+        for sample in 0..metadata.sample_count.min(aov_samples).max(1) {
+            let words = [size[0], size[1], sample, layout::AOV_MASK as u32];
+            let params = initialize(
+                "Viewport AOV parameters",
+                bytemuck::cast_slice(&words),
+                wgpu::BufferUsages::UNIFORM,
+            );
+            let entries = [&material, &center, &scene, &params, &receivers];
+            let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Viewport AOV output"),
+                layout: &self.aov.layout,
+                entries: &entries
+                    .iter()
+                    .enumerate()
+                    .map(|(i, buffer)| wgpu::BindGroupEntry {
+                        binding: i as u32 + 5,
+                        resource: buffer.as_entire_binding(),
+                    })
+                    .collect::<Vec<_>>(),
+            });
+            let center = (sample == 0).then_some(&self.aov.center);
+            for pipeline in center.into_iter().chain([&self.aov.trace]) {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(pipeline);
+                for (i, group) in groups.into_iter().chain([&group]).enumerate() {
+                    pass.set_bind_group(i as u32, group, &[]);
+                }
+                pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
             }
-            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+            parameters.push(params);
         }
 
         let resolve_words = [
@@ -136,9 +146,13 @@ impl Capture {
             correction[0].to_bits(),
             correction[1].to_bits(),
             u32::from(previous.is_some()),
+            metadata.sample_count,
             0,
             0,
-            0,
+            flat_background[0].to_bits(),
+            flat_background[1].to_bits(),
+            flat_background[2].to_bits(),
+            flat_background[3].to_bits(),
         ];
         let resolve_params = initialize(
             "Viewport resolve parameters",
@@ -168,6 +182,22 @@ impl Capture {
                 resource: wgpu::BindingResource::TextureView(&resources.guide(*kind).unwrap().view),
             }),
         );
+        entries.extend([
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: color.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: albedo.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(
+                    &resources.guide(Guide::NoisyColor).unwrap().view,
+                ),
+            },
+        ]);
         let bind = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Viewport guide textures"),
             layout: &self.resolve.get_bind_group_layout(0),
@@ -178,7 +208,8 @@ impl Capture {
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         drop(pass);
-        vec![material, receivers, center, scene, params, resolve_params]
+        parameters.extend([material, receivers, center, scene, resolve_params]);
+        parameters
     }
 }
 
