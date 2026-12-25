@@ -86,7 +86,9 @@ export async function referenceScene(bytes, sourceRoot) {
     installWebGPUConstants();
     const device = new CaptureDevice();
     device.limits.maxTextureDimension2D = 16384;
-    const pass = new Pass(device);
+    // Match the scene API's automatic selection in the capture and the repacked table.
+    const lightSampling = 'auto';
+    const pass = new Pass(device, undefined, undefined, lightSampling);
     pass._maxTextureArrayBytes = 1024 * 1024 * 1024;
     pass.setSize(u[2], u[3]);
     pass.setCamera(camera);
@@ -141,8 +143,9 @@ export async function referenceScene(bytes, sourceRoot) {
     const {makeRayTraceUniform} = await load('renderer/wgpuSceneUniform.js');
     // The Web light table carries an extra texel per triangle for graph-emission
     // instance IDs. Native uses the six-texel record and a 4096-pixel edge cap.
+    const hitTree = new LightHitTree(lightSampling);
     const lighting = prepareSceneLightSampling(pass._analyticLights, pass._emissiveTriangles,
-        estimateEnvironmentPower(pass._envImageSource), 4096, undefined, undefined, undefined, false, new LightHitTree());
+        estimateEnvironmentPower(pass._envImageSource), 4096, undefined, undefined, undefined, false, hitTree);
     const analytic = packSceneAnalyticLights(pass._analyticLights, pass._materialData.getLightTexturesIndices(),
         lighting.analyticPmfs, i => lighting.profiles.offsets[i]);
     const {buffer, views} = makeRayTraceUniform();
@@ -168,7 +171,7 @@ export async function referenceScene(bytes, sourceRoot) {
     const nativeShader = wgpuShaderSource(constants, {sampleIndexedRandomJitter:true, transmissionDenoisingGuides:true, pairedTransmissionGuides:true, transparentShadows:true, channelIndependentRis:Boolean(constants.SPECTRAL),
         shareSpectralPrefix:Boolean(constants.SPECTRAL)&&!!(flags&2),compactVertices:true, hasDisplacement:pass._hasDisplacement, hasAlpha:false,
         hasSceneAlpha:Boolean(constants.HAS_ALPHA),hasAnisotropyDirections:Boolean(constants.USE_ANISOTROPY_DIRECTIONS),
-        hasCoatNormals:Boolean(constants.USE_COAT_NORMAL_FRAMES),analyticLightStorage:true,blasLayoutMask:1}, true);
+        hasCoatNormals:Boolean(constants.USE_COAT_NORMAL_FRAMES),analyticLightStorage:true,lightTree:hitTree.spatial,blasLayoutMask:1}, true);
     return { device, pass, camera, nativeShader, nativeResources };
 }
 export function textureBytes(texture) {
