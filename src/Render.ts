@@ -18,7 +18,7 @@ import { DEFAULT_JNLM_OPTIONS, createJNLMDenoiser, type JNLMOptions } from './re
 import {commonSamples, fixedTargets, maximumCount} from './renderer/fixedBudget.js';
 import type {ConvergeOptions, ConvergeResult} from './renderer/convergence.js';
 import {expandOfflineSampleTiles, type OfflineSampleTiles} from './renderer/OfflineAdaptiveSampling.js';
-import { nextPreviewScale } from './renderer/util.js';
+import { PreviewScaleHistory } from './renderer/previewScaleHistory.js';
 import {nextProgressiveDenoiseTarget} from './renderer/progressiveScheduler.js';
 import {scheduleFrame} from './util/frame.js';
 import {rasterWindow, validateRegion, WEBGPU_RASTER_ALIGNMENT, windowProjection} from './renderer/rasterWindow.js';
@@ -263,7 +263,7 @@ export default class Render {
   private _sampleScale = 1;
   private _frameScale = 1;
   private _adaptiveFrames = new Set<() => void>();
-  private _adaptiveFastFrames = 0;
+  private readonly _adaptiveHistory = new PreviewScaleHistory();
   private _events = new Events<{sample: SampleEvent}>();
   /** Owning engine. */ get engine(): Engine { return this._engine; }
   /** Whether inference is queued or running, including intermediate updates. Default false. */ get denoising(): boolean { return !!this._denoisePending; }
@@ -569,6 +569,8 @@ export default class Render {
   private _synchronize(sampleCap = this.maxSamples, offline = false) {
     this._validate();
     if (this._lastScale !== this._resolutionScale) { this._adaptiveScale = this._resolutionScale; this._lastScale = this._resolutionScale; }
+    if (this.adaptiveResolution) this._adaptiveScale = Math.max(this._adaptiveScale, this.adaptiveResolution.minScale);
+    else this._adaptiveHistory.reset();
     const target = this._target ??= this._engine._createTarget();
     if (!target) return;
     const settings = this._settings(sampleCap), size = this._size();
@@ -619,21 +621,16 @@ export default class Render {
         this._adaptiveFrames.delete(cancel);
         const adaptive = this.adaptiveResolution, canvas = this._engine.display.canvas;
         if (this._disposed || this._busy || !adaptive || adaptive.targetFrameMs !== targetFrameMs || adaptive.minScale !== minScale ||
-          this._resolutionScale !== maxScale || canvas.width !== width || canvas.height !== height) return;
+          this._adaptiveScale !== scale || this._resolutionScale !== maxScale || canvas.width !== width || canvas.height !== height) return;
         const elapsed = Math.max(time, start === undefined ? 0 : performance.now() - start);
-        const next = nextPreviewScale(scale, elapsed, targetFrameMs, maxScale, this._adaptiveScale, minScale);
-        if (next > this._adaptiveScale) {
-          if (++this._adaptiveFastFrames < 4) return;
-          this._adaptiveScale = Math.min(next, this._adaptiveScale * 1.25);
-        } else this._adaptiveScale = next;
-        this._adaptiveFastFrames = 0;
+        this._adaptiveScale = this._adaptiveHistory.record(elapsed, scale, maxScale, adaptive, canvas);
       });
       this._adaptiveFrames.add(cancel);
     }
   }
   private _cancelAdaptiveFrames() {
     for (const cancel of this._adaptiveFrames) cancel();
-    this._adaptiveFrames.clear(); this._adaptiveFastFrames = 0;
+    this._adaptiveFrames.clear(); this._adaptiveHistory.reset();
   }
   /** Accumulates within this frame's budget. Default undefined traces beauty and requested AOVs. Pass an enabled AOV kind to refine surface outputs only, without beauty or denoising; progress is aovSamplesRendered. Options default to this render's execution settings. Rejects calls during converge or after disposal. */
   refine(channel?: AovKind, options?: RefineOptions): RenderStatus {

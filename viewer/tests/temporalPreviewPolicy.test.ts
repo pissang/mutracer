@@ -64,6 +64,93 @@ it('reduces tracing when tracing dominates', () => {
   expect(resolution.resolution!.output.width).toBe(first.output.width);
 });
 
+it('spends spare trace capacity when OIDN output must shrink to meet the budget', () => {
+  const resolution = setup();
+  resolution.setFrameBudget(100);
+  const initial = resolution.resolution!;
+  const visited = new Set<PreviewResolution>();
+  for (let i = 0; i < 250; i++) {
+    const pair = resolution.resolution!;
+    const trace = 8 * pixels(pair.input) / pixels(initial.input);
+    const denoise = 100 * pixels(pair.output) / pixels(initial.output);
+    const frame = 5 + trace + denoise;
+    resolution.record(frame, {totalMs: trace + denoise, denoiseMs: denoise});
+    if (i >= 60) {
+      visited.add(pair);
+      expect(frame).toBeLessThanOrEqual(100);
+    }
+  }
+  expect(visited.size).toBe(1);
+  expect(resolution.resolution).toMatchObject({scale: .7, outputScale: .85});
+});
+
+it('finds a sustainable upgrade even if adjacent windows favor different tiers', () => {
+  const resolution = setup();
+  resolution.setFrameBudget(100);
+  const initial = resolution.resolution!;
+  const settled = new Set<PreviewResolution>();
+  for (let i = 0; i < 300; i++) {
+    const pair = resolution.resolution!;
+    const trace = (Math.floor(i / 7) % 2 ? 34 : 25) * pixels(pair.input) / pixels(initial.input);
+    resolution.record(20 + trace, {totalMs: 15 + trace, denoiseMs: 15});
+    if (i >= 100) settled.add(pair);
+  }
+  expect(settled.size).toBe(1);
+  expect(resolution.resolution).toMatchObject({scale: .7, outputScale: 1});
+});
+
+it('counts a stall spanning a fence and the next presentation only once', () => {
+  const resolution = setup();
+  const first = resolution.resolution;
+  frames(resolution, 2, 65);
+  for (let i = 0; i < 210; i++) {
+    const phase = i % 7;
+    resolution.record(phase === 0 || phase === 3 ? 170 : 65, undefined, phase === 1 || phase === 4 ? 170 : 65);
+    expect(resolution.resolution).toBe(first);
+  }
+});
+
+it('keeps a settled size through one severe window but responds to sustained pressure', () => {
+  const resolution = setup();
+  const first = resolution.resolution;
+  frames(resolution, 37, 65);
+  frames(resolution, 7, 220);
+  expect(resolution.resolution).toBe(first);
+  frames(resolution, 35, 65);
+  expect(resolution.resolution).toBe(first);
+  frames(resolution, 21, 130);
+  expect(resolution.resolution).not.toBe(first);
+});
+
+it('resolves conflicting trial timings before rejecting a quality upgrade', () => {
+  const resolution = setup({width: 32, height: 32});
+  frames(resolution, 23, 25);
+  const higher = resolution.resolution!;
+  expect(higher.input.width).toBe(32);
+  frames(resolution, 9, 130);
+  frames(resolution, 7, 58);
+  expect(resolution.resolution).toBe(higher);
+  frames(resolution, 120, 58);
+  expect(resolution.resolution).toBe(higher);
+});
+
+it('holds the best measured tier through periodic load and occasional spikes', () => {
+  const resolution = setup();
+  resolution.setFrameBudget(40);
+  const initial = resolution.resolution!;
+  const tail = new Set<PreviewResolution>();
+  for (let i = 0; i < 360; i++) {
+    const pair = resolution.resolution!;
+    const load = 1 + .08 * Math.sin(i * .17);
+    const trace = 30 * load * pixels(pair.input) / pixels(initial.input);
+    const denoise = 60 * load * pixels(pair.output) / pixels(initial.output);
+    resolution.record(4 + trace + denoise + (i % 37 === 4 ? 80 : 0), {totalMs: trace + denoise, denoiseMs: denoise});
+    if (i >= 170) tail.add(pair);
+  }
+  expect(tail.size).toBe(1);
+  expect(resolution.resolution).toMatchObject({scale: .28, outputScale: .6});
+});
+
 it('can reach below the former trace floor when a lower resolution actually saves time', () => {
   const resolution = setup();
   const initial = resolution.resolution!;

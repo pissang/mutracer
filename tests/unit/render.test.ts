@@ -127,6 +127,27 @@ describe('independent Render', () => {
     next(2000); next(5); expect(preview.width).toBe(50);
     engine.dispose();
   });
+  it('filters a display stall but responds to sustained latency and a changed preview budget', () => {
+    const frame = adaptiveFrames(); let now = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => now);
+    const {engine, camera} = renderFixture({frameTimeMs: 2});
+    const render = new Render(engine, {maxSamples: 1, adaptiveResolution: {targetFrameMs: 20, minScale: .25}});
+    const move = (delay: number) => {
+      camera.position = [now, 0, 0]; engine.update(); render.refine();
+      now += delay; frame();
+      return render.width;
+    };
+    for (const delay of [20, 20, 20, 20, 20, 400, 20, 20, 20, 20, 20]) expect(move(delay)).toBe(800);
+    for (let i = 0; i < 3; i++) move(80);
+    expect(move(20)).toBe(400);
+    for (let i = 0; i < 5; i++) move(20);
+    render.adaptiveResolution = {targetFrameMs: 5, minScale: .25};
+    move(20);
+    expect(move(5)).toBe(200);
+    render.adaptiveResolution = {targetFrameMs: 5, minScale: .75};
+    expect(move(5)).toBe(600);
+    engine.dispose();
+  });
   it('honors an explicit adaptive minimum and cancels scheduled feedback on disposal', () => {
     const frame = adaptiveFrames(); let now = 0;
     vi.spyOn(performance, 'now').mockImplementation(() => now);

@@ -62,7 +62,7 @@ iterator advances or closes. Await export or readback within the loop. Use
 
 ## OIDN 3 Temporal and manual preview
 
-Use `oidn-webgpu@0.8.0-alpha.0` or a later compatible release and a
+Use `oidn-webgpu@0.8.0-alpha.1` or a compatible release with a
 [Temporal weight file](https://github.com/RenderKit/oidn-weights/blob/8dbb37d77409ddc85afe581898600b2d6e175358/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza).
 Supply a loader or a loaded model on the engine's device.
 

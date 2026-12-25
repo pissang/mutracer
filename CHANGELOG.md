@@ -20,9 +20,9 @@ Temporal denoising for animations and interactive previews, scene volumes and ad
 ### Changed
 
 - Offline temporal OIDN reduces clusters of bright noise on moving surfaces.
-- WebGPU Viewer automatically uses OIDN 3 Temporal and adapts tracing and reconstruction resolutions toward an adjustable frame budget (default 100 ms), with configurable preview bounces and final handoff samples.
+- The WebGPU Viewer uses OIDN 3 Temporal during interaction. It adjusts tracing and reconstruction resolutions toward a frame budget (default 100 ms). Brief slowdowns usually leave the resolution unchanged. You can adjust [preview bounces and final handoff samples](docs/viewer.md#viewport).
 - OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
-- OIDN integration moves to `oidn-webgpu` 0.8.0-alpha.0. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated and ignored because OIDN now chooses the partition; `dynamicTile.targetTileTimeMs` maps to the new `targetSubmitMs`.
+- OIDN integration moves to `oidn-webgpu` 0.8.0-alpha.1. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated. Only `dynamicTile.targetTileTimeMs` still applies, and only when `targetSubmitMs` is unset.
 - **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` when no current value is available.
 - The `motion` AOV tracks deforming meshes and reports the previous-frame camera depth in `z`, which was 0. See [surface outputs](docs/api.md#surface-outputs).
 - OIDN guides follow separate paths through clear and rough glass, so denoised glass keeps more detail.
