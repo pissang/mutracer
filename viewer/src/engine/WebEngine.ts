@@ -19,7 +19,7 @@ import {
   type DisplaySettings, type MaterialGraph, type ConvergeOptions,
 } from '@meimu/mutracer';
 import { THREESync, fromTHREECamera } from '@meimu/mutracer/three';
-import { VIEWER_AOVS, DEFAULT_SETTINGS, OIDN3_PREVIEW_AVAILABLE, autoGroundedSkybox, renderResolutionScale, resetSettings, setSettings, setUi, useViewer, showToast, writeHash, type RenderPhase, type Settings, type TreeNode } from '../store';
+import { VIEWER_AOVS, DEFAULT_SETTINGS, OIDN3_PREVIEW_AVAILABLE, autoGroundedSkybox, renderResolutionScale, resetSettings, setSettings, setUi, useViewer, showToast, writeHash, type LoadingState, type SketchAssets, type RenderPhase, type Settings, type TreeNode } from '../store';
 import { Environment, loadHDR, parseHDR, type EquirectData } from './environment';
 import { ENVIRONMENT_PRESETS, MODEL_PRESETS, environmentUrl } from './presets';
 import {
@@ -178,6 +178,7 @@ export class WebEngine implements ViewerEngine {
   private envAbort?: AbortController;
   private dragging = false;
   private awaitingFirstSample = false;
+  private sketchDirty = false;
   private temporal?: TemporalPreview;
   /** Set when temporal preview drives interaction; the loop then neither syncs nor previews. */
   private temporalActive = false;
@@ -411,10 +412,13 @@ export class WebEngine implements ViewerEngine {
       );
     }
     const token = ++this.loadToken;
-    const cached = await readModelCache(this.host.cachePathResolver());
+    // A sketch link only needs the previous preset to reset its display settings.
+    const sketchLink = MODEL_PRESETS.some(p => p.id === presetId && p.format === 'sketch');
+    const cached = await readModelCache(this.host.cachePathResolver(), sketchLink);
     if (token !== this.loadToken) return;
     this.bareLink = !!presetId && !Object.keys(this.initialURLSettings ?? {}).length;
     this.cachedPresetId = cached?.meta.presetId ?? null;
+    if (sketchLink) return this.loadPreset(presetId!, true);
     // A scene built in code has no cached source; skip one whose example was removed.
     if (cached && (!presetId || cached.meta.presetId === presetId) && (cached.source || MODEL_PRESETS.some(p => p.id === cached.meta.presetId))) {
       const { meta } = cached;
@@ -445,8 +449,8 @@ export class WebEngine implements ViewerEngine {
     const preset = MODEL_PRESETS.find((p) => p.id === id) ?? MODEL_PRESETS[0];
     const meta = { presetId: preset.id, credit: null, sourceUrl: preset.sourceUrl };
     const restored = restoreCamera ? { id: `preset:${preset.id}`, meta: { name: preset.name, ...meta } } : undefined;
-    return this.load(preset.name, async (progress, signal) => {
-      if (preset.format === 'sketch') return loadSketchModule(preset.url!, progress, signal);
+    return this.load(preset.name, async (progress, signal, assets) => {
+      if (preset.format === 'sketch') return loadSketchModule(preset.url!, progress, signal, assets);
       const model = preset.url ? await loadModelFromURL(preset.url, progress, signal, this.modelBackend) : createProceduralModel(preset.id);
       if (preset.category === 'research' && model.lighting) model.lighting.useByDefault = true;
       if (preset.camera) model.root.userData.mutracerCamera = preset.camera;
@@ -507,7 +511,8 @@ export class WebEngine implements ViewerEngine {
 
   private async load(
     name: string,
-    loader: (progress: (stage: 'download' | 'parse', loaded?: number, total?: number) => void, signal: AbortSignal) => Promise<LoadedModel>,
+    loader: (progress: (stage: LoadingState['stage'], loaded?: number, total?: number, label?: string) => void,
+      signal: AbortSignal, assets: (value: SketchAssets | null) => void) => Promise<LoadedModel>,
     meta: { presetId: string | null; credit: string | null; sourceUrl: string | null },
     restored?: CachedModel,
     persist = true
@@ -517,12 +522,18 @@ export class WebEngine implements ViewerEngine {
     const token = ++this.loadToken;
     this.awaitingFirstSample = false;
     this.resetNavigationInput();
-    set({ loading: { name, stage: 'download', loaded: 0, total: 0 }, toast: null });
+    const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
+    const sketch = preset?.format === 'sketch';
+    set({ loading: { name, sketch, stage: sketch ? 'module' : 'download', loaded: 0, total: 0 }, sketchAssets: null, toast: null });
+    // Restore independent edits while the script and its dependencies are in flight.
+    const sketchEdits = sketch && restored ? readPendingEdits(restored.id).catch(() => null) : undefined;
     let model: LoadedModel;
     try {
-      model = await loader((stage, loaded = 0, total = 0) => {
-        if (token === this.loadToken) set({ loading: { name, stage, loaded, total } });
-      }, controller.signal);
+      model = await loader((stage, loaded = 0, total = 0, label) => {
+        if (token === this.loadToken) set({ loading: { name, sketch, stage, loaded, total, label } });
+      }, controller.signal, sketchAssets => {
+        if (token === this.loadToken) set({ sketchAssets });
+      });
       if (model.pbrt) name = model.name;
     } catch (error) {
       if (token !== this.loadToken) return;
@@ -532,7 +543,7 @@ export class WebEngine implements ViewerEngine {
     }
     const id = restored?.id ?? (meta.presetId ? `preset:${meta.presetId}` : crypto.randomUUID());
     // Material edits survive reloads of the cached model; any other load replaces them.
-    const edits = restored && token === this.loadToken ? await readPendingEdits(id) : null;
+    const edits = restored && token === this.loadToken ? await (sketchEdits ?? readPendingEdits(id)) : null;
     if (token !== this.loadToken) {
       model.revoke();
       if (model.sketch) disposeScene(model.root);
@@ -542,7 +553,6 @@ export class WebEngine implements ViewerEngine {
     this.saveCamera();
     this.materials.flush();
     this.modelId = null; // Fit must not overwrite the saved view before restoration.
-    const preset = MODEL_PRESETS.find((preset) => preset.id === meta.presetId);
     const previousLook = this.model?.sketch?.settings;
     this.setNavigationMode('orbit');
     this.walkScene = !!preset?.walk;
@@ -598,7 +608,7 @@ export class WebEngine implements ViewerEngine {
     if (!edits) void clearMaterialEdits();
     set({
       model: { name, ...modelMeta },
-      loading: { name, stage: 'bvh', loaded: 0, total: 0 }
+      loading: { name, sketch: !!model.sketch, stage: model.sketch ? 'firstFrame' : 'bvh', loaded: 0, total: 0 }
     });
     this.awaitingFirstSample = true;
     if (model.lighting?.warnings.length) showToast(model.lighting.warnings.join(' '), 'warning', [{ label: 'Details', onClick: () => setUi({ right: true, tab: 'environment' }) }]);
@@ -696,7 +706,7 @@ export class WebEngine implements ViewerEngine {
     sketch?.updates?.(error => {
       if (this.model !== model) return;
       if (error) return showToast(`Incomplete sketch: ${error.message}`, 'error');
-      this.refreshSketch(model);
+      this.sketchDirty = true;
     });
   }
 
@@ -779,6 +789,7 @@ export class WebEngine implements ViewerEngine {
     this.action = null;
     this.modelGroup.remove(this.model.root);
     if (this.model.sketch) this.scene.add(...this.viewerLights);
+    this.sketchDirty = false;
     this.sketchLook = null;
     disposeScene(this.model.root);
     this.model.revoke();
@@ -2328,6 +2339,11 @@ export class WebEngine implements ViewerEngine {
 
     const anim = get().animation;
     if (anim && this.model?.sketch) {
+      // Several batches can arrive between frames. Rebuild the inspector only once.
+      if (this.sketchDirty) {
+        this.sketchDirty = false;
+        this.refreshSketch(this.model);
+      }
       const next = anim.playing ? advanceTimeline(anim, dt) : anim;
       this.evaluateSketch(this.model.sketch, next.time, dt);
       if (next !== anim) set({ animation: next });
@@ -2562,7 +2578,7 @@ export class WebEngine implements ViewerEngine {
         if (hasNewSample) void this.applyMaterialXDefaults();
       } else if (loading) {
         const stage = phase === 'compiling' ? 'shaders'
-          : phase === 'preparing' ? 'bvh' : loading.stage;
+          : phase === 'preparing' ? 'bvh' : loading.sketch ? 'firstFrame' : loading.stage;
         if (loading.stage !== stage) set({ loading: { ...loading, stage } });
       }
     }

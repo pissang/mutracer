@@ -6,7 +6,7 @@ import { MATERIALX_IMPORT, getEngine, setEngine } from '../engine/ViewerEngine';
 import { createEngine } from '#viewer-engine';
 import { HANDOFF_HASH, readDroppedItems, takeStashedFiles } from '../engine/droppedFiles';
 import { FOCUS_AREA_SIZE } from '../engine/areaFocus';
-import { hashModelPreset, setUi, showToast, useViewer } from '../store';
+import { type LoadingState, type SketchAssets, hashModelPreset, setUi, showToast, useViewer } from '../store';
 import { MODEL_PRESETS } from '../engine/presets';
 import { DebugOverlay } from './DebugOverlay';
 import { StatusBar } from './StatusBar';
@@ -246,9 +246,48 @@ const STAGES = [
   ['shaders', 'Compile shaders']
 ] as const;
 
+const sketchLabels = {
+  module: 'Loading sketch code',
+  libraries: 'Preparing libraries',
+  setup: 'Building scene',
+  behavior: 'Setting up interactions',
+  bvh: 'Preparing geometry',
+  shaders: 'Compiling shaders',
+  firstFrame: 'Rendering first frame'
+};
+
+function SketchLoading({ loading, assets }: { loading: LoadingState; assets: SketchAssets | null }) {
+  const [start] = useState(() => performance.now());
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [start]);
+  const stage = loading.stage;
+  const label = loading.label ?? (stage === 'download' || stage === 'parse' ? sketchLabels.module : sketchLabels[stage]);
+  const percent = stage === 'setup' && loading.total ? Math.round(100 * loading.loaded / loading.total) : undefined;
+  return (
+    <div className="center-card sketch-loading">
+      <h3>{loading.name}</h3>
+      <div className="sketch-stage">
+        <span role="status" title={label}>{label}</span>
+        <span className="mono">{percent !== undefined && `${percent}% · `}{seconds}s</span>
+      </div>
+      <div className="progress" role="progressbar" aria-label={label} aria-valuenow={percent}>
+        <i style={percent === undefined ? undefined : { width: `${percent}%` }} />
+      </div>
+      {assets && <div className="sketch-stage">Assets<span className="mono">{assets.completed} / {assets.total}</span></div>}
+    </div>
+  );
+}
+
 function LoadingCard() {
   const loading = useViewer((s) => s.loading);
-  if (!loading) return null;
+  const assets = useViewer(s => s.sketchAssets);
+  if (!loading) return assets && assets.completed < assets.total && (
+    <div className="sketch-stream" role="status">Loading assets {assets.completed} / {assets.total}</div>
+  );
+  if (loading.sketch) return <SketchLoading key={loading.name} loading={loading} assets={assets} />;
   const current = STAGES.findIndex(([id]) => id === loading.stage);
   const fraction = loading.stage === 'download' && loading.total ? loading.loaded / loading.total : 0;
   const overall = (current + fraction) / STAGES.length;

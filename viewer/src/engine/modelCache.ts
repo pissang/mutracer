@@ -63,7 +63,7 @@ export function saveModelCache(model: CachedModel): Promise<void> {
   });
 }
 
-export function readModelCache(resolveHostSource?: (path: string) => Promise<ModelSource>): Promise<CachedModel | null> {
+export function readModelCache(resolveHostSource?: (path: string) => Promise<ModelSource>, metadataOnly = false): Promise<CachedModel | null> {
   return enqueue(async () => {
     try {
       const dir = await directory();
@@ -76,6 +76,7 @@ export function readModelCache(resolveHostSource?: (path: string) => Promise<Mod
       for (const key of ['presetId', 'credit', 'sourceUrl']) {
         if (header.meta[key] !== null && typeof header.meta[key] !== 'string') return null;
       }
+      if (metadataOnly) return { id: header.id, meta: header.meta };
       let source: ModelSource | undefined;
       let offset = 4 + length;
       if (header.source) {

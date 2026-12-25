@@ -7,7 +7,7 @@ import { sketchBase, sketchSourceBase } from './publicModelPresets';
 import { validateSketchVolumes } from '../../../src/util/threeVolumes';
 import type { Controls } from '../../../src/util/sketchControls';
 import { SketchControls } from './sketchControls';
-import type { AnimationState } from '../store';
+import type { AnimationState, SketchStage, SketchAssets } from '../store';
 import { POST_FIELDS, POST_RANGES, type PresetRenderSettings } from '../presetSettings';
 import { toneMappingValues } from '../toneMapping';
 
@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import * as mutracer from '@meimu/mutracer';
 import { parseMaterialX } from '@meimu/mutracer/materialx';
-import { createLoader, type LoadedModel, type LoadProgress } from './loadModel';
+import { createLoader, type LoadedModel } from './loadModel';
 import { MODEL_PRESETS } from './presets';
 
 const DEFAULT_FPS = 24;
@@ -31,7 +31,7 @@ type SketchModule = {
   behavior?(context: SketchLibraries & SketchScene & Pick<SketchControls, 'state' | 'set'> & {
     THREE: typeof THREE; load: ReturnType<typeof loaders>; rng(): number;
   }): Behavior | Promise<Behavior>;
-  setup(context: SketchLibraries & SketchUpdates & { THREE: typeof THREE; mutracer: typeof mutracer; load: ReturnType<typeof loaders>; rng(): number }): Promise<SketchScene> | SketchScene;
+  setup(context: SketchLibraries & SketchUpdates & { progress(fraction: number, label?: string): Promise<void>; THREE: typeof THREE; mutracer: typeof mutracer; load: ReturnType<typeof loaders>; rng(): number }): Promise<SketchScene> | SketchScene;
   frame(context: SketchScene & { t: number; frame: number; state: Record<string, number> }): void;
 };
 
@@ -102,55 +102,105 @@ async function importModule(url: string, signal: AbortSignal) {
   return withBlob(new Blob([source], { type: 'text/javascript' }), id => import(/* @vite-ignore */ id));
 }
 
-export function loaders(base: string, signal: AbortSignal) {
+type SketchProgress = (stage: SketchStage, loaded?: number, total?: number, label?: string) => void;
+
+// Background tabs can suspend animation frames while a load is in flight.
+function yieldForPaint() {
+  if (typeof document === 'undefined' || document.hidden) return;
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, 50);
+    requestAnimationFrame(() => { clearTimeout(timer); setTimeout(resolve, 0); });
+  });
+}
+
+async function buildScene(module: SketchModule, context: Omit<Parameters<SketchModule['setup']>[0], 'progress'>,
+  report?: SketchProgress) {
+  const { signal } = context;
+  let active = true, lastPaint = -Infinity;
+  async function progress(fraction: number, label?: string) {
+    if (!active || !report || signal.aborted || !Number.isFinite(fraction)) return;
+    report('setup', Math.min(1, Math.max(0, fraction)), 1, typeof label === 'string' ? label.trim() || undefined : undefined);
+    // Fast batches should not pay the cost of an entire frame each.
+    if (performance.now() - lastPaint >= 32) {
+      await yieldForPaint();
+      lastPaint = performance.now();
+    }
+  }
+  try {
+    return await module.setup({ ...context, progress });
+  } finally {
+    active = false;
+  }
+}
+
+type AssetProgress = (assets: SketchAssets | null) => void;
+
+export function loaders(base: string, signal: AbortSignal, report?: AssetProgress) {
+  let completed = 0, total = 0;
+  const publish = () => report?.({ completed, total });
+  function track<A extends unknown[], T>(read: (...args: A) => Promise<T>) {
+    return async (...args: A) => {
+      signal.throwIfAborted();
+      total++;
+      publish();
+      try { return await read(...args); }
+      finally {
+        completed++;
+        if (!signal.aborted) publish();
+      }
+    };
+  }
+  if (report) signal.addEventListener('abort', () => report(null), { once: true });
   const resolve = (path: string) => new URL(path, base).href;
   async function texture(path: string, loader: THREE.Loader<THREE.Texture> = new THREE.TextureLoader()) {
     const blob = await (await asset(resolve(path), signal)).blob();
     return withBlob(blob, url => loader.loadAsync(url));
   }
   return {
-    async usdBrep() {
+    usdBrep: track(async () => {
       const { usdBrep } = await import('./usdBrep');
       signal.throwIfAborted();
       return usdBrep();
-    },
-    module: (path: string) => importModule(resolve(path), signal),
-    texture,
-    async hdr(path: string) {
+    }),
+    module: track((path: string) => importModule(resolve(path), signal)),
+    texture: track(texture),
+    hdr: track(async (path: string) => {
       const image = await texture(path, new HDRLoader().setDataType(THREE.FloatType));
       image.mapping = THREE.EquirectangularReflectionMapping;
       return image;
-    },
-    async gltf(path: string) {
+    }),
+    gltf: track(async (path: string) => {
       const url = resolve(path);
       return createLoader().parseAsync(await (await asset(url, signal)).arrayBuffer(), new URL('.', url).href);
-    },
-    async materialX(input: string | { source: string }, { materialName }: { materialName?: string } = {}) {
+    }),
+    materialX: track(async (input: string | { source: string }, { materialName }: { materialName?: string } = {}) => {
       const url = typeof input === 'string' ? resolve(input) : base;
       const xml = typeof input === 'string' ? await (await asset(url, signal)).text() : input.source;
       const parsed = parseMaterialX(xml, materialName);
-      if (parsed.graph) for (const [id, ref] of parsed.images) {
+      const graph = parsed.graph;
+      if (graph) await Promise.all([...parsed.images].map(async ([id, ref]) => {
         const image = await texture(new URL(ref.file, url).href);
         const map = new mutracer.Texture(image.image as HTMLImageElement);
         map.colorSpace = ref.srgb ? 'srgb' : 'linear';
         if (ref.wrapS) map.wrapS = ref.wrapS;
         if (ref.wrapT) map.wrapT = ref.wrapT;
-        parsed.graph.setInput(id, 'file', { type: 'filename', value: map });
-      }
+        graph.setInput(id, 'file', { type: 'filename', value: map });
+      }));
       return parsed;
-    }
+    })
   };
 }
 
-export async function loadSketchModule(url: string, progress: LoadProgress, signal: AbortSignal): Promise<LoadedModel> {
+export async function loadSketchModule(url: string, progress: SketchProgress, signal: AbortSignal, assets?: AssetProgress): Promise<LoadedModel> {
   const preset = MODEL_PRESETS.find(p => p.format === 'sketch' && p.url === url);
   if (!preset) throw new Error('Expected a catalog sketch');
   const module = await importModule(url, signal);
-  progress('parse');
-  return setupSketch(module, preset.name, loaders(url, signal), signal, preset.walk?.camera);
+  return setupSketch(module, preset.name, active => loaders(url, active, assets), signal, preset.walk?.camera, progress);
 }
 
-export async function setupSketch(module: SketchModule, name: string, load: ReturnType<typeof loaders>, parent?: AbortSignal, defaultView?: string): Promise<LoadedModel> {
+export async function setupSketch(module: SketchModule, name: string,
+  load: ReturnType<typeof loaders> | ((signal: AbortSignal) => ReturnType<typeof loaders>),
+  parent?: AbortSignal, defaultView?: string, progress?: SketchProgress): Promise<LoadedModel> {
   const controller = new AbortController();
   const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
   signal.throwIfAborted();
@@ -168,7 +218,7 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
   };
   let root: THREE.Scene | undefined;
   try {
-    const sketch = await initializeSketch(module, load, updates, scene => { root = scene; }, defaultView);
+    const sketch = await initializeSketch(module, typeof load === 'function' ? load(signal) : load, updates, scene => { root = scene; }, defaultView, progress);
     signal.throwIfAborted();
     sketch.updates = notify => {
       if (failure) notify(failure);
@@ -187,7 +237,7 @@ export async function setupSketch(module: SketchModule, name: string, load: Retu
 }
 
 async function initializeSketch(module: SketchModule, load: ReturnType<typeof loaders>, updates: SketchUpdates,
-  own: (scene: THREE.Scene) => void, defaultView?: string): Promise<SketchRuntime> {
+  own: (scene: THREE.Scene) => void, defaultView?: string, progress?: SketchProgress): Promise<SketchRuntime> {
   validateSketch(module);
   if (module.behavior !== undefined && typeof module.behavior !== 'function') throw new Error('Invalid sketch behavior');
   const controls = new SketchControls(module.controls, defaultView);
@@ -197,13 +247,19 @@ async function initializeSketch(module: SketchModule, load: ReturnType<typeof lo
   const rng = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 0x100000000;
   if (import.meta.env.MODE === 'native' && module.requires?.length)
     throw new Error('CDN libraries are unavailable in the native viewer');
+  if (module.requires?.length) progress?.('libraries');
   const shared = module.requires === undefined ? {} : await libraries(module.requires);
   updates.signal.throwIfAborted();
-  const { scene, camera } = await module.setup({ ...updates, ...shared, THREE, mutracer, load, rng }) ?? {};
+  progress?.('setup');
+  // Give the browser a paint before synchronous procedural geometry generation.
+  if (progress) await yieldForPaint();
+  updates.signal.throwIfAborted();
+  const { scene, camera } = await buildScene(module, { ...updates, ...shared, THREE, mutracer, load, rng }, progress) ?? {};
   if (scene instanceof THREE.Scene) own(scene);
   updates.signal.throwIfAborted();
   if (!(scene instanceof THREE.Scene) || !(camera instanceof THREE.PerspectiveCamera || camera instanceof THREE.OrthographicCamera))
     throw new Error('Expected a Three.js scene and camera');
+  if (module.behavior) progress?.('behavior');
   const script = await module.behavior?.({ ...shared, THREE, scene, camera, load, rng, state: controls.state, set: controls.set });
   updates.signal.throwIfAborted();
   if (module.behavior && (!script || typeof script !== 'object')) throw new Error('Expected behavior hooks');

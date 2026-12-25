@@ -76,3 +76,78 @@ it('aborts before the first batch and releases late shared resources exactly onc
   await expect(pending).rejects.toMatchObject({name: 'AbortError'});
   for (const release of disposed) expect(release).toHaveBeenCalledOnce();
 });
+
+it('reports sketch setup and optional interactions without waiting for background assets', async () => {
+  const stages = vi.fn(), assets = vi.fn();
+  const pending: Promise<THREE.Texture>[] = [];
+  const reads: ((response: Response) => void)[] = [];
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(resolve => reads.push(resolve)));
+  const loader = new THREE.TextureLoader();
+  vi.spyOn(loader, 'loadAsync').mockResolvedValue(new THREE.Texture());
+  try {
+    const model = await setupSketch({ output, frame, setup({load}) {
+      pending.push(load.texture('a', loader), load.texture('b', loader));
+      return {scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera()};
+    }, behavior: () => ({}) }, 'test', signal => loaders('https://example.org/', signal, assets), undefined, undefined, stages);
+    expect(stages.mock.calls.flat()).toEqual(['setup', 'behavior']);
+    expect(assets).toHaveBeenLastCalledWith({completed: 0, total: 2});
+    reads[1](new Response('b'));
+    await pending[1];
+    expect(assets).toHaveBeenLastCalledWith({completed: 1, total: 2});
+    reads[0](new Response('a'));
+    await pending[0];
+    expect(assets).toHaveBeenLastCalledWith({completed: 2, total: 2});
+    model.revoke();
+    expect(assets).toHaveBeenLastCalledWith(null);
+  } finally { fetch.mockRestore(); }
+});
+
+it('cancels pending loader requests when a progressive sketch fails', async () => {
+  let context!: Context;
+  const assets = vi.fn();
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((_url, options) =>
+    new Promise((_resolve, reject) => options!.signal!.addEventListener('abort', () => reject(options!.signal!.reason))));
+  try {
+    const model = await setupSketch({output, frame, setup(ctx) {
+      context = ctx;
+      return {scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera()};
+    }}, 'test', signal => loaders('https://example.org/', signal, assets));
+    const pending = context.load.texture('later');
+    context.fail(Error('batch failed'));
+    await expect(pending).rejects.toThrow('batch failed');
+    expect(assets.mock.calls.flat()).toEqual([{completed: 0, total: 1}, null]);
+    model.revoke();
+  } finally { fetch.mockRestore(); }
+});
+
+it('limits progress to setup and switches back to automatic stages', async () => {
+  let context!: Context;
+  const report = vi.fn();
+  const model = await setupSketch({ output, frame, async setup(ctx) {
+    context = ctx;
+    await ctx.progress(-1);
+    await ctx.progress(0.375, '  Building walls  ');
+    await ctx.progress(NaN);
+    await ctx.progress(2, ' ');
+    return {scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera()};
+  }, async behavior() {
+    await context.progress(0.5, 'late');
+    return {};
+  } }, 'test', load, undefined, undefined, report);
+  await context.progress(0.75);
+  expect(report.mock.calls).toEqual([
+    ['setup'], ['setup', 0, 1, undefined], ['setup', 0.375, 1, 'Building walls'],
+    ['setup', 1, 1, undefined], ['behavior']
+  ]);
+  model.revoke();
+});
+
+it('ignores setup reports after cancellation', async () => {
+  const parent = new AbortController(), report = vi.fn();
+  await expect(setupSketch({output, frame, async setup({progress}) {
+    parent.abort();
+    await progress(0.5);
+    return {scene: new THREE.Scene(), camera: new THREE.PerspectiveCamera()};
+  }}, 'test', load, parent.signal, undefined, report)).rejects.toMatchObject({name: 'AbortError'});
+  expect(report.mock.calls).toEqual([['setup']]);
+});

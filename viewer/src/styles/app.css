@@ -499,6 +499,19 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   background: rgb(24 25 27 / 0.92); backdrop-filter: blur(16px); box-shadow: var(--cv-shadow-overlay);
 }
 .center-card h3 { margin: 0 0 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 650; text-align: center; }
+.sketch-loading { width: min(300px, calc(100% - 24px)); pointer-events: none; }
+.sketch-loading h3 { text-align: left; }
+.sketch-stage { display: flex; align-items: center; justify-content: space-between; color: var(--cv-text-2); font-size: 12px; }
+.sketch-stage [role="status"] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sketch-stage .mono { flex: none; margin-left: 8px; color: var(--cv-text-3); font-size: 11px; }
+.sketch-loading .progress { margin-top: 10px; height: 3px; }
+.sketch-loading .progress i { width: 40%; background: var(--cv-active); animation: sketch-progress 1.5s ease-in-out infinite alternate; }
+.sketch-loading .progress[aria-valuenow] i { animation: none; transition: none; }
+.sketch-loading .progress + .sketch-stage { margin-top: 12px; }
+.sketch-stream { position: absolute; top: 12px; left: 50%; translate: -50% 0; padding: 6px 10px; border-radius: 8px;
+  background: rgb(24 25 27 / 0.9); color: var(--cv-text-2); font-size: 11px; pointer-events: none; z-index: 5; }
+@keyframes sketch-progress { from { transform: translateX(0); } to { transform: translateX(150%); } }
+@media (prefers-reduced-motion: reduce) { .sketch-loading .progress i { animation: none; width: 100%; } }
 .steps { display: grid; gap: 10px; }
 .step { display: grid; grid-template-columns: 18px 1fr auto; align-items: center; gap: 10px; color: var(--cv-text-4); }
 .step b { font-weight: 500; }

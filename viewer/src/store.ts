@@ -244,9 +244,14 @@ export interface EnvLoadingState {
   total: number;
 }
 
+export type SketchStage = 'module' | 'libraries' | 'setup' | 'behavior' | 'firstFrame';
+export type SketchAssets = { completed: number; total: number };
+
 export interface LoadingState {
   name: string;
-  stage: 'download' | 'parse' | 'bvh' | 'shaders';
+  stage: 'download' | 'parse' | 'bvh' | 'shaders' | SketchStage;
+  sketch?: boolean;
+  label?: string;
   loaded: number;
   total: number;
 }
@@ -327,6 +332,7 @@ export interface ViewerState {
   navigationCaptured: boolean;
   modelLighting: { available: boolean; warnings: string[] } | null;
   loading: LoadingState | null;
+  sketchAssets: SketchAssets | null;
   envLoading: EnvLoadingState | null;
   oidnLoading: boolean;
   /** Bounding radius of the loaded model in scene units. */
@@ -475,6 +481,7 @@ export const useViewer = create<ViewerState>(() => ({
   navigationCaptured: false,
   modelLighting: null,
   loading: null,
+  sketchAssets: null,
   envLoading: null,
   oidnLoading: false,
   modelRadius: 1,

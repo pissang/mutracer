@@ -59,6 +59,12 @@ export function frame({ scene, t, state }) {
   Await `load.texture(path)`, `load.hdr(path)`, `load.gltf(path)` or
   `load.materialX(pathOrSource)` with module-relative paths or inline MaterialX
   `{ source: xml }`. See the [CLI guide](../cli/README.md) for lens and material assignments.
+- In `async setup({ progress })`, call
+  `await progress?.(built / total, 'Building walls')` between batches.
+  Use a fraction from 0 to 1 for the whole setup. The label is optional.
+  Split long calculations into batches and await each report so the
+  viewer can repaint. Reports after setup are ignored. Use `?.` for
+  CLI compatibility because the CLI omits `progress`.
 - For Rapier physics, export `const requires = ['rapier']` and read `RAPIER`
   from the `setup` context. The web viewer also supplies it to `behavior`.
   The web viewer and CLI download and initialize Rapier on demand from
