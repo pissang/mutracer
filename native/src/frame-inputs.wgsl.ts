@@ -22,7 +22,7 @@ struct Correspondence {
 // Internal diagnostic record. It contains resolved first-surface data rather
 // than reusing OIDN's possibly downstream guides. BaseColor and directional
 // reflectance are distinct fields; optical path branches remain separate.
-export function nativeFrameInputHooks(): RayTraceInputHooks {
+export function nativeFrameInputHooks(queued = false): RayTraceInputHooks {
   return {
     // Non-viewport consumers supply a uniform subpixel position. A viewport
     // paired with the main accumulation uses its indexed camera samples.
@@ -44,6 +44,7 @@ var<private> mtRecordSample: bool;
 fn mtFrameBegin(index: u32) {
   mtFrameIndex = index;
   mtRecordSample = outNormal[index].a == 0.0;
+  ${queued ? 'if (queue.resume != 0u) { mtFrameCaptured = true; return; }' : ''}
   mtFrameCaptured = !mtRecordSample;
   if (!mtRecordSample) { return; }
   mtFramePixels[index] = MtFramePixel();

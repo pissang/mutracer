@@ -87,6 +87,7 @@ pub(crate) struct State {
     pending: Option<frame::FrameSubmission<frame::GpuFrameResources>>,
     pub(super) prepared: Option<TemporalFrame>,
     producer: Option<frame::FrameProducer>,
+    continuation: crate::continuation::Viewport,
     viewport: bool,
     source: String,
     sequence: u32,
@@ -101,6 +102,7 @@ impl State {
             pending: None,
             prepared: None,
             producer: None,
+            continuation: Default::default(),
             viewport: false,
             source: String::new(),
             sequence: 0,
@@ -118,32 +120,51 @@ impl State {
     pub fn accept(&mut self) -> crate::Result<()> {
         if let Some(receipt) = self.pending.take() {
             self.history.accept_gpu(&receipt)?;
+            self.continuation.accept();
         }
         Ok(())
     }
     pub fn reset(&mut self) {
         self.reject();
         self.history.invalidate(frame::ResetReason::Explicit);
+        self.continuation = Default::default();
     }
     pub fn produce(&mut self, request: Request<'_>) -> crate::Result<TemporalFrame> {
         self.history.resize(request.size);
         self.history.reproject_edits = request.reproject_edits;
-        let (snapshot, retained) =
+        let (mut snapshot, retained) =
             crate::context::temporal_query(request.context, request.viewport)?;
-        let packet = retained.target_with_reflections(
-            request.settings,
-            request.size,
-            request.quality,
-            request.alpha,
-            snapshot.hwrt_shader,
-            request.camera,
-            &snapshot.gpu.loss,
-            crate::scene::TargetInputs::Independent,
-            false,
-            false,
-            request.window,
-            0,
-        )?;
+        let plan = if request.viewport
+            && snapshot.beauty.is_none()
+            && snapshot.can_queue
+            && request.window.is_none()
+        {
+            self.continuation
+                .request(&snapshot.gpu, request.size, request.camera.try_into()?)
+        } else {
+            Default::default()
+        };
+        let packet = plan.packet(|mode| {
+            retained.target_with_reflections(
+                request.settings,
+                request.size,
+                request.quality,
+                request.alpha,
+                snapshot.hwrt_shader,
+                request.camera,
+                &snapshot.gpu.loss,
+                if request.viewport {
+                    crate::scene::TargetInputs::ViewportFrame
+                } else {
+                    crate::scene::TargetInputs::Independent
+                },
+                false,
+                false,
+                request.window,
+                mode,
+            )
+        })?;
+        snapshot.continuation = crate::continuation::prepare(packet.volume, packet.scratch)?;
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
         if self.producer.is_none() || self.source != source || self.viewport != request.viewport {
             self.producer = Some(frame::FrameProducer::new_snapshot(
@@ -288,6 +309,8 @@ impl State {
                     consumer: vec![],
                 })
             })?;
+        self.continuation
+            .submitted(plan, snapshot.continuation.take());
         self.pending = Some(receipt);
         self.sequence = self
             .sequence

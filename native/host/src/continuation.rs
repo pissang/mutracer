@@ -1,4 +1,4 @@
-//! Internal opt-in for a Metal HWRT beauty target. AOT confirms eligibility
+//! Metal HWRT continuation for beauty and temporal targets. AOT confirms eligibility
 //! from the packed volume, sampler and baked shader features.
 use super::*;
 use layout::continuation as wire;
@@ -18,13 +18,16 @@ struct Config {
 }
 
 impl Config {
-    fn read() -> Self {
-        let Some(name) = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION") else {
-            return Self::default();
-        };
+    fn read(default: &str) -> Self {
+        let name = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION");
         let budget = std::env::var_os("MUTRACER_NATIVE_CONTINUATION_MIB");
         Self::parse(
-            Some(&name.to_string_lossy()),
+            Some(
+                name.as_ref()
+                    .map(|s| s.to_string_lossy())
+                    .as_deref()
+                    .unwrap_or(default),
+            ),
             budget.as_ref().map(|s| s.to_string_lossy()).as_deref(),
         )
     }
@@ -166,14 +169,9 @@ impl Request {
     }
 
     pub(super) fn publish(self, scene: &mut GpuScene, target: &Target) {
-        if scene.continuation.controls.is_none()
-            && let Some(d) = target.continuation.as_ref().and_then(Queue::dispatch)
-        {
-            scene.continuation.controls = Some(Controls {
-                reset: d.reset.pipeline.clone(),
-                prepare: d.prepare.pipeline.clone(),
-            });
-        }
+        scene
+            .continuation
+            .remember_controls(target.continuation.as_ref());
         if let Some(history) = self.history
             && (self.mode == wire::BOX || target.continuation.is_some())
         {
@@ -194,7 +192,7 @@ pub(super) fn request(
     camera: &[u8; 128],
 ) -> Request {
     plan(
-        Config::read(),
+        Config::read("off"),
         scene,
         options,
         reflected,
@@ -240,113 +238,204 @@ fn plan(
             ..Default::default()
         };
     }
-    let device = &scene.gpu.device;
-    let limit = config.budget.min(crate::memory_budget::bytes() / MIB);
-    let available = headroom(device);
-    let limits = device.limits();
-    let previous = previous.and_then(|t| t.continuation.as_ref());
-    let reuse = |mode, bytes: usize| {
-        previous.filter(|q| mode != wire::PROBE && q.mode == mode && q.paths.size() == bytes as u64)
-    };
-    let queued_mode = if config.mode == wire::PROBE {
-        wire::ON
-    } else {
-        config.mode
-    };
-    let mut tiers = vec![];
-    for mib in TIERS {
-        if mib > limit {
-            break;
-        }
-        if let Some(bytes) = allocation(&limits, mib) {
-            if bytes + wire::ARGS > available && reuse(queued_mode, bytes).is_none() {
-                continue;
-            }
-            let slots = (bytes - wire::HEADER) / wire::STRIDE;
-            if tiers.last().is_none_or(|&(_, n)| n != slots) {
-                tiers.push((mib, slots));
-            }
-        }
-    }
-    if tiers.is_empty() {
+    if config.mode == wire::PROBE && options.sample_tiles.is_some() {
         return Request::default();
     }
-    let (mode, mib, history) = if config.mode == wire::PROBE {
-        if options.sample_tiles.is_some() {
+    scene.continuation.reserve(
+        config,
+        &scene.gpu.device,
+        previous.and_then(|t| t.continuation.as_ref()),
+        size,
+        camera,
+        false,
+    )
+}
+
+impl Cache {
+    fn remember_controls(&mut self, queue: Option<&Queue>) {
+        if self.controls.is_none()
+            && let Some(d) = queue.and_then(Queue::dispatch)
+        {
+            self.controls = Some(Controls {
+                reset: d.reset.pipeline.clone(),
+                prepare: d.prepare.pipeline.clone(),
+            });
+        }
+    }
+
+    fn reserve(
+        &self,
+        config: Config,
+        device: &wgpu::Device,
+        previous: Option<&Queue>,
+        size: [u32; 2],
+        camera: &[u8; 128],
+        strips: bool,
+    ) -> Request {
+        let limit = config.budget.min(crate::memory_budget::bytes() / MIB);
+        let available = headroom(device);
+        let limits = device.limits();
+        let reuse = |mode, bytes: usize| {
+            previous
+                .filter(|q| mode != wire::PROBE && q.mode == mode && q.paths.size() == bytes as u64)
+        };
+        let queued_mode = if config.mode == wire::PROBE {
+            wire::ON
+        } else {
+            config.mode
+        };
+        let mut tiers = vec![];
+        for mib in TIERS {
+            if mib > limit {
+                break;
+            }
+            if let Some(bytes) = allocation(&limits, mib) {
+                if bytes + wire::ARGS > available && reuse(queued_mode, bytes).is_none() {
+                    continue;
+                }
+                let slots = (bytes - wire::HEADER) / wire::STRIDE;
+                if tiers.last().is_none_or(|&(_, n)| n != slots) {
+                    tiers.push((mib, slots));
+                }
+            }
+        }
+        if tiers.is_empty() {
             return Request::default();
         }
-        let (mode, h) = scene
-            .continuation
-            .views
-            .select(adaptive::View::new(size, camera), &tiers);
-        (mode, h.budget(), Some(h))
-    } else {
-        if config.budget > limit {
+        let (mode, mib, history) = if config.mode == wire::PROBE {
+            let view = adaptive::View::new(size, camera);
+            let (mut mode, mut h) = self.views.select(view.clone(), &tiers);
+            // A strip resets the queue header. Only a full mask survey can
+            // refresh an estimate of the whole raster in that case.
+            if strips && h.check.is_some() {
+                (mode, h) = History::select(None, view, &tiers);
+            }
+            (mode, h.budget(), Some(h))
+        } else {
+            if config.budget > limit {
+                return Request::default();
+            }
+            (config.mode, config.budget, None)
+        };
+        // Reconfiguration before sample zero transfers the original unsubmitted
+        // survey within this context. Other contexts wait on its receipt.
+        let transfer = previous.filter(|q| {
+            mode == wire::BOX
+                && q.probe
+                    .as_ref()
+                    .zip(history.as_ref())
+                    .is_some_and(|(p, h)| {
+                        p.unstarted(h)
+                            && (q.mode == wire::PROBE
+                                || tiers.iter().any(|&(m, _)| m == h.budget()))
+                    })
+        });
+        let mode = transfer.map_or(mode, |q| q.mode);
+        if mode == wire::BOX {
+            return Request {
+                mode,
+                history,
+                reserve: None,
+            };
+        }
+        let bytes = if mode == wire::PROBE {
+            adaptive::BYTES as usize
+        } else {
+            let Some(bytes) = allocation(&limits, mib) else {
+                return Request::default();
+            };
+            bytes
+        };
+        // A fresh target reuses only scratch. The receipt belongs to the
+        // original observation unless ownership explicitly transfers above.
+        let reuse = transfer.cloned().or_else(|| {
+            reuse(mode, bytes).map(|q| Queue {
+                probe: None,
+                ..q.clone()
+            })
+        });
+        let required = if reuse.is_some() {
+            0
+        } else if mode == wire::PROBE {
+            2 * bytes
+        } else {
+            bytes + wire::ARGS
+        };
+        let extra = if transfer.is_none() && history.as_ref().is_some_and(|h| h.check.is_some()) {
+            wire::HEADER
+        } else {
+            0
+        };
+        if required + extra > available {
             return Request::default();
         }
-        (config.mode, config.budget, None)
-    };
-    // Reconfiguration before sample zero transfers the original unsubmitted
-    // survey within this context. Other contexts wait on its receipt.
-    let transfer = previous.filter(|q| {
-        mode == wire::BOX
-            && q.probe
-                .as_ref()
-                .zip(history.as_ref())
-                .is_some_and(|(p, h)| {
-                    p.unstarted(h)
-                        && (q.mode == wire::PROBE || tiers.iter().any(|&(m, _)| m == h.budget()))
-                })
-    });
-    let mode = transfer.map_or(mode, |q| q.mode);
-    if mode == wire::BOX {
-        return Request {
+        Request {
             mode,
             history,
-            reserve: None,
-        };
+            reserve: Some(Reservation {
+                controls: self.controls.clone(),
+                device: device.clone(),
+                size: bytes,
+                reuse,
+            }),
+        }
     }
-    let bytes = if mode == wire::PROBE {
-        adaptive::BYTES as usize
-    } else {
-        let Some(bytes) = allocation(&limits, mib) else {
+}
+
+// A temporal stream can bypass ordinary target publication altogether.
+// Keep its scratch and survey receipts local to that stream, and never bind
+// them into the cached producer pipeline.
+#[derive(Default)]
+pub(crate) struct Viewport {
+    cache: Cache,
+    scratch: Option<Queue>,
+    usage: Option<Usage>,
+}
+impl Viewport {
+    pub(crate) fn request(&self, gpu: &GpuDevice, size: [u32; 2], camera: &[u8; 128]) -> Request {
+        let config = Config::read("auto");
+        if !matches!(config.mode, wire::ON | wire::SURFACE | wire::PROBE) {
             return Request::default();
-        };
-        bytes
-    };
-    // A fresh target reuses only scratch. The receipt belongs to the
-    // original observation unless ownership explicitly transfers above.
-    let reuse = transfer.cloned().or_else(|| {
-        reuse(mode, bytes).map(|q| Queue {
-            probe: None,
-            ..q.clone()
-        })
-    });
-    let required = if reuse.is_some() {
-        0
-    } else if mode == wire::PROBE {
-        2 * bytes
-    } else {
-        bytes + wire::ARGS
-    };
-    let extra = if transfer.is_none() && history.as_ref().is_some_and(|h| h.check.is_some()) {
-        wire::HEADER
-    } else {
-        0
-    };
-    if required + extra > available {
-        return Request::default();
+        }
+        self.cache.reserve(
+            config,
+            &gpu.device,
+            self.scratch.as_ref(),
+            size,
+            camera,
+            true,
+        )
     }
-    Request {
-        mode,
-        history,
-        reserve: Some(Reservation {
-            controls: scene.continuation.controls.clone(),
-            device: device.clone(),
-            size: bytes,
-            reuse,
-        }),
+
+    pub(crate) fn submitted(&mut self, request: Request, queue: Option<Queue>) {
+        self.cache.remember_controls(queue.as_ref());
+        self.scratch = queue;
+        self.usage = None;
+        if let Some(history) = request.history
+            && (request.mode == wire::BOX || self.scratch.is_some())
+        {
+            self.usage = history.usage(request.mode);
+            self.cache.views.publish(history);
+        }
     }
+    pub(crate) fn accept(&mut self) {
+        if let Some(q) = &self.scratch {
+            q.credit();
+        }
+        if let Some(u) = self.usage.take() {
+            u.finish();
+        }
+    }
+}
+
+pub(crate) fn supports_queue(scene: &GpuScene, additional_storage: usize) -> bool {
+    scene.hwrt_shader
+        && scene.hardware.is_some()
+        && scene.gpu.info.backend == wgpu::Backend::Metal
+        && fits(
+            &scene.gpu.device.limits(),
+            scene.storage_count(false, false) + additional_storage,
+        )
 }
 
 // The same binding is used by the producer and prepare. Both read the actual
@@ -369,17 +458,11 @@ fn fits(limits: &wgpu::Limits, storage: usize) -> bool {
 }
 
 fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: bool) -> bool {
-    scene.hwrt_shader
-        && scene.hardware.is_some()
-        && scene.gpu.info.backend == wgpu::Backend::Metal
-        && !reflected
+    !reflected
         && options.window.is_none()
         && !options.pixel_list
         && !options.center_material
-        && fits(
-            &scene.gpu.device.limits(),
-            scene.storage_count(false, false),
-        )
+        && supports_queue(scene, 0)
 }
 
 pub(super) fn extend(scene: &mut Scene, volume: usize) {
@@ -423,6 +506,9 @@ pub(super) struct Dispatch {
 }
 
 impl Queue {
+    pub(crate) fn mode(&self) -> usize {
+        self.mode
+    }
     fn probe(device: &wgpu::Device, history: &History) -> Self {
         let paths = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Continuation survey masks"),

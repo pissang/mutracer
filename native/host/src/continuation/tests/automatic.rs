@@ -268,3 +268,61 @@ fn refresh_keeps_dispatch_and_counts_each_credited_target_once() {
         }
     }
 }
+
+#[test]
+fn viewport_queue_requires_opaque_hardware_surface_paths() {
+    let _test = crate::abi_test_lock();
+    let _entry = crate::entry_lock();
+    runtime::init();
+    for ((input, offset), hardware, eligible) in [
+        (room(), true, true),
+        (room(), false, false),
+        (fog(&[0.3]), true, false),
+    ] {
+        let (_, _, retained) = scene::prepare_retained(&input, hardware).unwrap();
+        for mode in [wire::ON, wire::PROBE] {
+            for bounces in [6, 7, 10] {
+                let packet = |mode| {
+                    retained
+                        .target_with_reflections(
+                            &settings::RenderSettings {
+                                bounces,
+                                ..Default::default()
+                            },
+                            [129, 65],
+                            0,
+                            0,
+                            hardware,
+                            &input[offset..offset + 128],
+                            &Default::default(),
+                            scene::TargetInputs::ViewportFrame,
+                            false,
+                            false,
+                            None,
+                            mode,
+                        )
+                        .unwrap()
+                };
+                let actual = packet(mode);
+                let plain = packet(0);
+                assert_eq!(actual.trace, plain.trace);
+                assert_eq!(actual.camera, plain.camera);
+                if eligible && bounces != 7 {
+                    assert_eq!(actual.volume, mode);
+                    let module =
+                        wgpu::naga::front::wgsl::parse_str(actual.shader.as_ref().unwrap())
+                            .unwrap();
+                    assert!(module.global_variables.iter().any(|(_, v)| {
+                        v.binding.as_ref().is_some_and(|b| {
+                            b.group == layout::group::OUTPUT as u32
+                                && b.binding == wire::BINDING as u32
+                        })
+                    }));
+                } else {
+                    assert_eq!(actual.volume, 0);
+                    assert_eq!(actual.shader, plain.shader);
+                }
+            }
+        }
+    }
+}

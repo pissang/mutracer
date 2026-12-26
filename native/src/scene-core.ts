@@ -289,11 +289,11 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }
     const volume = volumeTarget(configuration.variants, targetConstants, frameFeatures,
-      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && !frameInputs && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
+      configuration.bounces, state.shader.singleBox, shaderId === RESOURCE.HWRT_SHADER && (!frameInputs || (!!(configuration.variants & VIEWPORT.CAPTURE_VARIANT) && !constants.HAS_VOLUMES)) && !configuration.causticFlags && !raster && !radianceOutputs && !centerMaterialAov);
     const variant=!!volume||!!raster||radianceOutputs||centerMaterialAov||!!caustics||frameFeatures.shareSpectralPrefix!==state.shader.features.shareSpectralPrefix||constants.SAMPLING_PATTERN!==configuration.sampling.code||constants.BEVEL_SAMPLES!==configuration.bevelSamples||hasAlpha!==state.shader.features.hasAlpha;
     const frameShader=()=>nativeShaderVariant(shaderId===RESOURCE.HWRT_SHADER?RESOURCE.HWRT_FRAME_SHADER:RESOURCE.SOFTWARE_FRAME_SHADER,targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),configuration.variants,()=>
       (shaderId===RESOURCE.HWRT_SHADER?'enable wgpu_ray_query;\n':'')+wgpuShaderSource(targetConstants,nativeFrameFeatures(frameFeatures,shaderId===RESOURCE.HWRT_SHADER),true,
-        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks()),state.shader.graphs?.key??'');
+        shaderId===RESOURCE.HWRT_SHADER ? transparentShadows => nativeIntersections({...frameFeatures, transparentShadows},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest) : undefined,false,nativeFrameInputHooks(frameFeatures.continuation === 'surface')),state.shader.graphs?.key??'');
     const shader = frameInputs ? frameShader() : variant ? productionShader(shaderId, {...state.shader,
       features: frameFeatures,
       constants: targetConstants}) : new Uint8Array(0);

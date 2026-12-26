@@ -60,13 +60,13 @@ function surveyCoordinates(edge: number) {
   return /* wgsl */ `
   let coord = globalId.xy * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);
   let grid = (vec2u(outputSize) + vec2u(${edge - 1}u, ${rows - 1}u)) / vec2u(${edge}u, ${rows}u);
-  let group = globalId.y / ${rows}u * grid.x + globalId.x / ${edge}u;
+  let group = coord.y / ${rows}u * grid.x + globalId.x / ${edge}u;
   let groups = grid.x * grid.y;
   let stride = (groups + ${probeGroups - 1}u) / ${probeGroups}u;
   let stratum = group / stride;
   if (stratum < groups / stride && group % stride == sampleHash(stratum ^ rtUniform.sampleSequenceOffset) % stride) {
     surveyBase = stratum * ${probeWords}u;
-    surveyBit = 1u << (globalId.y % ${rows}u * ${edge}u + globalId.x % ${edge}u);
+    surveyBit = 1u << (coord.y % ${rows}u * ${edge}u + globalId.x % ${edge}u);
   }`;
 }
 
@@ -154,6 +154,13 @@ export function primary(tracking: boolean) {
     guideTr = p.tr;`}
     (*outAux).albedo = p.albedo; (*outAux).normal = p.normal;
   } else {`;
+}
+
+// The first segment owns the primary material. The resumed segment owns
+// final radiance and guides, and never replays the primary hit.
+export function suspend(mode: PathContinuation | undefined, viewport: boolean) {
+  if (!mode || probing(mode)) return '';
+  return viewport ? '  if (suspended) { accumulateGuideMaterial(idx); return; }\n' : '  if (suspended) { return; }\n';
 }
 
 export function coordinates(edge: number, mode: PathContinuation) {

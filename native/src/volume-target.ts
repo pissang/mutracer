@@ -11,11 +11,11 @@ export function volumeTarget(variants: number, constants: Record<string, boolean
   const probe = request === V.PROBE;
   let mode = request;
   if (probe || request === V.ON) {
-    if (bounces !== 6) return 0;
+    if (constants.HAS_VOLUMES && bounces !== 6) return 0;
     mode = constants.HAS_VOLUMES ? V.COMPACT : V.SURFACE;
   }
   if (mode === V.SURFACE) {
-    if (constants.HAS_VOLUMES || features.hasAlpha || features.unifiedEditingQueries || bounces !== 6) return 0;
+    if (constants.HAS_VOLUMES || features.hasAlpha || features.unifiedEditingQueries || (bounces !== 6 && bounces !== 10)) return 0;
     features.continuation = probe ? 'probeSurface' : 'surface';
   } else {
     if (!constants.HAS_VOLUMES || (mode !== V.BOX && mode !== V.COMPACT && mode !== V.COUNT)) return 0;

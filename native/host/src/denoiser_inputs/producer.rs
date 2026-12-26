@@ -11,6 +11,8 @@ pub use crate::layout::FramePixelRecord;
 
 /// Immutable scene bindings captured before releasing the context registry.
 pub(crate) struct ProducerScene {
+    pub continuation: Option<crate::continuation::Queue>,
+    pub can_queue: bool,
     /// Completed main sums, consumed by viewport resolve before the next scene write.
     pub beauty: Option<crate::api::DenoiseBuffers>,
     pub gpu: crate::GpuDevice,
@@ -23,6 +25,9 @@ impl ProducerScene {
     pub fn snapshot(scene: &GpuScene) -> Self {
         Self {
             beauty: None,
+            continuation: None,
+            // Frame pixels and background motion extend the output group.
+            can_queue: crate::continuation::supports_queue(scene, 2),
             gpu: scene.gpu.clone(),
             scene: scene.scene.clone(),
             hwrt_shader: scene.hwrt_shader,
@@ -48,6 +53,7 @@ pub(crate) fn guide_bytes(size: [u32; 2], viewport: bool) -> u64 {
 struct FrameBindings<'a> {
     gpu: &'a crate::GpuDevice,
     trace: &'a CachedPipeline,
+    queue: &'a Option<crate::continuation::Queue>,
 }
 impl FrameBindings<'_> {
     fn uniform(&self, label: &str, data: &[u8]) -> wgpu::Buffer {
@@ -60,19 +66,23 @@ impl FrameBindings<'_> {
             })
     }
     fn bind(&self, group: usize, buffers: &[&wgpu::Buffer]) -> wgpu::BindGroup {
+        let mut entries = buffers
+            .iter()
+            .enumerate()
+            .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: buffer.as_entire_binding(),
+            })
+            .collect::<Vec<_>>();
+        if group == layout::group::OUTPUT {
+            crate::continuation::append_outputs(&mut entries, self.queue, &None, &None);
+        }
         self.gpu
             .device
             .create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Frame independent trace bindings"),
                 layout: &self.trace.layouts[group],
-                entries: &buffers
-                    .iter()
-                    .enumerate()
-                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                        binding: binding as u32,
-                        resource: buffer.as_entire_binding(),
-                    })
-                    .collect::<Vec<_>>(),
+                entries: &entries,
             })
     }
 }
@@ -111,6 +121,9 @@ impl FrameProducer {
             .gpu
             .device
             .push_error_scope(wgpu::ErrorFilter::Validation);
+        if let Some(q) = &scene.continuation {
+            crate::continuation::extend(&mut description, q.mode());
+        }
         let trace = compile_pipeline(&scene.gpu, &description, source, scene.hwrt_shader, false);
         let shader = scene
             .gpu
@@ -345,6 +358,7 @@ impl FrameProducer {
         let bindings = FrameBindings {
             gpu,
             trace: &self.trace,
+            queue: &scene.continuation,
         };
         let camera = bindings.uniform("Frame immutable camera", camera);
         let trace_bytes = trace;
@@ -559,7 +573,7 @@ impl FrameProducer {
             scene: &scene.groups[0],
             textures: &scene.groups[1],
             output: &output_group,
-            queue: None,
+            queue: scene.continuation.as_ref(),
         };
         // Complete each sweep before queuing the next one. All pixels use their
         // full-raster coordinates and the same sample sequence and accumulation.
@@ -580,6 +594,9 @@ impl FrameProducer {
             if tiles.len() > 1 || metadata.sample_count > 1 {
                 gpu.queue.submit(std::mem::take(commands));
             }
+        }
+        if let Some(queue) = &scene.continuation {
+            queue.readback(resolve);
         }
         let previous_pixels = previous
             .and_then(|p| p.resources.pixel_records.as_ref())

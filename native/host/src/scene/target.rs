@@ -18,6 +18,7 @@ pub(crate) struct TargetPacket {
 pub(crate) enum TargetInputs {
     Beauty,
     Independent,
+    ViewportFrame,
     Viewport,
 }
 
@@ -90,6 +91,7 @@ impl PreparedState {
         let variants = match inputs {
             TargetInputs::Beauty => 15,
             TargetInputs::Independent => 31,
+            TargetInputs::ViewportFrame => 31 | layout::viewport::CAPTURE_VARIANT as u32,
             TargetInputs::Viewport => 15 | layout::viewport::CAPTURE_VARIANT as u32,
         };
         let mut input = settings.wire(variants | volume_request as u32)?;
