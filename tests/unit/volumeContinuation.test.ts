@@ -6,7 +6,7 @@ import {WORKGROUP_SIZE} from '../../src/renderer/wgsl/rayTrace.compute';
 import {declarations} from '../../src/renderer/wgsl/chunks/continuation.wgsl';
 import {
   CONTINUATION_BINDING, CONTINUATION_BYTES, CONTINUATION_HEADER_BYTES,
-  continuationCapacity, continuationMode, ContinuationResources, dispatchTrace
+  continuationCapacity, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace
 } from '../../src/renderer/volumeContinuation';
 
 const limits = {
@@ -48,6 +48,19 @@ it('matches host capacity, header and queue binding to the reflected WGSL layout
   expect(q.buffer.size).toBe(structs.PathQueue.fields.paths.offset + continuationCapacity * structs.Continuation.size);
   expect(q.bytes).toBeLessThanOrEqual(64 * 1024 * 1024);
   expect(q.bytes + CONTINUATION_BYTES).toBeGreaterThan(64 * 1024 * 1024);
+});
+
+it('uses surface queues only for requested, compatible deep RGB Sobol traces', () => {
+  const surface = {...flags, HAS_VOLUMES: false, SINGLE_VOLUME_BOX: false};
+  const select = (depth: number, options = surface, incompatible = false) =>
+    continuationMode(requestedContinuation('surface', depth), limits, options, WORKGROUP_SIZE, incompatible);
+  expect(requestedContinuation(undefined, 10)).toBeUndefined();
+  expect(select(5)).toBeUndefined();
+  for (const depth of [6, 8, 9, 10, 15]) expect(select(depth)).toBe('surface');
+  expect(select(10, flags)).toBeUndefined();
+  expect(select(10, {...surface, SPECTRAL: true})).toBeUndefined();
+  expect(select(10, {...surface, SAMPLING_PATTERN: samplingPatternCode('random')})).toBeUndefined();
+  expect(select(10, surface, true)).toBeUndefined();
 });
 
 it('keeps the original pipeline unless both configuration and device support continuation', () => {

@@ -51,7 +51,7 @@ import type { WGPUJNLMDenoisePass } from './WGPUJNLMDenoiser.js';
 export interface WGPURenderingPipelineOptions {
   presentationFormat?: GPUTextureFormat;
   materialTextures?: MaterialTextureSelection;
-  lightSampling?: import('./lightConstants.js').LightSamplingMode;
+  pathCompaction?: boolean; lightSampling?: import('./lightConstants.js').LightSamplingMode;
   shaderPrefetch?: 'off' | 'editing';
 }
 
@@ -1939,7 +1939,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
 
 /** Independent render targets, without preview or presentation policy. */
 export function makeWGPURenderTargets(canvas: HTMLCanvasElement | OffscreenCanvas, device: GPUDevice, options: WGPURenderingPipelineOptions = {}): RenderPipeline {
-  const rayTracePass = new WGPURayTracePass(device, options.materialTextures, undefined, options.lightSampling);
+  const rayTracePass = new WGPURayTracePass(device, options.materialTextures, options.pathCompaction ? 'surface' : undefined, options.lightSampling);
   rayTracePass.shaderPrefetch = options.shaderPrefetch ?? 'off';
   rayTracePass.startEditingPrefetch();
   const traceQueue = new GPUTraceQueue(device.queue);

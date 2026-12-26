@@ -1,15 +1,21 @@
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
-import {argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
+import {supportsSurfaceDepth, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
 export {CONTINUATION_BINDING, CONTINUATION_HEADER_BYTES, CONTINUATION_BYTES, continuationCapacity, type VolumeContinuation} from './continuationLayout.js';
 
-// Fixed per pass. The other inputs are part of the trace variant signature.
+export type TraceContinuation = VolumeContinuation | 'surface';
+
+export function requestedContinuation(mode: TraceContinuation | undefined, bounces: number) {
+  return mode === 'surface' && !supportsSurfaceDepth(bounces) ? undefined : mode;
+}
+
+// The mode participates in the trace variant signature.
 // The atlas trace binds four scene buffers, analytic lights and four outputs.
-export function continuationMode(requested: VolumeContinuation | undefined, limits: GPUSupportedLimits,
+export function continuationMode(requested: TraceContinuation | undefined, limits: GPUSupportedLimits,
   constants: Record<string, boolean | number>, edge: number, incompatible: boolean) {
-  if (!requested || incompatible || !constants.HAS_VOLUMES || !constants.SINGLE_VOLUME_BOX ||
-      constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return;
+  if (!requested || incompatible || constants.SPECTRAL || constants.SAMPLING_PATTERN !== samplingPatternCode('sobol')) return;
+  if (requested === 'surface' ? constants.HAS_VOLUMES : !constants.HAS_VOLUMES || !constants.SINGLE_VOLUME_BOX) return;
   if (limits.maxStorageBuffersPerShaderStage >= 10 &&
       limits.maxStorageBufferBindingSize >= bufferBytes && limits.maxBufferSize >= bufferBytes &&
       limits.maxComputeWorkgroupsPerDimension * edge * edge >= continuationCapacity) return requested;
@@ -32,7 +38,7 @@ function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: 
   return {reset: stage('reset', [buffer]), prepare: stage('prepare', [buffer, args])};
 }
 
-function createContinuation(device: GPUDevice, edge: number, mode: VolumeContinuation) {
+function createContinuation(device: GPUDevice, edge: number, mode: TraceContinuation) {
   const usage = GPUBufferUsage.STORAGE | (mode === 'count' ? GPUBufferUsage.COPY_SRC : 0);
   const buffer = device.createBuffer({label: 'Volume continuation', size: bufferBytes, usage});
   let indirect: GPUBuffer | undefined;
@@ -56,7 +62,7 @@ function createContinuation(device: GPUDevice, edge: number, mode: VolumeContinu
 export class ContinuationResources {
   current?: ReturnType<typeof createContinuation>;
 
-  use(device: GPUDevice, edge: number, mode?: VolumeContinuation) {
+  use(device: GPUDevice, edge: number, mode?: TraceContinuation) {
     if (mode) this.current ??= createContinuation(device, edge, mode);
     else this.dispose();
   }

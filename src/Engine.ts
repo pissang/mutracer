@@ -55,6 +55,7 @@ export interface EngineParams {
   /** Default display canvas. Default a new HTML canvas, or OffscreenCanvas without document. */ canvas?: HTMLCanvasElement | OffscreenCanvas;
   /** Backend selection. Default auto, which requires WebGPU. */ backend?: 'auto' | 'webgpu';
   /** Default 'auto' uses spatial sampling on WebGPU at 32 or more positive-power analytic lights. */ lightSampling?: import('./renderer/lightConstants.js').LightSamplingMode;
+  /** Try compacting long Sobol surface paths on WebGPU. Default false. Uses up to 64 MiB extra and can slow short paths. */ pathCompaction?: boolean;
   /** Caller-owned WebGPU device. Default undefined uses a shared device. */ device?: GPUDevice;
   /** Material texture bindings. Default atlas; auto tries WebGPU bindless textures and falls back to atlas when unavailable. Fixed at construction. */ textureBinding?: 'atlas' | 'auto';
   /** WebGPU shader prefetch for interactive material editing. `editing` prepares every material lobe and a material graph interpreter in the background. On D3D12 and Metal, eligible work starts at device initialization and reuses prepared kernels across scenes within their supported capacities and render settings. A ready variant serves material/graph edits until the settled scene's lean variant replaces it. Costs background compiles and temporary slower sampling. Default off. Fixed at construction. */ shaderPrefetch?: 'off' | 'editing';
@@ -146,6 +147,7 @@ export default class Engine {
   private _deviceLossError?: Error;
   private _gpuAdapterInfo?: GPUAdapterInfo;
   private readonly _textureBinding: 'atlas' | 'auto';
+  private readonly _pathCompaction: boolean;
   private readonly _lightSampling: NonNullable<EngineParams['lightSampling']>;
   private readonly _shaderPrefetch: 'off' | 'editing';
   private _initPromise?: Promise<EngineInfo>;
@@ -200,6 +202,7 @@ export default class Engine {
     if (params.backend !== undefined && params.backend !== 'auto' && params.backend !== 'webgpu') throw new Error('Unsupported rendering backend. MuTracer requires WebGPU.');
     this._suppliedDevice = params.device;
     this._textureBinding = params.textureBinding ?? 'atlas';
+    this._pathCompaction = params.pathCompaction ?? false;
     this._lightSampling = params.lightSampling ?? 'auto';
     this._shaderPrefetch = params.shaderPrefetch ?? 'off';
     this._ownsDeviceSelection = !params.device;
@@ -457,7 +460,7 @@ export default class Engine {
       this._gpuAdapterInfo = gpuAdapterInfo ?? undefined;
       this._gpuDevice = gpuDevice;
       this._pipeline = makeWGPURenderTargets(this.display.canvas, gpuDevice, {
-        presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, lightSampling: this._lightSampling, shaderPrefetch: this._shaderPrefetch
+        presentationFormat: gpu?.getPreferredCanvasFormat() ?? 'bgra8unorm', materialTextures, pathCompaction: this._pathCompaction, lightSampling: this._lightSampling, shaderPrefetch: this._shaderPrefetch
       });
       this._watchDevice(gpuDevice);
     } catch (error) {

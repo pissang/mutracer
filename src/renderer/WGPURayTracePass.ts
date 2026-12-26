@@ -50,7 +50,7 @@ import {
   writeTraceSampling
 } from './sceneAssembly.js';
 import {reflectionCaptureStorageBuffers, tracePipelineLayout} from './tracePipelineLayout.js';
-import {CONTINUATION_BINDING, continuationMode, ContinuationResources, dispatchTrace, type VolumeContinuation} from './volumeContinuation.js';
+import {CONTINUATION_BINDING, continuationMode, requestedContinuation, ContinuationResources, dispatchTrace, type TraceContinuation} from './volumeContinuation.js';
 import {WGPUBindlessMaterialData} from './WGPUBindlessMaterialData.js';
 import {WGPUBindlessTextures} from './WGPUBindlessTextures.js';
 import {bindlessShaderSource} from './wgpuBindlessSource.js';
@@ -176,7 +176,7 @@ export interface WGPURayTraceTimingCapture {
 /** One compiled shader configuration. Its compilation task owns all of these fields. */
 interface TraceVariant {
   guidePipeline?: GPUComputePipeline;
-  continuation?: VolumeContinuation;
+  continuation?: TraceContinuation;
   graphKey: string;
   graphRevision: number;
   baseSignature: string;
@@ -219,7 +219,7 @@ interface TraceRequest {
   editingFamily?: string;
   constants: Record<string, boolean | number>; hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string;
   pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
-  continuation?: VolumeContinuation; lightTree: boolean;
+  continuation?: TraceContinuation; lightTree: boolean;
   signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
   captureReflections: boolean;
 }
@@ -507,10 +507,10 @@ class WGPURayTracePass {
   private readonly _queues?: ContinuationResources;
   // Regional rays use full-frame coordinates. The tail queue also lacks the unoffset light-tree origin.
   private get _spatialLights() { return this._lightHitTree?.spatial ?? false; }
-  private get _localContinuation() { return this._raster || this._spatialLights ? undefined : this._continuation; }
+  private get _localContinuation() { return this._raster || this._spatialLights ? undefined : requestedContinuation(this._continuation, this._rtUniform.views.bounces[0]); }
 
   constructor(device: GPUDevice, private _textureSelection: MaterialTextureSelection = {requested: 'atlas'},
-    private readonly _continuation?: VolumeContinuation, lightSampling?: LightSamplingMode) {
+    private readonly _continuation?: TraceContinuation, lightSampling?: LightSamplingMode) {
     this._lightHitTree = new LightHitTree(lightSampling);
     if (_continuation) this._queues = new ContinuationResources();
     this._device = device;
@@ -1019,7 +1019,7 @@ class WGPURayTracePass {
     const lightEmitter = lightTracing ? this._causticLight ??= new (getCausticsRuntime()!.WGPUCausticLightPass)(this._device) : undefined;
     const photonEmitter = photonMapping ? this._photonMap?.emission : undefined;
     const continuation = shader.continuation && continuationMode(shader.continuation, this._device.limits, constants, WORKGROUP_SIZE,
-      !!(bindless || captureReflections || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
+      !!(!bake || hasAlpha || unifiedEditingQueries || bindless || captureReflections || transport || causticKey || lightTracing || photonMapping || causticDiagnostics.debugGroup >= 0));
     const splitGuide = !!(Number(constants.MATERIAL_CAPABILITIES) & MATERIAL_SHADER_CAPABILITIES.transmission) &&
       !constants.HAS_VOLUMES && !constants.SPECTRAL && !continuation && !bindless &&
       !photonMapping && !lightTracing && !hasAlpha && !transport && constants.SAMPLING_PATTERN === samplingPatternCode('sobol') &&
@@ -1824,7 +1824,7 @@ class WGPURayTracePass {
   setAdaptiveSamplingTargets(targets?: AdaptiveTargets) {
     const state = targets ? this._adaptiveState() : this._adaptiveByTarget?.get(this._activeTarget);
     // Continuation and research kernels own their dispatch coordinates.
-    state?.upload(targets, this._queues?.current || this._transport ? undefined : WORKGROUP_SIZE);
+    state?.upload(targets, this._continuation || this._transport ? undefined : WORKGROUP_SIZE);
     this._selectAdaptive(state);
   }
 

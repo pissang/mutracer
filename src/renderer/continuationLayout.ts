@@ -1,5 +1,7 @@
 export type VolumeContinuation = 'compact' | 'count';
 export type PathContinuation = VolumeContinuation | 'surface' | 'probeSurface' | 'probeBox';
+// Leave enough work after the split to amortize the indirect dispatch.
+export function supportsSurfaceDepth(bounces: number) { return bounces >= 6; }
 export const WORKGROUP_SIZE = 8;
 export const surveyLanes = 32;
 export const probeGroups = 2048;
