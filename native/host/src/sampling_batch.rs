@@ -1,6 +1,7 @@
 //! Group short Metal HWRT dispatches without adding a normal CPU wait. Each
 //! dispatch reads its own uniform range; uploads are ordered before its buffer.
 //! Callers retire each buffer before submitting another sampling flight.
+pub(crate) mod dispatch;
 mod encode;
 use crate::{GpuDevice, GpuScene, Mutex, Result, Target, layout, native_completion, profiling};
 const DEFAULT_DISPATCHES: u32 = 4;

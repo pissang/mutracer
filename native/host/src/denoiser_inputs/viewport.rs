@@ -59,7 +59,7 @@ impl Capture {
         resolve: wgpu::CommandEncoder,
         commands: &mut Vec<wgpu::CommandBuffer>,
         scene_groups: [&wgpu::BindGroup; 2],
-        tiles: &[(wgpu::BindGroup, u32)],
+        tiles: &[(wgpu::BindGroup, crate::sampling_batch::dispatch::Grid)],
         [color, normal, albedo]: [&wgpu::Buffer; 3],
         beauty: Option<&crate::api::DenoiseBuffers>,
         flat_background: [f32; 4],
@@ -148,7 +148,7 @@ impl Capture {
             });
             let center = (sample == 0).then_some(&self.aov.center);
             for pipeline in center.into_iter().chain([&self.aov.trace]) {
-                for (frame_group, height) in tiles {
+                for (frame_group, grid) in tiles {
                     let mut tile_encoder = tiled.then(|| {
                         gpu.device
                             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -165,7 +165,7 @@ impl Capture {
                     {
                         pass.set_bind_group(i as u32, group, &[]);
                     }
-                    pass.dispatch_workgroups(size[0].div_ceil(8), *height, 1);
+                    pass.dispatch_workgroups(grid.x, grid.y, 1);
                     drop(pass);
                     if let Some(encoder) = tile_encoder {
                         commands.push(encoder.finish());

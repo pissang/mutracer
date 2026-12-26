@@ -80,7 +80,7 @@ pub(super) fn capture_viewport_frame(state: &mut State, id: u64, samples: u32) -
     display.set_jnlm(None);
     display.set_window(None);
     frame.capture_display(display);
-    render.viewport_completion.push(recording.finish());
+    render.completion.finish(recording);
     render.temporal.as_mut().unwrap().prepared = Some(frame);
     render.viewport_direct = true;
     render.samples = samples;

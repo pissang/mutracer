@@ -2,6 +2,7 @@
 //! records remain unverified.
 use super::*;
 use crate::api::RenderWindow;
+use crate::sampling_batch::dispatch::{Grid, Trace};
 use crate::{CachedPipeline, GpuScene, Result, compile_pipeline, layout, storage_layout};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -372,14 +373,10 @@ impl FrameProducer {
         } else {
             vec![0; 52]
         };
-        let tile_height = if viewport && gpu.info.backend == wgpu::Backend::Metal {
-            viewport_tile_height(size)
-        } else {
-            size[1]
-        };
+        let bounded = viewport && gpu.info.backend == wgpu::Backend::Metal;
         let mut tiles = Vec::new();
         let mut tile_uniforms = Vec::new();
-        for y in (0..size[1]).step_by(tile_height as usize) {
+        for (y, grid) in Grid::strips(size, layout::continuation::EDGE as u32, bounded) {
             let group = if y == 0 {
                 frame_group.clone()
             } else {
@@ -398,10 +395,7 @@ impl FrameProducer {
                 tile_uniforms.push(parameters);
                 group
             };
-            tiles.push((
-                group,
-                size[1].saturating_sub(y).min(tile_height).div_ceil(8),
-            ));
+            tiles.push((group, grid));
         }
 
         let mut commands = Vec::new();
@@ -484,7 +478,7 @@ impl FrameProducer {
         previous: Option<&Arc<Snapshot<GpuFrameResources>>>,
         stable: bool,
         metadata_words: &[u32],
-        tiles: &[(wgpu::BindGroup, u32)],
+        tiles: &[(wgpu::BindGroup, Grid)],
         commands: &mut Vec<wgpu::CommandBuffer>,
         resolve: &mut wgpu::CommandEncoder,
         bindings: &FrameBindings,
@@ -560,11 +554,18 @@ impl FrameProducer {
         let mut trace_outputs: Vec<_> = outputs.iter().collect();
         trace_outputs.extend([&stable_ids, &resolve_parameters]);
         let output_group = bindings.bind(layout::group::OUTPUT, &trace_outputs);
+        let trace = Trace {
+            pipeline: &self.trace.pipeline,
+            scene: &scene.groups[0],
+            textures: &scene.groups[1],
+            output: &output_group,
+            queue: None,
+        };
         // Complete each sweep before queuing the next one. All pixels use their
         // full-raster coordinates and the same sample sequence and accumulation.
         // On Metal, bounded dispatches allow other queues to make progress.
         for _ in 0..metadata.sample_count {
-            for (group, height) in tiles {
+            for (group, grid) in tiles {
                 let mut encoder =
                     gpu.device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -572,14 +573,7 @@ impl FrameProducer {
                         });
                 {
                     let mut pass = encoder.begin_compute_pass(&Default::default());
-                    pass.set_pipeline(&self.trace.pipeline);
-                    for (i, group) in [&scene.groups[0], &scene.groups[1], group, &output_group]
-                        .iter()
-                        .enumerate()
-                    {
-                        pass.set_bind_group(i as u32, *group, &[]);
-                    }
-                    pass.dispatch_workgroups(size[0].div_ceil(8), *height, 1);
+                    trace.encode(&mut pass, *grid, std::slice::from_ref(group));
                 }
                 commands.push(encoder.finish());
             }
@@ -652,45 +646,5 @@ impl FrameProducer {
         resources.producer_buffers.push(motion_metadata);
         resources.producer_buffers.push(empty_ids);
         resources.stable_ids = Some(stable_ids);
-    }
-}
-
-// Full-resolution ray queries can exceed Metal's interactivity watchdog.
-// Bound each multi-sample dispatch to roughly a quarter megapixel while
-// retaining the same raster and per-pixel sample sequence. Round down to
-// whole workgroup rows so adjacent dispatches never overlap.
-fn viewport_tile_height(size: [u32; 2]) -> u32 {
-    const PIXELS_PER_DISPATCH: u32 = 256 * 1024;
-    (PIXELS_PER_DISPATCH / size[0] / 8)
-        .max(1)
-        .saturating_mul(8)
-        .min(size[1])
-}
-
-#[cfg(test)]
-mod tile_tests {
-    use super::viewport_tile_height;
-
-    #[test]
-    fn viewport_sweeps_cover_each_raster_row_once() {
-        for size in [
-            [1, 1],
-            [96, 54],
-            [1080, 1920],
-            [1920, 1080],
-            [16384, 16384],
-            [513, 1043],
-        ] {
-            let height = viewport_tile_height(size);
-            assert!(height > 0 && height <= size[1]);
-            let mut local = vec![0; size[1] as usize];
-            for y in (0..size[1]).step_by(height as usize) {
-                let rows = (size[1] - y).min(height).div_ceil(8) * 8;
-                for row in y..(y + rows).min(size[1]) {
-                    local[row as usize] += 1;
-                }
-            }
-            assert!(local.iter().all(|&n| n == 1), "raster {size:?}");
-        }
     }
 }

@@ -749,18 +749,18 @@ impl Display {
         render: &Render,
         compression: PngCompression,
     ) -> Result<PngEncoding> {
-        self.encode_png_with_completion(render, compression, Vec::new())
+        self.encode_png_with_completion(render, compression, Default::default())
     }
 
     pub(super) fn encode_png_with_completion(
         &self,
         render: &Render,
         compression: PngCompression,
-        mut completion: Vec<crate::native_completion::Batch>,
+        mut completion: crate::native_completion::Stages,
     ) -> Result<PngEncoding> {
         let recording = crate::native_completion::Recording::new();
         let readback = self.queue_rgba8(render)?;
-        completion.push(recording.finish());
+        completion.finish(recording);
         self.engine.flush();
         let gpu = self.engine.inner.gpu.clone();
         PngEncoding::spawn(move || {
@@ -769,9 +769,7 @@ impl Display {
             let rgba = readback
                 .wait_async()
                 .map_err(|e| error(Status::Error, e.to_string()))?;
-            for batch in &mut completion {
-                super::context_result(batch.verify_stage(&gpu, "asynchronous PNG"))?;
-            }
+            super::context_result(completion.verify(&gpu, "asynchronous PNG"))?;
             png_encode::timed_encode(started.elapsed().as_secs_f64() * 1000., || {
                 png_encode::encode(width, height, &rgba, compression)
             })

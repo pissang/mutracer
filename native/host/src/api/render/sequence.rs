@@ -88,12 +88,7 @@ impl Render {
                 if deferred {
                     let recording = crate::native_completion::Recording::new();
                     denoise(state, id, true)?;
-                    state
-                        .renders
-                        .get_mut(&id)
-                        .unwrap()
-                        .viewport_completion
-                        .push(recording.finish());
+                    state.renders.get_mut(&id).unwrap().completion.finish(recording);
                 } else {
                     crate::api::checked_gpu(&self.engine.inner.gpu, "converge denoising", || {
                         denoise(state, id, true)
@@ -297,21 +292,15 @@ impl Render {
             deferred,
         )?;
         if !deferred {
-            for mut batch in self.take_viewport_completion()? {
-                super::super::context_result(
-                    batch.verify_stage(&self.engine.inner.gpu, "OIDN 3 frame"),
-                )?;
-            }
+            super::super::context_result(
+                self.take_completion()?.verify(&self.engine.inner.gpu, "OIDN 3 frame"),
+            )?;
         }
         Ok(())
     }
 
-    fn take_viewport_completion(&self) -> Result<Vec<crate::native_completion::Batch>> {
-        self.with(|state, id| {
-            Ok(std::mem::take(
-                &mut state.renders.get_mut(&id).unwrap().viewport_completion,
-            ))
-        })
+    fn take_completion(&self) -> Result<crate::native_completion::Stages> {
+        self.with(|state, id| Ok(std::mem::take(&mut state.renders.get_mut(&id).unwrap().completion)))
     }
 
     pub(in crate::api) fn end_oidn3(&self) -> Result<()> {
@@ -330,7 +319,7 @@ impl Render {
                 r.denoise = Denoise::default();
                 r.denoiser_revision += 1;
                 r.temporal = None;
-                r.viewport_completion.clear();
+                r.completion = Default::default();
                 if r.viewport_direct {
                     r.viewport_direct = false;
                     r.samples = 0;
@@ -395,7 +384,7 @@ impl Oidn3Sequence {
         compression: super::super::PngCompression,
     ) -> Result<(u32, super::super::PngEncoding)> {
         let frame = self.render_frame_mode(options, true)?;
-        let completion = self.render.take_viewport_completion()?;
+        let completion = self.render.take_completion()?;
         let job = self.render.engine().display().encode_png_with_completion(
             &self.render,
             compression,

@@ -1671,17 +1671,11 @@ impl GpuScene {
         aov: Option<&aov_scheduled::ScheduledAov>,
     ) -> Result<native_completion::Batch> {
         let device = &self.gpu.device;
-        let groups = [
-            &self.groups[layout::group::SCENE],
-            target
-                .caustics
-                .as_ref()
-                .map(|c| &c.textures)
-                .unwrap_or_else(|| self.sample_texture_group(target)),
-            &target.groups[0],
-            &target.groups[1],
-        ];
-        let pipeline = target.pipeline.as_ref().unwrap_or(&self.pipeline);
+        let trace = sampling_batch::dispatch::Trace::target(self, target);
+        let grid = sampling_batch::dispatch::Grid::full(
+            [target.width, target.height],
+            target.workgroup_size,
+        );
         let completion = native_completion::Recording::new();
         for sample in start..end {
             let frame = &target.frames[sample as usize];
@@ -1698,7 +1692,7 @@ impl GpuScene {
                 c.before(
                     &mut uploads,
                     &mut encoder,
-                    [groups[0], groups[1], groups[2]],
+                    [trace.scene, trace.textures, &target.groups[0]],
                     sample,
                     batch,
                     timer,
@@ -1712,15 +1706,7 @@ impl GpuScene {
                     timestamp_writes: timer.map(|t| t.pass(pt_pair)),
                     ..Default::default()
                 });
-                pass.set_pipeline(pipeline);
-                for (index, group) in groups.iter().enumerate() {
-                    pass.set_bind_group(index as u32, *group, &[]);
-                }
-                pass.dispatch_workgroups(
-                    target.width.div_ceil(target.workgroup_size),
-                    target.height.div_ceil(target.workgroup_size),
-                    1,
-                );
+                trace.encode(&mut pass, grid, &target.groups[..1]);
                 aov_scheduled::ScheduledAov::try_encode_in_pass(
                     aov_for_sample,
                     &mut pass,
@@ -1731,7 +1717,7 @@ impl GpuScene {
                 c.after(
                     &mut uploads,
                     &mut encoder,
-                    [groups[0], groups[1], groups[2]],
+                    [trace.scene, trace.textures, &target.groups[0]],
                     batch,
                     timer,
                     pt_pair + 1,

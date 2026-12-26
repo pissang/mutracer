@@ -688,3 +688,26 @@ mod tests {
         assert!(batch.check("discarded encoder").unwrap());
     }
 }
+
+/// Batches that must succeed together before a frame can be delivered.
+/// Sampling flights still retire individually for progress and timing. A caller
+/// may move the remaining checks to the async readback job without waiting here.
+#[derive(Default)]
+pub(crate) struct Stages(Vec<Batch>);
+
+impl Stages {
+    pub(crate) fn finish(&mut self, recording: Recording) {
+        self.0.push(recording.finish());
+    }
+
+    pub(crate) fn include(&mut self, batch: Option<Batch>) {
+        self.0.extend(batch);
+    }
+
+    pub(crate) fn verify(self, gpu: &crate::GpuDevice, stage: &'static str) -> crate::Result<()> {
+        for mut batch in self.0 {
+            batch.verify_stage(gpu, stage)?;
+        }
+        Ok(())
+    }
+}

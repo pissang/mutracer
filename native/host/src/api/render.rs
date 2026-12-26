@@ -938,7 +938,7 @@ pub(super) struct RenderState {
     refill_cancel: Option<CancelToken>,
     pub(super) capture: Option<Capture>,
     viewport_direct: bool,
-    viewport_completion: Vec<crate::native_completion::Batch>,
+    completion: crate::native_completion::Stages,
     pub(super) output: super::post_process::OutputState,
     capture_key: Option<TargetKey>,
     captured: u32,
@@ -1132,7 +1132,7 @@ impl RenderState {
     }
 }
 fn cancel_denoise(render: &mut RenderState) {
-    render.viewport_completion.clear();
+    render.completion = Default::default();
     if let Some(temporal) = &mut render.temporal {
         temporal.reject();
     }
@@ -2046,7 +2046,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 if let DenoisedImage::Resident(output) = &mut pixels {
                     output.status.accept();
                     if render.viewport_direct {
-                        render.viewport_completion.extend(output.completion.take());
+                        render.completion.include(output.completion.take());
                     }
                 }
                 if let DenoisedImage::Cpu(_, Some(status)) = &pixels {
@@ -2486,7 +2486,7 @@ impl Render {
                 refill_cancel: None,
                 capture: None,
                 viewport_direct: false,
-                viewport_completion: Vec::new(),
+                completion: Default::default(),
                 output: Default::default(),
                 capture_key: None,
                 captured: 0,
