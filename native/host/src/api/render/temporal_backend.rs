@@ -2,6 +2,9 @@ use super::*;
 
 impl RenderState {
     pub(super) fn capture_viewport_guides(&self) -> bool {
+        // Only realized caustics already use the main camera samples.
+        // PT viewport jitter differs from the ordinary accumulation. Extra
+        // AOVs, reflected radiance and display filtering don't change the rays.
         self.denoise.oidn3.is_some()
             && self
                 .sequence
@@ -9,9 +12,6 @@ impl RenderState {
                 .is_some_and(sequence::Inputs::is_oidn3)
             && self.settings.caustics.flags() != 0
             && self.settings.region.is_none()
-            && self.settings.aovs == 0
-            && !self.settings.capture_reflections
-            && self.jnlm.is_none()
     }
 }
 

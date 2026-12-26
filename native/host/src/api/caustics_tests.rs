@@ -277,11 +277,16 @@ fn oidn3_temporal_tracks_caustic_beauty_at_one_and_multiple_samples() {
     // Keep the camera samples fixed. Only the main target sees a change
     // in photon budget, so the filtered image must follow it.
     for (light_tracing, samples) in [(true, 1), (false, 4)] {
-        let capture = |photons, aovs| {
+        let capture = |photons, extras: bool| {
             let render = Render::new(
                 &engine,
                 RenderSettings {
-                    aovs,
+                    aovs: if extras {
+                        PixelKind::Depth.aov_mask()
+                    } else {
+                        0
+                    },
+                    capture_reflections: extras,
                     caustics: CausticSettings {
                         light_tracing,
                         photon_mapping: !light_tracing,
@@ -293,28 +298,38 @@ fn oidn3_temporal_tracks_caustic_beauty_at_one_and_multiple_samples() {
                 },
             )
             .unwrap();
+            if extras {
+                render
+                    .set_jnlm_display_filter(Some(JnlmOptions::default()))
+                    .unwrap();
+            }
             let mut sequence = Oidn3TemporalOptions::default()
                 .begin_with_warmup(&render, 0)
                 .unwrap();
             let mut options = ConvergeOptions::new(samples);
             options.sample_sequence_offset = 17;
             sequence.render_frame(options).unwrap();
+            if extras {
+                let depth = render.read_pixels(PixelKind::Depth).unwrap();
+                assert!(depth.data.iter().any(|&v| v.is_finite() && v > 0.));
+                let ([_, normal, albedo], reflected, size) =
+                    render.offline_supplement(&engine).unwrap();
+                let extended = crate::denoiser_inputs::guide_bytes(size, true);
+                assert_eq!((normal.size(), albedo.size()), (extended, extended));
+                assert!(reflected.is_some());
+            }
             [PixelKind::Hdr, PixelKind::Denoised].map(|kind| {
                 let image = render.read_pixels(kind).unwrap();
                 assert!(image.data.iter().all(|v| v.is_finite()));
                 image.data
             })
         };
-        let low = capture(256, 0);
-        let high = capture(16384, 0);
-        // Requesting an extra AOV keeps the independent guide path.
-        let independent = capture(16384, PixelKind::Depth.aov_mask());
-        for (a, b) in high.iter().zip(&independent) {
+        let low = capture(256, false);
+        let high = capture(16384, false);
+        let extras = capture(16384, true);
+        for (a, b) in high.iter().zip(&extras) {
             let mae = a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32;
-            assert!(
-                mae < 1e-4,
-                "{samples} spp: shared and independent MAE {mae}"
-            );
+            assert!(mae < 1e-4, "{samples} spp: additional outputs MAE {mae}");
         }
         for (a, b) in low.iter().zip(&high) {
             let changed = a
