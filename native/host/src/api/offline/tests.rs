@@ -593,6 +593,7 @@ fn window_guides_match_web_packed_guides() {
     let plan = options.plan(size, 0, &gpu.device.limits()).unwrap();
     let passes = Passes::new(
         gpu.clone(),
+        Storage::default(),
         size,
         plan,
         0,
@@ -696,6 +697,7 @@ fn supplement_samples_join_only_their_own_center() {
     let plan = options.plan(size, 0, &gpu.device.limits()).unwrap();
     let passes = Passes::new(
         gpu.clone(),
+        Storage::default(),
         size,
         plan,
         0,
@@ -845,6 +847,7 @@ fn reflection_window_accumulates_a_translating_highlight_in_both_directions() {
     let plan = options.plan(size, 0, &gpu.device.limits()).unwrap();
     let passes = Passes::new(
         gpu.clone(),
+        Storage::default(),
         size,
         plan,
         0,
@@ -979,6 +982,7 @@ fn curved_mirror_window(
     let plan = options.plan(size, 0, &gpu.device.limits()).unwrap();
     let passes = Passes::new(
         gpu.clone(),
+        Storage::default(),
         size,
         plan,
         0,
@@ -1703,6 +1707,7 @@ fn check_stationary_history(engine: &Engine, tracking: bool) {
     .unwrap();
     let p = Passes::new(
         gpu.clone(),
+        Storage::default(),
         size,
         plan,
         2,
@@ -1991,4 +1996,119 @@ fn builtin_sequence_pushes_fresh_inputs_and_flushes_subranges() {
     render.converge(ConvergeOptions::new(2)).unwrap();
     assert!(next.push().unwrap().is_none());
     assert_eq!(next.flush().unwrap().unwrap().index, 0);
+    assert!(next.flush().unwrap().is_none());
+    let mut bounded = filter().begin_bounded(&render, 9, 1).unwrap();
+    render.converge(ConvergeOptions::new(1)).unwrap();
+    assert!(bounded.push().unwrap().is_none());
+    bounded.reset();
+    render.converge(ConvergeOptions::new(1)).unwrap();
+    assert!(
+        bounded
+            .push()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("frame count")
+    );
+    assert_eq!(bounded.flush().unwrap().unwrap().index, 9);
+    assert!(bounded.flush().unwrap().is_none());
+}
+
+#[test]
+fn bounded_storage_keeps_radii_and_promotes_keys_independently() {
+    use plan::SpatialCost;
+    let options = TemporalOptions {
+        reflection_motion: true,
+        stabilization_radius: 4,
+        ..Default::default()
+    };
+    let plan = options.requested();
+    let compact = |count| Storage::select(Some(Default::default()), count, plan, 256).unwrap();
+    let limits = wgpu::Limits::default();
+    let estimate = |storage, memory_budget| {
+        TemporalOptions {
+            memory_budget,
+            ..options
+        }
+        .storage_plans([640, 360], 2, 2, SpatialCost::Oidn, &limits, Some(storage))
+        .unwrap()[0]
+    };
+    let full = estimate(compact(None), None);
+    for n in [1, 2, 7, 8, 9, 16, 17, 18, 32, 33, 34, 1000] {
+        let layout = compact(Some(n));
+        let p = estimate(layout, None);
+        assert!(!p.is_reduced(options));
+        assert_eq!(p.bytes < full.bytes, n < plan.slots());
+        assert_eq!(estimate(layout, Some(p.bytes)), p);
+        assert!(estimate(layout, Some(p.bytes - 1)).is_reduced(options));
+        let wide = layout.widen(Storage::default());
+        assert_eq!(wide.widen(layout), wide);
+        let pixels = u64::from(n.min(plan.slots())) * 640 * 360;
+        assert_eq!(estimate(wide, None).bytes - p.bytes, pixels * 12);
+        assert_eq!(layout.migration_bytes(wide, p, [640, 360]), pixels * 20);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn bounded_reflection_history_matches_full_width_across_promotion_and_wrap() {
+    let (engine, render) = execution_fixture();
+    let mut settings = render.settings().unwrap();
+    settings.capture_reflections = true;
+    settings.max_samples = 4;
+    render.set_settings(settings).unwrap();
+    let options = TemporalOptions {
+        reflection_motion: true,
+        stabilization_radius: 4,
+        ..Default::default()
+    };
+    let new_filter =
+        || TemporalDenoiser::new(&engine, options, TemporalSpatial::Oidn(None)).unwrap();
+    assert!(new_filter().begin_bounded(&render, 0, 0).is_err());
+    for count in [4, 36] {
+        let mut wide = new_filter();
+        let mut narrow = new_filter();
+        narrow.frame_count = Some(count);
+        let mut outputs = 0;
+        let mut compare = |a: Option<OfflineFrame>, b: Option<OfflineFrame>| {
+            assert_eq!(a.is_some(), b.is_some());
+            let Some(a) = a else {
+                return false;
+            };
+            let b = b.unwrap();
+            assert_eq!(a.index, b.index);
+            for channel in [true, false] {
+                let lhs = a.read_pixels(channel).unwrap().data;
+                let rhs = b.read_pixels(channel).unwrap().data;
+                assert!(lhs == rhs, "frame {}, accumulated {channel}", a.index);
+            }
+            outputs += 1;
+            true
+        };
+        for i in 0..count {
+            let mut input = ConvergeOptions::new(4);
+            input.sample_sequence_offset = i * 4;
+            narrow.converge(&render, input).unwrap();
+            for (filter, force_wide) in [(&mut wide, true), (&mut narrow, i >= count - 1)] {
+                let mut frame = render.offline_capture(&engine, true, true, true).unwrap();
+                if force_wide {
+                    frame.metadata.bounds = None;
+                }
+                filter.push_capture(i, frame).unwrap();
+                let p = filter.passes.as_ref().unwrap();
+                assert_eq!(p.storage.ids == 0, force_wide);
+                assert_eq!(p.storage.endpoints == 0, force_wide);
+                assert!(!p.plan.is_reduced(options));
+                if i == 0 {
+                    eprintln!("frames={count} wide={force_wide} plan={:?}", p.plan);
+                }
+            }
+            compare(wide.drain(), narrow.drain());
+        }
+        assert!(narrow.check_push().is_err());
+        while compare(wide.flush().unwrap(), narrow.flush().unwrap()) {}
+        assert_eq!(outputs, count);
+        assert!(narrow.plan().is_none());
+    }
 }

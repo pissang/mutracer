@@ -197,6 +197,17 @@ impl TemporalOptions {
         spatial: SpatialCost,
         limits: &wgpu::Limits,
     ) -> crate::Result<Vec<TemporalPlan>> {
+        self.storage_plans(size, materials, meshes, spatial, limits, None)
+    }
+    pub(super) fn storage_plans(
+        self,
+        size: [u32; 2],
+        materials: usize,
+        meshes: usize,
+        spatial: SpatialCost,
+        limits: &wgpu::Limits,
+        storage: Option<super::Storage>,
+    ) -> crate::Result<Vec<TemporalPlan>> {
         self.validate()?;
         let [w, h] = size.map(u64::from);
         if w == 0 || h == 0 || size.into_iter().max().unwrap() > limits.max_texture_dimension_2d {
@@ -242,20 +253,18 @@ impl TemporalOptions {
                 reflection_motion,
                 bytes: 0,
             };
-            let history = u64::from(plan.slots());
-            let post = u64::from(plan.post_slots());
+            let layout = storage.unwrap_or_default();
+            let history = u64::from(layout.cap(plan.slots()));
+            let post = u64::from(layout.cap(plan.post_slots()));
             let accumulate_guides = self.guide_window(spatial, max);
-            // The Web stream packs presentation inputs again at output from a guide ring that
-            // covers the waiting frames; this host keeps their spatial outputs instead. Both
-            // cost 16 bytes per pixel and waiting frame beside its accumulated HDR.
             let repack = !accumulate_guides && !matches!(spatial, SpatialCost::Custom);
             let pending = if repack { 16 } else { 64 };
-            let guides = u64::from(plan.guide_slots(accumulate_guides))
-                + if repack {
-                    u64::from(post_radius + stabilization_radius)
-                } else {
-                    0
-                };
+            let wait = post_radius + stabilization_radius;
+            let guides = u64::from(layout.cap(
+                plan.guide_slots(accumulate_guides)
+                    + if repack && storage.is_none() { wait } else { 0 },
+            ));
+            let wait_count = u64::from(layout.count.map_or(wait, |n| wait.min(n - 1)));
             let px = w * h;
             let layer = |scale| w.div_ceil(scale) * h.div_ceil(scale) * 8;
             let pyramid = layer(2) + layer(4) + layer(8);
@@ -266,13 +275,14 @@ impl TemporalOptions {
             let max_buffer = limits
                 .max_buffer_size
                 .min(limits.max_storage_buffer_binding_size as u64);
-            let slots = u64::from(plan.stability_slots());
+            let slots = u64::from(layout.cap(plan.stability_slots()));
             let intervals = if slots > 0 {
                 meshes.max(1) as u64 * 8
             } else {
                 0
             };
             if slots > limits.max_texture_array_layers as u64
+                || post > limits.max_texture_array_layers as u64
                 || history > limits.max_texture_array_layers as u64
                 || guides > limits.max_texture_array_layers as u64
                 || (reflection_motion && px * 96 > max_buffer)
@@ -290,24 +300,48 @@ impl TemporalOptions {
             {
                 continue;
             }
-            // A finished Web frame keeps its output and accumulated HDR, and either its packed
-            // presentation inputs or one guide layer to pack them again into one shared set.
-            let frames = if repack {
+            // The device-independent estimate retains the shared queue contract.
+            // A running Native filter keeps HDR while waiting for post, and
+            // publishes owned output buffers. Keep room for the internal queue.
+            let frames = if storage.is_some() {
+                4 * px * 32 + px * 48
+            } else if repack {
                 4 * px * (32 + 8) + px * 48
             } else {
                 4 * px * 80
             };
-            plan.bytes = history * (px * 44 + 80)
+            let material = if storage.is_some() {
+                u64::from(layout.cap(max + 1))
+            } else {
+                history
+            };
+            let ids = super::Storage::key_bytes(layout.ids);
+            let endpoints = super::Storage::key_bytes(layout.endpoints);
+            let borrowed = if storage.is_none() {
+                0
+            } else if reflection_motion {
+                48
+            } else {
+                32
+            };
+            plan.bytes = history * (px * (24 + ids) + 80)
+                + material * px * 4
                 + overflow
-                // Specular RGB, endpoint records and half-precision motion per history
-                // slot. Include the window sum, center capture and beauty sum.
-                + if reflection_motion { px * (24 * history + 64) } else { 0 }
+                + if reflection_motion {
+                    px * ((8 + endpoints) * history + 64)
+                } else {
+                    0
+                }
                 + guides * px * 8
                 + 32
                 + px * if accumulate_guides { 64 } else { 32 }
                 + 112
                 + post * (px * 16 + pyramid)
-                + if post > 0 { px * 76 + grid + 120 } else { 0 }
+                + if post > 0 {
+                    px * (76 - borrowed) + grid + 120
+                } else {
+                    0
+                }
                 + px.div_ceil(64) * 4
                 + 16
                 + if self.stabilize_sparkle && post > 0 {
@@ -316,7 +350,7 @@ impl TemporalOptions {
                     0
                 }
                 + frames
-                + px * (u64::from(post_radius) * pending + 32)
+                + px * (wait_count * pending + 32)
                 + revisions
                 + changed
                 + if matches!(spatial, SpatialCost::Custom) {
@@ -329,7 +363,7 @@ impl TemporalOptions {
                     + plan.tap_bytes()
                     + intervals
                     + 16
-                    + (pending * u64::from(stabilization_radius) + 16) * px;
+                    + if storage.is_none() { 16 * px } else { 0 };
             }
             if self.memory_budget.is_none_or(|b| plan.bytes <= b) {
                 out.push(plan);

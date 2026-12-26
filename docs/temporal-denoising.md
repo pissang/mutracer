@@ -30,7 +30,7 @@ async function renderShot(shot: Shot) {
   shot.pose(0);
   engine.update();
   const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
-  const sequence = temporal.begin(render);
+  const sequence = temporal.begin(render, { frameCount: shot.frameCount });
   try {
     for (let i = 0; i < shot.frameCount; i++) {
       if (i > 0) {
@@ -55,6 +55,10 @@ try {
 } finally { temporal.dispose(); }
 ```
 
+- For short builtin sequences, pass a positive safe integer as `frameCount`
+  to save GPU memory. It limits the total number of pushes across cuts.
+  You can flush early. Exceeding the limit closes the sequence with an error.
+  Omit it when the length is unknown.
 - Each sequence starts at frame zero and advances the sample offset automatically.
   Set `sampleSequenceOffset` on `converge()` to choose a different range.
 - Finish displaying, reading or exporting each borrowed frame before the next
@@ -192,26 +196,29 @@ window while keeping automatic tracking available.
 
 The table assumes OIDN, automatic history invalidation and sufficient memory.
 Each latency is the number of future frames needed before the first output.
-Memory estimates are for temporal filtering at 720p and up to 16 samples per
-frame. Allow extra space for the scene, renderer and OIDN.
+WebGPU estimates assume long shots at 720p, compact scene IDs and up to
+16 samples per frame. Allow extra space for raster padding, the scene,
+renderer and OIDN.
 
 | `strength` | Extra frames per side with tracking | With tracking | Without tracking |
 | --- | ---: | ---: | ---: |
-| `0` | 0 | 7 frames · 1.25 GB | 7 frames · 0.94 GB |
-| `0.15` | 0 | 10 frames · 1.64 GB | 10 frames · 1.21 GB |
-| `0.2` | 1 | 12 frames · 1.90 GB | 11 frames · 1.30 GB |
-| `0.35` | 2 | 18 frames · 2.57 GB | 16 frames · 1.71 GB |
-| `0.5` | 4 | 23 frames · 3.13 GB | 19 frames · 1.98 GB |
-| `0.75` | 8 | 27 frames · 3.46 GB | 19 frames · 1.98 GB |
-| `1` | 16 | 35 frames · 4.11 GB | 19 frames · 1.98 GB |
+| `0` | 0 | 7 frames · 0.94 GB | 7 frames · 0.70 GB |
+| `0.15` | 0 | 10 frames · 1.27 GB | 10 frames · 0.91 GB |
+| `0.2` | 1 | 12 frames · 1.48 GB | 11 frames · 0.98 GB |
+| `0.35` | 2 | 18 frames · 2.05 GB | 16 frames · 1.32 GB |
+| `0.5` | 4 | 23 frames · 2.53 GB | 19 frames · 1.53 GB |
+| `0.75` | 8 | 27 frames · 2.86 GB | 19 frames · 1.53 GB |
+| `1` | 16 | 35 frames · 3.51 GB | 19 frames · 1.53 GB |
 
 Extra frames interpolate linearly between these values and round to whole
 frames. Above `0.5` only the extra window grows, so increasing strength has
 no effect when that window is unavailable. If you used `0.625` for four
 extra frames per side, use `0.5` now. With tracking, `0.625` requests six.
 
-At 1080p the default needs about 7.05 GB with tracking or 4.44 GB without
-it. On WebGPU at 720p with tracking and default strength, exceeding 16
+At 1080p the WebGPU default needs about 5.69 GB with tracking or 3.43 GB without
+it. Large IDs or instance counts can raise the tracked estimate to about
+6.51 GB. Edits can fail if the budget cannot cover the transition to larger
+IDs. On WebGPU at 720p with tracking and default strength, exceeding 16
 samples per frame adds about 3.63 MiB for the rest of the shot.
 
 After the first push, read `sequence.latency` and `sequence.plan` for the

@@ -230,7 +230,10 @@ matching AMD HIP runtime; see
 After committing the first pose, call `TemporalRequest::resolve_for` and
 create a Rust `TemporalDenoiser` on the same engine. Use render-resolution
 AOVs and set `RenderSettings::capture_reflections` to the resolved
-`reflection_motion`. Call `denoiser.begin(&render)` before rendering.
+`reflection_motion`. Before rendering, call `denoiser.begin(&render)` or use
+`denoiser.begin_bounded(&render, first, frame_count)` to save memory on short
+shots. The latter starts at output index `first` and accepts at most
+`frame_count` inputs across cuts. You can flush early.
 
 - Call `sequence.push()?` after each `render.converge()`. Sample ranges advance
   automatically. Save each `Some(frame)` by `frame.index`.
@@ -253,10 +256,13 @@ Higher strength can reduce flicker and increase lag. See the shared
 latencies. Save the request as JSON to reuse it across shots. Resolve it
 again for each new scene.
 
-Call `estimate_scene` with material and mesh counts to estimate the memory
-needed for offline OIDN. Check `sequence.plan()` and `sequence.latency()`
-after the first push. The default with tracking needs about 3.13 GB at
-720p or 7.05 GB at 1080p for temporal resources. A tight budget shortens
+Call `estimate_scene` with material and mesh counts for a conservative
+estimate before rendering. Check `sequence.plan()` and `sequence.latency()`
+after the first push. For long shots with compact IDs and tracking, allow
+about 2.57 GB at 720p or 5.78 GB at 1080p for default temporal filtering,
+plus space for the scene, renderer and OIDN. Large IDs or instance counts
+can increase memory use. An edit can fail if the budget cannot cover the
+transition to larger IDs. A tight budget shortens
 or removes the extra window, then disables automatic tracking before
 reducing the main windows. Explicit tracking stays on. A lower effective
 `strength()` can reflect a missing extra window even with full main history.

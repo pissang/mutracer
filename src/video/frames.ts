@@ -150,7 +150,7 @@ export async function* generateFrames(options: VideoOptions, settings: ReturnTyp
     if (!preview) await pose(0);
     const sequence = filter.type === 'oidn'
       ? filter.begin(target,{signal,warmupFrames:temporal.warmupFrames,upscale:upscale === 1 ? 1 : {width,height}})
-      : filter.begin(target,{signal});
+      : filter.begin(target,{signal,frameCount:count});
     if (preview) await sequence.prepare();
     let completed = 0;
     const frames = sequencePNGs(target,sequence,count,signal,async frame => {

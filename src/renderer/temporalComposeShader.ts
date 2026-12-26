@@ -26,10 +26,21 @@ struct Frame { size: vec2u, samples: u32, guideSlot: u32 }
   normal[dst]=vec4f(temporalGuideNormal(guide)*n,n);`}
 }`;
 export const composePackWGSL = createComposePackWGSL(false);
+const coverageGroupSize = 64;
+export const motionCoverageBytes = (pixels: number) => Math.ceil(pixels / coverageGroupSize) * 4;
+
+export function motionCoverageGrid(bytes: number, limit: number): [number, number] {
+  const groups = bytes / 4;
+  return [Math.min(groups, limit), Math.ceil(groups / limit)];
+}
+
 export const motionCoverageWGSL = /* wgsl */ `
 @group(0) @binding(0) var<storage,read> position: array<vec4u>;
 struct Counts { values: array<atomic<u32>> }
 @group(0) @binding(1) var<storage,read_write> counts: Counts;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) g: vec3u, @builtin(workgroup_id) group: vec3u) {
-  if (g.x < arrayLength(&position) && bitcast<f32>(position[g.x].w) > 0.5) { atomicAdd(&counts.values[group.x], 1u); }
+@compute @workgroup_size(${coverageGroupSize}) fn main(@builtin(local_invocation_index) lane: u32,
+    @builtin(workgroup_id) group: vec3u, @builtin(num_workgroups) grid: vec3u) {
+  let bucket = group.y * grid.x + group.x;
+  let pixel = bucket * ${coverageGroupSize}u + lane;
+  if (pixel < arrayLength(&position) && bitcast<f32>(position[pixel].w) > 0.5) { atomicAdd(&counts.values[bucket], 1u); }
 }`;

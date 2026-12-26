@@ -547,7 +547,7 @@ pub fn still(args: Still, worker: bool) -> Result<()> {
         );
         renderer.prepare_shot(&mut input, settings, args.t, None)?;
         let mut stream = input.shot.output.temporal.start(&renderer, false)?
-            .begin_at(&renderer.render, frame).map_err(crate::temporal::gpu)?;
+            .begin_bounded(&renderer.render, frame, 1).map_err(crate::temporal::gpu)?;
         renderer.converge(settings, frame)?;
         let ready = crate::temporal::push(&mut stream)?;
         progress(input.shot.output.temporal.device_plan(&stream, &renderer.render));
@@ -844,9 +844,9 @@ fn temporal_sequence(
         }
         png.submit(frame.index, &path, job, tick, settings)
     };
-    // One preceding camera primes the motion field at the edge of the history window.
+    // Prime motion one frame earlier, but keep the shot length fixed for budget selection on resume.
     let begin = if input.shot.output.preset.is_some() { 0 } else { start.saturating_sub(latency + 1) };
-    let mut stream = filter.begin_at(&renderer.render, begin).map_err(crate::temporal::gpu)?;
+    let mut stream = filter.begin_bounded(&renderer.render, begin, count).map_err(crate::temporal::gpu)?;
     tracker.set_total(end - begin + 1);
     for i in begin..=end {
         if i != 0 || !auto {

@@ -3,9 +3,20 @@ use crate::Result;
 use std::sync::OnceLock;
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct KeyLimits {
+    pub id_mask: usize,
+    pub instance_count: usize,
+    pub endpoint_mask: usize,
+    pub id_planes: u32,
+    pub endpoint_planes: u32,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub(crate) struct Sources {
     pub windows: std::collections::BTreeMap<String, String>,
     pub adaptive_windows: std::collections::BTreeMap<String, String>,
+    pub key_limits: KeyLimits,
     pub reuse: [u32; 2],
     pub temporal: std::collections::BTreeMap<String, String>,
     pub exposure: [String; 2],

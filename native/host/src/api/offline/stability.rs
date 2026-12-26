@@ -122,7 +122,7 @@ impl Passes {
             };
             Resource::Texture(view.texture().create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: i % self.plan.stability_slots(),
+                base_array_layer: i % self.storage.cap(self.plan.stability_slots()),
                 array_layer_count: Some(1),
                 ..Default::default()
             }))
@@ -145,7 +145,7 @@ impl Passes {
         }
         self.image_pass(
             self.stability_kernels()[0],
-            &[w, h, i % self.plan.slots(), rows.len() as u32],
+            &[w, h, i % self.slots(), rows.len() as u32],
             &resources,
         );
     }
@@ -158,7 +158,7 @@ impl Passes {
     ) -> Resource {
         let [w, h] = self.size;
         let radius = self.plan.stabilization_radius;
-        let slots = self.plan.stability_slots();
+        let slots = self.storage.cap(self.plan.stability_slots());
         let center = frames[&i].camera.as_ref().unwrap();
         let mut taps = Vec::with_capacity(slots as usize);
         let range = i.saturating_sub(radius)..count.min(i + radius + 1);
@@ -202,7 +202,7 @@ impl Passes {
             flat.into(),
         ];
         // The shader uses the binding length for circular frame distances.
-        taps.resize(slots as usize, [0.; 20]);
+        taps.resize(self.plan.stability_slots() as usize, [0.; 20]);
         let taps = self.table("taps", &taps);
         let [_, gather, resolve] = self.stability_kernels();
         self.image_pass(

@@ -152,8 +152,8 @@ async function run() {
     const reducedInternal = reduced as any;
     const liveBase = reducedInternal.history.memory().total + reducedInternal.window.memory().total + reducedInternal.post.memory().total +
       reducedInternal.motionCoverageCounts.size + reducedInternal.packer.memory();
-    // Four finished frames keep output, HDR and a guide layer; one shared set of inputs is packed again at presentation.
-    const exactReducedPeak = liveBase + 64 * 64 * (4 * (32 + 8) + 48 + 3 * 16 + 32);
+    // Four finished frames keep output, HDR and a guide layer; liveBase includes the shared presentation buffers.
+    const exactReducedPeak = liveBase + 64 * 64 * (4 * (32 + 8) + 3 * 16 + 32);
     check(reduced.plan!.bytes === exactReducedPeak, `Temporal plan did not match live allocations and bounded queue: ${reduced.plan!.bytes} vs ${exactReducedPeak} (base ${liveBase}, pre ${reducedInternal.history.memory().total}, window ${reducedInternal.window.memory().total}, post ${reducedInternal.post.memory().total}, expected ${estimateTemporalMemory(64, 64, {...budgetBase, ...reduced.plan}, materialCount)})`);
     for await (const frame of reduced.flush()) { check(frame.index === reducedOutputs, 'Reduced history flush changed output order'); reducedOutputs++; }
     check(reducedOutputs === 12, `Reduced ring overwrote or lost frames after exceeding capacity: ${reducedOutputs}`);
@@ -275,6 +275,7 @@ async function run() {
     const forwardSeed = await exerciseForwardMotionSeed(device);
     const analyticReflection = await exerciseAnalyticReflection(engine, device);
     const reflectionMotion = await exerciseReflectionMotion(engine, device);
+    await exercisePackedHistory(device);
     const publicSequences = await exercisePublicTemporalSequences(device);
     await device.queue.onSubmittedWorkDone();
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
@@ -505,8 +506,9 @@ async function exercisePaddedPresentation(engine: Engine) {
   } finally { temporal.dispose(); render.dispose(); }
 }
 
-async function createTestWindow(device: GPUDevice, width: number, height: number, capacity: number, accumulateGuides = false, experiment?: number, reflectedRadiance = false, adaptiveLighting = false) {
-  const history = await TemporalHistoryGPU.create(device, width, height, capacity, accumulateGuides ? capacity : 1, false, reflectedRadiance);
+async function createTestWindow(device: GPUDevice, width: number, height: number, capacity: number, accumulateGuides = false, experiment?: number, reflectedRadiance = false, adaptiveLighting = false, compact = false) {
+  const history = await TemporalHistoryGPU.create(device, width, height, capacity, accumulateGuides ? capacity : 1, false, reflectedRadiance,
+    false, false, {ids: compact, endpoints: compact});
   const window = await DirectWindowGPU.create(history, false, accumulateGuides, experiment, false, adaptiveLighting);
   return {
     history,
@@ -533,6 +535,53 @@ async function createTestWindow(device: GPUDevice, width: number, height: number
     },
     dispose() { window.dispose(); history.dispose(); },
   };
+}
+
+async function exercisePackedHistory(device: GPUDevice) {
+  const width = 16, height = 1, pixels = width * height;
+  const compact = await createTestWindow(device, width, height, 2, false, undefined, true, false, true);
+  const wide = await createTestWindow(device, width, height, 2, false, undefined, true);
+  const staging = device.createBuffer({size: 256, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ});
+  const read = async (texture: GPUTexture, frame: number) => {
+    const encoder = device.createCommandEncoder();
+    encoder.copyTextureToBuffer({texture, origin: [0, 0, frame]}, {buffer: staging}, [width, height, 1]);
+    device.queue.submit([encoder.finish()]);
+    await staging.mapAsync(GPUMapMode.READ);
+    const result = new Uint32Array(staging.getMappedRange().slice(0));
+    staging.unmap();
+    return result;
+  };
+  try {
+    const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(width / height);
+    const metadata = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+    const sky = 0xffffffff;
+    const ids = [[0, 0, 0], [4094, 255, 4095], [sky, sky, sky], [13, 128, 12]];
+    const endpoints = [[sky, sky], [sky, 65534], [65534, 65535], [0, 0]];
+    const motion = new Float32Array(pixels * 4);
+    const centerRecords = new Uint32Array(pixels * 24), id = new Uint32Array(pixels * 4);
+    const hdr = new Float32Array(pixels * 4).fill(1);
+    const arrays = {hdr, centerDepth: hdr, centerNormal: hdr, roughness: hdr, motion, albedo: hdr, id, centerRecords, reflected: hdr};
+    for (let i = 0; i < pixels; i++) {
+      id.set(ids[i % 4], i * 4);
+      motion.set([0, 0, 2 + i, 3], i * 4);
+      centerRecords.set([...endpoints[i % 4], 0xbf800000, 0x3c003800, 0x3f800000, 0xc0000000], (2 * pixels + i) * 8);
+    }
+    for (const frame of [0, 1, 2]) for (const window of [compact, wide]) {
+      await window.upload(frame, metadata, arrays, [[12, frame + 1], [4095, 65535]]);
+    }
+    const h = compact.history;
+    const before = h.memory().total;
+    const layout = {ids: false, endpoints: false};
+    await rejects(h.ensureKeys(layout, 0), /budget/);
+    const growth = await h.ensureKeys(layout, Infinity);
+    check(growth === 2 * pixels * 12 && h.memory().total === before + growth, 'Incorrect key promotion size');
+    for (const slot of [0, 1]) {
+      for (const [a, b] of [[h.id, wide.history.id], [h.reflections!.endpoint, wide.history.reflections!.endpoint]]) {
+        const actual = await read(a, slot), expected = await read(b, slot);
+        check(actual.every((v, i) => v === expected[i]), 'Packed IDs, revisions, depths or reflected endpoints changed on expansion');
+      }
+    }
+  } finally { compact.dispose(); wide.dispose(); staging.destroy(); }
 }
 
 async function exerciseFullWidthIds(device: GPUDevice) {

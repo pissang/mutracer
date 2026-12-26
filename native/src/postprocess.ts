@@ -248,7 +248,8 @@ import {INTERACTIVE_HISTORY_WEIGHT, interactiveWindowTuning} from '../../src/tem
 import {createCaptureReflectionsWGSL} from '../../src/renderer/temporalReflectionShader.js';
 import {createVetoShader, vetoShader} from '../../src/renderer/temporalSparkleShader.js';
 import {composePackWGSL, createComposePackWGSL, motionCoverageWGSL} from '../../src/renderer/temporalComposeShader.js';
-import {guideSnapshot, idSnapshot, snapshot, reproject, accumulate, blur} from '../../src/renderer/temporalKernels.js';
+import {keyLimits, expandKeysWGSL} from '../../src/renderer/temporalIdentity.js';
+import {guideSnapshot, idSnapshot, createIdSnapshot, snapshot, reproject, accumulate, blur} from '../../src/renderer/temporalKernels.js';
 import {createCombine, match, pyramid} from '../../src/renderer/temporalFlow.js';
 import {supplementBlendWGSL, supplementGatherWGSL, supplementNeedWGSL} from './offline-supplement.js';
 import {captureStability, createCaptureStability, createGatherStability, createResolveStability} from '../../src/renderer/temporalStabilityShader.js';
@@ -259,7 +260,7 @@ function offlineWindow(adaptive: boolean, guides = false, reflections = false, t
 }
 function offlineWindows(adaptive: boolean) {
   return {
-    window: offlineWindow(adaptive), combine: createCombine(adaptive),
+    window: offlineWindow(adaptive), combine: createCombine(adaptive), combineCompact: createCombine(adaptive, 0, true),
     windowReflections: offlineWindow(adaptive, false, true),
     windowReflectionsRegion: offlineWindow(adaptive, false, true, undefined, false, false, true),
     windowGuidesReflectionsRegion: offlineWindow(adaptive, true, true, undefined, false, false, true),
@@ -288,7 +289,7 @@ export function postprocessParameters(): Uint8Array {
   const trace = (callable: boolean) => createAovTraceWgsl({}, false, false, false, false, false, false, true, callable);
   const displayTrace = (callable: boolean) => createAovTraceDisplayWgsl({}, false, false, false, false, true, callable);
   return new TextEncoder().encode(JSON.stringify({
-    windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
+    key_limits: keyLimits, windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
     temporal: {resolve:offlineResolve, capture:captureWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
       interactiveCapture: captureNativeAovRecordsWGSL,
       interactiveGuides: captureNativeAovGuidesWGSL,
@@ -303,6 +304,10 @@ export function postprocessParameters(): Uint8Array {
       gatherStabilityReflections: createGatherStability(true, true),
       resolveStability: createResolveStability(true), packGuides: createComposePackWGSL(true),
       sparkleScan: createVetoShader(true),
+      idSnapshotCompact: createIdSnapshot(true),
+      captureReflectionsCompact: createCaptureReflectionsWGSL(true, false, false, false, true),
+      captureReflectionsRegionCompact: createCaptureReflectionsWGSL(true, true, false, false, true),
+      expandIds: expandKeysWGSL(false), expandEndpoints: expandKeysWGSL(true),
       idSnapshot: idSnapshot, guideSnapshot: guideSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
     exposure: [exposureShader(true, false), exposureShader(true, true)], bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),
     normalize: nativeOidnNormalizeShader, frame_resolve: frameResolve, frame_viewport_resolve: frameViewportResolve,

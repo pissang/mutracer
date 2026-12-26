@@ -18,7 +18,7 @@ async function renderShot(shot: Shot) {
   shot.pose(0);
   engine.update();
   const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
-  const sequence = temporal.begin(render);
+  const sequence = temporal.begin(render, { frameCount: shot.frameCount });
   try {
     for (let i = 0; i < shot.frameCount; i++) {
       if (i > 0) {

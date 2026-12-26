@@ -6,6 +6,8 @@ mod prepare;
 mod request;
 mod revisions;
 mod stability;
+mod storage;
+use storage::Storage;
 mod supplement;
 mod window;
 use self::gpu::{Passes, Resource};
@@ -165,6 +167,7 @@ pub struct TemporalDenoiser {
     engine: Engine,
     options: TemporalOptions,
     spatial: TemporalSpatial,
+    pub(super) frame_count: Option<u32>,
     planar_reflections: bool,
     supplement: bool,
     supplement_goal: f32,
@@ -220,6 +223,7 @@ impl TemporalDenoiser {
             engine: engine.clone(),
             options,
             spatial,
+            frame_count: None,
             planar_reflections: false,
             supplement: false,
             supplement_goal: 0.,
@@ -343,6 +347,9 @@ impl TemporalDenoiser {
         if self.flushing {
             return Err("Finish flushing before pushing".into());
         }
+        if self.frame_count.is_some_and(|n| self.count >= n) {
+            return Err("Temporal input exceeds the declared frame count".into());
+        }
         if self.finished.len() >= 4 {
             return Err("Drain temporal output before pushing another frame".into());
         }
@@ -376,6 +383,7 @@ impl TemporalDenoiser {
         let metadata = capture.metadata;
         self.prepare(
             capture.size,
+            metadata.bounds,
             metadata.revisions.len(),
             metadata.stability.as_ref().map_or(0, |(scene, _)| {
                 lighting::word(scene, crate::layout::header::MESH_COUNT)

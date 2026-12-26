@@ -21,11 +21,12 @@ export class TemporalStabilityGPU {
   private params: GPUBuffer;
   private taps: GPUBuffer;
   private scratch: GPUBuffer;
+  private readonly slots: number;
   private sampler: GPUSampler;
 
   static async create(history: TemporalHistoryGPU, radius: number,
     highFrequencyRetention: NormalizedTemporalOptions['highFrequencyRetention'],
-    scratch: [GPUBuffer, GPUBuffer, GPUBuffer, GPUBuffer]) {
+    scratch: [GPUBuffer, GPUBuffer, GPUBuffer, GPUBuffer], sequence?: {frameCount?: number}) {
     const device = history.device;
     async function compile(label: string, code: string) {
       const module = device.createShaderModule({label, code});
@@ -34,17 +35,17 @@ export class TemporalStabilityGPU {
     // Avoid generating or compiling the experimental shaders on the regular path.
     const adaptive = highFrequencyRetention === 'adaptive' ? (await import('./WGPUTemporalAdaptiveF2.js')).TemporalAdaptiveF2GPU : undefined;
     const capture = createCaptureStability(!!highFrequencyRetention, !!history.reflections);
-    return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', capture),
+    return new TemporalStabilityGPU(history, radius, sequence?.frameCount, sequence && !adaptive ? scratch[0] : undefined, await compile('Static surface capture', capture),
       await compile('Static surface reconstruction', createGatherStability(!!history.reflections, true)), await compile('Static detail resolve', resolveStability),
       highFrequencyRetention === 'fixed' ? [await compile('F2 vertical', verticalF2), await compile('F2 horizontal', horizontalF2)] : undefined,
       await adaptive?.create(history, scratch));
   }
 
-  private constructor(private history: TemporalHistoryGPU, readonly radius: number,
+  private constructor(private history: TemporalHistoryGPU, readonly radius: number, count: number | undefined, private borrowed: GPUBuffer | undefined,
     private capture: GPUComputePipeline, private gather: GPUComputePipeline, private resolve: GPUComputePipeline,
     private fixedPasses?: [GPUComputePipeline, GPUComputePipeline], readonly adaptive?: TemporalAdaptiveF2GPU) {
     const {device, width, height, bytes} = history;
-    const slots = stabilitySlots(radius);
+    const slots = this.slots = stabilitySlots(radius, count);
     const texture = (label: string, format: GPUTextureFormat) => device.createTexture({
       label, format, size: [width, height, slots], usage: GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.TEXTURE_BINDING});
     this.colors = texture('Static surface colors', 'rgba16float');
@@ -53,8 +54,9 @@ export class TemporalStabilityGPU {
     this.sampler = device.createSampler({magFilter: 'linear', minFilter: 'linear'});
     this.table = new TemporalRevisionTable(device, 'Stationary mesh intervals');
     this.params = device.createBuffer({size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
-    this.taps = device.createBuffer({size: slots * tapBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
-    this.scratch = device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE});
+    // The shader uses the binding length to unwrap circular frame distances, even in short shots.
+    this.taps = device.createBuffer({size: stabilitySlots(radius) * tapBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST});
+    this.scratch = borrowed ?? device.createBuffer({size: bytes, usage: GPUBufferUsage.STORAGE});
   }
 
   record(frame: number, scene: Scene, projection: ArrayLike<number>, view: Float32Array | number[]) {
@@ -79,18 +81,18 @@ export class TemporalStabilityGPU {
     const {device, width, height, surface, id, reflections, motion} = this.history;
     const rows = this.pending.get(frame)!;
     this.pending.delete(frame);
-    const layer = {dimension: '2d' as const, baseArrayLayer: frame % stabilitySlots(this.radius), arrayLayerCount: 1};
+    const layer = {dimension: '2d' as const, baseArrayLayer: frame % this.slots, arrayLayerCount: 1};
     device.queue.writeBuffer(this.params, 0, new Uint32Array([width, height, this.history.slot(frame), rows.length]));
-    this.dispatch(this.capture, [{buffer: image}, surface.createView(), id.createView(), {buffer: this.table.write(rows)},
+    this.dispatch(this.capture, [{buffer: image}, surface.createView({dimension: '2d-array'}), id.createView({dimension: '2d-array'}), {buffer: this.table.write(rows)},
       this.colors.createView(layer), this.low.createView(layer), this.keys.createView(layer),
-      ...(reflections ? [motion.createView(), reflections.endpoint.createView(), {buffer: this.history.meta}] : [])]);
+      ...(reflections ? [motion.createView({dimension: '2d-array'}), reflections.endpoint.createView({dimension: '2d-array'}), {buffer: this.history.meta}] : [])]);
   }
 
   filter(frame: number, count: number, frames: FrameHistory,
     sceneLinear: boolean, crop?: {width: number; height: number; x?: number; y?: number}, previous?: GPUBuffer) {
     const {device, width, height, bytes} = this.history;
     const center = this.cameras.get(frame)!;
-    const slots = stabilitySlots(this.radius);
+    const slots = this.slots;
     const values = new Float32Array(slots * tapBytes / 4);
     let n = 0;
     const add = (j: number) => {
@@ -114,8 +116,8 @@ export class TemporalStabilityGPU {
     this.cameras.delete(frame - this.radius);
     device.queue.writeBuffer(this.taps, 0, values);
     device.queue.writeBuffer(this.params, 0, new Uint32Array([width, height, n, Number(center.perspective) + (sceneLinear ? 0 : 2)]));
-    this.dispatch(this.gather, [{buffer: this.taps}, this.colors.createView(), this.low.createView(),
-      this.keys.createView(), this.sampler, {buffer: this.scratch}]);
+    this.dispatch(this.gather, [{buffer: this.taps}, this.colors.createView({dimension: '2d-array'}), this.low.createView({dimension: '2d-array'}),
+      this.keys.createView({dimension: '2d-array'}), this.sampler, {buffer: this.scratch}]);
     const output = device.createBuffer({label: 'Stabilized temporal output', size: bytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
     this.dispatch(this.resolve, [{buffer: this.scratch}, {buffer: output}]);
@@ -145,6 +147,6 @@ export class TemporalStabilityGPU {
     this.adaptive?.dispose();
     this.table.dispose();
     this.colors.destroy(); this.keys.destroy(); this.low.destroy();
-    this.params.destroy(); this.taps.destroy(); this.scratch.destroy();
+    this.params.destroy(); this.taps.destroy(); if (!this.borrowed) this.scratch.destroy();
   }
 }

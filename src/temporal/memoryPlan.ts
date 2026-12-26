@@ -1,7 +1,9 @@
+import {motionCoverageBytes} from '../renderer/temporalComposeShader.js';
+import {idPlanes, endpointPlanes, wideKeyBytes, type KeyLayout} from '../renderer/temporalIdentity.js';
 import {adaptiveParamsBytes, adaptivePlanes, stabilityBytes, stabilitySlots, tapBytes} from './stability.js';
 import {type NormalizedTemporalOptions} from './options.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from '../renderer/temporalReflectionLayout.js';
-import {temporalGuideBytes, temporalMaterialBytes, temporalMotionBytes} from '../renderer/temporalKernels.js';
+import {temporalOverflowBuckets, temporalOverflowEntryBytes, temporalGuideBytes, temporalMaterialBytes, temporalMotionBytes} from '../renderer/temporalKernels.js';
 import {effectiveStrength} from './strength.js';
 
 export function isOutOfMemory(error: unknown): boolean {
@@ -31,25 +33,32 @@ export interface TemporalMemoryLimits {
   readonly maxStorageBufferBindingSize: number;
 }
 
-interface TemporalMemoryOptions extends NormalizedTemporalOptions {
+export interface TemporalMemoryOptions extends NormalizedTemporalOptions {
+  // TemporalSequence releases its borrowed result before advancing, unlike
+  // the internal push/drain queue. Cuts do not restart the input counter.
+  readonly _sequence?: {frameCount?: number; compact: KeyLayout};
   /** @internal */ readonly _meshCount?: number;
 }
 
-const overflowBuckets = 4096;
-const overflowEntryBytes = 32;
 export const TEMPORAL_MAX_FINISHED = 4;
 const ceilDiv = (value: number, divisor: number) => Math.ceil(value / divisor);
 
-function postHistorySlots(options: NormalizedTemporalOptions) {
+export function postHistorySlots(options: TemporalMemoryOptions) {
   if (!options.postRadius) return 0;
-  return 2 * options.postRadius + 1;
+  return Math.min(options._sequence?.frameCount ?? Infinity, 2 * options.postRadius + 1);
 }
 
-export function temporalHistorySlots(options: NormalizedTemporalOptions) {
+export function temporalHistorySlots(options: TemporalMemoryOptions) {
   const history = options.historyRadius.max, post = options.postRadius;
   // At an offline push, the window center is R frames old. Its earliest
   // post dependency is another 2P frames back (output lag plus past tap).
-  return Math.max(2 * history, history + 2 * post) + 1;
+  return Math.min(options._sequence?.frameCount ?? Infinity, Math.max(2 * history, history + 2 * post) + 1);
+}
+
+// Only evaluated for the center frame, never for a neighbor or post tap.
+export function temporalMaterialSlots(options: TemporalMemoryOptions) {
+  return options._sequence ? Math.min(options._sequence.frameCount ?? Infinity, options.historyRadius.max + 1)
+    : temporalHistorySlots(options);
 }
 
 export function usesTemporalGuideWindow(options: NormalizedTemporalOptions) {
@@ -71,41 +80,51 @@ export function repacksPresentationInputs(options: NormalizedTemporalOptions) {
   return !usesTemporalGuideWindow(options) && options.spatial?.type !== 'custom';
 }
 
-export function temporalGuideSlots(options: NormalizedTemporalOptions) {
+export function temporalGuideSlots(options: TemporalMemoryOptions) {
   // The guide window addresses both textures with the same frame slot.
   if (usesTemporalGuideWindow(options)) return temporalHistorySlots(options);
-  return options.historyRadius.max + 1 + (repacksPresentationInputs(options) ? options.postRadius + (options.stabilizationRadius ?? 0) : 0);
+  const wait = repacksPresentationInputs(options) ? options.postRadius + (options.stabilizationRadius ?? 0) : 0;
+  return Math.min(options._sequence?.frameCount ?? Infinity, options.historyRadius.max + 1 + wait);
 }
 
-/** Exact allocation estimate for the GPU resources owned by temporal history, window and post stages. */
+/** Budget for history, scratch and pending outputs. Includes bounded queues and transients. */
 export function estimateTemporalMemory(width: number, height: number, options: TemporalMemoryOptions, materialCount=0, samples=0) {
   const pixels = width * height;
   const historySlots = temporalHistorySlots(options);
   const guideSlots = temporalGuideSlots(options);
   const postSlots = postHistorySlots(options);
-  const history = historySlots * (pixels * (32 + temporalMotionBytes + temporalMaterialBytes) + 80 + overflowBuckets * overflowEntryBytes) + guideSlots * pixels * temporalGuideBytes + 32;
+  const sequence = options._sequence;
+  const idBytes = sequence?.compact.ids ? idPlanes * 4 : wideKeyBytes;
+  const endpointBytes = sequence?.compact.endpoints ? endpointPlanes * 4 : wideKeyBytes;
+  const history = historySlots * (pixels * (16 + idBytes + temporalMotionBytes) + 80 + temporalOverflowBuckets * temporalOverflowEntryBytes) +
+    pixels * (guideSlots * temporalGuideBytes + temporalMaterialSlots(options) * temporalMaterialBytes) + 32;
   const window = pixels * (usesTemporalGuideWindow(options) ? 64 : 32) + 112;
   const pyramidBytes = scales.reduce((sum, scale) => sum + ceilDiv(width, scale) * ceilDiv(height, scale) * 8, 0);
   const grids = gridScratchBytes(width, height);
-  const post = postSlots ? postSlots * (pixels * 16 + pyramidBytes) + pixels * 76 + grids + 120 : 0;
-  const coverage = ceilDiv(pixels, 64) * 4;
+  // The public sequence lends the window planes to post once spatial filtering finishes.
+  const borrowed = sequence ? 16 * (options.reflectionMotion ? 3 : 2) : 0;
+  const post = postSlots ? postSlots * (pixels * 16 + pyramidBytes) + pixels * (76 - borrowed) + grids + 120 : 0;
+  const coverage = motionCoverageBytes(pixels);
   const composition = coverage + 16 + (options.stabilizeSparkle && options.postRadius > 0 ? 32 : 0);
   // A finished frame keeps its output and accumulated HDR, and either its packed presentation inputs or
   // a guide layer to pack them again into one shared set at presentation.
   const repack = repacksPresentationInputs(options);
-  const finishedBytes = repack ? 32 + temporalGuideBytes : 80;
-  const queuedFrames = pixels * (TEMPORAL_MAX_FINISHED * finishedBytes + (repack ? 48 : 0));
-  const postPending = options.postRadius;
+  const copyGuide = !sequence || options.highFrequencyRetention === 'adaptive';
+  const finishedBytes = repack ? 32 + (copyGuide ? temporalGuideBytes : 0) : 80;
+  const queuedFrames = pixels * ((sequence ? 1 : TEMPORAL_MAX_FINISHED) * finishedBytes + (repack ? 48 : 0));
+  const pending = Math.min((sequence?.frameCount ?? Infinity) - 1, options.postRadius + (options.stabilizationRadius ?? 0));
   // A waiting frame keeps its accumulated HDR and, without repacking, its packed presentation inputs.
   const pendingBytes = repack ? 16 : 64;
-  const pendingAndTransient = pixels * (postPending * pendingBytes + 32);
+  const pendingAndTransient = pixels * ((sequence ? pending : options.postRadius) * pendingBytes + 32);
   const customAovs = options.spatial?.type === 'custom' ? guideSlots * ((options.spatial.aovs?.length ?? 0) + 2) * pixels * 16 : 0;
   const materialRevisionTable = Math.max(8, materialCount * 8);
   const changedMaterialIds = options.postRadius > 0 ? postSlots * Math.max(8, (materialCount + 1) * 4) : 0;
   // Two history textures, one window sum, the extended center AOV and the beauty sum.
-  const reflection = options.reflectionMotion ? pixels * (24 * historySlots + 64) : 0;
+  const reflection = options.reflectionMotion ? pixels * ((8 + endpointBytes) * historySlots + 64) : 0;
   const endpoints = usesReflectionEndpointEligibility(options, samples) ? reflectionEndpointSlotBytes(pixels) * historySlots : 0;
-  const stability = options.stabilizationRadius ? stabilityBytes(pixels, options.stabilizationRadius, options._meshCount ?? 0, pendingBytes) : 0;
+  const stability = options.stabilizationRadius ? stabilityBytes(pixels, options.stabilizationRadius,
+    options._meshCount ?? 0, sequence ? 0 : pendingBytes, sequence?.frameCount,
+    !!sequence && options.highFrequencyRetention !== 'adaptive') : 0;
   // Persistent F2 guides plus one extra retained finished frame.
   const adaptive = options.highFrequencyRetention === 'adaptive' && stability
     ? adaptiveParamsBytes + pixels * (adaptivePlanes.length * 16 + finishedBytes) : 0;
@@ -122,18 +141,21 @@ function layerLimits(width: number, height: number, options: TemporalMemoryOptio
   if (width > limits.maxTextureDimension2D || height > limits.maxTextureDimension2D) return false;
   const history = temporalHistorySlots(options);
   const post = postHistorySlots(options);
+  const compact = options._sequence?.compact;
+  if (compact?.ids && history * idPlanes > limits.maxTextureArrayLayers ||
+      options.reflectionMotion && compact?.endpoints && history * endpointPlanes > limits.maxTextureArrayLayers) return false;
   if (history > limits.maxTextureArrayLayers || temporalGuideSlots(options) > limits.maxTextureArrayLayers ||
     post > limits.maxTextureArrayLayers) return false;
 
   const pixels = width * height, image = pixels * 16;
-  const overflow = history * overflowBuckets * overflowEntryBytes;
+  const overflow = history * temporalOverflowBuckets * temporalOverflowEntryBytes;
   const grids = [...scales, ...scales, scales[0], scales[0]].map(scale =>
     ceilDiv(width, scale * 3) * ceilDiv(height, scale * 3) * 8);
   const revisionTable = Math.max(8, materialCount * 8);
   const changedMaterialIds = options.postRadius > 0 ? post * Math.max(8, (materialCount + 1) * 4) : 0;
-  const slots = options.stabilizationRadius ? stabilitySlots(options.stabilizationRadius) : 0;
+  const slots = options.stabilizationRadius ? stabilitySlots(options.stabilizationRadius, options._sequence?.frameCount) : 0;
   if (slots > limits.maxTextureArrayLayers) return false;
-  const buffers = [slots * tapBytes, slots ? Math.max(1, options._meshCount ?? 0) * 8 : 0, image, overflow, history * 80, image / 4, ceilDiv(pixels, 64) * 4, revisionTable, changedMaterialIds,
+  const buffers = [slots ? stabilitySlots(options.stabilizationRadius!) * tapBytes : 0, slots ? Math.max(1, options._meshCount ?? 0) * 8 : 0, image, overflow, history * 80, image / 4, motionCoverageBytes(pixels), revisionTable, changedMaterialIds,
     ...(post ? grids : []), ...(options.reflectionMotion ? [pixels * 96] : []),
     ...(usesReflectionEndpointEligibility(options, samples) ? [reflectionEndpointSlotBytes(pixels) * history] : [])];
   return buffers.every(size => Number.isSafeInteger(size) &&

@@ -335,6 +335,7 @@ pub(in crate::api) fn has_emission_step(
 #[derive(Default)]
 pub(in crate::api) struct Metadata {
     pub background: crate::display::Metadata,
+    pub(super) bounds: Option<super::storage::Bounds>,
     pub scene_key: u64,
     pub lighting_key: u64,
     pub revisions: Vec<[u32; 2]>,
@@ -351,9 +352,11 @@ impl Metadata {
         background: crate::display::Metadata,
     ) -> crate::api::Result<Self> {
         use crate::api::{Status, error};
+        let bounds = scene.map(|s| super::storage::Bounds::scene(s));
         if !auto {
             // Manual cuts skip revision tracking, not frame composition.
             return Ok(Self {
+                bounds,
                 background,
                 ..Default::default()
             });
@@ -369,6 +372,7 @@ impl Metadata {
             None
         };
         Ok(Self {
+            bounds,
             background,
             scene_key,
             lighting_key,

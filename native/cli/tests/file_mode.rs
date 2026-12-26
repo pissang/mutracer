@@ -308,22 +308,14 @@ fn temporal_resume_uses_the_selected_long_window() {
     output["spp"] = 2.into();
     output["temporal"] = serde_json::json!({});
     shot["objects"][0]["material"]["specularRoughness"] = 0.01.into();
-    fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
-    let (code, estimate) = validate(path.to_str().unwrap());
-    assert_eq!(code, 0, "{estimate}");
-    shot["output"]["temporal"] = serde_json::json!({
-        // Just below the full default, with room for differences in scene table sizes.
-        "memoryBudget": estimate["cost"]["temporalGpuBytes"].as_u64().unwrap() - 1024
-    });
-    fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
-    let render = || {
+    let render_range = |range: &str, frames: &Path, video: &Path| {
         let result = Command::new(env!("CARGO_BIN_EXE_mutracer"))
             .arg("render")
             .arg(&path)
-            .args(["--tracer", "software", "--frames", "4-17", "--keep-frames"])
-            .arg(&frames)
+            .args(["--tracer", "software", "--frames", range, "--keep-frames"])
+            .arg(frames)
             .arg("-o")
-            .arg(&video)
+            .arg(video)
             .output()
             .unwrap();
         assert!(
@@ -331,11 +323,26 @@ fn temporal_resume_uses_the_selected_long_window() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let events = String::from_utf8(result.stdout)
+        String::from_utf8(result.stdout)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .collect::<Vec<_>>();
+            .collect::<Vec<_>>()
+    };
+    // The validation estimate has no committed IDs. Use the actual full
+    // allocation plan to put this device just below the first tier.
+    fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
+    let probe = render_range(
+        "0-1",
+        &dir.path().join("probe"),
+        &dir.path().join("probe.mp4"),
+    );
+    let full = probe.iter().find(|e| e["event"] == "temporal").unwrap();
+    assert_eq!(full["temporal"]["reduced"], false);
+    shot["output"]["temporal"]["memoryBudget"] = (full["gpuBytes"].as_u64().unwrap() - 1).into();
+    fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
+    let render = || {
+        let events = render_range("4-17", &frames, &video);
         let plan = events.iter().find(|e| e["event"] == "temporal").unwrap();
         assert_eq!(plan["traversal"], "Software");
         assert_eq!(plan["latency"], 21);
@@ -352,10 +359,10 @@ fn temporal_resume_uses_the_selected_long_window() {
             .collect::<Vec<_>>()
     };
     assert_eq!(render(), (4..=17).collect::<Vec<_>>());
-    let gap = frames.join("frame_000010.png");
+    let gap = frames.join("frame_000005.png");
     let full = fs::read(&gap).unwrap();
     fs::remove_file(&gap).unwrap();
-    assert_eq!(render(), [10]);
+    assert_eq!(render(), [5]);
     assert_eq!(fs::read(gap).unwrap(), full);
 }
 

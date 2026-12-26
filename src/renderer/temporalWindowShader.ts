@@ -64,7 +64,7 @@ ${temporalOverflowWGSL}
 
 ${temporalMaterialWGSL}
 fn surfaceMaterial(at: vec2i) -> vec3f {
-  return unpackSurfaceMaterial(textureLoad(materials, at, i32(p.current), 0).x);
+  return unpackSurfaceMaterial(textureLoad(materials, at, min(p.current, textureNumLayers(materials)-1u), 0).x);
 }
 fn surfaceRadius(radius: f32, material: vec3f) -> f32 {
   if (material.y <= METALLIC_THRESHOLD || material.x >= .24) { return radius; }

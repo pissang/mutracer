@@ -1,3 +1,4 @@
+import {endpointPlanes, packEndpointWGSL, readEndpointWGSL} from './temporalIdentity.js';
 import {reflectionBackgroundWGSL, reflectionEndpointBitmapWGSL, reflectionEndpointEligibleBit, reflectionEndpointShrinkSamples} from './temporalReflectionLayout.js';
 
 export const reflectionMetadataWGSL = /* wgsl */ `
@@ -21,8 +22,9 @@ fn modelTrust(model: f32) -> f32 {
   return select(select(-model,0.,model < -1.),1.,model >= 0.);
 }
 
+${readEndpointWGSL}
 fn endpoint(at: vec2i, frame: u32) -> vec4u {
-  return textureLoad(endpoints,at,i32(frame),0);
+  return readEndpoint(endpoints,at,frame,arrayLength(&cameras));
 }
 ${reflectionMetadataWGSL}
 
@@ -124,7 +126,7 @@ fn opticalCenter(vp: mat4x4f, size: vec2u) -> vec2f {
 
 // The native trace outputs are bottom-first. Store the reflection data on the
 // same top-first capture grid as the A2 window and its motion field.
-export const createCaptureReflectionsWGSL = (planarExperiment = false, offAxis = false, endpointEligibility = false, markedRecords = endpointEligibility) => /* wgsl */ `
+export const createCaptureReflectionsWGSL = (planarExperiment = false, offAxis = false, endpointEligibility = false, markedRecords = endpointEligibility, compact = false) => /* wgsl */ `
 ${planarExperiment ? 'override EXPERIMENTAL_PLANAR_REFLECTIONS: bool = false;\n// Diagnostic: a positive value replaces the sample count of the alignment cost.\noverride EXPERIMENTAL_ALIGNMENT_SAMPLES: f32 = 0.;\n' : ''}struct Params { size: vec2u, slot: u32, samples: u32 }
 struct Record { endpoint: vec4u, motion: vec4f }
 @group(0) @binding(0) var<uniform> p: Params;
@@ -133,7 +135,8 @@ struct Record { endpoint: vec4u, motion: vec4f }
 @group(0) @binding(3) var<storage, read> records: array<Record>;
 @group(0) @binding(4) var<storage, read> hdr: array<vec4f>;
 @group(0) @binding(5) var radianceOut: texture_storage_2d_array<rgba16float, write>;
-@group(0) @binding(6) var endpointOut: texture_storage_2d_array<rgba32uint, write>;
+@group(0) @binding(6) var endpointOut: texture_storage_2d_array<${compact ? 'r32uint' : 'rgba32uint'}, write>;
+${compact ? packEndpointWGSL : ''}
 struct CameraData { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(7) var<storage, read> cameraData: array<CameraData>;
 ${endpointEligibility ? /* wgsl */ `
@@ -260,8 +263,12 @@ fn packReflectionMetadata(raw: vec4u) -> u32 {
 ${endpointEligibility ? /* wgsl */ `  if ((record.endpoint.w & ${reflectionEndpointEligibleBit}) != 0u) {
     atomicOr(&endpointEligibilityBits[endpointBitmapWord(targetIndex,p.slot)],endpointBitmapMask(targetIndex));
   }
-` : ''}  textureStore(endpointOut,vec2i(g.xy),i32(p.slot),
-    vec4u(record.endpoint.xy,displacement,packReflectionMetadata(record.endpoint)));
+` : ''}  let metadata = packReflectionMetadata(record.endpoint);
+${compact ? /* wgsl */ `  let layer = p.slot * ${endpointPlanes}u;
+  textureStore(endpointOut,vec2i(g.xy),layer,vec4u(packEndpoint(record.endpoint.xy)));
+  textureStore(endpointOut,vec2i(g.xy),layer+1u,vec4u(displacement));
+  textureStore(endpointOut,vec2i(g.xy),layer+2u,vec4u(metadata));` :
+    '  textureStore(endpointOut,vec2i(g.xy),i32(p.slot),vec4u(record.endpoint.xy,displacement,metadata));'}
 }
 `;
 export const captureReflectionsWGSL = createCaptureReflectionsWGSL();

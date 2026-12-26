@@ -106,7 +106,7 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
       material.specularRoughness = roughness;
       engine.update();
     }
-    const clip = builtin.begin(render);
+    const clip = builtin.begin(render, {frameCount: 3});
     check(clip.latency > 3, 'Builtin short clip did not exercise delayed output');
     for (let i = 0; i < 3; i++) {
       if (i === 1) clip.reset();
@@ -114,6 +114,8 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
       await pose(i);
       check(!await clip.push(), 'Unexpected early output');
     }
+    const shortBytes = clip.plan!.bytes;
+    check(clip.plan?.reduced === false, 'Short clip downgraded the requested windows');
     for await (const frame of clip.flush()) {
       indices.push(frame.index);
       const pixels = await frame.readPixels('accumulated');
@@ -137,8 +139,16 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
       }
     }
     let held: TemporalFrame | undefined;
+    const bounded = builtin.begin(render, {frameCount: 1});
+    await pose(0); await bounded.push();
+    bounded.reset();
+    await pose(1);
+    const error = await bounded.push().catch(error => error);
+    check(error instanceof RangeError && /frameCount/.test(error.message) && !bounded.plan,
+      'Push past the total sequence limit did not release the clip');
     const longer = builtin.begin(render);
     for (let i = 0; i <= longer.latency; i++) { await pose(i); held = await longer.push(); }
+    check(longer.plan!.bytes > shortBytes, 'An unknown sequence reused the previous bound');
     check(held?.index === 0, 'Builtin push did not deliver the first ready frame');
     for await (const frame of longer.flush()) { held = frame; break; }
     let expired = false; try { await held!.readPixels(); } catch { expired = true; }
@@ -160,6 +170,29 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
     await restart.push();
     for await (const frame of restart.flush()) resumed.push(frame.index);
     check(JSON.stringify(resumed) === '[0]', 'Builtin animation failed to restart after an early break');
+    const tracking = new TemporalDenoiser(engine, {reflectionMotion: true, spatial: null});
+    try {
+      const changing = tracking.begin(render, {frameCount: 5});
+      await pose(0); await changing.push();
+      const compact = changing.plan!.bytes;
+      surface.materials[0].baseColor = [.2, .8, .1];
+      await pose(1); await changing.push();
+      check(changing.plan!.bytes === compact, 'Material revision changed key capacity');
+      surface.materials[0].aovId = 0xfffffffe;
+      await pose(2); await changing.push();
+      const wide = changing.plan!.bytes;
+      check(wide > compact, 'Large material ID did not expand the history');
+      changing.reset();
+      surface.aovId = 0xfffffffd;
+      await pose(3); await changing.push();
+      check(changing.plan!.bytes > wide && changing.plan!.reflectionMotion && !changing.plan!.reduced,
+        'Large object ID did not expand reflection endpoints independently');
+      let n = 0;
+      for await (const frame of changing.flush()) {
+        check(frame.index === n++ && (await frame.readPixels()).data.every(Number.isFinite), 'Lost a pending frame during expansion');
+      }
+      check(n === 4, 'Flushing before frameCount did not finish the actual inputs');
+    } finally { tracking.dispose(); }
     const customIndices: number[] = [];
     const live = custom.begin(render, {upscale: {width: 61, height: 33}});
     for (let i = 0; i < 3; i++) {

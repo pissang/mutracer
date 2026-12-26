@@ -1,3 +1,4 @@
+import {idPlanes, packKeyWGSL, readKeyWGSL} from './temporalIdentity.js';
 export const temporalOverflowBuckets = 4096;
 export const temporalOverflowEntryBytes = 32;
 
@@ -77,8 +78,12 @@ fn packIdWord(revision: u32, previousDepth: f32) -> u32 {
 }
 `;
 export const temporalIdWGSL = /* wgsl */ `
+${readKeyWGSL}
+fn temporalIdentity(at: vec2i, slot: u32) -> vec4u {
+  return readKey(ids, at, slot, textureNumLayers(surfaces));
+}
 fn idKey(at: vec2i, slot: u32) -> vec4u {
-  let id = textureLoad(ids, at, i32(slot), 0);
+  let id = temporalIdentity(at, slot);
   return vec4u(id.xyz, id.w & ${temporalRevisionMask});
 }
 `;
@@ -90,7 +95,7 @@ fn frameFlags(at: vec2i, slot: u32) -> u32 {
 export const temporalMetadataWGSL = /* wgsl */ `${temporalFrameFlagsWGSL}${temporalIdWGSL}
 fn motionSample(at: vec2i, slot: u32) -> vec4f {
   let sample = textureLoad(motions, at, i32(slot), 0);
-  let depth = unpack2x16float(textureLoad(ids, at, i32(slot), 0).w).y;
+  let depth = unpack2x16float(temporalIdentity(at, slot).w).y;
   return vec4f(unpack2x16float(sample.x), depth, f32(sample.y & 3u));
 }
 `;
@@ -135,8 +140,8 @@ struct Camera { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(2) var ids: texture_2d_array<u32>;
 @group(0) @binding(3) var<storage, read> cameras: array<Camera>;
 
-fn ident(x: vec2i, frame: u32) -> vec3u { return textureLoad(ids, x, i32(frame), 0).xyz; }
-fn materialRevision(x:vec2i,frame:u32)->u32{return textureLoad(ids,x,i32(frame),0).w & ${temporalRevisionMask};}
+fn ident(x: vec2i, frame: u32) -> vec3u { return idKey(x, frame).xyz; }
+fn materialRevision(x:vec2i,frame:u32)->u32{return idKey(x,frame).w;}
 fn sameMaterial(x:vec2i,frame:u32,id:vec3u,revision:u32)->bool{return all(ident(x,frame)==id)&&materialRevision(x,frame)==revision;}
 @group(0) @binding(6) var motions: texture_2d_array<u32>;
 ${temporalMetadataWGSL}
@@ -311,15 +316,21 @@ fn materialRevision(id:u32)->u32 {
 }
 `;
 
-export const idSnapshot = /* wgsl */ `
+export const createIdSnapshot = (compact: boolean) => /* wgsl */ `
 struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, axis: u32, pad: u32 }
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage,read> input: array<vec4u>;
 @group(0) @binding(2) var<storage,read> revisions: array<vec2u>;
-@group(0) @binding(3) var dst: texture_storage_2d_array<rgba32uint,write>;
-@group(0) @binding(4) var<storage,read> motion: array<vec4f>;${temporalMaterialRevisionWGSL('p.pad')}${temporalIdPackWGSL}@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
+@group(0) @binding(3) var dst: texture_storage_2d_array<${compact ? 'r32uint' : 'rgba32uint'},write>;
+@group(0) @binding(4) var<storage,read> motion: array<vec4f>;${temporalMaterialRevisionWGSL('p.pad')}${temporalIdPackWGSL}${compact ? packKeyWGSL : ''}
+@compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy>=p.size)) { return; }
   let i=g.y*p.size.x+g.x; let identity=input[i];
-  textureStore(dst,vec2i(g.xy),i32(p.a),vec4u(identity.xyz,packIdWord(materialRevision(identity.z),motion[i].z)));
+  let word = packIdWord(materialRevision(identity.z),motion[i].z);
+${compact ? /* wgsl */ `  let layer = p.a * ${idPlanes}u;
+  textureStore(dst,vec2i(g.xy),layer,vec4u(packKey(identity.xyz)));
+  textureStore(dst,vec2i(g.xy),layer+1u,vec4u(word));` :
+    '  textureStore(dst,vec2i(g.xy),i32(p.a),vec4u(identity.xyz,word));'}
 }
 `;
+export const idSnapshot = createIdSnapshot(false);

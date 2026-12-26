@@ -10,10 +10,6 @@ impl Passes {
             self[name].buffer().slice(bytes),
         )?))
     }
-    fn linear_groups(count: u32) -> [u32; 2] {
-        let groups = count.div_ceil(64).max(1);
-        [groups.min(65535), groups.div_ceil(65535)]
-    }
     /// Converts the current weight sums of slot `i` into a compact list of
     /// pixels with extra sample counts. `mirror` extrapolates past-only sums to
     /// a whole window; zero scores the sums as a complete window. With `hold`
@@ -62,7 +58,7 @@ impl Passes {
             &[
                 w,
                 h,
-                i % self.plan.slots(),
+                i % self.slots(),
                 u32::from(self.reflection_motion),
                 base,
                 cap,

@@ -1,3 +1,4 @@
+import {readKeyWGSL} from './temporalIdentity.js';
 // Sparse patch estimates at three scales, interpolated onto the display grid.
 const params = /* wgsl */ `
 struct Params { size: vec2u, a: u32, b: u32, delta: i32, stage: u32, axis: u32, pad: u32 }
@@ -138,7 +139,7 @@ fn patchError(center: vec2f, motion: vec2f) -> f32 {
 }
 `;
 
-export function createCombine(adaptive = false) {
+export function createCombine(adaptive = false, slots = 0, compact = false) {
   return params + grid + /* wgsl */ `
 @group(0) @binding(1) var images: texture_2d_array<f32>;
 @group(0) @binding(2) var blurred: texture_2d_array<f32>;
@@ -149,6 +150,7 @@ export function createCombine(adaptive = false) {
 @group(0) @binding(7) var<storage, read_write> paths: array<u32>;
 @group(0) @binding(8) var<storage, read> reverseGeometry: array<vec4f>;
 @group(0) @binding(9) var identities: texture_2d_array<u32>;
+${readKeyWGSL}
 @group(0) @binding(10) var<storage, read> changedMaterials: array<u32>;
 ` + interpolator('sampleForward', 'forward') + interpolator('sampleBackward', 'backward') + /* wgsl */ `
 fn sample(image: texture_2d_array<f32>, x: vec2f, frame: u32) -> vec3f {
@@ -163,7 +165,7 @@ fn sample(image: texture_2d_array<f32>, x: vec2f, frame: u32) -> vec3f {
 @compute @workgroup_size(8,8) fn main(@builtin(global_invocation_id) g: vec3u) {
   if (any(g.xy>=p.size)) { return; }
   let i=g.y*p.size.x+g.x;
-  let row=p.b*p.pad;let changedCount=changedMaterials[row];let material=textureLoad(identities,vec2i(g.xy),i32(p.axis),0).z;
+  let row=p.b*p.pad;let changedCount=changedMaterials[row];let material=readKey(identities,vec2i(g.xy),p.axis,${compact ? '0u' : slots ? slots + 'u' : 'textureNumLayers(identities)'}).z;
   if(changedCount==0xffffffffu){paths[i]=0u;return;}
   var low=0u;var high=changedCount;var changed=false;
   for(var iteration=0u;iteration<32u && low<high;iteration++){

@@ -3,6 +3,7 @@ impl TemporalDenoiser {
     pub(super) fn prepare(
         &mut self,
         size: [u32; 2],
+        bounds: Option<storage::Bounds>,
         materials: usize,
         meshes: usize,
         sample_tile: u32,
@@ -17,7 +18,12 @@ impl TemporalDenoiser {
                 // Reserve the largest possible ring of tile counts before choosing a plan.
                 let tiles = u64::from(size[0].div_ceil(sample_tile))
                     * u64::from(size[1].div_ceil(sample_tile));
-                let slots = u64::from(self.options.requested().slots());
+                let slots = u64::from(
+                    self.options
+                        .requested()
+                        .slots()
+                        .min(self.frame_count.unwrap_or(u32::MAX)),
+                );
                 *budget = budget
                     .checked_sub((tiles + 1) * slots * 4)
                     .ok_or("Tile counts exceed the temporal memory budget")?;
@@ -29,6 +35,14 @@ impl TemporalDenoiser {
             TemporalSpatial::Custom(_) => plan::SpatialCost::Custom,
             _ => plan::SpatialCost::Oidn,
         };
+        let gpu = self.engine.inner.gpu.clone();
+        let limits = gpu.device.limits();
+        let layout = Storage::select(
+            bounds,
+            self.frame_count,
+            options.requested(),
+            limits.max_texture_array_layers,
+        )?;
         if let Some(p) = &mut self.passes {
             if p.sample_tile != sample_tile {
                 return Err("Keep the sampling mode fixed throughout a temporal shot".into());
@@ -36,12 +50,21 @@ impl TemporalDenoiser {
             if p.size != size {
                 return Err("Flush before changing temporal dimensions".into());
             }
-            if materials as u32 > p.material_capacity
+            let updated_layout = p.storage.widen(layout);
+            if updated_layout != p.storage
+                || materials as u32 > p.material_capacity
                 || p.plan.stabilization_radius > 0 && meshes as u32 > p.mesh_capacity
             {
                 let materials = materials.max(p.material_capacity as usize);
                 let meshes = meshes.max(p.mesh_capacity as usize);
-                let plans = options.plans(size, materials, meshes, cost, &p.gpu.device.limits())?;
+                let plans = options.storage_plans(
+                    size,
+                    materials,
+                    meshes,
+                    cost,
+                    &limits,
+                    Some(updated_layout),
+                )?;
                 let updated = plans
                     .into_iter()
                     .find(|x| {
@@ -60,19 +83,34 @@ impl TemporalDenoiser {
                         )
                     })
                     .ok_or("Growing revision tables would exceed the temporal memory budget")?;
+                let extra = p.storage.migration_bytes(updated_layout, p.plan, size);
+                if options
+                    .memory_budget
+                    .is_some_and(|b| updated.bytes + extra > b)
+                {
+                    return Err("Widening temporal history exceeds the memory budget".into());
+                }
+                p.promote(updated_layout)?;
                 p.resize_tables(materials as u32, meshes as u32);
                 p.plan = updated;
             }
             return Ok(());
         }
-        let gpu = self.engine.inner.gpu.clone();
-        let plans = options.plans(size, materials, meshes, cost, &gpu.device.limits())?;
+        let plans = options.storage_plans(size, materials, meshes, cost, &limits, Some(layout))?;
         for plan in plans.into_iter().take(2) {
             let validation = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let oom = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let allocation = (|| -> Result<_> {
                 let passes = Passes::new(
                     gpu.clone(),
+                    Storage {
+                        endpoints: if plan.reflection_motion {
+                            layout.endpoints
+                        } else {
+                            0
+                        },
+                        ..layout
+                    },
                     size,
                     plan,
                     materials,

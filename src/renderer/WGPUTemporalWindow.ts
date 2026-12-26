@@ -80,6 +80,10 @@ export class DirectWindowGPU {
       createMixedWindowWGSL(!!this.guides, true, this.sampleTileSize, false, false, this.offAxis, true, this.adaptiveLighting));
   }
 
+  // All accumulation and OIDN exchange dispatches precede post. The next
+  // window reinitializes each sum and overwrites the normalized output.
+  postScratch() { return [this.total, this.output, this.reflectionSum] as const; }
+
   get capacity() { return this.history.capacity; }
   get experimentBytes() { return this.experimentBuffer?.size ?? 0; }
 
@@ -111,13 +115,14 @@ export class DirectWindowGPU {
     if (eligibility) resources.push(eligibility);
     const pipeline = eligibility ? this.endpointEligibilityPipeline! :
       includeMaterialRevisions ? this.pipeline : this.cameraCutPipeline ?? this.pipeline;
-    this.submit(pipeline, resources);
+    this.submit(pipeline, resources, current);
   }
 
-  private submit(pipeline: GPUComputePipeline, resources: (GPUBuffer | GPUTexture)[]) {
+  private submit(pipeline: GPUComputePipeline, resources: (GPUBuffer | GPUTexture)[], current: number) {
     const {device: d, width, height} = this.history;
     const group = d.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: resources.map((resource, binding) => ({
-      binding, resource: resource instanceof GPUBuffer ? {buffer: resource} : resource.createView({dimension: '2d-array'}),
+      binding, resource: resource instanceof GPUBuffer ? {buffer: resource} : resource.createView({dimension: '2d-array',
+        ...(resource === this.history.material ? {baseArrayLayer: current % resource.depthOrArrayLayers, arrayLayerCount: 1} : {})}),
     }))});
     const encoder = d.createCommandEncoder();
     const pass = encoder.beginComputePass();

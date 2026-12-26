@@ -7,9 +7,10 @@ const scales = [2, 4, 8];
 
 export class TemporalPostGPU {
   [key: string]: any;
-  static async create(history: TemporalHistoryGPU, slots: number, materialCount = 0, adaptive = false) {
+  static async create(history: TemporalHistoryGPU, slots: number, materialCount = 0, adaptive = false,
+    scratch?: readonly (GPUBuffer | undefined)[]) {
     const ring = new TemporalPostGPU(history, slots, materialCount);
-    try { await ring.init(adaptive); return ring; }
+    try { await ring.init(adaptive, scratch); return ring; }
     catch (error) { ring.dispose(); throw error; }
   }
 
@@ -33,11 +34,11 @@ export class TemporalPostGPU {
     return buffer;
   }
 
-  async init(adaptive: boolean) {
+  async init(adaptive: boolean, scratch?: readonly (GPUBuffer | undefined)[]) {
     const d = this.device, count = this.capacity;
-    this.map = this.buffer(this.bytes);
+    this.map = scratch?.[0] ?? this.buffer(this.bytes);
     this.counts = this.buffer(80);
-    this.total = this.buffer(this.bytes);
+    this.total = scratch?.[2] ?? this.buffer(this.bytes);
     this.output = this.buffer(this.bytes);
     this.params = this.buffer(32, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     this.changedMaterials = this.buffer(count * (this.materialCapacity + 1) * 4);
@@ -46,7 +47,7 @@ export class TemporalPostGPU {
     this.blurred = this.texture('Blurred display history', count);
     this.pyramid = scales.map(scale => this.texture('Image match pyramid', count,
       'rgba16float', Math.ceil(this.width/scale), Math.ceil(this.height/scale)));
-    this.reverseMap = this.buffer(this.bytes);
+    this.reverseMap = scratch?.[1] ?? this.buffer(this.bytes);
     this.paths = this.buffer(this.bytes / 4);
     this.forward = scales.map(scale => this.flowGrid(scale));
     this.backward = scales.map(scale => this.flowGrid(scale));
@@ -62,7 +63,7 @@ export class TemporalPostGPU {
       reproject: [reproject, [uniform,tex,ids,read,storage,storage,ids]],
       accumulate: [accumulate, [uniform,tex,storage,storage]],
       snapshot: [snapshot, [uniform,read,target,read]],
-      combine: [createCombine(adaptive),[uniform,tex,tex,read,read,read,storage,storage,read,ids,read]],
+      combine: [createCombine(adaptive, this.history.capacity),[uniform,tex,tex,read,read,read,storage,storage,read,ids,read]],
       match: [match,[uniform,tex,read,read,storage]],
       pyramid: [pyramid,[uniform,tex,target]],
       blur: [blur,[uniform,tex,target]],

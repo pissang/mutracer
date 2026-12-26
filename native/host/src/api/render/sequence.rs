@@ -441,6 +441,22 @@ impl TemporalDenoiser {
         self.begin_at(render, 0)
     }
 
+    /// Starts at `first` with storage for at most `frame_count` inputs.
+    /// The count must be positive and includes inputs across cuts. Flushing
+    /// early is allowed. Pushing beyond the bound returns an error.
+    pub fn begin_bounded(
+        mut self,
+        render: &Render,
+        first: u32,
+        frame_count: u32,
+    ) -> crate::Result<TemporalSequence> {
+        if frame_count == 0 {
+            return Err("Expected a positive temporal frame count".into());
+        }
+        self.frame_count = Some(frame_count);
+        self.begin_at(render, first)
+    }
+
     /// Like begin, with an explicit initial output index for a subrange.
     pub fn begin_at(self, render: &Render, first: u32) -> crate::Result<TemporalSequence> {
         let guide = self.guide_rule(render)?;

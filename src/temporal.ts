@@ -25,7 +25,11 @@ type PushResult<T extends TemporalDenoiserType> = T extends 'builtin' ? BuiltinT
 
 /** Options fixed for a sequence. Builtin always outputs at the render resolution. */
 export type TemporalSequenceOptions<T extends TemporalDenoiserType = TemporalDenoiserType> =
-  Pick<TemporalFrameOptions, 'signal'> & (T extends 'builtin' ? {upscale?: never} : Pick<TemporalFrameOptions, 'upscale'>) &
+  Pick<TemporalFrameOptions, 'signal'> & (T extends 'builtin' ? {
+    upscale?: never;
+    /** Positive safe integer bounding all pushes across cuts. Default unknown. Short sequences can use less GPU memory. */
+    frameCount?: number;
+  } : Pick<TemporalFrameOptions, 'upscale'> & {frameCount?: never}) &
   (T extends 'oidn' ? {
     /** Extra independently sampled inputs at the initial pose before returning frame zero. Integer 0–64, default 8. */
     warmupFrames?: number;
@@ -100,6 +104,10 @@ export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserT
     if (filter instanceof BuiltinTemporalDenoiser && options.upscale !== undefined) {
       throw new Error('Builtin temporal denoising does not support upscale.');
     }
+    const {frameCount} = options;
+    if (frameCount !== undefined && (!(filter instanceof BuiltinTemporalDenoiser) || !Number.isSafeInteger(frameCount) || frameCount < 1)) {
+      throw new RangeError('frameCount requires builtin temporal denoising and a positive safe integer.');
+    }
     const oidn = filter instanceof RealtimeTemporalDenoiser && filter.isOIDN;
     const warmupFrames = options.warmupFrames ?? (oidn ? 8 : 0);
     if (!Number.isInteger(warmupFrames) || warmupFrames < 0 || warmupFrames > 64 || (!oidn && options.warmupFrames !== undefined)) {
@@ -108,7 +116,8 @@ export class TemporalSequence<T extends TemporalDenoiserType = TemporalDenoiserT
     options.signal?.throwIfAborted();
     const detach = filter.attach(render);
     try {
-      filter.beginSequence();
+      if (filter instanceof BuiltinTemporalDenoiser) filter.beginSequence(frameCount);
+      else filter.beginSequence();
       options.signal?.throwIfAborted();
       return new TemporalSequence<T>(filter, render, options, warmupFrames, () => {
         if (releaseOwner()) filter.dispose();

@@ -1,6 +1,9 @@
 //! Native dispatch of the capture, window and post shaders from the AOT packet.
-use super::plan::TemporalPlan;
+use super::{Storage, plan::TemporalPlan};
+mod compile;
+mod history;
 use crate::{GpuDevice, Result};
+use history::compact_capture;
 use std::collections::HashMap;
 
 pub(super) enum Resource {
@@ -27,6 +30,7 @@ pub(super) struct Passes {
     pub gpu: GpuDevice,
     pub size: [u32; 2],
     pub plan: TemporalPlan,
+    pub storage: Storage,
     pub bytes: u64,
     pub material_capacity: u32,
     pub mesh_capacity: u32,
@@ -48,6 +52,7 @@ const BACKWARD: [&str; 4] = ["back2", "back4", "back8", "backRefined"];
 impl Passes {
     pub fn new(
         gpu: GpuDevice,
+        storage: Storage,
         size: [u32; 2],
         plan: TemporalPlan,
         materials: usize,
@@ -77,6 +82,7 @@ impl Passes {
         }
         let mut pass = Self {
             gpu,
+            storage,
             size,
             plan,
             bytes: pixels * 16,
@@ -96,19 +102,10 @@ impl Passes {
             pipelines: Default::default(),
             resources: Default::default(),
         };
-        let slots = plan.slots();
-        let post = plan.post_slots();
+        let slots = pass.slots();
+        let post = storage.cap(plan.post_slots());
         use wgpu::TextureFormat::*;
-        for (name, layers, format) in [
-            ("surface", slots, Rgba16Float),
-            ("motion", slots, Rg32Uint),
-            ("material", slots, R32Uint),
-            ("id", slots, Rgba32Uint),
-            ("raw", slots, Rgba16Float),
-            ("guides", plan.guide_slots(accumulate_guides), Rg32Uint),
-        ] {
-            pass.texture(name, layers, size, format);
-        }
+        pass.allocate_history();
         for (name, bytes) in [
             ("meta", u64::from(slots) * 80),
             ("overflow", u64::from(slots) * 4096 * 32),
@@ -142,13 +139,22 @@ impl Passes {
         ];
         if reflection_motion {
             pass.texture("reflected", slots, size, Rgba16Float);
-            pass.texture("endpoints", slots, size, Rgba32Uint);
+            pass.key_texture("endpoints", storage.endpoints);
             pass.buffer(
                 "reflectedTotal",
                 pass.bytes * if pass.diagnostic.is_some() { 3 } else { 1 },
             );
             names.push(reflection_capture_kernel(off_axis));
+            if storage.endpoints > 0 {
+                names.extend([compact_capture(off_axis), "expandEndpoints"]);
+            }
             names.push(reflection_kernel(accumulate_guides, off_axis));
+        }
+        if storage.ids > 0 {
+            names.extend(["idSnapshotCompact", "expandIds"]);
+            if post > 0 {
+                names.push("combineCompact");
+            }
         }
         if sample_tile > 0 {
             let bytes = (u64::from(size[0].div_ceil(sample_tile))
@@ -188,10 +194,8 @@ impl Passes {
             pass.buffer("normalSum", pass.bytes);
         }
         if post > 0 {
+            pass.borrow_window();
             for (name, length) in [
-                ("map", pass.bytes),
-                ("reverse", pass.bytes),
-                ("postSum", pass.bytes),
                 (
                     "postOutput",
                     pass.bytes * if pass.scan.is_some() && sparkle { 2 } else { 1 },
@@ -242,49 +246,7 @@ impl Passes {
                 .collect::<Vec<_>>();
             names.extend(variants);
         }
-        for name in names {
-            let source = sources
-                .temporal
-                .get(name)
-                .or_else(|| windows.get(name))
-                .ok_or_else(|| format!("Missing shared temporal kernel {name}"))?
-                .as_str();
-            let device = &pass.gpu.device;
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(name),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-            // Several shared post kernels keep optional statistics bindings even when
-            // the entry point does not read them. Match the explicit browser layouts.
-            let explicit = post_layout(device, name);
-            let mut constants = Vec::new();
-            if name == reflection_capture_kernel(off_axis) {
-                if planar_reflections {
-                    constants.push(("EXPERIMENTAL_PLANAR_REFLECTIONS", 1.0));
-                }
-                // Diagnostic: fix the sample count of the curved-reflection
-                // alignment cost, for comparisons across sample counts.
-                if let Some(samples) = std::env::var("MUTRACER_ALIGNMENT_SAMPLES")
-                    .ok()
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .filter(|v| *v > 0.)
-                {
-                    constants.push(("EXPERIMENTAL_ALIGNMENT_SAMPLES", samples));
-                }
-            }
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: explicit.as_ref(),
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &constants,
-                    ..Default::default()
-                },
-                cache: None,
-            });
-            pass.pipelines.insert(name.into(), pipeline);
-        }
+        pass.compile(names, sources, windows, off_axis, planar_reflections)?;
         Ok(pass)
     }
     fn allocate_stability(&mut self) {
@@ -294,9 +256,14 @@ impl Passes {
             ("low", Rgba16Float),
             ("keys", Rgba32Uint),
         ] {
-            self.texture(name, self.plan.stability_slots(), self.size, format);
+            self.texture(
+                name,
+                self.storage.cap(self.plan.stability_slots()),
+                self.size,
+                format,
+            );
         }
-        self.buffer("scratch", self.bytes);
+        self.alias("scratch", "map");
         self.resources.insert(
             "linear",
             Resource::Sampler(self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
@@ -373,6 +340,16 @@ impl Passes {
         ))
     }
     fn dispatch(&self, name: &str, params: &[u32], resources: &[&Resource], groups: [u32; 2]) {
+        self.dispatch_layers(name, params, resources, groups, 1);
+    }
+    fn dispatch_layers(
+        &self,
+        name: &str,
+        params: &[u32],
+        resources: &[&Resource],
+        groups: [u32; 2],
+        layers: u32,
+    ) {
         let mut words = [0; 12];
         words[..params.len()].copy_from_slice(params);
         let uniform = self.gpu.uniform(name, &words);
@@ -400,99 +377,12 @@ impl Passes {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
-            pass.dispatch_workgroups(groups[0], groups[1], 1);
+            pass.dispatch_workgroups(groups[0], groups[1], layers);
         }
         self.gpu.queue.submit([encoder.finish()]);
     }
     pub fn image_pass(&self, name: &str, params: &[u32], resources: &[&Resource]) {
         self.dispatch(name, params, resources, self.size.map(|v| v.div_ceil(8)));
-    }
-    pub fn capture(
-        &self,
-        i: u32,
-        guides: &[Resource; 9],
-        meta: &[f32; 20],
-        revisions: &[[u32; 2]],
-        raw: bool,
-    ) {
-        let [w, h] = self.size;
-        let s = i % self.plan.slots();
-        let g = self.guide_slot(i);
-        let [
-            depth,
-            normal,
-            rough,
-            albedo,
-            color,
-            motion,
-            id,
-            guide_normal,
-            _,
-        ] = guides;
-        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
-        encoder.clear_buffer(
-            self["overflow"].buffer(),
-            u64::from(s) * 131072,
-            Some(131072),
-        );
-        self.gpu.stage_copy(
-            &mut encoder,
-            self["meta"].buffer(),
-            u64::from(s) * 80,
-            bytemuck::cast_slice(meta),
-        );
-        self.gpu.queue.submit([encoder.finish()]);
-        self.image_pass(
-            "capture",
-            &[w, h, s, raw.into(), self.reflection_motion.into()],
-            &[
-                depth,
-                normal,
-                rough,
-                albedo,
-                color,
-                motion,
-                &self["surface"],
-                &self["raw"],
-                &self["motion"],
-                &self["overflow"],
-                &self["material"],
-            ],
-        );
-        self.image_pass(
-            "idSnapshot",
-            &[w, h, s, 0, 0, 0, 0, revisions.len() as u32],
-            &[id, &self.table("revision", revisions), &self["id"], motion],
-        );
-        self.image_pass(
-            "guideSnapshot",
-            &[w, h, g],
-            &[albedo, guide_normal, &self["guides"]],
-        );
-    }
-    pub fn capture_reflections(
-        &self,
-        index: u32,
-        samples: u32,
-        radiance: wgpu::Buffer,
-        records: wgpu::Buffer,
-        albedo: &Resource,
-        hdr: &Resource,
-    ) {
-        let [w, h] = self.size;
-        self.image_pass(
-            reflection_capture_kernel(self.off_axis),
-            &[w, h, index % self.plan.slots(), samples],
-            &[
-                &Resource::Buffer(radiance),
-                albedo,
-                &Resource::Buffer(records),
-                hdr,
-                &self["reflected"],
-                &self["endpoints"],
-                &self["meta"],
-            ],
-        );
     }
     fn scan_frame(&self, frame: u32) -> Option<&std::path::Path> {
         let path = self.scan.as_deref()?;
@@ -555,10 +445,13 @@ impl Passes {
         ))
     }
     fn guide_slot(&self, index: u32) -> u32 {
-        index % self.plan.guide_slots(self.accumulate_guides)
+        index
+            % self
+                .storage
+                .cap(self.plan.guide_slots(self.accumulate_guides))
     }
     pub fn store_sample_tiles(&self, index: u32, base: u32, tiles: &[u32]) {
-        let offset = u64::from(index % self.plan.slots()) * (tiles.len() as u64 + 1) * 4;
+        let offset = u64::from(index % self.slots()) * (tiles.len() as u64 + 1) * 4;
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let dst = self["sampleTiles"].buffer();
         self.gpu
@@ -597,6 +490,7 @@ impl Passes {
             | u32::from(self.diagnostic.is_some()) << 5
             | u32::from(!revisions) << 7
             | ((reuse * f64::from(self.reuse[0])).round() as u32) << self.reuse[1];
+        let material = self.material_view(i);
         let mut bindings = Vec::with_capacity(16);
         bindings.extend([
             &self["surface"],
@@ -608,7 +502,7 @@ impl Passes {
             &self["overflow"],
             &self["rejects"],
             &self["motion"],
-            &self["material"],
+            &material,
         ]);
         if self.accumulate_guides {
             bindings.extend([&self["guides"], &self["albedoSum"], &self["normalSum"]]);
@@ -649,8 +543,8 @@ impl Passes {
             &[
                 w,
                 h,
-                i % p.slots(),
-                j % p.slots(),
+                i % self.slots(),
+                j % self.slots(),
                 j.wrapping_sub(i),
                 1,
                 stage,
@@ -688,15 +582,18 @@ impl Passes {
             );
         }
     }
+    fn linear_groups(count: u32) -> [u32; 2] {
+        let groups = count.div_ceil(64).max(1);
+        [groups.min(65535), groups.div_ceil(65535)]
+    }
     pub fn camera_cut(&self, i: u32, positions: &Resource) -> Result<bool> {
         let [w, h] = self.size;
-        let groups = (w * h).div_ceil(64);
-        self.clear("coverage", 0, u64::from(groups) * 4);
+        self.clear("coverage", 0, self["coverage"].buffer().size());
         self.dispatch(
             "coverage",
             &[],
             &[positions, &self["coverage"]],
-            [groups, 1],
+            Self::linear_groups(w * h),
         );
         let surfaces: u32 = self.read::<u32>(&self["coverage"])?.into_iter().sum();
         if surfaces == 0 {
@@ -708,7 +605,7 @@ impl Passes {
     }
     fn post_params(&self, i: u32, j: u32, stage: u32, axis: u32) -> [u32; 8] {
         let [w, h] = self.size;
-        let n = self.plan.post_slots();
+        let n = self.storage.cap(self.plan.post_slots());
         [w, h, i % n, j % n, j.wrapping_sub(i), stage, axis, n]
     }
     pub fn store_post_input(&self, i: u32, image: &Resource, input: super::PostInput) {
@@ -737,7 +634,7 @@ impl Passes {
     }
     fn map_match(&self, i: u32, j: u32, map: &str, flow: [&str; 4]) {
         let [w, h] = self.size;
-        let n = self.plan.slots();
+        let n = self.slots();
         self.image_pass(
             "reproject",
             &[w, h, i % n, j % n, j.wrapping_sub(i), 4, 0, n],
@@ -772,7 +669,7 @@ impl Passes {
         frame: u32,
     ) -> Result<()> {
         let [w, h] = self.size;
-        let n = self.plan.post_slots();
+        let n = self.storage.cap(self.plan.post_slots());
         let stride = self.material_capacity + 1;
         let mut changes = vec![0; n as usize * stride as usize];
         for slot in changes.chunks_exact_mut(stride as usize) {
@@ -797,10 +694,14 @@ impl Passes {
             }
             self.map_match(i, j, "map", FORWARD);
             self.map_match(j, i, "reverse", BACKWARD);
-            let mut params = self.post_params(i, j, confidence.to_bits(), i % self.plan.slots());
+            let mut params = self.post_params(i, j, confidence.to_bits(), i % self.slots());
             params[7] = stride;
             self.image_pass(
-                "combine",
+                if self.storage.ids > 0 {
+                    "combineCompact"
+                } else {
+                    "combine"
+                },
                 &params,
                 &[
                     &self["display"],
@@ -824,7 +725,7 @@ impl Passes {
                 } else {
                     "sparkle"
                 },
-                &[w, h, i % n, n, past, future, stride, i % self.plan.slots()],
+                &[w, h, i % n, n, past, future, stride, i % self.slots()],
                 &[
                     &self["surface"],
                     &self["id"],
@@ -896,52 +797,4 @@ fn scan_kernel(name: &str) -> Option<&'static str> {
         "sparkle" => "sparkleScan",
         _ => return None,
     })
-}
-
-fn post_layout(device: &wgpu::Device, name: &str) -> Option<wgpu::PipelineLayout> {
-    use wgpu::BufferBindingType::{Storage, Uniform};
-    let buffer = |ty| wgpu::BindingType::Buffer {
-        ty,
-        has_dynamic_offset: false,
-        min_binding_size: None,
-    };
-    let tex = |sample_type| wgpu::BindingType::Texture {
-        sample_type,
-        view_dimension: wgpu::TextureViewDimension::D2Array,
-        multisampled: false,
-    };
-    let uniform = buffer(Uniform);
-    let read = buffer(Storage { read_only: true });
-    let write = buffer(Storage { read_only: false });
-    let float = tex(wgpu::TextureSampleType::Float { filterable: false });
-    let ids = tex(wgpu::TextureSampleType::Uint);
-    let types = match name {
-        "reproject" => vec![uniform, float, ids, read, write, write, ids],
-        "match" => vec![uniform, float, read, read, write],
-        "combine" => vec![
-            uniform, float, float, read, read, read, write, write, read, ids, read,
-        ],
-        _ => return None,
-    };
-    let entries = types
-        .into_iter()
-        .enumerate()
-        .map(|(i, ty)| wgpu::BindGroupLayoutEntry {
-            binding: i as u32,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty,
-            count: None,
-        })
-        .collect::<Vec<_>>();
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some(name),
-        entries: &entries,
-    });
-    Some(
-        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some(name),
-            bind_group_layouts: &[Some(&layout)],
-            ..Default::default()
-        }),
-    )
 }

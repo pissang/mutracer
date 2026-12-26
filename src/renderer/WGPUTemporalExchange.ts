@@ -26,7 +26,7 @@ export async function createTemporalExchange(history: History, params: GPUBuffer
     ...exchangeRounds.map((_, round) => pipeline(device, 'OIDN input exchange ' + round, exchangePairsWGSL(round)))
   ]);
   const view = (texture: GPUTexture) => texture.createView({dimension: '2d-array'});
-  const ids = view(history.id), motion = view(history.motion), material = view(history.material), guides = view(history.guides);
+  const motion = view(history.motion), guides = view(history.guides);
 
   // Reuse the idle window uniform, normalized window output and empty spatial
   // output. The last round lands in the same color buffer used for composition.
@@ -34,6 +34,9 @@ export async function createTemporalExchange(history: History, params: GPUBuffer
     albedo: GPUBuffer, normal: GPUBuffer) => {
     device.queue.writeBuffer(params, 0, new Int32Array([width, height, history.slot(frame), history.guideSlot(frame),
       compressionLookback(frame, neighbors), history.capacity]));
+    const ids = view(history.id);
+    const material = history.material.createView({dimension: '2d-array', arrayLayerCount: 1,
+      baseArrayLayer: frame % history.material.depthOrArrayLayers});
     const encoder = device.createCommandEncoder({label: 'Temporal OIDN input exchange'});
     const pass = encoder.beginComputePass();
     function dispatch(pipe: GPUComputePipeline, ...resources: (GPUBuffer | GPUTextureView | undefined)[]) {

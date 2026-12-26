@@ -81,9 +81,13 @@ export class PresentationPacker {
     });
   }
 
-  /** A finished frame source that packs again from its accumulated HDR and a copy of its guide layer. */
+  /** A finished frame source that packs again from its accumulated HDR and a borrowed or copied guide layer. */
   repackedSource(accumulated: GPUBuffer, guides: GPUTexture, guideSlot: number, samples: number,
-    settings: Required<DisplayFields>): TemporalFrameSource {
+    settings: Required<DisplayFields>, borrow = false): TemporalFrameSource {
+    // A sequence releases its result before the next push/flush can reuse
+    // this layer. Queued results and adaptive lookahead outlive that point.
+    if (borrow) return {samples, settings, bytes: 0,
+      inputs: () => this.pack(accumulated, guides, guideSlot, samples), release() {}};
     const {device} = this;
     const guide = device.createTexture({label: 'Temporal finished guide', size: [this.width, this.height, 1], format: temporalGuideFormat,
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});

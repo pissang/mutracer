@@ -1,3 +1,4 @@
+import {readEndpointWGSL} from './temporalIdentity.js';
 import {captureF2} from './temporalF2.js';
 import {temporalIdWGSL, temporalMaterialRevisionWGSL, temporalRevisionMask} from './temporalKernels.js';
 import {reflectionMetadataWGSL} from './temporalReflectionShader.js';
@@ -12,11 +13,11 @@ const reflectionMotionWGSL = /* wgsl */ `
 @group(0) @binding(9) var endpoints: texture_2d_array<u32>;
 struct Camera { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(10) var<storage,read> cameras: array<Camera>;
-${reflectionMetadataWGSL}
+${reflectionMetadataWGSL}${readEndpointWGSL}
 // Store one-frame slip in lobe widths alongside the 16-bit revision.
 // A missing backward vector (including the first frame) supplies no evidence.
 fn reflectionSlip(at: vec2i) -> u32 {
-  let record = textureLoad(endpoints,at,i32(p.frame),0);
+  let record = readEndpoint(endpoints,at,p.frame,arrayLength(&cameras));
   let motion = textureLoad(motions,at,i32(p.frame),0);
   let optical = unpack2x16float(record.z);
   if (distanceCode(record) == 0u || (motion.y & 3u) != 3u || any(abs(optical) >= vec2f(p.size))) { return 0u; }

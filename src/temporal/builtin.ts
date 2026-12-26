@@ -1,3 +1,4 @@
+import {compactKeys} from '../renderer/temporalIdentity.js';
 import Engine from '../Engine.js';
 import {FrameHistory, frameInfoSlots} from './frameHistory.js';
 import Render from '../Render.js';
@@ -17,11 +18,11 @@ import {TemporalReplay} from './replay.js';
 import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporalFrame, type TemporalFrameMetadata} from './invalidation.js';
 import {normalizeTemporalOptions, resolveReflectionMotion, type NormalizedTemporalOptions, type TemporalWindowOverrides, type BuiltinTemporalDenoiserOptions} from './options.js';
 import {autoReflectionMotion} from './reflectionAuto.js';
-import {isOutOfMemory, nextTemporalMemoryPlan, planTemporalMemory, repacksPresentationInputs, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './memoryPlan.js';
+import {isOutOfMemory, nextTemporalMemoryPlan, planTemporalMemory, postHistorySlots, type TemporalMemoryOptions, repacksPresentationInputs, temporalGuideSlots, temporalHistorySlots, temporalMaterialSlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './memoryPlan.js';
 import {TemporalFrame as OfflineTemporalFrame} from './frame.js';
 
 const CAPTURE_AOVS = ['centerDepth', 'centerNormal', 'roughness', 'motion', 'id'] as const;
-import {motionCoverageWGSL} from '../renderer/temporalComposeShader.js';
+import {motionCoverageBytes, motionCoverageGrid, motionCoverageWGSL} from '../renderer/temporalComposeShader.js';
 import {copyBuffer, PresentationPacker, retainedSource, type PresentationInputs} from './presentation.js';
 
 export interface TemporalPlan extends TemporalMemoryPlan {
@@ -41,7 +42,8 @@ export class BuiltinTemporalDenoiser {
   private options: NormalizedTemporalOptions;
   private readonly requested: BuiltinTemporalDenoiserOptions;
   private windows?: TemporalWindowOverrides;
-  private activeOptions: NormalizedTemporalOptions;
+  private activeOptions: TemporalMemoryOptions;
+  private sequence?: {frameCount?: number};
   /** Offline effective allocation after budgeting; undefined until the first push. */
   get plan(): TemporalPlan | undefined { return this._plan; }
   private _plan?: TemporalPlan;
@@ -165,6 +167,7 @@ export class BuiltinTemporalDenoiser {
     this.replay.checkSize(render.width, render.height, this.frames > 0);
     const metadata = render._temporalMetadata;
     if (!metadata.camera || !metadata.samples) throw new Error('Temporal push requires a completed converge call.');
+    if (this.frames >= (this.sequence?.frameCount ?? Infinity)) throw new RangeError('Temporal sequence exceeds frameCount.');
     const needsTiles = this.sampleTileSize !== undefined;
     if (needsTiles !== !!metadata.sampleTiles) throw new Error('The render and temporal window must use the same offline sampling mode.');
     // Capture includes the spatial context discarded by presentation.
@@ -293,7 +296,12 @@ export class BuiltinTemporalDenoiser {
   reset() { this.assertAlive(); if (this.operation?.running) throw new Error('A temporal operation is already active.'); this.epoch++; }
 
   /** Starts an independent animation with indices relative to its first frame. */
-  beginSequence() { this.assertAlive(); this.discard(); this.pushIndex = 0; }
+  beginSequence(frameCount?: number) {
+    this.assertAlive();
+    this.discard();
+    this.sequence = {frameCount};
+    this.pushIndex = 0;
+  }
 
   /** Releases unconsumed outputs and history after a completed or cancelled sequence. */
   discard() {
@@ -357,7 +365,7 @@ export class BuiltinTemporalDenoiser {
       const nextCapacity=Math.max(1,materialCount);
       if(nextCapacity>this.revisionMaterialCapacity){
         const delta=nextCapacity-this.revisionMaterialCapacity;
-        const postSlots=this.activeOptions.postRadius*2+1;
+        const postSlots = postHistorySlots(this.activeOptions);
         const extra=delta*8+(this.activeOptions.postRadius>0?delta*postSlots*4:0);
         if(this.options.memoryBudget!==undefined && (this._plan?.bytes??0)+extra>this.options.memoryBudget){
           throw new RangeError(`Temporal memory budget cannot fit material revision entries (${(this._plan?.bytes??0)+extra} bytes).`);
@@ -365,6 +373,11 @@ export class BuiltinTemporalDenoiser {
         this._plan=Object.freeze({...this._plan!,bytes:this._plan!.bytes+extra});
         this.revisionMaterialCapacity=nextCapacity;
         await this.post?.ensureMaterialCapacity(materialCount);
+      }
+      if (this.sequence) {
+        const layout = compactKeys(this.engine._temporalScene!, this.history.capacity, this.history.device.limits.maxTextureArrayLayers);
+        const growth = await this.history.ensureKeys(layout, (this.options.memoryBudget ?? Infinity) - this._plan!.bytes);
+        if (growth) this._plan = Object.freeze({...this._plan!, bytes: this._plan!.bytes + growth});
       }
       if (endpointEligibility && !this.history.reflections?.eligibility) {
         const extra = this.history.endpointEligibilityBytes;
@@ -384,7 +397,9 @@ export class BuiltinTemporalDenoiser {
     this.checkDevice();
     this.deviceGeneration ??= this.engine._deviceGeneration;
     this.deviceSignal ??= this.engine._denoiseDeviceSignal;
-    const options = {...this.options, _meshCount: meshCount};
+    const slots = Math.min(this.sequence?.frameCount ?? Infinity, temporalHistorySlots(this.options));
+    const options = {...this.options, _meshCount: meshCount, _sequence: this.sequence && {...this.sequence,
+      compact: compactKeys(this.engine._temporalScene!, slots, device.limits.maxTextureArrayLayers)}};
     this.meshCapacity = Math.max(1, meshCount);
     let candidate = planTemporalMemory(width, height, options, device.limits, materialCount, samples);
     let retried = false;
@@ -425,16 +440,18 @@ export class BuiltinTemporalDenoiser {
     const accumulateGuides = usesTemporalGuideWindow(this.activeOptions);
     const offAxis = !!this.attached?._temporalMetadata.projection;
     this.history = await TemporalHistoryGPU.create(device, width, height, temporalHistorySlots(this.activeOptions),
-      temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflectionMotion, offAxis, endpointEligibility);
+      temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflectionMotion, offAxis, endpointEligibility,
+      this.activeOptions._sequence?.compact, temporalMaterialSlots(this.activeOptions));
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
       accumulateGuides, this.sampleTileSize, offAxis, !!this.activeOptions.stabilizationRadius);
     if (this.activeOptions.postRadius > 0) {
-      const postSlots = this.activeOptions.postRadius * 2 + 1;
+      const postSlots = postHistorySlots(this.activeOptions);
       const radius = this.activeOptions.stabilizationRadius;
-      this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount, !!radius);
+      this.post = await TemporalPostGPU.create(this.history, postSlots, materialCount, !!radius,
+        this.sequence && this.window.postScratch());
       if (radius) this.stability = await TemporalStabilityGPU.create(this.history, radius,
-        this.activeOptions.highFrequencyRetention, this.post.stabilityScratch());
+        this.activeOptions.highFrequencyRetention, this.post.stabilityScratch(), this.sequence);
       if (this.activeOptions.stabilizeSparkle) this.sparkle = await createSparklePost(device, reflectionMotion);
     }
     if (this.activeOptions.spatial?.type === 'oidn') {
@@ -446,15 +463,15 @@ export class BuiltinTemporalDenoiser {
     this.packer = await PresentationPacker.create(device, width, height, accumulateGuides);
     const motionModule = device.createShaderModule({label: 'Temporal motion coverage', code: motionCoverageWGSL});
     this.motionCoveragePipeline = await device.createComputePipelineAsync({layout: 'auto', compute: {module: motionModule, entryPoint: 'main'}});
-    this.motionCoverageCounts = device.createBuffer({label: 'Temporal motion coverage counts', size: Math.ceil(width * height / 64) * 4,
+    this.motionCoverageCounts = device.createBuffer({label: 'Temporal motion coverage counts', size: motionCoverageBytes(width * height),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
   }
 
-  private async spatialOIDN(oidn: BufferFilter, frame: number, neighbors: readonly number[], output: GPUBuffer) {
+  private async spatialOIDN(oidn: BufferFilter, frame: number, neighbors: readonly number[], output: GPUBuffer, buffers: PresentationInputs) {
     const device = this.engine.device!, bytes = this.history!.bytes, settings = this.activeOptions.spatial;
     const sceneLinear = settings?.type === 'oidn' && settings.hdr !== false;
     const size = {width: this.history!.width, height: this.history!.height};
-    const buffers = this.presentationInputs.get(frame)!, info = this.info.get(frame);
+    const info = this.info.get(frame);
     if (info.auto && !sceneLinear) await this.info.meter(frame, device, this.accumulated.get(frame)!, size);
     const input = this.engine.display._withSettings(info.settings, () =>
       this.replay.target._composeExternalDenoiseInput({...size, samples: info.samples, ...buffers}, sceneLinear));
@@ -471,36 +488,42 @@ export class BuiltinTemporalDenoiser {
     }
   }
 
-  private async spatial(frame: number, accumulated: GPUBuffer, neighbors: readonly number[]) {
-    const device = this.engine.device!, bytes = this.history!.bytes;
-    const output = device.createBuffer({label: 'Temporal spatial output', size: bytes,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
-    if (this.oidn) {
-      try {
-        await this.spatialOIDN(this.oidn, frame, neighbors, output);
-      } catch (error) {
-        output.destroy();
-        throw error;
-      }
-    }
-    else if (this.activeOptions.spatial?.type === 'custom') {
-      const history = this.history!, aovs = this.customAovs.get(frame);
+  private async spatial(frame: number, accumulated: GPUBuffer, neighbors: readonly number[], inputs: PresentationInputs,
+    output: GPUBuffer) {
+    if (this.oidn) return this.spatialOIDN(this.oidn, frame, neighbors, output, inputs);
+    const device = this.engine.device!, history = this.history!;
+    if (this.activeOptions.spatial?.type === 'custom') {
+      const aovs = this.customAovs.get(frame);
       try {
         await runTemporalCustomDenoise(this.engine, this.activeOptions.spatial.denoiser, {
           device, width: history.width, height: history.height, color: accumulated,
           ...history.getCustomGuides(frame), output, aovs
         }, this.lifetime.signal);
         history.restoreCustomCoverage(accumulated, output);
-      } catch (error) {
-        output.destroy();
-        throw error;
       } finally {
         if (aovs) { for (const buffer of Object.values(aovs)) buffer?.destroy(); this.customAovs.delete(frame); }
       }
     } else {
-      const encoder = device.createCommandEncoder(); encoder.copyBufferToBuffer(accumulated, 0, output, 0, bytes); device.queue.submit([encoder.finish()]);
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(accumulated, 0, output, 0, history.bytes);
+      device.queue.submit([encoder.finish()]);
     }
-    return output;
+  }
+
+  private async storeSpatial(frame: number, accumulated: GPUBuffer, neighbors: readonly number[], inputs: PresentationInputs) {
+    // The previous post result was copied or stored in the stability ring.
+    // Snapshot this input before reconstruct() overwrites the output again.
+    if (this.post) {
+      const output = this.post.output;
+      await this.spatial(frame, accumulated, neighbors, inputs, output);
+      if (this.stabilizeHDR) await this.post.setInput(frame, output, 'scene', inputs.albedo, this.info.get(frame).samples);
+      else await this.post.setInput(frame, output, this.oidn ? 'display' : 'scene');
+    } else {
+      const output = this.engine.device!.createBuffer({label: 'Temporal spatial output', size: this.history!.bytes,
+        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST});
+      this.spatialOutputs.set(frame, output);
+      await this.spatial(frame, accumulated, neighbors, inputs, output);
+    }
   }
 
   private async cameraCutCoverage(frame: number, position: GPUBuffer) {
@@ -514,7 +537,7 @@ export class BuiltinTemporalDenoiser {
       const encoder = device.createCommandEncoder({label: 'Temporal motion coverage reduction'});
       encoder.clearBuffer(counts); const pass = encoder.beginComputePass();
       pass.setPipeline(this.motionCoveragePipeline!); pass.setBindGroup(0, group);
-      pass.dispatchWorkgroups(Math.ceil(position.size / 16 / 64)); pass.end();
+      pass.dispatchWorkgroups(...motionCoverageGrid(counts.size, device.limits.maxComputeWorkgroupsPerDimension)); pass.end();
       encoder.copyBufferToBuffer(counts, 0, readback, 0, counts.size); device.queue.submit([encoder.finish()]);
       await readback.mapAsync(GPUMapMode.READ);
       const partial = new Uint32Array(readback.getMappedRange().slice(0));
@@ -534,8 +557,13 @@ export class BuiltinTemporalDenoiser {
     const history = this.history!, window = this.window!, packer = this.packer!;
     const guideSlot = history.guideSlot(frame);
     const extra = window.guides ? [window.guides.albedo, window.guides.normal] : [];
-    const buffers = packer.pack(accumulated, history.guides, guideSlot, this.info.get(frame).samples, extra, packer.create('Temporal presentation'));
-    this.presentationInputs.set(frame, buffers);
+    const shared = repacksPresentationInputs(this.activeOptions);
+    const buffers = packer.pack(accumulated, history.guides, guideSlot, this.info.get(frame).samples, extra,
+      shared ? undefined : packer.create('Temporal presentation'));
+    // Shared inputs belong to the packer. Never put them in the per-frame
+    // ownership map, including on a failed or cancelled spatial pass.
+    if (!shared) this.presentationInputs.set(frame, buffers);
+    return buffers;
   }
 
   private async process(flush: boolean) {
@@ -551,17 +579,8 @@ export class BuiltinTemporalDenoiser {
         this.stability ? (a, b) => this.stability!.lights.weight(a, b) : undefined, !!this.oidn);
       const device = this.engine.device!;
       this.accumulated.set(i, copyBuffer(device, output, this.history.bytes, 'Temporal accumulated history'));
-      this.packExternal(i, output);
-      const denoised = await this.spatial(i, output, neighbors);
-      if (!this.post) this.spatialOutputs.set(i, denoised);
-      else {
-        try {
-          if (this.stabilizeHDR) {
-            await this.post.setInput(i, denoised, 'scene', this.presentationInputs.get(i)!.albedo, this.info.get(i).samples);
-          } else await this.post.setInput(i, denoised, this.oidn ? 'display' : 'scene');
-        } finally { denoised.destroy(); }
-      }
-      if (repacksPresentationInputs(this.activeOptions)) { for (const buffer of Object.values(this.presentationInputs.get(i)!)) buffer.destroy(); this.presentationInputs.delete(i); }
+      const inputs = this.packExternal(i, output);
+      await this.storeSpatial(i, output, neighbors, inputs);
       await this.publishReady(this.nextWindow - 1 - this.activeOptions.postRadius);
     }
     if (flush) await this.publishReady(this.nextWindow - 1, true);
@@ -598,7 +617,8 @@ export class BuiltinTemporalDenoiser {
       this.spatialOutputs.delete(i);
       const packed = this.presentationInputs.get(i), {samples, settings, index, flatBackground} = this.info.get(i);
       const source = packed ? retainedSource(packed, samples, settings)
-        : this.packer!.repackedSource(this.accumulated.get(i)!, this.history!.guides, this.history!.guideSlot(i), samples, settings);
+        : this.packer!.repackedSource(this.accumulated.get(i)!, this.history!.guides, this.history!.guideSlot(i), samples, settings,
+          !!this.sequence && !this.stability?.adaptive);
       if (this.info.get(i).auto && (this.stabilizeHDR || !this.oidn)) await this.info.meter(i, device, denoised, this.history!);
       if (this.stabilizeHDR) this.packer!.composeStabilized(this.replay.target, source, denoised, !!flatBackground);
       const frame = new OfflineTemporalFrame(device, this.replay.target, index, this.history!.width, this.history!.height, {
@@ -623,6 +643,7 @@ export class BuiltinTemporalDenoiser {
   }
 
   private resetShot() {
+    this.sequence = undefined;
     this.pendingAdaptive?._release(); this.pendingAdaptive = undefined;
     this.previousFrame = undefined;
     this.frames = this.nextWindow = this.nextPost = this.nextOutput = this.epoch = 0;

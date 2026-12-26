@@ -1,3 +1,4 @@
+import {readKeyWGSL} from './temporalIdentity.js';
 import {hdrForwardWGSL} from 'oidn-webgpu/lib/hdrTransfer.js';
 import {temporalFlagsWGSL, temporalMaterialWGSL} from './temporalKernels.js';
 
@@ -15,7 +16,8 @@ struct Params { size: vec2i, slot: i32, guide: i32, past: i32, capacity: i32 }
 
 fn inside(x: vec2i) -> bool { return all(x >= vec2i(0)) && all(x < p.size); }
 fn ix(x: vec2i) -> i32 { return x.y * p.size.x + x.x; }
-fn key(x: vec2i) -> vec3u { return textureLoad(ids, x, p.slot, 0).xyz; }
+${readKeyWGSL}
+fn key(x: vec2i) -> vec3u { return readKey(ids, x, u32(p.slot), u32(p.capacity)).xyz; }
 fn max3(v: vec3f) -> f32 { return max(v.x, max(v.y, v.z)); }
 fn face(x: vec2i, y: vec2i) -> bool {
   return all(key(x) == key(y)) && max3(abs(normal[ix(x)].rgb - normal[ix(y)].rgb)) < .06;
@@ -104,7 +106,7 @@ fn support(x: vec2i) -> f32 {
     if (!usable(textureLoad(motion,x,k,0).y)) { break; }
     for (var d = 0; d < 5; d++) {
       let z = x + array<vec2i,5>(vec2i(0),vec2i(-3,0),vec2i(3,0),vec2i(0,-3),vec2i(0,3))[d];
-      if (any(textureLoad(ids,z,k,0).xyz != identity)) { return now; }
+      if (any(readKey(ids,z,u32(k),u32(p.capacity)).xyz != identity)) { return now; }
     }
     let prior = rate(x,k);
     if (prior > 0.) { return prior * weight; }
@@ -114,13 +116,13 @@ fn support(x: vec2i) -> f32 {
 fn compressedSurface(x: vec2i) -> bool {
   let weight = support(x);
   if (weight <= 0.) { return false; }
-  let mat = unpackSurfaceMaterial(textureLoad(material,x,p.slot,0).x);
+  let mat = unpackSurfaceMaterial(textureLoad(material,x,0,0).x);
   return weight > .25 || mat.x < .5;
 }
 fn flat(x: vec2i) -> bool {
   let i = ix(x);
   let b = base[i];
-  let mat = unpackSurfaceMaterial(textureLoad(material,x,p.slot,0).x);
+  let mat = unpackSurfaceMaterial(textureLoad(material,x,0,0).x);
   if (!valid(x) || mat.x < .5 || mat.y > METALLIC_THRESHOLD || b.y < .02 || abs(b.w-b.y) > .095 ||
       abs(b.x-b.y) > .016 || b.z-b.y*b.y > .0036) { return false; }
   for (var k = 0; k < 12; k++) {
@@ -139,7 +141,7 @@ fn confidence(x: vec2i, clustered: bool) -> f32 {
   let b = base[i];
   let sigma = sd(b);
   if (!valid(x) || sigma < .018 || sigma > .115) { return 0.; }
-  let mat = unpackSurfaceMaterial(textureLoad(material,x,p.slot,0).x);
+  let mat = unpackSurfaceMaterial(textureLoad(material,x,0,0).x);
   if (mat.y > METALLIC_THRESHOLD || mat.x < .245) { return 0.; }
   var grad = 0.;
   var grain = 0.;

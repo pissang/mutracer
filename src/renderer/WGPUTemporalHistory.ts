@@ -1,9 +1,10 @@
+import {endpointPlanes, expandKeysWGSL, idPlanes, type KeyLayout} from './temporalIdentity.js';
 import {createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from './temporalReflectionLayout.js';
 import type {TemporalCaptureInput} from './accumulationTarget.js';
 import {captureWGSL} from './temporalCaptureShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
-import {guideSnapshot, idSnapshot, temporalGuideFormat, temporalMaterialBytes, temporalMotionFormat, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
+import {guideSnapshot, createIdSnapshot, temporalGuideFormat, temporalMaterialBytes, temporalMotionFormat, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
 
 interface CaptureMetadata {
   viewProjection: ArrayLike<number>;
@@ -38,9 +39,10 @@ export class TemporalHistoryGPU {
   private customCoverage?: GPUComputePipeline;
 
   static async create(device: GPUDevice, width: number, height: number, capacity: number,
-    guideCapacity: number, custom: boolean, reflections = false, offAxis = false, endpointEligibility = false) {
+    guideCapacity: number, custom: boolean, reflections = false, offAxis = false, endpointEligibility = false,
+    compact: KeyLayout = {ids: false, endpoints: false}, materialCapacity = capacity) {
     const history = new TemporalHistoryGPU(device, width, height, capacity, guideCapacity, offAxis);
-    try { await history.init(custom, reflections, endpointEligibility); return history; }
+    try { await history.init(custom, reflections, endpointEligibility, compact, materialCapacity); return history; }
     catch (error) { history.dispose(); throw error; }
   }
 
@@ -69,12 +71,12 @@ export class TemporalHistoryGPU {
     return this.device.createComputePipelineAsync({label, layout: 'auto', compute: {module, entryPoint: 'main'}});
   }
 
-  private async init(custom: boolean, reflections: boolean, endpointEligibility: boolean) {
+  private async init(custom: boolean, reflections: boolean, endpointEligibility: boolean, compact: KeyLayout, materialCapacity: number) {
     const d = this.device;
     this.surface = this.texture('Temporal surface history', this.capacity);
     this.motion = this.texture('Temporal motion and surface flags', this.capacity, temporalMotionFormat);
-    this.material = this.texture('Temporal surface materials', this.capacity, temporalMaterialFormat);
-    this.id = this.texture('Temporal IDs and material revisions', this.capacity, 'rgba32uint');
+    this.material = this.texture('Temporal surface materials', materialCapacity, temporalMaterialFormat);
+    this.id = this.keyTexture('Temporal IDs and material revisions', compact.ids, idPlanes);
     this.raw = this.texture('Temporal HDR history', this.capacity);
     this.guides = this.texture('Temporal spatial guides', this.guideCapacity, temporalGuideFormat);
     this.meta = this.buffer('Temporal cameras', this.capacity * 80);
@@ -98,16 +100,67 @@ export class TemporalHistoryGPU {
     }
     this.capturePipeline = await this.createPipeline('Temporal history capture', captureWGSL);
     this.guidePipeline = await this.createPipeline('Temporal guide capture', guideSnapshot);
-    this.idPipeline = await this.createPipeline('Temporal ID capture', idSnapshot);
+    this.idPipeline = await this.createPipeline('Temporal ID capture', createIdSnapshot(compact.ids));
     if (reflections) {
       this.reflections = {
         radiance: this.texture('Temporal reflected radiance', this.capacity),
-        endpoint: this.texture('Temporal reflection endpoints and motion', this.capacity, 'rgba32uint')
+        endpoint: this.keyTexture('Temporal reflection endpoints and motion', compact.endpoints, endpointPlanes)
       };
-      this.reflectionPipeline = await this.createPipeline('Temporal reflection capture',
-        createCaptureReflectionsWGSL(false, this.offAxis, false, true));
+      this.reflectionPipeline = await this.reflectionCapture(compact.endpoints);
       if (endpointEligibility) await this.enableEndpointEligibility();
     }
+  }
+
+  private keyTexture(label: string, compact: boolean, planes: number) {
+    return this.texture(label, this.capacity * (compact ? planes : 1), compact ? 'r32uint' : 'rgba32uint');
+  }
+
+  private reflectionCapture(compact: boolean, eligible = false) {
+    return this.createPipeline('Temporal reflection capture' + (eligible ? ' with endpoint eligibility' : ''),
+      createCaptureReflectionsWGSL(false, this.offAxis, eligible, true, compact));
+  }
+
+  // Scene edits can outgrow either key independently. Expand all live slots
+  // before the next capture, including frames still waiting across a cut.
+  async ensureKeys(layout: KeyLayout, budgetLeft: number) {
+    let growth = 0;
+    const expand = async (src: GPUTexture, endpoint: boolean) => {
+      const size = this.bytes * this.capacity;
+      if (growth + size > budgetLeft) throw new RangeError('Temporal memory budget cannot fit full-width ID migration.');
+      const pipeline = await this.createPipeline('Expand temporal keys', expandKeysWGSL(endpoint));
+      const d = this.device;
+      d.pushErrorScope('out-of-memory');
+      let dst: GPUTexture;
+      try { dst = this.texture(src.label, this.capacity, 'rgba32uint'); }
+      finally {
+        const error = await d.popErrorScope();
+        if (error) throw error;
+      }
+      const group = d.createBindGroup({layout: pipeline.getBindGroupLayout(0),
+        entries: [src, dst].map((tex, binding) => ({binding, resource: tex.createView({dimension: '2d-array'})}))});
+      const encoder = d.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, group);
+      pass.dispatchWorkgroups(Math.ceil(this.width / 8), Math.ceil(this.height / 8), this.frames.size);
+      pass.end();
+      d.queue.submit([encoder.finish()]);
+      await d.queue.onSubmittedWorkDone();
+      growth += size - this.resources.get(src)!;
+      this.resources.delete(src);
+      src.destroy();
+      return dst;
+    };
+    if (!layout.ids && this.id.format === 'r32uint') {
+      this.idPipeline = await this.createPipeline('Temporal ID capture', createIdSnapshot(false));
+      this.id = await expand(this.id, false);
+    }
+    if (!layout.endpoints && this.reflections?.endpoint.format === 'r32uint') {
+      this.reflectionPipeline = await this.reflectionCapture(false);
+      if (this.reflections.eligibility) this.eligibleReflectionPipeline = await this.reflectionCapture(false, true);
+      this.reflections.endpoint = await expand(this.reflections.endpoint, true);
+    }
+    return growth;
   }
 
   get endpointEligibilityBytes() { return reflectionEndpointSlotBytes(this.width * this.height) * this.capacity; }
@@ -115,8 +168,7 @@ export class TemporalHistoryGPU {
   async enableEndpointEligibility() {
     const reflections = this.reflections;
     if (!reflections || reflections.eligibility) return;
-    const pipeline = await this.createPipeline('Temporal reflection capture with endpoint eligibility',
-      createCaptureReflectionsWGSL(false, this.offAxis, true));
+    const pipeline = await this.reflectionCapture(reflections.endpoint.format === 'r32uint', true);
     const device = this.device;
     device.pushErrorScope('out-of-memory');
     const label = 'Temporal reflection endpoint eligibility';
@@ -158,7 +210,7 @@ export class TemporalHistoryGPU {
     }
     d.queue.submit([encoder.finish()]);
 
-    this.dispatch(this.capturePipeline, [slot, Number(!!centerRecords), Number(!!reflection)],
+    this.dispatch(this.capturePipeline, [slot, Number(!!centerRecords), Number(!!reflection), frame % this.material.depthOrArrayLayers],
       [centerRecords ?? buffers.centerDepth, buffers.centerNormal, buffers.roughness, buffers.albedo, buffers.color,
         buffers.motion, this.surface, this.raw, this.motion, this.overflow, this.material]);
     this.writeCamera(meta, slot, eligibility ? reflection!.samples : 0);
