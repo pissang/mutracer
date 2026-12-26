@@ -231,7 +231,14 @@ pub fn denoiser_library(model: Denoise, pointer: &str) -> Result<Option<PathBuf>
     if model != Denoise::CleanAuxLarge {
         return Ok(None);
     }
-    let directory = std::env::var_os("MUTRACER_OIDN_WEIGHTS").map(PathBuf::from);
+    let directory = std::env::var_os("MUTRACER_OIDN_WEIGHTS")
+        .map(PathBuf::from)
+        .or_else(|| {
+            // Platform packages install the optional spatial models beside bin/.
+            let exe = std::env::current_exe().ok()?;
+            let bin = exe.parent()?;
+            (bin.file_name()? == "bin").then(|| bin.join("../weights"))
+        });
     if let Some(directory) = directory {
         if LARGE_WEIGHTS
             .iter()

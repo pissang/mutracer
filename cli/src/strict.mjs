@@ -16,6 +16,10 @@ export function strictConversion(scene, convert) {
     throw new Error(`${locate(scene)}: background must be a Color or an equirectangular HDR DataTexture.`);
   }
   scene.traverseVisible(object => {
+    for (const material of [object.material].flat()) {
+      if (!material || !Object.values(material).some(value => value?.isCanvasTexture)) continue;
+      throw new Error(`${locate(object)} uses a CanvasTexture. Convert its pixels to a DataTexture for Node.`);
+    }
     if (object.isPoints || object.isLine || object.isSprite ||
         (object.isLight && !(object.isPointLight || object.isSpotLight || object.isDirectionalLight ||
           object.isRectAreaLight || object.isAmbientLight))) {

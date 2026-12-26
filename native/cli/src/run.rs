@@ -94,17 +94,13 @@ pub struct Still {
 
 #[derive(Args, Debug)]
 pub struct Sequence {
+    #[command(flatten)]
+    pub video: crate::preset::Video,
     /// Path to a v1 shot JSON file.
     pub file: PathBuf,
     #[arg(short, long)]
     /// Required destination ending in .mp4.
     pub output: PathBuf,
-    #[arg(long)]
-    /// Source rate from 1 to 240 fps. Defaults to shot fps. Preview plays at half this rate.
-    pub fps: Option<u32>,
-    #[arg(long, value_name = "N|A-B", value_parser = parse_range)]
-    /// One zero-based frame index or an inclusive range at the effective fps. Defaults to the whole shot.
-    pub frames: Option<[u32; 2]>,
     #[arg(long, value_name = "DIR")]
     /// Directory for completed and resumable frames. Defaults to <output>.frames.
     pub keep_frames: Option<PathBuf>,
@@ -152,7 +148,7 @@ fn parse_size(value: &str) -> std::result::Result<[u32; 2], String> {
         h.parse().map_err(|_| "invalid height")?,
     ])
 }
-fn parse_range(value: &str) -> std::result::Result<[u32; 2], String> {
+pub(crate) fn parse_range(value: &str) -> std::result::Result<[u32; 2], String> {
     let (a, b) = value.split_once('-').unwrap_or((value, value));
     Ok([
         a.parse().map_err(|_| "invalid first frame")?,
@@ -233,63 +229,27 @@ impl Input {
         {
             manifest["denoiserWeights"] = json!(weights);
         }
-        if settings.denoise == Denoise::Temporal {
+        if let Some(preset) = &self.shot.output.preset {
+            manifest["preset"] = json!([crate::preset::version(), preset]);
+        }
+        if settings.denoise == Denoise::Temporal || settings.denoise == Denoise::Oidn3Temporal && (self.shot.output.preset.is_some() || self.shot.output.temporal.warmup_frames.is_some()) {
             manifest["temporal"] = json!(self.shot.output.temporal);
         }
         Ok(manifest)
     }
 
-    fn estimate(&self, settings: Settings, frames: u32) -> serde_json::Value {
-        let pixels = u64::from(settings.size[0]) * u64::from(settings.size[1]);
-        let workload = pixels * u64::from(settings.spp) * (u64::from(frames) + u64::from(self.shot.output.temporal.warmup_count(settings.denoise)));
-        let complex = self
-            .shot
-            .objects
-            .iter()
-            .filter(|obj| {
-                obj.asset.is_some()
-                    || obj
-                        .material
-                        .as_ref()
-                        .is_some_and(crate::material::Material::has_layered_shading)
-            })
-            .count();
-        let material_factor = 1. + 0.75 * complex as f64 / self.shot.objects.len() as f64;
-        let mut cost = json!({
-            "frames": frames, "pixelsPerFrame": pixels, "spp": settings.spp,
-            "pixelSamples": workload, "materialFactor": material_factor,
-            "weightedPixelSamples": workload as f64 * material_factor
-        });
-        if settings.denoise == Denoise::Temporal {
-            self.shot
-                .output
-                .temporal
-                .estimate(settings, self.shot.objects.len(), &mut cost);
-        }
-        cost
-    }
 }
 
-pub fn validate(file: &Path) -> Result<()> {
-    let input = Input::load(file)?;
-    let settings = Settings::resolve(
-        &input.shot,
-        &Overrides {
-            size: None,
-            spp: None,
-            upscale: None,
-            seed: None,
-            sample_sequence: None,
-            bounces: None,
-            denoise: None,
-            format: Format::Png,
-            aovs: false,
-            tracer: None,
-            gpu: None,
-        },
-        None,
-        false,
-    )?;
+mod cost;
+
+pub fn validate(file: &Path, video: &crate::preset::Video, options: &Overrides) -> Result<()> {
+    let mut input = Input::load(file)?;
+    video.apply(&mut input.shot.output, options, false)?;
+    let settings = Settings::resolve(&input.shot, options, video.fps, false)?;
+    if input.shot.output.preset.is_some() && settings.size.iter().any(|n| n % 2 != 0) {
+        return Err(Error::validation("/output/size", "Odd MP4 dimensions", "Use even edges."));
+    }
+    warnings::emit_file(warnings::preview_risk(settings, "/output"), &mut HashSet::new());
     if warnings::caustics_enabled(settings.render) {
         let targets = input.prepared.material_graph_targets(&input.shot);
         warnings::emit_file(
@@ -310,7 +270,9 @@ pub fn validate(file: &Path) -> Result<()> {
     }
     let frames = shot::frame_count(input.shot.output.duration, settings.fps)?;
     progress(
-        json!({"event":"validated","shot":file,"directLightCandidates":settings.render.direct_light_candidates(),"assets":input.assets.fingerprints().count(),"cost":input.estimate(settings,frames)}),
+        json!({"event":"validated","shot":file,"preset":input.shot.output.preset,"presetVersion":crate::preset::version(),
+            "settings":settings,"traceSize":settings.trace_size(),"warmupFrames":input.shot.output.temporal.warmup_count(settings.denoise),
+            "denoiserWeights":render_settings::denoiser_identity(settings.denoise,"/output/denoise")?,"directLightCandidates":settings.render.direct_light_candidates(),"assets":input.assets.fingerprints().count(),"cost":input.estimate(settings,frames,video.range(frames)?)}),
     );
     Ok(())
 }
@@ -657,16 +619,10 @@ fn ms(since: Instant) -> f64 {
 pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
     let started = Instant::now();
     let mut input = Input::load(&args.file)?;
-    let settings = Settings::resolve(&input.shot, &args.options, args.fps, preview)?;
+    args.video.apply(&mut input.shot.output, &args.options, preview)?;
+    let settings = Settings::resolve(&input.shot, &args.options, args.video.fps, preview)?;
     let count = shot::frame_count(input.shot.output.duration, settings.fps)?;
-    let [first, last] = args.frames.unwrap_or([0, count - 1]);
-    if first > last || last >= count {
-        return Err(Error::validation(
-            "/frames",
-            format!("Expected an inclusive frame range inside 0-{}", count - 1),
-            "Check the shot duration and effective fps.",
-        ));
-    }
+    let [first, last] = args.video.range(count)?;
     if args
         .output
         .extension()
@@ -718,6 +674,9 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
         );
     }
 
+    if !worker {
+        warnings::emit_file(warnings::preview_risk(settings, "/output"), &mut seen_warnings);
+    }
     if worker {
         // A replaced supervisor can start before the previous worker has
         // finished publishing its last frame and released this lock.
@@ -727,7 +686,22 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
             return temporal_sequence(&mut input, settings, &directory, first, last, count, args.png_compression);
         }
         let mut renderer = None;
-        let tracker = report::Tracker::new(indices.len() as u32);
+        let context = if input.shot.output.preset.is_some() && settings.denoise == Denoise::Oidn3Temporal {
+            first
+        } else {
+            0
+        };
+        let tracker = report::Tracker::new(indices.len() as u32 + context);
+        if context > 0 {
+            let mut host = report::renderer(settings, tracker.clone())?;
+            for frame in 0..context {
+                let t = f64::from(frame) / f64::from(settings.fps);
+                host.prepare_oidn3(settings, &input.shot.output.temporal, frame, t)?;
+                host.prepare_shot(&mut input, settings, t, None)?;
+                host.converge(settings, frame)?;
+            }
+            renderer = Some(host);
+        }
         let mut png = png_frames::PngFrames::default();
         for (&frame, path) in indices.iter().zip(&files) {
             let t = f64::from(frame) / f64::from(settings.fps);
@@ -776,7 +750,8 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
         input.write_credits(&directory.join("credits.txt"))
     })?;
     progress(
-        json!({"event":"plan","frames":directory,"cost":input.estimate(settings, indices.len() as u32)}),
+        json!({"event":"plan","frames":directory,"preset":input.shot.output.preset,
+            "settings":settings,"traceSize":settings.trace_size(),"cost":input.estimate(settings,count,[first,last])}),
     );
     warnings::emit_file(
         crate::temporal::fallback(settings.denoise, "/output/denoise"),
@@ -870,7 +845,7 @@ fn temporal_sequence(
         png.submit(frame.index, &path, job, tick, settings)
     };
     // One preceding camera primes the motion field at the edge of the history window.
-    let begin = start.saturating_sub(latency + 1);
+    let begin = if input.shot.output.preset.is_some() { 0 } else { start.saturating_sub(latency + 1) };
     let mut stream = filter.begin_at(&renderer.render, begin).map_err(crate::temporal::gpu)?;
     tracker.set_total(end - begin + 1);
     for i in begin..=end {
@@ -909,55 +884,4 @@ fn temporal_sequence(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tracer_comes_from_the_shot_unless_overridden_and_keys_the_job() {
-        let shot = |output: &str| {
-            shot::parse(
-                format!(
-                    r#"{{"version":1,"output":{{"duration":1{output}}},
-                    "objects":[{{"name":"ball","shape":"sphere"}}],
-                    "camera":{{"position":[0,0,3],"target":[0,0,0]}}}}"#
-                )
-                .as_bytes(),
-            )
-            .unwrap()
-        };
-        let overrides = |tracer| Overrides {
-            size: None,
-            spp: None,
-            upscale: None,
-            seed: None,
-            sample_sequence: None,
-            bounces: None,
-            denoise: None,
-            format: Format::Png,
-            aovs: false,
-            tracer,
-            gpu: None,
-        };
-        let resolve = |shot: &Shot, tracer| {
-            Settings::resolve(shot, &overrides(tracer), None, false)
-                .unwrap()
-                .tracer
-        };
-        let default = shot("");
-        let software = shot(r#","tracer":"software""#);
-        assert_eq!(resolve(&default, None), Tracer::Hardware);
-        assert_eq!(resolve(&software, None), Tracer::Software);
-        assert_eq!(resolve(&software, Some(Tracer::Hardware)), Tracer::Hardware);
-        assert_eq!(resolve(&default, Some(Tracer::Software)), Tracer::Software);
-        let hardware = Settings::resolve(&default, &overrides(None), None, false).unwrap();
-        let switched =
-            Settings::resolve(&default, &overrides(Some(Tracer::Software)), None, false).unwrap();
-        assert_ne!(json!(hardware), json!(switched));
-        let invalid = shot::parse(
-            br#"{"version":1,"output":{"duration":1,"tracer":"rtx"},
-            "objects":[{"name":"ball","shape":"sphere"}],
-            "camera":{"position":[0,0,3],"target":[0,0,0]}}"#,
-        );
-        assert!(invalid.is_err());
-    }
-}
+mod tests;

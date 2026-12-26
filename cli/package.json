@@ -4,14 +4,47 @@
   "private": true,
   "type": "module",
   "description": "Render scene modules written with Three.js or MuTracer objects through MuTracer's native video CLI",
-  "engines": {"node": ">=22"},
-  "bin": {"mutracer-node": "./dist/main.mjs"},
-  "main": "./dist/worker.mjs",
-  "files": ["dist/main.mjs", "dist/worker.mjs", "examples", "README.md"],
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "mutracer-node": "./dist/main.mjs"
+  },
+  "main": "./dist/sdk.mjs",
+  "files": [
+    "dist/main.mjs",
+    "dist/worker.mjs",
+    "examples",
+    "README.md",
+    "dist/sdk.mjs",
+    "index.cjs",
+    "index.d.mts",
+    "index.d.cts"
+  ],
   "scripts": {
     "build": "node build.mjs",
     "test": "npm run build && node --test tests/*.test.mjs"
   },
-  "peerDependencies": {"three": "~0.185.0"},
-  "devDependencies": {"esbuild": "^0.18.17"}
+  "peerDependencies": {
+    "three": "~0.185.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.18.17"
+  },
+  "types": "./index.d.mts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./index.d.mts",
+        "default": "./dist/sdk.mjs"
+      },
+      "require": {
+        "types": "./index.d.cts",
+        "default": "./index.cjs"
+      }
+    },
+    "./dist/worker.mjs": "./dist/worker.mjs",
+    "./package.json": "./package.json",
+    "./examples/*": "./examples/*"
+  }
 }

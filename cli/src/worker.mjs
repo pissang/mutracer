@@ -1,3 +1,5 @@
+import {RenderError} from './errors.mjs';
+import {createInterface} from 'node:readline';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createRequire} from 'node:module';
@@ -79,8 +81,8 @@ export class Worker {
   #sceneRevision;
   #cameraOverride = false;
 
-  static async open() {
-    const worker = new Worker();
+  static async open(options) {
+    const worker = new Worker(options);
     try {
       const {header} = await worker.request('hello', {protocol: 1});
       if (header.protocol !== 1 || !header.capabilities.includes('descriptor-v9') ||
@@ -95,12 +97,17 @@ export class Worker {
     }
   }
 
-  constructor() {
-    this.child = spawn(binary(), ['serve', '--stdio'], {stdio: ['pipe', 'pipe', 'inherit']});
+  constructor({signal, quiet = false} = {}) {
+    signal?.throwIfAborted();
+    this.quiet = quiet;
+    this.child = spawn(binary(), ['serve', '--stdio'], {stdio: ['pipe', 'pipe', quiet ? 'ignore' : 'inherit']});
+    const abort = () => this.child.kill('SIGKILL');
+    signal?.addEventListener('abort', abort, {once:true});
+    this.child.once('close', () => signal?.removeEventListener('abort',abort));
     this.reader = new Reader(this.child.stdout);
     this.status = new Promise(resolve => {
       this.child.once('error', error => {
-        this.failure = new NativeError(`Could not start native executable: ${error.message}`, 3);
+        this.failure = new NativeError(`Could not start native executable: ${error.message}. Run npm install @meimu/mutracer-cli-${process.platform}-${process.arch} or set MUTRACER_BIN.`, 3);
         resolve();
       });
       this.child.once('close', resolve);
@@ -203,16 +210,18 @@ export class Worker {
               this.#warnings.add(key);
               this.onWarning?.(response.warning);
               const location = response.warning.pointer ? `${response.warning.pointer}: ` : '';
-              console.error(`Warning ${location}${response.warning.message} ${response.warning.hint}`.trim());
+              if (!this.quiet) console.error(`Warning ${location}${response.warning.message} ${response.warning.hint}`.trim());
             }
           } else if (response.warning && !this.#warnings.has(response.warning)) {
             this.#warnings.add(response.warning);
-            console.error(`Warning: ${response.warning}`);
+            this.onWarning?.({message:response.warning});
+            if (!this.quiet) console.error(`Warning: ${response.warning}`);
           }
           continue;
         }
         if (response.type === 'error') {
-          throw new NativeError([response.pointer, response.message, response.hint].filter(Boolean).join(' '), response.code);
+          throw Object.assign(new NativeError([response.pointer, response.message, response.hint].filter(Boolean).join(' '), response.code),
+            {pointer:response.pointer, hint:response.hint});
         }
         if (response.bytes === undefined) return {header: response};
         const length = (await this.reader.exact(4)).readUInt32LE();
@@ -221,7 +230,7 @@ export class Worker {
       }
     } catch (error) {
       if (this.failure) throw this.failure;
-      if (error instanceof NativeError) throw error;
+      if (error instanceof NativeError || error instanceof RenderError) throw error;
       throw new NativeError(error.message);
     }
   }
@@ -286,8 +295,31 @@ export class Worker {
   }
 }
 
-export async function nativeCommand(args) {
-  const child = spawn(binary(), args, {stdio: ['ignore', 'inherit', 'inherit']});
-  const [status] = await once(child, 'exit');
-  if (status !== 0) throw new NativeError(`Native command stopped with status ${status}.`, status ?? 5);
+export async function nativeCommand(args, {signal,quiet = false,expectedFrames} = {}) {
+  signal?.throwIfAborted();
+  const child = spawn(binary(), args, {stdio: ['ignore', quiet ? 'pipe' : 'inherit', quiet ? 'pipe' : 'inherit']});
+  let diagnostic = '';
+  let encoded;
+  if (quiet) {
+    createInterface({input:child.stdout}).on('line', line => {
+      try {
+        const record = JSON.parse(line);
+        if (record.event === 'encoded') encoded = record.frames;
+      } catch { diagnostic = (diagnostic + line).slice(-4096); }
+    });
+  }
+  child.stderr?.on('data', chunk => { diagnostic = (diagnostic + chunk).slice(-4096); });
+  const abort = () => child.kill('SIGKILL');
+  signal?.addEventListener('abort',abort,{once:true});
+  try {
+    const [status] = await once(child, 'close');
+    signal?.throwIfAborted();
+    if (status !== 0) throw new NativeError(`Native command stopped with status ${status}. ${diagnostic}`.trim(),status ?? 5);
+    if (expectedFrames !== undefined && encoded !== expectedFrames) {
+      throw new RenderError(new Error(`Expected ${expectedFrames} encoded frames, received ${encoded ?? 0}.`),
+        '/output','Check the MP4 encoder. On Linux install ffmpeg or use the CLI to retain PNG frames.');
+    }
+  } finally {
+    signal?.removeEventListener('abort',abort);
+  }
 }

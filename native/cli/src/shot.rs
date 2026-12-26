@@ -1,5 +1,5 @@
 use crate::error::{Error, Result, escape};
-use crate::render_settings::{RenderOptions, SampleSequence};
+use crate::render_settings::SampleSequence;
 use glam::{EulerRot, Quat};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -293,50 +293,8 @@ impl From<Tracer> for mutracer_native::api::Backend {
 mod display;
 pub use display::Display;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct Output {
-    pub duration: f64,
-    #[serde(default = "default_size")]
-    pub size: [u32; 2],
-    #[serde(default = "default_fps")]
-    pub fps: u32,
-    #[serde(default = "default_spp")]
-    pub spp: u32,
-    #[serde(default)]
-    pub upscale: Option<f32>,
-    #[serde(default)]
-    pub seed: Seed,
-    #[serde(default = "default_seed")]
-    pub seed_value: u32,
-    #[serde(default)]
-    pub sample_sequence_offset: u32,
-    #[serde(default)]
-    pub sample_sequence: Option<SampleSequence>,
-    #[serde(default)]
-    pub render: RenderOptions,
-    #[serde(default)]
-    pub denoise: Denoise,
-    #[serde(default)]
-    pub temporal: crate::temporal::Config,
-    #[serde(default)]
-    pub tracer: Tracer,
-    #[serde(default)]
-    pub display: Display,
-}
-
-fn default_size() -> [u32; 2] {
-    [1280, 720]
-}
-fn default_fps() -> u32 {
-    24
-}
-fn default_spp() -> u32 {
-    32
-}
-fn default_seed() -> u32 {
-    12345
-}
+mod output;
+pub use output::Output;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -551,6 +509,9 @@ pub fn parse(bytes: &[u8]) -> Result<Shot> {
     decoder
         .end()
         .map_err(|e| Error::validation("", e.to_string(), "Supply one JSON object."))?;
+    if let Some(value) = &raw {
+        crate::preset::shot(&mut shot.output, &value["output"])?;
+    }
     shot.check()?;
     if let Some(value) = raw {
         let display = &value["output"]["display"];

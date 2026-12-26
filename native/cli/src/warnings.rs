@@ -16,6 +16,16 @@ pub struct Warning {
     pub hint: String,
 }
 
+pub fn preview_risk(settings: crate::run::Settings, pointer: &str) -> Option<Warning> {
+    (settings.denoise == crate::shot::Denoise::Oidn3Temporal && caustics_enabled(settings.render))
+        .then(|| Warning {
+            code: "temporal-caustics".into(),
+            pointer: format!("{pointer}/render/caustics"),
+            message: "OIDN 3 may lose moving caustic highlights.".into(),
+            hint: "Compare the same frames with --denoise temporal at the same spp.".into(),
+        })
+}
+
 fn from_diagnostic(
     diagnostic: &MaterialGraphDiagnostic,
     target: Option<&MaterialGraphTarget>,

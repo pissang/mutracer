@@ -597,7 +597,7 @@
       "type": "object",
       "allOf": [
         {"if": {"required": ["denoise"], "properties": {"denoise": {"const": "temporal"}}}, "then": {"properties": {"sampleSequence": {"const": "frame"}}}},
-        {"if": {"required": ["upscale"], "properties": {"upscale": {"exclusiveMinimum": 1}}}, "then": {"required": ["denoise"], "properties": {"denoise": {"const": "oidn3Temporal"}}}}
+        {"if": {"required": ["upscale"], "properties": {"upscale": {"exclusiveMinimum": 1}}}, "then": {"anyOf": [{"required": ["denoise"]}, {"required": ["preset"]}], "properties": {"denoise": {"const": "oidn3Temporal"}}}}
       ],
       "properties": {
         "size": {
@@ -610,6 +610,7 @@
           "items": false,
           "default": [1280, 720]
         },
+        "preset": {"type": "string", "minLength": 1},
         "fps": {"type": "integer", "minimum": 1, "maximum": 240, "default": 24},
         "duration": {
           "type": "number",

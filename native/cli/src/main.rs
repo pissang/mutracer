@@ -5,6 +5,7 @@ mod frame_timing;
 mod lifetime;
 mod material;
 mod materialx;
+mod preset;
 mod quality;
 mod render_settings;
 mod report;
@@ -45,6 +46,10 @@ enum Action {
     Validate {
         /// Path to a v1 shot JSON file.
         file: PathBuf,
+        #[command(flatten)]
+        video: preset::Video,
+        #[command(flatten)]
+        options: run::Overrides,
     },
     /// Render a single frame at time t.
     Still(run::Still),
@@ -134,7 +139,7 @@ fn run(cli: Cli) -> Result<()> {
         lifetime::watch_stdin();
     }
     match cli.command {
-        Action::Validate { file } => run::validate(&file),
+        Action::Validate { file, video, options } => run::validate(&file, &video, &options),
         Action::Still(args) => run::still(args, cli.worker),
         Action::Preview(args) => run::sequence(args, true, cli.worker),
         Action::Render(args) => run::sequence(args, false, cli.worker),

@@ -159,10 +159,10 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/scene_api/gltf/model.rs': 1449,
     'src/util/fromTHREE.ts': 1442,
     'src/renderer/wgsl/rayTrace.compute.ts': 1255,
-    'native/cli/src/stdio.rs': 1265,
-    'native/cli/src/run.rs': 963,
+    'native/cli/src/stdio.rs': 1098,
+    'native/cli/src/run.rs': 887,
     'native/host/src/display.rs': 1091,
-    'native/cli/src/shot.rs': 981,
+    'native/cli/src/shot.rs': 942,
     'src/Render.ts': 1042,
     'native/host/src/api/offline/gpu.rs': 947,
     'native/host/src/api/d3d12_export.rs': 1091,
@@ -211,7 +211,7 @@ describe('code structure rules (AGENTS.md)', () => {
     const sources = [...list('native/src', '.ts'), ...list('viewer/src', '.ts'), ...list('cli/src', '.mjs')];
     expect(sources.filter(file => /\bclass NativeSceneEncoder\b/.test(read(file)))).toEqual(['native/src/scene-descriptor.ts']);
     expect(sources.filter(file => /\bfunction descriptorUpdate\b/.test(read(file)))).toEqual(['native/src/descriptor-transport.ts']);
-    for (const file of ['cli/src/main.mjs', 'viewer/src/engine/NativeRenderHost.ts']) {
+    for (const file of ['cli/src/shot.mjs', 'viewer/src/engine/NativeRenderHost.ts']) {
       expect(read(file)).toMatch(/encoder\.prepare\(/);
       expect(read(file)).not.toMatch(/encoder\.encode\(/);
     }

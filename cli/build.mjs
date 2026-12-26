@@ -24,3 +24,13 @@ await build({
   format: 'esm',
   target: 'node22',
 });
+
+await build({
+  entryPoints: [fromHere('./src/sdk.mjs')],
+  outfile: fromHere('./dist/sdk.mjs'),
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  external: ['three', 'three/*'],
+});
