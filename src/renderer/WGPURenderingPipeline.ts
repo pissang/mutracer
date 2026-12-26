@@ -338,7 +338,7 @@ output.color = color;
     // becomes a sub-pixel offset in [0,1).
     const jitterX = previewJitter?.[0] ?? halton(sequenceSample, 2) - 0.5;
     const jitterY = previewJitter?.[1] ?? halton(sequenceSample, 3) - 0.5;
-    rayTracePass.setJitter(jitterX / width, jitterY / height, previewJitter ? execution!.maxSamples : 0);
+    rayTracePass.setJitter(jitterX / width, jitterY / height, previewJitter && execution ? execution.maxSamples : 0);
   }
 
   function sample(clear: boolean, tiles: [number, number]) {

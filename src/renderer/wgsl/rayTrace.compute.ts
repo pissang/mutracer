@@ -73,7 +73,8 @@ export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
   radianceOutputs?: boolean;
   hasDisplacement: boolean;
   hasVolumes?: boolean;
-  volumeMode?: VolumeMode; conditionalVolumeLighting?: boolean;
+  volumeMode?: VolumeMode;
+  conditionalVolumeLighting?: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
   previewJitter?: boolean;
@@ -133,8 +134,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   hasDisplacement,workgroupSize=WORKGROUP_SIZE,
   hasVolumes = false, lightTracing = false,photonMapping=false,photonMaxDepth=20,
   hasAnisotropyDirections = false, hasCoatNormals = false,
-  hasAlpha = true, hasSceneAlpha = true,
-  blasLayoutMask = 1, spectral, sceneCapabilities,
+  hasAlpha = true, hasSceneAlpha = true, blasLayoutMask = 1, spectral, sceneCapabilities,
   dynamicEnvironment = false,
   radianceOutputs = false,
   materialCapabilities = ALL_MATERIAL_SHADER_CAPABILITIES,
