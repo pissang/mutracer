@@ -117,7 +117,7 @@ export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
 }
 /** Generates the WebGPU megakernel path tracing compute shader. */
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
-  const continuation = !pathDiagnostic && (!inputHooks || options.continuation === 'surface' || options.continuation === 'probeSurface') && (options.hasVolumes ? options.volumeMode === 'singleBox' || options.volumeMode === 'tracking' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
+  const continuation = !pathDiagnostic && (!inputHooks || (!inputHooks.primarySurface && !options.hasVolumes)) && (options.hasVolumes ? options.volumeMode === 'singleBox' || options.volumeMode === 'tracking' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
     ? tail.forIntegrator(options.continuation, !!options.hasVolumes) : undefined;
   const indexedJitter = !!options.sampleIndexedRandomJitter;
   const materialHooks = options.materialHooks ?? {};

@@ -66,7 +66,7 @@ pub(crate) struct GpuFrameResources {
 impl GpuFrameResources {
     /// The independent trace stores its outputs after the two frame uniforms.
     pub(crate) fn independent_sums(&self) -> [&wgpu::Buffer; 3] {
-        debug_assert!(self.pixel_records.is_some());
+        debug_assert!(self.producer_buffers.len() >= 6);
         let buffers = &self.producer_buffers;
         [&buffers[2], &buffers[3], &buffers[4]]
     }

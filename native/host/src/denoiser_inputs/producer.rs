@@ -26,8 +26,7 @@ impl ProducerScene {
         Self {
             beauty: None,
             continuation: None,
-            // Frame pixels and background motion extend the output group.
-            can_queue: crate::continuation::supports_queue(scene, 2),
+            can_queue: crate::continuation::supports_queue(scene, 0),
             gpu: scene.gpu.clone(),
             scene: scene.scene.clone(),
             hwrt_shader: scene.hwrt_shader,
@@ -66,6 +65,14 @@ impl FrameBindings<'_> {
             })
     }
     fn bind(&self, group: usize, buffers: &[&wgpu::Buffer]) -> wgpu::BindGroup {
+        self.bind_with_color(group, buffers, None)
+    }
+    fn bind_with_color(
+        &self,
+        group: usize,
+        buffers: &[&wgpu::Buffer],
+        color: Option<&wgpu::TextureView>,
+    ) -> wgpu::BindGroup {
         let mut entries = buffers
             .iter()
             .enumerate()
@@ -74,6 +81,12 @@ impl FrameBindings<'_> {
                 resource: buffer.as_entire_binding(),
             })
             .collect::<Vec<_>>();
+        if let Some(view) = color {
+            entries.push(wgpu::BindGroupEntry {
+                binding: layout::frame_input_binding::PIXELS as u32,
+                resource: wgpu::BindingResource::TextureView(view),
+            });
+        }
         if group == layout::group::OUTPUT {
             crate::continuation::append_outputs(&mut entries, self.queue, &None, &None);
         }
@@ -89,7 +102,7 @@ impl FrameBindings<'_> {
 
 pub(crate) struct FrameProducer {
     trace: CachedPipeline,
-    resolve: wgpu::ComputePipeline,
+    resolve: Option<wgpu::ComputePipeline>,
     viewport: Option<super::viewport::Capture>,
     device: DeviceKey,
 }
@@ -98,25 +111,46 @@ impl FrameProducer {
         Self::new_snapshot(&ProducerScene::snapshot(scene), source, false)
     }
     pub fn new_snapshot(scene: &ProducerScene, source: String, viewport: bool) -> Result<Self> {
+        Self::with_outputs(scene, source, viewport, !viewport)
+    }
+
+    pub(super) fn with_outputs(
+        scene: &ProducerScene,
+        source: String,
+        viewport: bool,
+        records: bool,
+    ) -> Result<Self> {
         let mut description = scene.scene.clone();
         use layout::frame_input_binding as binding;
-        let correspondence = wgpu::BindGroupLayoutEntry {
-            binding: binding::CORRESPONDENCE as u32,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        description.bind_groups[layout::group::OUTPUT]
-            .layout
-            .extend([
+        let output = &mut description.bind_groups[layout::group::OUTPUT].layout;
+        if records {
+            let correspondence = wgpu::BindGroupLayoutEntry {
+                binding: binding::CORRESPONDENCE as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            output.extend([
                 storage_layout(binding::PIXELS as u32, false),
                 storage_layout(binding::BACKGROUND_MOTION as u32, false),
                 correspondence,
             ]);
+        } else {
+            output.push(wgpu::BindGroupLayoutEntry {
+                binding: binding::PIXELS as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::StorageTexture {
+                    access: wgpu::StorageTextureAccess::WriteOnly,
+                    format: Guide::NoisyColor.format(),
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                },
+                count: None,
+            });
+        }
         let scope = scene
             .gpu
             .device
@@ -125,26 +159,32 @@ impl FrameProducer {
             crate::continuation::extend(&mut description, q.mode());
         }
         let trace = compile_pipeline(&scene.gpu, &description, source, scene.hwrt_shader, false);
-        let shader = scene
-            .gpu
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MuTracer first-surface frame resolve"),
-                source: wgpu::ShaderSource::Wgsl(
-                    crate::postprocess::sources()?.frame_resolve.as_str().into(),
-                ),
-            });
-        let resolve = scene
-            .gpu
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("MuTracer first-surface frame resolve"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        let resolve = if records {
+            let shader = scene
+                .gpu
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("MuTracer first-surface frame resolve"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        crate::postprocess::sources()?.frame_resolve.as_str().into(),
+                    ),
+                });
+            let resolve =
+                scene
+                    .gpu
+                    .device
+                    .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                        label: Some("MuTracer first-surface frame resolve"),
+                        layout: None,
+                        module: &shader,
+                        entry_point: Some("main"),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    });
+            Some(resolve)
+        } else {
+            None
+        };
         if let Some(error) = pollster::block_on(scope.pop()) {
             // compile_pipeline caches the handle before the enclosing error
             // scope resolves. Never let a rejected handle bypass validation on
@@ -277,13 +317,14 @@ impl FrameProducer {
                 && b.normal.size() == guide_bytes(size, true)
                 && b.albedo.size() == guide_bytes(size, true)
         });
-        if paired.is_none()
+        let records = paired.is_none() && self.resolve.is_some();
+        if records
             && pixels * size_of::<FramePixelRecord>() as u64
                 > gpu.device.limits().max_storage_buffer_binding_size as u64
         {
             return Err("Frame records exceed device storage limits".into());
         }
-        metadata.capabilities.first_surface = if paired.is_some() {
+        metadata.capabilities.first_surface = if !records {
             Support::Unverified
         } else {
             Support::Ready
@@ -291,7 +332,7 @@ impl FrameProducer {
         let mut resources = GpuFrameResources::allocate(
             gpu,
             size,
-            if paired.is_some() {
+            if !records {
                 &[
                     Guide::NoisyColor,
                     Guide::NormalRoughness,
@@ -517,8 +558,25 @@ impl FrameProducer {
             allocate(guide_bytes),
             allocate(guide_bytes),
             allocate(pixels * 48),
-            allocate(pixels * size_of::<FramePixelRecord>() as u64),
         ];
+        let Some(pipeline) = &self.resolve else {
+            let group = bindings.bind_with_color(
+                layout::group::OUTPUT,
+                &outputs.each_ref(),
+                Some(&resources.guide(Guide::NoisyColor).unwrap().view),
+            );
+            self.encode_sweeps(
+                scene,
+                &group,
+                tiles,
+                metadata.sample_count,
+                commands,
+                resolve,
+            );
+            resources.producer_buffers.extend(outputs);
+            return;
+        };
+        let records = allocate(pixels * size_of::<FramePixelRecord>() as u64);
         let motion_metadata = gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -566,44 +624,22 @@ impl FrameProducer {
         // The trace writes background motion into the fresh, zeroed ID buffer.
         // Resolve consumes it before publishing the stable IDs in the same slots.
         let mut trace_outputs: Vec<_> = outputs.iter().collect();
-        trace_outputs.extend([&stable_ids, &resolve_parameters]);
+        trace_outputs.extend([&records, &stable_ids, &resolve_parameters]);
         let output_group = bindings.bind(layout::group::OUTPUT, &trace_outputs);
-        let trace = Trace {
-            pipeline: &self.trace.pipeline,
-            scene: &scene.groups[0],
-            textures: &scene.groups[1],
-            output: &output_group,
-            queue: scene.continuation.as_ref(),
-        };
-        // Complete each sweep before queuing the next one. All pixels use their
-        // full-raster coordinates and the same sample sequence and accumulation.
-        // On Metal, bounded dispatches allow other queues to make progress.
-        for _ in 0..metadata.sample_count {
-            for (group, grid) in tiles {
-                let mut encoder =
-                    gpu.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("MuTracer temporal beauty sample"),
-                        });
-                {
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
-                    trace.encode(&mut pass, *grid, std::slice::from_ref(group));
-                }
-                commands.push(encoder.finish());
-            }
-            if tiles.len() > 1 || metadata.sample_count > 1 {
-                gpu.queue.submit(std::mem::take(commands));
-            }
-        }
-        if let Some(queue) = &scene.continuation {
-            queue.readback(resolve);
-        }
+        self.encode_sweeps(
+            scene,
+            &output_group,
+            tiles,
+            metadata.sample_count,
+            commands,
+            resolve,
+        );
         let previous_pixels = previous
             .and_then(|p| p.resources.pixel_records.as_ref())
-            .unwrap_or(&outputs[4]);
+            .unwrap_or(&records);
         let mut resolve_entries = vec![wgpu::BindGroupEntry {
             binding: 0,
-            resource: outputs[4].as_entire_binding(),
+            resource: records.as_entire_binding(),
         }];
         for (i, kind) in [
             Guide::NoisyColor,
@@ -648,20 +684,62 @@ impl FrameProducer {
         });
         let resolve_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.resolve.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &resolve_entries,
         });
         {
             let mut pass = resolve.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&self.resolve);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &resolve_group, &[]);
             pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         }
-        resources.pixel_records = Some(outputs[4].clone());
+        resources.pixel_records = Some(records.clone());
         resources.producer_buffers.extend(outputs);
+        resources.producer_buffers.push(records);
         resources.producer_buffers.push(resolve_parameters);
         resources.producer_buffers.push(motion_metadata);
         resources.producer_buffers.push(empty_ids);
         resources.stable_ids = Some(stable_ids);
+    }
+    fn encode_sweeps(
+        &self,
+        scene: &ProducerScene,
+        output_group: &wgpu::BindGroup,
+        tiles: &[(wgpu::BindGroup, Grid)],
+        samples: u32,
+        commands: &mut Vec<wgpu::CommandBuffer>,
+        resolve: &mut wgpu::CommandEncoder,
+    ) {
+        let gpu = &scene.gpu;
+        let trace = Trace {
+            pipeline: &self.trace.pipeline,
+            scene: &scene.groups[0],
+            textures: &scene.groups[1],
+            output: output_group,
+            queue: scene.continuation.as_ref(),
+        };
+        // Complete each sweep before queuing the next one. All pixels use their
+        // full-raster coordinates and the same sample sequence and accumulation.
+        // On Metal, bounded dispatches allow other queues to make progress.
+        for _ in 0..samples {
+            for (group, grid) in tiles {
+                let mut encoder =
+                    gpu.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("MuTracer temporal beauty sample"),
+                        });
+                {
+                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    trace.encode(&mut pass, *grid, std::slice::from_ref(group));
+                }
+                commands.push(encoder.finish());
+            }
+            if tiles.len() > 1 || samples > 1 {
+                gpu.queue.submit(std::mem::take(commands));
+            }
+        }
+        if let Some(queue) = &scene.continuation {
+            queue.readback(resolve);
+        }
     }
 }

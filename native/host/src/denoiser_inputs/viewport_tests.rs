@@ -17,7 +17,7 @@ fn quad() -> scene_api::Geometry {
 #[ignore = "requires real GPU and hardware ray queries"]
 fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
     let _lock = crate::abi_test_lock();
-    for backend in [0, 1] {
+    for (backend, records) in [(0, false), (1, false), (0, true), (1, true)] {
         let gpu = GpuDevice::with_backend(backend).unwrap();
         let mut scene_object = scene_api::Scene::new();
         let plane = scene_object.add_geometry(quad()).unwrap();
@@ -84,7 +84,11 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
                     backend == 1,
                     &camera_bytes,
                     &gpu.loss,
-                    crate::scene::TargetInputs::Independent,
+                    if records {
+                        crate::scene::TargetInputs::Independent
+                    } else {
+                        crate::scene::TargetInputs::ViewportFrame
+                    },
                     false,
                     false,
                     None,
@@ -105,8 +109,13 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
             metadata.jitter_pixels = [0.17 - 0.2 * i as f32, 0.1 - 0.2 * i as f32];
             assert_eq!(metadata.camera.aperture_radius > 0., i != 0);
             let producer = producer.get_or_insert_with(|| {
-                FrameProducer::new_snapshot(&snapshot, packet.shader.clone().unwrap(), true)
-                    .unwrap()
+                FrameProducer::with_outputs(
+                    &snapshot,
+                    packet.shader.clone().unwrap(),
+                    true,
+                    records,
+                )
+                .unwrap()
             });
             let (frame, dependency) = producer
                 .produce_snapshot(
@@ -129,6 +138,10 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
                     &frame.current.resources.guide(kind).unwrap().texture,
                 ))
             };
+            let resources = &frame.current.resources;
+            assert_eq!(resources.pixel_records.is_some(), records);
+            assert_eq!(resources.stable_ids.is_some(), records);
+            assert_eq!(resources.compact_for_history().gpu_bytes == 0, !records);
             let color = read(Guide::NoisyColor);
             if i == 3 {
                 let buffers = &frame.current.resources.producer_buffers;
@@ -169,14 +182,16 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
                     }
                 }
                 assert!(mixed_pixels > 0, "test must straddle the material boundary");
-                let records = gpu
-                    .queue
-                    .read_buffer(&gpu.device, buffers[6].slice(..))
-                    .unwrap();
-                for bytes in records.chunks_exact(std::mem::size_of::<FramePixelRecord>()) {
-                    let at = std::mem::offset_of!(FramePixelRecord, rng_dimensions) + 2 * 4;
-                    let index = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-                    assert_eq!(index, 3, "first-sample position/RNG record");
+                if records {
+                    let records = gpu
+                        .queue
+                        .read_buffer(&gpu.device, buffers[6].slice(..))
+                        .unwrap();
+                    for bytes in records.chunks_exact(std::mem::size_of::<FramePixelRecord>()) {
+                        let at = std::mem::offset_of!(FramePixelRecord, rng_dimensions) + 2 * 4;
+                        let index = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+                        assert_eq!(index, 3, "first-sample position/RNG record");
+                    }
                 }
             }
             let depth = read(Guide::LinearDepth);
@@ -313,7 +328,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                         backend == 1,
                         &camera_bytes,
                         &gpu.loss,
-                        crate::scene::TargetInputs::Independent,
+                        crate::scene::TargetInputs::ViewportFrame,
                         false,
                         false,
                         None,

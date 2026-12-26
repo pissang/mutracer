@@ -1,4 +1,4 @@
-import {FRAME_INPUT_BINDING, framePixelStruct, GROUP} from './layout.js';
+import {FRAME_INPUT_BINDING, framePixelStruct, GROUP, VIEWPORT} from './layout.js';
 import type {RayTraceInputHooks} from '../../src/renderer/wgsl/rayTrace.compute.js';
 import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
 
@@ -19,10 +19,27 @@ struct Correspondence {
 }
 `;
 
+// Built-in viewport reconstruction gets motion and material from its AOV
+// pass. Only a single jittered sample needs the pre-composition RGBA value.
+// Multi-sample and main-target color use the subsequent accumulation resolve.
+export function nativeViewportHooks(): RayTraceInputHooks {
+  return {
+    declarations: /* wgsl */ `
+@group(${GROUP.OUTPUT}) @binding(${FRAME_INPUT_BINDING.PIXELS}) var mtNoisyColor: texture_storage_2d<rgba32float, write>;
+`,
+    begin: '', primarySurface: '', unclampedColor: '', sampleJitterWhen: 'true',
+    end: /* wgsl */ `
+  if ((rtUniform.sceneFeatureFlags & ${VIEWPORT.SINGLE_SAMPLE_BIT}u) != 0u) {
+    textureStore(mtNoisyColor, vec2i(i32(coord.x), i32(outputSize.y) - 1 - i32(coord.y)), liAndAlpha);
+  }
+`,
+  };
+}
+
 // Internal diagnostic record. It contains resolved first-surface data rather
 // than reusing OIDN's possibly downstream guides. BaseColor and directional
 // reflectance are distinct fields; optical path branches remain separate.
-export function nativeFrameInputHooks(queued = false): RayTraceInputHooks {
+export function nativeFrameInputHooks(): RayTraceInputHooks {
   return {
     // Non-viewport consumers supply a uniform subpixel position. A viewport
     // paired with the main accumulation uses its indexed camera samples.
@@ -44,7 +61,6 @@ var<private> mtRecordSample: bool;
 fn mtFrameBegin(index: u32) {
   mtFrameIndex = index;
   mtRecordSample = outNormal[index].a == 0.0;
-  ${queued ? 'if (queue.resume != 0u) { mtFrameCaptured = true; return; }' : ''}
   mtFrameCaptured = !mtRecordSample;
   if (!mtRecordSample) { return; }
   mtFramePixels[index] = MtFramePixel();
