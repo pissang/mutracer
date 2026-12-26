@@ -757,7 +757,6 @@ pub(super) struct OfflineSampleTiles {
     pub compact: bool,
 }
 
-/// What a render's L0 context must hold to be current.
 #[derive(Clone, PartialEq)]
 pub(super) struct TargetKey {
     pub(super) scene: u64,
@@ -770,6 +769,7 @@ pub(super) struct TargetKey {
     camera_override: Option<[u8; 128]>,
     pub(super) capture_reflections: bool,
     reflected_metal_guides: bool,
+    viewport_guides: bool,
     sample_tiles: Option<OfflineSampleTiles>,
     center_material: bool,
 }
@@ -910,7 +910,6 @@ pub(super) struct RenderState {
     sampling: configuration::SamplingOverrides,
     jnlm: Option<crate::display::jnlm::Options>,
     pub(super) fallback: Option<u64>,
-    /// L0 context linked as a target to the engine's shared scene.
     pub(super) context: u64,
     pub(super) aov: Option<crate::aov::Output>,
     temporal: Option<super::temporal::State>,
@@ -1255,6 +1254,7 @@ fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
         camera_override: None,
         capture_reflections: render.settings.capture_reflections,
         reflected_metal_guides: render.denoise.reflected_metal_guides(),
+        viewport_guides: render.capture_viewport_guides(),
         sample_tiles: None,
         center_material: false,
     })
@@ -1662,6 +1662,7 @@ fn target_step(
             window: key.window,
             center_material: key.center_material,
             reflected_metal_guides: key.reflected_metal_guides,
+            viewport_guides: key.viewport_guides,
         },
     ));
     if result.is_err() {
@@ -2187,9 +2188,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     let cancel = CancelToken::new();
     render.denoise.cancel = cancel.clone();
     let size = context_size(render.context)?;
-    // Freeze before releasing the engine lock: a cancelled callback may overlap
-    // a new render or scene publication. Only explicit custom filtering pays for
-    // these copies. OIDN retains its CPU path.
+    // Freeze before unlocking: cancelled callbacks may overlap a new publication.
     if render.denoise.custom_aovs != 0 {
         super::aov_render::update_aovs(render, None)?;
     }
@@ -4142,6 +4141,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
                         && published.settings == key.settings
                         && published.capture_reflections == key.capture_reflections
                         && published.reflected_metal_guides == key.reflected_metal_guides
+                        && published.viewport_guides == key.viewport_guides
                         && published.center_material == key.center_material
                         && published.window == key.window
                         && published.sample_tiles == key.sample_tiles

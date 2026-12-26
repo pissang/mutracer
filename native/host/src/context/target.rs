@@ -8,6 +8,7 @@ pub(crate) struct TargetOptions<'a> {
     pub(crate) window: Option<crate::api::RenderWindow>,
     pub(crate) center_material: bool,
     pub(crate) reflected_metal_guides: bool,
+    pub(crate) viewport_guides: bool,
 }
 /// Links context `handle` to the scene of context `owner` as a render target
 /// with its own size, settings, quality flags and camera, restarting its
@@ -61,7 +62,11 @@ pub(crate) fn set_target(
                     hardware,
                     camera,
                     &loss,
-                    false,
+                    if options.viewport_guides {
+                        scene::TargetInputs::Viewport
+                    } else {
+                        scene::TargetInputs::Beauty
+                    },
                     capture_reflections,
                     options.center_material,
                     options.window,
@@ -98,9 +103,11 @@ pub(crate) fn set_target(
             })?;
         // The Rust render owns denoiser selection. Patch the shared AOT trace
         // template before the target caches it for all sampling paths.
-        let offset = layout::ray_uniform::REFLECTED_METAL_GUIDES;
-        packet.trace[offset..offset + 4]
-            .copy_from_slice(&u32::from(options.reflected_metal_guides).to_le_bytes());
+        if !packet.captures_viewport() {
+            let offset = layout::ray_uniform::REFLECTED_METAL_GUIDES;
+            packet.trace[offset..offset + 4]
+                .copy_from_slice(&u32::from(options.reflected_metal_guides).to_le_bytes());
+        }
         current.publication = Arc::new(());
         let previous = current.target.take();
         current.job = None;

@@ -836,7 +836,7 @@ impl Drop for PreparedData {
         });
     }
 }
-pub(super) use target::TargetPacket;
+pub(super) use target::{TargetInputs, TargetPacket};
 // Buffer records have zero dimensions; texture records carry their exact extent.
 #[derive(Clone)]
 pub(super) struct LightingUpdates {

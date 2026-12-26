@@ -87,7 +87,9 @@ In C, call `mt_render_begin_oidn3_temporal`, then `mt_render_push_oidn3_temporal
 after each convergence. Finish with `mt_render_end_oidn3_temporal`.
 
 When light tracing or photon mapping is active, Rust and C both filter the
-completed HDR image, including caustics. Both trace temporal guides separately.
+completed HDR image, including caustics. Both reuse the main render for
+temporal guides on full frames without volumes, extra AOVs, reflected
+radiance capture or JNLM. Other configurations trace guides separately.
 
 With default caustic settings, use Rust's `render_frame` without extra AOVs
 or JNLM to avoid a second path trace on full frames.

@@ -349,6 +349,7 @@ export const FRAME_INPUT_BINDING = {
   "CORRESPONDENCE": 6
 } as const;
 export const VIEWPORT = {
+  "CAPTURE_VARIANT": 32,
   "GUIDE_RULE": 2,
   "RECORD_VECTORS": 2,
   "AOV_MASK": 1073743452,

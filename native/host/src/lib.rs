@@ -1296,6 +1296,7 @@ impl GpuScene {
         crate::image_limits::validate_target(size, &self.gpu.device.limits())?;
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
+        let guide_bytes = denoiser_inputs::guide_bytes(size, packet.captures_viewport());
         let caustic_packet = packet.caustics;
         let workgroup_size = caustic_packet
             .as_ref()
@@ -1375,8 +1376,8 @@ impl GpuScene {
             (res::CAMERA, camera_bytes),
             (res::TRACE_UNIFORM, packet.trace.len() as u64),
             (res::COLOR, pixels * 16),
-            (res::NORMAL, pixels * 16),
-            (res::ALBEDO, pixels * 16),
+            (res::NORMAL, guide_bytes),
+            (res::ALBEDO, guide_bytes),
             (res::SHADOW_CATCHER, pixels * 48),
         ] {
             let usage = wgpu::BufferUsages::from_bits(
@@ -1691,7 +1692,6 @@ impl GpuScene {
             });
             let pair = (sample - start) * target.caustics.as_ref().map_or(1, |c| c.pass_count());
             let pt_pair = pair + target.caustics.as_ref().map_or(0, |c| c.pt_pair());
-            // Browser emission uses its f32 sampleCount, including the sequence offset.
             let sample_count = f32::from_le_bytes(frame[..4].try_into().unwrap()).max(0.);
             let batch = caustics::emission_batch(sample_count, target.caustic_sequence_offset);
             if let Some(c) = &target.caustics {

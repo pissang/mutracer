@@ -64,6 +64,13 @@ pub(crate) struct GpuFrameResources {
     pub producer_buffers: Vec<wgpu::Buffer>,
 }
 impl GpuFrameResources {
+    /// The independent trace stores its outputs after the two frame uniforms.
+    pub(crate) fn independent_sums(&self) -> [&wgpu::Buffer; 3] {
+        debug_assert!(self.pixel_records.is_some());
+        let buffers = &self.producer_buffers;
+        [&buffers[2], &buffers[3], &buffers[4]]
+    }
+
     pub fn allocate(
         gpu: &GpuDevice,
         extent: [u32; 2],

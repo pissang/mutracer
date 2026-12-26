@@ -46,20 +46,21 @@ impl TemporalFrame {
         self.frame.current.resources.pixel_records.as_ref().unwrap()
     }
     pub(super) fn raw_buffers(&self) -> super::DenoiseBuffers {
-        let buffers = &self.frame.current.resources.producer_buffers;
+        let [color, normal, albedo] = self.frame.current.resources.independent_sums();
         super::DenoiseBuffers {
-            color: buffers[2].clone(),
-            normal: buffers[3].clone(),
-            albedo: buffers[4].clone(),
+            color: color.clone(),
+            normal: normal.clone(),
+            albedo: albedo.clone(),
         }
     }
     pub(super) fn capture_display(&self, display: &mut crate::display::Display) {
-        let buffers = &self.frame.current.resources.producer_buffers;
+        let resources = &self.frame.current.resources;
+        let [color, normal, albedo] = resources.independent_sums();
         display.capture(
-            &buffers[2],
-            &buffers[3],
-            &buffers[4],
-            &buffers[5],
+            color,
+            normal,
+            albedo,
+            &resources.producer_buffers[5],
             self.display_metadata,
             self.metadata().sample_count,
         );
@@ -137,7 +138,7 @@ impl State {
             snapshot.hwrt_shader,
             request.camera,
             &snapshot.gpu.loss,
-            true,
+            crate::scene::TargetInputs::Independent,
             false,
             false,
             request.window,

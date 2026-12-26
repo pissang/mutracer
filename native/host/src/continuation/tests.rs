@@ -47,7 +47,7 @@ fn target(
             true,
             camera,
             &Default::default(),
-            false,
+            crate::scene::TargetInputs::Beauty,
             false,
             false,
             None,
@@ -427,7 +427,11 @@ fn incompatible_target_requests_keep_the_ordinary_variant() {
                             hardware,
                             &input[offset..offset + 128],
                             &Default::default(),
-                            frame,
+                            if frame {
+                                scene::TargetInputs::Independent
+                            } else {
+                                scene::TargetInputs::Beauty
+                            },
                             reflected,
                             center,
                             None,

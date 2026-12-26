@@ -274,13 +274,14 @@ fn oidn3_temporal_tracks_caustic_beauty_at_one_and_multiple_samples() {
     engine.set_scene_object(&scene).unwrap();
     engine.set_camera(Some(camera)).unwrap();
     engine.update().unwrap();
-    // Keep camera paths and independent guides fixed. Only the main target
-    // sees a change in photon budget, so the filtered image must follow it.
+    // Keep the camera samples fixed. Only the main target sees a change
+    // in photon budget, so the filtered image must follow it.
     for (light_tracing, samples) in [(true, 1), (false, 4)] {
-        let capture = |photons| {
+        let capture = |photons, aovs| {
             let render = Render::new(
                 &engine,
                 RenderSettings {
+                    aovs,
                     caustics: CausticSettings {
                         light_tracing,
                         photon_mapping: !light_tracing,
@@ -304,8 +305,17 @@ fn oidn3_temporal_tracks_caustic_beauty_at_one_and_multiple_samples() {
                 image.data
             })
         };
-        let low = capture(256);
-        let high = capture(16384);
+        let low = capture(256, 0);
+        let high = capture(16384, 0);
+        // Requesting an extra AOV keeps the independent guide path.
+        let independent = capture(16384, PixelKind::Depth.aov_mask());
+        for (a, b) in high.iter().zip(&independent) {
+            let mae = a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32;
+            assert!(
+                mae < 1e-4,
+                "{samples} spp: shared and independent MAE {mae}"
+            );
+        }
         for (a, b) in low.iter().zip(&high) {
             let changed = a
                 .chunks_exact(4)
@@ -361,6 +371,25 @@ fn check_caustic_target(fog: bool) {
         let beauty = retained
             .target(&settings, [9, 7], 0, 0, hardware, camera, &loss, false)
             .unwrap();
+        assert!(!beauty.captures_viewport());
+        let shared = retained
+            .target_with_reflections(
+                &settings,
+                [9, 7],
+                0,
+                0,
+                hardware,
+                camera,
+                &loss,
+                crate::scene::TargetInputs::Viewport,
+                false,
+                false,
+                None,
+                0,
+            )
+            .unwrap();
+        assert_eq!(shared.captures_viewport(), !fog);
+        assert_eq!(shared.caustics.unwrap().metadata.flags, 6);
         let packet = beauty.caustics.unwrap();
         assert_eq!(packet.metadata.flags, 6);
         assert_eq!(packet.metadata.workgroup_size, 8);

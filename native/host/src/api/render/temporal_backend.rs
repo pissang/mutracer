@@ -1,5 +1,20 @@
 use super::*;
 
+impl RenderState {
+    pub(super) fn capture_viewport_guides(&self) -> bool {
+        self.denoise.oidn3.is_some()
+            && self
+                .sequence
+                .as_ref()
+                .is_some_and(sequence::Inputs::is_oidn3)
+            && self.settings.caustics.flags() != 0
+            && self.settings.region.is_none()
+            && self.settings.aovs == 0
+            && !self.settings.capture_reflections
+            && self.jnlm.is_none()
+    }
+}
+
 pub(super) fn take_input(
     render: &mut RenderState,
     gpu: &crate::GpuDevice,

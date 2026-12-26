@@ -29,7 +29,7 @@ import {vec3} from '../../src/math.js';
 import {markDeformedGeometry} from '../../src/scene/geometryChanges.js';
 import {sameInstanceMembership} from '../../src/renderer/packedMeshInstances.js';
 import {hardwareOpaqueGeometryFlags} from './hwrt-eligibility.js';
-import {ERROR_CODE, VERSION, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
+import {ERROR_CODE, VERSION, VIEWPORT, RESOURCE, KIND, FORMAT, HEADER as H, GEOMETRY as G, MESH as M, MATERIAL as MAT, LIGHT as L, CAMERA as C, BATCH as B, SETTINGS as S, PACKET_HEADER as PH, PACKET_ENTRY as PE, WRITE_ENTRY as WE, WORD_BYTES, quantizeDisplacementRange} from './layout.js';
 import {nativePathIntersections} from './path-diagnostics.wgsl.js';
 import {nativeFrameFeatures, nativeFrameInputHooks} from './frame-inputs.wgsl.js';
 import type IESProfile from '../../src/scene/IESProfile.js';
@@ -265,15 +265,13 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const frameInputs=(configuration.variants & 16)!==0;
     const radianceOutputs = u[6] === 1;
     const centerMaterialAov = u[7] === 1;
-    const frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
+    let frameFeatures = nativeGraphFeatures({...state.shader.features, hasAlpha,
       shareSpectralPrefix: Boolean(constants.SPECTRAL) && !!(qualityFlags & 2)}, state.shader.graphs);
     if (raster) frameFeatures.rasterWindow = true;
     if (radianceOutputs) frameFeatures.radianceOutputs = true;
     if (centerMaterialAov) frameFeatures.centerMaterialAov = true;
     const targetConstants: Record<string,boolean|number>={...constants, SAMPLING_PATTERN:configuration.sampling.code,BEVEL_SAMPLES:configuration.bevelSamples};
     const nativeHits=shaderId===RESOURCE.HWRT_SHADER?nativeIntersections({...frameFeatures, transparentShadows:false, materialHooks: {}},state.shader.isEmpty,false,false,true,state.shader.opaqueClosest):'';
-    // Independently traced frame guides use the original PT scene bindings.
-    // Their radiance estimate is separate from the merged beauty accumulation.
     let effectiveFlags = frameInputs ? 0 : configuration.causticFlags;
     if((effectiveFlags&6)&&hasStochasticCausticCaster(state.meshes,m=>!nativeGraphAffectsCausticCaster(m)&&isCausticSpecular(m)))effectiveFlags&=~6;
     const causticConfiguration={...configuration,causticFlags:effectiveFlags};
@@ -283,8 +281,10 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
       frameFeatures.workgroupSize=caustics.metadata.workgroupSize;
       frameFeatures.lightTracing=!!(caustics.metadata.flags&2);frameFeatures.photonMapping=!!(caustics.metadata.flags&4);
       frameFeatures.materialHooks=nativeGraphFeatures(frameFeatures,state.shader.graphs).materialHooks;
-      // Use the same first-camera-hit subset generator as the browser. Combined
-      // LT/PM emits the original query source and leaves specular prefixes alone.
+      if ((configuration.variants & VIEWPORT.CAPTURE_VARIANT) && !constants.HAS_VOLUMES) {
+        frameFeatures = nativeFrameFeatures(frameFeatures, shaderId === RESOURCE.HWRT_SHADER);
+        rt.views.reflectedMetalGuides[0] = VIEWPORT.GUIDE_RULE;
+      }
       frameFeatures.photonDirectSubset=frameFeatures.photonMapping&&!frameFeatures.lightTracing;
       rt.views.lightSamplingTextureWidth[0]=caustics.metadata.lightWidth;
     }

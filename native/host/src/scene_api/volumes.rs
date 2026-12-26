@@ -482,7 +482,7 @@ mod tests {
                     true,
                     &bytes[camera..camera + 128],
                     &Default::default(),
-                    false,
+                    crate::scene::TargetInputs::Beauty,
                     false,
                     false,
                     None,

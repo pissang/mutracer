@@ -13,6 +13,23 @@ pub(crate) struct TargetPacket {
     pub(crate) scratch: Option<continuation::Queue>,
 }
 
+/// Independently traced frame records and material records appended to a
+/// caustic beauty target have different output bindings.
+pub(crate) enum TargetInputs {
+    Beauty,
+    Independent,
+    Viewport,
+}
+
+impl TargetPacket {
+    pub(crate) fn captures_viewport(&self) -> bool {
+        let at = layout::ray_uniform::REFLECTED_METAL_GUIDES;
+        self.caustics.is_some()
+            && u32::from_le_bytes(self.trace[at..at + 4].try_into().unwrap())
+                == layout::viewport::GUIDE_RULE as u32
+    }
+}
+
 impl PreparedState {
     pub(crate) fn target(
         &self,
@@ -33,7 +50,11 @@ impl PreparedState {
             hardware,
             camera,
             loss,
-            frame_inputs,
+            if frame_inputs {
+                TargetInputs::Independent
+            } else {
+                TargetInputs::Beauty
+            },
             false,
             false,
             None,
@@ -49,7 +70,7 @@ impl PreparedState {
         hardware: bool,
         camera: &[u8],
         loss: &crate::device_loss::DeviceLossNotifier,
-        frame_inputs: bool,
+        inputs: TargetInputs,
         capture_reflections: bool,
         center_material: bool,
         window: Option<crate::api::RenderWindow>,
@@ -66,7 +87,11 @@ impl PreparedState {
                 "Invalid render target size, quality or alpha strategy",
             ));
         }
-        let variants = if frame_inputs { 31 } else { 15 };
+        let variants = match inputs {
+            TargetInputs::Beauty => 15,
+            TargetInputs::Independent => 31,
+            TargetInputs::Viewport => 15 | layout::viewport::CAPTURE_VARIANT as u32,
+        };
         let mut input = settings.wire(variants | volume_request as u32)?;
         let shader = if hardware {
             res::HWRT_SHADER

@@ -197,8 +197,8 @@ impl Capture {
             bytemuck::cast_slice(&resolve_words),
             wgpu::BufferUsages::UNIFORM,
         );
-        // The appended material/receiver records always come from the guide
-        // walk. Resolve radiance, sample counts and coverage from one source.
+        // The records may come from either walk. Always resolve radiance,
+        // sample counts and coverage from the same accumulation.
         let (color, normal, albedo) = match beauty {
             Some(sums) => (&sums.color, &sums.normal, &sums.albedo),
             None => (color, normal, albedo),

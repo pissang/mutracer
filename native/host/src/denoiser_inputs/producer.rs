@@ -33,6 +33,49 @@ impl ProducerScene {
         }
     }
 }
+/// Viewport capture appends material and receiver records after the ordinary
+/// albedo and normal planes, using the same layout as the WebGPU integrator.
+pub(crate) fn guide_bytes(size: [u32; 2], viewport: bool) -> u64 {
+    let plane = size[0] as u64 * size[1] as u64 * 16;
+    if viewport {
+        super::viewport::Capture::output_size(plane)
+    } else {
+        plane
+    }
+}
+
+struct FrameBindings<'a> {
+    gpu: &'a crate::GpuDevice,
+    trace: &'a CachedPipeline,
+}
+impl FrameBindings<'_> {
+    fn uniform(&self, label: &str, data: &[u8]) -> wgpu::Buffer {
+        self.gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: data,
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+    }
+    fn bind(&self, group: usize, buffers: &[&wgpu::Buffer]) -> wgpu::BindGroup {
+        self.gpu
+            .device
+            .create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Frame independent trace bindings"),
+                layout: &self.trace.layouts[group],
+                entries: &buffers
+                    .iter()
+                    .enumerate()
+                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
+                        binding: binding as u32,
+                        resource: buffer.as_entire_binding(),
+                    })
+                    .collect::<Vec<_>>(),
+            })
+    }
+}
+
 pub(crate) struct FrameProducer {
     trace: CachedPipeline,
     resolve: wgpu::ComputePipeline,
@@ -202,7 +245,6 @@ impl FrameProducer {
         metadata.capabilities.specular_albedo = Support::Ready;
         // These guides have per-pixel validity. Their presence never promotes
         // missing motion/path data into a declaration of complete RR inputs.
-        metadata.capabilities.first_surface = Support::Ready;
         metadata.capabilities.camera_motion = Support::Ready;
         metadata.capabilities.rigid_motion = if geometry.aov_words.is_empty() {
             Support::Unverified
@@ -214,24 +256,48 @@ impl FrameProducer {
         metadata.capabilities.glass = GlassCapabilities::default();
         let gpu = &scene.gpu;
         let pixels = size[0] as u64 * size[1] as u64;
-        if pixels * size_of::<FramePixelRecord>() as u64
-            > gpu.device.limits().max_storage_buffer_binding_size as u64
+        // Only built-in viewport filtering can consume these records. Other
+        // consumers still require the full independent first-surface contract.
+        let paired = scene.beauty.as_ref().filter(|b| {
+            self.viewport.is_some()
+                && b.normal.size() == guide_bytes(size, true)
+                && b.albedo.size() == guide_bytes(size, true)
+        });
+        if paired.is_none()
+            && pixels * size_of::<FramePixelRecord>() as u64
+                > gpu.device.limits().max_storage_buffer_binding_size as u64
         {
             return Err("Frame records exceed device storage limits".into());
         }
+        metadata.capabilities.first_surface = if paired.is_some() {
+            Support::Unverified
+        } else {
+            Support::Ready
+        };
         let mut resources = GpuFrameResources::allocate(
             gpu,
             size,
-            &[
-                Guide::NoisyColor,
-                Guide::NormalRoughness,
-                Guide::LinearDepth,
-                Guide::Validity,
-                Guide::DiffuseAlbedo,
-                Guide::SpecularAlbedo,
-                Guide::Motion,
-                Guide::ViewportMotion,
-            ],
+            if paired.is_some() {
+                &[
+                    Guide::NoisyColor,
+                    Guide::NormalRoughness,
+                    Guide::LinearDepth,
+                    Guide::DiffuseAlbedo,
+                    Guide::SpecularAlbedo,
+                    Guide::ViewportMotion,
+                ]
+            } else {
+                &[
+                    Guide::NoisyColor,
+                    Guide::NormalRoughness,
+                    Guide::LinearDepth,
+                    Guide::Validity,
+                    Guide::DiffuseAlbedo,
+                    Guide::SpecularAlbedo,
+                    Guide::Motion,
+                    Guide::ViewportMotion,
+                ]
+            },
             0,
             0,
         )?;
@@ -275,54 +341,14 @@ impl FrameProducer {
             }
             word(u::VARIANCE_MOMENTS, 0);
         }
-        let uniform = |label: &str, data: &[u8]| {
-            gpu.device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: data,
-                    usage: wgpu::BufferUsages::UNIFORM,
-                })
+        let bindings = FrameBindings {
+            gpu,
+            trace: &self.trace,
         };
-        let camera = uniform("Frame immutable camera", camera);
+        let camera = bindings.uniform("Frame immutable camera", camera);
         let trace_bytes = trace;
-        let trace = uniform("Frame immutable trace parameters", &trace_bytes);
-        let allocate = |size| {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("Frame independent trace output"),
-                size,
-                usage: wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::COPY_SRC
-                    | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let guide_bytes = if viewport {
-            super::viewport::Capture::output_size(pixels * 16)
-        } else {
-            pixels * 16
-        };
-        let outputs = [
-            allocate(pixels * 16),
-            allocate(guide_bytes),
-            allocate(guide_bytes),
-            allocate(pixels * 48),
-            allocate(pixels * size_of::<FramePixelRecord>() as u64),
-        ];
-        let bind_buffers = |group: usize, buffers: &[&wgpu::Buffer]| {
-            gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Frame independent trace bindings"),
-                layout: &self.trace.layouts[group],
-                entries: &buffers
-                    .iter()
-                    .enumerate()
-                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                        binding: binding as u32,
-                        resource: buffer.as_entire_binding(),
-                    })
-                    .collect::<Vec<_>>(),
-            })
-        };
-        let frame_group = bind_buffers(
+        let trace = bindings.uniform("Frame immutable trace parameters", &trace_bytes);
+        let frame_group = bindings.bind(
             layout::group::FRAME,
             &[
                 &camera,
@@ -346,12 +372,150 @@ impl FrameProducer {
         } else {
             vec![0; 52]
         };
-        let metadata_bytes: Vec<_> = bytemuck::cast_slice(&metadata_words).to_vec();
+        let tile_height = if viewport && gpu.info.backend == wgpu::Backend::Metal {
+            viewport_tile_height(size)
+        } else {
+            size[1]
+        };
+        let mut tiles = Vec::new();
+        let mut tile_uniforms = Vec::new();
+        for y in (0..size[1]).step_by(tile_height as usize) {
+            let group = if y == 0 {
+                frame_group.clone()
+            } else {
+                let mut words = trace_bytes.clone();
+                let at = u::SCALE_OFFSET + 12;
+                words[at..at + 4].copy_from_slice(&(y as f32).to_le_bytes());
+                let parameters = bindings.uniform("Frame immutable tile parameters", &words);
+                let group = bindings.bind(
+                    layout::group::FRAME,
+                    &[
+                        &camera,
+                        &parameters,
+                        &scene.buffers[&layout::resource::LIGHT_UNIFORM],
+                    ],
+                );
+                tile_uniforms.push(parameters);
+                group
+            };
+            tiles.push((
+                group,
+                size[1].saturating_sub(y).min(tile_height).div_ceil(8),
+            ));
+        }
+
+        let mut commands = Vec::new();
+        let mut resolve = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("MuTracer temporal guide resolve"),
+            });
+        resources.producer_buffers.extend([camera, trace]);
+        if paired.is_none() {
+            self.encode_independent(
+                scene,
+                &mut resources,
+                &metadata,
+                previous.filter(|p| p.resources.pixel_records.is_some()),
+                stable,
+                &metadata_words,
+                &tiles,
+                &mut commands,
+                &mut resolve,
+                &bindings,
+            );
+        }
+        let viewport_buffers = if let Some(viewport) = self.viewport.as_ref() {
+            let guides = match paired {
+                Some(sums) => [&sums.color, &sums.normal, &sums.albedo],
+                None => resources.independent_sums(),
+            };
+            viewport.encode(
+                gpu,
+                resolve,
+                &mut commands,
+                [&scene.groups[0], &scene.groups[1]],
+                &tiles,
+                guides,
+                scene.beauty.as_ref(),
+                flat_background,
+                aov_samples,
+                metadata_words,
+                &metadata,
+                previous.map(|p| &p.metadata),
+                &resources,
+            )
+        } else {
+            commands.push(resolve.finish());
+            Vec::new()
+        };
+        resources.producer_buffers.extend(viewport_buffers);
+        resources.producer_buffers.extend(tile_uniforms);
+        resources.gpu_bytes += resources
+            .producer_buffers
+            .iter()
+            .map(|b| b.size())
+            .sum::<u64>()
+            + resources.stable_ids.as_ref().map_or(0, wgpu::Buffer::size);
+        let frame = history.prepare(metadata, geometry, resources)?;
+        let dependency = ProducerDependency::Commands {
+            frame: frame.clone(),
+            commands,
+        }
+        .submit_producer(gpu);
+        let dependency = match dependency {
+            Ok(dependency) => dependency,
+            Err(error) => {
+                history.reject(frame.key())?;
+                if gpu.loss.reason().is_some() {
+                    history.device_lost();
+                }
+                return Err(error);
+            }
+        };
+        Ok((frame, dependency))
+    }
+
+    fn encode_independent(
+        &self,
+        scene: &ProducerScene,
+        resources: &mut GpuFrameResources,
+        metadata: &FrameMetadata,
+        previous: Option<&Arc<Snapshot<GpuFrameResources>>>,
+        stable: bool,
+        metadata_words: &[u32],
+        tiles: &[(wgpu::BindGroup, u32)],
+        commands: &mut Vec<wgpu::CommandBuffer>,
+        resolve: &mut wgpu::CommandEncoder,
+        bindings: &FrameBindings,
+    ) {
+        let gpu = &scene.gpu;
+        let viewport = self.viewport.is_some();
+        let size = metadata.input_extent;
+        let pixels = size[0] as u64 * size[1] as u64;
+        let allocate = |size| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Frame independent trace output"),
+                size,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let guide_bytes = guide_bytes(size, viewport);
+        let outputs = [
+            allocate(pixels * 16),
+            allocate(guide_bytes),
+            allocate(guide_bytes),
+            allocate(pixels * 48),
+            allocate(pixels * size_of::<FramePixelRecord>() as u64),
+        ];
         let motion_metadata = gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("Frame stable transforms"),
-                contents: &metadata_bytes,
+                contents: bytemuck::cast_slice(metadata_words),
                 usage: wgpu::BufferUsages::STORAGE,
             });
         let stable_ids = allocate(pixels * 16);
@@ -389,50 +553,18 @@ impl FrameProducer {
             u32::from(viewport),
             0,
         ]));
-        let resolve_parameters = uniform("Frame correspondence parameters", &resolve_parameters);
+        let resolve_parameters =
+            bindings.uniform("Frame correspondence parameters", &resolve_parameters);
         // The trace writes background motion into the fresh, zeroed ID buffer.
         // Resolve consumes it before publishing the stable IDs in the same slots.
         let mut trace_outputs: Vec<_> = outputs.iter().collect();
         trace_outputs.extend([&stable_ids, &resolve_parameters]);
-        let output_group = bind_buffers(layout::group::OUTPUT, &trace_outputs);
-        let tile_height = if viewport && gpu.info.backend == wgpu::Backend::Metal {
-            viewport_tile_height(size)
-        } else {
-            size[1]
-        };
-        let mut tiles = Vec::new();
-        let mut tile_uniforms = Vec::new();
-        for y in (0..size[1]).step_by(tile_height as usize) {
-            let group = if y == 0 {
-                frame_group.clone()
-            } else {
-                let mut words = trace_bytes.clone();
-                let at = u::SCALE_OFFSET + 12;
-                words[at..at + 4].copy_from_slice(&(y as f32).to_le_bytes());
-                let parameters = uniform("Frame immutable tile parameters", &words);
-                let group = bind_buffers(
-                    layout::group::FRAME,
-                    &[
-                        &camera,
-                        &parameters,
-                        &scene.buffers[&layout::resource::LIGHT_UNIFORM],
-                    ],
-                );
-                tile_uniforms.push(parameters);
-                group
-            };
-            tiles.push((
-                group,
-                size[1].saturating_sub(y).min(tile_height).div_ceil(8),
-            ));
-        }
-
+        let output_group = bindings.bind(layout::group::OUTPUT, &trace_outputs);
         // Complete each sweep before queuing the next one. All pixels use their
         // full-raster coordinates and the same sample sequence and accumulation.
         // On Metal, bounded dispatches allow other queues to make progress.
-        let mut commands = Vec::new();
         for _ in 0..metadata.sample_count {
-            for (group, height) in &tiles {
+            for (group, height) in tiles {
                 let mut encoder =
                     gpu.device
                         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -452,7 +584,7 @@ impl FrameProducer {
                 commands.push(encoder.finish());
             }
             if tiles.len() > 1 || metadata.sample_count > 1 {
-                gpu.queue.submit(std::mem::take(&mut commands));
+                gpu.queue.submit(std::mem::take(commands));
             }
         }
         let previous_pixels = previous
@@ -508,72 +640,18 @@ impl FrameProducer {
             layout: &self.resolve.get_bind_group_layout(0),
             entries: &resolve_entries,
         });
-        let mut resolve = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("MuTracer temporal guide resolve"),
-            });
         {
             let mut pass = resolve.begin_compute_pass(&Default::default());
             pass.set_pipeline(&self.resolve);
             pass.set_bind_group(0, &resolve_group, &[]);
             pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
         }
-        let viewport_buffers = if let Some(viewport) = self.viewport.as_ref() {
-            viewport.encode(
-                gpu,
-                resolve,
-                &mut commands,
-                [&scene.groups[0], &scene.groups[1]],
-                &tiles,
-                [&outputs[0], &outputs[1], &outputs[2]],
-                scene.beauty.as_ref(),
-                flat_background,
-                aov_samples,
-                metadata_words,
-                &metadata,
-                previous.map(|p| &p.metadata),
-                &resources,
-            )
-        } else {
-            commands.push(resolve.finish());
-            Vec::new()
-        };
-        resources.gpu_bytes += outputs.iter().map(|b| b.size()).sum::<u64>()
-            + camera.size()
-            + trace.size()
-            + resolve_parameters.size()
-            + motion_metadata.size()
-            + stable_ids.size()
-            + empty_ids.size()
-            + viewport_buffers.iter().map(|b| b.size()).sum::<u64>()
-            + tile_uniforms.iter().map(|b| b.size()).sum::<u64>();
         resources.pixel_records = Some(outputs[4].clone());
-        resources.producer_buffers.extend([camera, trace]);
         resources.producer_buffers.extend(outputs);
         resources.producer_buffers.push(resolve_parameters);
         resources.producer_buffers.push(motion_metadata);
         resources.producer_buffers.push(empty_ids);
-        resources.producer_buffers.extend(viewport_buffers);
-        resources.producer_buffers.extend(tile_uniforms);
         resources.stable_ids = Some(stable_ids);
-        let frame = history.prepare(metadata, geometry, resources)?;
-        let dependency = ProducerDependency::Commands {
-            frame: frame.clone(),
-            commands,
-        }
-        .submit_producer(gpu);
-        let dependency = match dependency {
-            Ok(dependency) => dependency,
-            Err(error) => {
-                history.reject(frame.key())?;
-                if gpu.loss.reason().is_some() {
-                    history.device_lost();
-                }
-                return Err(error);
-            }
-        };
-        Ok((frame, dependency))
     }
 }
 

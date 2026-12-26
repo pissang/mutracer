@@ -349,6 +349,7 @@ pub mod frame_input_binding {
     pub const CORRESPONDENCE: usize = 6;
 }
 pub mod viewport {
+    pub const CAPTURE_VARIANT: usize = 32;
     pub const GUIDE_RULE: usize = 2;
     pub const RECORD_VECTORS: usize = 2;
     pub const AOV_MASK: usize = 1073743452;

@@ -19,7 +19,7 @@ function record(fields: Field[]): Record<string, number> {
 // One source for native wire records, resource identities and shared WebGPU
 // bindings. Descriptor offsets are u32 words; uniform offsets are bytes.
 export const WORD_BYTES = 4;
-export const viewportLayout = {GUIDE_RULE: viewportGuideRule, RECORD_VECTORS: viewportRecordVectors,
+export const viewportLayout = {CAPTURE_VARIANT: 32, GUIDE_RULE: viewportGuideRule, RECORD_VECTORS: viewportRecordVectors,
   AOV_MASK: aovMask(VIEWPORT_AOVS) | AOV_VIEWPORT_GUIDES_BIT, CENTER_BYTES: AOV_LAYOUT.centerBytes,
   PRIMARY_BYTES: AOV_LAYOUT.primaryBytes, JITTER_BIT: PREVIEW_JITTER_BIT, SINGLE_SAMPLE_BIT: SINGLE_SAMPLE_PREVIEW_BIT};
 export const volumeShapes = {BOX: 0, ELLIPSOID: 1};
