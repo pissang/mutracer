@@ -45,3 +45,10 @@ fn previewSampleOffset(sample: u32, size: vec2f) -> vec2f {
   return (fract(sample2D(CAMERA_PIXEL) + rtUniform.jitter * size) - .5) / size;
 }
 `;
+
+// Only the single-sample preview can spend an extra visibility query on fog.
+export const SINGLE_SAMPLE_PREVIEW_BIT = 0x2000_0000;
+export function previewFlags(flags: number, samples: number) {
+  const cleared = flags & ~(PREVIEW_JITTER_BIT | SINGLE_SAMPLE_PREVIEW_BIT);
+  return cleared | (samples > 0 ? PREVIEW_JITTER_BIT : 0) | (samples === 1 ? SINGLE_SAMPLE_PREVIEW_BIT : 0);
+}

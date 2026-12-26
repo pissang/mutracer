@@ -6,7 +6,7 @@ import {guideOutputBytes, viewportGuideRule} from './guideLayout.js';
 import {GuideTiles, guideBytes, canStoreGuides, guideRecordBinding} from './guideTiles.js';
 import {tileDispatch, type AdaptiveTargets} from './activeTiles.js';
 import {LightHitTree} from './lightHitTree.js';
-import {jitteredProjection, PREVIEW_JITTER_BIT, type PreviewJitter} from './previewJitter.js';
+import {jitteredProjection, previewFlags, type PreviewJitter} from './previewJitter.js';
 import {windowProjection, type RasterWindow} from './rasterWindow.js';
 import {materialEmission} from './materialEmission.js';
 import {packPaneFlags} from './straightPane.js';
@@ -1078,7 +1078,7 @@ class WGPURayTracePass {
             hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
             blasLayoutMask,
             cameraProjectionInverse: true,
-            previewJitter: true,
+            previewJitter: true, conditionalVolumeLighting: true,
             perInstanceBounds: true,
             compactVertices: true,
             runtimeVertexLayout,
@@ -3023,9 +3023,9 @@ class WGPURayTracePass {
       .then(() => previousBuffers.forEach((buffer) => buffer.destroy()));
   }
 
-  setJitter(x: number, y: number, preview = false) {
+  setJitter(x: number, y: number, previewSamples = 0) {
     const flags = this._rtUniform.views.sceneFeatureFlags;
-    flags[0] = (flags[0] & ~PREVIEW_JITTER_BIT) | (preview ? PREVIEW_JITTER_BIT : 0);
+    flags[0] = previewFlags(flags[0], previewSamples);
     const arr = this._rtUniform.views.jitter;
     arr[0] = x;
     arr[1] = y;

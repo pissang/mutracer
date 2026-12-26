@@ -1,4 +1,5 @@
 import * as tail from './continuation.wgsl.js';
+import {SINGLE_SAMPLE_PREVIEW_BIT} from '../../previewJitter.js';
 import {VOLUME_GUIDE_TR_FLOOR} from '../../volumeTracking.js';
 import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
@@ -235,14 +236,42 @@ ${motion ? 'fn volumeMotion(ray: Ray, maximum: f32) -> vec3f' : 'fn volumeGuides
 `;
 }
 
-export function createVolumeFlightWgsl(mode: VolumeMode = 'analytic') {
-  const single = mode === 'singleBox', hasVolumeNoise = mode === 'tracking';
-  const sample = /* wgsl */ `var u = sample1D(bounceDim(BOUNCE_STRIDE - 1u - u32(i)));
-    if (resample) { u = hashedSample(0xf091u + u32(i)); }`;
+// Condition only NEE on at least one free-flight proposal. Given a proposal,
+// the ordinary flight already has the desired distribution. Otherwise draw
+// from that conditional distribution for lighting alone. Both cases carry
+// the same probability, including when tracking rejects every proposal.
+function volumeLightingWgsl(single: boolean) {
   return /* wgsl */ `
+struct VolumeLighting { probability: f32, extra: bool }
+fn volumeLighting(ray: Ray, maximum: f32) -> VolumeLighting {
+${single ? `  let tau = volumeBoxDepth(volumeBoxInterval(ray, maximum));
+  let empty = -log(1.0 - volumeFlightSample(0)) >= tau;` : `  var tau = 0.0;
+  var empty = true;
+  for (var i = 0; i < rtUniform.volumeCount; i++) {
+    let volume = rtUniform.volumeRecords[i];
+    let depth = volumeOpticalDepth(ray, volume, volumeInterval(ray, volume, maximum));
+    tau += depth;
+    if (-log(1.0 - volumeFlightSample(i)) < depth) { empty = false; }
+  }`}
+  let p = 1.0 - exp(-tau);
+  if (p <= 0.0 || p >= 1.0) { return VolumeLighting(1.0, false); }
+  return VolumeLighting(p, empty);
+}
+`;
+}
+
+export function createVolumeFlightWgsl(mode: VolumeMode = 'analytic', lighting = false) {
+  const single = mode === 'singleBox', hasVolumeNoise = mode === 'tracking';
+  const sample = /* wgsl */ `var u = volumeFlightSample(i);
+    if (resample${lighting && !single ? ' || (lighting.extra && remaining < 0.0)' : ''}) { u = hashedSample(0xf091u + u32(i)); }`;
+  return /* wgsl */ `
+fn volumeFlightSample(i: i32) -> f32 {
+  return sample1D(bounceDim(BOUNCE_STRIDE - 1u - u32(i)));
+}
+${lighting ? volumeLightingWgsl(single) : ''}
 // Sample to geometry. An emitter contributes exactly when the free flight
 // survives to its distance. A nearer light cannot end flight for farther ones.
-fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, resample: bool${single ? ', first: bool, cameraSpan: vec2f' : ''}) -> i32 {
+fn sampleVolumeEvent(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, resample: bool${single ? ', first: bool, cameraSpan: vec2f' : ''}${lighting ? ', lighting: VolumeLighting' : ''}) -> i32 {
   if ((*si).mediumType > 0 || (*si).volumeSuppressed) { return -1; }
   let maximum = select(INF, (*si).rayT, (*si).hit);
 ${single ? /* wgsl */ `  var interval = cameraSpan;
@@ -250,14 +279,26 @@ ${single ? /* wgsl */ `  var interval = cameraSpan;
   if (!first) { interval = volumeBoxInterval((*path).ray, maximum); }
   if (interval.y <= interval.x) { return -1; }
   let i = 0;
-  ${sample}
+  ${sample}${lighting ? `
+  if (lighting.extra) { u = lighting.probability * sample1D(bounceDim(MEDIUM_DISTANCE)); }` : ''}
   let nearest = interval.x + (-log(1.0 - u)) / rtUniform.volumeRecords[0].params.x;
-  let winner = select(-1, i, nearest < interval.y);` : /* wgsl */ `  var nearest = maximum; var winner = -1;
+  let winner = select(-1, i, nearest < interval.y);` : /* wgsl */ `  var nearest = maximum; var winner = -1;${lighting ? `
+  // Concatenate optical intervals in record order to pick the first
+  // nonempty record. Later records compete in world distance using
+  // fresh draws because the original draws were conditioned on survival.
+  var remaining = -1.0;
+  if (lighting.extra) { remaining = -log(1.0 - lighting.probability * sample1D(bounceDim(MEDIUM_DISTANCE))); }` : ''}
   for (var i = 0; i < rtUniform.volumeCount; i++) {
     let volume = rtUniform.volumeRecords[i];
     let interval = volumeInterval((*path).ray, volume, ${hasVolumeNoise ? 'nearest' : 'maximum'});
     if (interval.y <= interval.x || volume.params.x <= 0.0) { continue; }
-    ${sample}
+    ${sample}${lighting ? `
+    if (remaining >= 0.0) {
+      let tau = volumeOpticalDepth((*path).ray, volume, interval);
+      if (remaining >= tau) { remaining -= tau; continue; }
+      u = 1.0 - exp(-remaining);
+      remaining = -1.0;
+    }` : ''}
     ${hasVolumeNoise ? /* wgsl */ `var candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));
     if (volumeModulated(volume)) { candidate = volumeDeltaDistance((*path).ray, volume, interval, u, 0xc910u + u32(i) * 256u); }` : 'let candidate = volumeDistance((*path).ray, volume, interval, -log(1.0 - u));'}
     if (candidate < interval.y && candidate < nearest) { nearest = candidate; winner = i; }
@@ -278,8 +319,8 @@ ${single ? /* wgsl */ `  var interval = cameraSpan;
 }
 `; }
 
-export function createVolumeWgsl(mode: VolumeMode = 'analytic', caustics = false) {
-  return createVolumeMediumWgsl(mode) + createVolumeFlightWgsl(mode) + /* wgsl */ `
+export function createVolumeWgsl(mode: VolumeMode = 'analytic', caustics = false, lighting = false) {
+  return createVolumeMediumWgsl(mode) + createVolumeFlightWgsl(mode, lighting) + /* wgsl */ `
 fn shadeVolumeVertex(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>, winner: i32, depth: ptr<function, i32>) {
   let volume = rtUniform.volumeRecords[${mode === 'singleBox' ? '0' : 'winner'}];
   (*path).beta *= volume.colorAnisotropy.rgb;
@@ -323,7 +364,7 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 }
 `; }
 
-export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_NATIVE, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation) {
+export function createVolumeIntegratorWgsl(deterministicPrimaryAlpha: boolean, mode: VolumeMode = 'analytic', maxPathEvents = MAX_PATH_EVENTS_NATIVE, sharePrefix = false, materialHooks: MaterialShaderHooks = {}, primaryInput = '', radianceOutputs = false, diagnostics = false, continuation?: import('../../continuationLayout.js').PathContinuation, lighting = false) {
   const resume = continuation !== undefined && !tail.probing(continuation);
   const singleBox = mode === 'singleBox';
   const tracking = mode === 'tracking';
@@ -385,15 +426,43 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
     query = true;
     ${sharePrefix ? 'if (!spResume) {\n      completionBounce = samplingBounce;' : 'let completionBounce = samplingBounce;'}
     samplingBounce = u32(depth);
-${sharePrefix ? '    }\n' : ''}    var winner = -1;
-    if (${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume) { winner = sampleVolumeEvent(&path, &si, resample${singleBox ? ', first, cameraSpan' : ''}); }
+${sharePrefix ? '    }\n' : ''}    var winner = -1;${lighting ? `
+    let savedPath = path; let savedSi = si; let savedCounter = hashedCounter;
+    var lightFlight = VolumeLighting(1.0, false);` : ''}
+    if (${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume) {${lighting ? `
+      // Only the camera segment and the first surface bounce. Indexed
+      // samples allow testing the flight without advancing the path RNG.
+      if ((rtUniform.sceneFeatureFlags & ${SINGLE_SAMPLE_PREVIEW_BIT}u) != 0u &&
+          SAMPLING_PATTERN != 2 && !SPECTRAL && event <= 1 && event == depth && event < limit &&
+          primarySi.hit && primaryMa.materialType == STANDARD && primaryMa.alpha >= 1.0 &&
+          primaryMa.transmissionWeight == 0.0 && !split && !path.volumeScattered &&
+          si.mediumType == 0 && !si.volumeSuppressed) {
+        lightFlight = volumeLighting(path.ray, select(INF, si.rayT, si.hit));
+      }` : ''}
+      winner = sampleVolumeEvent(&path, &si, resample${singleBox ? ', first, cameraSpan' : ''}${lighting ? ', lightFlight' : ''});
+    }
     skipVolume = false;
     if (winner >= 0) {
       // A camera volume event makes the primary path opaque. Opaque paths
       // stop after the scattering budget; alpha skips count only as events.
       if (event == 0) { isOpaque = true; }
       if ((isOpaque && depth > bounceLimit) || event >= limit) { path.abort = true; }
-      else if (!path.abort) { shadeVolumeVertex(&path, &si, winner, &depth); }
+      else if (!path.abort) {${lighting ? `
+        if (lightFlight.probability < 1.0) { path.li = vec3f(0.0); }` : ''}
+        shadeVolumeVertex(&path, &si, winner, &depth);${lighting ? `
+        if (lightFlight.probability < 1.0) {
+          path.li = savedPath.li + lightFlight.probability * path.li;
+        }` : ''}
+      }${lighting ? `
+    }
+    if (lightFlight.extra) {
+      // Resume the unmodified surface path, including after null collisions.
+      // An emitter before the extra vertex belongs to the real segment.
+      let radiance = select(path.li, savedPath.li, path.hitLight);
+      path = savedPath; path.li = radiance; si = savedSi; depth = event;
+      hashedCounter = savedCounter; winner = -1;
+    }
+    if (winner >= 0) {` : ''}
       first = false; resample = false; event++;
     } else {
       if (${deterministicPrimaryAlpha ? 'true' : 'false'} && first && path.fromEye && si.hit && alphaCoverageMaterial(ma.materialType, true) && ma.alpha < 1.0) {

@@ -73,7 +73,7 @@ export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
   radianceOutputs?: boolean;
   hasDisplacement: boolean;
   hasVolumes?: boolean;
-  volumeMode?: VolumeMode;
+  volumeMode?: VolumeMode; conditionalVolumeLighting?: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
   previewJitter?: boolean;
@@ -131,8 +131,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   let {
   compactVertices = false,
   hasDisplacement,workgroupSize=WORKGROUP_SIZE,
-  hasVolumes = false,
-  lightTracing = false,photonMapping=false,photonMaxDepth=20,
+  hasVolumes = false, lightTracing = false,photonMapping=false,photonMaxDepth=20,
   hasAnisotropyDirections = false, hasCoatNormals = false,
   hasAlpha = true, hasSceneAlpha = true,
   blasLayoutMask = 1, spectral, sceneCapabilities,
@@ -166,6 +165,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   // before the camera path reaches any Cauchy boundary. Preserve its independent
   // wavelength paths until a connection-solver checkpoint is available.
   const sharePrefix = options.shareSpectralPrefix ?? false;
+  const volumeLighting = !!options.conditionalVolumeLighting && !continuation && !lightTracing && !photonMapping && !radianceInstrumentation && !pathDiagnostic && debugGroup < 0;
   const surfacePrefix: PrefixBindings = {
     path: ['Path', 'path'], si: ['SurfaceInteraction', '*si'], ma: ['OpenPbrResolvedMaterial', '*ma'],
     aux: ['RayTraceAuxiliary', '*outAux'], depth: ['i32', 'depth'], event: ['i32', 'event'],
@@ -299,7 +299,7 @@ ${enabled || lightTracing || photonMapping ? causticPartitionWGSL(enabled, light
 const CAUSTIC_MNEE=${enabled};
 const CAUSTIC_MNEE_MAX_DEPTH=${partitionDepth}u;
 const CAUSTIC_PHOTON_MAX_DEPTH=${photonMaxDepth}u;
-`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, transparentShadows, options.packedPaneFlags, options.lightTree)}
+`+photonQuerySource(debugGroup, !lightTracing && (options.photonDirectSubset ?? true)):''}${hasVolumes ? createVolumeWgsl(options.volumeMode, lightTracing || photonMapping, volumeLighting) : ''}${createSampleMaterialWgsl(hasAnisotropyDirections, hasCoatNormals, enabled || lightTracing || photonMapping, research?.contribution,photonMapping,options.channelIndependentRis,materialHooks.graph?.precomputed !== undefined, queryPoints, earlyScattering, radianceOutputs, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, pairGuides, transparentShadows, options.packedPaneFlags, options.lightTree)}
 ${createSampleShadowCatcherWgsl(queryPoints, earlyScattering)}
 ${queryPoints ? createQueryPointsWgsl(earlyScattering, radianceInstrumentation) + '\n' : ''}
 // Output
@@ -779,7 +779,7 @@ ${radianceInstrumentation ? `      (*outAux).specularRadiance = mix(backAux.spec
 
 // Path tracing integrator as described in
 // http://www.pbr-book.org/3ed-2018/Light_Transport_I_Surface_Reflection/Path_Tracing.html#
-${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
+${hasVolumes ? createVolumeIntegratorWgsl(deterministicPrimaryAlpha, options.volumeMode, maxPathEvents, sharePrefix, materialHooks, primaryInput('si'), radianceInstrumentation, pathDiagnostic || debugGroup >= 0, continuation, volumeLighting) : spectral === false && deterministicPrimaryAlpha ? /* wgsl */ `fn integrator(uv: vec2f, ray: Ray, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
 ${primaryVariables}
   var primarySi: SurfaceInteraction;
   var primaryMa: OpenPbrResolvedMaterial;

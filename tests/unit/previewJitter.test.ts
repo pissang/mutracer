@@ -1,6 +1,19 @@
 import {expect, it} from 'vitest';
 import {mat4} from '../../src/math';
-import {jitteredProjection, PREVIEW_JITTER_PHASES, previewJitter, usesPreviewJitter} from '../../src/renderer/previewJitter';
+import {jitteredProjection, PREVIEW_JITTER_BIT, PREVIEW_JITTER_PHASES, previewFlags, previewJitter,
+  SINGLE_SAMPLE_PREVIEW_BIT, usesPreviewJitter} from '../../src/renderer/previewJitter';
+import {SQRT_ROULETTE_BIT, WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures';
+
+it('clears single-sample lighting when switching budgets without disturbing other trace flags', () => {
+  const scene = SQRT_ROULETTE_BIT | Object.values(WGPU_SCENE_FEATURE_BITS).reduce((a, b) => a | b);
+  const single = previewFlags(scene, 1);
+  expect(single & SINGLE_SAMPLE_PREVIEW_BIT).toBeTruthy();
+  expect(single & PREVIEW_JITTER_BIT).toBeTruthy();
+  const multi = previewFlags(single, 4);
+  expect(multi & SINGLE_SAMPLE_PREVIEW_BIT).toBe(0);
+  expect(multi & PREVIEW_JITTER_BIT).toBeTruthy();
+  expect(previewFlags(multi, 0)).toBe(scene);
+});
 
 it('cycles through 16 distinct Halton phases within the preview footprint', () => {
   const phases = Array.from({length: PREVIEW_JITTER_PHASES}, (_, index) => previewJitter(index));

@@ -1,3 +1,4 @@
+import {verifyPreviewVolumeLighting} from './previewVolumeLighting';
 import {AmbientLight, Engine, Mesh, OpenPBRMaterial, Render, Texture, createPlaneGeometry} from '../../src/main';
 import {TemporalDenoiser, type OIDNTemporalModel} from '../../src/temporal';
 import Camera from '../../src/scene/Camera';
@@ -22,7 +23,7 @@ export async function runPreviewReconstructionTests() {
     surface.transform[0] = .6; surface.transform[5] = .48;
     await verifyReconstructedPreview(engine, surface, new AmbientLight({intensity: 1}));
     await verifyMaterialDetail(engine);
-    return {reconstruction: true, pairedGuides: await verifyViewportPairedGuides(engine)};
+    return {reconstruction: true, pairedGuides: await verifyViewportPairedGuides(engine), volume: await verifyPreviewVolumeLighting(engine)};
   } finally { engine.dispose(); }
 }
 
