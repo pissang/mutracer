@@ -6,8 +6,8 @@ import { expect, it } from 'vitest';
 function files(root: string): string[] {
   return readdirSync(root, {withFileTypes: true}).flatMap(entry => entry.isDirectory() ? files(resolve(root, entry.name)) : entry.name.endsWith('.ts') ? [resolve(root, entry.name)] : []);
 }
-it('keeps Three.js dependencies inside the two integration modules', () => {
-  const root = resolve('src'), allowed = new Set(['util/fromTHREE.ts', 'util/threeDeformation.ts']), violations: string[] = [];
+it('keeps Three.js dependencies inside the scene and video adapters', () => {
+  const root = resolve('src'), allowed = new Set(['util/fromTHREE.ts', 'util/threeDeformation.ts', 'video/frames.ts']), violations: string[] = [];
   for (const path of files(root)) {
     const name = relative(root, path).replaceAll('\\', '/');
     const source = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);

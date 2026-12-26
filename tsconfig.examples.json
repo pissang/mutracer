@@ -11,6 +11,8 @@
       "@meimu/mutracer/materialx": ["src/materialx.ts"],
       "@meimu/mutracer/three": ["src/three.ts"],
       "@meimu/mutracer/oidn": ["src/oidn.ts"],
+      "@meimu/mutracer/video": ["src/video.ts"],
+      "@meimu/mutracer/video/frames": ["src/video/frames.ts"],
       "@meimu/mutracer/temporal": ["src/temporal.ts"]
     },
     "types": ["@webgpu/types", "vite/client", "node"]

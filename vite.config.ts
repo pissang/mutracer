@@ -22,6 +22,8 @@ export default defineConfig(({ command }) => ({
     alias: [
       ...(command === 'build' ? [{ find: /^\.\/oidnBundledWeights(?:\.js)?$/, replacement: path.resolve(__dirname, 'src/oidnBundledWeights.cdn.ts') }] : []),
       { find: /^@meimu\/mutracer\/materialx$/, replacement: path.resolve(__dirname, 'src/materialx.ts') },
+      { find: /^@meimu\/mutracer\/video$/, replacement: path.resolve(__dirname, 'src/video.ts') },
+      { find: /^@meimu\/mutracer\/video\/frames$/, replacement: path.resolve(__dirname, 'src/video/frames.ts') },
       { find: /^@meimu\/mutracer\/three$/, replacement: path.resolve(__dirname, 'src/three.ts') },
       { find: /^@meimu\/mutracer\/oidn$/, replacement: path.resolve(__dirname, 'src/oidn.ts') },
       { find: /^@meimu\/mutracer\/temporal$/, replacement: path.resolve(__dirname, 'src/temporal.ts') },

@@ -1,3 +1,4 @@
+import {sequencePNGs} from '../../../src/video/sequence';
 import type { ConvergeOptions, Render } from '@meimu/mutracer';
 import { createOIDNFilter } from '@meimu/mutracer/oidn';
 import { TemporalDenoiser, type TemporalPlan } from '@meimu/mutracer/temporal';
@@ -45,25 +46,17 @@ export async function* temporalFrames(render: Render, shot: Shot, weightsBaseUrl
   let next = 0;
   try {
     const sequence = filter.begin(render, {signal: shot.signal});
-    async function* outputs() {
-      for (let i = 0; i < shot.count; i++) {
+    const frames = sequencePNGs(render, sequence, shot.count, shot.signal, async i => {
+      await render.converge({...shot.pose(i), signal: shot.signal});
+      if (!i) {
+        const ready = await warm;
         shot.signal.throwIfAborted();
-        await render.converge({...shot.pose(i), signal: shot.signal});
-        if (!i) {
-          const ready = await warm;
-          shot.signal.throwIfAborted();
-          if ('error' in ready) throw ready.error;
-        }
-        const frame = await sequence.push();
-        if (!i) shot.firstOutput(Math.min(shot.count, sequence.latency + 1), sequence.plan);
-        if (frame) yield frame;
+        if ('error' in ready) throw ready.error;
       }
-      yield* sequence.flush();
-    }
-    for await (const frame of outputs()) {
-      if (frame.index !== next++) throw new Error('Unexpected temporal frame order.');
-      shot.filtering(frame.index);
-      yield await render.engine.display.toBlob(frame, {type: 'image/png'});
+    }, shot.firstOutput, shot.filtering);
+    for await (const frame of frames) {
+      yield frame;
+      next++;
       shot.encoded(next);
     }
   } finally {

@@ -80,8 +80,49 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
+const exportButton = document.querySelector<HTMLButtonElement>('#export')!;
+const download = document.querySelector<HTMLAnchorElement>('#download')!;
+const message = document.querySelector<HTMLOutputElement>('#export-status')!;
+let job: AbortController | undefined;
+exportButton.onclick = async () => {
+  if (job) { job.abort(); return; }
+  job = new AbortController();
+  const angle = pieces.rotation.y;
+  const playing = rotateInput.checked;
+  rotateInput.disabled = roughnessInput.disabled = true;
+  orbit.enabled = false;
+  exportButton.textContent = 'Cancel';
+  message.value = 'Preparing…';
+  try {
+    const {renderVideo} = await import('@meimu/mutracer/video');
+    const video = await renderVideo({
+      scene:threeScene, camera:threeCamera, duration:2, size:[640,360], preset:'draft',
+      signal:job.signal, device:engine.device,
+      temporalWeightsUrl:'/oidn/weights/rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza',
+      frame({t}) { pieces.rotation.y = angle + t*Math.PI; },
+      onProgress({completed,total}) { message.value = completed + ' / ' + total; }
+    });
+    if (download.href) URL.revokeObjectURL(download.href);
+    download.href = URL.createObjectURL(video);
+    download.hidden = false;
+  } catch (error) {
+    message.value = job.signal.aborted ? 'Cancelled' : String(error);
+  } finally {
+    pieces.rotation.y = angle;
+    rotateInput.checked = playing;
+    rotateInput.disabled = roughnessInput.disabled = false;
+    orbit.enabled = true;
+    exportButton.textContent = 'Export turntable';
+    lastTime = performance.now();
+    job = undefined;
+    resize();
+  }
+};
+window.addEventListener('pagehide', () => job?.abort());
+
 let lastTime = performance.now();
 function frame(time: number) {
+  if (job) { requestAnimationFrame(frame); return; }
   const delta = (time - lastTime) / 1000;
   lastTime = time;
   if (rotateInput.checked) {

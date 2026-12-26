@@ -4,6 +4,11 @@ MuTracer is released under the MIT License (see [`LICENSE`](./LICENSE)). It
 includes or adapts the following third-party work. License texts are in
 [`LICENSES/`](./LICENSES) unless noted otherwise.
 
+## Browser animation export
+
+The MP4 examples use [MP4Box.js 2.6.0](https://github.com/gpac/mp4box.js)
+under the [BSD 3-Clause license](LICENSES/MP4Box-BSD-3-Clause.txt).
+
 ## Viewer video export
 
 The web and native viewers bundle [Mediabunny 1.66.7](https://www.npmjs.com/package/mediabunny/v/1.66.7)
