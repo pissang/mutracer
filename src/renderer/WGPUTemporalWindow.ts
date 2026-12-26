@@ -22,7 +22,7 @@ export class DirectWindowGPU {
 
   private constructor(private readonly history: TemporalHistoryGPU, private readonly adaptiveRadius: boolean,
     accumulateGuides: boolean, private readonly sampleTileSize: number | undefined, private readonly offAxis: boolean,
-    private readonly adaptiveLighting: boolean) {
+    private readonly adaptiveLighting: false | 'local') {
     const d = history.device;
     const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
     this.total = d.createBuffer({label: 'Direct window weighted sum', size: history.bytes, usage});
@@ -44,10 +44,10 @@ export class DirectWindowGPU {
 
   static async create(history: TemporalHistoryGPU, adaptiveRadius = false, accumulateGuides = false,
     sampleTileSize?: number, offAxis = false, adaptiveLighting = false) {
-    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis, adaptiveLighting);
+    const window = new DirectWindowGPU(history, adaptiveRadius, accumulateGuides, sampleTileSize, offAxis, adaptiveLighting ? 'local' : false);
     try {
       window.pipeline = await window.createPipeline(
-        createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, adaptiveLighting));
+        createMixedWindowWGSL(accumulateGuides, !!history.reflections, sampleTileSize, false, false, offAxis, false, window.adaptiveLighting));
       if (history.reflections || sampleTileSize) window.cameraCutPipeline = await window.createPipeline(createMixedWindowWGSL(accumulateGuides));
       if (history.reflections?.eligibility) await window.enableEndpointEligibility();
       return window;

@@ -42,7 +42,7 @@ class ShotSchemaTest(unittest.TestCase):
         output["temporal"] = {"strength": 1}
         self.validator.validate(shot)
         output["temporal"] = {"strength": 0.75, "historyInvalidation": "manual"}
-        self.assertFalse(self.validator.is_valid(shot))
+        self.validator.validate(shot)
         output["temporal"] = {"strength": 0.5, "historyInvalidation": "manual"}
         self.validator.validate(shot)
         output["sampleSequence"] = "fixed"

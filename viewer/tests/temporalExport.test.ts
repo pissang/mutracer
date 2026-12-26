@@ -10,7 +10,7 @@ import { renderSequence } from '../src/engine/animationExport';
 import { DEFAULT_TEMPORAL_EXPORT, temporalFrames, temporalUnavailable } from '../src/engine/temporalExport';
 
 const plan = {historyRadius: {min: 1, max: 1}, postRadius: 0, reflectionMotion: false, bytes: 4000000000, reduced: true};
-const calls = vi.hoisted(() => ({release: vi.fn(), init: vi.fn(), detach: vi.fn(), dispose: vi.fn()}));
+const calls = vi.hoisted(() => ({release: vi.fn(), init: vi.fn(), begin: vi.fn(), detach: vi.fn(), dispose: vi.fn()}));
 vi.mock('@meimu/mutracer/oidn', () => ({
   createOIDNFilter: vi.fn(async () => ({dispose: calls.release}))
 }));
@@ -21,6 +21,7 @@ vi.mock('@meimu/mutracer/temporal', () => ({
     plan = plan;
     constructor(_: unknown, options: unknown) { calls.init(options); }
     begin() {
+      calls.begin();
       let next = 0, count = 0;
       return {
         latency: this.latency, plan,
@@ -34,7 +35,7 @@ vi.mock('@meimu/mutracer/temporal', () => ({
 
 function shot(cancel = false) {
   const controller = new AbortController();
-  const converge = vi.fn();
+  const converge = vi.fn(), pose = vi.fn((_index: number) => ({samples: 5}));
   const filtering = vi.fn(), encoded = vi.fn(), firstOutput = vi.fn();
   const render = {converge, engine: {display: {toBlob({index}: {index: number}) {
     if (cancel) controller.abort();
@@ -43,16 +44,19 @@ function shot(cancel = false) {
   const motion = {kind: 'turntable' as const, fps: 4, duration: 1};
   const zip = renderSequence(motion, 'png', controller.signal, count => temporalFrames(render, {
     count, signal: controller.signal, settings: DEFAULT_TEMPORAL_EXPORT,
-    pose: () => ({samples: 5}), filtering, encoded, firstOutput
+    pose, filtering, encoded, firstOutput
   }, '/weights/'));
-  return {zip, converge, filtering, encoded, firstOutput};
+  return {zip, converge, pose, filtering, encoded, firstOutput};
 }
 
 it('lets the sequence assign sample ranges and appends the delayed tail in order', async () => {
-  const {zip, converge, filtering, encoded, firstOutput} = shot();
+  const {zip, converge, pose, filtering, encoded, firstOutput} = shot();
   const frames = unzipSync(new Uint8Array(await (await zip).arrayBuffer()));
   expect(Object.values(frames).map(bytes => new TextDecoder().decode(bytes))).toEqual(['0','1','2','3']);
   expect(converge.mock.calls.map(([c]) => c.sampleSequenceOffset)).toEqual(Array(4).fill(undefined));
+  expect(pose.mock.calls.flat()).toEqual([0, 1, 2, 3]);
+  expect(pose.mock.invocationCallOrder[0]).toBeLessThan(calls.begin.mock.invocationCallOrder[0]);
+  expect(calls.begin.mock.invocationCallOrder[0]).toBeLessThan(converge.mock.invocationCallOrder[0]);
   expect(firstOutput).toHaveBeenCalledWith(3, plan);
   expect(filtering.mock.calls.flat()).toEqual([0,1,2,3]);
   expect(encoded.mock.calls.flat()).toEqual([1,2,3,4]);

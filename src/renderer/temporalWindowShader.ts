@@ -394,7 +394,7 @@ fn loadNormal(at: vec2i, slot: u32) -> vec3f {
 
 // The native supplemental-sampling control can count the center at its actual
 // sample count regardless of coverage, matching a center-only supplement.
-export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, adaptiveLighting = false, sparse = false) => /* wgsl */ `${createWindowBindingsAndGeometry()}
+export const createMixedWindowWGSL = (guides: boolean, reflections = false, sampleTileSize?: number, diagnostics = false, actualCenter = false, offAxis = false, endpointEligibility = false, adaptiveLighting: boolean | 'local' = false, sparse = false) => /* wgsl */ `${createWindowBindingsAndGeometry()}
 ${diagnostics ? windowDiagnosticsWGSL : ''}${guides ? windowGuidesWGSL : ''}${recoverHistoryWGSL(!!sampleTileSize || diagnostics)}${silhouetteConfidenceWGSL}
 ${sampleTileSize ? /* wgsl */ `
 @group(0) @binding(${11 + (guides ? 3 : 0) + (reflections ? 3 : 0)}) var<storage, read> sampleTiles: array<u32>;

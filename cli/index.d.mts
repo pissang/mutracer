@@ -66,7 +66,7 @@ export interface VideoOptions extends Animation {
     cuts?: readonly (number | {time:number})[];
     /** Initial OIDN 3 iterations, 0–64. Default 8. */
     warmupFrames?: number;
-    /** Bidirectional strength, 0–1. Default 0.5. */
+    /** Bidirectional strength, 0–1. Default 0.5 adds up to four frames per side when tracking reflections. */
     strength?: number;
     /** Bidirectional reflection tracking. Default auto. */
     reflectionMotion?: boolean|'auto';

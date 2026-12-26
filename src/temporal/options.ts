@@ -32,7 +32,9 @@ export interface BuiltinTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
    * on still surfaces and under steady lighting, and add latency, GPU memory
    * and possible lag or trails on moving content. Lower values follow motion
    * more closely. Values are rounded to whole frames, so nearby values can
-   * give the same result. Default `0.5`.
+   * give the same result. The default `0.5` adds four frames per side for
+   * stationary surfaces when OIDN, automatic history invalidation, reflection
+   * tracking and the memory budget allow it. Use `0.15` or less to skip them.
    */
   strength?: number;
   /** Spatial denoiser applied once to the accumulated image. Default OIDN `cleanAuxLarge`. */
@@ -42,7 +44,8 @@ export interface BuiltinTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
    * correction is available in perspective views. Changing reflections and
    * uncertain motion can leave more noise. `'auto'` enables it when the scene
    * has a visible smooth reflector and the device supports it, decided at
-   * the beginning of a sequence; a memory budget drops it first. `true` fails on devices
+   * the beginning of a sequence. A tight budget removes the extra stationary
+   * window before disabling automatic tracking. `true` fails on devices
    * without enough storage buffers. Default `'auto'`.
    */
   reflectionMotion?: boolean | 'auto';
@@ -179,15 +182,24 @@ export function normalizeTemporalOptions(options: BuiltinTemporalDenoiserOptions
   const historyInvalidation = options.historyInvalidation ?? 'auto';
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
   if (options.memoryBudget !== undefined && (!Number.isSafeInteger(options.memoryBudget) || options.memoryBudget < 0)) throw new RangeError('memoryBudget must be a non-negative safe integer.');
-  const stabilizationRadius = integer(windows?.stabilizationRadius ?? derived.stabilizationRadius ?? 0, 'stabilizationRadius', 0, 32);
-  if (stabilizationRadius && (spatial?.type !== 'oidn' || !postRadius || historyInvalidation !== 'auto')) {
-    throw new Error(windows?.stabilizationRadius === undefined
-      ? `strength ${strength} requires the OIDN denoiser and automatic history invalidation; use 0.5 or less otherwise.`
-      : 'stabilizationRadius requires offline OIDN with positive postRadius and automatic history invalidation.');
-  }
-  const highFrequencyRetention = stabilizationRadius && (retention === 'fixed' || strength === 1) ? retention : undefined;
-  return Object.freeze({type, ...(highFrequencyRetention ? {highFrequencyRetention} : {}),
-    ...(stabilizationRadius ? {stabilizationRadius} : {}), historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
+  return resolveReflectionMotion({type, historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
     spatial, accumulateGuides, reflectionMotion, ...(reflectionMotionAuto ? {reflectionMotionAuto: true as const} : {}),
-    strength, historyInvalidation, memoryBudget: options.memoryBudget});
+    strength, historyInvalidation, memoryBudget: options.memoryBudget}, reflectionMotion, windows);
+}
+
+/** Resolve both windows together on every attachment, including after a scene
+ * change. Only explicit research windows may bypass reflection tracking. */
+export function resolveReflectionMotion(options: NormalizedTemporalOptions, reflectionMotion: boolean,
+  windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
+  const compatible = options.spatial?.type === 'oidn' && options.postRadius > 0 && options.historyInvalidation === 'auto';
+  const radius = windows?.stabilizationRadius;
+  const stabilizationRadius = radius === undefined
+    ? reflectionMotion && compatible ? strengthSettings(options.strength).stabilizationRadius : 0
+    : integer(radius, 'stabilizationRadius', 0, 32);
+  if (stabilizationRadius && !compatible) {
+    throw new Error('stabilizationRadius requires offline OIDN with positive postRadius and automatic history invalidation.');
+  }
+  const retention = windows?.highFrequencyRetention;
+  const highFrequencyRetention = stabilizationRadius && (retention === 'fixed' || options.strength === 1) ? retention : undefined;
+  return Object.freeze({...options, reflectionMotion, stabilizationRadius: stabilizationRadius || undefined, highFrequencyRetention});
 }

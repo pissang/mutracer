@@ -624,15 +624,6 @@
         "sampleSequence": {"enum": ["fixed", "frame"]},
         "temporal": {
           "type": "object",
-          "if": {
-            "required": ["strength"],
-            "properties": {"strength": {"exclusiveMinimum": 0.5}}
-          },
-          "then": {
-            "properties": {
-              "historyInvalidation": {"const": "auto"}
-            }
-          },
           "additionalProperties": false,
           "properties": {
             "mode": {

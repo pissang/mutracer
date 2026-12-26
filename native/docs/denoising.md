@@ -241,19 +241,25 @@ AOVs and set `RenderSettings::capture_reflections` to the resolved
 `frame.read_pixels(false)` returns display-linear colors with offline OIDN.
 Use `frame.read_pixels(true)` for scene-linear HDR before spatial filtering.
 
-Wider windows delay output and use more GPU memory. Smooth metals blend in more surface history as roughness increases.
-Near mirrors use mostly the current frame where reflection history is unavailable.
-Newly visible surfaces have less history. See the
-[shot options](../cli/schema/shot.md#output-and-animation) for video settings.
+The default `TemporalRequest` uses strength 0.5. With offline OIDN, automatic
+history invalidation and active reflection tracking, this adds up to four
+frames per side for stationary surfaces. Disabling tracking, using a custom
+spatial filter, skipping spatial filtering or invalidating history manually
+keeps the extra window off. Set `strength` to 0.15 or less to skip it while
+retaining automatic reflection tracking.
 
-`TemporalRequest::strength` from 0 to 1 (default 0.5) trades flicker against
-lag, and `reflection_motion` defaults to automatic, following smooth reflectors
-in the committed scene. Save `TemporalRequest` as JSON to reuse the
-[web options](../../docs/temporal-denoising.md#strength) across shots.
-For shimmering window frames or stair edges, raise `strength` above 0.5.
-At 720p, 0.75 adds eight frames of latency and about 690 MB of estimated GPU memory.
-Call `estimate_scene` on the resolved options with the material and mesh counts
-to check what fits your budget.
+Higher strength can reduce flicker and increase lag. See the shared
+[strength curve](../../docs/temporal-denoising.md#strength) for the radii and
+latencies. Save the request as JSON to reuse it across shots. Resolve it
+again for each new scene.
+
+Call `estimate_scene` with material and mesh counts to estimate the memory
+needed for offline OIDN. Check `sequence.plan()` and `sequence.latency()`
+after the first push. The default with tracking needs about 3.13 GB at
+720p or 7.05 GB at 1080p for temporal resources. A tight budget shortens
+or removes the extra window, then disables automatic tracking before
+reducing the main windows. Explicit tracking stays on. A lower effective
+`strength()` can reflect a missing extra window even with full main history.
 
 The extra window follows camera motion on stationary surfaces, including
 unchanged instances. Changing the instance count, transforms or colors
@@ -267,12 +273,11 @@ IES profiles can retain history. Other light types can interrupt reuse
 on every lighting edit. Moving reflections and shadows on stationary
 surfaces can still leave trails.
 
-Check `sequence.plan()` after the first push. A tight memory budget can
-disable automatic reflection motion. At 720p with the default strength,
-enabling it reserves about 804 MB more GPU memory and adds processing time.
-Curvature correction is available in perspective views. Moving highlights
-may retain more noise where the reflection changes or motion is uncertain.
-Glass reflections can fall back to surface motion.
+Smooth metals reuse more surface history as roughness increases. Mirrors
+rely more on the current frame when reflected content moves or becomes
+visible. Moving highlights can retain more noise where motion is uncertain.
+Curvature correction is available in perspective views. Glass reflections
+can fall back to surface motion.
 
 Transmitted light follows surface motion even with reflection motion
 enabled. When the view through smooth, clear glass changes, the offline

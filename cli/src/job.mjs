@@ -376,7 +376,7 @@ export async function runJob({command, file, url, values, module, report, signal
         // Without HDR stabilization, animated exposure accumulates a floating-point
         // distance from the last cut, used at a strict post-reuse threshold.
         // Auto exposure also depends on readings before the temporal window.
-        canTrim = !settings.display?.autoExposure && !plan.temporal.reduced && settings.temporal?.reflectionMotion !== 'auto' &&
+        canTrim = !settings.display?.autoExposure && !plan.temporal.reduced && typeof plan.temporal.requested?.reflectionMotion === 'boolean' &&
           (plan.temporal.selected.stabilizationRadius > 0 ||
             typeof (settings.display?.toneMappingExposure ?? settings.display?.exposure) !== 'object');
       };

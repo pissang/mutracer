@@ -85,6 +85,27 @@ export async function exercisePublicTemporalSequences(device: GPUDevice) {
   };
   const indices: number[] = [], images: Float32Array[] = [];
   try {
+    // Reuse one filter as the first committed material changes across shots.
+    const offline = new TemporalDenoiser(engine, {spatial: {type: 'oidn', weightsBaseUrl: '/oidn/weights/', model: 'standard'}});
+    const material = surface.materials[0], roughness = material.specularRoughness;
+    try {
+      for (const smooth of [true, false, true]) {
+        material.specularRoughness = smooth ? .05 : .7;
+        engine.update();
+        const sequence = offline.begin(render);
+        check(sequence.latency === (smooth ? 23 : 19), 'Attachment reused the previous stabilization radius');
+        await pose(0);
+        await sequence.push();
+        const plan = sequence.plan;
+        check(plan?.reflectionMotion === smooth && (plan.stabilizationRadius ?? 0) === (smooth ? 4 : 0) &&
+          plan.strength === (smooth ? .5 : .15) && !plan.reduced, 'Default window disagrees with reflection tracking');
+        sequence.dispose();
+      }
+    } finally {
+      offline.dispose();
+      material.specularRoughness = roughness;
+      engine.update();
+    }
     const clip = builtin.begin(render);
     check(clip.latency > 3, 'Builtin short clip did not exercise delayed output');
     for (let i = 0; i < 3; i++) {

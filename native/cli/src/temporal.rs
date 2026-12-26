@@ -84,6 +84,7 @@ impl Config {
         };
         json!({
             "requested": {
+                "strength": self.strength.unwrap_or(api::DEFAULT_TEMPORAL_STRENGTH),
                 "historyRadius": options.history_radius,
                 "reflectionMotion": self.reflection_motion,
                 "stabilizationRadius": options.stabilization_radius,
@@ -91,6 +92,7 @@ impl Config {
                 "stabilizeSparkle": options.stabilize_sparkle,
             },
             "selected": {
+                "strength": plan.strength(),
                 "historyRadius": history,
                 "reflectionMotion": plan.reflection_motion,
                 "stabilizationRadius": plan.stabilization_radius,
@@ -530,7 +532,7 @@ mod tests {
         let defaults: Config = serde_json::from_str("{}").unwrap();
         assert_eq!(
             defaults.options().estimate([64, 64], 1).unwrap().latency(),
-            19
+            23
         );
         let strong: Config = serde_json::from_str(r#"{"strength":0}"#).unwrap();
         assert_eq!(strong.options().estimate([64, 64], 1).unwrap().latency(), 7);

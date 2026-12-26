@@ -27,6 +27,10 @@ pub enum HistoryInvalidation {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemporalOptions {
+    // Keep the exact request because several strengths round to the same radii.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub requested_strength: Option<f64>,
     #[doc(hidden)]
     pub history_radius: HistoryRadius,
     #[doc(hidden)]
@@ -43,7 +47,7 @@ pub struct TemporalOptions {
     /// Enable [crate::api::RenderSettings::capture_reflections] on input renders.
     pub reflection_motion: bool,
     /// Set when `reflection_motion` was chosen automatically: the memory plan then
-    /// drops it before reducing any window. See [super::TemporalRequest]. Default false.
+    /// drops it after removing extra stationary history. See [super::TemporalRequest]. Default false.
     #[serde(skip)]
     pub reflection_motion_optional: bool,
     /// Default Auto. Light edits and abrupt mesh emission changes can reduce history locally.
@@ -55,6 +59,7 @@ pub struct TemporalOptions {
 impl Default for TemporalOptions {
     fn default() -> Self {
         Self {
+            requested_strength: None,
             history_radius: Default::default(),
             post_radius: 3,
             stabilization_radius: 0,
@@ -70,6 +75,8 @@ impl Default for TemporalOptions {
 /// Effective radii and estimated temporal GPU memory in bytes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TemporalPlan {
+    #[doc(hidden)]
+    pub requested_strength: Option<f64>,
     pub min: u32,
     pub max: u32,
     pub post_radius: u32,
@@ -84,9 +91,10 @@ impl TemporalPlan {
     pub fn is_reduced(self, options: TemporalOptions) -> bool {
         Self { bytes: 0, ..self } != options.requested()
     }
-    /// Strength the effective windows correspond to; lower than requested after a reduction.
+    /// Requested strength if all its windows fit. A shorter or unavailable
+    /// window can lower this value even when the main history stays full.
     pub fn strength(self) -> f64 {
-        super::request::effective_strength(self.max, self.post_radius, self.stabilization_radius)
+        super::request::effective_strength(self)
     }
     /// Number of future inputs required before an output is ready.
     pub fn latency(self) -> u32 {
@@ -169,6 +177,7 @@ impl TemporalOptions {
     pub(super) fn requested(self) -> TemporalPlan {
         let (min, max) = self.range();
         TemporalPlan {
+            requested_strength: self.requested_strength,
             min,
             max,
             post_radius: self.post_radius,
@@ -196,40 +205,36 @@ impl TemporalOptions {
         let (mut min, mut max) = self.range();
         let post = self.post_radius;
         let mut radius = self.stabilization_radius;
-        let mut tiers = vec![(min, max, post, radius)];
+        let mut tracking = self.reflection_motion;
+        let mut tiers = vec![(min, max, post, radius, tracking)];
         while radius > 0 {
             radius /= 2;
-            tiers.push((min, max, post, radius));
+            tiers.push((min, max, post, radius, tracking));
+        }
+        // Never keep a long history after losing the reflection motion guard.
+        if tracking && self.reflection_motion_optional {
+            tracking = false;
+            tiers.push((min, max, post, 0, tracking));
         }
         for n in [8, 4, 2] {
             if max > n {
                 max = n;
                 min = min.min(n);
-                tiers.push((min, max, post, 0));
+                tiers.push((min, max, post, 0, tracking));
             }
         }
         for p in [2, 1] {
             if post > p {
-                tiers.push((min, max, p, 0));
+                tiers.push((min, max, p, 0, tracking));
             }
         }
         if max > 1 || post > 0 {
-            tiers.push((max.min(1), max.min(1), 0, 0));
+            tiers.push((max.min(1), max.min(1), 0, 0, tracking));
         }
-        // An automatically enabled reflection window is the first thing to drop.
-        let tiers: Vec<_> = if self.reflection_motion && self.reflection_motion_optional {
-            std::iter::once((tiers[0], true))
-                .chain(tiers.iter().map(|&tier| (tier, false)))
-                .collect()
-        } else {
-            tiers
-                .into_iter()
-                .map(|tier| (tier, self.reflection_motion))
-                .collect()
-        };
         let mut out = Vec::new();
-        for ((min, max, post_radius, stabilization_radius), reflection_motion) in tiers {
+        for (min, max, post_radius, stabilization_radius, reflection_motion) in tiers {
             let mut plan = TemporalPlan {
+                requested_strength: self.requested_strength,
                 min,
                 max,
                 post_radius,
@@ -430,7 +435,28 @@ mod tests {
         for case in f["options"].as_array().unwrap() {
             let mut input = case["input"].clone();
             input.as_object_mut().unwrap().remove("denoiser");
-            let opts: TemporalOptions = serde_json::from_value(input).unwrap();
+            let request = super::super::TemporalRequest {
+                reflection_motion: input
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("reflectionMotion")
+                    .map(|v| serde_json::from_value(v).unwrap())
+                    .unwrap_or_default(),
+                history_invalidation: input
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("historyInvalidation")
+                    .map(|v| serde_json::from_value(v).unwrap()),
+                memory_budget: input
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("memoryBudget")
+                    .map(|v| v.as_u64().unwrap()),
+                ..Default::default()
+            };
+            let opts = request
+                .resolve_with_windows(false, serde_json::from_value(input).unwrap())
+                .unwrap();
             let expected = &case["expected"];
             let (min, max) = opts.range();
             assert_eq!(
@@ -498,6 +524,7 @@ mod tests {
                 e["stabilizationRadius"].as_u64().unwrap_or_default()
             );
             assert_eq!(plan.bytes, e["bytes"].as_u64().unwrap());
+            assert_eq!(plan.strength(), e["strength"].as_f64().unwrap());
             assert_eq!(
                 (plan.min, plan.max, plan.post_radius),
                 (

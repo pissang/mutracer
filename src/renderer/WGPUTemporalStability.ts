@@ -5,7 +5,7 @@ import {mat4} from '../math.js';
 import type {Scene} from '../scene/Scene.js';
 import {LightPath, StationarySurfaces, stabilityCamera, stabilitySlots, tapBytes} from '../temporal/stability.js';
 import {horizontalF2, verticalF2} from './temporalF2.js';
-import {createCaptureStability, gatherStability, resolveStability} from './temporalStabilityShader.js';
+import {createCaptureStability, createGatherStability, resolveStability} from './temporalStabilityShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
 
@@ -33,8 +33,9 @@ export class TemporalStabilityGPU {
     }
     // Avoid generating or compiling the experimental shaders on the regular path.
     const adaptive = highFrequencyRetention === 'adaptive' ? (await import('./WGPUTemporalAdaptiveF2.js')).TemporalAdaptiveF2GPU : undefined;
-    return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', createCaptureStability(!!highFrequencyRetention)),
-      await compile('Static surface reconstruction', gatherStability), await compile('Static detail resolve', resolveStability),
+    const capture = createCaptureStability(!!highFrequencyRetention, !!history.reflections);
+    return new TemporalStabilityGPU(history, radius, await compile('Static surface capture', capture),
+      await compile('Static surface reconstruction', createGatherStability(!!history.reflections, true)), await compile('Static detail resolve', resolveStability),
       highFrequencyRetention === 'fixed' ? [await compile('F2 vertical', verticalF2), await compile('F2 horizontal', horizontalF2)] : undefined,
       await adaptive?.create(history, scratch));
   }
@@ -75,13 +76,14 @@ export class TemporalStabilityGPU {
   }
 
   store(frame: number, image: GPUBuffer) {
-    const {device, width, height, surface, id} = this.history;
+    const {device, width, height, surface, id, reflections, motion} = this.history;
     const rows = this.pending.get(frame)!;
     this.pending.delete(frame);
     const layer = {dimension: '2d' as const, baseArrayLayer: frame % stabilitySlots(this.radius), arrayLayerCount: 1};
     device.queue.writeBuffer(this.params, 0, new Uint32Array([width, height, this.history.slot(frame), rows.length]));
     this.dispatch(this.capture, [{buffer: image}, surface.createView(), id.createView(), {buffer: this.table.write(rows)},
-      this.colors.createView(layer), this.low.createView(layer), this.keys.createView(layer)]);
+      this.colors.createView(layer), this.low.createView(layer), this.keys.createView(layer),
+      ...(reflections ? [motion.createView(), reflections.endpoint.createView(), {buffer: this.history.meta}] : [])]);
   }
 
   filter(frame: number, count: number, frames: FrameHistory,

@@ -239,6 +239,12 @@ mod tests {
             engine.set_scene_object(&s)?;
             let options = export_options(&engine, api::TemporalRequest::default())?;
             assert_eq!(options.reflection_motion, expected);
+            let plan = options.estimate([768, 432], 1).unwrap();
+            assert_eq!(plan.stabilization_radius, if expected { 4 } else { 0 });
+            assert_eq!(plan.latency(), if expected { 23 } else { 19 });
+            let report = export_plan(plan, options);
+            assert_eq!(report["strength"], if expected { 0.5 } else { 0.15 });
+            assert_eq!(report["reduced"], false);
         }
         Ok(())
     }

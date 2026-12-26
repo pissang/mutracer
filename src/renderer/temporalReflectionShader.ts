@@ -1,5 +1,15 @@
 import {reflectionBackgroundWGSL, reflectionEndpointBitmapWGSL, reflectionEndpointEligibleBit, reflectionEndpointShrinkSamples} from './temporalReflectionLayout.js';
 
+export const reflectionMetadataWGSL = /* wgsl */ `
+fn distanceCode(record: vec4u) -> u32 { return record.w & 65535u; }
+fn roughnessCosine(record: vec4u) -> vec2f {
+  return vec2f((vec2u(record.w)>>vec2u(16u,24u)) & vec2u(255u))/255.;
+}
+fn reflectionFootprint(focalPixels: f32, roughness: f32) -> f32 {
+  return max(.5,focalPixels*roughness*roughness);
+}
+`;
+
 // Shared by reflection accumulation and post-denoise highlight support.
 // The caller supplies the history textures, camera ring and material identity check.
 export const virtualReflectionMotionWGSL = /* wgsl */ `
@@ -14,10 +24,7 @@ fn modelTrust(model: f32) -> f32 {
 fn endpoint(at: vec2i, frame: u32) -> vec4u {
   return textureLoad(endpoints,at,i32(frame),0);
 }
-fn distanceCode(record: vec4u) -> u32 { return record.w & 65535u; }
-fn roughnessCosine(record: vec4u) -> vec2f {
-  return vec2f((vec2u(record.w)>>vec2u(16u,24u)) & vec2u(255u))/255.;
-}
+${reflectionMetadataWGSL}
 
 fn virtualStep(q: vec2f, frame: u32, id: vec3u, revision: u32, key: vec2u) -> vec4f {
   if (!inFrame(q)) { return vec4f(0); }
@@ -477,7 +484,7 @@ fn accumulateReflection(
   }
   // At small parallax the projected separation can be inside the lobe's
   // footprint. In that case a changing view still limits optical confidence.
-  let footprint = max(.5,cameras[p.current].lens.x*roughness*roughness);
+  let footprint = reflectionFootprint(cameras[p.current].lens.x,roughness);
   // A smooth dielectric can start using virtual history before the
   // landings are a full lobe footprint apart.
   let earlyParallax = glossyDielectric && !isMetal && roughness > 0. && roughness < .15;

@@ -251,11 +251,11 @@ import {composePackWGSL, createComposePackWGSL, motionCoverageWGSL} from '../../
 import {guideSnapshot, idSnapshot, snapshot, reproject, accumulate, blur} from '../../src/renderer/temporalKernels.js';
 import {createCombine, match, pyramid} from '../../src/renderer/temporalFlow.js';
 import {supplementBlendWGSL, supplementGatherWGSL, supplementNeedWGSL} from './offline-supplement.js';
-import {captureStability, gatherStability, createResolveStability} from '../../src/renderer/temporalStabilityShader.js';
+import {captureStability, createCaptureStability, createGatherStability, createResolveStability} from '../../src/renderer/temporalStabilityShader.js';
 import {reuseScale, reuseShift} from '../../src/renderer/temporalLightingShader.js';
 
 function offlineWindow(adaptive: boolean, guides = false, reflections = false, tile?: number, scan = false, actual = false, region = false, sparse = false) {
-  return createMixedWindowWGSL(guides, reflections, tile, scan, actual, region, false, adaptive, sparse);
+  return createMixedWindowWGSL(guides, reflections, tile, scan, actual, region, false, adaptive ? 'local' : false, sparse);
 }
 function offlineWindows(adaptive: boolean) {
   return {
@@ -298,7 +298,10 @@ export function postprocessParameters(): Uint8Array {
       captureReflections: createCaptureReflectionsWGSL(true),
       captureReflectionsRegion: createCaptureReflectionsWGSL(true, true),
       supplementNeed: supplementNeedWGSL, supplementGather: supplementGatherWGSL, supplementBlend: supplementBlendWGSL,
-      captureStability: captureStability, gatherStability: gatherStability, resolveStability: createResolveStability(true), packGuides: createComposePackWGSL(true),
+      captureStability: captureStability, gatherStability: createGatherStability(false, true),
+      captureStabilityReflections: createCaptureStability(false, true),
+      gatherStabilityReflections: createGatherStability(true, true),
+      resolveStability: createResolveStability(true), packGuides: createComposePackWGSL(true),
       sparkleScan: createVetoShader(true),
       idSnapshot: idSnapshot, guideSnapshot: guideSnapshot, snapshot: snapshot, reproject: reproject, accumulate: accumulate, blur: blur, match: match, pyramid: pyramid},
     exposure: [exposureShader(true, false), exposureShader(true, true)], bloom: nativeBloomShader(), auxiliary: nativeOidnAuxiliaryShader(),

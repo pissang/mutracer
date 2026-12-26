@@ -138,6 +138,7 @@ test('temporal plans distinguish requested auto, scene selection and shot v1 def
       [0.01, {reflectionMotion:false}, false],
       [0.9, {reflectionMotion: 'auto'}, false],
       [0.9, {reflectionMotion: true}, true],
+      [0.01, {strength: 0.75, historyInvalidation: 'manual'}, true],
     ]) {
       const scene = {
         version: 1, output: {size: [128,96], duration: 1, fps: 3, spp: 1, denoise: 'temporal', sampleSequence: 'frame'},
@@ -149,6 +150,11 @@ test('temporal plans distinguish requested auto, scene selection and shot v1 def
       const plan = header.plan.temporal;
       assert.equal(plan.requested.reflectionMotion, temporal.reflectionMotion ?? 'auto');
       assert.equal(plan.selected.reflectionMotion, expected);
+      const stable = expected && temporal.historyInvalidation !== 'manual';
+      assert.equal(plan.selected.stabilizationRadius, stable ? 4 : 0);
+      assert.equal(plan.requested.strength, temporal.strength ?? 0.5);
+      assert.equal(plan.selected.strength, stable ? 0.5 : 0.15);
+      assert.equal(header.plan.latency, stable ? 23 : 19);
       assert.equal(plan.reduced, false);
       await worker.request('flush');
       assert.equal((await worker.request('flush')).header.done, true);

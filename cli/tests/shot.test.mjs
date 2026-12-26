@@ -245,7 +245,7 @@ test('MaterialX distinguishes located validation errors from file failures', {sk
   }
 });
 
-for (const auto of [false, true]) test(`temporal retry rebuilds history and publishes each frame once (autoExposure=${auto})`, {
+for (const [auto, tracking] of [[false, true], [true, true], [false, undefined]]) test(`temporal retry publishes each frame once (autoExposure=${auto}, tracking=${tracking ?? 'auto'})`, {
   skip: !native || process.platform === 'win32',
   timeout: 120_000,
 }, async () => {
@@ -256,7 +256,7 @@ for (const auto of [false, true]) test(`temporal retry rebuilds history and publ
       import {readFileSync} from 'node:fs';
       export const output = {size:[32,24],fps:10,duration:5.4,spp:2,denoise:'temporal',
         display:{${auto ? 'autoExposure:{},' : ''}toneMappingExposure:{keys:[[0,1],[5,2]]}},
-        sampleSequence:'frame',temporal:{strength:0.5625,cuts:[16,{time:3.6}]}};
+        sampleSequence:'frame',temporal:{reflectionMotion:${tracking},cuts:[16,{time:3.6}]}};
       let retry = false;
       export function setup({THREE}) {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
@@ -276,6 +276,8 @@ for (const auto of [false, true]) test(`temporal retry rebuilds history and publ
           retry = true;
         }
         camera.position.x = 0.1*Math.sin(t);
+        // Auto tracking must revisit the initial smooth pose on retry.
+        scene.children[0].material.roughness = frame === 0 ? 0.01 : 0.8;
         scene.children[0].rotation.y = t;
       }
     `);
@@ -288,16 +290,17 @@ for (const auto of [false, true]) test(`temporal retry rebuilds history and publ
     const {stdout,stderr} = await replay;
     const events = stdout.trim().split('\n').map(line => JSON.parse(line));
     const plan = events.find(e => e.event === 'temporal');
-    assert.equal(plan.latency, 21);
-    assert.equal(plan.temporal.selected.stabilizationRadius, 2);
+    assert.equal(plan.latency, 23);
+    assert.equal(plan.temporal.selected.stabilizationRadius, 4);
     const retries = events.filter(e => e.event === 'retry');
     assert.equal(retries.length,1);
     const next = retries[0].frame;
     // Prefetch and pending encoders may leave up to three additional frames
     // unpublished when the worker is killed. Rebuild from the first missing output.
-    assert.ok(next >= 25 && next <= 28);
+    assert.ok(next >= 23 && next <= 26);
     assert.equal(events.slice(0,events.indexOf(retries[0])).filter(e=>e.event==='frame').length,next);
-    assert.match(stderr,new RegExp('Temporal replay input '+(auto ? 0 : next-22)+'(?:\\n|$)'));
+    const replayStart = auto || tracking === undefined ? 0 : next - plan.latency - 1;
+    assert.match(stderr,new RegExp('Temporal replay input '+replayStart+'(?:\\n|$)'));
     const published = events.filter(e => e.event === 'frame').map(e => e.frame);
     assert.deepEqual(published, Array.from({length:54}, (_,i) => i));
     for (const i of published) {

@@ -19,7 +19,8 @@ export interface TemporalMemoryPlan {
   readonly stabilizationRadius?: number;
   /** Whether the window follows reflection motion. */
   readonly reflectionMotion: boolean;
-  /** Offline strength the effective windows correspond to; lower than requested when the plan was reduced. */
+  /** Requested strength if all its windows fit. A shorter or unavailable
+   * window can lower this value even when the main history stays full. */
   readonly strength?: number;
 }
 
@@ -140,20 +141,24 @@ function layerLimits(width: number, height: number, options: TemporalMemoryOptio
 }
 
 function candidates(options: TemporalMemoryOptions): TemporalMemoryOptions[] {
-  // An automatically enabled reflection window is the first thing to drop.
-  if (options.reflectionMotionAuto && options.reflectionMotion) return [options, ...candidates({...options, reflectionMotion: false})];
   const seen = new Set<string>(), result: TemporalMemoryOptions[] = [];
-  let stabilizationRadius = options.stabilizationRadius;
+  let {stabilizationRadius, reflectionMotion} = options;
   const add = (historyRadius: Readonly<{min: number; max: number}>, postRadius: number) => {
-    const key = `${historyRadius.min}:${historyRadius.max}:${postRadius}:${stabilizationRadius}`;
+    const key = `${historyRadius.min}:${historyRadius.max}:${postRadius}:${stabilizationRadius}:${reflectionMotion}`;
     if (seen.has(key)) return;
     seen.add(key);
-    result.push({...options, stabilizationRadius, historyRadius: Object.freeze({...historyRadius}), postRadius});
+    result.push({...options, reflectionMotion, stabilizationRadius, historyRadius: Object.freeze({...historyRadius}), postRadius});
   };
   let radius = options.historyRadius;
   add(radius, options.postRadius);
   while (stabilizationRadius) {
     stabilizationRadius = Math.floor(stabilizationRadius / 2) || undefined;
+    add(radius, options.postRadius);
+  }
+  // Without optical motion the extra window can smear a moving reflection
+  // across a stationary surface. Never restore that window on a lower tier.
+  if (options.reflectionMotionAuto && reflectionMotion) {
+    reflectionMotion = false;
     add(radius, options.postRadius);
   }
   for (const maximum of [8, 4, 2]) {
@@ -209,7 +214,7 @@ function radii({historyRadius, postRadius, stabilizationRadius}: NormalizedTempo
 function memoryPlan(candidate: NormalizedTemporalOptions, bytes: number): TemporalMemoryPlan {
   const windows = radii(candidate);
   return Object.freeze({...windows, bytes, reflectionMotion: candidate.reflectionMotion,
-    strength: effectiveStrength(windows)});
+    strength: effectiveStrength(candidate)});
 }
 
 export function temporalMemoryTiers(options: NormalizedTemporalOptions) {

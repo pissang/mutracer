@@ -1540,6 +1540,11 @@ fn offline_stability_uses_shared_schedule_and_isolates_flash() {
     let options: TemporalOptions = serde_json::from_value(case["options"].clone()).unwrap();
     let engine = gpu_test_engine();
     assert!(TemporalDenoiser::new(&engine, options, TemporalSpatial::None).is_err());
+    let request = TemporalRequest::default().resolve(true).unwrap();
+    let plain = TemporalDenoiser::new(&engine, request, TemporalSpatial::None).unwrap();
+    assert_eq!(plain.options().stabilization_radius, 0);
+    assert!(plain.options().reflection_motion);
+    assert_eq!(plain.latency(), 19);
     let mut filter = TemporalDenoiser::new(&engine, options, TemporalSpatial::Oidn(None)).unwrap();
     let render = Render::new(
         &engine,
@@ -1679,12 +1684,19 @@ fn offline_stability_uses_shared_schedule_and_isolates_flash() {
 #[ignore = "requires a real GPU"]
 fn offline_stability_rejects_moving_edges_and_revised_materials() {
     let engine = gpu_test_engine();
+    for tracking in [false, true] {
+        check_stationary_history(&engine, tracking);
+    }
+}
+
+fn check_stationary_history(engine: &Engine, tracking: bool) {
     let gpu = engine.inner.gpu.clone();
     let size = [32, 8];
     let plan = TemporalOptions {
         history_radius: HistoryRadius::Fixed(0),
         post_radius: 1,
         stabilization_radius: 1,
+        reflection_motion: tracking,
         ..Default::default()
     }
     .plan(size, 2, &gpu.device.limits())
@@ -1697,8 +1709,8 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
         2,
         false,
         false,
-        false,
-        false,
+        tracking,
+        true,
         0,
         false,
         false,
@@ -1721,6 +1733,7 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
                     match kind {
                         0 => [1., 0., 0., 1.],
                         1 => [0., 0., 1., 1.],
+                        5 => [0., 0., 1., 3.],
                         6 => [
                             f32::from_bits(moving(x) as u32),
                             0.,
@@ -1741,6 +1754,34 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
             )
         });
         p.capture(i, &guides, &meta, &[[0, 1], [1, i]], false);
+        if tracking {
+            // The surface stays still. Only the mirror image moves at column 22.
+            let mut records = vec![[0f32; 4]; 6 * 256];
+            for (pixel, record) in records[4 * 256..].chunks_exact_mut(2).enumerate() {
+                record[0] = [
+                    f32::from_bits(1),
+                    f32::from_bits(2),
+                    6.,
+                    f32::from_bits(0x3c000000),
+                ];
+                record[1][0] = if pixel % 32 == 22 { 2. } else { 0. };
+            }
+            let data = gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("Stationary mirror records"),
+                    contents: bytemuck::cast_slice(&records),
+                    usage: wgpu::BufferUsages::STORAGE,
+                });
+            p.capture_reflections(
+                i,
+                1,
+                guides[4].buffer().clone(),
+                data,
+                &guides[3],
+                &guides[4],
+            );
+        }
         let post = (0..256)
             .map(|j| {
                 let rgb = if moving(j % 32) {
@@ -1801,6 +1842,11 @@ fn offline_stability_rejects_moving_edges_and_revised_materials() {
         assert!((row[8][0] - linear(140.)).abs() < 1e-6);
         for x in [6, 7, 9, 10, 18] {
             assert!((row[x][0] - linear(100.)).abs() < 1e-6);
+        }
+        if tracking {
+            assert!((row[22][0] - linear(100.)).abs() < 1e-6);
+        } else {
+            assert!(row[22][0] > linear(101.));
         }
         assert!(row[25][0] > linear(101.) && row[25][0] < linear(110.));
     }

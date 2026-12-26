@@ -45,9 +45,11 @@ export async function* temporalFrames(render: Render, shot: Shot, weightsBaseUrl
   );
   let next = 0;
   try {
+    // Apply the first clip pose before automatic reflection detection.
+    const firstPose = shot.pose(0);
     const sequence = filter.begin(render, {signal: shot.signal});
     const frames = sequencePNGs(render, sequence, shot.count, shot.signal, async i => {
-      await render.converge({...shot.pose(i), signal: shot.signal});
+      await render.converge({...(i ? shot.pose(i) : firstPose), signal: shot.signal});
       if (!i) {
         const ready = await warm;
         shot.signal.throwIfAborted();

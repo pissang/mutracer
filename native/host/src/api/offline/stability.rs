@@ -102,6 +102,18 @@ impl Surfaces {
 }
 
 impl Passes {
+    pub(super) fn stability_kernels(&self) -> [&'static str; 3] {
+        if self.plan.reflection_motion {
+            [
+                "captureStabilityReflections",
+                "gatherStabilityReflections",
+                "resolveStability",
+            ]
+        } else {
+            ["captureStability", "gatherStability", "resolveStability"]
+        }
+    }
+
     pub(super) fn store_stability(&self, i: u32, rows: &[[u32; 2]]) {
         let [w, h] = self.size;
         let layer = |name: &str| {
@@ -116,18 +128,25 @@ impl Passes {
             }))
         };
         let intervals = self.table("intervals", rows);
+        let colors = layer("colors");
+        let low = layer("low");
+        let keys = layer("keys");
+        let mut resources = vec![
+            &self["postOutput"],
+            &self["surface"],
+            &self["id"],
+            &intervals,
+            &colors,
+            &low,
+            &keys,
+        ];
+        if self.plan.reflection_motion {
+            resources.extend([&self["motion"], &self["endpoints"], &self["meta"]]);
+        }
         self.image_pass(
-            "captureStability",
+            self.stability_kernels()[0],
             &[w, h, i % self.plan.slots(), rows.len() as u32],
-            &[
-                &self["postOutput"],
-                &self["surface"],
-                &self["id"],
-                &intervals,
-                &layer("colors"),
-                &layer("low"),
-                &layer("keys"),
-            ],
+            &resources,
         );
     }
     pub(super) fn stabilize(
@@ -185,8 +204,9 @@ impl Passes {
         // The shader uses the binding length for circular frame distances.
         taps.resize(slots as usize, [0.; 20]);
         let taps = self.table("taps", &taps);
+        let [_, gather, resolve] = self.stability_kernels();
         self.image_pass(
-            "gatherStability",
+            gather,
             &params,
             &[
                 &taps,
@@ -200,7 +220,7 @@ impl Passes {
         let out = self.alloc("Stabilized temporal output", self.bytes);
         // The next short window rewrites postOutput before reading it.
         self.image_pass(
-            "resolveStability",
+            resolve,
             &params,
             &[&self["scratch"], &out, &self["postOutput"]],
         );

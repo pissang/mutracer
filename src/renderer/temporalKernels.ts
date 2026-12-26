@@ -70,15 +70,16 @@ fn unpackSurfaceMaterial(record: u32) -> vec3f {
 // previous-frame depth of the motion as a half, so revision comparisons mask that word.
 export const temporalMotionFormat = 'rg32uint';
 export const temporalMotionBytes = 8;
+export const temporalRevisionMask = '65535u';
 export const temporalIdPackWGSL = /* wgsl */ `
 fn packIdWord(revision: u32, previousDepth: f32) -> u32 {
-  return (revision & 65535u) | (pack2x16float(vec2f(0., clamp(previousDepth, -65504., 65504.))) & 0xffff0000u);
+  return (revision & ${temporalRevisionMask}) | (pack2x16float(vec2f(0., clamp(previousDepth, -65504., 65504.))) & 0xffff0000u);
 }
 `;
 export const temporalIdWGSL = /* wgsl */ `
 fn idKey(at: vec2i, slot: u32) -> vec4u {
   let id = textureLoad(ids, at, i32(slot), 0);
-  return vec4u(id.xyz, id.w & 65535u);
+  return vec4u(id.xyz, id.w & ${temporalRevisionMask});
 }
 `;
 export const temporalFrameFlagsWGSL = /* wgsl */ `${temporalFlagsWGSL}${temporalGuideWGSL}
@@ -135,7 +136,7 @@ struct Camera { vp: mat4x4f, lens: vec4f }
 @group(0) @binding(3) var<storage, read> cameras: array<Camera>;
 
 fn ident(x: vec2i, frame: u32) -> vec3u { return textureLoad(ids, x, i32(frame), 0).xyz; }
-fn materialRevision(x:vec2i,frame:u32)->u32{return textureLoad(ids,x,i32(frame),0).w & 65535u;}
+fn materialRevision(x:vec2i,frame:u32)->u32{return textureLoad(ids,x,i32(frame),0).w & ${temporalRevisionMask};}
 fn sameMaterial(x:vec2i,frame:u32,id:vec3u,revision:u32)->bool{return all(ident(x,frame)==id)&&materialRevision(x,frame)==revision;}
 @group(0) @binding(6) var motions: texture_2d_array<u32>;
 ${temporalMetadataWGSL}

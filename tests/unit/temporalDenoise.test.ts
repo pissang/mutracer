@@ -60,7 +60,7 @@ it('bounds metadata while preserving the oldest delayed stability tap', () => {
       history.set(i, {index: i + 7, epoch: i, lightingRevision: i + 1, samples: i + 2, settings});
     }
   };
-  const offline = new FrameHistory(frameInfoSlots(normalizeTemporalOptions({strength: 1})));
+  const offline = new FrameHistory(frameInfoSlots(normalizeTemporalOptions({strength: 1, reflectionMotion: true})));
   fill(offline, 200);
   expect(() => offline.get(0)).toThrow(/Missing/);
   // At input 199, output 164 still needs the past stability tap at 148.

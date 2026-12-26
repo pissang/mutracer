@@ -1,17 +1,39 @@
 //! Normalizes wire temporal requests (`strength`, `reflectionMotion: "auto"`) into
 //! [`TemporalOptions`]. Mirrors `src/temporal/options.ts` and `strength.ts`;
 //! `tests/fixtures/temporal-offline.json` checks both.
-use super::plan::{HistoryInvalidation, HistoryRadius, TemporalOptions};
+use super::plan::{HistoryInvalidation, HistoryRadius, TemporalOptions, TemporalPlan};
 use crate::layout::{extension as ext, header as h, material as mat};
 use serde::{Deserialize, Serialize};
 
-/// Default strength, the settings before `strength` existed.
+/// Default offline strength.
 pub const DEFAULT_TEMPORAL_STRENGTH: f64 = 0.5;
 /// Roughness at or below which a specular or coat lobe counts as a smooth reflector.
 pub const REFLECTION_MOTION_ROUGHNESS: f32 = 0.2;
 const LOW: (u32, u32, u32) = (2, 5, 2);
 const MEDIUM: (u32, u32, u32) = (8, 16, 3);
-const MAX_STABILIZATION: u32 = 16;
+// Percent avoids losing half-frame ties such as 0.175. The inverse uses the
+// same knots, including the upper end of the zero-radius plateau.
+const KNOTS: [[f64; 2]; 6] = [
+    [15., 0.],
+    [20., 1.],
+    [35., 2.],
+    [DEFAULT_TEMPORAL_STRENGTH * 100., 4.],
+    [75., 8.],
+    [100., 16.],
+];
+
+fn interpolate(value: f64, from: usize) -> f64 {
+    let to = 1 - from;
+    if value <= KNOTS[0][from] {
+        return KNOTS[0][to];
+    }
+    for [a, b] in KNOTS.array_windows() {
+        if value <= b[from] {
+            return a[to] + (b[to] - a[to]) * (value - a[from]) / (b[from] - a[from]);
+        }
+    }
+    KNOTS[KNOTS.len() - 1][to]
+}
 
 /// Reflection motion request: on, off or decided from the scene.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -56,7 +78,9 @@ impl<'de> Deserialize<'de> for ReflectionMotionRequest {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct TemporalRequest {
     /// History to trust, 0 through 1. Higher values flicker less on still surfaces and
-    /// add latency, GPU memory and possible trails on moving content. Default 0.5.
+    /// add latency, GPU memory and possible trails on moving content. Default 0.5
+    /// adds up to four frames per side with offline OIDN, automatic history
+    /// invalidation and active reflection tracking. Use 0.15 or less to skip them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub strength: Option<f64>,
     /// Default `"auto"`: on when the committed scene has a smooth reflector.
@@ -95,32 +119,48 @@ pub fn strength_windows(strength: f64) -> Result<(u32, u32, u32, u32), String> {
     }
     let lerp =
         |from: u32, to: u32, t: f64| (from as f64 + (to as f64 - from as f64) * t).round() as u32;
-    if strength <= DEFAULT_TEMPORAL_STRENGTH {
-        let t = strength / DEFAULT_TEMPORAL_STRENGTH;
-        return Ok((
-            lerp(LOW.0, MEDIUM.0, t),
-            lerp(LOW.1, MEDIUM.1, t),
-            lerp(LOW.2, MEDIUM.2, t),
-            0,
-        ));
-    }
-    let t = (strength - DEFAULT_TEMPORAL_STRENGTH) / (1. - DEFAULT_TEMPORAL_STRENGTH);
-    Ok((MEDIUM.0, MEDIUM.1, MEDIUM.2, lerp(0, MAX_STABILIZATION, t)))
+    let t = (strength / DEFAULT_TEMPORAL_STRENGTH).min(1.);
+    Ok((
+        lerp(LOW.0, MEDIUM.0, t),
+        lerp(LOW.1, MEDIUM.1, t),
+        lerp(LOW.2, MEDIUM.2, t),
+        interpolate(strength * 100., 0).round() as u32,
+    ))
 }
 
-/// Strength whose windows reuse no more history than an effective plan.
-pub fn effective_strength(max: u32, post_radius: u32, stabilization_radius: u32) -> f64 {
-    if stabilization_radius > 0 && max >= MEDIUM.1 && post_radius >= MEDIUM.2 {
-        let t = (stabilization_radius as f64 / MAX_STABILIZATION as f64).min(1.);
-        return DEFAULT_TEMPORAL_STRENGTH + (1. - DEFAULT_TEMPORAL_STRENGTH) * t;
+pub(super) fn effective_strength(plan: TemporalPlan) -> f64 {
+    let fits = |(min, max, post, _): (u32, u32, u32, u32)| {
+        plan.min >= min && plan.max >= max && plan.post_radius >= post
+    };
+    if let Some(strength) = plan.requested_strength
+        && let Ok(windows) = strength_windows(strength)
+        && fits(windows)
+        && plan.stabilization_radius >= windows.3
+    {
+        return strength;
     }
-    let t = (max as f64 - LOW.1 as f64) / (MEDIUM.1 - LOW.1) as f64;
-    DEFAULT_TEMPORAL_STRENGTH * t.clamp(0., 1.)
+    let stationary = interpolate(plan.stabilization_radius as f64, 1) / 100.;
+    let limit = stationary.min(plan.requested_strength.unwrap_or(1.));
+    if fits(strength_windows(stationary).unwrap()) {
+        return limit;
+    }
+    let ratio = |value: u32, low: u32, medium: u32| {
+        value.saturating_sub(low) as f64 / (medium - low) as f64
+    };
+    let history = ratio(plan.max, LOW.1, MEDIUM.1).min(ratio(plan.min, LOW.0, MEDIUM.0));
+    let post = if plan.post_radius < LOW.2 {
+        0.
+    } else if plan.post_radius < MEDIUM.2 {
+        0.5
+    } else {
+        1.
+    };
+    limit.min(DEFAULT_TEMPORAL_STRENGTH * history.min(post))
 }
 
 impl TemporalRequest {
-    /// Expands `strength`. With `reflectionMotion: "auto"`, `smooth_reflectors`
-    /// decides it and the memory plan may drop it first.
+    /// Resolve automatic tracking for a shot. A tight budget shortens the extra
+    /// window before disabling automatic tracking.
     pub fn resolve(self, smooth_reflectors: bool) -> Result<TemporalOptions, String> {
         self.resolve_with_windows(smooth_reflectors, TemporalWindows::default())
     }
@@ -133,32 +173,38 @@ impl TemporalRequest {
         let strength = self.strength.unwrap_or(DEFAULT_TEMPORAL_STRENGTH);
         let (min, max, post, stabilization) = strength_windows(strength)?;
         let defaults = TemporalOptions::default();
+        let reflection_motion = match self.reflection_motion {
+            ReflectionMotionRequest::On => true,
+            ReflectionMotionRequest::Off => false,
+            ReflectionMotionRequest::Auto => smooth_reflectors,
+        };
+        let history_invalidation = self.history_invalidation.unwrap_or_default();
+        let post_radius = windows.post_radius.unwrap_or(post);
+        let compatible = reflection_motion
+            && history_invalidation == HistoryInvalidation::Auto
+            && post_radius > 0;
         let options = TemporalOptions {
+            requested_strength: windows.stabilization_radius.is_none().then_some(strength),
             history_radius: windows
                 .history_radius
                 .unwrap_or(HistoryRadius::Adaptive { min, max }),
-            post_radius: windows.post_radius.unwrap_or(post),
-            stabilization_radius: windows.stabilization_radius.unwrap_or(stabilization),
+            post_radius,
+            stabilization_radius: windows.stabilization_radius.unwrap_or(if compatible {
+                stabilization
+            } else {
+                0
+            }),
             stabilize_sparkle: windows
                 .stabilize_sparkle
                 .unwrap_or(defaults.stabilize_sparkle),
             accumulate_guides: windows
                 .accumulate_guides
                 .unwrap_or(defaults.accumulate_guides),
-            reflection_motion: match self.reflection_motion {
-                ReflectionMotionRequest::On => true,
-                ReflectionMotionRequest::Off => false,
-                ReflectionMotionRequest::Auto => smooth_reflectors,
-            },
+            reflection_motion,
             reflection_motion_optional: self.reflection_motion == ReflectionMotionRequest::Auto,
-            history_invalidation: self.history_invalidation.unwrap_or_default(),
+            history_invalidation,
             memory_budget: self.memory_budget,
         };
-        if windows.stabilization_radius.is_none() && stabilization > 0 {
-            options.validate().map_err(|_| {
-                format!("strength {strength} requires automatic history invalidation; use 0.5 or less otherwise")
-            })?;
-        }
         options.validate()?;
         Ok(options)
     }
@@ -296,7 +342,7 @@ mod tests {
                 strength: Some(strength),
                 ..Default::default()
             }
-            .resolve(false)
+            .resolve(true)
             .unwrap();
             let plan = options.requested();
             assert_eq!(
@@ -382,19 +428,66 @@ mod tests {
             history_invalidation: Some(HistoryInvalidation::Manual),
             ..Default::default()
         };
-        assert!(manual.resolve(false).unwrap_err().contains("strength 0.75"));
+        for smooth in [false, true] {
+            let plan = manual.resolve(smooth).unwrap().requested();
+            assert_eq!(
+                (plan.stabilization_radius, plan.latency(), plan.strength()),
+                (0, 19, 0.15)
+            );
+            assert_eq!(plan.reflection_motion, smooth);
+        }
+        for reflection_motion in [ReflectionMotionRequest::Auto, ReflectionMotionRequest::Off] {
+            let plan = TemporalRequest {
+                strength: Some(1.),
+                reflection_motion,
+                ..Default::default()
+            }
+            .resolve(false)
+            .unwrap()
+            .requested();
+            assert_eq!((plan.stabilization_radius, plan.strength()), (0, 0.15));
+        }
     }
 
     #[test]
-    fn automatic_reflection_motion_drops_before_any_window() {
+    fn shrink_stabilization_before_automatic_tracking() {
         let auto = TemporalRequest::default().resolve(true).unwrap();
         let size = [1280, 720];
-        let without = TemporalOptions {
-            reflection_motion: false,
-            ..auto
+        let tiers = auto
+            .plans(
+                size,
+                0,
+                0,
+                super::super::plan::SpatialCost::Oidn,
+                &Default::default(),
+            )
+            .unwrap();
+        for (index, (radius, strength)) in [(4, 0.5), (2, 0.35), (1, 0.2), (0, 0.15)]
+            .into_iter()
+            .enumerate()
+        {
+            let plan = tiers[index];
+            assert_eq!(
+                (plan.stabilization_radius, plan.strength(), plan.latency()),
+                (radius, strength, 19 + radius)
+            );
+            assert!(plan.reflection_motion);
+            let budgeted = |bytes| {
+                TemporalOptions {
+                    memory_budget: Some(bytes),
+                    ..auto
+                }
+                .estimate(size, 0)
+                .unwrap()
+            };
+            assert_eq!(budgeted(plan.bytes), plan);
+            assert_eq!(budgeted(plan.bytes - 1), tiers[index + 1]);
         }
-        .estimate(size, 0)
-        .unwrap();
+        let without = TemporalRequest::default()
+            .resolve(false)
+            .unwrap()
+            .estimate(size, 0)
+            .unwrap();
         let budgeted = TemporalOptions {
             memory_budget: Some(without.bytes),
             ..auto

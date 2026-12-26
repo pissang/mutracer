@@ -23,6 +23,42 @@ async function rejects(promise: Promise<unknown>, expected: RegExp) {
   throw new Error('Expected rejection: ' + expected);
 }
 
+async function exerciseAllocationRetry(engine: Engine, render: Render, device: GPUDevice, smooth: boolean) {
+  const oom = createTemporal(engine, {
+    accumulateGuides: true,
+    spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'},
+  });
+  oom.attach(render);
+  await render.converge({samples: 1, sampleSequenceOffset: 250});
+  const pushErrorScope = device.pushErrorScope, popErrorScope = device.popErrorScope;
+  const filters: GPUErrorFilter[] = [];
+  let attempts = 0;
+  device.pushErrorScope = filter => { pushErrorScope.call(device, filter); filters.push(filter); };
+  device.popErrorScope = async () => {
+    const filter = filters.pop();
+    const error = await popErrorScope.call(device);
+    if (filter !== 'out-of-memory' || error) return error;
+    attempts++;
+    return attempts === 1 ? new GPUOutOfMemoryError('Simulated allocation failure') : null;
+  };
+  try {
+    await oom.push(render);
+    check(attempts === 2 && oom.plan?.reduced, 'An out-of-memory scope error did not retry the next plan exactly once');
+    if (smooth) {
+      check(oom.plan.reflectionMotion && oom.plan.stabilizationRadius === 2 && oom.plan.strength === .35 && oom.latency === 21,
+        'The OOM retry dropped auto reflection motion before reducing stabilization');
+    } else {
+      check(oom.plan.historyRadius.max === 8 && oom.latency === 11, 'The OOM retry did not shrink history');
+      const {history, window} = oom as any;
+      check(window.guides && history.guideCapacity === 17, 'The OOM retry did not rebuild the smaller guide ring');
+    }
+  } finally {
+    device.pushErrorScope = pushErrorScope;
+    device.popErrorScope = popErrorScope;
+    oom.dispose();
+  }
+}
+
 async function run() {
 
   const adapter = await navigator.gpu.requestAdapter(); check(adapter, 'WebGPU unavailable');
@@ -122,33 +158,16 @@ async function run() {
     for await (const frame of reduced.flush()) { check(frame.index === reducedOutputs, 'Reduced history flush changed output order'); reducedOutputs++; }
     check(reducedOutputs === 12, `Reduced ring overwrote or lost frames after exceeding capacity: ${reducedOutputs}`);
     reduced.dispose();
-    const oom = createTemporal(engine, {
-      accumulateGuides: true,
-      spatial: {type: 'oidn', model: 'standard', weightsBaseUrl: '/oidn/weights/'},
-    });
-    oom.attach(render);
-    await render.converge({samples: 1, sampleSequenceOffset: 250});
-    const pushErrorScope = device.pushErrorScope, popErrorScope = device.popErrorScope;
-    const filters: GPUErrorFilter[] = [];
-    let attempts = 0;
-    device.pushErrorScope = filter => { pushErrorScope.call(device, filter); filters.push(filter); };
-    device.popErrorScope = async () => {
-      const filter = filters.pop();
-      const error = await popErrorScope.call(device);
-      if (filter !== 'out-of-memory' || error) return error;
-      attempts++;
-      return attempts === 1 ? new GPUOutOfMemoryError('Simulated allocation failure') : null;
-    };
+    const material = synced.meshes[0].materials[0];
+    const roughness = material.specularRoughness;
     try {
-      await oom.push(render);
-      check(attempts === 2 && oom.plan?.historyRadius.max === 8 && oom.latency === 11,
-        'An out-of-memory scope error did not retry the next plan exactly once');
-      const {history, window} = oom as any;
-      check(window.guides && history.guideCapacity === 17, 'The OOM retry did not rebuild the smaller guide ring');
+      await exerciseAllocationRetry(engine, render, device, false);
+      material.specularRoughness = .05;
+      engine.update();
+      await exerciseAllocationRetry(engine, render, device, true);
     } finally {
-      device.pushErrorScope = pushErrorScope;
-      device.popErrorScope = popErrorScope;
-      oom.dispose();
+      material.specularRoughness = roughness;
+      engine.update();
     }
     // Both axes exercise the padded target stride and the exact public crop.
     const oidnRender = new Render(engine, {width: 57, height: 51, maxSamples: 3,
@@ -249,6 +268,7 @@ async function run() {
     await exerciseTransmission(engine, false);
     await exerciseTransmission(engine, true);
     await exerciseFocusPull(device);
+    await exerciseShadowHistory(device);
     await exerciseCurvedCapture(device);
     const offlineCounts = await exerciseOfflineSampleWeights(device);
     const retainedBaseSamples = await exerciseRetainedBaseSamples(engine);
@@ -485,9 +505,9 @@ async function exercisePaddedPresentation(engine: Engine) {
   } finally { temporal.dispose(); render.dispose(); }
 }
 
-async function createTestWindow(device: GPUDevice, width: number, height: number, capacity: number, accumulateGuides = false, experiment?: number, reflectedRadiance = false) {
+async function createTestWindow(device: GPUDevice, width: number, height: number, capacity: number, accumulateGuides = false, experiment?: number, reflectedRadiance = false, adaptiveLighting = false) {
   const history = await TemporalHistoryGPU.create(device, width, height, capacity, accumulateGuides ? capacity : 1, false, reflectedRadiance);
-  const window = await DirectWindowGPU.create(history, false, accumulateGuides, experiment);
+  const window = await DirectWindowGPU.create(history, false, accumulateGuides, experiment, false, adaptiveLighting);
   return {
     history,
     guides: window.guides,
@@ -621,6 +641,33 @@ async function exerciseMaterialAcceptance(device: GPUDevice) {
     check(tapered === pixels, 'A rougher metal lost its short surface window');
     check(rough === pixels, 'A rough metal lost its full surface window');
     return {materialId: 212, diffuse, nearMirror, tapered, rough};
+  } finally { window.dispose(); }
+}
+
+// A moving occluder changes incident light while the light revision,
+// camera, receiver and material stay fixed.
+async function exerciseShadowHistory(device: GPUDevice) {
+  const size = 8, center = size * 4 + 4;
+  const window = await createTestWindow(device, size, size, 3, false, undefined, false, true);
+  const projection = new Camera({projection: 'perspective', fov: 45}).getProjectionMatrix(1);
+  const meta = {viewProjection: projection, projection, apertureRadius: 0, focusDistance: 1};
+  const fill = (v: number[]) => Float32Array.from({length: size * size * 4}, (_, i) => v[i % 4]);
+  const plane = {id: new Uint32Array(size * size * 4).fill(1), centerDepth: fill([1, 0, 0, 1]),
+    centerNormal: fill([0, 0, 1, 1]), roughness: fill([.5, 0, 0, 1]),
+    motion: fill([0, 0, 1, 3]), albedo: fill([.5, .5, .5, 1])};
+  try {
+    // The two-frame tap follows motion through the intervening frame.
+    for (const frame of [1, 2]) await window.upload(frame, meta, {...plane, hdr: fill([1, 1, 1, 1])});
+    async function sample(frame: number, isolated: boolean) {
+      const hdr = fill(isolated ? [1, 1, 1, 1] : [2, 2, 2, 1]);
+      hdr.set([2, 2, 2, 1], center * 4);
+      await window.upload(frame, meta, {...plane, hdr});
+      const output = await window.filter(2, [frame], true, 4, 4);
+      return new Float32Array(await window.read(output))[center * 4];
+    }
+    check(await sample(0, false) === 1, 'Coherent brightness change reused distant history');
+    check(await sample(0, true) > 1.3, 'A lone bright sample vetoed its own history');
+    check(await sample(1, false) > 1.3, 'Local shadow test rejected immediate history');
   } finally { window.dispose(); }
 }
 

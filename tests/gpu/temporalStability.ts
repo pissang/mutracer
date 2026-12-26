@@ -1,3 +1,4 @@
+import {checkReflectionStability} from './temporalReflectionStability';
 import {AmbientLight, type Engine, type Render} from '../../src/main';
 import {createTemporal} from '../temporalWindows';
 import {type TemporalFrame} from '../../src/temporal';
@@ -40,6 +41,7 @@ async function checkEdgeWeights(device: GPUDevice) {
 // The first and last frames also exercise truncated windows and slot wrap.
 export async function exerciseStability(engine: Engine, render: Render) {
   await checkEdgeWeights(engine.device!);
+  await checkReflectionStability(engine.device!);
   const {options, intensities, cut, flash, afterPush, tail} = schedule.offlineStability;
   const scene = engine.scene!;
   const previous = scene.lights;

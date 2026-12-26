@@ -79,26 +79,26 @@ The CLI uses the Large weights above when available. Otherwise it uses bundled w
 | `output.temporal` option | Behavior |
 | --- | --- |
 | `mode` | `"offline"` (default). |
-| `strength` | How much history to trust, 0–1. Default 0.5. Higher values flicker less on still surfaces under steady lighting, and add latency, GPU memory and possible lag or trails on moving content. Values above 0.5 require automatic history invalidation. See [strength](../../../docs/temporal-denoising.md#strength). |
+| `strength` | How much history to trust, 0–1. The default 0.5 adds up to four frames per side for stationary surfaces when tracking reflections with automatic history invalidation. Higher values can reduce flicker and add latency, memory use and trails. See [strength](../../../docs/temporal-denoising.md#strength). |
 | `reflectionMotion` | `"auto"` (default) enables reflection motion for smooth reflectors when the GPU budget allows. `false` disables it. `true` requires it. File sequences use the scene at time zero even on resume. Stills and streams use the first submitted scene. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
 | `historyInvalidation` | `"auto"` (default) reacts to scene and material changes. Choose `"manual"` when supplying shot boundaries yourself. |
 | `cuts` | Frame indices or `{"time": seconds}` entries. Each begins a new segment at the first frame at or after the cut. Default empty. |
-| `memoryBudget` | Maximum estimated temporal GPU bytes. Tighter budgets can disable automatic reflection motion or lower the effective strength. A budget below the minimum plan fails. |
+| `memoryBudget` | Maximum estimated temporal GPU bytes. Tighter budgets shorten or remove the extra window before disabling automatic reflection tracking. A budget below the minimum plan fails. |
 
-The CLI rejects unknown `output.temporal` fields. For flickering lines on
-stationary objects, try `"temporal": {"strength": 0.75}`.
+The CLI rejects unknown `output.temporal` fields. Manual history invalidation
+or disabled reflection tracking skips the extra window at any strength.
 
 `mutracer validate` estimates `cost.temporal` assuming smooth reflectors for
 `"auto"`. The `temporal` event from `mutracer render` shows the request and
 the effective settings in `temporal.requested` and `temporal.selected`.
 A budget or device limit that shortens the windows or disables automatic
 reflection motion sets `temporal.reduced` to true. Keep the frame directory
-intact to resume. Use a new directory if `temporal-plan.json` is missing or
-the selected settings have changed.
+intact to resume. Use a new directory if the selected settings have changed
+or if `temporal-plan.json` is missing or lacks the selected `strength`.
 
-Output latency grows from 7 frames at strength 0 to 19 at the default 0.5
-and 35 at 1. A partial render samples neighboring frames outside
-the requested range. At shot boundaries it uses the available neighbors.
+At default strength the first output needs 23 future frames with the full
+extra window or 19 without it. A partial render samples neighboring frames
+outside the requested range. At shot boundaries it uses the available neighbors.
 A temporal EXR contains the stabilized display-linear result.
 
 An animatable value can be a constant or a channel such as

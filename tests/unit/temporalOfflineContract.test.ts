@@ -16,7 +16,8 @@ it('normalizes offline options shared with the native host', () => {
   for (const {input, expected} of fixture.options) {
     const {mode, ...options} = expected;
     expect(mode).toBe('offline');
-    expect(normalizeWithWindows(nativeOptions(input))).toEqual({type: 'builtin', ...nativeOptions(options)});
+    const web = normalizeWithWindows(nativeOptions(input));
+    expect(web).toEqual({type: 'builtin', ...nativeOptions(options)});
   }
   for (const input of fixture.invalid) expect(() => normalizeWithWindows(input)).toThrow();
 });
@@ -32,18 +33,18 @@ it('matches the offline readiness and flush boundaries', () => {
 it('matches memory tiers and exact allocation sizes', () => {
   for (const row of fixture.memory) {
     const limits = {...fixture.limits, ...row.overrides};
-    expect(planTemporalMemory(row.width, row.height, normalizeWithWindows(nativeOptions(row.input)), limits, row.materials))
-      .toEqual(row.expected);
+    const plan = planTemporalMemory(row.width, row.height, normalizeWithWindows(nativeOptions(row.input)), limits, row.materials);
+    expect(plan).toEqual(row.expected);
   }
 });
 
-it('matches the strength curve and smooth-reflector rule shared with the native host', () => {
-  for (const row of fixture.strength) {
-    const options = normalizeWithWindows({strength: row.strength});
-    expect({historyRadius: options.historyRadius, postRadius: options.postRadius, stabilizationRadius: options.stabilizationRadius ?? 0,
-      latency: temporalLatency(options)}).toEqual({historyRadius: row.historyRadius, postRadius: row.postRadius,
-      stabilizationRadius: row.stabilizationRadius, latency: row.latency});
-    expect(effectiveStrength(options)).toBeCloseTo(row.effective, 12);
+it('matches the tracked windows, strength and smooth-reflector rule shared with the native host', () => {
+  for (const {strength, historyRadius, postRadius, stabilizationRadius, latency, effective} of fixture.strength) {
+    const options = normalizeWithWindows({strength, reflectionMotion: true});
+    expect(options).toMatchObject({historyRadius, postRadius});
+    expect(options.stabilizationRadius ?? 0).toBe(stabilizationRadius);
+    expect(temporalLatency(options)).toBe(latency);
+    expect(effectiveStrength(options)).toBeCloseTo(effective, 12);
   }
   for (const {smooth, ...material} of fixture.reflectors) expect(isSmoothReflector(material)).toBe(smooth);
 });

@@ -233,7 +233,7 @@ impl Passes {
         }
         if plan.stabilization_radius > 0 {
             pass.allocate_stability();
-            names.extend(["captureStability", "gatherStability", "resolveStability"]);
+            names.extend(pass.stability_kernels());
         }
         if pass.scan.is_some() {
             let variants = names

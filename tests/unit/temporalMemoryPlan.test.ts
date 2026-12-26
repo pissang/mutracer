@@ -1,4 +1,6 @@
 import {describe, expect, it} from 'vitest';
+import {resolveReflectionMotion} from '../../src/temporal/options';
+import {temporalLatency} from '../../src/temporal/schedule';
 import {normalizeWithWindows} from '../temporalWindows';
 import {estimateTemporalMemory, nextTemporalMemoryPlan, planTemporalMemory, temporalHistorySlots, temporalMemoryTiers} from '../../src/temporal/memoryPlan';
 
@@ -6,10 +8,43 @@ const limits = {maxTextureDimension2D: 16384, maxTextureArrayLayers: 2048,
   maxBufferSize: 2 ** 40, maxStorageBufferBindingSize: 2 ** 40};
 
 describe('temporal memory planner', () => {
+  it.each([4, 17])('keeps automatic tracking through every extra-window budget and retry tier at %i spp', samples => {
+    const options = resolveReflectionMotion(normalizeWithWindows(), true);
+    const plan = (memoryBudget?: number) => planTemporalMemory(768, 432, {...options, memoryBudget}, limits, 5, samples);
+    let current = plan();
+    for (const [radius, effective] of [[4, .5], [2, .35], [1, .2], [0, .15]]) {
+      expect(current.strength).toBeCloseTo(effective);
+      expect(temporalLatency(current)).toBe(19 + radius);
+      expect(current.reflectionMotion).toBe(true);
+      expect(current.stabilizationRadius ?? 0).toBe(radius);
+      expect(current.historyRadius.max).toBe(16);
+      expect(plan(current.bytes)).toEqual(current);
+      const next = plan(current.bytes - 1);
+      expect(nextTemporalMemoryPlan(768, 432, options, current, limits, 5, samples)).toEqual(next);
+      current = next;
+    }
+    expect(current).toMatchObject({reflectionMotion: false, historyRadius: {max: 16}, strength: .15});
+    expect(current.stabilizationRadius).toBeUndefined();
+    expect(plan(1_010_000_000)).toMatchObject({reflectionMotion: true, strength: .15});
+  });
+
+  it('respects capture capability, binding limits and explicit reflection choices', () => {
+    const auto = normalizeWithWindows({strength: .625});
+    const limited = {...limits, maxStorageBufferBindingSize: 24_000_000};
+    const plan = (options: typeof auto) => planTemporalMemory(768, 432, options, limited);
+    // With no smooth reflector or insufficient capture bindings, auto starts off.
+    expect(plan(auto).stabilizationRadius).toBeUndefined();
+    expect(plan(normalizeWithWindows({strength: .625, reflectionMotion: false}))).toEqual(plan(auto));
+    const reduced = plan(resolveReflectionMotion(auto, true));
+    expect(reduced.reflectionMotion).toBe(false);
+    expect(reduced.stabilizationRadius).toBeUndefined();
+    expect(() => plan(normalizeWithWindows({strength: .625, reflectionMotion: true}))).toThrow(/device limits/);
+  });
+
   it('charges the adaptive lookahead only while an extra offline window survives', () => {
     for (const accumulateGuides of [false, true]) {
-      const options = normalizeWithWindows({strength: 1, accumulateGuides});
-      const adaptive = normalizeWithWindows({strength: 1, accumulateGuides, highFrequencyRetention: 'adaptive'});
+      const options = normalizeWithWindows({strength: 1, reflectionMotion: true, accumulateGuides});
+      const adaptive = normalizeWithWindows({strength: 1, reflectionMotion: true, accumulateGuides, highFrequencyRetention: 'adaptive'});
       const base = planTemporalMemory(32, 24, options, limits);
       const full = planTemporalMemory(32, 24, adaptive, limits);
       expect(full.bytes - base.bytes).toBe(32 + 32 * 24 * (48 + (accumulateGuides ? 80 : 40)));
@@ -120,12 +155,13 @@ describe('temporal memory planner', () => {
     expect(bytes(9, 5, 17) - bytes(9, 5, 16)).toBe(8 * slots);
     const budget = {...options, memoryBudget: bytes(1280, 720, 16)};
     expect(planTemporalMemory(1280, 720, budget, limits, 0, 16).historyRadius.max).toBe(16);
-    expect(planTemporalMemory(1280, 720, budget, limits, 0, 17).historyRadius.max).toBe(8);
+    expect(planTemporalMemory(1280, 720, budget, limits, 0, 17)).toMatchObject({
+      historyRadius: {max: 16}, stabilizationRadius: 2, strength: .35, reflectionMotion: true});
   });
 
   it('accounts for reflection motion history, capture and scratch', () => {
     const plain = normalizeWithWindows();
-    const enabled = normalizeWithWindows({reflectionMotion: true});
+    const enabled = normalizeWithWindows({reflectionMotion: true, stabilizationRadius: 0});
     expect(estimateTemporalMemory(1280, 720, enabled) - estimateTemporalMemory(1280, 720, plain))
       .toBe(788_889_600);
   });

@@ -119,6 +119,8 @@ They trace eight extra frames at the initial pose by default. Check moving
 caustics and sudden material changes against a bidirectional clip.
 
 Bidirectional filtering buffers future frames and uses more GPU memory.
+For Web exports, check how [strength and reflection tracking](temporal-denoising.md#strength)
+affect the first output and memory budget.
 Node reports the selected window during rendering.
 If Large weights are unavailable, Node warns and uses Standard. Pass
 `strict: true` to reject this fallback. Check automatic reflection tracking

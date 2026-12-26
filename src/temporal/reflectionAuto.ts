@@ -20,7 +20,7 @@ export function isSmoothReflector(material: ReflectorMaterial) {
 /**
  * Resolves `reflectionMotion: 'auto'` when a temporal denoiser attaches: on
  * when the engine's scene has a visible smooth reflector and the device can
- * capture reflections. The memory plan can still drop it first.
+ * capture reflections. The memory plan can still disable it.
  */
 export function autoReflectionMotion(engine: Engine) {
   const device = engine.backend === 'webgpu' ? engine.device : undefined;

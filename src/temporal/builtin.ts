@@ -15,7 +15,7 @@ import type {BufferFilter} from '../renderer/oidnBufferFilter.js';
 import {historyNeighbors, isTemporalCameraCut, readyThrough, temporalLatency} from './schedule.js';
 import {TemporalReplay} from './replay.js';
 import {continuesTemporalFrame, invalidateTemporalHistory, type PreviousTemporalFrame, type TemporalFrameMetadata} from './invalidation.js';
-import {normalizeTemporalOptions, type NormalizedTemporalOptions, type TemporalWindowOverrides, type BuiltinTemporalDenoiserOptions} from './options.js';
+import {normalizeTemporalOptions, resolveReflectionMotion, type NormalizedTemporalOptions, type TemporalWindowOverrides, type BuiltinTemporalDenoiserOptions} from './options.js';
 import {autoReflectionMotion} from './reflectionAuto.js';
 import {isOutOfMemory, nextTemporalMemoryPlan, planTemporalMemory, repacksPresentationInputs, temporalGuideSlots, temporalHistorySlots, usesReflectionEndpointEligibility, usesTemporalGuideWindow, TEMPORAL_MAX_FINISHED, type TemporalMemoryPlan} from './memoryPlan.js';
 import {TemporalFrame as OfflineTemporalFrame} from './frame.js';
@@ -40,6 +40,7 @@ export class BuiltinTemporalDenoiser {
   }
   private options: NormalizedTemporalOptions;
   private readonly requested: BuiltinTemporalDenoiserOptions;
+  private windows?: TemporalWindowOverrides;
   private activeOptions: NormalizedTemporalOptions;
   /** Offline effective allocation after budgeting; undefined until the first push. */
   get plan(): TemporalPlan | undefined { return this._plan; }
@@ -106,6 +107,7 @@ export class BuiltinTemporalDenoiser {
     this.assertAlive();
     if (this.attached || this.history) throw new Error('Set temporal windows before attaching.');
     this.options = this.activeOptions = normalizeTemporalOptions(this.requested, windows);
+    this.windows = {...windows};
     if (observe) this.observeShort = observe.short;
   }
 
@@ -129,7 +131,7 @@ export class BuiltinTemporalDenoiser {
     if (render.denoiser) console.warn('The attached render has its own denoiser; temporal capture ignores that result.');
     // 'auto' is decided once, before the first frame allocates history.
     if (this.options.reflectionMotionAuto && !this.history && !this.frames) {
-      this.options = this.activeOptions = Object.freeze({...this.options, reflectionMotion: autoReflectionMotion(this.engine)});
+      this.options = this.activeOptions = resolveReflectionMotion(this.options, autoReflectionMotion(this.engine), this.windows);
     }
     const denoiser = this.activeOptions.spatial;
     const custom = denoiser?.type === 'custom' ? denoiser.aovs ?? [] : [];

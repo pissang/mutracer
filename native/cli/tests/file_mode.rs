@@ -306,15 +306,14 @@ fn temporal_resume_uses_the_selected_long_window() {
     let output = &mut shot["output"];
     output["size"] = serde_json::json!([96, 64]);
     output["spp"] = 2.into();
-    // Strength 0.5625 selects a stabilization radius of 2, and 0.625 one of 4.
-    // Budget for this rough scene without the automatic estimate's reflection buffers.
-    output["temporal"] = serde_json::json!({"strength":0.5625, "reflectionMotion":false});
+    output["temporal"] = serde_json::json!({});
+    shot["objects"][0]["material"]["specularRoughness"] = 0.01.into();
     fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
     let (code, estimate) = validate(path.to_str().unwrap());
     assert_eq!(code, 0, "{estimate}");
     shot["output"]["temporal"] = serde_json::json!({
-        "strength": 0.625,
-        "memoryBudget": estimate["cost"]["temporalGpuBytes"]
+        // Just below the full default, with room for differences in scene table sizes.
+        "memoryBudget": estimate["cost"]["temporalGpuBytes"].as_u64().unwrap() - 1024
     });
     fs::write(&path, serde_json::to_vec(&shot).unwrap()).unwrap();
     let render = || {
@@ -341,7 +340,8 @@ fn temporal_resume_uses_the_selected_long_window() {
         assert_eq!(plan["traversal"], "Software");
         assert_eq!(plan["latency"], 21);
         assert_eq!(plan["temporal"]["requested"]["reflectionMotion"], "auto");
-        assert_eq!(plan["temporal"]["selected"]["reflectionMotion"], false);
+        assert_eq!(plan["temporal"]["selected"]["reflectionMotion"], true);
+        assert_eq!(plan["temporal"]["selected"]["strength"], 0.35);
         assert_eq!(plan["temporal"]["requested"]["stabilizationRadius"], 4);
         assert_eq!(plan["temporal"]["selected"]["stabilizationRadius"], 2);
         assert_eq!(plan["temporal"]["reduced"], true);
@@ -370,6 +370,7 @@ fn temporal_resume_without_stabilization_checks_the_window_and_times_new_frames(
         serde_json::from_slice(&fs::read(fixture("examples/temporal-orbit.json")).unwrap())
             .unwrap();
     scene["objects"][0]["material"]["specularRoughness"] = 0.01.into();
+    scene["output"]["temporal"]["strength"] = 0.15.into();
     assert!(
         scene["output"]["temporal"]
             .get("reflectionMotion")

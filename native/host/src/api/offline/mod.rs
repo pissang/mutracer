@@ -207,8 +207,14 @@ impl TemporalDenoiser {
         spatial: TemporalSpatial,
     ) -> Result<Self> {
         options.validate()?;
+        let mut options = options;
         if options.stabilization_radius > 0 && !matches!(spatial, TemporalSpatial::Oidn(_)) {
-            return Err("stabilizationRadius requires offline OIDN".into());
+            // Explicit research radii still require OIDN. A public strength
+            // request can always keep its main and short windows instead.
+            if options.requested_strength.is_none() {
+                return Err("stabilizationRadius requires offline OIDN".into());
+            }
+            options.stabilization_radius = 0;
         }
         Ok(Self {
             engine: engine.clone(),

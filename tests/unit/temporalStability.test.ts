@@ -2,7 +2,7 @@ import {adaptiveHorizontal, adaptiveResolve, adaptiveStatistics, adaptiveVertica
 import {normalizeTemporalOptions} from '../../src/temporal/options.js';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
 import {verticalF2, horizontalF2} from '../../src/renderer/temporalF2.js';
-import {captureStability, createCaptureStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
+import {captureStability, createCaptureStability, createGatherStability, gatherStability, resolveStability} from '../../src/renderer/temporalStabilityShader.js';
 import {describe, expect, it, vi} from 'vitest';
 import {AmbientLight, InstancedMesh, Mesh, OpenPBRMaterial, RectLight, createPlaneGeometry} from '../../src/main.js';
 import {mat4} from '../../src/math.js';
@@ -17,7 +17,8 @@ describe('offline stability', () => {
     vi.stubGlobal('GPUShaderStage', {COMPUTE: 4});
     try {
       for (const [code, bindings] of [[captureStability, 8], [gatherStability, 7], [resolveStability, 3],
-        [createCaptureStability(true), 8], [verticalF2, 5], [horizontalF2, 3]] as const) {
+        [createCaptureStability(true), 8], [createCaptureStability(false, true), 11], [createCaptureStability(true, true), 11],
+        [createGatherStability(false, true), 7], [createGatherStability(true, true), 7], [verticalF2, 5], [horizontalF2, 3]] as const) {
         const shader = makeShaderDataDefinitions(code);
         expect(shader.uniforms.p.size).toBe(16);
         expect(shader.entryPoints.main.resources).toHaveLength(bindings);
@@ -28,6 +29,7 @@ describe('offline stability', () => {
         expect(shader.entryPoints.main.resources).toHaveLength(bindings);
       }
       expect(makeShaderDataDefinitions(gatherStability).structs.Tap.size).toBe(tapBytes);
+      expect(makeShaderDataDefinitions(createGatherStability(true, true)).structs.Tap.size).toBe(tapBytes);
     } finally { vi.unstubAllGlobals(); }
   });
 
@@ -38,7 +40,7 @@ describe('offline stability', () => {
     for (const strength of [0, .5, .75]) {
       expect(normalizeWithWindows({strength, highFrequencyRetention: 'adaptive'})).toEqual(normalizeWithWindows({strength}));
     }
-    const options = normalizeWithWindows({strength: 1, highFrequencyRetention: 'adaptive'});
+    const options = normalizeWithWindows({strength: 1, reflectionMotion: true, highFrequencyRetention: 'adaptive'});
     expect(temporalLatency(options)).toBe(36);
     expect(temporalLatency({...options, highFrequencyRetention: 'fixed'})).toBe(35);
     expect(temporalLatency({...options, stabilizationRadius: undefined})).toBe(19);

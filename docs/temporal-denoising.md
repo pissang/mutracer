@@ -10,7 +10,8 @@
 
 ## Render an animation
 
-Start with `const sequence = temporal.begin(render)`. After each `converge()`, call
+For automatic reflection tracking, initialize the engine and commit the first
+pose before `temporal.begin(render)`. After each `converge()`, call
 `await sequence.push()` once. OIDN and custom return a frame immediately.
 Builtin can return `undefined` while waiting for future inputs. Iterate
 `sequence.flush()` to save the remaining frames.
@@ -19,17 +20,23 @@ Builtin can return `undefined` while waiting for future inputs. Iterate
 import { Render } from '@meimu/mutracer';
 import { TemporalDenoiser } from '@meimu/mutracer/temporal';
 
+await engine.init();
 const SAMPLES = 32;
 const temporal = new TemporalDenoiser(engine, { type: 'builtin' });
 let outputIndex = 0;
 
 async function renderShot(shot: Shot) {
+  if (!shot.frameCount) return;
+  shot.pose(0);
+  engine.update();
   const render = new Render(engine, { width: shot.width, height: shot.height, maxSamples: SAMPLES });
   const sequence = temporal.begin(render);
   try {
     for (let i = 0; i < shot.frameCount; i++) {
-      shot.pose(i);
-      engine.update();
+      if (i > 0) {
+        shot.pose(i);
+        engine.update();
+      }
       await render.converge({ samples: SAMPLES });
       const frame = await sequence.push();
       if (frame) await writeFrame(outputIndex++, await engine.display.toBlob(frame));
@@ -168,48 +175,62 @@ yourself. Both modes reset on frame gaps and jitter mode changes.
 | `reflectionMotion` | `'auto'` | Follows apparent reflection motion, with curvature correction in perspective views. `'auto'` enables it at sequence start when the scene has a visible smooth reflector and the device supports it. `true` fails on devices that cannot. |
 | `spatial` | OIDN `cleanAuxLarge`. | Spatial filter applied to the accumulated frame. Accepts the same OIDN options as `Render`, a custom denoiser, or `null`. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce history locally. Call `sequence.reset()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
-| `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A smaller budget first turns off automatic reflection motion, then lowers the effective strength reported in `plan`. |
+| `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A tight budget shortens or removes the extra stationary window, then disables automatic reflection tracking before reducing the main windows. Explicit tracking stays enabled. |
 
 ### Strength
 
-`strength` trades flicker against lag. Higher values reuse more frames, so
-still surfaces, fine lines and steady lighting flicker less. They also add
-latency and GPU memory, and moving shadows, reflections and thin moving edges
-can trail or blur slightly. Lower values follow motion more closely and keep
-more flicker. Strength does not change image precision: the spatial denoiser
-and its model are set by `spatial`.
+Start at `0.5`. Raise `strength` for flickering walls or fine lines and lower
+it if moving shadows, reflections or thin edges blur or trail. Higher values
+use more GPU memory and delay the first output.
 
-| `strength` | Latency | GPU memory at 720p |
-| --- | --- | --- |
-| `0` | 7 frames | about 0.94 GB |
-| `0.5` | 19 frames | about 1.98 GB |
-| `0.75` | 27 frames | about 2.67 GB |
-| `1` | 35 frames | about 3.32 GB |
+The default adds four frames on each side for stationary surfaces
+when reflection tracking is active, the spatial filter is OIDN, history
+invalidation is automatic and the budget allows it. With a custom spatial
+filter, `spatial: null`, manual invalidation or no tracking, only the main and
+short post windows run. Set `strength` to `0.15` or less to skip the extra
+window while keeping automatic tracking available.
 
-Values are rounded to whole frames, so nearby values can give the same result,
-and a release can refine what each value does. Start from the default; raise
-it for flickering walls, joints or fine lines, and lower it for fast motion
-that trails. `plan.strength` reports the value the selected memory plan
-reaches.
+The table assumes OIDN, automatic history invalidation and sufficient memory.
+Each latency is the number of future frames needed before the first output.
+Memory estimates are for temporal filtering at 720p and up to 16 samples per
+frame. Allow extra space for the scene, renderer and OIDN.
 
-The default plan budgets about 4.44 GB at 1080p. At 720p, reflection motion
-adds about 789 MB, including its render inputs. The first frame above 16
-samples adds about 3.63 MiB for the rest of the shot. Other renderer and OIDN
-allocations are additional. After the first push, inspect
-`sequence.latency` and `sequence.plan` for the effective strength, radii, reflection motion and GPU byte
-estimate.
+| `strength` | Extra frames per side with tracking | With tracking | Without tracking |
+| --- | ---: | ---: | ---: |
+| `0` | 0 | 7 frames · 1.25 GB | 7 frames · 0.94 GB |
+| `0.15` | 0 | 10 frames · 1.64 GB | 10 frames · 1.21 GB |
+| `0.2` | 1 | 12 frames · 1.90 GB | 11 frames · 1.30 GB |
+| `0.35` | 2 | 18 frames · 2.57 GB | 16 frames · 1.71 GB |
+| `0.5` | 4 | 23 frames · 3.13 GB | 19 frames · 1.98 GB |
+| `0.75` | 8 | 27 frames · 3.46 GB | 19 frames · 1.98 GB |
+| `1` | 16 | 35 frames · 4.11 GB | 19 frames · 1.98 GB |
 
-With `strength` above 0.5, the renderer can add a longer window for stationary
-surfaces under steady or gradually changing light. This requires OIDN and
-automatic history invalidation.
-Changing the count, transforms or colors of an instanced mesh restarts this
-longer history for the whole batch.
+Extra frames interpolate linearly between these values and round to whole
+frames. Above `0.5` only the extra window grows, so increasing strength has
+no effect when that window is unavailable. If you used `0.625` for four
+extra frames per side, use `0.5` now. With tracking, `0.625` requests six.
 
-With a perspective camera and HDR input to OIDN, the longer window can reduce
-flicker on fine edges but may soften them during motion. Its contribution to
-color on those edges decreases automatically above 4 samples per pixel, stays
-at 25% from 32 through 64 and reaches zero at 128. The shorter windows and
-OIDN remain active.
+At 1080p the default needs about 7.05 GB with tracking or 4.44 GB without
+it. On WebGPU at 720p with tracking and default strength, exceeding 16
+samples per frame adds about 3.63 MiB for the rest of the shot.
+
+After the first push, read `sequence.latency` and `sequence.plan` for the
+selected windows, tracking and estimated bytes. `plan.stabilizationRadius`
+is absent when the extra window is off. `plan.strength` preserves the request
+if its rounded windows fit. When the default extra radius falls to 2, 1 or
+0, it reports 0.35, 0.2 or 0.15 with the main window still at full length.
+`plan.reduced` flags resource limits. An incompatible setting alone does not
+set it.
+
+The extra window uses less history where reflections move across stationary
+surfaces. This can leave more noise. Moving shadows and fine lines can still
+soften during camera motion. Changing the count, transforms or colors of an
+instanced mesh restarts this longer history for the whole batch.
+
+With a perspective camera and HDR input to OIDN, the extra window can reduce
+flicker on thin silhouettes. Its contribution to color on those edges
+decreases above 4 samples per pixel, stays at 25% from 32 through 64 and
+reaches zero at 128. The shorter windows and OIDN remain active.
 [Stabilization design](technical/temporal-stability.md)
 
 Smooth metals blend in more surface history as roughness increases. Near
