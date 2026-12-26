@@ -1,5 +1,6 @@
 import * as tail from './continuation.wgsl.js';
-import {SINGLE_SAMPLE_PREVIEW_BIT, VOLUME_SAMPLES_MASK, VOLUME_SAMPLES_SHIFT} from '../../previewJitter.js';
+import {SINGLE_SAMPLE_PREVIEW_BIT} from '../../previewJitter.js';
+import {VOLUME_SAMPLES_MASK, VOLUME_SAMPLES_SHIFT} from '../../WGPUSceneFeatures.js';
 import {VOLUME_GUIDE_TR_FLOOR} from '../../volumeTracking.js';
 import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
@@ -257,10 +258,14 @@ ${single ? `  let tau = volumeBoxDepth(volumeBoxInterval(ray, maximum));
   return VolumeLighting(p, empty && p > 0.0 && p < 1.0);
 }
 
+fn volumeLightBudget() -> u32 {
+  return (rtUniform.sceneFeatureFlags & ${VOLUME_SAMPLES_MASK}u) >> ${VOLUME_SAMPLES_SHIFT}u;
+}
+
 // Decide before shading, independently of whether this path actually scattered.
 // With procedural density p bounds the probability of a real collision.
 fn volumeLightSamples(p: f32) -> u32 {
-  let budget = (rtUniform.sceneFeatureFlags & ${VOLUME_SAMPLES_MASK}u) >> ${VOLUME_SAMPLES_SHIFT}u;
+  let budget = volumeLightBudget();
   if (budget != 0u) { return budget; }
   return select(1u, 2u, p >= 0.25);
 }
@@ -455,11 +460,15 @@ ${radianceOutputs ? '  resetRadianceSplit();\n' : ''}  let originalPath = path;
   var depth = 0; var event = 0; var query = false; var resample = false;
   var skipVolume = false; var first = true;
   var isOpaque = false;${lighting ? `
-  // Indexed draws let the lighting estimator inspect the original flight
-  // without advancing its random stream. Exclude partial camera coverage.
-  let previewLighting = (rtUniform.sceneFeatureFlags & ${SINGLE_SAMPLE_PREVIEW_BIT}u) != 0u &&
-    SAMPLING_PATTERN != 2 && !SPECTRAL && si.hit && ma.materialType == STANDARD &&
-    ma.alpha >= 1.0 && ma.transmissionWeight == 0.0;` : ''}
+  // Independent lighting requires indexed draws and full camera coverage.
+  // Preserve the single-sample preview estimator on the first reflection.
+  let indexed = SAMPLING_PATTERN != 2 && !SPECTRAL;
+  let opaque = si.hit && ma.alpha >= 1.0 && ma.transmissionWeight == 0.0;
+  let previewLighting = indexed && opaque && ma.materialType == STANDARD &&
+    (rtUniform.sceneFeatureFlags & ${SINGLE_SAMPLE_PREVIEW_BIT}u) != 0u;
+  let cameraLighting = indexed && volumeLightBudget() != 1u &&
+    ((opaque && (ma.materialType == STANDARD || ma.materialType == UNLIT)) ||
+     (!si.hit && sampleSceneBackground(ray).a >= 1.0));` : ''}
 ${continuation ? tail.restore(continuation) + '\n' : ''}  let bounceLimit = max(rtUniform.bounces, 0);
   let limit = min(bounceLimit * ${PATH_EVENTS_PER_BOUNCE}, ${maxPathEvents});
 ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
@@ -490,7 +499,8 @@ ${sharePrefix ? /* wgsl */ `  let spSlot = spCall; spCall++;
 ${sharePrefix ? '    }\n' : ''}    var collided = false;
     if (${sharePrefix ? '!spResume && ' : ''}traceVolume && !skipVolume) {
       let exhausted = event >= limit || (isOpaque && depth > bounceLimit);${lighting ? `
-      let condition = previewLighting && event <= 1 && event == depth && !split && !path.volumeScattered;` : ''}
+      let condition = (first && cameraLighting) ||
+        (previewLighting && event <= 1 && event == depth && !split && !path.volumeScattered);` : ''}
       collided = advanceVolume(&path, &si, &depth, exhausted, resample${singleBox ? ', first, cameraSpan' : ''}${lighting ? ', condition' : ''});
     }
     skipVolume = false;

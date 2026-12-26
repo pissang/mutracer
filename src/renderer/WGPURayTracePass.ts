@@ -95,7 +95,7 @@ import {MaterialChangeTracker} from './materialChanges.js';
 import {WGPUEnvMapDistribution} from './WGPUEnvMapDistribution.js';
 import {WGPUShaderCache, retainedShaderCapacity} from './WGPUShaderCache.js';
 import {WGPUShaderCapabilities} from './WGPUShaderCapabilities.js';
-import {SQRT_ROULETTE_BIT, wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
+import {samplingFlags, wgpuSceneFeatureFlags, WGPU_SCENE_FEATURE_BITS} from './WGPUSceneFeatures.js';
 import {MATERIAL_TEXTURE_FEATURE_BITS} from './materialTextureSlots.js';
 import {
   lightShaderCapabilities,
@@ -1809,10 +1809,10 @@ class WGPURayTracePass {
     return changed;
   }
 
-  setSampleSequenceOffset(offset: number, sqrtRoulette = false) {
+  setSampleSequenceOffset(offset: number, sqrtRoulette = false, volumeSamples?: number | 'auto') {
     const {sampleSequenceOffset, sceneFeatureFlags} = this._rtUniform.views;
     sampleSequenceOffset[0] = offset;
-    sceneFeatureFlags[0] = (sceneFeatureFlags[0] & ~SQRT_ROULETTE_BIT) | (sqrtRoulette ? SQRT_ROULETTE_BIT : 0);
+    sceneFeatureFlags[0] = samplingFlags(sceneFeatureFlags[0], sqrtRoulette, volumeSamples);
   }
 
   setVarianceMoments(enabled: boolean) {
@@ -3023,9 +3023,9 @@ class WGPURayTracePass {
       .then(() => previousBuffers.forEach((buffer) => buffer.destroy()));
   }
 
-  setJitter(x: number, y: number, previewSamples = 0, volumeLightSamples: number | 'auto' = 1) {
+  setJitter(x: number, y: number, previewSamples = 0) {
     const flags = this._rtUniform.views.sceneFeatureFlags;
-    flags[0] = previewFlags(flags[0], previewSamples, volumeLightSamples);
+    flags[0] = previewFlags(flags[0], previewSamples);
     const arr = this._rtUniform.views.jitter;
     arr[0] = x;
     arr[1] = y;

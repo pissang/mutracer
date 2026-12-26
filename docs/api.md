@@ -144,7 +144,7 @@ other sequences retain their completed samples.
 | `samplingPattern` | `'sobol'` | Sobol, ZSobol or random; see [sampling](./sampling.md) |
 | `caustics` | `undefined` | Optional caustics; all estimators default to off. See [caustics](#caustics) |
 | `directLightCandidates` | `4` | WebGPU light candidates per vertex. Use a number (clamped to 1–16) or `'auto'`. |
-| `volumeLightSamples` | `1` | Direct lighting samples for fog along the camera ray in 1 spp temporal previews. Use 1–4 or `'auto'` for one or two based on optical thickness. |
+| `volumeLightSamples` | `2` | WebGPU direct lighting samples along a camera ray through fog. Use 1–4 or `'auto'` for one or two based on optical thickness. |
 | `bevel` / `bevelSamples` | `true` / `8` | Bevel shading / probes, clamped 1–32 |
 | `dispersionWavelengths` | `3` | One continuous wavelength per RGB channel, or one randomly chosen channel |
 | `alphaBlendStrategy` | `'stochastic'` | WebGPU primary BLEND policy |
@@ -171,12 +171,14 @@ without environment lighting. Scenes lit exclusively by 16 or more analytic
 lights use eight candidates, which can lower direct-light noise at a higher cost
 per sample. All other lighting combinations use four.
 
-Increase `volumeLightSamples` to reduce fog noise at the cost of extra lighting
-and shadow queries. Camera samples and surface shading stay at 1 spp.
-This applies to jittered WebGPU temporal previews with Sobol or ZSobol when
-the camera ray reaches an opaque, non-transmitting standard material.
+WebGPU samples direct fog lighting twice by default at any camera sample
+count, with or without denoising. Set `volumeLightSamples` to `1` to save
+lighting and shadow queries. This setting does not increase camera or
+surface samples. With procedural fog, `'auto'` can oversample sparse areas.
+
+Extra samples apply to Sobol and ZSobol rays through fog that reach an
+opaque background or an opaque, non-transmitting standard or unlit surface.
 Spectral rendering and caustic estimators do not use this setting.
-With procedural fog, `'auto'` can spend an extra sample in sparse areas.
 
 `bounces` is rounded and clamped to [1, 50]. NaN becomes 1. Paths allow at most
 `min(bounces * 3, 50)` events, including transmission,

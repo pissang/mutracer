@@ -1,4 +1,4 @@
-import {normalizeVolumeLightSamples} from '../renderer/renderingLimits.js';
+import {DEFAULT_VOLUME_LIGHT_SAMPLES, normalizeVolumeLightSamples} from '../renderer/renderingLimits.js';
 import type Render from '../Render.js';
 import type { TraceSettings } from '../renderer/renderPipeline.js';
 import { normalizeBevelSamples, normalizeDirectLightCandidates } from '../renderer/RenderingPipeline.js';
@@ -20,7 +20,7 @@ export const traceSchema = {
   dispersionWavelengths: {key: 'dispersionWavelengths', default: 3, kind: 'image', backends: webgpu},
   caustics: {key: 'caustics', default: undefined, kind: 'image', backends: webgpu},
   directLightCandidates: {key: 'directLightCandidates', default: 4, kind: 'image', backends: ['webgpu'], submit: render => render.directLightCandidates === 'auto' ? 'auto' : normalizeDirectLightCandidates(render.directLightCandidates)},
-  volumeLightSamples: {key: 'volumeLightSamples', default: 1, kind: 'image', backends: webgpu, submit: render => normalizeVolumeLightSamples(render.volumeLightSamples)},
+  volumeLightSamples: {key: 'volumeLightSamples', default: DEFAULT_VOLUME_LIGHT_SAMPLES, kind: 'image', backends: webgpu, submit: render => normalizeVolumeLightSamples(render.volumeLightSamples)},
   alphaBlendStrategy: {key: 'alphaBlendStrategy', default: 'stochastic', kind: 'image', backends: ['webgpu']},
   transmissiveOutputAlphaMin: {key: 'transmissiveOutputAlphaMin', default: 1, kind: 'image', backends: webgpu},
   samplingPattern: {key: 'samplingPattern', default: 'sobol', kind: 'image', backends: webgpu},

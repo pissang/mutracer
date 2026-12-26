@@ -1,20 +1,15 @@
 import {expect, it} from 'vitest';
 import {mat4} from '../../src/math';
 import {jitteredProjection, PREVIEW_JITTER_BIT, PREVIEW_JITTER_PHASES, previewFlags, previewJitter,
-  SINGLE_SAMPLE_PREVIEW_BIT, usesPreviewJitter, VOLUME_SAMPLES_MASK, VOLUME_SAMPLES_SHIFT} from '../../src/renderer/previewJitter';
+  SINGLE_SAMPLE_PREVIEW_BIT, usesPreviewJitter} from '../../src/renderer/previewJitter';
 import {SQRT_ROULETTE_BIT, WGPU_SCENE_FEATURE_BITS} from '../../src/renderer/WGPUSceneFeatures';
 
 it('clears single-sample lighting when switching budgets without disturbing other trace flags', () => {
   const scene = SQRT_ROULETTE_BIT | Object.values(WGPU_SCENE_FEATURE_BITS).reduce((a, b) => a | b);
-  const single = previewFlags(scene, 1, 4);
-  const budget = (flags: number) => (flags & VOLUME_SAMPLES_MASK) >>> VOLUME_SAMPLES_SHIFT;
-  expect(budget(single)).toBe(4);
-  expect(budget(previewFlags(single, 1, 'auto'))).toBe(0);
-  expect(budget(previewFlags(single, 1))).toBe(1);
+  const single = previewFlags(scene, 1);
   expect(single & SINGLE_SAMPLE_PREVIEW_BIT).toBeTruthy();
   expect(single & PREVIEW_JITTER_BIT).toBeTruthy();
-  const multi = previewFlags(single, 4, 2);
-  expect(budget(multi)).toBe(0);
+  const multi = previewFlags(single, 4);
   expect(multi & SINGLE_SAMPLE_PREVIEW_BIT).toBe(0);
   expect(multi & PREVIEW_JITTER_BIT).toBeTruthy();
   expect(previewFlags(multi, 0)).toBe(scene);

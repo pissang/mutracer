@@ -7,11 +7,12 @@ export const DEFAULT_DIRECT_LIGHT_CANDIDATES = 4;
 export const MIN_DIRECT_LIGHT_CANDIDATES = 1;
 export const MAX_DIRECT_LIGHT_CANDIDATES = 16;
 
+export const DEFAULT_VOLUME_LIGHT_SAMPLES = 2;
 export const MAX_VOLUME_LIGHT_SAMPLES = 4;
 
 export function normalizeVolumeLightSamples(samples: number | 'auto') {
   if (samples === 'auto') return samples;
-  return Number.isFinite(samples) ? Math.min(MAX_VOLUME_LIGHT_SAMPLES, Math.max(1, Math.round(samples))) : 1;
+  return Number.isFinite(samples) ? Math.min(MAX_VOLUME_LIGHT_SAMPLES, Math.max(1, Math.round(samples))) : DEFAULT_VOLUME_LIGHT_SAMPLES;
 }
 
 export function normalizeDirectLightCandidates(candidates: number) {

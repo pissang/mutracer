@@ -408,7 +408,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
     );
     if ((*path).fromEye) {
       // Sample from background if first ray not hit anything.
-      (*path).li = (*path).beta * bg.rgb * bg.a;
+      (*path).li ${hasVolumes && volumeLighting ? '+=' : '='} (*path).beta * bg.rgb * bg.a;
       (*path).alpha = bg.a;
       // Only treat as blank pixels when the background is transparent
       (*outAux).isBlank = bg.a < 0.001 ||

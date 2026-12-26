@@ -8,7 +8,7 @@ import { Events } from './util/events.js';
 import type Engine from './Engine.js';
 import type Camera from './scene/Camera.js';
 import { cameraSnapshot } from './renderer/cameraSnapshot.js';
-import { collectTraceSettings, imageSettingsKey } from './settings/render.js';
+import { collectTraceSettings, imageSettingsKey, traceSchema } from './settings/render.js';
 import type { SamplingPattern } from './renderer/sampling.js';
 import type { RenderTarget, TraceSettings } from './renderer/renderPipeline.js';
 import {oidnImageOptions, type DenoiserHandle} from './renderer/denoiser.js';
@@ -107,7 +107,7 @@ export interface RenderSettings {
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
   /** Caustic estimators. All are disabled by default. */ caustics?: CausticSettings;
   /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates?: number | 'auto';
-  /** Direct fog samples per camera ray in 1 spp temporal previews. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 1. */ volumeLightSamples?: number | 'auto';
+  /** WebGPU direct lighting samples per camera ray through fog. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 2. */ volumeLightSamples?: number | 'auto';
   /** Rounded material edges. Default true. */ bevel?: boolean;
   /** Bevel neighborhood probes, clamped to 1–32. Default 8. */ bevelSamples?: number;
   /** Wavelength paths per dispersion sample, each carrying one RGB channel. Default 3; 1 selects one random channel. */ dispersionWavelengths?: 1 | 3;
@@ -187,7 +187,7 @@ export default class Render {
   /** Sampling sequence. Default sobol. */ samplingPattern: SamplingPattern = 'sobol';
   /** Caustic estimators. Default undefined (all disabled). */ caustics?: CausticSettings;
   /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates: number | 'auto' = 4;
-  /** Direct fog samples per camera ray in 1 spp temporal previews. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 1. */ volumeLightSamples: number | 'auto' = 1;
+  /** WebGPU direct lighting samples per camera ray through fog. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 2. */ volumeLightSamples: number | 'auto' = traceSchema.volumeLightSamples.default;
   /** Rounded material edges. Default true. */ bevel = true;
   /** Bevel probes, clamped to 1–32. Default 8. */ bevelSamples = 8;
   /** Dispersion wavelengths per sample. Default 3. */ dispersionWavelengths: 1 | 3 = 3;

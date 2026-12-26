@@ -21,16 +21,17 @@ export async function verifyPreviewVolumeLighting(engine: Engine) {
   const filter = new TemporalDenoiser(engine, {type: 'oidn', model});
   const render = new Render(engine, {width: 96, height: 96, maxSamples: 1, bounces: 1});
   const temporal = filter.begin(render, {warmupFrames: 0});
+  const plain = new Render(engine, {width: 96, height: 96, maxSamples: 4, bounces: 1});
   const layer: SceneVolume = {bounds: {min: [-8, -8, 1], max: [8, 8, 2]}, density: .4, color: [albedo, 0, 0]};
   const half = {...layer, density: layer.density / 2};
 
-  async function measure(surface: Mesh, volumes: SceneVolume[], budget: number | 'auto' = 1) {
-    render.volumeLightSamples = budget;
+  async function measure(surface: Mesh, volumes: SceneVolume[], budget?: number | 'auto', target = render) {
+    if (budget !== undefined) target.volumeLightSamples = budget;
     engine.scene = {meshes: [surface], lights: [sun], volumes, background: [0, 0, 0, 1]};
     engine.update();
-    temporal.reset();
-    await render.converge({samples: 1, sampleSequenceOffset: 0});
-    const {data} = await render.readPixels('hdr');
+    if (target === render) temporal.reset();
+    await target.converge({samples: target.maxSamples, sampleSequenceOffset: 0});
+    const {data} = await target.readPixels('hdr');
     const count = data.length / 4;
     let red = 0, green = 0, dark = 0, squared = 0;
     for (let i = 0; i < data.length; i += 4) {
@@ -59,9 +60,9 @@ export async function verifyPreviewVolumeLighting(engine: Engine) {
     // A fixed seed must preserve the receiver paths while extra direct
     // samples reduce fog variance. Auto spends the second draw in thick fog.
     const dense = [{...layer, density: 1}];
-    const thin = await measure(receiver, [half]);
+    const thin = await measure(receiver, [half], 1);
     const thinAuto = await measure(receiver, [half], 'auto');
-    const one = await measure(receiver, dense);
+    const one = await measure(receiver, dense, 1);
     const two = await measure(receiver, dense, 2);
     const four = await measure(receiver, dense, 4);
     const auto = await measure(receiver, dense, 'auto');
@@ -71,14 +72,26 @@ export async function verifyPreviewVolumeLighting(engine: Engine) {
       two.variance < .65 * one.variance && four.variance < .4 * one.variance)) {
       throw Error('Volume sample budgets ' + JSON.stringify({thinAuto, one, two, four, auto}));
     }
+    // No temporal filter and no surface in the camera frustum. Background
+    // hits must retain the direct fog term even when the real flight escapes.
+    const outside = new Mesh(geometry, receiver.materials);
+    outside.position = [20, 0, 0];
+    const regular = await measure(outside, [layer], undefined, plain);
+    const pair = await measure(outside, [layer], 2, plain);
+    const single = await measure(outside, [layer], 1, plain);
+    if (!(regular.red === pair.red && regular.variance === pair.variance &&
+      Math.abs(regular.red - (1 - Math.exp(-2 * layer.density)) / 2) < .012 &&
+      regular.dark === 0 && regular.variance < single.variance * .5)) {
+      throw Error('Default volume lighting ' + JSON.stringify({regular, pair, single}));
+    }
     // A layer behind the camera is visible only in reflection.
     const mirror = new Mesh(geometry, new OpenPBRMaterial({baseColor: [1, 1, 1], baseMetalness: 1, specularRoughness: 0}));
     sun.position = [3, 0, 4]; sun.lookAt([0, 0, 0]);
-    const reflected = await measure(mirror, [{...layer, bounds: {min: [-8, -8, 4], max: [8, 8, 5]}}]);
+    const reflected = await measure(mirror, [{...layer, bounds: {min: [-8, -8, 4], max: [8, 8, 5]}}], 1);
     const expected = (Math.exp(-layer.density) - Math.exp(-layer.density / .8)) / .25;
     if (!(Math.abs(reflected.red - expected) < .012 && reflected.dark === 0)) {
       throw Error('Reflected volume lighting ' + JSON.stringify(reflected));
     }
-    return {results, reflected, one, two, four, auto};
-  } finally { temporal.dispose(); filter.dispose(); render.dispose(); }
+    return {results, reflected, one, two, four, auto, regular, single};
+  } finally { temporal.dispose(); filter.dispose(); render.dispose(); plain.dispose(); }
 }

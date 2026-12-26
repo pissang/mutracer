@@ -1,7 +1,16 @@
 import { MATERIAL_TEXTURE_FEATURE_BITS } from './materialTextureSlots.js';
+import {DEFAULT_VOLUME_LIGHT_SAMPLES} from './renderingLimits.js';
 
-// Per-call browser control in the same word as the preview jitter bit.
+// Per-dispatch controls share the scene flags with preview jitter.
 export const SQRT_ROULETTE_BIT = 0x4000_0000;
+export const VOLUME_SAMPLES_SHIFT = 26;
+export const VOLUME_SAMPLES_MASK = 7 << VOLUME_SAMPLES_SHIFT;
+
+export function samplingFlags(flags: number, sqrtRoulette: boolean, volumeSamples: number | 'auto' = DEFAULT_VOLUME_LIGHT_SAMPLES) {
+  const cleared = flags & ~(SQRT_ROULETTE_BIT | VOLUME_SAMPLES_MASK);
+  const budget = volumeSamples === 'auto' ? 0 : volumeSamples;
+  return cleared | (sqrtRoulette ? SQRT_ROULETTE_BIT : 0) | (budget << VOLUME_SAMPLES_SHIFT);
+}
 
 /** Scene data that changes without changing resource layouts or algorithms. */
 export const WGPU_SCENE_FEATURE_BITS: Record<string, number> = {
