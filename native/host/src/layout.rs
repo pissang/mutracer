@@ -53,6 +53,12 @@ pub mod header {
     pub const RESERVED_END: usize = 29;
     pub const WORDS: usize = 32;
 }
+pub mod volume_light {
+    pub const DEFAULT: usize = 2;
+    pub const MAX: usize = 4;
+    pub const SHIFT: usize = 26;
+    pub const MASK: usize = 469762048;
+}
 pub mod volume {
     pub const MIN: usize = 0;
     pub const MAX: usize = 3;
@@ -349,6 +355,7 @@ pub mod viewport {
     pub const CENTER_BYTES: usize = 32;
     pub const PRIMARY_BYTES: usize = 32;
     pub const JITTER_BIT: usize = 2147483648;
+    pub const SINGLE_SAMPLE_BIT: usize = 536870912;
 }
 pub mod ray_uniform {
     pub const OUTPUT_SIZE: usize = 0;

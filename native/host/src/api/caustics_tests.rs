@@ -502,3 +502,71 @@ fn fog_attenuates_surface_caustics() {
         }
     }
 }
+
+// Uniform slab, black receiver and a vertical sun. Tiny albedo suppresses
+// multiple scattering. The single-scatter integral is (1 - exp(-2*tau))/2.
+#[test]
+#[ignore = "requires a hardware ray query GPU"]
+fn fog_light_samples_reduce_variance_at_one_spp() {
+    let mut scene = Scene::new();
+    let plane = scene.add_geometry(plane_geometry()).unwrap();
+    let mut floor = OpenPbrMaterial::default();
+    floor.values.color = [0.; 3];
+    floor.values.ior = 1.;
+    let floor = scene.add_material(floor).unwrap();
+    scene.add_mesh(Mesh::new(plane, floor)).unwrap();
+    let mut slab = absorbing_slab(-2., 2., 0.25, 0.5);
+    const ALBEDO: f32 = 0.001;
+    slab.color = [ALBEDO; 3];
+    scene.set_volumes(&[slab]).unwrap();
+    scene
+        .add_light(Light::Directional {
+            color: [1.; 3],
+            intensity: 4. * std::f32::consts::PI / ALBEDO,
+            transform: Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        })
+        .unwrap();
+    let camera = Camera {
+        projection: 1,
+        world_matrix: Mat4::look_at_rh(Vec3::Y * 0.75, Vec3::ZERO, Vec3::NEG_Z)
+            .inverse()
+            .to_cols_array(),
+        ..Default::default()
+    };
+    scene.set_default_camera(Some(camera));
+    for backend in [Backend::Software, Backend::Hardware] {
+        let engine = Engine::new(EngineOptions { backend }).unwrap();
+        engine.set_scene_object(&scene).unwrap();
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 1,
+                bounces: 1,
+                ..RenderSettings::fixed(96, 96)
+            },
+        )
+        .unwrap();
+        let measure = |budget: Option<u32>| {
+            if let Some(n) = budget {
+                render.set_volume_light_samples(n).unwrap();
+            }
+            render.converge(ConvergeOptions::new(1)).unwrap();
+            let image = render.read_pixels(PixelKind::Hdr).unwrap();
+            let red = image.data.iter().step_by(4).copied();
+            let count = red.len() as f32;
+            let mean = red.clone().sum::<f32>() / count;
+            let variance = red.map(|v| (v - mean).powi(2)).sum::<f32>() / count;
+            eprintln!("{backend:?} fog budget={budget:?} mean={mean} variance={variance}");
+            assert!((mean - 0.375).abs() < 0.01);
+            variance
+        };
+        let default = measure(None);
+        let single = measure(Some(1));
+        let adaptive = measure(Some(0));
+        let four = measure(Some(4));
+        assert_eq!(default, adaptive);
+        assert!(default < single && four < 0.7 * default);
+    }
+}

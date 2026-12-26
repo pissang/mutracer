@@ -907,7 +907,7 @@ impl Denoise {
 
 pub(super) struct RenderState {
     pub(super) settings: RenderSettings,
-    auto_direct_light_candidates: bool,
+    sampling: configuration::SamplingOverrides,
     jnlm: Option<crate::display::jnlm::Options>,
     pub(super) fallback: Option<u64>,
     /// L0 context linked as a target to the engine's shared scene.
@@ -968,9 +968,7 @@ impl RenderState {
 
     fn target_settings(&self, samples: u32, offset: u32) -> L0Settings {
         let mut settings = self.settings.l0(self.settings.sample_cap(samples), offset);
-        if self.auto_direct_light_candidates {
-            settings.caustic_flags |= crate::settings::AUTO_DIRECT_LIGHT_CANDIDATES;
-        }
+        settings.caustic_flags |= self.sampling.flags();
         settings
     }
 
@@ -2464,7 +2462,7 @@ impl Render {
             id,
             RenderState {
                 settings,
-                auto_direct_light_candidates: false,
+                sampling: Default::default(),
                 jnlm: None,
                 fallback: None,
                 context,

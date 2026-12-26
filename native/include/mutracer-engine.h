@@ -487,7 +487,7 @@ int32_t mt_render_create(mt_engine engine, const mt_render_options *options, mt_
 int32_t mt_render_destroy(mt_render render, char *error, size_t capacity);
 int32_t mt_render_set_options(mt_render render, const mt_render_options *options, char *error, size_t capacity);
 /* Restore all render options, including display-relative sizing, the full frame
- * and fixed light selection. Keeps the denoiser and fallback. Applies at the
+ * and lighting overrides. Keeps the denoiser and fallback. Applies at the
  * next update or render.
  * An incompatible temporal preview returns MT_ERROR_INVALID_ARGUMENT and
  * leaves the settings unchanged. */
@@ -514,6 +514,15 @@ int32_t mt_render_get_options(mt_render render, mt_render_options *output, char 
 int32_t mt_render_set_auto_direct_light_candidates(mt_render render, uint32_t enabled, char *error, size_t capacity);
 /* Writes the current mode (0 or 1) to output, which must be non-NULL. */
 int32_t mt_render_get_auto_direct_light_candidates(mt_render render, uint32_t *output, char *error, size_t capacity);
+/* Direct fog lighting samples per camera ray, clamped to 1..4 (default 2).
+ * Pass 0 for one or two based on optical thickness. Higher counts cost more
+ * shadow rays without increasing camera samples. Applies at the next update or
+ * render and persists across mt_render_set_options. Requires Sobol or ZSobol,
+ * RGB and disabled caustics. Rays must reach an opaque background or an
+ * opaque, non-transmitting standard or unlit surface. */
+int32_t mt_render_set_volume_light_samples(mt_render render, uint32_t samples, char *error, size_t capacity);
+/* Writes the configured count (0 for adaptive) to output, which must be non-NULL. */
+int32_t mt_render_get_volume_light_samples(mt_render render, uint32_t *output, char *error, size_t capacity);
 /* Presents fallback (0 for none) until this render has a complete image. One
  * level only, on the same engine. Default none. */
 int32_t mt_render_set_fallback(mt_render render, mt_render fallback, char *error, size_t capacity);

@@ -53,6 +53,12 @@ export const HEADER = {
   "RESERVED_END": 29,
   "WORDS": 32
 } as const;
+export const VOLUME_LIGHT = {
+  "DEFAULT": 2,
+  "MAX": 4,
+  "SHIFT": 26,
+  "MASK": 469762048
+} as const;
 export const VOLUME = {
   "MIN": 0,
   "MAX": 3,
@@ -348,7 +354,8 @@ export const VIEWPORT = {
   "AOV_MASK": 1073743452,
   "CENTER_BYTES": 32,
   "PRIMARY_BYTES": 32,
-  "JITTER_BIT": 2147483648
+  "JITTER_BIT": 2147483648,
+  "SINGLE_SAMPLE_BIT": 536870912
 } as const;
 export const RAY_UNIFORM = {
   "OUTPUT_SIZE": 0,

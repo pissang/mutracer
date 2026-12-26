@@ -263,10 +263,11 @@ impl FrameProducer {
                 u::REFLECTED_METAL_GUIDES,
                 layout::viewport::GUIDE_RULE as u32,
             );
-            word(
-                u::SCENE_FEATURE_FLAGS,
-                flags | layout::viewport::JITTER_BIT as u32,
-            );
+            let mut preview = layout::viewport::JITTER_BIT as u32;
+            if metadata.sample_count == 1 {
+                preview |= layout::viewport::SINGLE_SAMPLE_BIT as u32;
+            }
+            word(u::SCENE_FEATURE_FLAGS, flags | preview);
             word(u::VARIANCE_MOMENTS, 0);
         }
         let uniform = |label: &str, data: &[u8]| {

@@ -1078,7 +1078,7 @@ class WGPURayTracePass {
             hasCoatNormals: Boolean(constants.USE_COAT_NORMAL_FRAMES),
             blasLayoutMask,
             cameraProjectionInverse: true,
-            previewJitter: true, conditionalVolumeLighting: true,
+            previewJitter: true,
             perInstanceBounds: true,
             compactVertices: true,
             runtimeVertexLayout,

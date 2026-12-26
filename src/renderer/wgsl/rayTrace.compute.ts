@@ -74,7 +74,6 @@ export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
   hasDisplacement: boolean;
   hasVolumes?: boolean;
   volumeMode?: VolumeMode;
-  conditionalVolumeLighting?: boolean;
   /** Browser camera extension; false preserves the native uniform layout. */
   cameraProjectionInverse?: boolean;
   previewJitter?: boolean;
@@ -165,7 +164,7 @@ export default function rayTraceCompute(options: RayTraceShaderOptions, sceneInt
   // before the camera path reaches any Cauchy boundary. Preserve its independent
   // wavelength paths until a connection-solver checkpoint is available.
   const sharePrefix = options.shareSpectralPrefix ?? false;
-  const volumeLighting = !!options.conditionalVolumeLighting && !continuation && !lightTracing && !photonMapping && !radianceInstrumentation && !pathDiagnostic && debugGroup < 0;
+  const volumeLighting = hasVolumes && !lightTracing && !photonMapping && !radianceInstrumentation && !pathDiagnostic && debugGroup < 0;
   const surfacePrefix: PrefixBindings = {
     path: ['Path', 'path'], si: ['SurfaceInteraction', '*si'], ma: ['OpenPbrResolvedMaterial', '*ma'],
     aux: ['RayTraceAuxiliary', '*outAux'], depth: ['i32', 'depth'], event: ['i32', 'event'],
@@ -408,7 +407,7 @@ ${queryPoints ? '' : '  let matType = (*ma).materialType;'}
     );
     if ((*path).fromEye) {
       // Sample from background if first ray not hit anything.
-      (*path).li ${hasVolumes && volumeLighting ? '+=' : '='} (*path).beta * bg.rgb * bg.a;
+      (*path).li ${volumeLighting ? '+=' : '='} (*path).beta * bg.rgb * bg.a;
       (*path).alpha = bg.a;
       // Only treat as blank pixels when the background is transparent
       (*outAux).isBlank = bg.a < 0.001 ||

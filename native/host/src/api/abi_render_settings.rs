@@ -106,6 +106,34 @@ pub unsafe extern "C" fn mt_render_get_auto_direct_light_candidates(
     })
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_render_set_volume_light_samples(
+    handle: u64,
+    samples: u32,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || {
+        render_of(handle)?.set_volume_light_samples(samples)
+    })
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mt_render_get_volume_light_samples(
+    handle: u64,
+    output: *mut u32,
+    error_out: *mut c_char,
+    capacity: usize,
+) -> i32 {
+    call(error_out, capacity, || {
+        if output.is_null() {
+            return Err(invalid("Missing volume light samples output"));
+        }
+        unsafe {
+            *output = render_of(handle)?.volume_light_samples()?;
+        }
+        Ok(())
+    })
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_render_reset_options(
     handle: u64,
     error_out: *mut c_char,
@@ -138,10 +166,20 @@ fn reset_render_options_clears_all_overrides() {
             mt_render_set_auto_direct_light_candidates(handle, 1, err, 0),
             0
         );
+        let mut count = 0;
+        assert_eq!(
+            mt_render_get_volume_light_samples(handle, &mut count, err, 0),
+            0
+        );
+        assert_eq!(count, 2);
+        assert_eq!(mt_render_set_volume_light_samples(handle, 5, err, 0), 0);
         options.max_samples = 9;
         assert_eq!(mt_render_set_options(handle, &options, err, 0), 0);
         let render = render_of(handle).unwrap();
         assert!(render.auto_direct_light_candidates().unwrap());
+        assert_eq!(render.volume_light_samples().unwrap(), 4);
+        assert_eq!(mt_render_set_volume_light_samples(handle, 0, err, 0), 0);
+        assert_eq!(render.volume_light_samples().unwrap(), 0);
         assert!(render.settings().unwrap().region.is_some());
         let previous = render.settings().unwrap();
         options.width = 8;
@@ -154,6 +192,7 @@ fn reset_render_options_clears_all_overrides() {
         assert_eq!(mt_render_reset_options(handle, err, 0), 0);
         assert_eq!(render.settings().unwrap(), RenderSettings::default());
         assert!(!render.auto_direct_light_candidates().unwrap());
+        assert_eq!(render.volume_light_samples().unwrap(), 2);
         drop(render);
         assert_eq!(mt_render_destroy(handle, err, 0), 0);
         assert_eq!(

@@ -1,6 +1,6 @@
 //! C fields are copied into the TS settings record; normalization stays in TS.
 use super::*;
-use crate::layout::{WORD_BYTES, settings as wire};
+use crate::layout::{WORD_BYTES, settings as wire, volume_light};
 
 // Scene-only bits on the private wire. Targets share the scene's light tables.
 pub(super) fn scene_variants(variants: u32) -> u32 {
@@ -71,7 +71,11 @@ impl RenderSettings {
                 "mt_render_settings.struct_size must be sizeof(mt_render_settings)",
             ));
         }
-        if self.caustic_flags & !(6 | AUTO_DIRECT_LIGHT_CANDIDATES) != 0 {
+        let volume = self.caustic_flags & volume_light::MASK as u32;
+        if self.caustic_flags & !(6 | AUTO_DIRECT_LIGHT_CANDIDATES | volume_light::MASK as u32) != 0
+            || (volume != volume_light::MASK as u32
+                && volume >> volume_light::SHIFT > volume_light::MAX as u32)
+        {
             return Err(fail(Status::InvalidArgument, "Unknown context render flag"));
         }
         if !self.photon_map_radius.is_finite() || self.photon_map_radius < 0. {
@@ -84,7 +88,7 @@ impl RenderSettings {
             (wire::SEED, self.seed),
             (wire::MAX_SAMPLES, self.max_samples),
             (wire::SEQUENCE_OFFSET, self.sample_sequence_offset),
-            (wire::VARIANTS, variants),
+            (wire::VARIANTS, variants | volume),
             (wire::TEXTURE_DIMENSION, textures[0]),
             (wire::TEXTURE_BINDINGS, textures[1]),
             (wire::CAUSTIC_FLAGS, self.caustic_flags & 6),

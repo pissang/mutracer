@@ -70,7 +70,7 @@ import { materialUsesMedium } from '../../src/renderer/materialParams.js';
 import { writeRawAtlasPlacement } from '../../src/renderer/textureAtlasPixels.js';
 import { wgpuMaterialConstants } from '../../src/renderer/wgpuMaterialConstants.js';
 import { ALL_MATERIAL_SHADER_CAPABILITIES, ALL_LIGHT_SHADER_CAPABILITIES, updateSceneShaderCapabilities, retainedShaderCapabilities } from '../../src/renderer/shaderCapabilities.js';
-import { wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
+import { VOLUME_SAMPLES_MASK, wgpuSceneFeatureFlags } from '../../src/renderer/WGPUSceneFeatures.js';
 import { nativeIntersections, nativeHitDiagnostics } from './intersections.wgsl.js';
 import { samplingEntry } from './sampling-probe.wgsl.js';
 import { wgpuShaderSource } from '../../src/renderer/wgpuShaderSource.js';
@@ -402,7 +402,7 @@ function sceneMaterialRecords(bytes: Uint8Array, token: number): Uint8Array {
     const records: number[][] = [resourceRecord(RESOURCE.MATERIALS, KIND.BUFFER, packed.length, 0, 0, 0, 0)];
     const parts = [packed];
     const rt = copyTraceUniform(state.rt);
-    rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(after);
+    rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(after) | (rt.views.sceneFeatureFlags[0] & VOLUME_SAMPLES_MASK);
     let emissive = state.emissive, bindings = state.prepared.emissiveBindings;
     let autoCandidates = state.autoCandidates;
     if (emission) {
@@ -715,8 +715,8 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   rt.views.isEmpty[0] = Number(meshInstancesLength(prepared.instances) === 0); rt.views.bevel[0] = Number(!!(qualityFlags & 1));
   rt.views.dispersionWavelengths[0] = qualityFlags & 2 ? 3 : 1;
   writeTraceLighting(rt.views, lighting);
-  writeTargetTrace(rt.views, configuration, width, height, qualityFlags, lighting.autoCandidates);
   rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(constants);
+  writeTargetTrace(rt.views, configuration, width, height, qualityFlags, lighting.autoCandidates);
   // Output packet: version, count, width, height, then 8-word resource descriptors
   // (id, kind[0=buffer,1=texture,2=WGSL,3=metadata], length, width,height,layers,format,offset).
   const parts: Uint8Array[] = [], records: number[][] = [];

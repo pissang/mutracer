@@ -2,7 +2,9 @@ import {MAX_VOLUMES} from '../scene/SceneVolume.js';
 import {makeRayTraceUniform, makeVolumeTraceUniform} from './wgpuSceneUniform.js';
 import {AOV_LAYOUT, AOV_VIEWPORT_GUIDES_BIT, VIEWPORT_AOVS, aovMask} from './aov.js';
 import {viewportGuideRule, viewportRecordVectors} from './guideLayout.js';
-import {PREVIEW_JITTER_BIT} from './previewJitter.js';
+import {DEFAULT_VOLUME_LIGHT_SAMPLES, MAX_VOLUME_LIGHT_SAMPLES} from './renderingLimits.js';
+import {VOLUME_SAMPLES_MASK, VOLUME_SAMPLES_SHIFT} from './WGPUSceneFeatures.js';
+import {PREVIEW_JITTER_BIT, SINGLE_SAMPLE_PREVIEW_BIT} from './previewJitter.js';
 
 type Field = readonly [string, number];
 const field = (name: string, words = 1): Field => [name, words];
@@ -19,7 +21,7 @@ function record(fields: Field[]): Record<string, number> {
 export const WORD_BYTES = 4;
 export const viewportLayout = {GUIDE_RULE: viewportGuideRule, RECORD_VECTORS: viewportRecordVectors,
   AOV_MASK: aovMask(VIEWPORT_AOVS) | AOV_VIEWPORT_GUIDES_BIT, CENTER_BYTES: AOV_LAYOUT.centerBytes,
-  PRIMARY_BYTES: AOV_LAYOUT.primaryBytes, JITTER_BIT: PREVIEW_JITTER_BIT};
+  PRIMARY_BYTES: AOV_LAYOUT.primaryBytes, JITTER_BIT: PREVIEW_JITTER_BIT, SINGLE_SAMPLE_BIT: SINGLE_SAMPLE_PREVIEW_BIT};
 export const volumeShapes = {BOX: 0, ELLIPSOID: 1};
 export const protocolVersions = {SCENE: 9, RESOURCE_PACKET: 1, RESOURCE_WRITES: 3,TARGET_PACKET:4, GEOMETRY_KERNELS: 1};
 export function sceneRecords() {
@@ -34,6 +36,8 @@ export function sceneRecords() {
     field('GEOMETRY_OFFSET'), field('MESH_OFFSET'), field('MATERIAL_OFFSET'), field('LIGHT_OFFSET'), field('TEXTURE_OFFSET'),
     field('CAMERA_OFFSET'), field('RESERVED'), field('BACKGROUND_COLOR', 4), field('ENVIRONMENT_TEXTURE'),
     field('BACKGROUND_TEXTURE'), field('QUALITY_FLAGS'), field('BATCH_OFFSET'), field('MESH_AOV_IDS'), field('MATERIAL_AOV_IDS'), field('ENVIRONMENT_SETTINGS'), field('GROUNDED_BACKGROUND'), field('VOLUMES'), field('RESERVED_END', 3)]),
+  VOLUME_LIGHT: {DEFAULT: DEFAULT_VOLUME_LIGHT_SAMPLES, MAX: MAX_VOLUME_LIGHT_SAMPLES,
+    SHIFT: VOLUME_SAMPLES_SHIFT, MASK: VOLUME_SAMPLES_MASK},
   VOLUME: volumeFields,
   VOLUME_TABLE: record([field('COUNT'), field('DATA', MAX_VOLUMES * volumeFields.WORDS)]),
   GEOMETRY: record([field('VERTEX_COUNT'), field('INDEX_COUNT'), field('POSITION'), field('INDICES'), field('NORMAL'),

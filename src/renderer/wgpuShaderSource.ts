@@ -34,8 +34,6 @@ export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
   cameraProjectionInverse?: boolean;
   /** Enable the browser preview jitter control. Default false. */
   previewJitter?: boolean;
-  /** Condition direct volume lighting in single-sample previews. Default false. */
-  conditionalVolumeLighting?: boolean;
   /** Append the full-frame raster coordinates to the camera block. Default false. */
   rasterWindow?: boolean;
   /** Browser analytic lights use a dynamically sized storage buffer. Default false preserves native generation. */
