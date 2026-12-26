@@ -170,6 +170,13 @@ and its lists only shrink.
 
 ## Rendering changes
 
+- For every optimization, check applicability across Web and native, including
+  ordinary, spatially denoised and temporal rendering, stills and sequences,
+  and single and batched sampling. Reuse the optimization wherever applicable.
+  Verify performance and image consistency on affected paths and report any
+  exclusions, their reasons and remaining validation gaps. Follow the Web-first
+  development and merge order below for shared algorithms.
+
 - Changes to large WGSL value structs must update their [layout contracts and GPU benchmark evidence](docs/technical/megakernel-value-layouts.md).
 
 - Keep correctness fixes even when the visual change is small.
