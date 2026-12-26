@@ -84,10 +84,14 @@ execution fails, start a fresh sequence and replay from the initial pose
 before publishing more frames.
 
 In C, call `mt_render_begin_oidn3_temporal`, then `mt_render_push_oidn3_temporal`
-after each convergence. Finish with `mt_render_end_oidn3_temporal`. The
-explicit converge/push workflow traces separate temporal inputs. Rust's
-`render_frame` reuses its temporal accumulation when additional AOVs, JNLM
-and caustic estimators are disabled.
+after each convergence. Finish with `mt_render_end_oidn3_temporal`.
+
+When light tracing or photon mapping is active, Rust and C both filter the
+completed HDR image, including caustics. Both trace temporal guides separately.
+
+With default caustic settings, use Rust's `render_frame` without extra AOVs
+or JNLM to avoid a second path trace on full frames.
+
 The first output renders eight extra inputs at the initial pose, each with
 the requested sample count.
 Use `begin_with_warmup` in Rust or

@@ -266,6 +266,61 @@ fn caustics_shared_wgsl_modes_render_and_restart() {
 }
 
 #[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn oidn3_temporal_tracks_caustic_beauty_at_one_and_multiple_samples() {
+    let _lock = crate::abi_test_lock();
+    let engine = tests::software_engine(Backend::Software).expect("GPU");
+    let (scene, camera) = caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    // Keep camera paths and independent guides fixed. Only the main target
+    // sees a change in photon budget, so the filtered image must follow it.
+    for (light_tracing, samples) in [(true, 1), (false, 4)] {
+        let capture = |photons| {
+            let render = Render::new(
+                &engine,
+                RenderSettings {
+                    caustics: CausticSettings {
+                        light_tracing,
+                        photon_mapping: !light_tracing,
+                        light_photons: photons,
+                        photon_map_photons: photons,
+                        photon_map_radius: 0.1,
+                    },
+                    ..RenderSettings::fixed(64, 48)
+                },
+            )
+            .unwrap();
+            let mut sequence = Oidn3TemporalOptions::default()
+                .begin_with_warmup(&render, 0)
+                .unwrap();
+            let mut options = ConvergeOptions::new(samples);
+            options.sample_sequence_offset = 17;
+            sequence.render_frame(options).unwrap();
+            [PixelKind::Hdr, PixelKind::Denoised].map(|kind| {
+                let image = render.read_pixels(kind).unwrap();
+                assert!(image.data.iter().all(|v| v.is_finite()));
+                image.data
+            })
+        };
+        let low = capture(256);
+        let high = capture(16384);
+        for (a, b) in low.iter().zip(&high) {
+            let changed = a
+                .chunks_exact(4)
+                .zip(b.chunks_exact(4))
+                .filter(|(x, y)| (x[0] - y[0]).abs() > 0.001)
+                .count();
+            assert!(
+                changed > 10,
+                "{samples} spp: {changed} pixels responded to caustics"
+            );
+        }
+    }
+}
+
+#[test]
 fn caustic_target_packet_preserves_plain_independent_frame_guides() {
     for fog in [false, true] {
         check_caustic_target(fog);

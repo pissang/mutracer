@@ -207,8 +207,8 @@ fn halton(indexIn: u32, base: u32) -> f32 {
 }
 `;
 
-export function cameraJitterWgsl(size: string, indexedRandom: boolean, uniformJitter = false): string {
-  return /* wgsl */ `  if (${uniformJitter ? 'false' : 'SAMPLING_PATTERN == 0 || SAMPLING_PATTERN == 1'}) {
+export function cameraJitterWgsl(size: string, indexedRandom: boolean): string {
+  return /* wgsl */ `  if (SAMPLING_PATTERN == 0 || SAMPLING_PATTERN == 1) {
     jitter = (sample2D(CAMERA_PIXEL) - 0.5) / ${size};
   }${indexedRandom ? ` else if (SAMPLING_PATTERN == 2) {
     jitter = (vec2f(halton(pixelSampleIndex, 2u), halton(pixelSampleIndex, 3u)) - 0.5) / ${size};

@@ -49,7 +49,7 @@ export interface RayTraceInputHooks {
   primarySurface: string;
   unclampedColor: string;
   end: string;
-  uniformJitter: boolean;
+  sampleJitterWhen: string;
 }
 export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
   samplingEntry?: string;
@@ -119,7 +119,7 @@ export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
 export default function rayTraceCompute(options: RayTraceShaderOptions, sceneIntersections?: (transparentShadows: boolean) => string, pathDiagnostic = false, inputHooks?: RayTraceInputHooks) {
   const continuation = !pathDiagnostic && !inputHooks && (options.hasVolumes ? options.volumeMode === 'singleBox' || options.volumeMode === 'tracking' : !options.hasAlpha && options.spectral === false && !options.unifiedEditingQueries)
     ? tail.forIntegrator(options.continuation, !!options.hasVolumes) : undefined;
-  const indexedJitter = !!options.sampleIndexedRandomJitter && !inputHooks?.uniformJitter;
+  const indexedJitter = !!options.sampleIndexedRandomJitter;
   const materialHooks = options.materialHooks ?? {};
   const radianceInstrumentation = !!options.radianceOutputs;
   const sharedGraph = materialHooks.graph?.precomputed !== undefined;
@@ -1155,7 +1155,7 @@ ${rasterWindow ? `  let rayPixel = rasterPixel(coord);
   samplingPixel = ${rasterWindow ? 'rayPixel' : 'coord'};
   pixelSampleIndex = u32(outNormal[idx].a) + rtUniform.sampleSequenceOffset;
   samplingBounce = 0u; hashedCounter = 0u;
-${options.previewJitter ? '  if (!hasPreviewJitter()) {\n' : ''}${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter, !!inputHooks?.uniformJitter)}
+${options.previewJitter ? `  if (!hasPreviewJitter()${inputHooks ? ' && ' + inputHooks.sampleJitterWhen : ''}) {\n` : ''}${cameraJitterWgsl(rasterWindow ? 'raySize' : 'outputSize', indexedJitter)}
 ${options.previewJitter ? '  }\n' : ''}  rng_initialize(${rasterWindow ? 'rayPixel' : 'coord'}, i32(pixelSampleIndex ^ sampleHash(rtUniform.sequenceSeed)));
 ${options.previewJitter ? `  if (hasPreviewJitter()) {
     jitter = previewSampleOffset(u32(outNormal[idx].a), ${rasterWindow ? 'raySize' : 'outputSize'});

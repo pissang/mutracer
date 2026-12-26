@@ -127,7 +127,8 @@ impl State {
     pub fn produce(&mut self, request: Request<'_>) -> crate::Result<TemporalFrame> {
         self.history.resize(request.size);
         self.history.reproject_edits = request.reproject_edits;
-        let (snapshot, retained) = crate::context::temporal_query(request.context)?;
+        let (snapshot, retained) =
+            crate::context::temporal_query(request.context, request.viewport)?;
         let packet = retained.target_with_reflections(
             request.settings,
             request.size,
@@ -193,11 +194,19 @@ impl State {
             },
             aperture_radius: camera_values[32],
         };
-        let sample_index = request.sequence_offset.unwrap_or(self.next_sample);
+        let sample_index = if snapshot.beauty.is_some() {
+            request.settings.sample_sequence_offset
+        } else {
+            request.sequence_offset.unwrap_or(self.next_sample)
+        };
         let next_sample = sample_index
             .checked_add(request.samples)
             .ok_or("Temporal sample sequence exhausted")?;
-        let jitter_pixels = if request.samples == 1 {
+        let jitter_pixels = if snapshot.beauty.is_some() {
+            // The main raster already samples within each pixel. There is no
+            // additional frame-wide offset to undo in motion or reconstruction.
+            [0.; 2]
+        } else if request.samples == 1 {
             [
                 halton(self.sequence + 1, 2) - 0.5,
                 halton(self.sequence + 1, 3) - 0.5,

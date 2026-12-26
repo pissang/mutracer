@@ -24,7 +24,9 @@ struct Correspondence {
 // reflectance are distinct fields; optical path branches remain separate.
 export function nativeFrameInputHooks(): RayTraceInputHooks {
   return {
-    uniformJitter: true,
+    // Non-viewport consumers supply a uniform subpixel position. A viewport
+    // paired with the main accumulation uses its indexed camera samples.
+    sampleJitterWhen: 'correspondence.enabled.z != 0u',
     begin: '  mtFrameBegin(idx);\n',
     primarySurface: '  mtFrameSurface(si, ma, ray);\n',
     unclampedColor: '  if (mtRecordSample) { mtFramePixels[mtFrameIndex].unclampedRadiance = vec4f(liAndAlpha.rgb, 1.0); }\n',

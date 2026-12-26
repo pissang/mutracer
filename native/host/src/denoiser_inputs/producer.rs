@@ -10,6 +10,8 @@ pub use crate::layout::FramePixelRecord;
 
 /// Immutable scene bindings captured before releasing the context registry.
 pub(crate) struct ProducerScene {
+    /// Completed main sums, consumed by viewport resolve before the next scene write.
+    pub beauty: Option<crate::api::DenoiseBuffers>,
     pub gpu: crate::GpuDevice,
     pub scene: crate::Scene,
     pub hwrt_shader: bool,
@@ -19,6 +21,7 @@ pub(crate) struct ProducerScene {
 impl ProducerScene {
     pub fn snapshot(scene: &GpuScene) -> Self {
         Self {
+            beauty: None,
             gpu: scene.gpu.clone(),
             scene: scene.scene.clone(),
             hwrt_shader: scene.hwrt_shader,
@@ -263,11 +266,13 @@ impl FrameProducer {
                 u::REFLECTED_METAL_GUIDES,
                 layout::viewport::GUIDE_RULE as u32,
             );
-            let mut preview = layout::viewport::JITTER_BIT as u32;
-            if metadata.sample_count == 1 {
-                preview |= layout::viewport::SINGLE_SAMPLE_BIT as u32;
+            if scene.beauty.is_none() {
+                let mut preview = layout::viewport::JITTER_BIT as u32;
+                if metadata.sample_count == 1 {
+                    preview |= layout::viewport::SINGLE_SAMPLE_BIT as u32;
+                }
+                word(u::SCENE_FEATURE_FLAGS, flags | preview);
             }
-            word(u::SCENE_FEATURE_FLAGS, flags | preview);
             word(u::VARIANCE_MOMENTS, 0);
         }
         let uniform = |label: &str, data: &[u8]| {
@@ -381,7 +386,7 @@ impl FrameProducer {
         resolve_parameters.extend_from_slice(bytemuck::cast_slice(&[
             u32::from(previous.is_some()),
             u32::from(stable),
-            0,
+            u32::from(viewport),
             0,
         ]));
         let resolve_parameters = uniform("Frame correspondence parameters", &resolve_parameters);
@@ -521,9 +526,8 @@ impl FrameProducer {
                 &mut commands,
                 [&scene.groups[0], &scene.groups[1]],
                 &tiles,
-                &outputs[0],
-                &outputs[1],
-                &outputs[2],
+                [&outputs[0], &outputs[1], &outputs[2]],
+                scene.beauty.as_ref(),
                 flat_background,
                 aov_samples,
                 metadata_words,

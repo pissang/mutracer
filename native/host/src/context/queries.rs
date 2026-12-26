@@ -29,17 +29,32 @@ pub(crate) fn aov_query(handle: u64) -> Result<crate::aov::Query> {
 
 pub(crate) fn temporal_query(
     handle: u64,
+    viewport: bool,
 ) -> Result<(denoiser_inputs::ProducerScene, scene::PreparedState)> {
     blocking(|| {
         with_registry(|registry| {
             let (state, linked) = with_scene(registry, handle)?;
             idle(state)?;
+            // Only the main target runs the caustic estimators. Check the
+            // realized target so scenes that fell back to PT keep their jitter.
+            let beauty = match state.target.as_ref() {
+                Some(target) if viewport && target.caustics.is_some() => {
+                    Some(crate::api::DenoiseBuffers {
+                        color: target.output(0)?.clone(),
+                        normal: target.output(1)?.clone(),
+                        albedo: target.output(2)?.clone(),
+                    })
+                }
+                _ => None,
+            };
             let scene = match linked {
                 Some(scene) => scene,
                 None => ready(state)?,
             };
+            let mut snapshot = denoiser_inputs::ProducerScene::snapshot(scene);
+            snapshot.beauty = beauty;
             Ok((
-                denoiser_inputs::ProducerScene::snapshot(scene),
+                snapshot,
                 scene
                     .retained
                     .clone()

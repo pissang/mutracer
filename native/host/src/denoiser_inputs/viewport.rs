@@ -60,9 +60,8 @@ impl Capture {
         commands: &mut Vec<wgpu::CommandBuffer>,
         scene_groups: [&wgpu::BindGroup; 2],
         tiles: &[(wgpu::BindGroup, u32)],
-        color: &wgpu::Buffer,
-        normal: &wgpu::Buffer,
-        albedo: &wgpu::Buffer,
+        [color, normal, albedo]: [&wgpu::Buffer; 3],
+        beauty: Option<&crate::api::DenoiseBuffers>,
         flat_background: [f32; 4],
         aov_samples: u32,
         mut scene_words: Vec<u32>,
@@ -185,7 +184,7 @@ impl Capture {
             correction[0].to_bits(),
             correction[1].to_bits(),
             u32::from(previous.is_some()),
-            metadata.sample_count,
+            u32::from(beauty.is_some() || metadata.sample_count > 1),
             0,
             0,
             flat_background[0].to_bits(),
@@ -198,6 +197,12 @@ impl Capture {
             bytemuck::cast_slice(&resolve_words),
             wgpu::BufferUsages::UNIFORM,
         );
+        // The appended material/receiver records always come from the guide
+        // walk. Resolve radiance, sample counts and coverage from one source.
+        let (color, normal, albedo) = match beauty {
+            Some(sums) => (&sums.color, &sums.normal, &sums.albedo),
+            None => (color, normal, albedo),
+        };
         let mut entries: Vec<_> = [&resolve_params, &center, &material, normal]
             .iter()
             .enumerate()

@@ -169,16 +169,7 @@ impl Oidn3TemporalDenoiser {
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         };
-        let input_params = uniform(&[
-            size[0],
-            size[1],
-            (std::mem::size_of::<crate::denoiser_inputs::FramePixelRecord>() / 16) as u32,
-            u32::from(reset),
-            temporal.metadata().sample_count,
-            0,
-            0,
-            0,
-        ]);
+        let input_params = uniform(&[size[0], size[1], u32::from(reset), 0]);
         let guides = [
             TemporalGuide::NoisyColor,
             TemporalGuide::DiffuseAlbedo,
@@ -205,13 +196,9 @@ impl Oidn3TemporalDenoiser {
                 resource: wgpu::BindingResource::TextureView(view.as_ref().unwrap()),
             });
         }
-        entries.push(wgpu::BindGroupEntry {
-            binding: 7,
-            resource: temporal.pixel_records().as_entire_binding(),
-        });
         for (i, buffer) in work.prepared.input_buffers().enumerate() {
             entries.push(wgpu::BindGroupEntry {
-                binding: i as u32 + 8,
+                binding: (guides.len() + 1 + i) as u32,
                 resource: buffer.as_entire_binding(),
             });
         }

@@ -75,7 +75,8 @@ fn main(@builtin(global_invocation_id) p: vec3u) {
     // The integrator stores bottom-row-first; all frame textures are top-row-first.
     let index = p.x + (size.y - 1u - p.y) * size.x;
     let pixel = pixels[index];
-    textureStore(color, vec2i(p.xy), vec4f(pixel.noisyColor.rgb, 1.0));
+    let alpha = select(1.0, pixel.noisyColor.a, correspondence.enabled.z != 0u);
+    textureStore(color, vec2i(p.xy), vec4f(pixel.noisyColor.rgb, alpha));
     textureStore(normal, vec2i(p.xy), pixel.normalRoughness);
     textureStore(depth, vec2i(p.xy), vec4f(pixel.positionDepth.w));
     let correspondenceMotion = cameraMotion(pixel, size);

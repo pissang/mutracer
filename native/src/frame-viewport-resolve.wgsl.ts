@@ -9,7 +9,7 @@ ${aovResolveRecordTypes}
 ${viewportGuideMotion}
 ${viewportGuideMaterial}
 ${foregroundWGSL}
-struct Params { size: vec2u, jitterCorrection: vec2f, backgroundMotion: u32, samples: u32, pad: vec2u, flatBackground: vec4f }
+struct Params { size: vec2u, jitterCorrection: vec2f, backgroundMotion: u32, resolveAccumulation: u32, pad: vec2u, flatBackground: vec4f }
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> center: array<AovResolvedCenter>;
 @group(0) @binding(2) var<storage, read> material: array<GuideMaterial>;
@@ -39,7 +39,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
   }
   let guides = resolveViewportMaterial(surface.xyz, pixel, spatial);
   let at = vec2i(id.xy);
-  if (params.samples > 1u) {
+  if (params.resolveAccumulation != 0u) {
     let count = max(spatialNormal[source].w, 1.0);
     let hit = albedoSum[source].a;
     let sum = colorSum[source];
