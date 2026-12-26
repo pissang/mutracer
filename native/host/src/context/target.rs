@@ -9,6 +9,7 @@ pub(crate) struct TargetOptions<'a> {
     pub(crate) center_material: bool,
     pub(crate) reflected_metal_guides: bool,
     pub(crate) viewport_guides: bool,
+    pub(crate) direct: bool,
 }
 /// Links context `handle` to the scene of context `owner` as a render target
 /// with its own size, settings, quality flags and camera, restarting its
@@ -155,4 +156,46 @@ fn target_contexts(
         return Err(fail(Status::Busy, "The scene is being committed"));
     }
     Ok((current, source))
+}
+
+pub(crate) fn reset(handle: u64) -> Result<()> {
+    reset_target(handle, false).map(|_| ())
+}
+
+/// False requests a fresh target so the previous survey can select its queue.
+pub(crate) fn restart(handle: u64) -> Result<bool> {
+    reset_target(handle, true)
+}
+
+fn reset_target(handle: u64, restart: bool) -> Result<bool> {
+    with_registry(|registry| {
+        let (context, linked) = with_scene(registry, handle)?;
+        idle(context)?;
+        if restart
+            && context
+                .target
+                .as_ref()
+                .and_then(|t| t.continuation.as_ref())
+                .is_some_and(continuation::Queue::needs_replan)
+        {
+            return Ok(false);
+        }
+        context.failed = true;
+        let (scene, target) = render_parts(context, linked)?;
+        scene.reset_target(target)?;
+        context.job = None;
+        context.failed = false;
+        Ok(true)
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn continuation_mode(handle: u64) -> Result<usize> {
+    with_registry(|registry| {
+        let target = context(registry, handle)?.target.as_ref().unwrap();
+        Ok(target
+            .continuation
+            .as_ref()
+            .map_or(0, continuation::Queue::mode))
+    })
 }

@@ -10,25 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CONTINUATION: &str = "MUTRACER_NATIVE_VOLUME_CONTINUATION";
-
-pub(super) enum Job {
-    Still,
-    Preview,
-    Render(usize),
-}
-
-impl Job {
-    fn configure(&self, command: &mut Command, explicit: bool) {
-        // Leave explicit modes and the memory ceiling in the inherited environment.
-        // The host still checks device, target and scene eligibility.
-        if matches!(self, Self::Render(2..)) && !explicit {
-            command.env(CONTINUATION, "auto");
-        }
-    }
-}
-
-pub(super) fn run(deadline: Option<Instant>, job: Job) -> Result<()> {
+pub(super) fn run(deadline: Option<Instant>) -> Result<()> {
     let exe = std::env::current_exe().map_err(|e| Error::gpu(e.to_string()))?;
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     // Reuse the same child configuration for every attempt, including resume.
@@ -38,7 +20,6 @@ pub(super) fn run(deadline: Option<Instant>, job: Job) -> Result<()> {
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped());
-    job.configure(&mut command, std::env::var_os(CONTINUATION).is_some());
     let configured = std::env::var("MUTRACER_GPU_RETRIES")
         .ok()
         .and_then(|n| n.parse::<u32>().ok())
@@ -91,33 +72,4 @@ pub(super) fn run(deadline: Option<Instant>, job: Job) -> Result<()> {
         }
     }
     unreachable!()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_multiple_requested_render_outputs_default_to_auto() {
-        for (job, enabled) in [
-            (Job::Still, false),
-            (Job::Preview, false),
-            (Job::Render(1), false),
-            (Job::Render(2), true),
-            (Job::Render(426), true),
-        ] {
-            for explicit in [false, true] {
-                let mut command = Command::new("mutracer");
-                job.configure(&mut command, explicit);
-                let mut changes = command.get_envs();
-                if enabled && !explicit {
-                    assert_eq!(
-                        changes.next(),
-                        Some((CONTINUATION.as_ref(), Some("auto".as_ref())))
-                    );
-                }
-                assert!(changes.next().is_none());
-            }
-        }
-    }
 }

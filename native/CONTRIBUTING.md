@@ -656,18 +656,17 @@ path for same-binary performance comparisons.
 ### Metal HWRT path continuation
 
 Set `MUTRACER_NATIVE_VOLUME_CONTINUATION` before starting the process.
-The host defaults to `off`. Only the CLI [multi-frame render](cli/guide.md#cost-progress-and-resume)
-worker defaults to `auto`. Retries and resumed runs use the requested output
-count, excluding temporal warm-up and look-ahead. An explicit mode overrides
-the default. These controls apply to Metal HWRT RGB Sobol beauty targets.
-The automatic and forced modes require six bounces. Eligible scenes have
-one uniform axis-aligned fog box, any active volume with noise or positive
-edge fade, or no volumes and no alpha coverage or unified editing queries.
+The host defaults to `auto` for Metal HWRT RGB Sobol beauty and viewport
+targets. CLI workers inherit overrides. Automatic and forced modes support
+surface paths with at least six bounces, without deterministic alpha blending
+or unified editing queries. Ordinary targets also support six-bounce fog with
+a single uniform axis-aligned box or an active volume with noise or edge fade.
 
-- `auto` measures the first sample of a new view without queuing paths. A
-  subsequent target can compact paths once after depth 2. The survey uses
-  two 32 KiB buffers. The first survey and the first compact frame can each
-  incur pipeline compilation. A single still cannot benefit from a cold survey.
+- `auto` surveys the first sample of a new view when the raster can meet
+  the minimum savings threshold. A later target or convergence restart can
+  compact after depth 2. Reusing a target during progressive accumulation
+  never switches its pipeline. The survey uses two 32 KiB buffers. The
+  survey and first compact frame can each incur pipeline compilation.
 - `on` requests compaction immediately, with a 64 MiB default. `fixed` requires
   an explicit tier. Set `MUTRACER_NATIVE_CONTINUATION_MIB` to 64, 128, 256 or
   512 for a fixed tier, or use it as the queue ceiling for `auto` (default 512).
@@ -689,7 +688,8 @@ sampling and additional batches do not advance the interval.
 
 Every 16 rendered targets, Auto retries a disabled view or checks queue demand
 asynchronously while continuing to compact. The latter uses a 32-byte readback
-of the first batch's last sample. A failed check or a change of more than 20%
+of the first batch's last sample. Viewport dispatches repeat the full
+survey because each strip resets the header. A failed check or a change of more than 20%
 from the surveyed demand calls for a new survey. Queue counts alone cannot
 measure the benefit of compaction, so Auto repeats the full survey after at
 most three header checks. Animated parameters can make predictions stale in

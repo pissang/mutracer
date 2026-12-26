@@ -1,3 +1,4 @@
+import {supportsSurfaceDepth} from '../../src/renderer/continuationLayout.js';
 import {CONTINUATION as V, WORD_BYTES} from './layout.js';
 import {samplingPatternCode} from '../../src/renderer/sampling.js';
 import type {WGPUShaderFeatures} from '../../src/renderer/wgpuShaderSource.js';
@@ -15,7 +16,7 @@ export function volumeTarget(variants: number, constants: Record<string, boolean
     mode = constants.HAS_VOLUMES ? V.COMPACT : V.SURFACE;
   }
   if (mode === V.SURFACE) {
-    if (constants.HAS_VOLUMES || features.hasAlpha || features.unifiedEditingQueries || (bounces !== 6 && bounces !== 10)) return 0;
+    if (constants.HAS_VOLUMES || features.hasAlpha || features.unifiedEditingQueries || !supportsSurfaceDepth(bounces)) return 0;
     features.continuation = probe ? 'probeSurface' : 'surface';
   } else {
     if (!constants.HAS_VOLUMES || (mode !== V.BOX && mode !== V.COMPACT && mode !== V.COUNT)) return 0;

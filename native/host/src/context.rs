@@ -363,7 +363,9 @@ fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
     Ok(())
 }
 mod target;
-pub(crate) use target::{TargetOptions, set_target};
+#[cfg(test)]
+pub(crate) use target::continuation_mode;
+pub(crate) use target::{TargetOptions, reset, restart, set_target};
 // Direct AS preparation deliberately omits the software BVH. Re-run the shared
 // TS preparation only when hardware capture/upload fails, replacing its retained
 // state too so later edits operate on the same representation as the fallback.
@@ -1326,18 +1328,6 @@ pub unsafe extern "C" fn mt_context_render(
             context.target.as_mut().ok_or("No render target")?,
             additional,
         )?;
-        context.failed = false;
-        Ok(())
-    })
-}
-pub(crate) fn reset(handle: u64) -> Result<()> {
-    with_registry(|registry| {
-        let (context, linked) = with_scene(registry, handle)?;
-        idle(context)?;
-        context.failed = true;
-        let (scene, target) = render_parts(context, linked)?;
-        scene.reset_target(target)?;
-        context.job = None;
         context.failed = false;
         Ok(())
     })

@@ -3,6 +3,17 @@
 use super::wire;
 
 pub(super) const TIERS: [usize; 4] = [wire::DEFAULT_MIB, 128, 256, 512];
+const MIN_SAVED_GROUPS: usize = 512;
+
+fn group_count(size: [u32; 2]) -> usize {
+    (size[0] as usize).div_ceil(wire::EDGE) * (size[1] as usize).div_ceil(wire::SURVEY_HEIGHT)
+}
+
+// Even a perfectly compactable tail cannot save more than the full raster.
+pub(super) fn worth_surveying(size: [u32; 2]) -> bool {
+    group_count(size) >= MIN_SAVED_GROUPS
+}
+
 const LANES: usize = wire::EDGE * wire::SURVEY_HEIGHT;
 const _: () = assert!(LANES == u32::BITS as usize);
 
@@ -21,8 +32,7 @@ pub(super) struct Survey {
 
 impl Survey {
     pub fn read(size: [u32; 2], masks: &[u32]) -> Option<Self> {
-        let groups = (size[0] as usize).div_ceil(wire::EDGE)
-            * (size[1] as usize).div_ceil(wire::SURVEY_HEIGHT);
+        let groups = group_count(size);
         let sampled = groups.checked_div(groups.div_ceil(wire::PROBE_GROUPS))?;
         let mut result = Self {
             groups,
@@ -99,7 +109,7 @@ impl Survey {
         let score = savings / self.sampled as f64 * self.tail as f64 / self.eligible as f64
             * (slots as f64 / estimated).min(1.0);
         let threshold = if previous == 0 { 0.06 } else { 0.04 };
-        if score >= threshold && score * self.groups as f64 >= 512.0 {
+        if score >= threshold && score * self.groups as f64 >= MIN_SAVED_GROUPS as f64 {
             mib
         } else {
             0
@@ -110,6 +120,12 @@ impl Survey {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn skip_surveys_that_cannot_reach_the_absolute_savings_threshold() {
+        assert!(!worth_surveying([96, 64]));
+        assert!(worth_surveying([1280, 720]));
+    }
+
     #[test]
     fn counts_only_real_candidates_and_their_tail() {
         let mut masks = [0; 2 * wire::PROBE_WORDS];

@@ -250,6 +250,11 @@ impl Drop for Probe {
 }
 
 impl Probe {
+    pub(super) fn ready(&self) -> bool {
+        self.receipt.status.load(Ordering::Acquire) == Receipt::CREDITED
+            && self.receipt.survey.get().is_some()
+    }
+
     pub(super) fn unstarted(&self, history: &History) -> bool {
         Arc::ptr_eq(&self.receipt, &history.receipt)
             && !self.receipt.encoded.load(Ordering::Acquire)

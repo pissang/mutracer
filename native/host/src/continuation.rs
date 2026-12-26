@@ -18,16 +18,11 @@ struct Config {
 }
 
 impl Config {
-    fn read(default: &str) -> Self {
+    fn read() -> Self {
         let name = std::env::var_os("MUTRACER_NATIVE_VOLUME_CONTINUATION");
         let budget = std::env::var_os("MUTRACER_NATIVE_CONTINUATION_MIB");
         Self::parse(
-            Some(
-                name.as_ref()
-                    .map(|s| s.to_string_lossy())
-                    .as_deref()
-                    .unwrap_or(default),
-            ),
+            name.as_ref().map(|s| s.to_string_lossy()).as_deref(),
             budget.as_ref().map(|s| s.to_string_lossy()).as_deref(),
         )
     }
@@ -42,12 +37,12 @@ impl Config {
         budget: Option<&str>,
     ) -> std::result::Result<Self, &'static str> {
         let mode = match name {
-            None | Some("off") => return Ok(Self::default()),
+            Some("off") => return Ok(Self::default()),
             Some("box") => wire::BOX,
             Some("surface") => wire::SURFACE,
             Some("compact") => wire::COMPACT,
             Some("count") => wire::COUNT,
-            Some("auto") => wire::PROBE,
+            None | Some("auto") => wire::PROBE,
             Some("on" | "fixed") => wire::ON,
             _ => return Err("unknown mode"),
         };
@@ -192,7 +187,7 @@ pub(super) fn request(
     camera: &[u8; 128],
 ) -> Request {
     plan(
-        Config::read("off"),
+        Config::read(),
         scene,
         options,
         reflected,
@@ -272,6 +267,9 @@ impl Cache {
         camera: &[u8; 128],
         strips: bool,
     ) -> Request {
+        if config.mode == wire::PROBE && !policy::worth_surveying(size) {
+            return Request::default();
+        }
         let limit = config.budget.min(crate::memory_budget::bytes() / MIB);
         let available = headroom(device);
         let limits = device.limits();
@@ -393,7 +391,7 @@ pub(crate) struct Viewport {
 }
 impl Viewport {
     pub(crate) fn request(&self, gpu: &GpuDevice, size: [u32; 2], camera: &[u8; 128]) -> Request {
-        let config = Config::read("auto");
+        let config = Config::read();
         if !matches!(config.mode, wire::ON | wire::SURFACE | wire::PROBE) {
             return Request::default();
         }
@@ -459,6 +457,7 @@ fn fits(limits: &wgpu::Limits, storage: usize) -> bool {
 
 fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: bool) -> bool {
     !reflected
+        && !options.direct
         && options.window.is_none()
         && !options.pixel_list
         && !options.center_material
@@ -506,6 +505,10 @@ pub(super) struct Dispatch {
 }
 
 impl Queue {
+    pub(crate) fn needs_replan(&self) -> bool {
+        self.probe.as_ref().is_some_and(|probe| probe.ready())
+    }
+
     pub(crate) fn mode(&self) -> usize {
         self.mode
     }

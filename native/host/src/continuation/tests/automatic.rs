@@ -179,7 +179,9 @@ fn automatic_survey_selects_reuses_and_falls_back() {
         .target(request.packet(build).unwrap(), size, None)
         .unwrap();
     request.publish(&mut renderer, &probe);
+    assert!(!probe.continuation.as_ref().unwrap().needs_replan());
     renderer.add_samples(&mut probe, 1).unwrap();
+    assert!(probe.continuation.as_ref().unwrap().needs_replan());
     assert_eq!(select(&renderer, Some(&probe), auto).mode, wire::ON);
     for kind in 0..4 {
         let read = |t: &Target| {
@@ -281,7 +283,7 @@ fn viewport_queue_requires_opaque_hardware_surface_paths() {
     ] {
         let (_, _, retained) = scene::prepare_retained(&input, hardware).unwrap();
         for mode in [wire::ON, wire::PROBE] {
-            for bounces in [6, 7, 10] {
+            for bounces in [5, 6, 7, 9, 10, 15] {
                 let packet = |mode| {
                     retained
                         .target_with_reflections(
@@ -307,7 +309,7 @@ fn viewport_queue_requires_opaque_hardware_surface_paths() {
                 let plain = packet(0);
                 assert_eq!(actual.trace, plain.trace);
                 assert_eq!(actual.camera, plain.camera);
-                if eligible && bounces != 7 {
+                if eligible && bounces >= 6 {
                     assert_eq!(actual.volume, mode);
                     let module =
                         wgpu::naga::front::wgsl::parse_str(actual.shader.as_ref().unwrap())

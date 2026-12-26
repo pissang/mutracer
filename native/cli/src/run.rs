@@ -507,7 +507,7 @@ fn converge_pixels(
 
 pub fn still(args: Still, worker: bool) -> Result<()> {
     if !worker {
-        return worker::run(None, worker::Job::Still);
+        return worker::run(None);
     }
     let started = Instant::now();
     let mut input = Input::load(&args.file)?;
@@ -758,13 +758,7 @@ pub fn sequence(args: Sequence, preview: bool, worker: bool) -> Result<()> {
         &mut seen_warnings,
     );
     drop(input);
-    // Count requested outputs before filtering cached frames or adding temporal inputs.
-    let job = if preview {
-        worker::Job::Preview
-    } else {
-        worker::Job::Render(indices.len())
-    };
-    worker::run(deadline, job)?;
+    worker::run(deadline)?;
     if let Some(path) = &args.contact_sheet {
         encode::contact_sheet(&files, path)?;
         progress(json!({"event":"contactSheet","path":path}));

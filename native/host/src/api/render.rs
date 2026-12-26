@@ -1312,11 +1312,17 @@ pub(super) fn synchronize(state: &mut State, id: u64, inputs_changed: bool) {
     if state.renders[&id].busy || state.renders[&id].sequence.as_ref().is_some_and(sequence::Inputs::direct) {
         return;
     }
-    if let Err(e) = commit(state, id, key, false) {
+    if let Err(e) = commit(state, id, key, Commit::Poll) {
         state.report(e.message);
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Commit {
+    Poll,
+    Wait,
+    Restart,
+}
 enum Step {
     Published,
     Waiting,
@@ -1326,7 +1332,7 @@ enum Step {
 /// Bring the render's L0 context to `key`. Returns whether it is published;
 /// `false` with `error` set means the commit failed and was reported.
 /// Non-blocking callers retry later; blocking callers wait for preparation.
-fn commit(state: &mut State, id: u64, key: TargetKey, blocking: bool) -> Result<bool> {
+fn commit(state: &mut State, id: u64, key: TargetKey, mode: Commit) -> Result<bool> {
     let display = state.display.size;
     if let Some(render) = state.renders.get_mut(&id) {
         render.aov_display = display;
@@ -1338,7 +1344,7 @@ fn commit(state: &mut State, id: u64, key: TargetKey, blocking: bool) -> Result<
             .check()
             .map_err(|e| error(Status::Unavailable, e.to_string()))?;
         let mut events = Vec::new();
-        let step = commit_step(state, id, &key, blocking, &mut events);
+        let step = commit_step(state, id, &key, mode, &mut events);
         for event in events {
             if let EngineEvent::Error { message } = &event {
                 state.last_error = Some(message.clone());
@@ -1351,7 +1357,7 @@ fn commit(state: &mut State, id: u64, key: TargetKey, blocking: bool) -> Result<
                 return Ok(true);
             }
             Step::Failed => return Ok(false),
-            Step::Waiting if !blocking => return Ok(false),
+            Step::Waiting if mode == Commit::Poll => return Ok(false),
             Step::Waiting => {
                 if state.shared.pending.is_none() {
                     std::thread::sleep(Duration::from_micros(200));
@@ -1604,95 +1610,20 @@ fn refresh_targets(state: &mut State, events: &mut Vec<EngineEvent>) {
             continue;
         }
         if let Some(key) = desired(state, &state.renders[&id]) {
-            if let Err(e) = target_step(state, id, &key, events) {
+            if let Err(e) = target_step(state, id, &key, Commit::Poll, events) {
                 state.renders.get_mut(&id).unwrap().error = true;
                 events.push(EngineEvent::Error { message: e.message });
             }
         }
     }
 }
-/// Links the render's L0 context to the published shared scene with `key`.
-fn target_step(
-    state: &mut State,
-    id: u64,
-    key: &TargetKey,
-    events: &mut Vec<EngineEvent>,
-) -> Result<Step> {
-    let scene_context = state.shared.context.expect("published shared scene");
-    let generation = state.shared.generation;
-    let camera = match key.camera_override.or(state.camera) {
-        Some(camera) => camera,
-        None => {
-            let scene = state.scene.as_ref().expect("committed scene");
-            let at = super::engine::camera_offset(scene)?;
-            scene[at..at + 128].try_into().unwrap()
-        }
-    };
-    let render = state.renders.get_mut(&id).unwrap();
-    if render.published.as_ref() == Some(key) {
-        return Ok(Step::Published);
-    }
-    if render
-        .failed
-        .as_ref()
-        .is_some_and(|(failed, _)| failed == key)
-    {
-        render.error = true;
-        return Ok(Step::Failed);
-    }
-    render.error = false;
-    // Retain completed samples until publication succeeds. A rejected target
-    // leaves the old accumulation (including a finished cancelled batch) valid.
-    let retained_events = cancel_batch(render)?;
-    let result = context_result(context::set_target(
-        render.context,
-        scene_context,
-        &key.settings,
-        key.size,
-        key.quality,
-        key.alpha_blend_strategy as u32,
-        &camera,
-        key.capture_reflections,
-        context::TargetOptions {
-            sample_tiles: key
-                .sample_tiles
-                .as_ref()
-                .map(|plan| (plan.counts.as_ref(), plan.tile)),
-            pixel_list: key.sample_tiles.as_ref().is_some_and(|plan| plan.compact),
-            window: key.window,
-            center_material: key.center_material,
-            reflected_metal_guides: key.reflected_metal_guides,
-            viewport_guides: key.viewport_guides,
-        },
-    ));
-    if result.is_err() {
-        state
-            .sample_events
-            .extend(retained_events.into_iter().map(|event| (id, event)));
-    }
-    match result {
-        Ok(()) => {
-            let full = render.generation != generation
-                || render.published.as_ref().is_none_or(|k| k.size != key.size);
-            render.generation = generation;
-            render.publish(key.clone(), full);
-            render.aov_camera = camera;
-            Ok(Step::Published)
-        }
-        Err(e) if e.status == Status::Busy => Ok(Step::Waiting),
-        Err(e) => {
-            render.failed = Some((key.clone(), e.message.clone()));
-            render.error = true;
-            events.push(EngineEvent::Error { message: e.message });
-            Ok(Step::Failed)
-        }
-    }
-}
+mod target;
+use target::target_step;
 fn commit_step(
     state: &mut State,
     id: u64,
     key: &TargetKey,
-    blocking: bool,
+    mode: Commit,
     events: &mut Vec<EngineEvent>,
 ) -> Result<Step> {
     let render = state.renders.get_mut(&id).unwrap();
@@ -1703,7 +1634,7 @@ fn commit_step(
     {
         render.error = false;
     }
-    match scene_step(state, blocking, events)? {
+    match scene_step(state, mode != Commit::Poll, events)? {
         SceneStep::Published => {}
         SceneStep::Waiting => return Ok(Step::Waiting),
         SceneStep::Failed(message) => {
@@ -1719,7 +1650,7 @@ fn commit_step(
             "Engine inputs changed during the commit",
         ));
     }
-    target_step(state, id, key, events)
+    target_step(state, id, key, mode, events)
 }
 
 enum Poll {
@@ -2581,7 +2512,7 @@ impl Render {
             let Some(key) = desired(state, &state.renders[&id]) else {
                 return Ok(RenderStatus::Idle);
             };
-            if !commit(state, id, key, false)? {
+            if !commit(state, id, key, Commit::Poll)? {
                 return Ok(if state.renders[&id].error {
                     RenderStatus::Error
                 } else if state.gpu.compilation.active.load(Ordering::Acquire) > 0 {
@@ -3310,8 +3241,7 @@ impl Render {
                 flight.cancelled = true;
             }
             let retained_events = drain(render)?;
-            let was_published = render.published.as_ref() == Some(&key);
-            let committed = commit(state, id, key.clone(), true);
+            let committed = commit(state, id, key.clone(), Commit::Restart);
             if !matches!(&committed, Ok(true)) {
                 state
                     .sample_events
@@ -3324,12 +3254,6 @@ impl Render {
                     Status::Error,
                     message.unwrap_or_else(|| "Scene commit failed".into()),
                 ));
-            }
-            let render = state.renders.get_mut(&id).unwrap();
-            if was_published {
-                let context = render.context;
-                context_blocking(|| context::reset(context))?;
-                render.publish(key.clone(), false);
             }
             Ok(())
         })?;
@@ -3520,7 +3444,7 @@ impl Render {
                     ));
                 }
                 key.center_material = true;
-                if !commit(state, id, key.clone(), true)? {
+                if !commit(state, id, key.clone(), Commit::Wait)? {
                     return Err(error(Status::Error, "Geometry target preparation failed"));
                 }
                 let scene_key = super::offline::scene_revisions(state.scene.as_ref().unwrap()).0;
@@ -4099,7 +4023,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
         state.renders.get_mut(&id).unwrap().status = RenderStatus::Idle;
         return Ok(RenderStatus::Idle);
     };
-    let ready = commit(state, id, key.clone(), false)?;
+    let ready = commit(state, id, key.clone(), Commit::Poll)?;
     // The fallback is refined while this render has no complete sample, including
     // while this render prepares.
     let render = &state.renders[&id];
@@ -4213,7 +4137,7 @@ fn refine_one(state: &mut State, id: u64) -> Result<()> {
     let Some(key) = desired(state, &state.renders[&id]) else {
         return Ok(());
     };
-    if commit(state, id, key, false)? {
+    if commit(state, id, key, Commit::Poll)? {
         advance(state, id, 1)?;
         state.renders.get_mut(&id).unwrap().adapt_resolution();
     }

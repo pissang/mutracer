@@ -90,18 +90,20 @@ selected range again. The CLI automatically retries GPU failures.
 After edits, choose a new output path or specify a fresh directory with
 `--keep-frames`.
 
-On Metal hardware with ray tracing, multi-frame `mutracer render` can
-automatically compact paths for six-bounce RGB renders with Sobol sampling.
-Fog qualifies when any active volume uses `noise` or positive `edgeFade`,
-or when the only active volume is a uniform, axis-aligned box.
+On Metal hardware with ray tracing, path compaction is automatic for
+eligible full-frame RGB Sobol renders, with or without denoising. Surface
+scenes need at least six bounces. Fog requires exactly six bounces and
+either one uniform axis-aligned box or an active volume with `noise` or
+positive `edgeFade`. OIDN 3 temporal compaction supports surface scenes only.
 
-Compaction can speed up long renders, but small images and the first frames
-can take longer. Each active target can use up to 512 MiB of extra queue
-memory in automatic mode. Set `MUTRACER_NATIVE_CONTINUATION_MIB=64` to
-limit the queue to 64 MiB or `MUTRACER_NATIVE_VOLUME_CONTINUATION=off` to
-disable compaction. Single-frame requests, `still` and `preview` keep it
-off by default. To try it on a long still render, set
-`MUTRACER_NATIVE_VOLUME_CONTINUATION=on` (64 MiB by default).
+Automatic mode measures a view before compacting later frames. It can
+speed up long sequences, but initial compilation can slow short jobs.
+A single still cannot benefit from its own measurement. To try immediate
+compaction on a long still, set `MUTRACER_NATIVE_VOLUME_CONTINUATION=on`
+(default 64 MiB). Set it to `off` to disable compaction.
+
+Automatic mode can use up to 512 MiB of extra queue memory per target.
+Set `MUTRACER_NATIVE_CONTINUATION_MIB=64` to limit it to 64 MiB.
 
 Use `--tracer software` when repeatable frames matter. Apple hardware ray
 queries occasionally miss a complete sample, especially while other work

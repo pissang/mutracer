@@ -57,9 +57,9 @@ fn target(
 }
 
 #[test]
-fn opt_in_and_device_limits() {
+fn automatic_default_overrides_and_device_limits() {
     let mode = |name| Config::parse(name, None).mode;
-    assert_eq!(mode(None), 0);
+    assert_eq!(mode(None), wire::PROBE);
     assert_eq!(mode(Some("off")), 0);
     assert_eq!(mode(Some("auto")), wire::PROBE);
     assert_eq!(mode(Some("on")), wire::ON);
@@ -352,6 +352,9 @@ fn compare_batches(gpu: &GpuDevice, input: (Vec<u8>, usize), plain: usize, mode:
     let mut options = context::TargetOptions::default();
     assert!(eligible(&renderer, &options, false));
     assert!(!eligible(&renderer, &options, true));
+    options.direct = true;
+    assert!(!eligible(&renderer, &options, false));
+    options.direct = false;
     options.pixel_list = true;
     assert!(!eligible(&renderer, &options, false));
     assert!(prepare(wire::COMPACT, None).is_err());
@@ -441,7 +444,10 @@ fn incompatible_target_requests_keep_the_ordinary_variant() {
                 };
                 if hardware && !(frame || reflected || center || caustic_flags != 0) {
                     if request == wire::SURFACE {
-                        for bounces in [5, 7] {
+                        for bounces in [7, 8, 9, 15] {
+                            assert_eq!(packet(request, bounces).volume, request);
+                        }
+                        for bounces in [4, 5] {
                             let fallback = packet(request, bounces);
                             assert_eq!(fallback.volume, 0);
                             assert_eq!(fallback.shader, packet(0, bounces).shader);
