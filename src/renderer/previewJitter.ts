@@ -11,9 +11,15 @@ const PREVIEW_JITTER_SCALE = 0.125;
 // Browser preview controls share the scene flag word.
 export const PREVIEW_JITTER_BIT = 0x8000_0000;
 export const SINGLE_SAMPLE_PREVIEW_BIT = 0x2000_0000;
-export function previewFlags(flags: number, samples: number) {
-  const cleared = flags & ~(PREVIEW_JITTER_BIT | SINGLE_SAMPLE_PREVIEW_BIT);
-  return cleared | (samples > 0 ? PREVIEW_JITTER_BIT : 0) | (samples === 1 ? SINGLE_SAMPLE_PREVIEW_BIT : 0);
+// Three bits below the preview flags. Zero selects adaptive volume lighting.
+export const VOLUME_SAMPLES_SHIFT = 26;
+export const VOLUME_SAMPLES_MASK = 7 << VOLUME_SAMPLES_SHIFT;
+export function previewFlags(flags: number, samples: number, volumeSamples: number | 'auto' = 1) {
+  const cleared = flags & ~(PREVIEW_JITTER_BIT | SINGLE_SAMPLE_PREVIEW_BIT | VOLUME_SAMPLES_MASK);
+  const jitter = samples > 0 ? PREVIEW_JITTER_BIT : 0;
+  if (samples !== 1) return cleared | jitter;
+  const budget = volumeSamples === 'auto' ? 0 : volumeSamples;
+  return cleared | jitter | SINGLE_SAMPLE_PREVIEW_BIT | (budget << VOLUME_SAMPLES_SHIFT);
 }
 
 // At higher sample counts the beauty converges within each frame. Keep

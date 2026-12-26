@@ -338,7 +338,7 @@ output.color = color;
     // becomes a sub-pixel offset in [0,1).
     const jitterX = previewJitter?.[0] ?? halton(sequenceSample, 2) - 0.5;
     const jitterY = previewJitter?.[1] ?? halton(sequenceSample, 3) - 0.5;
-    rayTracePass.setJitter(jitterX / width, jitterY / height, previewJitter && execution ? execution.maxSamples : 0);
+    rayTracePass.setJitter(jitterX / width, jitterY / height, previewJitter && execution ? execution.maxSamples : 0, execution?.volumeLightSamples);
   }
 
   function sample(clear: boolean, tiles: [number, number]) {
@@ -1607,7 +1607,7 @@ label: 'Render complete image', size: { width, height }, format: displayTexture.
     invalidateTiming: invalidateTilePrediction,
     invalidateDenoisedOutput() { cancelDenoise(); clearDenoisedOutput(); preserveDenoisedOutput = false; },
     configure(settings: TraceSettings) {
-      const timingKeys = ['bounces', 'bevel', 'bevelSamples', 'directLightCandidates', 'dispersionWavelengths', 'alphaBlendStrategy', 'samplingPattern', 'clamping', 'transmissiveOutputAlphaMin', 'caustics'] as const;
+      const timingKeys = ['bounces', 'bevel', 'bevelSamples', 'directLightCandidates', 'volumeLightSamples', 'dispersionWavelengths', 'alphaBlendStrategy', 'samplingPattern', 'clamping', 'transmissiveOutputAlphaMin', 'caustics'] as const;
       if (!execution || timingKeys.some(key => execution![key] !== settings[key])) invalidateTilePrediction();
       if (settings.aovs?.length && (!Number.isInteger(settings.aovSamples ?? 16) || (settings.aovSamples ?? 16) < 1)) throw new RangeError('aovSamples must be a positive integer');
       const previousMask = aovMask(execution?.aovs ?? []), nextMask = aovMask(settings.aovs ?? []);

@@ -3023,9 +3023,9 @@ class WGPURayTracePass {
       .then(() => previousBuffers.forEach((buffer) => buffer.destroy()));
   }
 
-  setJitter(x: number, y: number, previewSamples = 0) {
+  setJitter(x: number, y: number, previewSamples = 0, volumeLightSamples: number | 'auto' = 1) {
     const flags = this._rtUniform.views.sceneFeatureFlags;
-    flags[0] = previewFlags(flags[0], previewSamples);
+    flags[0] = previewFlags(flags[0], previewSamples, volumeLightSamples);
     const arr = this._rtUniform.views.jitter;
     arr[0] = x;
     arr[1] = y;

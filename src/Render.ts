@@ -99,8 +99,7 @@ export interface RenderSettings {
   /** Maximum complete samples. Default 2048. */ maxSamples?: number;
   /**
    * Maximum scattering depth, rounded and clamped to [1, 50] (NaN becomes 1). The first surface is depth 0; alpha
-   * skips do not add depth. Complete caustic light-to-camera paths can be
-   * longer than this depth.
+   * skips do not add depth. Complete caustic light-to-camera paths can be longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
    * and at three times this depth. Default 3.
    */ bounces?: number;
@@ -108,6 +107,7 @@ export interface RenderSettings {
   /** Sampling sequence. Default sobol. */ samplingPattern?: SamplingPattern;
   /** Caustic estimators. All are disabled by default. */ caustics?: CausticSettings;
   /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates?: number | 'auto';
+  /** Direct fog samples per camera ray in 1 spp temporal previews. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 1. */ volumeLightSamples?: number | 'auto';
   /** Rounded material edges. Default true. */ bevel?: boolean;
   /** Bevel neighborhood probes, clamped to 1–32. Default 8. */ bevelSamples?: number;
   /** Wavelength paths per dispersion sample, each carrying one RGB channel. Default 3; 1 selects one random channel. */ dispersionWavelengths?: 1 | 3;
@@ -179,8 +179,7 @@ export default class Render {
   /** Maximum complete samples. Default 2048. */ maxSamples = 2048;
   /**
    * Maximum scattering depth, rounded and clamped to [1, 50] (NaN becomes 1). The first surface is depth 0; alpha
-   * skips do not add depth. Complete caustic light-to-camera paths can be
-   * longer than this depth.
+   * skips do not add depth. Complete caustic light-to-camera paths can be longer than this depth.
    * Total path events, including transmission and alpha skips, are capped at 50
    * and at three times this depth. Default 3.
    */ bounces = 3;
@@ -188,6 +187,7 @@ export default class Render {
   /** Sampling sequence. Default sobol. */ samplingPattern: SamplingPattern = 'sobol';
   /** Caustic estimators. Default undefined (all disabled). */ caustics?: CausticSettings;
   /** WebGPU light candidates per vertex. Use 1–16 or 'auto' to select by scene lighting. Default 4. */ directLightCandidates: number | 'auto' = 4;
+  /** Direct fog samples per camera ray in 1 spp temporal previews. Use 1–4 or 'auto' for 1–2 by optical thickness. Default 1. */ volumeLightSamples: number | 'auto' = 1;
   /** Rounded material edges. Default true. */ bevel = true;
   /** Bevel probes, clamped to 1–32. Default 8. */ bevelSamples = 8;
   /** Dispersion wavelengths per sample. Default 3. */ dispersionWavelengths: 1 | 3 = 3;

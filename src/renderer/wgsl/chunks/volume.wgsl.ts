@@ -1,5 +1,5 @@
 import * as tail from './continuation.wgsl.js';
-import {SINGLE_SAMPLE_PREVIEW_BIT} from '../../previewJitter.js';
+import {SINGLE_SAMPLE_PREVIEW_BIT, VOLUME_SAMPLES_MASK, VOLUME_SAMPLES_SHIFT} from '../../previewJitter.js';
 import {VOLUME_GUIDE_TR_FLOOR} from '../../volumeTracking.js';
 import {MAX_VOLUMES} from '../../../scene/SceneVolume.js';
 import {materialCall, type MaterialShaderHooks} from '../materialShaderHooks.js';
@@ -254,8 +254,15 @@ ${single ? `  let tau = volumeBoxDepth(volumeBoxInterval(ray, maximum));
     if (-log(1.0 - volumeFlightSample(i, false)) < depth) { empty = false; }
   }`}
   let p = 1.0 - exp(-tau);
-  if (p <= 0.0 || p >= 1.0) { return VolumeLighting(1.0, false); }
-  return VolumeLighting(p, empty);
+  return VolumeLighting(p, empty && p > 0.0 && p < 1.0);
+}
+
+// Decide before shading, independently of whether this path actually scattered.
+// With procedural density p bounds the probability of a real collision.
+fn volumeLightSamples(p: f32) -> u32 {
+  let budget = (rtUniform.sceneFeatureFlags & ${VOLUME_SAMPLES_MASK}u) >> ${VOLUME_SAMPLES_SHIFT}u;
+  if (budget != 0u) { return budget; }
+  return select(1u, 2u, p >= 0.25);
 }
 `;
 }
@@ -368,32 +375,43 @@ fn volumePrimary(ray: Ray, si: ptr<function, SurfaceInteraction>, ma: ptr<functi
 
 // Only real collisions advance the path. A conditional lighting sample
 // contributes direct illumination but leaves the original segment intact.
-function volumeStepWgsl(single: boolean, lighting: boolean) {
+function volumeStepWgsl(single: boolean, lighting: boolean, maxPathEvents: number) {
   return /* wgsl */ `
 fn advanceVolume(path: ptr<function, Path>, si: ptr<function, SurfaceInteraction>,
     depth: ptr<function, i32>, exhausted: bool, resample: bool${single ? ', first: bool, cameraSpan: vec2f' : ''}${lighting ? ', condition: bool' : ''}) -> bool {
-  var flight = *path; var vertex = *si; var nextDepth = *depth;${lighting ? `
-  let counter = hashedCounter;
+${lighting ? `  let counter = hashedCounter;
+  let bounce = samplingBounce;
   var light = VolumeLighting(1.0, false);
-  if (condition && !exhausted && vertex.mediumType == 0 && !vertex.volumeSuppressed) {
-    light = volumeLighting(flight.ray, select(INF, vertex.rayT, vertex.hit));
-  }` : ''}
-  let winner = sampleVolumeEvent(&flight, &vertex, resample${single ? ', first, cameraSpan' : ''}${lighting ? ', light' : ''});
-  if (exhausted) { flight.abort = true; }
-  if (winner >= 0 && !flight.abort) {${lighting ? `
-    if (light.probability < 1.0) { flight.li = vec3f(0.0); }` : ''}
-    shadeVolumeVertex(&flight, &vertex, winner, &nextDepth);${lighting ? `
-    if (light.probability < 1.0) { flight.li = (*path).li + light.probability * flight.li; }` : ''}
-  }${lighting ? `
-  if (light.extra) {
-    hashedCounter = counter;
-    // The original segment will resolve any emitter hit itself.
-    if (!flight.hitLight) { (*path).li = flight.li; }
-    return false;
-  }` : ''}
-  if (winner < 0) { return false; }
-  *path = flight; *si = vertex; *depth = nextDepth;
-  return true;
+  var count = 1u;
+  if (condition && !exhausted && (*si).mediumType == 0 && !(*si).volumeSuppressed) {
+    light = volumeLighting((*path).ray, select(INF, (*si).rayT, (*si).hit));
+    if ((*path).fromEye && light.probability > 0.0) { count = volumeLightSamples(light.probability); }
+  }
+  let weight = select(1.0, light.probability / f32(count), light.probability > 0.0);
+  // Give lighting-only draws dimensions beyond all real bounces. Process
+  // the original flight last so only it can carry state into the next bounce.
+  for (var n = count; n > 0u; n--) {
+    if (n > 1u) { samplingBounce = ${maxPathEvents}u + n; }
+    let draw = VolumeLighting(light.probability, n > 1u || light.extra);
+` : ''}    var flight = *path; var vertex = *si; var nextDepth = *depth;
+    let winner = sampleVolumeEvent(&flight, &vertex, resample${single ? ', first, cameraSpan' : ''}${lighting ? ', draw' : ''});
+    if (exhausted) { flight.abort = true; }
+    if (winner >= 0 && !flight.abort) {${lighting ? `
+      if (weight < 1.0) { flight.li = vec3f(0.0); }` : ''}
+      shadeVolumeVertex(&flight, &vertex, winner, &nextDepth);${lighting ? `
+      if (weight < 1.0) { flight.li = (*path).li + weight * flight.li; }` : ''}
+    }${lighting ? `
+    if (draw.extra) {
+      hashedCounter = counter; samplingBounce = bounce;
+      // The original segment will resolve any emitter hit itself.
+      if (!flight.hitLight) { (*path).li = flight.li; }
+      continue;
+    }` : ''}
+    if (winner < 0) { return false; }
+    *path = flight; *si = vertex; *depth = nextDepth;
+    return true;${lighting ? `
+  }
+  return false;` : ''}
 }
 `;
 }
@@ -423,7 +441,7 @@ export function createVolumeIntegratorWgsl(
   const activate = /* wgsl */ `spFork(&path, &si);
     primarySi.spectralChannel = spChannel; primarySi.wavelength = spWavelength;
     back = vec4f(sampling_spectral_rgb_filter(back.rgb, spChannel), back.a);`;
-  return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + volumeStepWgsl(singleBox, lighting) + /* wgsl */ `
+  return createVolumePrimaryWgsl(maxPathEvents, materialHooks) + volumeStepWgsl(singleBox, lighting, maxPathEvents) + /* wgsl */ `
 ${sharePrefix ? prefixCheckpoint('spVolume', bindings) : ''}fn integrateVolumePath(uv: vec2f, ray: Ray, initialSi: SurfaceInteraction, initialMa: OpenPbrResolvedMaterial, traceVolume: bool${spanParameter}, outAux: ptr<function, RayTraceAuxiliary>) -> vec4f {
   var si = initialSi; var ma = initialMa;${sharePrefix ? /* wgsl */ `
   if (spEnabled) { si.spectralChannel = select(spChannel, 0, spActive); si.wavelength = spWavelength; }` : ''}
