@@ -37,10 +37,13 @@ export function decodeSceneConfiguration(bytes: Uint8Array) {
 
 /** Trace-uniform fields owned by one target: size, sampling and per-render quality. */
 export function writeTargetTrace(views: ReturnType<typeof copyTraceUniform>['views'],
-  configuration: ReturnType<typeof defaultSceneConfiguration>, width: number, height: number, qualityFlags: number, autoCandidates: number) {
+  configuration: ReturnType<typeof defaultSceneConfiguration>, width: number, height: number, qualityFlags: number,
+  autoCandidates: number, hasVolumes: boolean) {
   views.outputSize.set([width, height]); views.scaleOffset.set([1, 1, 0, 0]); views.jitter.set([0, 0]);
   writeTraceSampling(views, configuration.sampling);
-  views.sceneFeatureFlags[0] = samplingFlags(views.sceneFeatureFlags[0], false, configuration.volumeLightSamples);
+  if (hasVolumes) {
+    views.sceneFeatureFlags[0] = samplingFlags(views.sceneFeatureFlags[0], false, configuration.volumeLightSamples);
+  }
   views.clamping[0] = configuration.clamping; views.transmissiveOutputAlphaMin[0] = configuration.transmissiveAlphaMin;
   views.sampleSequenceOffset[0] = configuration.sequenceOffset;
   writeTraceQuality(views, {bounces: configuration.bounces, bevel: !!(qualityFlags & 1), dispersionWavelengths: qualityFlags & 2 ? 3 : 1,

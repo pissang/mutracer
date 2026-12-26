@@ -257,8 +257,8 @@ export function sceneTargetParameters(bytes: Uint8Array, token: number): Uint8Ar
     const raster = readRasterWindow(bytes, rasterOffset, width, height);
     const camera = sceneCameraParameters(bytes.subarray(cameraOffset, rasterOffset), width, height, raster);
     const rt = copyTraceUniform(state.rt);
-    writeTargetTrace(rt.views, configuration, width, height, qualityFlags, state.autoCandidates);
     const {constants} = state.shader;
+    writeTargetTrace(rt.views, configuration, width, height, qualityFlags, state.autoCandidates, !!constants.HAS_VOLUMES);
     // Match WGPURayTracePass: deterministic source-over specializes only scenes
     // with blend coverage. The shared scene retains the stochastic base shader.
     const hasAlpha = u[5] === 1 && Boolean(constants.HAS_ALPHA_BLEND);
@@ -716,7 +716,7 @@ function composeScene(input: DecodedScene, prepared: PreparedScene, tlas: Flatte
   rt.views.dispersionWavelengths[0] = qualityFlags & 2 ? 3 : 1;
   writeTraceLighting(rt.views, lighting);
   rt.views.sceneFeatureFlags[0] = wgpuSceneFeatureFlags(constants);
-  writeTargetTrace(rt.views, configuration, width, height, qualityFlags, lighting.autoCandidates);
+  writeTargetTrace(rt.views, configuration, width, height, qualityFlags, lighting.autoCandidates, !!constants.HAS_VOLUMES);
   // Output packet: version, count, width, height, then 8-word resource descriptors
   // (id, kind[0=buffer,1=texture,2=WGSL,3=metadata], length, width,height,layers,format,offset).
   const parts: Uint8Array[] = [], records: number[][] = [];
