@@ -30,8 +30,8 @@ fn aovViewportReflectance(material: OpenPbrResolvedMaterial, cosine: f32) -> Vie
 `;
 
 // A perspective background follows camera rotation and lens changes. Fog
-// can add parallax to a miss, but never move a resolved surface or validate
-// a depth test. With orthographic rays there is no unique direction-to-pixel map.
+// can add parallax to a miss without changing surface depth or motion.
+// With orthographic rays there is no unique direction-to-pixel map.
 export function viewportBackground(mode?: VolumeMode) {
   return (mode ? volumeMotionWgsl(mode) : '') + /* wgsl */ `
 fn previousBackgroundClip(ray: Ray, size: vec2u, current: mat4x4f, previous: mat4x4f,

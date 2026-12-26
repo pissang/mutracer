@@ -29,9 +29,13 @@ export interface TemporalModelInputs {
   normal: TemporalModelGuide;
   /** Surface roughness in [0, 1], one channel. */
   roughness: TemporalModelGuide;
-  /** Camera-space depth, one channel. */
+  /** Camera-space depth, one channel. Zero denotes background. */
   depth: TemporalModelGuide;
-  /** Three-channel backward motion. XY in top-first input pixels, Z is previous minus current depth. A nonpositive previous depth means no valid reprojection. */
+  /**
+   * Backward motion in top-first input pixels (XY) and previous minus current depth (Z).
+   * For surfaces, a nonpositive previous depth invalidates reprojection.
+   * Background Z is negative except for valid OIDN background projections, where it is zero.
+   */
   motion: TemporalModelGuide;
 }
 

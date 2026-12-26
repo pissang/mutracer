@@ -339,27 +339,29 @@ async function verifyBackgroundMotion(engine: Engine, temporal: TemporalSequence
   plane.position = [10, 0, -4];
   engine.scene = {meshes: [plane], lights: [], background: [1, 1, 1, 1]};
   let index = 38;
-  async function miss() {
+  async function miss(projection: 'valid' | 'invalid') {
     const input = await frame(index++, 0);
     near(input.depth[0], 0, 0, 'Background depth');
-    if (!(input.motion[2] < 0)) throw Error('Background motion must not validate surface history');
+    if (projection === 'valid') near(input.motion[2], 0, 0, 'Reprojected background stays at infinite depth');
+    else if (!(input.motion[2] < 0)) throw Error('Missing background projection must invalidate history');
     const publicMotion = (await render.readPixels('motion')).data;
     for (const value of publicMotion.slice(center, center + 4)) near(value, 0, 0, 'Public background motion');
     return input.motion;
   }
   temporal.reset();
-  near((await miss())[0], 0, 0, 'First background frame');
+  near((await miss('invalid'))[0], 0, 0, 'First background frame');
+  near((await miss('valid'))[0], 0, .001, 'Stationary background ignores jitter');
   camera.lookAt([.125, .0625, -1]);
-  const rotated = await miss();
+  const rotated = await miss('valid');
   near(rotated[0], 4, .03, 'Background yaw in input pixels');
   near(rotated[1], -2, .03, 'Top-first background pitch');
   camera.position = [.4, 0, 0];
-  const translated = await miss();
+  const translated = await miss('valid');
   near(translated[0], 0, .001, 'Infinite background has no parallax');
   near(translated[1], 0, .001, 'Background jitter correction');
   camera.lookAt([.4, 0, -1]);
   temporal.reset();
-  near((await miss())[0], 0, 0, 'Reset discards background motion');
+  near((await miss('invalid'))[0], 0, 0, 'Reset discards background motion');
 
   // A thin layer at z=-4 with half transmission contributes half the
   // parallax of a solid at the same distance. Splitting the extinction
@@ -370,9 +372,9 @@ async function verifyBackgroundMotion(engine: Engine, temporal: TemporalSequence
     engine.scene = {meshes: [plane], lights: [], background: [1, 1, 1, 1],
       volumes: Array.from({length: copies}, () => ({bounds, density: density / copies}))};
     temporal.reset();
-    await miss();
+    await miss('invalid');
     camera.position = [camera.position[0] + .25, 0, 0];
-    near((await miss())[0], 1, .02, 'Opacity-weighted fog parallax');
+    near((await miss('valid'))[0], 1, .02, 'Opacity-weighted fog parallax');
   }
   plane.position = [1, 0, -6];
   await frame(index++, 6);
@@ -381,10 +383,10 @@ async function verifyBackgroundMotion(engine: Engine, temporal: TemporalSequence
 
   plane.position = [10, 0, -4];
   camera.lookAt([1.15, 0, 1]);
-  near((await miss())[0], 0, 0, 'Direction behind the previous camera');
+  near((await miss('invalid'))[0], 0, 0, 'Direction behind the previous camera');
   const ortho = new Camera({projection: 'orthographic'});
   engine.camera = ortho;
-  await miss();
+  await miss('invalid');
   ortho.lookAt([.1, 0, -1]);
-  near((await miss())[0], 0, 0, 'Orthographic background has no directional reprojection');
+  near((await miss('invalid'))[0], 0, 0, 'Orthographic background has no directional reprojection');
 }

@@ -27,7 +27,10 @@ fn viewportGuideMotion(primary: AovResolvedCenter, m: vec4f, size: vec2u, at: ve
   if (backgroundMotion && primary.motion.w == 0.0 && primary.motion.z > 0.0) {
     let ndc = primary.motion.xy / primary.motion.z;
     let previous = (ndc * vec2f(.5, -.5) + .5) * vec2f(size);
-    delta = vec3f(previous - (vec2f(at) + .5) + jitterCorrection, invalidMotion.z);
+    // OIDN maps zero depth to the far plane before adding motion.z. Keep
+    // a reprojectable miss there. Subtracting maxF32 would also invalidate
+    // nearby surfaces through the model's 3x3 minimum projected depth.
+    delta = vec3f(previous - (vec2f(at) + .5) + jitterCorrection, 0.0);
   }
   return delta;
 }`;
