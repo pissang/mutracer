@@ -49,6 +49,11 @@ loop.final.setDenoiser({ type: 'oidn' }); // denoise the converged frame (WebGPU
 The [getting started guide](./docs/getting-started.md) covers the scene model, render loop,
 lights and export; the [Three.js guide](./docs/threejs.md) covers loading glTF.
 
+For animation, [export from a Web editor](./docs/animation.md#web-editor),
+[render Three.js objects in Node](./docs/animation.md#node) or
+[run a shot from the command line](./docs/animation.md#command-line).
+These video presets and SDK helpers require local builds.
+
 ## Platforms
 
 MuTracer has one renderer implementation, used in the browser and in native

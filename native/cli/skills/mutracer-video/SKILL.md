@@ -1,35 +1,45 @@
 ---
 name: mutracer-video
-description: Author, review, and render 3D shots with the native MuTracer video CLI. Use for shot JSON, model turntables, material studies, procedural clips, contact sheets, and captioned cuts.
+description: Author, review and render local MuTracer animations from Three.js scenes, shot modules or JSON. Use for editable animations, platform export, turntables and material studies.
 ---
 
-Run `mutracer guide` for commands and `mutracer schema` for supported shot
-fields. Use metres, degrees, seconds and linear RGB. Use existing local models
-or procedural geometry. Keep geometry and textures in external assets.
+## Choose the input
 
-1. Write a shot with distinct object names, a camera, light sources and an
-   explicit duration. Use named targets and camera orbit for turntables.
-   Set `camera.fStop` and `focusDistance` for depth of field. Set
-   `output.render` for bounce depth or caustics. Use `toneMapping` and
-   `toneMappingExposure` in `output.display` for tone mapping and linear
-   exposure. Use OpenPBR names such as `baseColor`, `specularRoughness` and
-   `coatWeight`. Name texture slots directly on the material.
-2. Run `mutracer validate shot.json`. Fix the reported locations before
-   rendering. Check pixel samples and frame count before choosing a budget.
-3. Run `mutracer still shot.json --t TIME -o still.png`. Inspect composition
-   and lighting at a representative time.
-4. Run `mutracer preview shot.json -o preview.mp4 --contact-sheet review.png`.
-   Inspect the contact sheet for framing, material changes and motion. Render
-   another still when the preview suggests a lighting or geometry problem.
-5. Run `mutracer render shot.json -o final.mp4` after the preview is ready.
-   Read JSON progress. Rerun the same command to reuse completed frames after
-   a device failure. Use a separate frame directory when inputs change.
+- For an existing Web editor, use the local Web package's `/video` entry.
+  Pause playback, save the pose and restore the editor in `finally`.
+  Use `/video/frames` for an existing encoder.
+- For live Three.js objects in Node 22+, call `validateVideo` and
+  `renderVideo` from the local `@meimu/mutracer-cli` package.
+- For an editable clip, keep a trusted `.mjs` module with `output`,
+  `setup({THREE, load})` and `frame({t, frame, scene, camera})`. Modules
+  execute with Node permissions. Use the package's `examples/assembly.mjs`
+  for a mechanical cut, `turntable.js` for a product, `indoor.js` for a room
+  or `material-sweep.js` for changing finishes. Keep their relative imports.
+- For JSON, run `mutracer guide` and `mutracer schema`. Use `mutracer`
+  and a JSON file in the commands below. Use metres, degrees, seconds and
+  linear RGB. Keep geometry and textures in external assets.
 
-Handle stdout warning events by their `code`, `pointer`, `message` and `hint`.
-Warnings describe recoverable render behavior and do not change the exit code;
-fix them when their hint applies before relying on the image.
+## Render and review
 
-Use `--frames A-B` for a range and `--max-minutes` to bound rendering time.
-For compositing, use `--format exr`. Use `sampleSequence: "frame"` for adjacent
-sampling ranges. Add `--aovs` to use the offline temporal filter. Join
-approved PNG sequences with `mutracer assemble`.
+Use procedural geometry or the user's local assets. Name the objects, set
+the requested size, frame rate and duration, and assign absolute poses at
+time `t`. Use `mixer.setTime(t)` for glTF. Mark hard cuts in
+`output.temporal.cuts` with zero-based indices.
+
+1. Run `mutracer-node validate shot.mjs --preset draft`. Check the frame
+   count, sample cost, model and warnings. Fix invalid inputs at the reported
+   locations. For framing, use `mutracer-node still shot.mjs --t 0 -o still.png`.
+2. Run `mutracer-node render shot.mjs --preset draft -o draft.mp4`. Review
+   motion at normal speed, the first and last frames and both sides of cuts.
+   Check bright reflections and abrupt color changes. If the user requested
+   only a quick draft, deliver it with the editable shot.
+3. Adjust the source if necessary and repeat with fresh output paths. Keep
+   the approved shot unchanged and switch to `--preset balanced` or the
+   requested quality for the final MP4. Check actual traversal, warnings,
+   encoded frame count, playback duration and size before delivery.
+
+## Example requests
+
+- Add cancellable MP4 export to my Three.js editor and restore playback afterwards.
+- Make an editable two-second assembly animation with a cut at one second. Render it on my local GPU.
+- Keep the timing of my existing shot, change the finish to brushed copper and render the revised clip.

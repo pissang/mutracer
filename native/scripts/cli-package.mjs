@@ -40,7 +40,12 @@ const binary=resolve(target,'release',executable('mutracer'));
 const staging=mkdtempSync(resolve(out,'cli-package-'));
 run(python,['native/cli/pack.py',binary,'-o',staging]);
 
-// Release the standalone archive and the wheel; npm tarballs stay local until the packages are public.
+// Keep unpublished candidates out of the release directory.
+const candidates=resolve(out,'npm-candidates');
+mkdirSync(candidates,{recursive:true});
+for(const name of readdirSync(staging).filter(name=>name.endsWith('.tgz'))) {
+  copyFileSync(resolve(staging,name),resolve(candidates,name));
+}
 const files=readdirSync(staging).filter(name=>name.startsWith(`mutracer-cli-${version}-`)||name.endsWith('.whl'));
 if(files.length!==2)throw Error(`Expected one CLI archive and one wheel in ${staging}, found ${files.join(', ')}`);
 mkdirSync(dist,{recursive:true});

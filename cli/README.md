@@ -1,17 +1,21 @@
-# mutracer-node
+# MuTracer for Node
 
-`mutracer-node` runs a shot module in Node 22 or newer and renders it through
-the [native MuTracer CLI](../native/cli/README.md). The module builds the scene
-and its animation in code, with Three.js or MuTracer scene objects, instead of a
-JSON shot. For a source checkout, build the Node package and set `MUTRACER_BIN`
-to the native executable; `node cli/dist/main.mjs` is then `mutracer-node`.
+Use Node 22+ with the matching native CLI. Pass Three.js objects to
+`validateVideo`, `renderVideo` or `renderImage` from `@meimu/mutracer-cli`.
+See the [animation guide](../docs/animation.md) for installation, presets,
+progress and cancellation. CommonJS exposes these three async functions.
+For TypeScript install `@types/three` matching your Three.js version.
+
+## Shot modules
+
+Run only trusted modules. They execute with your Node permissions.
+From a checkout, set `MUTRACER_BIN` to the native executable and run
 
 ```sh
 npm --prefix cli run build
-node cli/dist/main.mjs render cli/examples/indoor.js -o indoor.mp4 --size 640x360 --spp 8
-node cli/dist/main.mjs validate cli/examples/gltf-animation.js
-node cli/dist/main.mjs preview cli/examples/material-sweep.js -o preview.mp4 --contact-sheet review.png
-node cli/dist/main.mjs render cli/examples/gltf-animation.js -o final.mp4
+node cli/dist/main.mjs validate cli/examples/assembly.mjs --preset draft
+node cli/dist/main.mjs render cli/examples/assembly.mjs --preset draft -o draft.mp4
+node cli/dist/main.mjs render cli/examples/assembly.mjs --preset balanced -o assembly.mp4
 ```
 
 Events and run reports are JSON lines on stdout, as for the

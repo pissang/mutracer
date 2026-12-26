@@ -8,13 +8,18 @@ Run `mutracer schema` for fields, defaults and ranges.
 mutracer validate shot.json
 mutracer still shot.json --t 0.5 --size 640x360 -o still.png
 mutracer preview shot.json -o preview.mp4 --contact-sheet review.png
-mutracer render shot.json -o final.mp4 --size 1280x720 --spp 32
+mutracer render shot.json --preset draft -o draft.mp4
+mutracer render shot.json --preset balanced -o final.mp4
 ```
 
 Check the still for framing and material response. Use a contact sheet to
 review motion before rendering the final clip. Use separate output paths for
 preview and final renders. Run `mutracer <command> --help` for accepted options
-and CLI defaults. Run `mutracer schema` for shot defaults and field limits.
+and CLI defaults.
+
+Use `--preset` with `validate` and `render` to change sampling and denoising
+while keeping the shot size and frame rate. See [animation quality](../../docs/animation.md#quality-and-timing)
+for preset names and costs.
 
 ## Authoring
 
@@ -79,10 +84,11 @@ each frame time includes work since the last new frame was saved. The first
 includes the initial history, so use the summary average to estimate cost.
 
 Rerun with the same shot, assets, effective settings and frame directory to
-reuse completed frames after an interruption, including a `--max-minutes`
-timeout. The CLI automatically retries GPU failures. Use `--keep-frames` or
-change the output path to start a separate render after editing the shot,
-assets or settings.
+resume after an interruption, including a `--max-minutes` timeout.
+Temporal presets rebuild history from frame zero. OIDN 3 renders the entire
+selected range again. The CLI automatically retries GPU failures.
+After edits, choose a new output path or specify a fresh directory with
+`--keep-frames`.
 
 On Metal hardware with ray tracing, multi-frame `mutracer render` can
 automatically compact paths for six-bounce RGB renders with Sobol sampling.

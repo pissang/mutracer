@@ -123,6 +123,10 @@ def npm(out, binary, exe, version, platform, os_name, arch, bundle, license_file
                        "cpu": [arch], "license": "MIT",
                        "bin": {"mutracer": f"bin/{exe}"}}
     native = {f"package/{name}": (data, 0o644) for name, data in license_files.items()}
+    weights = ROOT / "oidn" / "weights"
+    for path in [weights / name for name in ("LICENSE.txt", "rt_hdr_calb_cnrm_large.tza",
+                                            "rt_alb_large.tza", "rt_nrm_large.tza")]:
+        native[f"package/weights/{path.name}"] = (path.read_bytes(), 0o644)
     native["package/package.json"] = (encoded(native_manifest), 0o644)
     native[f"package/bin/{exe}"] = (binary, 0o755)
     tar(out / f"meimu-mutracer-cli-{platform}-{version}.tgz", native)
@@ -136,8 +140,16 @@ def npm(out, binary, exe, version, platform, os_name, arch, bundle, license_file
     files = {f"package/{name}": (data, 0o644) for name, data in license_files.items()}
     files["package/package.json"] = (encoded(wrapper), 0o644)
     files["package/dist/main.mjs"] = (bundle.read_bytes(), 0o755)
-    files["package/src/worker.mjs"] = ((source / "src" / "worker.mjs").read_bytes(), 0o644)
-    files["package/README.md"] = ((source / "README.md").read_bytes(), 0o644)
+    for name in wrapper["files"]:
+        if name in ("examples", "dist/main.mjs"):
+            continue
+        path = bundle.parent / Path(name).name if name.startswith("dist/") else source / name
+        data = path.read_bytes()
+        if name == "README.md":
+            data = data.replace(b"](../docs/animation.md)", b"](animation.md)")
+        files[f"package/{name}"] = (data, 0o644)
+    files["package/animation.md"] = ((ROOT / "docs/animation.md").read_bytes(), 0o644)
+    files["package/skills/mutracer-video/SKILL.md"] = ((ROOT / "native/cli/skills/mutracer-video/SKILL.md").read_bytes(), 0o644)
     for item in (source / "examples").iterdir():
         if item.is_file():
             data = item.read_bytes()

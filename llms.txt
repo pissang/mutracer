@@ -26,6 +26,7 @@ A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an expe
 - Hide a mesh with `mesh.visible = false` instead of removing it; it stays resident and toggling only rebuilds instances; [visibility](docs/updates.md#visibility).
 - Conversion hooks: `convertMaterial` / `convertLight` on `FromTHREESceneOptions` and `THREESyncOptions`; undefined uses defaults, null skips; sync caches by source identity/version. [Ownership and light revisions](docs/threejs.md#custom-conversion).
 - Three.js: use `new THREESync(engine, {scene?, camera?, controls?})` with RenderLoop; use GLTFLoader for glTF. [Three.js](docs/threejs.md).
+- With local builds, export Three.js animation from a [Web editor](docs/animation.md#web-editor), [Node objects](docs/animation.md#node) or [CLI shot](docs/animation.md#command-line). Review a full Draft before increasing samples.
 - [Viewer sketches](docs/sketches.md): `.mjs` scene modules with camera choices, controls and click scripts; `mutracer-node` renders the same file.
 - Preview: explicit `new Render(engine, {resolutionScale:.5, adaptiveResolution:{targetFrameMs:20,minScale:.25},bounces:2,bevel:false,dispersionWavelengths:1,directLightCandidates:2})`. Give the final render `fallback: preview`; [fallback rules](docs/progressive-rendering.md#caveats).
 - Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` or `{type:'oidn',model:'standard'}`. Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).

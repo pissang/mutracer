@@ -11,7 +11,11 @@ turntables.
 
 ## Output and animation
 
-Output defaults are 1280 × 720, 24 fps, 32 samples per pixel, fixed seed
+Set `output.preset` to `draft`, `fast`, `balanced`, `high` or `final` for
+[video defaults](../../../docs/animation.md#quality-and-timing).
+Explicit output fields override preset defaults.
+
+Without a preset, output defaults are 1280 × 720, 24 fps, 32 samples per pixel, fixed seed
 12345, OIDN, the hardware tracer and AgX with a linear exposure of 1.
 Frames are numbered from 0. Frame `i` evaluates the shot at `i / fps` seconds, and
 `ceil(duration × fps)` frames are produced. Duration excludes its endpoint.
@@ -59,7 +63,8 @@ The schema marks compatible older spellings as
 deprecated, and `validate` reports the replacement for each one.
 
 Use `denoise: "none"` for raw frames and `"oidn"` for the bundled Standard
-model. To use `"cleanAuxLarge"`, put `rt_hdr_calb_cnrm_large.tza`,
+model. The Node platform package includes the Large weights. To provide
+your own set for `"cleanAuxLarge"`, put `rt_hdr_calb_cnrm_large.tza`,
 `rt_alb_large.tza` and `rt_nrm_large.tza` in one directory and set
 `MUTRACER_OIDN_WEIGHTS` to it. The three files are available in
 [oidn-weights 2.3.0-1](https://cdn.jsdelivr.net/npm/oidn-weights@2.3.0-1/).
