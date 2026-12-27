@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-Hans"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>星潮 · 2,441 枚多米诺</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:system-ui,"PingFang SC",sans-serif;color:#f6ebd1;background:#07121d;color-scheme:dark;--brass:#ffc672}
+body{margin:0;overflow:hidden}
+canvas{display:block;touch-action:none}
+header,footer{position:absolute;left:0;width:100%;z-index:2;pointer-events:none;display:flex;align-items:center}
+header{top:0;justify-content:space-between;padding:24px 3.6vw 52px;background:linear-gradient(#030d18ca,transparent)}
+footer{bottom:0;background:linear-gradient(transparent,#030d18e6 55%,#030d18);padding:75px 3.6vw 26px;gap:18px}
+button,select,input{font:inherit;pointer-events:auto;cursor:pointer;accent-color:var(--brass)}
+button,select{border:0;background:transparent;color:#fff0d7;white-space:nowrap;font-size:14px;padding:8px 11px}
+button:hover,select:hover,button.active{color:var(--brass)}
+.active{box-shadow:inset 0 -2px var(--brass)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--brass)}
+nav{display:flex;background:#081722c7;padding:3px 5px;border:1px solid #fed79842;border-radius:6px}
+#brand{display:flex;align-items:center;gap:13px}
+svg{color:var(--brass)}
+b{font-size:22px;font-weight:500;letter-spacing:.2em}
+small{display:block;font:500 10px/1.5 ui-monospace,monospace;letter-spacing:.18em;color:var(--brass)}
+#play{font-size:19px;min-width:41px;color:var(--brass);border-radius:50%;border:1px solid #ffc672ab;height:41px;line-height:20px;padding:0}
+#seek{width:100%;margin:0;height:16px}
+#rail{position:relative;display:flex;align-items:center;flex:1;min-width:0}
+#rail i{position:absolute;top:-4px;width:1px;height:5px;background:#ffdf95}
+output{font:14px ui-monospace,monospace;color:#ffda91;font-variant-numeric:tabular-nums;white-space:nowrap}
+#message{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:16px;text-align:center}
+#help{color:#f6ebd1ba;font-size:12px;text-align:right;margin-top:9px;text-shadow:0 1px 5px #000}
+#reset{font-size:22px}
+@media(max-width:720px){header{padding-top:13px}footer{gap:6px;padding-bottom:15px}#help,svg,small,#reset{display:none}button,select{font-size:12px;padding:4px}b{font-size:18px}output{font-size:12px}}
+</style></head>
+<body>
+<header>
+<div id="brand"><svg width="46" height="46" viewBox="0 0 48 48" fill="none" stroke="currentColor"><circle cx="24" cy="24" r="20"/><circle cx="24" cy="24" r="15" stroke-dasharray="2 3.24"/><path d="M5 24L20 20L24 5L28 20L43 24L28 28L24 43L20 28Z" fill="currentColor"/><circle cx="24" cy="24" r="3" fill="#07121d"/></svg>
+<div><b>星潮</b><small id="tally">已倒 0 / 2,441</small></div></div>
+<div><nav><button id="cinema" class="active">跟拍</button><button id="wide">全景</button><button id="free">自由视角</button></nav><div id="help">拖动旋转 · 右键平移 · 滚轮缩放</div></div>
+</header>
+<div id="message">正在载入碰撞回放…</div>
+<footer>
+<button id="play" aria-label="播放" title="空格键播放或暂停">▶</button><button id="reset" aria-label="回到起点" title="回到起点">↺</button>
+<output id="clock">00.0 / 18.6</output>
+<div id="rail"><input type="range" id="seek" value="0" min="0" aria-label="时间"></div>
+<audio id="sound" preload="auto" src="data:audio/mp4;base64,AUDIO_HERE"></audio>
+<button id="mute" title="切换碰撞声" aria-pressed="true">有声</button>
+<select id="speed" aria-label="速度"><option value=".25">0.25×</option><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+</footer>
+<script id="archive" type="application/octet-stream">DATA_HERE</script>
+<script>PROGRAM_HERE</script>
+</body></html>
