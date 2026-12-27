@@ -3,6 +3,11 @@
 For usage, see [llms.txt](llms.txt) and [docs/](docs/). For setup and development
 commands, see [CONTRIBUTING.md](CONTRIBUTING.md#development).
 
+## Task handoff
+
+At the end of every task, explain what changed and why. For each substantive
+change, describe its effect and the specific problem or goal it addresses.
+
 ## Layout
 
 - `src/` contains the public APIs, scene objects and WebGPU renderer.
