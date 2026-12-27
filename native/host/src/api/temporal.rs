@@ -116,6 +116,13 @@ impl State {
             projection: None,
         }
     }
+    pub(super) fn has_viewport_history(&self, scene_revision: u64) -> bool {
+        self.viewport
+            && self
+                .history
+                .previous_snapshot()
+                .is_some_and(|frame| frame.metadata.scene_revision == scene_revision)
+    }
     pub fn reject(&mut self) {
         self.prepared = None;
         if let Some(receipt) = self.pending.take() {

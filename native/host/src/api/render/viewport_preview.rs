@@ -7,8 +7,10 @@ impl Render {
     /// Advance an interactive preview without waiting for GPU completion.
     /// With OIDN 3 Temporal and one full-frame sample, HDR and reconstruction
     /// share a jittered sample. Extra AOVs, caustics or JNLM use ordinary refinement.
-    /// During preparation a pose may finish with raw HDR only. Calling
-    /// [Self::refine] afterwards restarts a shared sample as ordinary HDR.
+    /// The first preview of a scene may finish with raw HDR. After a filtered
+    /// preview, keep displaying it and poll again if a resize returns
+    /// [RenderStatus::Preparing]. Calling [Self::refine] afterwards restarts
+    /// a shared sample as ordinary HDR.
     pub fn refine_preview(&self) -> Result<RenderStatus> {
         self.refine_with_options_internal(RefineOptions::default(), Some(Selection::Preview))
     }
@@ -25,30 +27,50 @@ impl RenderState {
     }
 }
 
-// A fallback may already have an ordinary sample. Keep it for this pose, as
-// during compilation. Filtering it would force a second trace on the same pose.
-pub(super) fn prepare_refinement(state: &mut State, id: u64, preview: bool) -> Result<bool> {
+pub(super) enum Refinement {
+    Filter,
+    Raw,
+    Preparing,
+}
+
+pub(super) fn prepare_refinement(state: &mut State, id: u64, preview: bool) -> Result<Refinement> {
+    use Refinement::*;
     let r = state.renders.get_mut(&id).unwrap();
     if r.sequence.is_some() || r.denoise.oidn3.is_none() {
-        return Ok(true);
+        return Ok(Filter);
     }
     if !preview || !r.can_share_preview() {
         if r.viewport_direct {
             cancel_denoise(r);
         }
-        return Ok(true);
+        return Ok(Filter);
     }
+    // Filtering an ordinary fallback sample would trace the same pose twice.
     if r.samples != 0 || r.job.is_some() || r.denoise.failed {
-        return Ok(r.viewport_direct || r.denoise.worker.is_some());
+        return Ok(if r.viewport_direct || r.denoise.worker.is_some() {
+            Filter
+        } else {
+            Raw
+        });
     }
     let started = Instant::now();
     if !temporal_backend::capture_viewport_frame(state, id, 1, true)? {
-        return Ok(false);
+        // A raw sample would finish this pose and prevent a retry after resize.
+        // Keep polling the producer, without blocking new camera commits.
+        let r = state.renders.get_mut(&id).unwrap();
+        if r.temporal
+            .as_ref()
+            .is_some_and(|t| t.has_viewport_history(state.scene_revision))
+        {
+            r.status = RenderStatus::Preparing;
+            return Ok(Preparing);
+        }
+        return Ok(Raw);
     }
     let r = state.renders.get_mut(&id).unwrap();
     r.denoise.oidn3.as_mut().unwrap().started = Some(started);
     r.gpu_sample_ms = None;
-    Ok(true)
+    Ok(Filter)
 }
 
 pub(super) fn discard(render: &mut RenderState) {

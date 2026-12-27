@@ -3980,18 +3980,16 @@ fn refine(state: &mut State, id: u64, preview: bool) -> Result<RenderStatus> {
         && render
             .sample_ms
             .is_some_and(|ms| ms <= render.settings.time_budget_ms);
-    if let Some(fallback) = render.fallback {
-        if (!ready || render.samples == 0)
-            && !can_complete
-            && !readiness(state, fallback).complete
-            && !state.renders[&fallback].busy
-        {
-            // A fallback failure is reported but never stops the primary render.
-            if let Err(e) = refine_one(state, fallback) {
-                state.renders.get_mut(&fallback).unwrap().error = true;
-                state.report(e.message);
-            }
-        }
+    if let Some(fallback) = render.fallback
+        && (!ready || render.samples == 0)
+        && !can_complete
+        && !readiness(state, fallback).complete
+        && !state.renders[&fallback].busy
+        && let Err(e) = refine_one(state, fallback)
+    {
+        // A fallback failure is reported but never stops the primary render.
+        state.renders.get_mut(&fallback).unwrap().error = true;
+        state.report(e.message);
     }
     if !ready {
         // Graph preparation keeps the already linked target sampling. Target
@@ -4049,7 +4047,11 @@ fn refine(state: &mut State, id: u64, preview: bool) -> Result<RenderStatus> {
             RenderStatus::Preparing
         });
     }
-    let filter = viewport_preview::prepare_refinement(state, id, preview)?;
+    let filter = match viewport_preview::prepare_refinement(state, id, preview)? {
+        viewport_preview::Refinement::Preparing => return Ok(RenderStatus::Preparing),
+        viewport_preview::Refinement::Raw => false,
+        viewport_preview::Refinement::Filter => true,
+    };
     // Samples may also have completed in read_pixels since the last refine.
     if filter {
         denoise(state, id, false)?;
@@ -4060,8 +4062,7 @@ fn refine(state: &mut State, id: u64, preview: bool) -> Result<RenderStatus> {
         }
         let render = state.renders.get_mut(&id).unwrap();
         if render.denoise.worker.is_none() {
-            let limit = next_target(render);
-            submit_toward(render, limit)?;
+            submit_toward(render, next_target(render))?;
         }
     }
     let render = state.renders.get_mut(&id).unwrap();
@@ -4087,10 +4088,9 @@ fn refine(state: &mut State, id: u64, preview: bool) -> Result<RenderStatus> {
 }
 /// One sample of a fallback render.
 fn refine_one(state: &mut State, id: u64) -> Result<()> {
-    let Some(key) = desired(state, &state.renders[&id]) else {
-        return Ok(());
-    };
-    if commit(state, id, key, Commit::Poll)? {
+    if let Some(key) = desired(state, &state.renders[&id])
+        && commit(state, id, key, Commit::Poll)?
+    {
         advance(state, id, 1)?;
         state.renders.get_mut(&id).unwrap().adapt_resolution();
     }
