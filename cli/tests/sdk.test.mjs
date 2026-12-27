@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {createRequire} from 'node:module';
 import * as THREE from 'three';
 import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
-import {renderImage,renderVideo,validateVideo,Worker} from '@meimu/mutracer-cli';
+import {renderImage,renderVideo,validateVideo,Worker} from '@meimu/mutracer-node';
 import {animation} from './fixtures/shot.mjs';
 
 const native = process.env.MUTRACER_BIN;
@@ -29,7 +29,7 @@ async function shot() {
 
 test('both imports are inert and the Worker API is retained', async () => {
   assert.equal(typeof Worker.open,'function');
-  const api = createRequire(import.meta.url)('@meimu/mutracer-cli');
+  const api = createRequire(import.meta.url)('@meimu/mutracer-node');
   assert.equal(typeof api.renderVideo,'function');
   await assert.rejects(api.renderVideo({}),/Three.js/);
   await assert.rejects(validateVideo({...await shot(),preset:'unknown'}),/Unknown preset/);
@@ -160,7 +160,7 @@ test('missing native installation gives a platform-specific repair',async t=>{
     else process.env.MUTRACER_BIN = saved;
   });
   process.env.MUTRACER_BIN = join(await directory(t),'absent');
-  await assert.rejects(validateVideo(await shot()),new RegExp('npm install @meimu/mutracer-cli-'+process.platform+'-'+process.arch));
+  await assert.rejects(validateVideo(await shot()),new RegExp('npm install @meimu/mutracer-node-'+process.platform+'-'+process.arch));
 });
 
 test('native preflight includes history and MP4 ranges at the effective rate',{skip:!native},async t=>{

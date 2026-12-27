@@ -6,6 +6,8 @@ import {createRequire} from 'node:module';
 import {dirname, join} from 'node:path';
 import {rawDescriptorUpdate, joinDescriptorParts} from '../../native/src/descriptor-transport.ts';
 
+const require = createRequire(import.meta.url);
+const nativePackage = `${require('../package.json').name}-${process.platform}-${process.arch}`;
 const maxHeader = 1024 ** 2;
 const maxPayload = 512 * 1024 ** 2;
 const payloadLength = parts => parts.reduce((total, part) => total + part.byteLength, 0);
@@ -62,10 +64,8 @@ class Reader {
 export function binary() {
   if (process.env.MUTRACER_BIN) return process.env.MUTRACER_BIN;
   const name = process.platform === 'win32' ? 'mutracer.exe' : 'mutracer';
-  const pkg = `@meimu/mutracer-cli-${process.platform}-${process.arch}`;
   try {
-    const require = createRequire(import.meta.url);
-    return join(dirname(require.resolve(pkg + '/package.json')), 'bin', name);
+    return join(dirname(require.resolve(nativePackage + '/package.json')), 'bin', name);
   } catch (error) {
     if (error.code !== 'MODULE_NOT_FOUND') throw error;
     return name;
@@ -107,7 +107,7 @@ export class Worker {
     this.reader = new Reader(this.child.stdout);
     this.status = new Promise(resolve => {
       this.child.once('error', error => {
-        this.failure = new NativeError(`Could not start native executable: ${error.message}. Run npm install @meimu/mutracer-cli-${process.platform}-${process.arch} or set MUTRACER_BIN.`, 3);
+        this.failure = new NativeError(`Could not start native executable: ${error.message}. Run npm install ${nativePackage} or set MUTRACER_BIN.`, 3);
         resolve();
       });
       this.child.once('close', resolve);

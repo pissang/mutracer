@@ -160,7 +160,7 @@ Rerun the native command after interruption to reuse finished images.
 The [shot options](schema/shot.md#output-and-animation) describe GPU memory
 budgets, cut points and the choice of OIDN weights.
 
-Import `Worker` from `@meimu/mutracer-cli` in Node or `Session` from
+Import `Worker` from `@meimu/mutracer-node` in Node or `Session` from
 `mutracer.stream` in Python. On an open session, iterate over
 `worker.temporalFrames(inputs, settings)` or
 `session.temporal_frames(inputs, settings=settings)`. Node

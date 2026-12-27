@@ -1,7 +1,7 @@
 # MuTracer for Node
 
 Use Node 22+ with the matching native CLI. Pass Three.js objects to
-`validateVideo`, `renderVideo` or `renderImage` from `@meimu/mutracer-cli`.
+`validateVideo`, `renderVideo` or `renderImage` from `@meimu/mutracer-node`.
 See the [animation guide](../docs/animation.md) for installation, presets,
 progress and cancellation. CommonJS exposes these three async functions.
 For TypeScript install `@types/three` matching your Three.js version.

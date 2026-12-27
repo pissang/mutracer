@@ -9,14 +9,14 @@ and the native package for your OS and CPU.
 Install the two local archives together. This example targets Apple silicon.
 
 ```sh
-npm install ./meimu-mutracer-cli-0.1.0.tgz ./meimu-mutracer-cli-darwin-arm64-0.1.0.tgz three@0.185
+npm install ./meimu-mutracer-node-0.1.0.tgz ./meimu-mutracer-node-darwin-arm64-0.1.0.tgz three@0.185
 ```
 
 Save this as `render.mjs` and run `node render.mjs` in a writable directory.
 
 ```js
 import * as THREE from 'three'
-import {validateVideo, renderVideo, renderImage} from '@meimu/mutracer-cli'
+import {validateVideo, renderVideo, renderImage} from '@meimu/mutracer-node'
 
 const scene = new THREE.Scene()
 const camera = new THREE.PerspectiveCamera(40)
@@ -53,8 +53,8 @@ Use [shot modules](../cli/README.md) for editable animation and
 with your Node permissions. Run only trusted code.
 
 ```sh
-npx --no-install mutracer-node validate node_modules/@meimu/mutracer-cli/examples/assembly.mjs --preset draft
-npx --no-install mutracer-node render node_modules/@meimu/mutracer-cli/examples/assembly.mjs --preset draft -o assembly.mp4
+npx --no-install mutracer-node validate node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft
+npx --no-install mutracer-node render node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft -o assembly.mp4
 ```
 
 For JSON use `mutracer validate shot.json --preset draft` and

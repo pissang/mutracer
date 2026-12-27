@@ -70,6 +70,7 @@ applications.
 | Runtime | Platforms | Get it |
 | --- | --- | --- |
 | Browser library | WebGPU | `npm install @meimu/mutracer` |
+| [Node SDK and CLI](./docs/animation.md#node) | Node 22+ on macOS arm64, Linux x64 or Windows x64 | Local build of `@meimu/mutracer-node` and its platform package |
 | [Native viewer](./native/webview-viewer/README.md) | macOS arm64 (Metal), Linux x64 (Vulkan), Windows x64 (DirectX 12) | [Native releases](https://github.com/pissang/mutracer/releases) |
 | [Video CLI](./native/cli/README.md) | macOS, Linux, Windows, [GPU container](./native/cli/README.md#run-in-a-linux-gpu-container) | Native releases, `ghcr.io/pissang/mutracer-cli` |
 | [Native SDK](./native/README.md) (Rust, C) | Metal, Vulkan, DirectX 12 | Native releases |

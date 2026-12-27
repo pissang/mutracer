@@ -9,7 +9,7 @@ description: Author, review and render local MuTracer animations from Three.js s
   Pause playback, save the pose and restore the editor in `finally`.
   Use `/video/frames` for an existing encoder.
 - For live Three.js objects in Node 22+, call `validateVideo` and
-  `renderVideo` from the local `@meimu/mutracer-cli` package.
+  `renderVideo` from the local `@meimu/mutracer-node` package.
 - For an editable clip, keep a trusted `.mjs` module with `output`,
   `setup({THREE, load})` and `frame({t, frame, scene, camera})`. Modules
   execute with Node permissions. Use the package's `examples/assembly.mjs`

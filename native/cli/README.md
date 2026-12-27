@@ -66,9 +66,11 @@ To render jobs on RunPod without keeping a pod running, use the
 Native GitHub Releases (`native-v*` tags) carry the standalone archive and the
 Python wheel for macOS arm64, Linux x64 and Windows x64. The archive contains the executable
 and sample shots. Install the wheel with `python -m pip install PATH.whl` to get
-the `mutracer` executable and Python API. `mutracer-node` is not published yet:
-[package the CLI locally](../CONTRIBUTING.md#video-cli-packages) and install
-both the Node wrapper tarball and its matching platform tarball with npm.
+the `mutracer` executable and Python API.
+
+The `@meimu/mutracer-node` package provides the Node SDK and the `mutracer-node`
+command. Until it is published, [build the packages locally](../CONTRIBUTING.md#video-cli-packages)
+and [install both archives](../../docs/animation.md#node) for your platform.
 
 For editors with agent skills, use [the MuTracer video skill](skills/mutracer-video/SKILL.md)
 to follow the validate, still, preview and render workflow, and

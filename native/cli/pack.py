@@ -19,7 +19,6 @@ PLATFORMS = {
     "linux-x64": ("linux", "x64", "linux_x86_64", "x86_64-unknown-linux-gnu"),
     "win32-x64": ("win32", "x64", "win_amd64", "x86_64-pc-windows-msvc"),
 }
-NPM = "@meimu/mutracer-cli"
 
 
 def native_platform(data):
@@ -117,8 +116,10 @@ Description-Content-Type: text/markdown
     zip_files(path, files)
 
 
-def npm(out, binary, exe, version, platform, os_name, arch, bundle, license_files):
-    native_manifest = {"name": f"{NPM}-{platform}", "version": version, "private": True,
+def npm(out, binary, exe, wrapper, platform, os_name, arch, bundle, license_files):
+    package_name, version = wrapper["name"], wrapper["version"]
+    archive = package_name.removeprefix("@").replace("/", "-")
+    native_manifest = {"name": f"{package_name}-{platform}", "version": version, "private": True,
                        "description": "Native MuTracer binary", "os": [os_name],
                        "cpu": [arch], "license": "MIT",
                        "bin": {"mutracer": f"bin/{exe}"}}
@@ -129,13 +130,12 @@ def npm(out, binary, exe, version, platform, os_name, arch, bundle, license_file
         native[f"package/weights/{path.name}"] = (path.read_bytes(), 0o644)
     native["package/package.json"] = (encoded(native_manifest), 0o644)
     native[f"package/bin/{exe}"] = (binary, 0o755)
-    tar(out / f"meimu-mutracer-cli-{platform}-{version}.tgz", native)
+    tar(out / f"{archive}-{platform}-{version}.tgz", native)
 
     source = ROOT / "cli"
-    wrapper = json.loads((source / "package.json").read_text())
     wrapper.pop("scripts", None)
     wrapper.pop("devDependencies", None)
-    wrapper["optionalDependencies"] = {f"{NPM}-{item}": version for item in PLATFORMS}
+    wrapper["optionalDependencies"] = {f"{package_name}-{item}": version for item in PLATFORMS}
     wrapper["license"] = "MIT"
     files = {f"package/{name}": (data, 0o644) for name, data in license_files.items()}
     files["package/package.json"] = (encoded(wrapper), 0o644)
@@ -157,7 +157,7 @@ def npm(out, binary, exe, version, platform, os_name, arch, bundle, license_file
                 data = data.replace(b"../../examples/assets/chess.glb", b"./assets/chess.glb")
             files[f"package/examples/{item.name}"] = (data, 0o644)
     files["package/examples/assets/chess.glb"] = ((ROOT / "examples" / "assets" / "chess.glb").read_bytes(), 0o644)
-    tar(out / f"meimu-mutracer-cli-{version}.tgz", files)
+    tar(out / f"{archive}-{version}.tgz", files)
 
 
 def main():
@@ -173,13 +173,14 @@ def main():
     license_files = licenses(target)
     name = "mutracer"
     version = tomllib.loads((ROOT / "native" / "python" / "pyproject.toml").read_text())["project"]["version"]
-    if version != json.loads((ROOT / "cli" / "package.json").read_text())["version"]:
+    wrapper = json.loads((ROOT / "cli" / "package.json").read_text())
+    if version != wrapper["version"]:
         raise ValueError("Python and npm package versions differ.")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
     tag = f"py3-none-{wheel_platform}"
     wheel(out / f"{name}-{version}-{tag}.whl", binary, exe, version, tag, license_files)
-    npm(out, binary, exe, version, platform, os_name, arch, args.bundle, license_files)
+    npm(out, binary, exe, wrapper, platform, os_name, arch, args.bundle, license_files)
     prefix=f"mutracer-cli-{version}-{platform}"
     files={f"{prefix}/{name}": (data, 0o644) for name,data in license_files.items()}
     files[f"{prefix}/{exe}"]=(binary,0o755)

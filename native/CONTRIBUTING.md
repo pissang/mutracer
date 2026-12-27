@@ -354,24 +354,25 @@ their host dependencies can have different features.
 ## Video CLI packages
 
 Build the SDK on the target platform and point `MUTRACER_AOT_ARCHIVE` to the
-core archive. Run the CLI tests and compile the Node wrapper before packaging.
+core archive.
 
 ```sh
 npm run native:cli:package
 ```
 
-It requires the CLI, Python and Node wrapper versions to match the SDK version
-in `host/Cargo.toml`, runs the CLI tests, builds the binary and the Node wrapper,
-then runs `native/cli/pack.py`. It copies the standalone archive and the wheel
-with checksums to `MUTRACER_NATIVE_DIST` and checks the extracted executable.
-`MUTRACER_NATIVE_OUTPUT` and `MUTRACER_AOT_ARCHIVE` locate the core archive as
-for the SDK; `MUTRACER_CLI_TARGET` sets the Cargo target directory.
+The CLI, Python wheel and Node package must use the SDK version in `host/Cargo.toml`.
+The command runs the Rust CLI tests, builds the executable and Node wrapper,
+then runs `native/cli/pack.py`. Set `MUTRACER_CLI_TARGET` to choose the Cargo
+target directory.
 
-The pack command reads the target from the executable and writes a standalone
-archive, a Python wheel and the npm wrapper and platform tarballs. Pass
-`mutracer.exe` on Windows. Build and smoke-test macOS arm64, Linux x64 and
-Windows x64 on their own hosts. Test the extracted CLI, the installed wheel
-and the installed npm wrapper with the executable override unset.
+- `MUTRACER_NATIVE_DIST` receives the standalone archive, Python wheel and
+  checksums. The command also verifies the extracted executable.
+- `MUTRACER_NATIVE_OUTPUT/npm-candidates/` receives the tarballs for
+  `@meimu/mutracer-node` and the matching `@meimu/mutracer-node-<os>-<arch>`.
+
+Build and smoke-test macOS arm64, Linux x64 and Windows x64 on their own hosts.
+With `MUTRACER_BIN` unset, test the extracted CLI, the installed wheel and
+[both npm packages together](../docs/animation.md#node).
 
 ## Architecture
 

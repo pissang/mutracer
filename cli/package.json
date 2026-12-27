@@ -1,5 +1,5 @@
 {
-  "name": "@meimu/mutracer-cli",
+  "name": "@meimu/mutracer-node",
   "version": "0.1.0",
   "private": true,
   "type": "module",
