@@ -204,8 +204,8 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
     match v["type"].as_str() {
         Some("temporal") => {
             target.set_jnlm_display_filter(None)?;
-            target.set_oidn3_temporal_cut(
-                Some(api::Oidn3TemporalOptions {
+            target.set_viewer_oidn3_preview(
+                api::Oidn3TemporalOptions {
                     weights: None,
                     upscale: match v["upscale"].as_f64() {
                         Some(scale) => {
@@ -214,8 +214,7 @@ pub fn denoiser(target: &api::Render, v: &Value) -> Result<()> {
                         }
                         None => api::Oidn3Upscale::Display,
                     },
-                }),
-                api::DenoiseSchedule::EverySample,
+                },
                 v["cut"].as_u64().unwrap_or(0),
             )?;
         }

@@ -396,10 +396,7 @@ impl Oidn3Sequence {
     fn render_frame_mode(&mut self, mut options: ConvergeOptions, deferred: bool) -> Result<u32> {
         let direct = self.render.with(|state, id| {
             let r = &state.renders[&id];
-            Ok(r.settings.aovs == 0
-                && r.jnlm.is_none()
-                && r.settings.region.is_none()
-                && r.settings.caustics == CausticSettings::default())
+            Ok(r.can_capture_viewport())
         })?;
         let samples = options.samples;
         let progress = direct.then(|| options.on_progress.take()).flatten();

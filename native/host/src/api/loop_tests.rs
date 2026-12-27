@@ -1439,3 +1439,112 @@ fn temporal_preview_reprojects_motion_and_hands_off_to_final() {
         second.len()
     );
 }
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn viewer_oidn3_preview_matches_one_sample_sequence() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let new_render = || {
+        Render::new(
+            &engine,
+            RenderSettings {
+                max_samples: 1,
+                ..RenderSettings::fixed(32, 24)
+            },
+        )
+        .unwrap()
+    };
+    let preview = new_render();
+    let control = new_render();
+    let options = Oidn3TemporalOptions {
+        upscale: Oidn3Upscale::Display,
+        ..Default::default()
+    };
+    preview
+        .set_viewer_oidn3_preview(options.clone(), 0)
+        .unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    let _sub = preview.on_sample(move |e| observed.lock().unwrap().push(e.samples));
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let finish = |camera| {
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        events.lock().unwrap().clear();
+        loop {
+            let status = preview.refine().unwrap();
+            assert_ne!(status, RenderStatus::Error, "{:?}", engine.last_error());
+            if status == RenderStatus::Finished {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*events.lock().unwrap(), vec![1]);
+        assert_eq!(preview.samples(), 1);
+    };
+    finish(camera);
+    assert_eq!(preview.viewer_temporal_frame(), None);
+    assert!(preview.denoise_report().is_none());
+    let mut sequence = options.clone().begin_with_warmup(&control, 0).unwrap();
+    let mut previous = None;
+    for index in 0..3 {
+        loop {
+            camera.world_matrix[12] += 0.002;
+            finish(camera);
+            if preview.viewer_temporal_frame().is_some() {
+                break;
+            }
+            assert!(Instant::now() < deadline);
+        }
+        assert_ne!(preview.viewer_temporal_frame(), previous);
+        previous = preview.viewer_temporal_frame();
+        let report = preview.denoise_report().unwrap();
+        assert_eq!(report.backend, "oidn3-temporal");
+        assert!(report.milliseconds > 0.);
+        assert_eq!(
+            sequence.render_frame(ConvergeOptions::new(1)).unwrap(),
+            index
+        );
+        for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+            let actual = preview.read_pixels(kind).unwrap();
+            let reference = control.read_pixels(kind).unwrap();
+            assert_eq!(
+                [actual.width, actual.height],
+                [reference.width, reference.height]
+            );
+            assert!(actual.data == reference.data, "frame {index}, {kind:?}");
+        }
+    }
+    preview.set_viewer_oidn3_preview(options, 1).unwrap();
+    assert!(preview.viewer_temporal_frame().is_none());
+    #[cfg(feature = "viewer-support")]
+    {
+        let gpu = &engine.inner.gpu;
+        if let Some(mut capture) = crate::profiling::viewer::Capture::new(&gpu.device) {
+            capture.during(|| finish(camera));
+            let pending = capture.resolve(&gpu.device, &gpu.queue).unwrap();
+            crate::GpuDevice::wait(&gpu.device).unwrap();
+            let times = pending.read().unwrap().unwrap();
+            assert!(
+                times.trace > 0. && times.temporal > 0. && times.denoise > 0.,
+                "{times:?}"
+            );
+        } else {
+            finish(camera);
+        }
+    }
+    #[cfg(not(feature = "viewer-support"))]
+    finish(camera);
+    assert!(preview.viewer_temporal_frame().is_some());
+    preview
+        .set_custom_denoiser(None, DenoiseSchedule::EverySample)
+        .unwrap();
+    finish(camera);
+    assert!(preview.viewer_temporal_frame().is_none());
+}
