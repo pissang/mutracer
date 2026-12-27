@@ -1736,3 +1736,75 @@ fn sdk_oidn3_warmup_keeps_cached_previews_moving() {
     }
     assert!(preview.denoise_report().unwrap().error.is_none());
 }
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_resize_keeps_the_filtered_preview_until_reconstruction() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    let display = engine.display();
+    display.set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let settings = |width, height| RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(width, height)
+    };
+    let mut render_loop = RenderLoop::new(
+        &engine,
+        RenderLoopOptions {
+            preview: Some(LoopRender::Settings(settings(32, 24))),
+            select: Some(Box::new(|_| Selection::Preview)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preview = render_loop.preview().unwrap().clone();
+    preview
+        .set_oidn3_temporal(
+            Some(Oidn3TemporalOptions {
+                upscale: Oidn3Upscale::Display,
+                ..Default::default()
+            }),
+            DenoiseSchedule::EverySample,
+        )
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while preview.diagnostics().unwrap().denoised_samples == 0 {
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        assert_ne!(render_loop.tick().unwrap(), RenderLoopStatus::Error);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+
+    // No further camera edit is required to finish the new size.
+    for (w, h) in [(24, 18), (32, 24)] {
+        let previous = render_loop.presentations();
+        let image = read_texture(&engine.inner.gpu, &display.texture().unwrap());
+        preview.set_settings(settings(w, h)).unwrap();
+        camera.world_matrix[12] += 0.05;
+        engine.set_camera(Some(camera)).unwrap();
+        tick_until(&mut render_loop, |l, _| {
+            if l.presentations() == previous {
+                assert!(read_texture(&engine.inner.gpu, &display.texture().unwrap()) == image);
+                return false;
+            }
+            assert_eq!(preview.diagnostics().unwrap().denoised_samples, 1);
+            assert_eq!([preview.width(), preview.height()], [w, h]);
+            let shown = l.last_presented().unwrap();
+            assert_eq!([shown.width, shown.height], display.size());
+            true
+        });
+    }
+
+    // An unrelated scene must not wait on the previous scene's preview.
+    engine.set_scene(&crate::scene::tests::input()).unwrap();
+    preview.set_settings(settings(24, 18)).unwrap();
+    let previous = render_loop.presentations();
+    tick_until(&mut render_loop, |l, _| l.presentations() > previous);
+    assert_eq!([preview.width(), preview.height()], [24, 18]);
+    assert_eq!(preview.samples(), 1);
+    assert!(preview.denoise_report().is_none());
+}
