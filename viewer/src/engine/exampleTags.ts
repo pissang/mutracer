@@ -1,8 +1,8 @@
 /** Example types, in the order the Examples browser lists them. */
 export const EXAMPLE_KINDS = {
   test: 'Material tests',
-  scene: 'Scenes',
   product: 'Products',
+  scene: 'Scenes',
   vehicle: 'Vehicles & machines',
   character: 'Characters'
 } as const;

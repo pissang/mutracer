@@ -83,7 +83,7 @@
   {
     "id": "marble-works",
     "name": "Marble Works",
-    "kind": "vehicle",
+    "kind": "scene",
     "tags": ["Metal", "Animated"],
     "url": "marble-works/marble-works.mjs",
     "renderSettings": { "bloomIntensity": 0.055, "bloomThreshold": 1.4, "bloomRadius": 0.4 },
