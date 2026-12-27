@@ -40,7 +40,9 @@ export function aotKey(compiler, env) {
   if (!name?.startsWith('@scriptc/cli-')) return;
   const require = createRequire(manifest);
   const parts = [dist];
-  for (const kind of ['llvm', 'runtime']) {
+  // The Windows pin still ships both helpers inside dist.
+  const bundled = existsSync(join(dist, 'lib', 'llvm'));
+  for (const kind of bundled ? [] : ['llvm', 'runtime']) {
     const dependency = '@scriptc/' + kind + '-' + name.slice('@scriptc/cli-'.length);
     if (!dependencies?.[dependency]) return;
     parts.push(dirname(require.resolve(dependency + '/package.json')));

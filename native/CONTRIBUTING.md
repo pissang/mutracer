@@ -32,9 +32,10 @@ export MUTRACER_SCRIPTC="$(node native/toolchain/compiler.mjs)"
 export MUTRACER_NATIVE_OUTPUT=/absolute/evidence/directory
 ```
 
-- Use scriptc 0.6.0, Rust with locked dependencies and a C++20 compiler. Root
-  Web dependencies do not include the compiler. Install the platform package
-  and its LLVM and runtime dependencies with the command above.
+- Use Rust with locked dependencies and a C++20 compiler. Install scriptc
+  separately with the command above. The toolchain pins 0.6.0 for macOS and
+  Linux and 0.4.4 for Windows. Version 0.6.0 fails to localize the Windows
+  runtime's weak `scr_domex_new` reference (SC3004).
 - Keep `MUTRACER_NATIVE_OUTPUT` outside the checkout.
 - For direct Cargo builds, run `npm run fetch:tinybvh` to
   [prepare the headers](../src/tinybvh/CONTRIBUTING.md#preparing-headers) and
@@ -234,7 +235,7 @@ regressions.
 
 | Variable | Purpose |
 | --- | --- |
-| `MUTRACER_SCRIPTC` | scriptc 0.6.0 executable |
+| `MUTRACER_SCRIPTC` | scriptc executable matching the platform pin in [Setup](#setup) |
 | `MUTRACER_NATIVE_OUTPUT` | Output and evidence directory |
 | `MUTRACER_AOT_ARCHIVE` | Archive for direct Cargo builds |
 | `MUTRACER_NATIVE_SAMPLES` | Fixture sample count; byte comparisons across stages need the same count and seed |

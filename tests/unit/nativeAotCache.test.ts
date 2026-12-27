@@ -132,3 +132,16 @@ it('hashes the split compiler packages without the generated runtime verificatio
   writeFileSync(join(llvm, 'helper'), 'llvm');
   expect(key()).not.toBe(changed);
 });
+
+it('includes the bundled LLVM and runtime files in the legacy toolchain key', () => {
+  const dist = join(root, 'dist');
+  mkdirSync(join(dist, 'lib', 'llvm'), {recursive:true});
+  mkdirSync(join(dist, 'bin'));
+  writeFileSync(join(root, 'package.json'), JSON.stringify({name:'@scriptc/cli-test'}));
+  const compiler = join(dist, 'bin', 'scriptc');
+  writeFileSync(compiler, 'compiler');
+  const key = aotKey(compiler, {});
+  expect(key).toBeDefined();
+  writeFileSync(join(dist, 'lib', 'llvm', 'helper'), 'new');
+  expect(aotKey(compiler, {})).not.toBe(key);
+});

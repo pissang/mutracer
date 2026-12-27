@@ -80,7 +80,8 @@ executable or add that directory to `PATH`.
 ### Build from source
 
 Requirements: Node with the project's npm dependencies, stable Rust, a C++20
-compiler and scriptc 0.6.0 from `native/toolchain`. Windows also needs the
+compiler and the platform-specific scriptc version from `native/toolchain`
+(0.6.0 on macOS and Linux, 0.4.4 on Windows). Windows also needs the
 [MSVC toolchain setup](CONTRIBUTING.md#windows). Linux shared SDK builds also
 require patchelf.
 
