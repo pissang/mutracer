@@ -9,13 +9,18 @@ description: Author, review and render local MuTracer animations from Three.js s
   Pause playback, save the pose and restore the editor in `finally`.
   Use `/video/frames` for an existing encoder.
 - For live Three.js objects in Node 22+, call `validateVideo` and
-  `renderVideo` from the local `@meimu/mutracer-node` package.
+  `renderVideo` from `@meimu/mutracer-node`. For a still, call `renderImage`.
+  Check `npm ls @meimu/mutracer-node three` in the project. Install a published
+  version with `npm install @meimu/mutracer-node` and keep optional dependencies
+  enabled. Use Three.js 0.185.x and install ffmpeg on Linux for MP4.
 - For an editable clip, keep a trusted `.mjs` module with `output`,
   `setup({THREE, load})` and `frame({t, frame, scene, camera})`. Modules
   execute with Node permissions. Use the package's `examples/assembly.mjs`
   for a mechanical cut, `turntable.js` for a product, `indoor.js` for a room
   or `material-sweep.js` for changing finishes. Keep their relative imports.
-- For JSON, run `mutracer guide` and `mutracer schema`. Use `mutracer`
+- For JSON, use the native CLI. Run `mutracer guide` and `mutracer schema`.
+  For a project-local npm installation, prefix these commands with
+  `npx --no-install`. Use `mutracer`
   and a JSON file in the commands below. Use metres, degrees, seconds and
   linear RGB. Keep geometry and textures in external assets.
 
@@ -26,10 +31,10 @@ the requested size, frame rate and duration, and assign absolute poses at
 time `t`. Use `mixer.setTime(t)` for glTF. Mark hard cuts in
 `output.temporal.cuts` with zero-based indices.
 
-1. Run `mutracer-node validate shot.mjs --preset draft`. Check the frame
+1. Run `npx --no-install mutracer-node validate shot.mjs --preset draft`. Check the frame
    count, sample cost, model and warnings. Fix invalid inputs at the reported
-   locations. For framing, use `mutracer-node still shot.mjs --t 0 -o still.png`.
-2. Run `mutracer-node render shot.mjs --preset draft -o draft.mp4`. Review
+   locations. For framing, use `npx --no-install mutracer-node still shot.mjs --t 0 -o still.png`.
+2. Run `npx --no-install mutracer-node render shot.mjs --preset draft -o draft.mp4`. Review
    motion at normal speed, the first and last frames and both sides of cuts.
    Check bright reflections and abrupt color changes. If the user requested
    only a quick draft, deliver it with the editable shot.

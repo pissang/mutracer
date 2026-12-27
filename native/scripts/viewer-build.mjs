@@ -3,7 +3,6 @@ import {resolve} from 'node:path';
 import {executable,macosDeploymentTarget,viewerAppName,viewerDisplayName,viewerPlatform} from './platform.mjs';
 import {prepareViewerCore,viewerRoot as root} from './viewer-core-build.mjs';
 import {buildWebviewUI} from './webview-ui-build.mjs';
-import {prepareDxc} from './fetch-dxc.mjs';
 import {bundleWindowsRuntime} from './windows-redist.mjs';
 import {sdkVersion} from './sdk-cmake.mjs';
 const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.native-build/viewer'));
@@ -94,9 +93,6 @@ copyFileSync(resolve(root,'viewer/usd-brep/LICENSE.txt'),resolve(licenses,'viewe
 copyFileSync(resolve(root,'LICENSE'),resolve(licenses,'LICENSE'));
 if(process.platform==='win32') {
   bundleWindowsRuntime(bin,licenses);
-  const dxc=prepareDxc(),notices=resolve(licenses,'DXC');mkdirSync(notices,{recursive:true});
-  for(const name of ['dxcompiler.dll','dxil.dll'])copyFileSync(resolve(dxc,'bin/x64',name),resolve(bin,name));
-  for(const name of ['LICENSE-LLVM.txt','LICENSE-MS.txt','LICENSE-MIT.txt'])copyFileSync(resolve(dxc,name),resolve(notices,name));
 }
 if(mac)run('/usr/bin/codesign',['--force','--sign','-',app]);
 console.log(`Native app: ${app}`);

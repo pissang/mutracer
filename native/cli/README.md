@@ -69,8 +69,7 @@ and sample shots. Install the wheel with `python -m pip install PATH.whl` to get
 the `mutracer` executable and Python API.
 
 The `@meimu/mutracer-node` package provides the Node SDK and the `mutracer-node`
-command. Until it is published, [build the packages locally](../CONTRIBUTING.md#video-cli-packages)
-and [install both archives](../../docs/animation.md#node) for your platform.
+command. See [Node installation and examples](../../docs/animation.md#node).
 
 For editors with agent skills, use [the MuTracer video skill](skills/mutracer-video/SKILL.md)
 to follow the validate, still, preview and render workflow, and

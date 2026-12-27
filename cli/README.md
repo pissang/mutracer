@@ -1,22 +1,58 @@
 # MuTracer for Node
 
-Use Node 22+ with the matching native CLI. Pass Three.js objects to
-`validateVideo`, `renderVideo` or `renderImage` from `@meimu/mutracer-node`.
-See the [animation guide](../docs/animation.md) for installation, presets,
-progress and cancellation. CommonJS exposes these three async functions.
-For TypeScript install `@types/three` matching your Three.js version.
+Render Three.js scenes to PNG or MP4 on a local GPU. Use Node 22+ on
+macOS 14+ (Apple silicon), Linux x64 (glibc and Vulkan) or Windows x64.
+Linux MP4 export needs ffmpeg on PATH. Allow space for all temporary PNG frames.
+
+Install the published package with optional dependencies enabled. npm selects
+the native executable for the OS and architecture of your Node process.
+Use Three.js 0.185.x. For TypeScript add `@types/three@0.185`.
+
+```sh
+npm install @meimu/mutracer-node
+npx --no-install mutracer-node validate node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft
+npx --no-install mutracer-node still node_modules/@meimu/mutracer-node/examples/assembly.mjs --t 0 -o still.png
+npx --no-install mutracer-node render node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft -o draft.mp4
+```
+
+For live Three.js objects, use `validateVideo`, `renderVideo` or `renderImage`
+from ESM or CommonJS. See the [animation guide](../docs/animation.md) for
+a complete example, presets, progress and cancellation.
+
+## Render a GLB in Node
+
+Use the [MuTracer Render skill](skills/mutracer-render/SKILL.md) with an
+existing Three.js scene or a GLB from your modeling tool. To try the
+[example renderer](skills/mutracer-render/assets/render.mjs), copy it beside
+an untextured `model.glb` and run `node render.mjs still.png 32` or
+`node render.mjs draft.mp4 draft`. For textured models, use a shot module
+with `load.gltf`.
+
+## Model with Sculta and render in Node
+
+Install the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
+on PATH. From a project with the Node packages installed, run the commands
+below to make an editable camera model, a still and a four-second camera move.
+You can run the example without installing an agent skill.
+
+```sh
+node -e "require('node:fs').cpSync('node_modules/@meimu/mutracer-node/skills/mutracer-render/assets', 'studio', {recursive:true,force:false,errorOnExist:true})"
+cd studio
+sculta eval --strict --scene --out model.glb camera.sculta
+node render.mjs still.png 32
+node render.mjs draft.mp4 draft
+```
+
+Rebuild the GLB after geometry edits. Reuse it for lighting, material and
+camera changes. For a different subject or a higher-quality export, follow the
+[modeling and rendering guide](skills/mutracer-render/SKILL.md).
 
 ## Shot modules
 
 Run only trusted modules. They execute with your Node permissions.
-From a checkout, set `MUTRACER_BIN` to the native executable and run
-
-```sh
-npm --prefix cli run build
-node cli/dist/main.mjs validate cli/examples/assembly.mjs --preset draft
-node cli/dist/main.mjs render cli/examples/assembly.mjs --preset draft -o draft.mp4
-node cli/dist/main.mjs render cli/examples/assembly.mjs --preset balanced -o assembly.mp4
-```
+To edit the assembly example, copy the entire `examples` directory so
+relative imports still work. Use `--preset balanced` and a fresh output
+path for a higher-quality export.
 
 Events and run reports are JSON lines on stdout, as for the
 [native CLI](../native/cli/guide.md).

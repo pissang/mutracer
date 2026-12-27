@@ -158,14 +158,16 @@ The adapted files under `src/renderer/` include:
 - WGSL ports: `wgsl/chunks/{intersect,envMap,materialBuffer,materialSurfaceTextures,sampleShadowCatcher}.wgsl.ts`
   and `wgsl/rayTrace.compute.ts`.
 
-## Bundled dependencies (dist/ only)
+## Bundled dependencies
 
-The standalone `dist/mutracer.{es,umd}.js` builds and their chunks bundle these
-MIT-licensed dependencies. The `lib/` ESM modules keep npm dependency imports.
+The standalone browser builds and the Node SDK and CLI bundle MIT-licensed
+dependencies. The `lib/` ESM modules keep npm dependency imports.
 
 - [webgpu-utils](https://github.com/greggman/webgpu-utils): Copyright (c) 2022
   Gregg Tavares.
   [`LICENSES/WebGPUUtils-MIT.txt`](./LICENSES/WebGPUUtils-MIT.txt).
+- [@petamoriken/float16](https://github.com/petamoriken/float16) bundled in the Node SDK and CLI. Copyright (c) 2017-2025 Kenta Moriuchi.
+  [MIT license](LICENSES/Float16-MIT.txt).
 - [oidn-webgpu](https://github.com/pissang/oidn-webgpu): Copyright (c) 2024 pissang.
   [`LICENSES/OIDNWeb-MIT.txt`](./LICENSES/OIDNWeb-MIT.txt).
 

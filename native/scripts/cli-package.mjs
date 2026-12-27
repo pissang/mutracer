@@ -5,6 +5,7 @@ import {copyFileSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,writeFileSyn
 import {basename,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {archiveName,executable,nativeTar,nativeToolchainEnv,windows} from './platform.mjs';
+import {bundleWindowsRuntime} from './windows-redist.mjs';
 import {sdkVersion} from './sdk-cmake.mjs';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
@@ -42,7 +43,14 @@ run('cargo',['build',...release,'--bins'],{env});
 run('npm',['--prefix','cli','run','build'],{shell:windows});
 const binary=resolve(target,'release',executable('mutracer'));
 const staging=mkdtempSync(resolve(out,'cli-package-'));
-run(python,['native/cli/pack.py',binary,'-o',staging]);
+const packArgs=['native/cli/pack.py',binary,'-o',staging];
+if(windows) {
+  const runtime=resolve(staging,'runtime');
+  mkdirSync(resolve(runtime,'bin'),{recursive:true});
+  bundleWindowsRuntime(resolve(runtime,'bin'),resolve(runtime,'licenses'),env);
+  packArgs.push('--windows-runtime',runtime);
+}
+run(python,packArgs);
 
 // Keep unpublished candidates out of the release directory.
 const candidates=resolve(out,'npm-candidates');

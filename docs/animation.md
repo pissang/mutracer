@@ -1,16 +1,26 @@
 # Export a Three.js animation
 
-These experimental APIs require matching local builds. For a browser editor,
-use the WebGPU package. For a script running on a local GPU, use Node 22+
-and the native package for your OS and CPU.
+For a browser editor, use the [WebGPU package](#web-editor). For a local
+script, use the experimental Node SDK with a GPU.
 
 ## Node
 
-Install the two local archives together. This example targets Apple silicon.
+Use Node 22+ on macOS 14+ arm64, Linux x64 with glibc and Vulkan, or
+Windows x64. Install the published package with optional dependencies
+enabled so npm can select the matching native executable.
 
 ```sh
-npm install ./meimu-mutracer-node-0.1.0.tgz ./meimu-mutracer-node-darwin-arm64-0.1.0.tgz three@0.185
+npm install @meimu/mutracer-node
 ```
+
+Use Three.js 0.185.x. For a version unavailable on npm, install the
+[local build](../native/CONTRIBUTING.md#video-cli-packages) and its matching
+platform archive together. To use a separate executable of the same version,
+set `MUTRACER_BIN` to its path.
+
+For an existing GLB, see [Render a GLB in Node](../cli/README.md#render-a-glb-in-node).
+The [MuTracer Render skill](../cli/skills/mutracer-render/SKILL.md) also
+includes an optional Sculta camera example.
 
 Save this as `render.mjs` and run `node render.mjs` in a writable directory.
 

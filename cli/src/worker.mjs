@@ -1,3 +1,4 @@
+import {resolveNativePackage} from './native-package.mjs';
 import {RenderError} from './errors.mjs';
 import {createInterface} from 'node:readline';
 import {spawn} from 'node:child_process';
@@ -7,7 +8,7 @@ import {dirname, join} from 'node:path';
 import {rawDescriptorUpdate, joinDescriptorParts} from '../../native/src/descriptor-transport.ts';
 
 const require = createRequire(import.meta.url);
-const nativePackage = `${require('../package.json').name}-${process.platform}-${process.arch}`;
+const manifest = require('../package.json');
 const maxHeader = 1024 ** 2;
 const maxPayload = 512 * 1024 ** 2;
 const payloadLength = parts => parts.reduce((total, part) => total + part.byteLength, 0);
@@ -64,12 +65,25 @@ class Reader {
 export function binary() {
   if (process.env.MUTRACER_BIN) return process.env.MUTRACER_BIN;
   const name = process.platform === 'win32' ? 'mutracer.exe' : 'mutracer';
+  // Unpacked source builds and the CLI container can use a binary on PATH.
+  if (!manifest.optionalDependencies) return name;
   try {
-    return join(dirname(require.resolve(nativePackage + '/package.json')), 'bin', name);
+    const directory = resolveNativePackage(manifest, process.platform, process.arch,
+      process.platform === 'linux' && process.report.getReport().header.glibcVersionRuntime,
+      packageName => {
+        const path = require.resolve(packageName + '/package.json');
+        return {directory:dirname(path), version:require(path).version};
+      });
+    return join(directory, 'bin', name);
   } catch (error) {
-    if (error.code !== 'MODULE_NOT_FOUND') throw error;
-    return name;
+    throw new NativeError(error.message, 3);
   }
+}
+
+function spawnNative(args, stdio) {
+  const env = process.platform === 'win32' && !process.env.WGPU_DX12_COMPILER
+    ? {...process.env, WGPU_DX12_COMPILER:'dxc'} : process.env;
+  return spawn(binary(), args, {stdio, env});
 }
 
 export class Worker {
@@ -100,14 +114,14 @@ export class Worker {
   constructor({signal, quiet = false} = {}) {
     signal?.throwIfAborted();
     this.quiet = quiet;
-    this.child = spawn(binary(), ['serve', '--stdio'], {stdio: ['pipe', 'pipe', quiet ? 'ignore' : 'inherit']});
+    this.child = spawnNative(['serve', '--stdio'], ['pipe', 'pipe', quiet ? 'ignore' : 'inherit']);
     const abort = () => this.child.kill('SIGKILL');
     signal?.addEventListener('abort', abort, {once:true});
     this.child.once('close', () => signal?.removeEventListener('abort',abort));
     this.reader = new Reader(this.child.stdout);
     this.status = new Promise(resolve => {
       this.child.once('error', error => {
-        this.failure = new NativeError(`Could not start native executable: ${error.message}. Run npm install ${nativePackage} or set MUTRACER_BIN.`, 3);
+        this.failure = new NativeError(`Could not start native executable: ${error.message}. Check MUTRACER_BIN and executable permissions.`, 3);
         resolve();
       });
       this.child.once('close', resolve);
@@ -297,7 +311,7 @@ export class Worker {
 
 export async function nativeCommand(args, {signal,quiet = false,expectedFrames} = {}) {
   signal?.throwIfAborted();
-  const child = spawn(binary(), args, {stdio: ['ignore', quiet ? 'pipe' : 'inherit', quiet ? 'pipe' : 'inherit']});
+  const child = spawnNative(args, ['ignore', quiet ? 'pipe' : 'inherit', quiet ? 'pipe' : 'inherit']);
   let diagnostic = '';
   let encoded;
   if (quiet) {

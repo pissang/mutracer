@@ -52,7 +52,7 @@ lights and export; the [Three.js guide](./docs/threejs.md) covers loading glTF.
 For animation, [export from a Web editor](./docs/animation.md#web-editor),
 [render Three.js objects in Node](./docs/animation.md#node) or
 [run a shot from the command line](./docs/animation.md#command-line).
-These video presets and SDK helpers require local builds.
+The Web video helpers require a local build.
 
 ## Platforms
 
@@ -70,7 +70,7 @@ applications.
 | Runtime | Platforms | Get it |
 | --- | --- | --- |
 | Browser library | WebGPU | `npm install @meimu/mutracer` |
-| [Node SDK and CLI](./docs/animation.md#node) | Node 22+ on macOS arm64, Linux x64 or Windows x64 | Local build of `@meimu/mutracer-node` and its platform package |
+| [Node SDK and CLI](./docs/animation.md#node) | Node 22+ on macOS 14+ arm64, Linux x64 (glibc) or Windows x64 | [Install the Node package](./docs/animation.md#node) |
 | [Native viewer](./native/webview-viewer/README.md) | macOS arm64 (Metal), Linux x64 (Vulkan), Windows x64 (DirectX 12) | [Native releases](https://github.com/pissang/mutracer/releases) |
 | [Video CLI](./native/cli/README.md) | macOS, Linux, Windows, [GPU container](./native/cli/README.md#run-in-a-linux-gpu-container) | Native releases, `ghcr.io/pissang/mutracer-cli` |
 | [Native SDK](./native/README.md) (Rust, C) | Metal, Vulkan, DirectX 12 | Native releases |

@@ -9,7 +9,6 @@ import {fileURLToPath} from 'node:url';
 import {archiveName, cCompiler, executable, macosDeploymentTarget, nativeTar, nativeToolchainEnv, sdkBuildFlags, spawnNative, viewerPlatform, windows} from './platform.mjs';
 import {checkSdkExports, sdkLinkArguments, sdkExports} from './sdk-symbols.mjs';
 import {bundleWindowsRuntime} from './windows-redist.mjs';
-import {prepareDxc} from './fetch-dxc.mjs';
 import {finalizeHostLibrary} from './finalize-host-library.mjs';
 import {sdkCmakeConfig, sdkVersion, sdkVersionHeader} from './sdk-cmake.mjs';
 import {checkArchiveEntries} from './sdk-archive.mjs';
@@ -125,10 +124,6 @@ for (const component of ['', 'native']) {
 copyFileSync(resolve(root, 'LICENSE'), resolve(stage, 'LICENSE'));
 if (windows) {
   bundleWindowsRuntime(lib, licenses, env);
-  const dxc = prepareDxc(), notices = resolve(licenses, 'DXC');
-  mkdirSync(notices, {recursive: true});
-  for (const file of ['dxcompiler.dll', 'dxil.dll']) copyFileSync(resolve(dxc, 'bin/x64', file), resolve(lib, file));
-  for (const file of ['LICENSE-LLVM.txt', 'LICENSE-MS.txt', 'LICENSE-MIT.txt']) copyFileSync(resolve(dxc, file), resolve(notices, file));
 }
 
 // The consumer has a relocation for every declared API, including platform

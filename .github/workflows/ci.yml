@@ -76,6 +76,9 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             native/toolchain/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ runner.os == 'Windows' && 'stable-x86_64-pc-windows-msvc' || 'stable' }}
@@ -163,6 +166,27 @@ jobs:
           set -o pipefail
           mkdir -p "$MUTRACER_NATIVE_OUTPUT"
           npm run native:apps:build 2>&1 | tee "$MUTRACER_NATIVE_OUTPUT/build.log"
+      - name: Verify npm installation and select candidates
+        env:
+          CANDIDATES: ${{ runner.temp }}/mutracer-native/viewer/npm-candidates
+          SELECTED: ${{ runner.temp }}/node-candidates
+        run: |
+          python -B tests/scripts/check-node-packages.py "$CANDIDATES"
+          mkdir -p "$SELECTED"
+          target=$(node -p "process.platform+'-'+process.arch")
+          version=$(node -p "require('./cli/package.json').version")
+          cp "$CANDIDATES/meimu-mutracer-node-$target-$version.tgz" "$SELECTED/"
+          # Publish one JS wrapper for the entire matrix.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp "$CANDIDATES/meimu-mutracer-node-$version.tgz" "$SELECTED/"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-candidates-${{ matrix.platform }}
+          path: ${{ runner.temp }}/node-candidates/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
       - name: Package and verify relocated app and assets
         env:
           MUTRACER_NATIVE_OUTPUT: ${{ runner.temp }}/mutracer-native/viewer
@@ -195,6 +219,31 @@ jobs:
           path: ${{ runner.temp }}/mutracer-native/sdk-symbols/*
           if-no-files-found: error
           retention-days: 14
+
+  node-packages:
+    needs: native
+    if: ${{ github.event_name == 'push' || inputs.native_platform == 'release' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-candidates-*
+          merge-multiple: true
+          path: node-candidates
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B tests/scripts/check-node-packages.py node-candidates --all
 
   native-release:
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/native-v') }}

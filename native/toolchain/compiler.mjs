@@ -1,4 +1,4 @@
-import {readFileSync} from 'node:fs';
+import {chmodSync, readFileSync, statSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {createRequire} from 'node:module';
 import {dirname,resolve} from 'node:path';
@@ -10,9 +10,27 @@ if(!target)throw Error(`Unsupported native compiler platform: ${process.platform
 const pkg=`@scriptc/cli-${target}`;
 // 0.6.0 rejects the Windows runtime's weak scr_domex_new reference during
 // COFF localization (SC3004). Keep isolation from OIDN on every platform.
-export const scriptcVersion=JSON.parse(readFileSync(new URL('./package.json',import.meta.url),'utf8')).optionalDependencies[pkg];
+const pins=JSON.parse(readFileSync(new URL('./package.json',import.meta.url),'utf8')).optionalDependencies;
+export const scriptcVersion=pins[pkg];
+if(!scriptcVersion || Object.values(pins).some(version=>version!==scriptcVersion)) {
+  throw Error('Pin the same scriptc version on every native platform.');
+}
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const manifest=require.resolve(`${pkg}/package.json`);
-  const suffix=process.platform==='win32'?'.exe':'';
-  process.stdout.write(resolve(dirname(manifest),`dist/bin/scriptc${suffix}`));
+  const installed=JSON.parse(readFileSync(manifest,'utf8')).version;
+  if(installed!==scriptcVersion) {
+    throw Error(`Found scriptc ${installed}, expected ${scriptcVersion}. Run npm ci --prefix native/toolchain --include=optional.`);
+  }
+  const dist=resolve(dirname(manifest),'dist');
+  const binary=resolve(dist,process.platform==='win32'?'bin/scriptc.exe':'bin/scriptc');
+  // The 0.4.4 platform tarballs store these programs as data. Restore only
+  // missing execute bits, in the toolchain install, before handing off the path.
+  if(process.platform!=='win32') {
+    for(const file of [binary,resolve(dist,'lib/typescript/lib/tsc'),resolve(dist,'lib/tsc-ts/lib/tsc-ts'),
+      resolve(dist,'lib/llvm/bin/scriptc-llvm-codegen'),resolve(dist,'lib/scriptc-comptime')]) {
+      const {mode}=statSync(file);
+      if((mode&0o111)!==0o111)chmodSync(file,mode|0o111);
+    }
+  }
+  process.stdout.write(binary);
 }

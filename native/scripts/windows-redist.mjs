@@ -2,7 +2,12 @@
 // https://learn.microsoft.com/cpp/windows/redistributing-visual-cpp-files
 import {copyFileSync,existsSync,mkdirSync,readdirSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
+import {prepareDxc} from './fetch-dxc.mjs';
 export function bundleWindowsRuntime(bin,licenses,environment=process.env) {
+  const dxc=prepareDxc(),dxcNotices=resolve(licenses,'DXC');
+  mkdirSync(dxcNotices,{recursive:true});
+  for(const file of ['dxcompiler.dll','dxil.dll'])copyFileSync(resolve(dxc,'bin/x64',file),resolve(bin,file));
+  for(const file of ['LICENSE-LLVM.txt','LICENSE-MS.txt','LICENSE-MIT.txt'])copyFileSync(resolve(dxc,file),resolve(dxcNotices,file));
   const redist=environment.VCToolsRedistDir;
   if(!redist)throw Error('Build from an x64 MSVC Developer environment with VCToolsRedistDir');
   const x64=resolve(redist,'x64');

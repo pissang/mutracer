@@ -153,14 +153,14 @@ test('native JSON resolves shot overrides and clears stale filter fields on pres
   await assert.rejects(validate('--preset','high','--upscale','2'),/upscale/);
 });
 
-test('missing native installation gives a platform-specific repair',async t=>{
+test('invalid native override identifies MUTRACER_BIN',async t=>{
   const saved = process.env.MUTRACER_BIN;
   t.after(()=>{
     if (saved === undefined) delete process.env.MUTRACER_BIN;
     else process.env.MUTRACER_BIN = saved;
   });
   process.env.MUTRACER_BIN = join(await directory(t),'absent');
-  await assert.rejects(validateVideo(await shot()),new RegExp('npm install @meimu/mutracer-node-'+process.platform+'-'+process.arch));
+  await assert.rejects(validateVideo(await shot()),/MUTRACER_BIN/);
 });
 
 test('native preflight includes history and MP4 ranges at the effective rate',{skip:!native},async t=>{

@@ -33,9 +33,9 @@ export MUTRACER_NATIVE_OUTPUT=/absolute/evidence/directory
 ```
 
 - Use Rust with locked dependencies and a C++20 compiler. Install scriptc
-  separately with the command above. The toolchain pins 0.6.0 for macOS and
-  Linux and 0.4.4 for Windows. Version 0.6.0 fails to localize the Windows
-  runtime's weak `scr_domex_new` reference (SC3004).
+  0.4.4 on every platform with the toolchain command above. Rerun it after
+  switching compiler versions. The resolver restores executable permissions
+  on macOS and Linux.
 - Keep `MUTRACER_NATIVE_OUTPUT` outside the checkout.
 - For direct Cargo builds, run `npm run fetch:tinybvh` to
   [prepare the headers](../src/tinybvh/CONTRIBUTING.md#preparing-headers) and
@@ -235,7 +235,7 @@ regressions.
 
 | Variable | Purpose |
 | --- | --- |
-| `MUTRACER_SCRIPTC` | scriptc executable matching the platform pin in [Setup](#setup) |
+| `MUTRACER_SCRIPTC` | scriptc executable matching the version in [Setup](#setup) |
 | `MUTRACER_NATIVE_OUTPUT` | Output and evidence directory |
 | `MUTRACER_AOT_ARCHIVE` | Archive for direct Cargo builds |
 | `MUTRACER_NATIVE_SAMPLES` | Fixture sample count; byte comparisons across stages need the same count and seed |
@@ -377,9 +377,51 @@ target directory.
 - `MUTRACER_NATIVE_OUTPUT/npm-candidates/` receives the tarballs for
   `@meimu/mutracer-node` and the matching `@meimu/mutracer-node-<os>-<arch>`.
 
-Build and smoke-test macOS arm64, Linux x64 and Windows x64 on their own hosts.
-With `MUTRACER_BIN` unset, test the extracted CLI, the installed wheel and
-[both npm packages together](../docs/animation.md#node).
+Test the extracted CLI and installed wheel on each target. For local development
+with unpublished archives, install both tarballs in one command, for example
+`npm install ./meimu-mutracer-node-0.1.0.tgz ./meimu-mutracer-node-darwin-arm64-0.1.0.tgz three@0.185`.
+Use the version and platform from the build.
+
+### Node release checks
+
+1. Run the native release GPU gate and the full Node suite on a GPU host.
+   For the suite, set `MUTRACER_BIN` to the matching executable and run
+   `npm --prefix cli test`. Check the skipped count. For a single build, run
+   `python3 -B tests/scripts/check-node-packages.py "$MUTRACER_NATIVE_OUTPUT/npm-candidates" --gpu`.
+   The checker clears binary and weight overrides and uses a temporary registry.
+   It installs only the wrapper in an empty project, checks the lockfile,
+   reinstalls with `npm ci`, tests CLI, ESM, CommonJS and NodeNext types,
+   and simulates a missing native package. With one build, only foreign
+   platform metadata is simulated. The GPU option runs the installed guide's
+   PNG and MP4 example and verifies the media headers and frame count.
+2. Run the CI workflow with all native targets for the same commit. Download
+   the three `node-candidates-*` artifacts into one empty directory. Linux
+   supplies the only wrapper. Require all `node-packages` jobs to pass.
+   On clean GPU hosts for macOS arm64, Linux x64 and Windows x64, run
+   `python3 -B tests/scripts/check-node-packages.py DIR --all --gpu`
+   with those four tarballs. Use Python 3.11+, Node 22+ and root `npm ci`.
+   Check actual traversal, play the MP4, review warnings and retain the logs
+   and candidate hashes. Check the Linux binary's glibc requirements with
+   `readelf --version-info`, run `ldd` and test Vulkan and ffmpeg. On Windows
+   test D3D12 without developer tools or DXC on PATH. Verify macOS deployment
+   target and signing on the distributed executable.
+3. Before any upload, verify the intended registry, `npm whoami`, permission
+   to create public packages under `@meimu`, publishing authentication and
+   version availability for all four names. Review bundled notices. Use
+   `npm publish --dry-run --access public PATH.tgz` for each exact candidate.
+   Dry runs alone do not verify registry permissions or the private flag.
+4. Only after release approval, publish the three platform tarballs first
+   with public access. Run
+   `python3 -B tests/scripts/check-node-packages.py DIR --published platforms`
+   to compare their public registry integrity with the reviewed files. Stop
+   on any mismatch. Publishing the wrapper early can leave consumers with
+   an incomplete lockfile even when installation succeeds.
+5. Publish the single reviewed wrapper tarball with public access. On each
+   target run `python3 -B tests/scripts/check-node-packages.py DIR --published all --gpu`
+   to check all four hashes and repeat the consumer run from public npm.
+   If a consumer installed before the native package was available, refresh
+   its lockfile with `npm install --include=optional` before retrying `npm ci`.
+   CI and the checker never publish packages.
 
 ## Architecture
 

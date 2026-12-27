@@ -40,7 +40,7 @@ export function aotKey(compiler, env) {
   if (!name?.startsWith('@scriptc/cli-')) return;
   const require = createRequire(manifest);
   const parts = [dist];
-  // The Windows pin still ships both helpers inside dist.
+  // The pinned compiler ships both helpers inside dist.
   const bundled = existsSync(join(dist, 'lib', 'llvm'));
   for (const kind of bundled ? [] : ['llvm', 'runtime']) {
     const dependency = '@scriptc/' + kind + '-' + name.slice('@scriptc/cli-'.length);

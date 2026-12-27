@@ -5,6 +5,20 @@ Shared renderer attributions are in the [repository notices](../THIRD_PARTY_NOTI
 The viewer interface has [separate notices](../viewer/THIRD_PARTY_NOTICES.md).
 Native-specific license texts are in [LICENSES/](./LICENSES).
 
+## CLI runtime and Rust dependencies
+
+CLI distributions include the selected scriptc runtime pack's license files
+under `scriptc-licenses/`. Cargo packages that publish only an SPDX declaration
+may keep their license texts at the project root.
+
+- The [objc2 workspace](https://github.com/madsmtm/objc2/blob/4fc083f1c6d6784577e38b0ee8dbd344481e2fd2/LICENSE.txt)
+  and Steven Sheldon's [dispatch](https://github.com/SSheldon/rust-dispatch/tree/82d6c7a5b75dc0c71c3f46f87bb6c16a476f7748)
+  use the [MIT license](./LICENSES/objc2-MIT.txt). See also the
+  [objc2 licensing notice](./LICENSES/objc2-NOTICE.md) from
+  [upstream](https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md).
+- [pulp-wasm-simd-flag](https://github.com/sarah-quinones/pulp/blob/5eb07fd7b68edf0a5e19f71737d315f72a510295/LICENSE)
+  uses the [MIT license](./LICENSES/pulp-MIT.txt).
+
 ## Windows toolchain runtime
 
 Windows native builds use the Microsoft UCRT and MSVC C++ runtime. MuTracer's
