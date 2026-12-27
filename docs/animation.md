@@ -140,8 +140,9 @@ for comparisons. Web video and Node default to six bounces. Use
 
 Frame `i` samples `t = i / fps` for `ceil(duration * fps)` frames. Set an
 absolute pose every time, including on repeat visits during validation or
-retry. Bake stateful simulations first. The caller owns the scene and camera
-and must restore any edits made by the callback. Mark cuts with
+retry. For stateful simulations, seek to the requested time or replay baked
+poses. The caller owns the scene and camera and must restore any edits
+made by the callback. Mark cuts with
 `temporal: {cuts: [24, {time: 2}]}` for a shot longer than two seconds.
 A reset can reduce ghosting and temporarily increase noise.
 

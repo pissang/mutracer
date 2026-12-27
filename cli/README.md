@@ -47,6 +47,27 @@ Rebuild the GLB after geometry edits. Reuse it for lighting, material and
 camera changes. For a different subject or a higher-quality export, follow the
 [modeling and rendering guide](skills/mutracer-render/SKILL.md).
 
+## Simulate motion
+
+Copy the [assets folder](skills/mutracer-render/assets) as above. No Skill
+installation is required. For Rapier shots only, run the following from the
+copy. The domino example needs no model.
+
+```sh
+npm install --save-exact @dimforge/rapier3d-compat@0.21.0
+node render.mjs --simulation rigid domino.png 8 0.5
+node render.mjs --simulation rigid domino.mp4 draft
+```
+
+Rapier advances as frames are requested. Add `--bake` to keep all poses
+in memory for frequent backward seeks within one run.
+
+With the Sculta camera exported as `model.glb`, use
+`node render.mjs --simulation drop drop.mp4 draft`. The
+[simulation guide](skills/mutracer-render/references/simulation.md) covers
+Three.js parts, cloth and soft contact, water and smoke. The simple cloth
+preview runs without Rapier. NeDO and the gas preview require Chrome with WebGPU.
+
 ## Shot modules
 
 Run only trusted modules. They execute with your Node permissions.
