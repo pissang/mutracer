@@ -68,6 +68,19 @@
     "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/midnight-express"
   },
   {
+    "id": "moonlit-grove",
+    "name": "Moonlit Grove · 月夜菌林",
+    "kind": "scene",
+    "tags": ["Subsurface", "Fog", "Emissive", "Controls", "Dense geometry"],
+    "url": "moonlit-grove/moonlit-grove.mjs",
+    "format": "sketch",
+    "webOnly": true,
+    "thumbnail": "moonlit-grove/thumbnail.webp",
+    "license": "Original sketch",
+    "credit": "Moonlit Grove",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/moonlit-grove"
+  },
+  {
     "id": "marble-works",
     "name": "Marble Works",
     "kind": "vehicle",
