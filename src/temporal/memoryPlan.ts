@@ -36,7 +36,7 @@ export interface TemporalMemoryLimits {
 export interface TemporalMemoryOptions extends NormalizedTemporalOptions {
   // TemporalSequence releases its borrowed result before advancing, unlike
   // the internal push/drain queue. Cuts do not restart the input counter.
-  readonly _sequence?: {frameCount?: number; compact: KeyLayout};
+  /** @internal */ readonly _sequence?: {frameCount?: number; compact: KeyLayout};
   /** @internal */ readonly _meshCount?: number;
 }
 

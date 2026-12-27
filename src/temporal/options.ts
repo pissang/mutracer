@@ -187,7 +187,7 @@ export function normalizeTemporalOptions(options: BuiltinTemporalDenoiserOptions
     strength, historyInvalidation, memoryBudget: options.memoryBudget}, reflectionMotion, windows);
 }
 
-/** Resolve both windows together on every attachment, including after a scene
+/** @internal Resolve both windows together on every attachment, including after a scene
  * change. Only explicit research windows may bypass reflection tracking. */
 export function resolveReflectionMotion(options: NormalizedTemporalOptions, reflectionMotion: boolean,
   windows?: TemporalWindowOverrides): NormalizedTemporalOptions {
