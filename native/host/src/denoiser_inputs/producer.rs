@@ -2,7 +2,7 @@
 //! records remain unverified.
 use super::*;
 use crate::api::RenderWindow;
-use crate::sampling_batch::dispatch::{Grid, Trace};
+use crate::sampling_batch::dispatch::{Grid, Sweep, Trace};
 use crate::{CachedPipeline, GpuScene, Result, compile_pipeline, layout, storage_layout};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -63,6 +63,22 @@ impl FrameBindings<'_> {
                 contents: data,
                 usage: wgpu::BufferUsages::UNIFORM,
             })
+    }
+    fn tile_group(
+        &self,
+        y: u32,
+        trace: &[u8],
+        camera: &wgpu::Buffer,
+        light: &wgpu::Buffer,
+        uniforms: &mut Vec<wgpu::Buffer>,
+    ) -> wgpu::BindGroup {
+        let mut words = trace.to_vec();
+        let at = layout::ray_uniform::SCALE_OFFSET + 12;
+        words[at..at + 4].copy_from_slice(&(y as f32).to_le_bytes());
+        let parameters = self.uniform("Frame immutable tile parameters", &words);
+        let group = self.bind(layout::group::FRAME, &[camera, &parameters, light]);
+        uniforms.push(parameters);
+        group
     }
     fn bind(&self, group: usize, buffers: &[&wgpu::Buffer]) -> wgpu::BindGroup {
         self.bind_with_color(group, buffers, None)
@@ -429,38 +445,45 @@ impl FrameProducer {
             vec![0; 52]
         };
         let bounded = viewport && gpu.info.backend == wgpu::Backend::Metal;
-        let mut tiles = Vec::new();
         let mut tile_uniforms = Vec::new();
-        for (y, grid) in Grid::strips(size, layout::continuation::EDGE as u32, bounded) {
-            let group = if y == 0 {
-                frame_group.clone()
-            } else {
-                let mut words = trace_bytes.clone();
-                let at = u::SCALE_OFFSET + 12;
-                words[at..at + 4].copy_from_slice(&(y as f32).to_le_bytes());
-                let parameters = bindings.uniform("Frame immutable tile parameters", &words);
-                let group = bindings.bind(
-                    layout::group::FRAME,
-                    &[
+        // Both grids address the same raster. Share immutable uniforms whenever
+        // their starting rows coincide, including the full-frame fast path.
+        let mut groups = std::collections::HashMap::new();
+        let mut group_for_row = |y| {
+            if y == 0 {
+                return frame_group.clone();
+            }
+            groups
+                .entry(y)
+                .or_insert_with(|| {
+                    bindings.tile_group(
+                        y,
+                        &trace_bytes,
                         &camera,
-                        &parameters,
                         &scene.buffers[&layout::resource::LIGHT_UNIFORM],
-                    ],
-                );
-                tile_uniforms.push(parameters);
-                group
-            };
-            tiles.push((group, grid));
-        }
+                        &mut tile_uniforms,
+                    )
+                })
+                .clone()
+        };
+        let mut tiles = |sweep: Sweep| {
+            sweep
+                .strips(size, layout::continuation::EDGE as u32, bounded)
+                .map(|(y, grid)| (group_for_row(y), grid))
+                .collect::<Vec<_>>()
+        };
 
+        let beauty_tiles = paired.is_none().then(|| tiles(Sweep::Beauty));
+        let guide_tiles = viewport.then(|| tiles(Sweep::Guides));
+        // independent_sums expects the two uniforms before the trace outputs.
+        resources.producer_buffers.extend([camera, trace]);
         let mut commands = Vec::new();
         let mut resolve = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("MuTracer temporal guide resolve"),
             });
-        resources.producer_buffers.extend([camera, trace]);
-        if paired.is_none() {
+        if let Some(tiles) = beauty_tiles {
             self.encode_independent(
                 scene,
                 &mut resources,
@@ -484,7 +507,7 @@ impl FrameProducer {
                 resolve,
                 &mut commands,
                 [&scene.groups[0], &scene.groups[1]],
-                &tiles,
+                guide_tiles.as_deref().unwrap(),
                 guides,
                 scene.beauty.as_ref(),
                 flat_background,

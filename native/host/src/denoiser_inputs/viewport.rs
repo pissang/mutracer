@@ -111,8 +111,8 @@ impl Capture {
             bytemuck::cast_slice(&scene_words),
             wgpu::BufferUsages::STORAGE,
         );
-        // Bound ray-query AOV passes on Metal with the same raster tiles used
-        // for beauty sampling so no single command buffer spans a large frame.
+        // Keep center and material passes on the same guide grid. Beauty uses
+        // its own grid and completes before these passes consume the sums.
         let tiled = tiles.len() > 1;
         if tiled {
             commands.push(resolve.finish());
