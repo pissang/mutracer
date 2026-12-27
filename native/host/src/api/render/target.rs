@@ -1,5 +1,31 @@
 use super::*;
 
+/// Sets the target of every render that is not converging on the published scene.
+pub(super) fn refresh_targets(state: &mut State, events: &mut Vec<EngineEvent>) {
+    // A previous scene's worker can still fill the device cache. It must
+    // neither hold up a new target nor publish an obsolete error.
+    for render in state.renders.values_mut() {
+        render.pending_pipeline = None;
+    }
+    let ids: Vec<u64> = state.renders.keys().copied().collect();
+    for id in ids {
+        if state.renders[&id].busy
+            || state.renders[&id]
+                .sequence
+                .as_ref()
+                .is_some_and(sequence::Inputs::direct)
+        {
+            continue;
+        }
+        if let Some(key) = desired(state, &state.renders[&id]) {
+            if let Err(e) = target_step(state, id, &key, Commit::Poll, events) {
+                state.renders.get_mut(&id).unwrap().error = true;
+                events.push(EngineEvent::Error { message: e.message });
+            }
+        }
+    }
+}
+
 /// Links the render's L0 context to the published shared scene with `key`.
 pub(super) fn target_step(
     state: &mut State,
@@ -20,6 +46,7 @@ pub(super) fn target_step(
     };
     let render = state.renders.get_mut(&id).unwrap();
     if render.published.as_ref() == Some(key) {
+        render.pending_pipeline = None;
         if mode != Commit::Restart {
             return Ok(Step::Published);
         }
@@ -39,6 +66,17 @@ pub(super) fn target_step(
         return Ok(Step::Failed);
     }
     render.error = false;
+    // First publication, a scene switch and settings edits can all require a
+    // specialized pipeline. Never compile one inline in update or refine.
+    let poll = mode == Commit::Poll;
+    if poll
+        && render
+            .pending_pipeline
+            .as_ref()
+            .is_some_and(|p| p.running())
+    {
+        return Ok(Step::Waiting);
+    }
     // Retain completed samples until publication succeeds. A rejected target
     // leaves the old accumulation (including a finished cancelled batch) valid.
     let retained_events = cancel_batch(render)?;
@@ -52,6 +90,7 @@ pub(super) fn target_step(
         &camera,
         key.capture_reflections,
         context::TargetOptions {
+            pending_pipeline: poll.then_some(&mut render.pending_pipeline),
             sample_tiles: key
                 .sample_tiles
                 .as_ref()
@@ -74,6 +113,7 @@ pub(super) fn target_step(
     }
     match result {
         Ok(()) => {
+            render.pending_pipeline = None;
             let full = render.generation != generation
                 || render.published.as_ref().is_none_or(|k| k.size != key.size);
             render.generation = generation;
@@ -83,6 +123,7 @@ pub(super) fn target_step(
         }
         Err(e) if e.status == Status::Busy => Ok(Step::Waiting),
         Err(e) => {
+            render.pending_pipeline = None;
             render.failed = Some((key.clone(), e.message.clone()));
             render.error = true;
             events.push(EngineEvent::Error { message: e.message });

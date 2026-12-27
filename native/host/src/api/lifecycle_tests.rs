@@ -1,5 +1,5 @@
 use super::*;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub(super) fn fixture() -> (Engine, Arc<Render>) {
@@ -107,9 +107,7 @@ fn execution_failure_is_reported_and_a_new_render_recovers() {
 fn backlog_compile_status_is_observable_on_actual_miss() {
     let _lock = crate::abi_test_lock();
     let (engine, render) = fixture();
-    let (entered, receive) = mpsc::channel();
-    let (resume, resumed) = mpsc::channel();
-    *engine.inner.gpu.compilation.hold.lock().unwrap() = Some((entered, resumed));
+    let (receive, resume) = engine.inner.gpu.compilation.pause_next();
     engine.set_scene(&crate::scene::tests::input()).unwrap();
     engine.update().unwrap();
     receive.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -216,4 +214,97 @@ fn material_texture_diagnostics_report_enabled_device_and_committed_scene() {
     engine.clear_scene().unwrap();
     engine.update().unwrap();
     assert_eq!(engine.diagnostics().material_textures_bindless, None);
+}
+
+#[test]
+#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
+fn camera_pipeline_miss_keeps_the_latest_camera() {
+    let _lock = crate::abi_test_lock();
+    let (engine, render) = fixture();
+    engine.set_scene(&super::tests::lit_scene()).unwrap();
+    engine.update().unwrap();
+    render.converge(ConvergeOptions::new(2)).unwrap();
+    let other = Render::new(&engine, render.settings().unwrap()).unwrap();
+    other.converge(ConvergeOptions::new(2)).unwrap();
+    let initial = engine.diagnostics().compilations_started;
+    let settings = RenderSettings {
+        sampling_pattern: SamplingPattern::Random,
+        ..render.settings().unwrap()
+    };
+    render.set_settings(settings.clone()).unwrap();
+    other.set_settings(settings.clone()).unwrap();
+    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    camera.world_matrix[12] = 0.3;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    assert_eq!(render.refine().unwrap(), RenderStatus::Compiling);
+    assert_eq!(render.samples(), 0);
+    resume.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while !render.converged() {
+        assert_ne!(render.refine().unwrap(), RenderStatus::Error);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    other.converge(ConvergeOptions::new(2)).unwrap();
+    assert_eq!(engine.diagnostics().compilations_started, initial + 1);
+    let reference = Render::new(&engine, settings).unwrap();
+    reference.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(
+        render.read_pixels(PixelKind::Hdr).unwrap().data
+            == reference.read_pixels(PixelKind::Hdr).unwrap().data
+    );
+}
+
+#[test]
+#[ignore = "requires a real GPU; run npm run native:ci:gpu"]
+fn cold_target_does_not_block_scene_publication_or_preview() {
+    use super::tests::{finish, lit_scene};
+    let _lock = crate::abi_test_lock();
+    let (engine, preview) = fixture();
+    let scene = lit_scene();
+    engine.set_scene(&scene).unwrap();
+    engine.update().unwrap();
+    assert_eq!(finish(&preview), RenderStatus::Finished);
+    // Keep the shared scene pipeline cached. Only the new final target
+    // needs a different shader when the scene is first linked to it.
+    engine.clear_scene().unwrap();
+    engine.update().unwrap();
+    let target = Render::new(
+        &engine,
+        RenderSettings {
+            sampling_pattern: SamplingPattern::Random,
+            max_samples: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    target.set_fallback(Some(&preview)).unwrap();
+    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    engine.set_scene(&scene).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        engine.update().unwrap();
+        if entered.try_recv().is_ok() {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    while preview.samples() == 0 {
+        assert_eq!(target.refine().unwrap(), RenderStatus::Compiling);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(engine.display().present(&target).unwrap().unwrap().fallback);
+    assert_eq!(target.samples(), 0);
+    assert!(engine.diagnostics().compiling);
+    resume.send(()).unwrap();
+    assert_eq!(finish(&target), RenderStatus::Finished);
+    assert!(!engine.display().present(&target).unwrap().unwrap().fallback);
 }

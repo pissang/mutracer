@@ -912,6 +912,7 @@ pub(super) struct RenderState {
     jnlm: Option<crate::display::jnlm::Options>,
     pub(super) fallback: Option<u64>,
     pub(super) context: u64,
+    pending_pipeline: Option<crate::pipeline_cache::PendingPipeline>,
     pub(super) aov: Option<crate::aov::Output>,
     temporal: Option<super::temporal::State>,
     sequence: Option<sequence::Inputs>,
@@ -1127,9 +1128,12 @@ impl RenderState {
         self.captured
     }
     fn current(&self, state_scene: u64, state_camera: u64) -> bool {
-        self.published
-            .as_ref()
-            .is_some_and(|k| k.scene == state_scene && k.camera == state_camera)
+        // Settings can invalidate a target without changing either revision.
+        self.pending_pipeline.is_none()
+            && self
+                .published
+                .as_ref()
+                .is_some_and(|k| k.scene == state_scene && k.camera == state_camera)
     }
 }
 fn cancel_denoise(render: &mut RenderState) {
@@ -1278,6 +1282,7 @@ pub(super) fn clear_scene(state: &mut State) -> Result<()> {
         render.context =
             context_blocking(|| context::create_with_gpu(state.gpu.clone(), state.backend.code()))?;
         render.published = None;
+        render.pending_pipeline = None;
         render.failed = None;
         render.capture = None;
         render.capture_key = None;
@@ -1604,23 +1609,8 @@ pub(super) fn scene_step(
     });
     Ok(SceneStep::Waiting)
 }
-/// Sets the target of every render that is not converging on the published scene.
-fn refresh_targets(state: &mut State, events: &mut Vec<EngineEvent>) {
-    let ids: Vec<u64> = state.renders.keys().copied().collect();
-    for id in ids {
-        if state.renders[&id].busy || state.renders[&id].sequence.as_ref().is_some_and(sequence::Inputs::direct) {
-            continue;
-        }
-        if let Some(key) = desired(state, &state.renders[&id]) {
-            if let Err(e) = target_step(state, id, &key, Commit::Poll, events) {
-                state.renders.get_mut(&id).unwrap().error = true;
-                events.push(EngineEvent::Error { message: e.message });
-            }
-        }
-    }
-}
 mod target;
-use target::target_step;
+use target::{refresh_targets, target_step};
 fn commit_step(
     state: &mut State,
     id: u64,
@@ -2414,6 +2404,7 @@ impl Render {
                 jnlm: None,
                 fallback: None,
                 context,
+                pending_pipeline: None,
                 aov: None,
                 temporal: None,
                 sequence: None,
@@ -3842,17 +3833,13 @@ impl Render {
     /// without a scene, `Preparing` until the current scene and camera are
     /// published, then the render's own status.
     pub fn status(&self) -> RenderStatus {
-        if self
-            .engine
-            .inner
-            .gpu
-            .compilation
-            .active
-            .load(Ordering::Acquire)
-            > 0
-        {
+        let compilation = &self.engine.inner.gpu.compilation;
+        if compilation.active.load(Ordering::Acquire) > 0 {
             return RenderStatus::Compiling;
         }
+        self.target_status()
+    }
+    pub(super) fn target_status(&self) -> RenderStatus {
         self.get(|state, r| {
             if r.error {
                 RenderStatus::Error

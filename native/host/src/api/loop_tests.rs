@@ -1663,3 +1663,76 @@ fn sdk_oidn3_loop_holds_preview_until_complete_with_continuous_edits() {
         std::thread::sleep(Duration::from_millis(1));
     }
 }
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_warmup_keeps_cached_previews_moving() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let settings = RenderSettings {
+        max_samples: 1,
+        sampling_pattern: SamplingPattern::Random,
+        ..RenderSettings::fixed(32, 24)
+    };
+    let final_render = Arc::new(Render::new(&engine, settings.clone()).unwrap());
+    let moving = Arc::new(AtomicBool::new(false));
+    let selected = moving.clone();
+    let mut render_loop = RenderLoop::new(
+        &engine,
+        RenderLoopOptions {
+            final_render: LoopRender::Render(final_render.clone()),
+            preview: Some(LoopRender::Settings(settings)),
+            select: Some(Box::new(move |_| {
+                if selected.load(Ordering::Acquire) {
+                    Selection::Preview
+                } else {
+                    Selection::Final
+                }
+            })),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preview = render_loop.preview().unwrap().clone();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    engine.update().unwrap();
+    final_render.converge(ConvergeOptions::new(1)).unwrap();
+    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    tick_until(&mut render_loop, |l, _| {
+        l.presented() == Some(final_render.id())
+    });
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(preview.samples(), 0);
+    assert!(preview.denoise_report().is_none());
+    let hits = engine.diagnostics().pipeline_cache_hits;
+    moving.store(true, Ordering::Release);
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let before = render_loop.presentations();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while render_loop.presentations() < before + 2 {
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        assert_ne!(render_loop.tick().unwrap(), RenderLoopStatus::Error);
+        assert!(Instant::now() < deadline, "preview blocked by compilation");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(engine.diagnostics().compiling);
+    assert!(engine.diagnostics().pipeline_cache_hits > hits);
+    assert_eq!(render_loop.presented(), Some(preview.id()));
+    assert!(preview.denoise_report().is_none());
+    resume.send(()).unwrap();
+    while preview.denoise_report().is_none() {
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        assert_ne!(render_loop.tick().unwrap(), RenderLoopStatus::Error);
+        assert!(Instant::now() < deadline + Duration::from_secs(30));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(preview.denoise_report().unwrap().error.is_none());
+}

@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::temporal::Preview;
 
 impl RenderState {
     pub(super) fn can_capture_viewport(&self) -> bool {
@@ -39,7 +40,7 @@ fn try_input(
     size: [u32; 2],
     viewport: bool,
     samples: u32,
-    display: Option<[u32; 2]>,
+    preview: Option<Preview>,
 ) -> Result<Option<super::super::TemporalFrame>> {
     let key = render
         .published
@@ -48,7 +49,9 @@ fn try_input(
     let temporal = render
         .temporal
         .get_or_insert_with(|| super::super::temporal::State::new(gpu, size));
-    if let Some(frame) = temporal.prepared.take() {
+    if !matches!(preview, Some(Preview::Warm(_)))
+        && let Some(frame) = temporal.prepared.take()
+    {
         return Ok(Some(frame));
     }
     context_result(
@@ -77,9 +80,46 @@ fn try_input(
                 scene_revision: key.scene,
                 camera_revision: key.camera,
             },
-            render.denoise.oidn3.as_deref_mut().zip(display),
+            render.denoise.oidn3.as_deref_mut().zip(preview),
         ),
     )
+}
+
+impl Render {
+    // Never submit work or advance history for a speculative preview. A real
+    // capture polls the worker and rechecks the source and both resolutions.
+    pub(in crate::api) fn warm_preview(&self) {
+        let _ = self.with(|state, id| {
+            let render = state.renders.get_mut(&id).unwrap();
+            let size = render.published_size();
+            let display = state.display.size;
+            if render
+                .denoise
+                .oidn3
+                .as_ref()
+                .is_some_and(|p| p.cold(state.scene_revision, render.context, size, display))
+                && render.sequence.is_none()
+                && render.can_share_preview()
+                && state.display.settings.channel.aov_kind().is_none()
+                && render.current(state.scene_revision, state.camera_revision)
+                && !render.busy
+                && !render.error
+                && !render.denoise.failed
+                && render.job.is_none()
+                && render.denoise.worker.is_none()
+            {
+                try_input(
+                    render,
+                    &state.gpu,
+                    size,
+                    true,
+                    1,
+                    Some(Preview::Warm(display)),
+                )?;
+            }
+            Ok(())
+        });
+    }
 }
 
 /// The viewport accumulation supplies both the unfiltered display and temporal filter.
@@ -99,7 +139,7 @@ pub(super) fn capture_viewport_frame(
         size,
         true,
         samples,
-        preview.then_some(state.display.size),
+        preview.then_some(Preview::Capture(state.display.size)),
     )?
     else {
         return Ok(false);

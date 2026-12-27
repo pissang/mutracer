@@ -82,6 +82,11 @@ pub(crate) struct Request<'a> {
     pub scene_revision: u64,
     pub camera_revision: u64,
 }
+pub(super) enum Preview {
+    Warm([u32; 2]),
+    Capture([u32; 2]),
+}
+
 pub(crate) struct State {
     history: frame::GpuFrameHistory,
     pending: Option<frame::FrameSubmission<frame::GpuFrameResources>>,
@@ -132,15 +137,13 @@ impl State {
     pub fn produce(
         &mut self,
         request: Request<'_>,
-        mut preview: Option<(&mut Oidn3, [u32; 2])>,
+        mut preview: Option<(&mut Oidn3, Preview)>,
     ) -> crate::Result<Option<TemporalFrame>> {
         if let Some((preview, _)) = &mut preview
             && !preview.poll(self)?
         {
             return Ok(None);
         }
-        self.history.resize(request.size);
-        self.history.reproject_edits = request.reproject_edits;
         let (mut snapshot, retained) =
             crate::context::temporal_query(request.context, request.viewport)?;
         let plan = if request.viewport
@@ -177,10 +180,15 @@ impl State {
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
         let compile =
             self.producer.is_none() || self.source != source || self.viewport != request.viewport;
-        if let Some((preview, display)) = preview {
+        if let Some((preview, mode)) = preview {
+            let (Preview::Warm(display) | Preview::Capture(display)) = mode;
             let key = (request.context, request.size, display);
+            preview.requested = Some((request.scene_revision, key));
             if compile || preview.ready != Some(key) {
                 preview.start(snapshot, source, compile, key)?;
+                return Ok(None);
+            }
+            if matches!(mode, Preview::Warm(_)) {
                 return Ok(None);
             }
         } else if compile {
@@ -192,6 +200,8 @@ impl State {
             self.source = source;
             self.viewport = request.viewport;
         }
+        self.history.resize(request.size);
+        self.history.reproject_edits = request.reproject_edits;
         let camera_values: Vec<_> = bytemuck::pod_collect_to_vec::<u8, f32>(&packet.camera);
         let raw = Camera::from_bytes(request.camera).ok_or("Invalid temporal camera")?;
         let world = glam::Mat4::from_cols_slice(&camera_values[16..32]);
@@ -370,6 +380,7 @@ pub(super) struct Oidn3 {
     gpu: crate::GpuDevice,
     pub started: Option<Instant>,
     ready: Option<PreviewKey>,
+    requested: Option<(u64, PreviewKey)>,
     pending: Option<std::sync::mpsc::Receiver<std::result::Result<Prepared, String>>>,
 }
 impl Oidn3 {
@@ -379,6 +390,7 @@ impl Oidn3 {
             filter,
             gpu,
             ready: None,
+            requested: None,
             pending: None,
             started: None,
         })
@@ -394,6 +406,10 @@ impl Oidn3 {
             let gpu = self.gpu.clone();
             std::thread::spawn(move || status.maintain_retirement(&gpu));
         }
+    }
+
+    pub(super) fn cold(&self, scene: u64, context: u64, size: [u32; 2], display: [u32; 2]) -> bool {
+        self.requested != Some((scene, (context, size, display)))
     }
 
     fn poll(&mut self, state: &mut State) -> crate::Result<bool> {

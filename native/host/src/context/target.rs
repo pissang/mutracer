@@ -10,6 +10,7 @@ pub(crate) struct TargetOptions<'a> {
     pub(crate) reflected_metal_guides: bool,
     pub(crate) viewport_guides: bool,
     pub(crate) direct: bool,
+    pub(crate) pending_pipeline: Option<&'a mut Option<crate::pipeline_cache::PendingPipeline>>,
 }
 /// Links context `handle` to the scene of context `owner` as a render target
 /// with its own size, settings, quality flags and camera, restarting its
@@ -109,11 +110,15 @@ pub(crate) fn set_target(
             packet.trace[offset..offset + 4]
                 .copy_from_slice(&u32::from(options.reflected_metal_guides).to_le_bytes());
         }
+        // Publish only after the target pipeline is ready.
+        let compiled =
+            scene.target_pipeline(&mut packet, options.pixel_list, options.pending_pipeline)?;
         current.publication = Arc::new(());
         let previous = current.target.take();
         current.job = None;
         current.failed = true;
-        let mut target = scene.target_with_list(packet, size, previous, options.pixel_list)?;
+        let mut target =
+            scene.target_with_list(packet, size, previous, options.pixel_list, compiled)?;
         if let Some((tiles, tile)) = options.sample_tiles {
             scene.set_sample_tiles(&mut target, tiles, tile)?;
         }

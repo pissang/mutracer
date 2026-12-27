@@ -1675,7 +1675,14 @@ fn fallback_is_presented_until_the_render_is_complete() {
     .unwrap();
     preview.restart().unwrap();
     assert_eq!(preview.samples(), 0);
-    assert_eq!(main.refine().unwrap(), RenderStatus::Converging);
+    // The new bevel variant is prepared asynchronously. The first call must
+    // still dispatch the fallback and stop presenting the old main image.
+    assert!(matches!(
+        main.refine().unwrap(),
+        RenderStatus::Preparing | RenderStatus::Compiling
+    ));
+    assert_eq!(main.samples(), 0);
+    assert!(!main.converged());
     let deadline = Instant::now() + Duration::from_secs(60);
     while !preview.collect().unwrap() {
         assert!(Instant::now() < deadline, "fallback sample never completed");

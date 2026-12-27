@@ -1,15 +1,16 @@
 //! Device-scoped observations. Never lock the pipeline cache from a query.
 use std::sync::{
-    Mutex,
+    Arc, Mutex, Weak,
     atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
 };
 
 #[derive(Default)]
 pub(crate) struct Compilation {
+    builds: Mutex<std::collections::HashMap<crate::PipelineKey, Weak<Mutex<()>>>>,
     pub active: AtomicUsize,
     pub events_enabled: AtomicBool,
     #[cfg(test)]
-    pub hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+    hold: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     pub started: AtomicU64,
     pub completed: AtomicU64,
     pub hits: AtomicU64,
@@ -17,6 +18,27 @@ pub(crate) struct Compilation {
     pub events: Mutex<Vec<bool>>,
 }
 impl Compilation {
+    // Serialize identical misses only. A speculative preview of the previous
+    // scene must never delay a different shader for a new scene.
+    pub fn build_lock(&self, key: &crate::PipelineKey) -> Arc<Mutex<()>> {
+        let mut builds = self.builds.lock().unwrap();
+        if let Some(lock) = builds.get(key).and_then(Weak::upgrade) {
+            return lock;
+        }
+        builds.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::new(Mutex::new(()));
+        builds.insert(key.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    #[cfg(test)]
+    pub fn pause_next(&self) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (entered, receive) = std::sync::mpsc::channel();
+        let (resume, resumed) = std::sync::mpsc::channel();
+        self.hold.lock().unwrap().replace((entered, resumed));
+        (receive, resume)
+    }
+
     pub fn begin(&self) -> Guard<'_> {
         self.started.fetch_add(1, Ordering::Relaxed);
         self.active.fetch_add(1, Ordering::Release);
@@ -25,7 +47,9 @@ impl Compilation {
         }
         let guard = Guard(self);
         #[cfg(test)]
-        if let Some((entered, resume)) = self.hold.lock().unwrap().take() {
+        let hold = self.hold.lock().unwrap().take();
+        #[cfg(test)]
+        if let Some((entered, resume)) = hold {
             let _ = entered.send(());
             let _ = resume.recv_timeout(std::time::Duration::from_secs(30));
         }

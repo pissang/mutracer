@@ -3,7 +3,7 @@ use super::*;
 
 // Device-local keys compare the full source/layout as well as hashing them, so
 // collisions cannot reuse an incompatible shader. Keep retained variants bounded.
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) struct PipelineKey {
     pub(crate) source: String,
     pub(crate) entry: String,
@@ -103,16 +103,132 @@ pub(super) fn compile_pipeline(
     hardware: bool,
     checked: bool,
 ) -> Result<(CachedPipeline, bool)> {
-    let key = PipelineKey {
-        source,
-        entry: if checked {
-            probe::ENTRY.into()
-        } else {
-            scene.entry_point.clone()
-        },
-        layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
-        hardware,
-    };
+    let key = PipelineKey::new(scene, source, hardware, checked);
+    compile_key(gpu, key)
+}
+
+impl PipelineKey {
+    fn new(scene: &Scene, source: String, hardware: bool, checked: bool) -> Self {
+        Self {
+            source,
+            entry: if checked {
+                probe::ENTRY.into()
+            } else {
+                scene.entry_point.clone()
+            },
+            layout: scene.bind_groups.iter().map(|g| g.layout.clone()).collect(),
+            hardware,
+        }
+    }
+
+    fn cached(&self, gpu: &GpuDevice) -> Option<CachedPipeline> {
+        let cached = gpu.pipelines.lock().unwrap().get(self).cloned()?;
+        gpu.compilation
+            .hits
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Some(cached)
+    }
+}
+
+// At most one outstanding specialization per target. A completed build only
+// supplies the pipeline: publication always uses the latest camera and buffers.
+pub(crate) struct PendingPipeline {
+    key: PipelineKey,
+    task: std::thread::JoinHandle<std::result::Result<CachedPipeline, String>>,
+}
+impl PendingPipeline {
+    pub(crate) fn running(&self) -> bool {
+        !self.task.is_finished()
+    }
+
+    fn poll(
+        gpu: &GpuDevice,
+        key: PipelineKey,
+        pending: &mut Option<Self>,
+    ) -> Result<CachedPipeline> {
+        if let Some(previous) = pending.take() {
+            if previous.running() {
+                *pending = Some(previous);
+                return Err(fail(Status::Busy, "Target pipeline is compiling"));
+            }
+            if previous.key == key {
+                return previous
+                    .task
+                    .join()
+                    .map_err(|_| "Target pipeline worker stopped")?
+                    .map_err(Into::into);
+            }
+        }
+        if let Some(cached) = key.cached(gpu) {
+            return Ok(cached);
+        }
+        let device = gpu.clone();
+        let variant = key.clone();
+        let task = std::thread::Builder::new()
+            .name("MuTracer target pipeline".into())
+            .spawn(move || {
+                compile_key(&device, variant)
+                    .map(|(pipeline, _)| pipeline)
+                    .map_err(|e| e.to_string())
+            })?;
+        *pending = Some(Self { key, task });
+        Err(fail(Status::Busy, "Target pipeline is compiling"))
+    }
+}
+
+impl GpuScene {
+    pub(super) fn target_pipeline(
+        &self,
+        packet: &mut scene::TargetPacket,
+        compact: bool,
+        pending: Option<&mut Option<PendingPipeline>>,
+    ) -> Result<Option<CachedPipeline>> {
+        if compact && (packet.shader.is_none() || packet.caustics.is_some()) {
+            return Err("Compact pixel dispatch needs a target shader without caustics".into());
+        }
+        let Some(mut source) = packet.shader.take() else {
+            return Ok(None);
+        };
+        let mut target_scene = packet
+            .caustics
+            .as_ref()
+            .map(|p| caustics::State::extend_scene(&self.scene, p))
+            .unwrap_or_else(|| self.scene.clone());
+        let camera_bytes = packet.camera.len() as u64;
+        if camera_bytes != 144 {
+            let layout = &mut target_scene.bind_groups[layout::group::FRAME].layout;
+            let entry = layout
+                .iter_mut()
+                .find(|entry| entry.binding == layout::frame_binding::CAMERA as u32)
+                .ok_or("Missing camera binding")?;
+            if let wgpu::BindingType::Buffer {
+                min_binding_size, ..
+            } = &mut entry.ty
+            {
+                *min_binding_size = wgpu::BufferSize::new(camera_bytes);
+            }
+        }
+        if compact {
+            source = compact_dispatch_shader(&source, layout::continuation::EDGE as u32)?;
+            target_scene.bind_groups[layout::group::OUTPUT]
+                .layout
+                .push(storage_layout(PIXEL_LIST_BINDING, true));
+        }
+        if packet.capture_reflections {
+            target_scene.bind_groups[layout::group::OUTPUT]
+                .layout
+                .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
+        }
+        continuation::extend(&mut target_scene, packet.volume);
+        let key = PipelineKey::new(&target_scene, source, self.hardware.is_some(), self.checked);
+        match pending {
+            Some(slot) => PendingPipeline::poll(&self.gpu, key, slot).map(Some),
+            None => compile_key(&self.gpu, key).map(|(pipeline, _)| Some(pipeline)),
+        }
+    }
+}
+
+fn compile_key(gpu: &GpuDevice, key: PipelineKey) -> Result<(CachedPipeline, bool)> {
     #[cfg(test)]
     let injected = key.source.contains("fn mx_eval")
         && FAIL_GRAPH_PIPELINES
@@ -124,12 +240,14 @@ pub(super) fn compile_pipeline(
             .is_ok();
     #[cfg(not(test))]
     let injected = false;
-    let mut cache = gpu.pipelines.lock().unwrap();
-    if let Some(cached) = cache.get(&key).filter(|_| !injected) {
-        gpu.compilation
-            .hits
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return Ok((cached.clone(), true));
+    if !injected && let Some(cached) = key.cached(gpu) {
+        return Ok((cached, true));
+    }
+    // A different worker may have filled this entry while we waited.
+    let lock = gpu.compilation.build_lock(&key);
+    let _build = lock.lock().unwrap();
+    if !injected && let Some(cached) = key.cached(gpu) {
+        return Ok((cached, true));
     }
     let _compiling = gpu.compilation.begin();
     #[cfg(test)]
@@ -138,7 +256,8 @@ pub(super) fn compile_pipeline(
     let source = invalid_source.as_deref().unwrap_or(&key.source);
     #[cfg(not(test))]
     let source = key.source.as_str();
-    let compiled = build_pipeline(gpu, scene, &key, source)?;
+    let compiled = build_pipeline(gpu, &key, source)?;
+    let mut cache = gpu.pipelines.lock().unwrap();
     if cache.len() >= 32 {
         cache.clear();
     }
@@ -151,17 +270,16 @@ pub(super) fn compile_pipeline(
 
 fn build_pipeline(
     gpu: &GpuDevice,
-    scene: &Scene,
     key: &PipelineKey,
     shader_source: &str,
 ) -> Result<CachedPipeline> {
     let device = &gpu.device;
-    let layouts: Vec<_> = scene
-        .bind_groups
+    let layouts: Vec<_> = key
+        .layout
         .iter()
         .enumerate()
         .map(|(index, group)| {
-            let mut entries: Vec<_> = group.layout.clone();
+            let mut entries: Vec<_> = group.clone();
             if index == layout::group::SCENE && key.hardware {
                 entries.extend([
                     wgpu::BindGroupLayoutEntry {

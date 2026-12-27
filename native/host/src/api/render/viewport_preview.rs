@@ -19,6 +19,12 @@ impl Render {
     }
 }
 
+impl RenderState {
+    pub(super) fn can_share_preview(&self) -> bool {
+        self.settings.max_samples == 1 && self.can_capture_viewport()
+    }
+}
+
 // A fallback may already have an ordinary sample. Keep it for this pose, as
 // during compilation. Filtering it would force a second trace on the same pose.
 pub(super) fn prepare_refinement(state: &mut State, id: u64, preview: bool) -> Result<bool> {
@@ -26,7 +32,7 @@ pub(super) fn prepare_refinement(state: &mut State, id: u64, preview: bool) -> R
     if r.sequence.is_some() || r.denoise.oidn3.is_none() {
         return Ok(true);
     }
-    if !preview || r.settings.max_samples != 1 || !r.can_capture_viewport() {
+    if !preview || !r.can_share_preview() {
         if r.viewport_direct {
             cancel_denoise(r);
         }

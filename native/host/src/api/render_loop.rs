@@ -614,15 +614,14 @@ impl RenderLoop {
             self.finished_image = None;
             return Ok(self.set_status(RenderLoopStatus::Idle));
         }
-        let coalesce = self.coalesce_scene_updates
-            || self.preview.as_ref().is_some_and(|p| p.uses_oidn3());
-        let preview_state = self
-            .preview
-            .as_ref()
-            .map(|p| (p.status(), p.display_samples(), self.preview_denoising()));
+        let preview = self.preview.as_deref();
+        let coalesce = self.coalesce_scene_updates || preview.is_some_and(Render::uses_oidn3);
+        // Device-wide compilation can overlap an already tracing raw preview.
+        let denoising = self.preview_denoising();
+        let preview_state = preview.map(|p| (p.target_status(), p.display_samples(), denoising));
         let owner = self.preview_frame_owner;
         let frame = preview_frame(
-            owner.is_some_and(|o| self.preview.as_ref().is_some_and(|p| p.id() == o)),
+            owner.is_some_and(|o| preview.is_some_and(|p| p.id() == o)),
             owner.map(|o| self.render(o).display_complete()),
             preview_state,
             coalesce,
@@ -637,11 +636,7 @@ impl RenderLoop {
         if !frame.holding {
             self.preview_frame_owner = None;
         }
-        let changed = if frame.holding {
-            false
-        } else {
-            self.engine.update()?
-        };
+        let changed = !frame.holding && self.engine.update()?;
         let active = self.syncs_active();
         self.policy = self
             .policy
@@ -674,9 +669,7 @@ impl RenderLoop {
                     // Collect without tracing another stale-camera sample.
                     preview.denoise_current()?;
                 }
-                if (!coalesce || !self.preview_denoising())
-                    && self.present(&preview)?.is_some()
-                {
+                if (!coalesce || !self.preview_denoising()) && self.present(&preview)?.is_some() {
                     self.preview_frame_owner = None;
                 }
                 return Ok(self.set_status(RenderLoopStatus::Previewing));
@@ -787,7 +780,13 @@ impl RenderLoop {
         if waiting && !holding_temporal {
             self.preview_frame_owner = Some(current.id());
         } else if !waiting && !holding_temporal {
-            self.present(&current)?;
+            let shown = self.present(&current)?;
+            if current_is_final
+                && shown == Some(current.id())
+                && let Some(preview) = &self.preview
+            {
+                preview.warm_preview();
+            }
         }
         // Execution may already trace final samples while the display still shows
         // the preview; only a successful presentation transfers the image.
@@ -819,7 +818,7 @@ impl RenderLoop {
         }) && render.refill_ready()
             && !render.denoising()
             && render.samples() > 0
-            && render.status() == RenderStatus::Converging
+            && render.target_status() == RenderStatus::Converging
     }
     /// Cancels between-frame work without discarding samples. Hosts call this
     /// on pause, hiding/minimizing, export or when suspending their frame loop.

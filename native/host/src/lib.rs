@@ -1268,7 +1268,9 @@ impl GpuScene {
         size: [u32; 2],
         previous: Option<Target>,
     ) -> Result<Target> {
-        self.target_with_list(packet, size, previous, false)
+        let mut packet = packet;
+        let compiled = self.target_pipeline(&mut packet, false, None)?;
+        self.target_with_list(packet, size, previous, false, compiled)
     }
     /// With `pixel_list`, threads trace the entries of a compact list that
     /// [`Self::set_sample_tiles`] fills from per-pixel targets.
@@ -1278,10 +1280,11 @@ impl GpuScene {
         size: [u32; 2],
         previous: Option<Target>,
         pixel_list: bool,
+        compiled: Option<CachedPipeline>,
     ) -> Result<Target> {
         with_error_scopes(
             &self.gpu.device,
-            || self.build_target(packet, size, previous, pixel_list),
+            || self.build_target(packet, size, previous, pixel_list, compiled),
             |error| error.to_string().into(),
         )
     }
@@ -1291,6 +1294,7 @@ impl GpuScene {
         size: [u32; 2],
         previous: Option<Target>,
         compact: bool,
+        compiled: Option<CachedPipeline>,
     ) -> Result<Target> {
         use layout::resource as res;
         crate::image_limits::validate_target(size, &self.gpu.device.limits())?;
@@ -1303,58 +1307,14 @@ impl GpuScene {
             .map_or(layout::continuation::EDGE as u32, |p| {
                 p.metadata.workgroup_size
             });
-        let mut target_scene = caustic_packet
-            .as_ref()
-            .map(|p| caustics::State::extend_scene(&self.scene, p))
-            .unwrap_or_else(|| self.scene.clone());
         let camera_bytes = packet.camera.len() as u64;
-        if camera_bytes != 144 {
-            let layout = &mut target_scene.bind_groups[layout::group::FRAME].layout;
-            let entry = layout
-                .iter_mut()
-                .find(|entry| entry.binding == layout::frame_binding::CAMERA as u32)
-                .ok_or("Missing camera binding")?;
-            if let wgpu::BindingType::Buffer {
-                min_binding_size, ..
-            } = &mut entry.ty
-            {
-                *min_binding_size = wgpu::BufferSize::new(camera_bytes);
-            }
-        }
-        if compact {
-            if packet.shader.is_none() || caustic_packet.is_some() {
-                return Err("Compact pixel dispatch needs a target shader without caustics".into());
-            }
-            target_scene.bind_groups[layout::group::OUTPUT]
-                .layout
-                .push(storage_layout(PIXEL_LIST_BINDING, true));
-        }
-        if packet.capture_reflections {
-            target_scene.bind_groups[layout::group::OUTPUT]
-                .layout
-                .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
-        }
-        continuation::extend(&mut target_scene, packet.volume);
-        let (pipeline, layouts, aov_shader, aov_pipelines) = match packet.shader {
-            Some(source) => {
-                let (compiled, _) = compile_pipeline(
-                    &self.gpu,
-                    &target_scene,
-                    if compact {
-                        compact_dispatch_shader(&source, workgroup_size)?
-                    } else {
-                        source
-                    },
-                    self.hardware.is_some(),
-                    self.checked,
-                )?;
-                (
-                    Some(compiled.pipeline),
-                    compiled.layouts,
-                    compiled._shader,
-                    compiled.aov_pipelines,
-                )
-            }
+        let (pipeline, layouts, aov_shader, aov_pipelines) = match compiled {
+            Some(compiled) => (
+                Some(compiled.pipeline),
+                compiled.layouts,
+                compiled._shader,
+                compiled.aov_pipelines,
+            ),
             None => (
                 None,
                 self.layouts.clone(),
