@@ -1,4 +1,4 @@
-import {spawnCompiler} from '../scripts/compiler.mjs';
+import {spawnCachedCompiler} from '../scripts/compiler.mjs';
 import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,7 @@ import { archiveName } from '../scripts/platform.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const importRoot = root.replaceAll('\\', '/');
 const output = resolve(root, process.env.MUTRACER_NATIVE_OUTPUT ?? '.native-build', 'modules');
+rmSync(resolve(output, 'summary.json'), {force: true});
 const compiler = process.env.MUTRACER_SCRIPTC ?? 'scriptc';
 mkdirSync(output, { recursive: true });
 // Keep compiler entries inside the project so its Node typings are resolved;
@@ -37,7 +38,7 @@ export function run(bytes: Uint8Array): Uint8Array { return new Uint8Array(new M
   ['sampling', 'src/renderer/sampling.ts', null, 'native/src/sampling-core.ts', 'samplingParameters']
 ];
 function invoke(name, args) {
-  const result = spawnCompiler(compiler, args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 90_000 });
+  const result = spawnCachedCompiler(compiler, args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 90_000 });
   writeFileSync(resolve(output, `${name}.stdout`), result.stdout ?? '');
   writeFileSync(resolve(output, `${name}.stderr`), result.stderr ?? '');
   return result;
@@ -70,7 +71,7 @@ for (const [name, source, wrapper, providedEntry, providedExport] of modules) {
     rmSync(artifact, { force: true });
     const build = invoke(`${name}-build`, ['build', '--lib', '--profile', profile, '-o', artifact]);
     record.archive = { attempted: true, passed: build.status === 0 && existsSync(artifact), exitCode: build.status,
-      error: build.error?.message, artifact };
+      error: build.error?.message, cache: build.cache, artifact };
   }
   record.status = coverage.passed && record.archive.passed ? 'archive-built' : 'blocked';
   results.push(record);

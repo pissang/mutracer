@@ -11,3 +11,4 @@ export function viewerPlatform(): 'macos-arm64' | 'linux-x64' | 'windows-x64';
 export const viewerDisplayName: string;
 export function viewerAppName(platform?: string): string;
 export function viewerArchiveName(version: string, platform?: string): string;
+export function sdkBuildFlags(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv;

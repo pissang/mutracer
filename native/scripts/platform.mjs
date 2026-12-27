@@ -91,3 +91,12 @@ export function viewerAppName(platform = viewerPlatform()) {
 export function viewerArchiveName(version, platform = viewerPlatform()) {
   return `MuTracer-Viewer-${version}-${platform}.${platform === 'linux-x64' ? 'tar.gz' : 'zip'}`;
 }
+
+// Keep the SDK link query in the original release build. Cargo can replay the
+// diagnostics for packaging without changing rustc arguments and relinking.
+export function sdkBuildFlags(env) {
+  const flag = '--print=native-static-libs';
+  if (env.CARGO_ENCODED_RUSTFLAGS !== undefined)
+    return {CARGO_ENCODED_RUSTFLAGS: [env.CARGO_ENCODED_RUSTFLAGS, flag].filter(Boolean).join('\x1f')};
+  return {RUSTFLAGS: [env.RUSTFLAGS, flag].filter(Boolean).join(' ')};
+}

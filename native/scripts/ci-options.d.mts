@@ -4,5 +4,5 @@ export function ciOptions(args: string[]): {
  batch: boolean; subset: boolean; enabled(name: string): boolean;
 };
 export function ciTargets(root: string, env: NodeJS.ProcessEnv): {
- hostTarget: string; viewerTarget: string; viewerReleaseTarget: string;
+ archive: string; hostTarget: string; viewerTarget: string; viewerReleaseTarget: string;
 };

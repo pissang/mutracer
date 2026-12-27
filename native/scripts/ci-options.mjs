@@ -1,10 +1,12 @@
 import {resolve} from 'node:path';
+import {archiveName} from './platform.mjs';
 
 // A fresh diagnostics directory should not force Cargo to rebuild dependencies.
 // Keep each feature graph separate and respect explicit isolation for CI jobs.
 export function ciTargets(root,env){
  const base=env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.cache/native-ci');
  return {
+  archive:resolve(env.MUTRACER_AOT_ARCHIVE??resolve(base,archiveName('render-core'))),
   hostTarget:resolve(env.CARGO_TARGET_DIR??resolve(base,'host-target')),
   viewerTarget:resolve(base,'viewer-target'),
   viewerReleaseTarget:resolve(base,'viewer-release-target')

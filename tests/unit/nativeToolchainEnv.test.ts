@@ -1,6 +1,6 @@
 import {expect, it} from 'vitest';
 import {delimiter, resolve} from 'node:path';
-import {cCompilerArgs, macosDeploymentTarget, nativeToolchainEnv, windows} from '../../native/scripts/platform.mjs';
+import {cCompilerArgs, macosDeploymentTarget, nativeToolchainEnv, sdkBuildFlags, windows} from '../../native/scripts/platform.mjs';
 
 it('preserves compiler discovery when a Windows Path environment is copied and extended', () => {
   const source = {Path: 'zig;gcc;node', KEEP: 'value'};
@@ -38,4 +38,10 @@ it.skipIf(process.platform !== 'darwin')('pins native toolchain builds to the su
   const source = {MACOSX_DEPLOYMENT_TARGET: '27.2', KEEP: 'value'};
   expect(nativeToolchainEnv(source)).toEqual({MACOSX_DEPLOYMENT_TARGET: '14.0', KEEP: 'value'});
   expect(source.MACOSX_DEPLOYMENT_TARGET).toBe('27.2');
+});
+
+it('preserves the effective custom Rust flags when requesting SDK linkage diagnostics', () => {
+  expect(sdkBuildFlags({RUSTFLAGS: '-C debuginfo=1'})).toEqual({RUSTFLAGS: '-C debuginfo=1 --print=native-static-libs'});
+  expect(sdkBuildFlags({CARGO_ENCODED_RUSTFLAGS: '-C\x1fdebuginfo=1', RUSTFLAGS: 'ignored'}))
+    .toEqual({CARGO_ENCODED_RUSTFLAGS: '-C\x1fdebuginfo=1\x1f--print=native-static-libs'});
 });

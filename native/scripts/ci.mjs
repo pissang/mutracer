@@ -8,10 +8,10 @@ import {appendFileSync,closeSync,mkdirSync,openSync,readFileSync,writeFileSync,m
 import {tmpdir} from 'node:os';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {spawnCompiler} from './compiler.mjs';
+import {spawnCachedCompiler} from './compiler.mjs';
 import {classifyHostGpuResult,hwrtLoopIterations,manualHostGpuTestSkips} from './host-gpu-results.mjs';
 import {gpuValidationCoverage} from './ci-gpu-summary.mjs';
-import {archiveName,executable,nativeToolchainEnv,windows} from './platform.mjs';
+import {executable,nativeToolchainEnv,sdkBuildFlags,windows} from './platform.mjs';
 const root=resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const {only,skip,filter,gpuFilter,batch,subset,enabled}=ciOptions(process.argv.slice(2));
 const gpuValidation=process.argv.includes('--gpu')||process.argv.includes('--hosts');
@@ -21,8 +21,7 @@ const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??mkdtempSync(resolve(tmpdir
 mkdirSync(out,{recursive:true});
 const compiler=process.env.MUTRACER_SCRIPTC??spawnSync(process.execPath,['native/toolchain/compiler.mjs'],{cwd:root,encoding:'utf8'}).stdout?.trim();
 if(!compiler)throw Error('Install native/toolchain optional dependencies or set MUTRACER_SCRIPTC.');
-const {hostTarget,viewerTarget,viewerReleaseTarget}=ciTargets(root,process.env);
-const archive=resolve(process.env.MUTRACER_AOT_ARCHIVE??resolve(out,archiveName('render-core')));
+const {archive,hostTarget,viewerTarget,viewerReleaseTarget}=ciTargets(root,process.env);
 const env={...nativeToolchainEnv(),MUTRACER_SCRIPTC:compiler,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:hostTarget,MUTRACER_NATIVE_OUTPUT:out};
 // Scene and viewer builds link the archive built here instead of recompiling it.
 const prebuilt={MUTRACER_AOT_PREBUILT:archive};
@@ -37,9 +36,9 @@ function record(name,command,args,exitCode,started,fields={}){
 function runSync(name,command,args){
  if(!enabled(name))return undefined;
  console.log(`${name}...`);const started=performance.now();
- const result=(command===compiler?spawnCompiler:spawnSync)(command,args,{cwd:root,env,encoding:'utf8',maxBuffer:64*1024*1024,timeout:900000});
+ const result=(command===compiler?spawnCachedCompiler:spawnSync)(command,args,{cwd:root,env,encoding:'utf8',maxBuffer:64*1024*1024,timeout:900000});
  writeFileSync(resolve(out,name+'.log'),(result.stdout??'')+(result.stderr??''));
- record(name,command,args,result.status,started);
+ record(name,command,args,result.status,started,{cache:result.cache});
  if(result.error||result.signal||result.status!==0)throw result.error??Error(`${name} failed; see ${out}/${name}.log`);
  return result;
 }
@@ -62,6 +61,7 @@ async function run(name,command,args,extra={},{allowFailure=false,timeout=900000
 const version=runSync('compiler-version',compiler,['--version']);
 if(version&&version.stdout.trim()!=='0.4.4')throw Error('Native CI requires scriptc0.4.4.');
 if(windows)runSync('windows-msvc-runtime',process.execPath,['native/validation/windows-msvc-runtime.mjs']);
+if(enabled('aot-build'))mkdirSync(dirname(archive),{recursive:true});
 runSync('aot-build',compiler,['build','--lib','--profile','native/src/render-core-profile.json','-o',archive]);
 if(enabled('native-build'))await prepareTinyBvh();
 // The module probes use their own compiler staging and no Cargo or GPU resources.
@@ -72,13 +72,14 @@ const modulesLane=lane(async()=>{
  await run('modules-build',process.execPath,['native/validation/module-check.mjs'],{},{allowFailure:true});
  if(enabled('modules-build')){
  const matrix=JSON.parse(readFileSync(resolve(out,'modules/summary.json'),'utf8'));
+ console.log(`AOT modules: ${matrix.results.filter(r=>r.archive.cache==='hit').length}/${matrix.results.length} archives reused`);
  const required=matrix.results.filter(r=>r.name!=='materials');
  if(required.length!==15||required.some(r=>r.status!=='archive-built'))throw Error('Required AOT module failed.');
  }
  await run('modules-verify','npm',['run','native:modules:verify']);
  await run('storage-verify','npm',['run','native:storage:verify'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'storage')});
 });
-await run('native-build','cargo',['build','--release','--locked','--manifest-path','native/host/Cargo.toml']);
+await run('native-build','cargo',['build','--release','--locked','--manifest-path','native/host/Cargo.toml'],sdkBuildFlags(env));
 if(enabled('native-build'))finalizeHostLibrary(hostTarget);
 if(windows)await run('windows-dll-exit',process.execPath,['native/validation/windows-dll-exit.mjs']);
 await run('adapter-info',resolve(hostTarget,'release',executable('gpu-availability')),['--adapter-only']);

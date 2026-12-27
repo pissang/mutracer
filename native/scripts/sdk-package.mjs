@@ -6,8 +6,8 @@ import {spawnSync} from 'node:child_process';
 import {copyFileSync, cpSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync} from 'node:fs';
 import {dirname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {archiveName, cCompiler, executable, macosDeploymentTarget, nativeTar, nativeToolchainEnv, spawnNative, viewerPlatform, windows} from './platform.mjs';
-import {checkSdkExports, nativeLinkArguments, sdkExports} from './sdk-symbols.mjs';
+import {archiveName, cCompiler, executable, macosDeploymentTarget, nativeTar, nativeToolchainEnv, sdkBuildFlags, spawnNative, viewerPlatform, windows} from './platform.mjs';
+import {checkSdkExports, sdkLinkArguments, sdkExports} from './sdk-symbols.mjs';
 import {bundleWindowsRuntime} from './windows-redist.mjs';
 import {prepareDxc} from './fetch-dxc.mjs';
 import {finalizeHostLibrary} from './finalize-host-library.mjs';
@@ -40,8 +40,8 @@ function run(command, args, {cwd = root, env: commandEnv = env, raw = false} = {
 // Query rustc instead of duplicating its platform/system library dependencies.
 // This uses the ordinary release profile and all default features; no size
 // optimization, panic-policy or codegen changes are made by packaging.
-const nativeLibraries = nativeLinkArguments(run('cargo', ['rustc', '--release', '--locked', '--lib',
-  '--manifest-path', 'native/host/Cargo.toml', '--', '--print', 'native-static-libs']));
+const nativeLibraries = sdkLinkArguments(run('cargo', ['build', '--release', '--locked', '--lib',
+  '--manifest-path', 'native/host/Cargo.toml', '--message-format=json'], {env: {...env, ...sdkBuildFlags(env)}}));
 // The query can relink Cargo's cdylib too; preserve the ordinary development
 // artifact's corrected install name/SONAME for subsequent C consumers.
 finalizeHostLibrary(target);

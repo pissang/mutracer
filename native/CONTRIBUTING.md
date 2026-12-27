@@ -152,17 +152,25 @@ inspect fixed-sample images separately.
 
 ### Iteration
 
-Without `MUTRACER_NATIVE_OUTPUT`, `native:ci` keeps reports in a new temporary
-directory and reuses Cargo targets under `.cache/native-ci/`. Delete that cache
-to reclaim disk space. With an explicit output directory, reuse it across
-runs to keep the Cargo targets warm. `CARGO_TARGET_DIR` overrides the host
-target in either case.
+With the pinned compiler, native CI, scene and viewer builds reuse successful
+AOT archives and coverage reports in `.cache/native-aot/`. Module and storage
+checks reuse compilation but still run their C and JavaScript comparisons.
+The cache invalidates conservatively across shared source, compiler, build
+script and locked dependency changes. Set `MUTRACER_AOT_CACHE` to a trusted
+cache directory or `0` to bypass reads and writes. Bypass it for changes to
+external tools or local dependency edits outside the lockfiles.
 
-After `native:ci`, `native:viewer:build` can reuse either output independently.
-Set `MUTRACER_AOT_PREBUILT` to the run's `render-core.lib.a` (`render-core.lib`
-on Windows) or `MUTRACER_WEBVIEW_PREBUILT` to its `viewer-ui/ui` directory.
-Each override skips rebuilding that input without checking freshness. Unset
-it when its sources or toolchain change.
+By default `native:ci` writes reports to a fresh temporary directory and keeps
+the render-core archive and Cargo targets in `.cache/native-ci/`. Set
+`MUTRACER_NATIVE_OUTPUT` to keep all three together and reuse the directory
+across runs. `CARGO_TARGET_DIR` overrides the host target. Both default caches
+can be deleted between builds to reclaim space.
+
+For explicit reuse, `native:viewer:build` accepts `MUTRACER_AOT_PREBUILT`
+pointing to `render-core.lib.a` (`render-core.lib` on Windows) and
+`MUTRACER_WEBVIEW_PREBUILT` pointing to the run's `viewer-ui/ui` directory.
+Each override skips freshness checks for that input. Unset it when its
+sources or toolchain change.
 
 With `MUTRACER_AOT_ARCHIVE` set to a current built archive and separate persistent
 host/viewer Cargo targets, run the affected Rust tests directly:

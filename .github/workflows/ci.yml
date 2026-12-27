@@ -93,9 +93,9 @@ jobs:
             ${{ runner.temp }}/mutracer-native/host-target
             ${{ runner.temp }}/mutracer-native/viewer-target
             ${{ runner.temp }}/mutracer-native/cli-target
-          key: native-v2-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}
+          key: native-v3-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}
           restore-keys: |
-            native-v2-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
+            native-v3-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
       - name: Set up MSVC and Windows SDK
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -121,6 +121,16 @@ jobs:
       - name: Install pinned DX12 shader compiler
         if: runner.os == 'Windows'
         run: node native/scripts/fetch-dxc.mjs >> "$GITHUB_PATH"
+      - name: Fingerprint AOT sources and toolchain
+        id: aot
+        run: |
+          key=$(node native/scripts/aot-cache.mjs)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .cache/native-aot
+          key: aot-${{ matrix.platform }}-${{ steps.aot.outputs.key }}
       - name: Build and validate CPU modules and static WGSL contracts
         id: contracts
         run: npm run native:ci

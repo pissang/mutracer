@@ -49,3 +49,15 @@ export function nativeLinkArguments(output, platform = process.platform) {
       return `${name.toLowerCase()}.lib`;
     });
 }
+
+// Dependencies can emit their own (different) native-static-libs note.
+export function sdkLinkArguments(output) {
+  const notes = [];
+  for (const line of output.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const item = JSON.parse(line);
+    if (item.reason === 'compiler-message' && item.target.name === 'mutracer_native')
+      notes.push(item.message.message);
+  }
+  return nativeLinkArguments(notes.join('\n'));
+}

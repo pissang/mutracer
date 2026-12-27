@@ -1,12 +1,12 @@
 import {spawnNative as spawnSync} from '../scripts/platform.mjs';
 import {prepareTinyBvh} from '../../scripts/fetch-tinybvh.mjs';
 import {finalizeHostLibrary} from '../scripts/finalize-host-library.mjs';
-import {spawnCompiler} from '../scripts/compiler.mjs';
+import {spawnCachedCompiler} from '../scripts/compiler.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { summarizeCoverage } from './diagnostics.mjs';
-import { archiveName, cCompiler, cLinkFlags, executable, nativeToolchainEnv, windows } from '../scripts/platform.mjs';
+import { archiveName, cCompiler, cLinkFlags, executable, nativeToolchainEnv, sdkBuildFlags, windows } from '../scripts/platform.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const out = resolve(process.env.MUTRACER_NATIVE_OUTPUT ?? resolve(root, '.native-build/scene-core'));
 const target = resolve(process.env.CARGO_TARGET_DIR ?? resolve(out, 'cargo-target'));
@@ -21,9 +21,9 @@ const prebuilt = process.env.MUTRACER_AOT_PREBUILT;
 const env = { ...nativeToolchainEnv(), MUTRACER_NATIVE_OUTPUT: out, CARGO_TARGET_DIR: target, MUTRACER_AOT_ARCHIVE: resolve(prebuilt ?? resolve(out, archiveName('render-core'))) };
 if(windows)env.PATH=resolve(target,'release')+delimiter+env.PATH;
 const checks = [];
-function run(name, command, args, check = true) {
+function run(name, command, args, check = true, environment = env) {
     console.log(`${name}...`);
-    const result = (command === compiler ? spawnCompiler : spawnSync)(command, args, { cwd: root, env, encoding: 'utf8', timeout: 300000, maxBuffer: 32 * 1024 * 1024 });
+    const result = (command === compiler ? spawnCachedCompiler : spawnSync)(command, args, { cwd: root, env: environment, encoding: 'utf8', timeout: 300000, maxBuffer: 32 * 1024 * 1024 });
     writeFileSync(resolve(out, `${name}.log`), (result.stdout ?? '') + (result.stderr ?? ''));
     checks.push({ name, exitCode: result.status });
     writeFileSync(resolve(out, 'checks.json'), JSON.stringify(checks, null, 2) + '\n');
@@ -49,7 +49,7 @@ if (!summarizeCoverage(composedDiagnostics, composed.status).passed)
 if (!prebuilt)
     run('aot-build', compiler, ['build', '--lib', '--profile', 'native/src/render-core-profile.json', '-o', env.MUTRACER_AOT_ARCHIVE]);
 await prepareTinyBvh();
-run('native-build', 'cargo', ['build', '--release', '--locked', '--manifest-path', 'native/host/Cargo.toml']);
+run('native-build', 'cargo', ['build', '--release', '--locked', '--manifest-path', 'native/host/Cargo.toml'], true, {...env, ...sdkBuildFlags(env)});
 finalizeHostLibrary(target);
 const sceneHost=resolve(out,executable('scene-host')), minimalHost=resolve(out,executable('minimal-host'));
 const linkLibrary=windows?[resolve(target,'release/mutracer.dll.lib')]:['-L',resolve(target,'release'),'-lmutracer',`-Wl,-rpath,${resolve(target,'release')}`];

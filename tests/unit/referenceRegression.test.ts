@@ -4,6 +4,7 @@ import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import displayOrder from '../fixtures/display-order.json';
+import {archiveName} from '../../native/scripts/platform.mjs';
 import {ciOptions, ciTargets} from '../../native/scripts/ci-options.mjs';
 import {compareFiles} from '../scripts/reference-capture.mjs';
 
@@ -11,12 +12,13 @@ describe('focused native validation', () => {
   it('reuses local Cargo targets without mixing feature graphs or explicit CI outputs', () => {
     const root = process.cwd();
     const local = ciTargets(root, {});
-    expect(new Set(Object.values(local)).size).toBe(3);
+    expect(new Set([local.hostTarget, local.viewerTarget, local.viewerReleaseTarget]).size).toBe(3);
     expect(ciTargets(root, {CARGO_TARGET_DIR: join(root, 'custom')}))
       .toEqual({...local, hostTarget: join(root, 'custom')});
     const output = join(tmpdir(), 'isolated-ci');
     const isolated = ciTargets(root, {MUTRACER_NATIVE_OUTPUT: output});
     expect(isolated).toEqual({
+      archive: join(output, archiveName('render-core')),
       hostTarget: join(output, 'host-target'),
       viewerTarget: join(output, 'viewer-target'),
       viewerReleaseTarget: join(output, 'viewer-release-target')

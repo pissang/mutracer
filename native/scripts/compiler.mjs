@@ -1,3 +1,4 @@
+import {cachedCompiler} from './aot-cache.mjs';
 import {normalizeWindowsArchive} from './windows-msvc-archive.mjs';
 import {auditNumericAccess} from './numeric-access-audit.mjs';
 import {specializeStorageLoops} from './storage-lowering.mjs';
@@ -201,3 +202,5 @@ export function spawnCompiler(compiler, args, options = {}, matrixPrecision) {
   }
   return result;
 }
+
+export const spawnCachedCompiler = cachedCompiler(spawnCompiler);
