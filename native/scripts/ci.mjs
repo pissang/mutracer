@@ -1,10 +1,10 @@
 // Reproducible native CI, with outputs isolated from the Web install/build.
 import {buildWebviewUI} from './webview-ui-build.mjs';
-import {ciOptions,steps} from './ci-options.mjs';
+import {ciOptions,ciTargets,steps} from './ci-options.mjs';
 import {prepareTinyBvh} from '../../scripts/fetch-tinybvh.mjs';
 import {finalizeHostLibrary} from './finalize-host-library.mjs';
 import {spawn,spawnSync} from 'node:child_process';
-import {closeSync,mkdirSync,openSync,readFileSync,writeFileSync,mkdtempSync} from 'node:fs';
+import {appendFileSync,closeSync,mkdirSync,openSync,readFileSync,writeFileSync,mkdtempSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -21,7 +21,8 @@ const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??mkdtempSync(resolve(tmpdir
 mkdirSync(out,{recursive:true});
 const compiler=process.env.MUTRACER_SCRIPTC??spawnSync(process.execPath,['native/toolchain/compiler.mjs'],{cwd:root,encoding:'utf8'}).stdout?.trim();
 if(!compiler)throw Error('Install native/toolchain optional dependencies or set MUTRACER_SCRIPTC.');
-const hostTarget=resolve(process.env.CARGO_TARGET_DIR??resolve(out,'host-target')),viewerTarget=resolve(out,'viewer-target'),archive=resolve(process.env.MUTRACER_AOT_ARCHIVE??resolve(out,archiveName('render-core')));
+const {hostTarget,viewerTarget,viewerReleaseTarget}=ciTargets(root,process.env);
+const archive=resolve(process.env.MUTRACER_AOT_ARCHIVE??resolve(out,archiveName('render-core')));
 const env={...nativeToolchainEnv(),MUTRACER_SCRIPTC:compiler,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:hostTarget,MUTRACER_NATIVE_OUTPUT:out};
 // Scene and viewer builds link the archive built here instead of recompiling it.
 const prebuilt={MUTRACER_AOT_PREBUILT:archive};
@@ -63,6 +64,20 @@ if(version&&version.stdout.trim()!=='0.4.4')throw Error('Native CI requires scri
 if(windows)runSync('windows-msvc-runtime',process.execPath,['native/validation/windows-msvc-runtime.mjs']);
 runSync('aot-build',compiler,['build','--lib','--profile','native/src/render-core-profile.json','-o',archive]);
 if(enabled('native-build'))await prepareTinyBvh();
+// The module probes use their own compiler staging and no Cargo or GPU resources.
+// Start them alongside the host build. Only module verification imports lib/.
+const lane=work=>work().then(()=>null,error=>error);
+const modulesLane=lane(async()=>{
+ await run('build-lib','npm',['run','build:lib']);
+ await run('modules-build',process.execPath,['native/validation/module-check.mjs'],{},{allowFailure:true});
+ if(enabled('modules-build')){
+ const matrix=JSON.parse(readFileSync(resolve(out,'modules/summary.json'),'utf8'));
+ const required=matrix.results.filter(r=>r.name!=='materials');
+ if(required.length!==15||required.some(r=>r.status!=='archive-built'))throw Error('Required AOT module failed.');
+ }
+ await run('modules-verify','npm',['run','native:modules:verify']);
+ await run('storage-verify','npm',['run','native:storage:verify'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'storage')});
+});
 await run('native-build','cargo',['build','--release','--locked','--manifest-path','native/host/Cargo.toml']);
 if(enabled('native-build'))finalizeHostLibrary(hostTarget);
 if(windows)await run('windows-dll-exit',process.execPath,['native/validation/windows-dll-exit.mjs']);
@@ -83,25 +98,21 @@ await run('scene-picking',process.execPath,['native/validation/scene-picking.mjs
  {CARGO_TARGET_DIR:hostTarget,MUTRACER_NATIVE_OUTPUT:resolve(out,'picking')});
 // Separate target dirs avoid an unhashed multi-crate-type rlib being reused with
 // a different wgpu feature graph by the independent viewer manifest.
-if(enabled('viewer-tests'))env.MUTRACER_WEBVIEW_ASSETS=buildWebviewUI(root,resolve(out,'viewer-ui'),env);
-await run('viewer-tests','cargo',['test','--locked','--manifest-path','native/webview-viewer/Cargo.toml'],{CARGO_TARGET_DIR:viewerTarget});
-// CPU-only work runs beside the GPU steps; no GPU work ever runs concurrently.
-const lane=work=>work().then(()=>null,error=>error);
-const modulesLane=lane(async()=>{
- await run('build-lib','npm',['run','build:lib']);
- await run('modules-build',process.execPath,['native/validation/module-check.mjs'],{},{allowFailure:true});
- if(enabled('modules-build')){
- const matrix=JSON.parse(readFileSync(resolve(out,'modules/summary.json'),'utf8'));
- const required=matrix.results.filter(r=>r.name!=='materials');
- if(required.length!==15||required.some(r=>r.status!=='archive-built'))throw Error('Required AOT module failed.');
- }
- await run('modules-verify','npm',['run','native:modules:verify']);
- await run('storage-verify','npm',['run','native:storage:verify'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'storage')});
- return 15;
-});
+if(enabled('viewer-tests')){
+ env.MUTRACER_WEBVIEW_ASSETS=buildWebviewUI(root,resolve(out,'viewer-ui'),env);
+ // Publish the actual paths, including scriptc's platform-specific suffix.
+ if(process.env.GITHUB_OUTPUT&&enabled('aot-build'))
+  appendFileSync(process.env.GITHUB_OUTPUT,`archive=${archive}\nassets=${env.MUTRACER_WEBVIEW_ASSETS}\n`);
+}
+// Static fixtures consume the finalized host, independently of the viewer target.
+await Promise.all([
+ run('viewer-tests','cargo',['test','--locked','--manifest-path','native/webview-viewer/Cargo.toml'],{CARGO_TARGET_DIR:viewerTarget}),
+ !gpuValidation&&run('scene-static','npm',['run','native:scene:static'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'fixtures'),...prebuilt})
+]);
 // The release viewer has its own target dir, so it never waits on the test builds' lock.
 const viewerLane=gpuValidation&&lane(()=>run('viewer-build','npm',['run','native:viewer:build'],
- {MUTRACER_NATIVE_OUTPUT:resolve(out,'viewer'),CARGO_TARGET_DIR:resolve(out,'viewer-release-target'),...prebuilt}));
+ {MUTRACER_NATIVE_OUTPUT:resolve(out,'viewer'),CARGO_TARGET_DIR:viewerReleaseTarget,
+  MUTRACER_WEBVIEW_PREBUILT:env.MUTRACER_WEBVIEW_ASSETS,...prebuilt}));
 const joinLane=async pending=>{const error=await pending;if(error)throw error;};
 let hostGpuTests;
 if(hostGpuValidation&&enabled('host-tests'))hostGpuTests=await runHostGpuTests();
@@ -146,7 +157,6 @@ if(gpuValidation){
  }
  console.log(`GPU validation coverage: ${JSON.stringify(gpu)}`);
 }else{
- await run('scene-static','npm',['run','native:scene:static'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'fixtures'),...prebuilt});
  console.log('GPU rendering, HWRT execution and windows NOT VALIDATED (CPU-only CI).');
 }
 await joinLane(modulesLane);

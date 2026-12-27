@@ -152,6 +152,18 @@ inspect fixed-sample images separately.
 
 ### Iteration
 
+Without `MUTRACER_NATIVE_OUTPUT`, `native:ci` keeps reports in a new temporary
+directory and reuses Cargo targets under `.cache/native-ci/`. Delete that cache
+to reclaim disk space. With an explicit output directory, reuse it across
+runs to keep the Cargo targets warm. `CARGO_TARGET_DIR` overrides the host
+target in either case.
+
+After `native:ci`, `native:viewer:build` can reuse either output independently.
+Set `MUTRACER_AOT_PREBUILT` to the run's `render-core.lib.a` (`render-core.lib`
+on Windows) or `MUTRACER_WEBVIEW_PREBUILT` to its `viewer-ui/ui` directory.
+Each override skips rebuilding that input without checking freshness. Unset
+it when its sources or toolchain change.
+
 With `MUTRACER_AOT_ARCHIVE` set to a current built archive and separate persistent
 host/viewer Cargo targets, run the affected Rust tests directly:
 

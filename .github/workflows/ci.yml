@@ -63,6 +63,10 @@ jobs:
       run:
         shell: bash
     timeout-minutes: 120
+    env:
+      # Test binaries are never shipped. Keep release symbols for SDK packaging.
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -75,19 +79,23 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ runner.os == 'Windows' && 'stable-x86_64-pc-windows-msvc' || 'stable' }}
-      - uses: actions/cache/restore@v4
-        id: native_cache
+      - name: Identify Rust toolchain
+        id: rust
+        run: echo "version=$(rustc -V | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      # Cargo checks local sources on restore. Save once per dependency graph,
+      # and only after the SDK, CLI and viewer have all built successfully.
+      - uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
             ${{ runner.temp }}/mutracer-native/host-target
             ${{ runner.temp }}/mutracer-native/viewer-target
             ${{ runner.temp }}/mutracer-native/cli-target
-          key: native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}-${{ github.sha }}
+          key: native-v2-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}
           restore-keys: |
-            native-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}-
-            native-${{ runner.os }}-${{ runner.arch }}-
+            native-v2-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
       - name: Set up MSVC and Windows SDK
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -114,6 +122,7 @@ jobs:
         if: runner.os == 'Windows'
         run: node native/scripts/fetch-dxc.mjs >> "$GITHUB_PATH"
       - name: Build and validate CPU modules and static WGSL contracts
+        id: contracts
         run: npm run native:ci
       - name: Package SDK with public exports and separate symbols
         env:
@@ -129,6 +138,8 @@ jobs:
         env:
           MUTRACER_NATIVE_OUTPUT: ${{ runner.temp }}/mutracer-native/viewer
           CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/viewer-target
+          MUTRACER_AOT_PREBUILT: ${{ steps.contracts.outputs.archive }}
+          MUTRACER_WEBVIEW_PREBUILT: ${{ steps.contracts.outputs.assets }}
         run: |
           set -o pipefail
           mkdir -p "$MUTRACER_NATIVE_OUTPUT"
@@ -165,16 +176,6 @@ jobs:
           path: ${{ runner.temp }}/mutracer-native/sdk-symbols/*
           if-no-files-found: error
           retention-days: 14
-      - uses: actions/cache/save@v4
-        if: ${{ always() && steps.native_cache.outputs.cache-hit != 'true' }}
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ${{ runner.temp }}/mutracer-native/host-target
-            ${{ runner.temp }}/mutracer-native/viewer-target
-            ${{ runner.temp }}/mutracer-native/cli-target
-          key: ${{ steps.native_cache.outputs.cache-primary-key }}
 
   native-release:
     if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/native-v') }}

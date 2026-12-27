@@ -10,8 +10,8 @@ const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.native-buil
 const target=resolve(process.env.CARGO_TARGET_DIR??resolve(out,'cargo-target'));
 const platform=viewerPlatform(),mac=platform==='macos-arm64';
 const {run,env}=await prepareViewerCore(out,target);
-const assets=buildWebviewUI(root,out,env);
-env.MUTRACER_WEBVIEW_ASSETS=assets;
+// CI embeds the same compressed assets that the viewer tests consumed.
+env.MUTRACER_WEBVIEW_ASSETS=process.env.MUTRACER_WEBVIEW_PREBUILT??buildWebviewUI(root,out,env);
 run('cargo',['build','--release','--locked','--manifest-path','native/webview-viewer/Cargo.toml',...(process.env.MUTRACER_VIEWER_DLSS==='1'?['--features','dlss-rr']:[])]);
 const app=resolve(out,viewerAppName(platform)),contents=mac?resolve(app,'Contents'):app;
 const bin=mac?resolve(contents,'MacOS'):contents,resources=mac?resolve(contents,'Resources'):contents;

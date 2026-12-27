@@ -4,10 +4,25 @@ import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import displayOrder from '../fixtures/display-order.json';
-import {ciOptions} from '../../native/scripts/ci-options.mjs';
+import {ciOptions, ciTargets} from '../../native/scripts/ci-options.mjs';
 import {compareFiles} from '../scripts/reference-capture.mjs';
 
 describe('focused native validation', () => {
+  it('reuses local Cargo targets without mixing feature graphs or explicit CI outputs', () => {
+    const root = process.cwd();
+    const local = ciTargets(root, {});
+    expect(new Set(Object.values(local)).size).toBe(3);
+    expect(ciTargets(root, {CARGO_TARGET_DIR: join(root, 'custom')}))
+      .toEqual({...local, hostTarget: join(root, 'custom')});
+    const output = join(tmpdir(), 'isolated-ci');
+    const isolated = ciTargets(root, {MUTRACER_NATIVE_OUTPUT: output});
+    expect(isolated).toEqual({
+      hostTarget: join(output, 'host-target'),
+      viewerTarget: join(output, 'viewer-target'),
+      viewerReleaseTarget: join(output, 'viewer-release-target')
+    });
+    expect(Object.values(local).every(path => path.startsWith(join(root, '.cache')))).toBe(true);
+  });
   it('keeps the default gate complete and rejects misspelled step selections', () => {
     const options = ciOptions([]);
     expect(options.subset).toBe(false);
