@@ -24,3 +24,8 @@ The examples import `@meimu/mutracer`, which the dev server aliases to `src/`. A
 assets are procedural or generated: [`assets/chess.glb`](./assets/chess.glb)
 comes from [`scripts/create-example-model.mjs`](../scripts/create-example-model.mjs)
 (CC0) and the sky is built in [`shared/sky.ts`](./shared/sky.ts).
+
+## Node example
+
+[Stellar Tide](./stellar-tide/) simulates a branching domino chain with Rapier.
+Render a movie with MuTracer or build an offline 3D replay with sound.

@@ -1,0 +1,19 @@
+{
+  "name": "stellar-tide",
+  "type": "module",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "0.21.0",
+    "three": "0.185.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.18.17"
+  },
+  "scripts": {
+    "bake": "node bake.mjs",
+    "audio": "node foley.mjs && ffmpeg -v error -y -f f32le -ar 48000 -ac 2 -i scratch/foley.f32 -c:a aac -b:a 192k scratch/contact.m4a",
+    "replay": "npm run audio && node bundle.mjs",
+    "movie": "npm run audio && node render.mjs scratch/silent.mp4 balanced 1920 && ffmpeg -v error -n -i scratch/silent.mp4 -i scratch/contact.m4a -map 0:v:0 -map 1:a:0 -c copy -movflags +faststart output/Stellar-Tide.mp4"
+  }
+}
