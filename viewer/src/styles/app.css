@@ -253,7 +253,7 @@ kbd { font: 10px var(--cv-mono); color: var(--cv-text-4); }
 .viewport__handoff { pointer-events: none; }
 .viewport-bottom { position: absolute; inset: auto 12px 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; pointer-events: none; }
 .viewport-bottom > * { pointer-events: auto; }
-.viewport-bottom > .float, .viewport-bottom > .credit, .viewport-footer > .float { position: static; translate: none; }
+.viewport-bottom > .float, .viewport-footer > .float { position: static; translate: none; }
 .viewport-footer { --viewport-control-height: 46px; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; width: 100%; }
 .viewport-bottom > .viewport-footer { pointer-events: none; }
 .viewport-footer > * { pointer-events: auto; }
@@ -443,7 +443,7 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
 .debug-overlay .diagnostics div { background: rgb(18 19 22 / 0.45); }
 .debug-overlay .hint, .debug-overlay .diagnostics dt { color: var(--cv-text-3); }
 
-.credit { position: absolute; left: 14px; bottom: 80px; max-width: calc(100% - 28px); color: rgb(255 255 255 / 0.6); font-size: 10px;
+.credit { align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; color: rgb(255 255 255 / 0.6); font-size: 10px;
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.7); }
 .credit a { color: inherit; text-decoration: none; }
 .credit a:hover { text-decoration: underline; }
@@ -1046,7 +1046,7 @@ button:focus-visible, button[data-focus-visible] { outline: 2px solid var(--cv-f
   .dock__toggle[data-selected] { background: var(--cv-active-surface); }
   .dock__toggle input { width: 12px; height: 12px; }
   .dock .select, .dock__toggle { min-height: 28px; }
-  .credit { max-width: 100%; font-size: 9px; text-align: center; overflow-wrap: anywhere; }
+  .credit { font-size: 9px; }
   .center-card { width: min(340px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: auto; }
   .popover { max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right)); }
   .examples { max-height: min(var(--available-height, 100dvh), calc(100dvh - 24px)); }

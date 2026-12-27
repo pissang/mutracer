@@ -69,7 +69,7 @@
   },
   {
     "id": "moonlit-grove",
-    "name": "Moonlit Grove · 月夜菌林",
+    "name": "Moonlit Grove",
     "kind": "scene",
     "tags": ["Subsurface", "Fog", "Emissive", "Controls", "Dense geometry"],
     "url": "moonlit-grove/moonlit-grove.mjs",

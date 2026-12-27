@@ -503,7 +503,7 @@ export const useViewer = create<ViewerState>(() => ({
     left: storedUi.left ?? true,
     right: storedUi.right ?? true,
     hidden: false,
-    sketchCollapsed: !!storedUi.sketchCollapsed,
+    sketchCollapsed: storedUi.sketchCollapsed ?? true,
     focusFrame: storedUi.focusFrame !== false,
     debug: storedUi.debug === true,
     exportOpen: false,

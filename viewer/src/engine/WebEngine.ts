@@ -563,7 +563,7 @@ export class WebEngine implements ViewerEngine {
     // Use current credits when reopening a cached example.
     const modelMeta = preset ? {
       ...meta,
-      credit: preset.license === 'CC0' ? null : `${preset.name} · ${preset.credit}`,
+      credit: preset.license === 'CC0' ? null : preset.name === preset.credit ? preset.name : `${preset.name} · ${preset.credit}`,
       sourceUrl: preset.originalSceneUrl ?? preset.sourceUrl
     } : meta;
     // The catalog can supply viewer-only settings alongside the sketch's render defaults.

@@ -95,7 +95,6 @@ export function Viewport() {
           <DebugOverlay />
           <div className="viewport-bottom">
             <OIDNLoadingStatus />
-            <Credit />
             <SketchControls />
             <PlaybackBar />
             {mobile && <div className="viewport-footer">
@@ -107,6 +106,7 @@ export function Viewport() {
                 <span className="panel-toggle__label"><b>{inspectorOpen ? 'Hide' : 'Show'}</b><small>Panel</small></span>
               </button>
             </div>}
+            <Credit />
           </div>
           {!mobile && <CameraControls />}
         </>
