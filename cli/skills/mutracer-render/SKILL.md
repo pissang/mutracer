@@ -1,6 +1,6 @@
 ---
 name: mutracer-render
-description: Render PNG stills and MP4 animations with @meimu/mutracer-node from Three.js scenes, GLB models or editable shot modules. Use for product shots, turntables, assembly animations, revisions, Rapier rigid collisions, gravity, friction, bounce, water ripples, cloth, soft-body and smoke previews. 适用于使用 MuTracer 在 Node 中渲染静帧、产品展示、动画、Rapier 刚体碰撞、重力、摩擦、回弹、软体模拟和烟雾预览。
+description: Render PNG stills and MP4 animations with @meimu/mutracer-node from Three.js scenes, GLB models or editable shot modules. Use for product shots, turntables, assembly animations, revisions, Rapier rigid collisions, gravity, friction, bounce, water ripples, cloth, soft-body and smoke previews.
 ---
 
 # MuTracer Render
