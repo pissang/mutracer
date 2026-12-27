@@ -65,10 +65,10 @@ export function frame({ scene, t, state }) {
   Split long calculations into batches and await each report so the
   viewer can repaint. Reports after setup are ignored. Use `?.` for
   CLI compatibility because the CLI omits `progress`.
-- For Rapier physics, export `const requires = ['rapier']` and read `RAPIER`
-  from the `setup` context. The web viewer also supplies it to `behavior`.
-  The web viewer and CLI download and initialize Rapier on demand from
-  jsDelivr or UNPKG. The native viewer does not support this declaration.
+- For rigid bodies, soft bodies or cloth, export `const requires = ['rapier']`
+  and read `RAPIER` from the `setup` context. The web viewer also supplies
+  it to `behavior`. The web viewer and CLI load Rapier 0.21.0 on demand
+  from jsDelivr or UNPKG. The native viewer cannot open these sketches.
 - For progressive loading in the web viewer, read `signal`, `changed` and
   `fail` from the setup context. Return the scene and camera with the first
   batch. Call `changed()` after each later batch or texture update so the

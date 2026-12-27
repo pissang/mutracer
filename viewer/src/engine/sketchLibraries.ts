@@ -1,7 +1,7 @@
 // Sketches can request named dependencies, never supply executable URLs.
 const rapier = {
-  path: '@dimforge/rapier3d-compat@0.19.3/rapier.mjs',
-  integrity: 'sha256-vOLHYrRAEB6/jL/wOKcf4YhEiL7NClO5p8Cn49rxOis='
+  path: '@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs',
+  integrity: 'sha256-AtxqTi//wBO6sI+7RPpo9QHYMDYV6a/kx9ia1O7doNA='
 };
 const cdns = ['https://cdn.jsdelivr.net/npm/', 'https://unpkg.com/'];
 

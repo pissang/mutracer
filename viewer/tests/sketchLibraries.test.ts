@@ -9,7 +9,7 @@ it('only fetches approved libraries that the sketch declares', async () => {
   const load = createSketchLibraries(vi.fn());
   expect(await load()).toEqual({});
   expect(await load([])).toEqual({});
-  for (const bad of ['rapier', null, ['rapier', 'https://example.org/x'], ['constructor']])
+  for (const bad of ['rapier', null, ['rapier-soft'], ['rapier', 'https://example.org/x'], ['constructor']])
     await expect(load(bad)).rejects.toThrow(/requires/);
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -24,7 +24,9 @@ it('shares one initialized module across concurrent loads and records CLI depend
   expect(init).toHaveBeenCalledOnce();
   expect(fetch).toHaveBeenCalledOnce();
   expect(read).toHaveBeenCalledOnce();
+  expect(assets.size).toBe(1);
   const [[path, integrity]] = assets;
+  expect(path).toBe('@dimforge/rapier3d-compat@0.21.0/dist/rapier.mjs');
   expect(integrity).toMatch(/^sha256-/);
   expect(fetch).toHaveBeenCalledWith('https://cdn.jsdelivr.net/npm/' + path, expect.objectContaining({ integrity }));
 });
