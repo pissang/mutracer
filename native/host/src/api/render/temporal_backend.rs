@@ -1,6 +1,13 @@
 use super::*;
 
 impl RenderState {
+    pub(super) fn can_capture_viewport(&self) -> bool {
+        self.settings.aovs == 0
+            && self.jnlm.is_none()
+            && self.settings.region.is_none()
+            && self.settings.caustics == CausticSettings::default()
+    }
+
     pub(super) fn capture_viewport_guides(&self) -> bool {
         // Only realized caustics already use the main camera samples.
         // PT viewport jitter differs from the ordinary accumulation. Extra
@@ -22,6 +29,18 @@ pub(super) fn take_input(
     viewport: bool,
     samples: u32,
 ) -> Result<super::super::TemporalFrame> {
+    try_input(render, gpu, size, viewport, samples, None)?
+        .ok_or_else(|| error(Status::InvalidState, "Missing temporal input"))
+}
+
+fn try_input(
+    render: &mut RenderState,
+    gpu: &crate::GpuDevice,
+    size: [u32; 2],
+    viewport: bool,
+    samples: u32,
+    display: Option<[u32; 2]>,
+) -> Result<Option<super::super::TemporalFrame>> {
     let key = render
         .published
         .as_ref()
@@ -30,43 +49,61 @@ pub(super) fn take_input(
         .temporal
         .get_or_insert_with(|| super::super::temporal::State::new(gpu, size));
     if let Some(frame) = temporal.prepared.take() {
-        return Ok(frame);
+        return Ok(Some(frame));
     }
     context_result(
-        temporal.produce(super::super::temporal::Request {
-            reproject_edits: render.denoise.reproject_edits,
-            viewport,
-            samples: if viewport && render.sequence.is_some() {
-                samples
-            } else {
-                1
+        temporal.produce(
+            super::super::temporal::Request {
+                reproject_edits: render.denoise.reproject_edits,
+                viewport,
+                samples: if viewport && render.sequence.is_some() {
+                    samples
+                } else {
+                    1
+                },
+                aov_samples: render.settings.aov_samples,
+                sequence_offset: render
+                    .sequence
+                    .as_ref()
+                    .filter(|s| s.is_oidn3())
+                    .map(|_| key.settings.sample_sequence_offset),
+                context: render.context,
+                size,
+                camera: &render.aov_camera,
+                window: key.window,
+                settings: &key.settings,
+                quality: key.quality,
+                alpha: key.alpha_blend_strategy as u32,
+                scene_revision: key.scene,
+                camera_revision: key.camera,
             },
-            aov_samples: render.settings.aov_samples,
-            sequence_offset: render
-                .sequence
-                .as_ref()
-                .filter(|s| s.is_oidn3())
-                .map(|_| key.settings.sample_sequence_offset),
-            context: render.context,
-            size,
-            camera: &render.aov_camera,
-            window: key.window,
-            settings: &key.settings,
-            quality: key.quality,
-            alpha: key.alpha_blend_strategy as u32,
-            scene_revision: key.scene,
-            camera_revision: key.camera,
-        }),
+            render.denoise.preview.as_deref_mut().zip(display),
+        ),
     )
 }
 
 /// The viewport accumulation supplies both the unfiltered display and temporal filter.
-pub(super) fn capture_viewport_frame(state: &mut State, id: u64, samples: u32) -> Result<()> {
+pub(super) fn capture_viewport_frame(
+    state: &mut State,
+    id: u64,
+    samples: u32,
+    preview: bool,
+) -> Result<bool> {
     let gpu = &state.gpu;
     let render = state.renders.get_mut(&id).unwrap();
     let size = context_size(render.context)?;
     let recording = crate::native_completion::Recording::new();
-    let frame = take_input(render, gpu, size, true, samples)?;
+    let Some(frame) = try_input(
+        render,
+        gpu,
+        size,
+        true,
+        samples,
+        preview.then_some(state.display.size),
+    )?
+    else {
+        return Ok(false);
+    };
     if render
         .capture
         .as_ref()
@@ -88,7 +125,7 @@ pub(super) fn capture_viewport_frame(state: &mut State, id: u64, samples: u32) -
     render.needs_capture = false;
     render.capture_key = render.published.clone();
     render.output.invalidate();
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn denoise_buffers(render: &mut RenderState) -> Result<super::super::DenoiseBuffers> {
@@ -226,6 +263,38 @@ impl Render {
         schedule: DenoiseSchedule,
         cut: u64,
     ) -> Result<()> {
+        self.configure_oidn3(options, schedule, cut, false)
+    }
+
+    /// Identifies a finished temporal preview. Ordinary warm-up frames have no ID.
+    #[cfg(any(test, feature = "viewer-support"))]
+    #[doc(hidden)]
+    pub fn viewer_temporal_frame(&self) -> Option<u64> {
+        self.get(|_, r| match &r.denoise.denoised {
+            Some((_, DenoisedImage::Resident(output))) => Some(output.id.frame),
+            _ => None,
+        })
+        .flatten()
+    }
+
+    #[cfg(any(test, feature = "viewer-support"))]
+    /// Use the jittered frame for both preview and reconstruction on single-sample views.
+    #[doc(hidden)]
+    pub fn set_viewer_oidn3_preview(
+        &self,
+        options: crate::api::Oidn3TemporalOptions,
+        cut: u64,
+    ) -> Result<()> {
+        self.configure_oidn3(Some(options), DenoiseSchedule::EverySample, cut, true)
+    }
+
+    fn configure_oidn3(
+        &self,
+        options: Option<crate::api::Oidn3TemporalOptions>,
+        schedule: DenoiseSchedule,
+        cut: u64,
+        preview: bool,
+    ) -> Result<()> {
         let Some(options) = options else {
             return self.set_custom_denoiser(None, schedule);
         };
@@ -237,11 +306,12 @@ impl Render {
                     "OIDN 3 Temporal requires a full-frame render",
                 ));
             }
-            if render
-                .denoise
-                .oidn3
-                .as_ref()
-                .is_some_and(|(current, _)| *current == options)
+            if render.denoise.preview.is_some() == preview
+                && render
+                    .denoise
+                    .oidn3
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == options)
                 && render
                     .denoise
                     .options
@@ -262,8 +332,13 @@ impl Render {
         if reuse {
             return Ok(());
         }
-        let filter = context_result(crate::api::Oidn3TemporalDenoiser::new(options.clone()))?;
-        self.set_custom_denoiser_inner(Some(Arc::new(filter)), schedule, Some((options, cut)))
+        let filter = Arc::new(context_result(crate::api::Oidn3TemporalDenoiser::new(
+            options.clone(),
+        ))?);
+        let preview = preview.then(|| {
+            super::super::temporal::Preview::new(filter.clone(), self.engine.inner.gpu.clone())
+        });
+        self.set_custom_denoiser_inner(Some(filter), schedule, Some((options, cut)), preview)
     }
     #[cfg(any(test, feature = "viewer-support"))]
     #[doc(hidden)]

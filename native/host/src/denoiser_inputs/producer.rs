@@ -752,7 +752,10 @@ impl FrameProducer {
                             label: Some("MuTracer temporal beauty sample"),
                         });
                 {
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    let mut pass = crate::profiling::viewer::pass(
+                        &mut encoder,
+                        crate::profiling::viewer::Stage::Trace,
+                    );
                     trace.encode(&mut pass, *grid, std::slice::from_ref(group));
                 }
                 commands.push(encoder.finish());

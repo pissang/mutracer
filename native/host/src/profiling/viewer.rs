@@ -5,6 +5,7 @@ use std::cell::RefCell;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Stage {
+    Trace,
     Temporal,
     Denoise,
     Present,
@@ -21,7 +22,7 @@ thread_local! {
     static ACTIVE: RefCell<Option<Batch>> = const { RefCell::new(None) };
 }
 
-fn record<T>(
+pub(crate) fn record<T>(
     stage: Stage,
     encode: impl FnOnce(Option<wgpu::ComputePassTimestampWrites<'_>>) -> T,
 ) -> T {
@@ -131,6 +132,7 @@ mod capture {
     const MAX_PASSES: u32 = 512;
     #[derive(Default, Debug)]
     pub struct Times {
+        pub trace: f64,
         pub temporal: f64,
         pub denoise: f64,
         pub present: f64,
@@ -211,6 +213,7 @@ mod capture {
             for (stage, pair) in self.batch.stages.iter().zip(bytes.chunks_exact(16)) {
                 let ms = super::super::timestamp_milliseconds(pair, self.period).ok()?;
                 match stage {
+                    Stage::Trace => times.trace += ms,
                     Stage::Temporal => times.temporal += ms,
                     Stage::Denoise => times.denoise += ms,
                     Stage::Present => times.present += ms,

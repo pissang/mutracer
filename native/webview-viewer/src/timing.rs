@@ -9,6 +9,7 @@ pub(crate) struct Timing {
     pub temporal: bool,
     pub preview_revision: Option<String>,
     last: Option<(&'static str, Instant)>,
+    temporal_frame: Option<u64>,
     capture: Option<Capture>,
     free: Vec<Capture>,
     pending: VecDeque<(Frame, Pending)>,
@@ -52,7 +53,12 @@ impl Frame {
         if let Some(ms) = self.sample {
             data["traceSampleMs"] = json!(ms);
         }
-        if let (Some(t), Some(trace)) = (times, self.trace) {
+        if let Some(t) = times
+            && let Some(trace) = self.trace.or_else(|| (t.trace > 0.).then_some(t.trace))
+        {
+            if self.sample.is_none() && t.trace > 0. {
+                data["traceSampleMs"] = json!(t.trace);
+            }
             data["gpu"] = json!({
                 "totalMs": trace + t.temporal + t.denoise + t.present + t.auxiliary,
                 "pathTraceMs": trace, "temporalMs": t.temporal,
@@ -66,6 +72,7 @@ impl Frame {
 impl Timing {
     pub fn reset(&mut self) {
         self.last = None;
+        self.temporal_frame = None;
         self.capture = None;
         self.trace = Default::default();
     }
@@ -113,9 +120,22 @@ impl Timing {
     ) -> Option<(Value, Option<Value>)> {
         let render = loop_.presented_render()?;
         let preview = loop_.preview().is_some_and(|p| Arc::ptr_eq(p, render));
+        let frame = if preview && self.temporal {
+            render.viewer_temporal_frame()
+        } else {
+            None
+        };
+        // A held pointer can present the same image repeatedly. These intervals
+        // do not measure temporal rendering cost or predict the next resolution.
+        if frame.is_some() && self.temporal_frame == frame {
+            self.last = None;
+            self.capture = None;
+            return None;
+        }
+        self.temporal_frame = frame;
         let source = if !preview {
             "final"
-        } else if self.temporal {
+        } else if frame.is_some() {
             "temporal"
         } else {
             "preview"
@@ -198,6 +218,25 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewport_trace_replaces_missing_ordinary_sample() {
+        let frame = Frame {
+            source: "temporal",
+            sample: None,
+            trace: None,
+        };
+        let message = frame.message(Some(Times {
+            trace: 2.5,
+            temporal: 1.,
+            denoise: 4.,
+            present: 0.5,
+            ..Default::default()
+        }));
+        assert_eq!(message["traceSampleMs"], 2.5);
+        assert_eq!(message["gpu"]["pathTraceMs"], 2.5);
+        assert_eq!(message["gpu"]["totalMs"], 8.);
+    }
 
     #[test]
     fn total_counts_only_new_samples_and_gpu_passes() {

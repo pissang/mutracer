@@ -145,4 +145,58 @@ impl Render {
             Ok(())
         })
     }
+
+    pub(super) fn set_custom_denoiser_inner(
+        &self,
+        filter: Option<Arc<dyn crate::api::CustomDenoiser>>,
+        schedule: DenoiseSchedule,
+        oidn3: Option<(crate::api::Oidn3TemporalOptions, u64)>,
+        preview: Option<Box<crate::api::temporal::Preview>>,
+    ) -> Result<()> {
+        let filter = crate::api::custom_denoise::Filter(filter);
+        let (requested_aovs, input_mode, reproject_edits) = filter.requirements()?;
+        if requested_aovs & !127 != 0 {
+            return Err(error(Status::InvalidArgument, "Unknown custom AOV mask"));
+        }
+        self.with(|state, id| {
+            let render = state.renders.get_mut(&id).unwrap();
+            if render.sequence.is_some() && (oidn3.is_none() || render.denoise.options.is_some()) {
+                return Err(error(
+                    Status::InvalidState,
+                    "End the temporal sequence before replacing the filter",
+                ));
+            }
+            if requested_aovs != 0 && render.settings.aov_resolution == AovResolution::Display {
+                return Err(error(
+                    Status::InvalidArgument,
+                    "Custom denoiser AOV inputs require aov_resolution Render",
+                ));
+            }
+            cancel_denoise(render);
+            render.denoiser_revision += 1;
+            if render.denoise.custom_aovs != requested_aovs || render.denoise.interactive.is_some()
+            {
+                render.aov = None;
+            }
+            render.denoise = Denoise {
+                options: filter.0.as_ref().map(|_| DenoiserOptions {
+                    schedule,
+                    backend: if oidn3.is_some() {
+                        DENOISE_OIDN3_TEMPORAL
+                    } else {
+                        Default::default()
+                    },
+                    ..Default::default()
+                }),
+                oidn3,
+                preview,
+                custom: filter,
+                custom_aovs: requested_aovs,
+                custom_mode: input_mode,
+                reproject_edits,
+                ..Default::default()
+            };
+            Ok(())
+        })
+    }
 }

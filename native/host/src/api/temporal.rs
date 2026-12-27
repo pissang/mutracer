@@ -129,7 +129,16 @@ impl State {
         self.history.invalidate(frame::ResetReason::Explicit);
         self.continuation = Default::default();
     }
-    pub fn produce(&mut self, request: Request<'_>) -> crate::Result<TemporalFrame> {
+    pub fn produce(
+        &mut self,
+        request: Request<'_>,
+        mut preview: Option<(&mut Preview, [u32; 2])>,
+    ) -> crate::Result<Option<TemporalFrame>> {
+        if let Some((preview, _)) = &mut preview
+            && !preview.poll(self)?
+        {
+            return Ok(None);
+        }
         self.history.resize(request.size);
         self.history.reproject_edits = request.reproject_edits;
         let (mut snapshot, retained) =
@@ -166,7 +175,15 @@ impl State {
         })?;
         snapshot.continuation = crate::continuation::prepare(packet.volume, packet.scratch)?;
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
-        if self.producer.is_none() || self.source != source || self.viewport != request.viewport {
+        let compile =
+            self.producer.is_none() || self.source != source || self.viewport != request.viewport;
+        if let Some((preview, display)) = preview {
+            let key = (request.context, request.size, display);
+            if compile || preview.ready != Some(key) {
+                preview.start(snapshot, source, compile, key)?;
+                return Ok(None);
+            }
+        } else if compile {
             self.producer = Some(frame::FrameProducer::new_snapshot(
                 &snapshot,
                 source.clone(),
@@ -318,10 +335,10 @@ impl State {
             .ok_or("Temporal sample sequence exhausted")?;
         self.next_sample = next_sample;
         self.last = Some(Instant::now());
-        Ok(TemporalFrame {
+        Ok(Some(TemporalFrame {
             frame,
             display_metadata: crate::display::Metadata::from_trace(&packet.trace),
-        })
+        }))
     }
 }
 fn halton(mut index: u32, base: u32) -> f32 {
@@ -337,3 +354,93 @@ fn halton(mut index: u32, base: u32) -> f32 {
 
 pub use crate::denoiser_inputs::FramePixelRecord as TemporalPixelRecord;
 pub use crate::denoiser_inputs::validity as temporal_validity;
+
+// The desktop viewer can keep tracing ordinary previews while the first
+// jittered pipeline and OIDN workspace compile. Only one preparation per
+// filter may own the workspace, even across rapid camera and resize events.
+type PreviewKey = (u64, [u32; 2], [u32; 2]);
+struct Prepared {
+    key: PreviewKey,
+    producer: Option<(String, frame::FrameProducer)>,
+}
+
+pub(super) struct Preview {
+    pub filter: Arc<Oidn3TemporalDenoiser>,
+    gpu: crate::GpuDevice,
+    pub started: Option<Instant>,
+    ready: Option<PreviewKey>,
+    pending: Option<std::sync::mpsc::Receiver<std::result::Result<Prepared, String>>>,
+}
+impl Preview {
+    pub fn new(filter: Arc<Oidn3TemporalDenoiser>, gpu: crate::GpuDevice) -> Box<Self> {
+        Box::new(Self {
+            filter,
+            gpu,
+            ready: None,
+            pending: None,
+            started: None,
+        })
+    }
+
+    pub fn cancel(&mut self, status: Option<&DenoiseFrameStatus>) {
+        // No further viewer ticks are guaranteed after cancellation or shutdown.
+        if self.started.take().is_some()
+            && let Some(status) = status
+            && !status.is_retired()
+        {
+            let status = status.clone();
+            let gpu = self.gpu.clone();
+            std::thread::spawn(move || status.maintain_retirement(&gpu));
+        }
+    }
+
+    fn poll(&mut self, state: &mut State) -> crate::Result<bool> {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.pending else {
+            return Ok(true);
+        };
+        let result = match rx.try_recv() {
+            Err(TryRecvError::Empty) => return Ok(false),
+            Err(TryRecvError::Disconnected) => Err("Temporal preparation stopped".to_string()),
+            Ok(result) => result,
+        };
+        self.pending = None;
+        let prepared = result?;
+        if let Some((source, producer)) = prepared.producer {
+            state.source = source;
+            state.producer = Some(producer);
+            state.viewport = true;
+        }
+        self.ready = Some(prepared.key);
+        Ok(true)
+    }
+
+    fn start(
+        &mut self,
+        scene: frame::ProducerScene,
+        source: String,
+        compile: bool,
+        key: PreviewKey,
+    ) -> crate::Result<()> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let filter = self.filter.clone();
+        std::thread::Builder::new()
+            .name("MuTracer temporal preview".into())
+            .spawn(move || {
+                let prepare = || -> crate::Result<Prepared> {
+                    let producer = if compile {
+                        let pipeline =
+                            frame::FrameProducer::new_snapshot(&scene, source.clone(), true)?;
+                        Some((source, pipeline))
+                    } else {
+                        None
+                    };
+                    filter.prepare_preview(&scene.gpu, key.0, key.1, key.2)?;
+                    Ok(Prepared { key, producer })
+                };
+                let _ = tx.send(prepare().map_err(|e| e.to_string()));
+            })?;
+        self.pending = Some(rx);
+        Ok(())
+    }
+}

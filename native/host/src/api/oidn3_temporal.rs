@@ -10,6 +10,8 @@ use oidn_webgpu::{
 use std::{path::PathBuf, sync::Mutex};
 use wgpu::util::DeviceExt;
 
+pub(super) const BACKEND_NAME: &str = "oidn3-temporal";
+
 /// Reconstruction dimensions, resolved for each input frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Oidn3Upscale {
@@ -94,28 +96,27 @@ impl Oidn3TemporalDenoiser {
         })
     }
 
-    fn filter(&self, input: DenoiseInput, cancel: CancelToken) -> crate::Result<DenoiseOutput> {
-        let frame = input
-            .resident
-            .ok_or("OIDN 3 requires resident temporal frame inputs")?;
-        let temporal = frame
-            .temporal
-            .as_ref()
-            .ok_or("Missing OIDN 3 temporal guides")?;
-        let size = frame.size;
+    fn workspace(
+        &self,
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        target: u64,
+        size: [u32; 2],
+        display_size: [u32; 2],
+    ) -> crate::Result<std::sync::MutexGuard<'_, Option<Workspace>>> {
         let output_size = self
             .options
             .upscale
-            .resolve(size, frame.display_size)
+            .resolve(size, display_size)
             .map_err(anyhow::Error::msg)?;
         let mut slot = self
             .workspace
             .lock()
             .map_err(|_| "OIDN 3 workspace lock poisoned")?;
-        let device = &frame.device;
+
         if slot.as_ref().is_none_or(|work| {
             work.device != *device
-                || work.target != frame.id.target
+                || work.target != target
                 || work.prepared.info().input_size != size
                 || work.prepared.info().output_size != output_size
         }) {
@@ -124,7 +125,7 @@ impl Oidn3TemporalDenoiser {
             layout.output = ViewportPixels::float32(4);
             let prepared = self.model.prepare_with_adapter(
                 device,
-                &frame.adapter,
+                adapter,
                 &layout,
                 ViewportOptions::default(),
                 None,
@@ -144,7 +145,7 @@ impl Oidn3TemporalDenoiser {
             };
             *slot = Some(Workspace {
                 device: device.clone(),
-                target: frame.id.target,
+                target,
                 prepared,
                 pack: compile(include_str!("oidn3_temporal_pack.wgsl")),
                 unpack: compile(include_str!("oidn3_temporal_output.wgsl")),
@@ -152,7 +153,40 @@ impl Oidn3TemporalDenoiser {
                 detail: None,
             });
         }
+        Ok(slot)
+    }
+
+    pub(super) fn prepare_preview(
+        &self,
+        gpu: &crate::GpuDevice,
+        target: u64,
+        size: [u32; 2],
+        display: [u32; 2],
+    ) -> crate::Result<()> {
+        drop(self.workspace(&gpu.device, &gpu.adapter, target, size, display)?);
+        Ok(())
+    }
+
+    pub(super) fn submit(
+        &self,
+        frame: super::GpuDenoiseInput,
+        cancel: CancelToken,
+    ) -> crate::Result<super::GpuDenoiseOutput> {
+        let temporal = frame
+            .temporal
+            .as_ref()
+            .ok_or("Missing OIDN 3 temporal guides")?;
+        let size = frame.size;
+        let device = &frame.device;
+        let mut slot = self.workspace(
+            device,
+            &frame.adapter,
+            frame.id.target,
+            size,
+            frame.display_size,
+        )?;
         let work = slot.as_mut().unwrap();
+        let output_size = work.prepared.info().output_size;
         let reset = !temporal.reset_reasons().is_empty()
             || work
                 .previous
@@ -225,14 +259,22 @@ impl Oidn3TemporalDenoiser {
             label: Some("MuTracer OIDN 3 reconstruction"),
         });
         dispatch(&mut encoder, &work.pack, &pack_group, size);
-        let token = work.prepared.encode(
-            &mut encoder,
-            ViewportParams {
-                jitter,
-                reset,
-                ..Default::default()
-            },
-        )?;
+        let params = ViewportParams {
+            jitter,
+            reset,
+            ..Default::default()
+        };
+        use crate::profiling::viewer::{Stage, record};
+        let token = record(Stage::Denoise, |writes| match writes {
+            Some(w) => work.prepared.encode_with_timestamps(
+                &mut encoder,
+                params,
+                w.query_set,
+                w.beginning_of_pass_write_index,
+                w.end_of_pass_write_index,
+            ),
+            None => work.prepared.encode(&mut encoder, params),
+        })?;
         let source = if let Some(detail) = detail {
             detail.encode(device, &mut encoder, &work.prepared, samples, reset, size)
         } else {
@@ -262,7 +304,7 @@ impl Oidn3TemporalDenoiser {
             Ok(output) => {
                 work.prepared.confirm(&token)?;
                 work.previous = Some(status);
-                Ok(DenoiseOutput::Resident(output))
+                Ok(output)
             }
             Err(reason) => {
                 work.prepared.abandon(&token)?;
@@ -281,7 +323,12 @@ impl CustomDenoiser for Oidn3TemporalDenoiser {
         true
     }
     fn denoise(&self, input: DenoiseInput, cancel: CancelToken) -> Result<DenoiseOutput, String> {
-        self.filter(input, cancel).map_err(|e| format!("{e:#}"))
+        let frame = input
+            .resident
+            .ok_or("OIDN 3 requires resident temporal frame inputs")?;
+        self.submit(frame, cancel)
+            .map(DenoiseOutput::Resident)
+            .map_err(|e| format!("{e:#}"))
     }
 }
 
@@ -291,7 +338,8 @@ fn dispatch(
     group: &wgpu::BindGroup,
     size: [u32; 2],
 ) {
-    let mut pass = encoder.begin_compute_pass(&Default::default());
+    let mut pass =
+        crate::profiling::viewer::pass(encoder, crate::profiling::viewer::Stage::Temporal);
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
     pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);

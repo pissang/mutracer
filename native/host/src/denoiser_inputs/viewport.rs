@@ -156,7 +156,10 @@ impl Capture {
                             })
                     });
                     let encoder = tile_encoder.as_mut().unwrap_or(&mut resolve);
-                    let mut pass = encoder.begin_compute_pass(&Default::default());
+                    let mut pass = crate::profiling::viewer::pass(
+                        encoder,
+                        crate::profiling::viewer::Stage::Temporal,
+                    );
                     pass.set_pipeline(pipeline);
                     for (i, group) in scene_groups
                         .into_iter()
@@ -247,7 +250,8 @@ impl Capture {
             layout: &self.resolve.get_bind_group_layout(0),
             entries: &entries,
         });
-        let mut pass = resolve.begin_compute_pass(&Default::default());
+        let mut pass =
+            crate::profiling::viewer::pass(&mut resolve, crate::profiling::viewer::Stage::Temporal);
         pass.set_pipeline(&self.resolve);
         pass.set_bind_group(0, &bind, &[]);
         pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);

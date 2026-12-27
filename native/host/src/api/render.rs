@@ -7,6 +7,7 @@ use super::engine::{
 };
 use super::interactive_preview;
 mod temporal_backend;
+mod viewport_preview;
 mod sequence;
 pub use sequence::{DEFAULT_OIDN3_WARMUP_FRAMES, Oidn3Sequence, TemporalSequence};
 use temporal_backend::interactive_filter;
@@ -890,6 +891,7 @@ pub(super) struct Denoise {
     gpu_filter: Option<crate::oidn_webgpu::Denoiser>,
     reconstructed: Option<Box<crate::display::Display>>,
     oidn3: Option<(super::Oidn3TemporalOptions, u64)>,
+    preview: Option<Box<super::temporal::Preview>>,
     worker: Option<(u32, mpsc::Receiver<DenoiseResult>)>,
     frame_status: Option<super::DenoiseFrameStatus>,
     last: Option<Instant>,
@@ -1132,6 +1134,7 @@ impl RenderState {
     }
 }
 fn cancel_denoise(render: &mut RenderState) {
+    viewport_preview::discard(render);
     render.completion = Default::default();
     if let Some(temporal) = &mut render.temporal {
         temporal.reject();
@@ -1924,7 +1927,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     }
     if let Some((samples, worker)) = &render.denoise.worker {
         let samples = *samples;
-        let (outcome, backend, milliseconds) = match worker.try_recv() {
+        let (mut outcome, backend, milliseconds) = match worker.try_recv() {
             Err(mpsc::TryRecvError::Empty) => return Ok(()),
             Ok(result) => result,
             Err(mpsc::TryRecvError::Disconnected) => (
@@ -1953,8 +1956,17 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             milliseconds,
             error: outcome.as_ref().err().cloned(),
         });
+        if render.viewport_direct {
+            if let Ok(DenoisedImage::Resident(output)) = &mut outcome {
+                render.completion.include(output.completion.take());
+            }
+            if render.denoise.preview.is_some() {
+                let event = viewport_preview::complete(render, &state.gpu)?;
+                state.sample_events.push((id, event));
+            }
+        }
         match outcome {
-            Ok(mut pixels) => {
+            Ok(pixels) => {
                 if let Some(capture) = render.capture.as_mut() {
                     match &pixels {
                         DenoisedImage::Cpu(pixels, _) => capture.upload(pixels),
@@ -1974,11 +1986,8 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     }
                     .map_err(|e| error(Status::Error, e.to_string()))?;
                 }
-                if let DenoisedImage::Resident(output) = &mut pixels {
+                if let DenoisedImage::Resident(output) = &pixels {
                     output.status.accept();
-                    if render.viewport_direct {
-                        render.completion.include(output.completion.take());
-                    }
                 }
                 if let DenoisedImage::Cpu(_, Some(status)) = &pixels {
                     status.accept();
@@ -2015,6 +2024,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             DenoiseSchedule::EverySample => true,
         };
     if !due
+        || viewport_preview::uses_ordinary_sample(render)
         || render.denoise.failed
         || render.samples == 0
         || render.job.is_some()
@@ -2154,6 +2164,10 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
         None
     };
     render.denoise.frame_status = resident.as_ref().map(|input| input.status());
+    if direct_oidn3 && let Some(preview) = &render.denoise.preview {
+        let input = resident.ok_or_else(|| error(Status::InvalidState, "Missing preview input"))?;
+        return viewport_preview::submit(render, &gpu, preview.filter.clone(), input, cancel);
+    }
     let cpu = if custom.is_none() {
         Some(denoise_inputs(render.context)?)
     } else {
@@ -2305,7 +2319,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 }
                 (
                     result,
-                    if oidn3 { "oidn3-temporal".into() } else { "custom".into() },
+                    if oidn3 { super::oidn3_temporal::BACKEND_NAME.into() } else { "custom".into() },
                     started.elapsed().as_secs_f64() * 1000.,
                 )
             } else {
@@ -2755,53 +2769,9 @@ impl Render {
         filter: Option<Arc<dyn super::CustomDenoiser>>,
         schedule: DenoiseSchedule,
     ) -> Result<()> {
-        self.set_custom_denoiser_inner(filter, schedule, None)
+        self.set_custom_denoiser_inner(filter, schedule, None, None)
     }
 
-    fn set_custom_denoiser_inner(
-        &self,
-        filter: Option<Arc<dyn super::CustomDenoiser>>,
-        schedule: DenoiseSchedule,
-        oidn3: Option<(super::Oidn3TemporalOptions, u64)>,
-    ) -> Result<()> {
-        let filter = super::custom_denoise::Filter(filter);
-        let (requested_aovs, input_mode, reproject_edits) = filter.requirements()?;
-        if requested_aovs & !127 != 0 {
-            return Err(error(Status::InvalidArgument, "Unknown custom AOV mask"));
-        }
-        self.with(|state, id| {
-            let render = state.renders.get_mut(&id).unwrap();
-            if render.sequence.is_some() && (oidn3.is_none() || render.denoise.options.is_some()) {
-                return Err(error(Status::InvalidState, "End the temporal sequence before replacing the filter"));
-            }
-            if requested_aovs != 0 && render.settings.aov_resolution == AovResolution::Display {
-                return Err(error(
-                    Status::InvalidArgument,
-                    "Custom denoiser AOV inputs require aov_resolution Render",
-                ));
-            }
-            cancel_denoise(render);
-            render.denoiser_revision += 1;
-            if render.denoise.custom_aovs != requested_aovs || render.denoise.interactive.is_some()
-            {
-                render.aov = None;
-            }
-            render.denoise = Denoise {
-                options: filter.0.as_ref().map(|_| DenoiserOptions {
-                    schedule,
-                    backend: if oidn3.is_some() { DENOISE_OIDN3_TEMPORAL } else { Default::default() },
-                    ..Default::default()
-                }),
-                oidn3,
-                custom: filter,
-                custom_aovs: requested_aovs,
-                custom_mode: input_mode,
-                reproject_edits,
-                ..Default::default()
-            };
-            Ok(())
-        })
-    }
     /// Collects a finished batch without waiting for it, submits the next one and
     /// starts due denoising. Preparation, shader compilation, target changes,
     /// denoising input readback and recovery can exceed the frame budget.
@@ -3260,7 +3230,7 @@ impl Render {
         if direct {
             self.with(|state, id| {
                 check(state, id)?;
-                temporal_backend::capture_viewport_frame(state, id, target)
+                temporal_backend::capture_viewport_frame(state, id, target, false)
             })?;
             return Ok(ConvergeResult { samples: target });
         }
@@ -4100,6 +4070,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
             RenderStatus::Preparing
         });
     }
+    viewport_preview::begin(state, id)?;
     // Collect the finished batch and start a due filter before tracing further;
     // samples may also have completed in read_pixels since the last refine.
     denoise(state, id, false)?;
