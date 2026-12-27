@@ -55,6 +55,19 @@
     "thumbnail": "night-desk/panorama.webp"
   },
   {
+    "id": "midnight-express",
+    "name": "Midnight Express",
+    "kind": "scene",
+    "tags": ["Subsurface", "Animated", "Emissive", "Controls"],
+    "url": "midnight-express/midnight-express.mjs",
+    "format": "sketch",
+    "webOnly": true,
+    "thumbnail": "midnight-express/thumbnail.webp",
+    "license": "Original sketch",
+    "credit": "Midnight Express",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/midnight-express"
+  },
+  {
     "id": "marble-works",
     "name": "Marble Works",
     "kind": "vehicle",
