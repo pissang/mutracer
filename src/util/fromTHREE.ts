@@ -5,12 +5,10 @@ import { snapshotMaterialParameters, materialParametersEqual, snapshotsEqual, sn
 import InstancedMesh from '../scene/InstancedMesh.js';
 import Sync from '../Sync.js';
 import type Engine from '../Engine.js';
-import { markDeformedGeometry } from '../scene/geometryChanges.js';
 import {threeVolumes, collectVolume} from './threeVolumes.js';
 import type * as THREE from 'three';
 import Mesh from '../scene/Mesh.js';
 import OpenPBRMaterial, { getMaterialHashKey, materialKeys } from '../scene/OpenPBRMaterial.js';
-import Geometry, { Attribute } from '../scene/Geometry.js';
 import Texture from '../scene/Texture.js';
 import DirectionalLight from '../scene/DirectionalLight.js';
 import AmbientLight from '../scene/AmbientLight.js';
@@ -23,7 +21,7 @@ import Camera from '../scene/Camera.js';
 import type { ColorRGB, ColorRGBA } from '../types.js';
 import type { Scene, SceneLight } from '../scene/Scene.js';
 import { mat4 } from '../math.js';
-import { generateVertexNormals, updateBoundingBox, updateDynamicTangents } from './geometry.js';
+import { convertGeometry, type GeometryEntry, refreshGeometry, geometryState, applyPose } from './threeGeometry.js';
 import { THREEDeformation, isDeformingMesh } from './threeDeformation.js';
 import { cameraParameters } from '../renderer/cameraSnapshot.js';
 export type { THREE };
@@ -580,134 +578,6 @@ function convertMaterial(
   return material;
 }
 
-function copyFloatAttribute(
-  attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
-  itemSize = attribute.itemSize,
-  share = false
-) {
-  if (share && attribute.array instanceof Float32Array && !attribute.normalized &&
-    !(attribute as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute &&
-    attribute.itemSize === itemSize && attribute.array.length === attribute.count * itemSize) return attribute.array;
-  const result = new Float32Array(attribute.count * itemSize);
-  if (attribute.array instanceof Float32Array && !attribute.normalized) {
-    const interleaved = attribute as THREE.InterleavedBufferAttribute;
-    if (!interleaved.isInterleavedBufferAttribute && itemSize === attribute.itemSize) {
-      result.set(attribute.array.subarray(0, result.length));
-    } else {
-      const stride = interleaved.isInterleavedBufferAttribute
-        ? interleaved.data.stride : attribute.itemSize;
-      const offset = interleaved.isInterleavedBufferAttribute ? interleaved.offset : 0;
-      for (let index = 0; index < attribute.count; index++) {
-        const sourceOffset = index * stride + offset;
-        const targetOffset = index * itemSize;
-        for (let component = 0; component < itemSize; component++) {
-          result[targetOffset + component] = attribute.array[sourceOffset + component];
-        }
-      }
-    }
-    return result;
-  }
-  // Getters preserve normalized integer and Float16BufferAttribute decoding.
-  const getters = [
-    attribute.getX,
-    attribute.getY,
-    attribute.getZ,
-    attribute.getW
-  ];
-  for (let index = 0; index < attribute.count; index++) {
-    for (let component = 0; component < itemSize; component++) {
-      result[index * itemSize + component] = getters[component].call(
-        attribute,
-        index
-      );
-    }
-  }
-  return result;
-}
-
-function convertGeometry(
-  threeGeometry: THREE.BufferGeometry,
-  drawRange: { start: number; count: number },
-  vertexColors: boolean,
-  backSide: boolean,
-  share = false
-): Geometry | null {
-  const positionAttrb = threeGeometry.getAttribute('position');
-  const normalAttrb = threeGeometry.getAttribute('normal');
-  const tangentAttrb = threeGeometry.getAttribute('tangent');
-  const uvAttrb = threeGeometry.getAttribute('uv');
-  const uv1Attrb = threeGeometry.getAttribute('uv1');
-  const colorAttrb = vertexColors && threeGeometry.getAttribute('color');
-  const indexAttrb = threeGeometry.getIndex();
-  const sourceCount = indexAttrb ? indexAttrb.array.length : positionAttrb.count;
-  // Match Array.slice range handling without expanding the complete index stream.
-  const clampOffset = (offset: number) => {
-    const integer = Math.trunc(offset) || 0;
-    return integer < 0 ? Math.max(sourceCount + integer, 0) : Math.min(integer, sourceCount);
-  };
-  const start = drawRange ? clampOffset(drawRange.start) : 0;
-  const end = drawRange ? clampOffset(drawRange.start + drawRange.count) : sourceCount;
-  let indexCount = Math.max(end - start, 0);
-  // WebGL's TRIANGLES draw mode ignores an incomplete final primitive. Keep
-  // path tracing on the same index stream so valid BufferGeometry with a
-  // dangling one or two elements cannot produce invalid BLAS input.
-  indexCount -= indexCount % 3;
-  if (indexCount === 0) return null;
-  const sharedIndex = share && !backSide && start === 0 && indexCount === indexAttrb?.array.length && indexAttrb.array instanceof Uint32Array;
-  const indices = sharedIndex ? indexAttrb!.array as Uint32Array : new Uint32Array(indexCount);
-  if (indexAttrb && !sharedIndex) {
-    indices.set(indexAttrb.array.subarray(start, start + indexCount));
-  } else if (!indexAttrb) {
-    for (let index = 0; index < indexCount; index++) indices[index] = start + index;
-  }
-  if (backSide) {
-    for (let i = 0; i < indices.length; i += 3) {
-      const tmp = indices[i + 1];
-      indices[i + 1] = indices[i + 2];
-      indices[i + 2] = tmp;
-    }
-  }
-  const geometry = new Geometry({
-    position: new Attribute(
-      copyFloatAttribute(positionAttrb, positionAttrb.itemSize, share),
-      positionAttrb.itemSize
-    ),
-    normal:
-      normalAttrb &&
-      new Attribute(copyFloatAttribute(normalAttrb, normalAttrb.itemSize, share && !backSide), normalAttrb.itemSize),
-    tangent: tangentAttrb && new Attribute(
-      copyFloatAttribute(tangentAttrb, Math.min(4, tangentAttrb.itemSize), share && !backSide),
-      Math.min(4, tangentAttrb.itemSize)
-    ),
-    uv: uvAttrb && new Attribute(copyFloatAttribute(uvAttrb, uvAttrb.itemSize, share), uvAttrb.itemSize),
-    uv1:
-      uv1Attrb &&
-      new Attribute(copyFloatAttribute(uv1Attrb, uv1Attrb.itemSize, share), uv1Attrb.itemSize),
-    // MuTracer stores linear RGB only; omit Three.js's optional vertex alpha.
-    color: colorAttrb ? new Attribute(copyFloatAttribute(colorAttrb, 3, share), 3) : undefined,
-    indices: new Attribute(indices, 1)
-  });
-  // Generated normals already follow the reversed indices; authored normals do not.
-  if (backSide) {
-    if (normalAttrb) negateNormals(geometry);
-    reverseTangentHandedness(geometry);
-  }
-  updateBoundingBox(geometry);
-  return geometry;
-}
-
-function negateNormals(geometry: Geometry) {
-  const normals = geometry.normal.array;
-  for (let i = 0; i < normals.length; i++) normals[i] = -normals[i];
-}
-
-function reverseTangentHandedness(geometry: Geometry) {
-  // Three.js FLIP_SIDED reverses N but preserves T and B. Reversing W
-  // preserves that bitangent when the renderer reconstructs cross(N,T)*W.
-  const tangent = geometry.tangent;
-  if (tangent?.itemSize === 4) for (let i = 3; i < tangent.array.length; i += 4) tangent.array[i] *= -1;
-}
-
 /** Options for one-shot conversion and persistent Three.js synchronization. */
 export interface FromTHREESceneOptions {
   /** Override scene.environment with a MuTracer equirectangular texture or ProceduralSky. Default undefined uses the Three.js environment. Intensity and rotation still use the Three.js scene values. */
@@ -733,7 +603,6 @@ interface MaterialVariant {
   autoUvProjection: boolean;
   autoDisplacementUvProjection: boolean;
 }
-interface GeometryEntry { state: unknown[]; groups: Map<string, Geometry>; checkedAt: number }
 interface ConversionStore {
   updateId: number;
   textures: TextureStore;
@@ -760,40 +629,6 @@ function createConversionStore(): ConversionStore {
     materialHooks: new WeakMap(), lightHooks: new WeakMap(),
     poseChanged: false, meshes: new WeakMap(), lights: new WeakMap(), deformedGeometries: new WeakMap(), deformations: new WeakMap(),
     instanceMeshes: new WeakMap(), projectionVariants: new Map(), warned: new WeakSet() };
-}
-const geometryAttributeNames = ['position', 'normal', 'tangent', 'uv', 'uv1', 'color', 'index'] as const;
-function geometryState(geometry: THREE.BufferGeometry, deformation: boolean) {
-  const state: unknown[] = [];
-  for (let i = 0; i < geometryAttributeNames.length; i++) {
-    const name = geometryAttributeNames[i];
-    const attribute = name === 'index' ? geometry.index : geometry.getAttribute(name);
-    if (!attribute) { state.push(undefined); continue; }
-    const interleaved = attribute as THREE.InterleavedBufferAttribute;
-    const buffer = interleaved.isInterleavedBufferAttribute ? interleaved.data : attribute as THREE.BufferAttribute;
-    state.push(attribute, buffer, deformation && i < 3 ? undefined : buffer.version, buffer.array, attribute.count, attribute.itemSize,
-      attribute.normalized, interleaved.offset, interleaved.data?.stride);
-  }
-  return state;
-}
-/** Compare cached fields directly; unchanged geometry creates no snapshot arrays. */
-function geometryStateMatches(geometry: THREE.BufferGeometry, state: readonly unknown[], deformation: boolean) {
-  let field = 0;
-  for (let i = 0; i < geometryAttributeNames.length; i++) {
-    const name = geometryAttributeNames[i];
-    const attribute = name === 'index' ? geometry.index : geometry.getAttribute(name);
-    if (!attribute) {
-      if (state[field++] !== undefined) return false;
-      continue;
-    }
-    const interleaved = attribute as THREE.InterleavedBufferAttribute;
-    const buffer = interleaved.isInterleavedBufferAttribute ? interleaved.data : attribute as THREE.BufferAttribute;
-    if (state[field++] !== attribute || state[field++] !== buffer ||
-      !Object.is(state[field++], deformation && i < 3 ? undefined : buffer.version) ||
-      state[field++] !== buffer.array || !Object.is(state[field++], attribute.count) ||
-      !Object.is(state[field++], attribute.itemSize) || !Object.is(state[field++], attribute.normalized) ||
-      !Object.is(state[field++], interleaved.offset) || !Object.is(state[field++], interleaved.data?.stride)) return false;
-  }
-  return field === state.length;
 }
 function retainLight(store: ConversionStore, source: THREE.Object3D | THREE.Texture | Texture, value: SceneLight) {
   const cached = store.lights.get(source);
@@ -989,7 +824,7 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
         // Deforming meshes keep independent entries for their evaluated geometry.
         let entry = deformation ? store.deformedGeometries.get(child) : store.geometries.get(child.geometry);
         if (!entry || entry.checkedAt !== updateId) {
-          if (!entry || !geometryStateMatches(child.geometry, entry.state, !!deformation)) {
+          if (!entry || !refreshGeometry(child.geometry, entry, !!deformation)) {
             entry = { state: geometryState(child.geometry, !!deformation), groups: new Map(), checkedAt: updateId };
             if (deformation) store.deformedGeometries.set(child, entry);
             else store.geometries.set(child.geometry, entry);
@@ -1008,35 +843,17 @@ function convertScene(scene: THREE.Scene, options: FromTHREESceneOptions, store:
           const vertexColors = sourceMaterial.vertexColors === true;
           const backSide = sourceMaterial.side === 1;
           const geometryKey = `${group.start}:${count}:${vertexColors}:${backSide}`;
-          let geometry = geometryEntry.groups.get(geometryKey);
+          let geometry = geometryEntry.groups.get(geometryKey)?.geometry;
           const newGeometry = !geometry;
           if (!geometry) {
             const converted = convertGeometry(child.geometry, { start: group.start, count }, vertexColors, backSide, shareStaticGeometry && !deformation);
             if (!converted) return;
             geometry = converted;
-            geometryEntry.groups.set(geometryKey, geometry);
+            geometryEntry.groups.set(geometryKey, {geometry, backSide});
           }
           // A retained color/side variant may predate the current pose.
           if (deformation && (deformed || newGeometry || store.meshes.get(child)?.get(groupIndex)?.geometry !== geometry)) {
-            geometry.dynamic = true;
-            geometry.position.array.set(deformation.position);
-            if (deformation.normal) {
-              geometry.normal.array.set(deformation.normal);
-              if (backSide) negateNormals(geometry);
-            } else {
-              // Retain resident attribute storage so a pose change can refit its BVH.
-              const normal = geometry.normal;
-              generateVertexNormals(geometry);
-              normal.array.set(geometry.normal.array);
-              geometry.normal = normal;
-            }
-            if (deformation.tangent && geometry.tangent) {
-              geometry.tangent.array.set(deformation.tangent);
-              if (backSide) reverseTangentHandedness(geometry);
-            }
-            if (!child.geometry.getAttribute('tangent')) updateDynamicTangents(geometry);
-            updateBoundingBox(geometry);
-            if (!newGeometry) markDeformedGeometry(geometry);
+            applyPose(child.geometry, geometry, deformation, backSide, newGeometry);
           }
           let material = resolveMaterial(sourceMaterial)!;
           const baseMaterial = material;

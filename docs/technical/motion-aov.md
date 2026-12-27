@@ -98,17 +98,19 @@ Costs: about 12 CPU bytes per vertex for the history copy, and 12 GPU bytes per
 deformed vertex in that frame's scene data. The scene buffer must fit
 `maxStorageBufferBindingSize`; `setScene` throws a `RangeError` beyond it.
 
+## Regression coverage
+
+`tests/gpu/aov.ts` checks two consecutive nonuniform deformations through
+`THREESync`. Moving only the middle column of a plane gives a known linear
+weight on each side. The test checks backward pixel offsets and previous
+depth across both halves, then reorders triangles to check invalidation.
+
 ## Limits
 
 - **Displaced meshes.** On a displaced mesh that also deforms, hits report
   micro-triangle barycentrics, not base-triangle ones. The previous position is
   then wrong, and most such pixels fail the visibility test and report invalid
   motion.
-- **Test coverage.** The GPU regression in `tests/gpu/aov.ts` deforms by a
-  uniform offset, which cannot detect a barycentric-order mistake. The temporal
-  denoiser's travelling-wave fixture covers non-affine deformation (p99 error
-  below 0.0001 px). A non-uniform case in `aov.ts` would make the contract
-  self-contained.
 - **Native.** The Metal software and hardware tracers export previous
   camera-forward depth in `motion.z` and track deformations with stable
   topology.

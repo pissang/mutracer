@@ -356,8 +356,15 @@ The environment texture follows the built-in conversion and is not a
 THREESync updates world/bone matrices and retains unchanged meshes, materials,
 textures, lights, backgrounds and membership arrays. MuTracer transforms use
 Three.js matrixWorld, preserving double precision. Skinning and morphs run on the
-CPU, updating retained geometry in place. Other changed buffers replace geometry
-and require a [full mesh update](./updates.md#full-mesh-updates).
+CPU, updating retained geometry in place.
+
+For fixed-topology soft bodies, edit the existing `position` attribute in place.
+Set `position.needsUpdate = true` (or `position.data.needsUpdate = true` for
+interleaved data). Update any supplied normals, for example with
+`geometry.computeVertexNormals()`, before calling `sync.update()` each frame.
+Keep vertex order, indices, attribute objects, arrays and layouts stable to
+preserve per-vertex motion. Index edits, buffer replacements and layout
+changes reset geometry history and require a [full mesh update](./updates.md#full-mesh-updates).
 
 `sync.dispose()` removes control subscriptions and conversion caches; it leaves
 the last converted scene usable. Updating a disposed sync throws. RenderLoop does

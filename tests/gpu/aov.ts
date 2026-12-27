@@ -55,6 +55,57 @@ function measureDeformedPlaneMotion(motion: Float32Array, camera: THREE.Perspect
   }
   return {valid,maxPixelError,maxDepthRelativeError};
 }
+async function checkSoftBodyMotion(engine: Engine, render: Render, sync: THREESync, mesh: THREE.Mesh) {
+  // One world unit per pixel. Only the centre column moves. Its contribution
+  // varies linearly across each half, even when the two halves change width.
+  const camera = new THREE.OrthographicCamera(-24, 24, 16, -16, .1, 100);
+  camera.position.z = 4;
+  camera.updateMatrixWorld();
+  engine.camera = fromTHREECamera(camera);
+  const plane = new THREE.PlaneGeometry(32, 24, 2, 1);
+  mesh.position.set(0, 0, 0);
+  mesh.rotation.set(0, 0, 0);
+  mesh.geometry = plane;
+  async function frame() {
+    sync.update();
+    engine.scene = sync.scene;
+    engine.update();
+    await render.converge({samples: 4});
+    return (await render.readPixels('motion')).data;
+  }
+  await frame();
+  const results = [];
+  let previous = 0;
+  for (const pose of [2, -1]) {
+    const position = plane.getAttribute('position');
+    position.setXYZ(1, pose, 12 + pose, pose / 4);
+    position.setXYZ(4, pose, -12 + pose, pose / 4);
+    position.needsUpdate = true;
+    plane.computeVertexNormals();
+    const motion = await frame();
+    let maxError = 0;
+    for (let y = 8; y < 24; y++) for (let x = 10; x < 38; x++) {
+      const offset = (y * 48 + x) * 4;
+      const u = x + .5 - 24;
+      const weight = u < pose ? (u + 16) / (pose + 16) : (16 - u) / (16 - pose);
+      const delta = (previous - pose) * weight;
+      if (motion[offset + 3] !== 3) throw new Error(`Lost soft-body history at ${x},${y} for pose ${pose}`);
+      maxError = Math.max(maxError, Math.abs(motion[offset] - delta), Math.abs(motion[offset + 1] + delta),
+        Math.abs(motion[offset + 2] - (4 - previous * weight / 4)));
+    }
+    if (!(maxError < .001)) throw new Error(`Soft-body reprojection error: ${maxError}`);
+    results.push(maxError);
+    previous = pose;
+  }
+  const index = plane.index!;
+  const first = index.array.slice(0, 6);
+  index.array.copyWithin(0, 6, 12);
+  index.array.set(first, 6);
+  index.needsUpdate = true;
+  const changed = await frame();
+  if (changed.some((value, i) => i % 4 === 3 && value !== 0)) throw new Error('Index edits retained stale history');
+  return results;
+}
 async function captureAovs() {
   const engine = new Engine({canvas: document.createElement('canvas'), backend: 'webgpu'});
   const render = new Render(engine, {width: 48, height: 32, bounces: 1});
@@ -292,8 +343,9 @@ async function captureAovs() {
     check((await render.readPixels('motion')).data.every((v,i)=>i%4!==3||v===0),'Topology changes must invalidate deformation history');
     source.aovId=303;engine.update();await render.converge({samples:4});
     check((await render.readPixels('motion')).data.every((v,i)=>i%4!==3||v===0),'New identity history must be invalid');
+    const softBodyErrors = await checkSoftBodyMotion(engine, render, sync, mesh);
     if (errors.length) throw new Error(errors.join('\n'));
-    return {customCalls,disoccluded,rotationValid,grazing:{surface:grazingSurface,valid:grazingValid,maxError:grazingError,previousDepthRelativeError:grazingDepthRelativeError},deformation,secondDeformation,topologyInvalidated:true,motion:{cameraExpected:expected,cameraValid:validCamera.length,objectValid:validObject.length,dollyPreviousDepthRelativeError:dollyDepthRelativeError,focalLength:focalResult,dollyZoom:{...zoomResult,maxMotionX:zoomMotionMagnitude},projectionSwitch,orthoToPerspective},hdr: Array.from(after.data), backend: engine.backend, adapter: info.adapterName, hdrIdentical: true, depth: Array.from(depth.data.slice(0,4)), ids: Array.from(ids.data.slice(0,4)), roughness: Array.from(roughness.data.slice(0,4)), pixels: {diffuse:Array.from(diffuse.data),specular:Array.from(specular.data),id: Array.from(ids.data), depth: Array.from(depth.data), position: Array.from(position.data)}};
+    return {softBodyErrors,customCalls,disoccluded,rotationValid,grazing:{surface:grazingSurface,valid:grazingValid,maxError:grazingError,previousDepthRelativeError:grazingDepthRelativeError},deformation,secondDeformation,topologyInvalidated:true,motion:{cameraExpected:expected,cameraValid:validCamera.length,objectValid:validObject.length,dollyPreviousDepthRelativeError:dollyDepthRelativeError,focalLength:focalResult,dollyZoom:{...zoomResult,maxMotionX:zoomMotionMagnitude},projectionSwitch,orthoToPerspective},hdr: Array.from(after.data), backend: engine.backend, adapter: info.adapterName, hdrIdentical: true, depth: Array.from(depth.data.slice(0,4)), ids: Array.from(ids.data.slice(0,4)), roughness: Array.from(roughness.data.slice(0,4)), pixels: {diffuse:Array.from(diffuse.data),specular:Array.from(specular.data),id: Array.from(ids.data), depth: Array.from(depth.data), position: Array.from(position.data)}};
   } finally {render.dispose(); engine.dispose(); sync.dispose();}
 }
 Object.assign(window, {captureAovs});

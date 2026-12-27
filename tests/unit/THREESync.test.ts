@@ -80,7 +80,7 @@ describe('THREESync', () => {
     sync.update();
   });
 
-  it.each(['position', 'normal', 'tangent', 'uv', 'uv1', 'index'])('invalidates geometry after %s attribute updates and replacement', name => {
+  it.each(['normal', 'tangent', 'uv', 'uv1', 'index'])('invalidates geometry after %s attribute updates and replacement', name => {
     const { sync, geometry } = fixture();
     if (name === 'tangent' || name === 'uv1') {
       geometry.setAttribute(name, new THREE.Float32BufferAttribute(new Float32Array(geometry.attributes.position.count * (name === 'tangent' ? 4 : 2)), name === 'tangent' ? 4 : 2));
@@ -98,15 +98,83 @@ describe('THREESync', () => {
     sync.update(); expect(sync.scene.meshes[0].geometry).not.toBe(edited);
   });
 
-  it('tracks interleaved buffer versions', () => {
+  it('refreshes shared interleaved positions and UVs once per pose', () => {
     const { sync, geometry } = fixture();
-    const oldPosition = geometry.getAttribute('position');
-    const data = new THREE.InterleavedBuffer(new Float32Array(oldPosition.array), 3);
+    const position = geometry.getAttribute('position');
+    const data = new THREE.InterleavedBuffer(new Float32Array(position.count * 5), 5);
+    for (let i = 0; i < position.count; i++) {
+      data.array.set([position.getX(i), position.getY(i), position.getZ(i), 0, 0], i * 5);
+    }
     geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(data, 3, 0));
-    sync.update(); const old = sync.scene.meshes[0].geometry;
-    data.array[0] += 0.1; data.needsUpdate = true;
+    geometry.setAttribute('uv', new THREE.InterleavedBufferAttribute(data, 2, 3));
+    sync.update();
+    const old = sync.scene.meshes[0].geometry;
+    const {version, topologyVersion} = old;
+    data.array[0] = 2;
+    data.array[3] = .75;
+    data.needsUpdate = true;
+    sync.update();
+    expect(sync.scene.meshes[0].geometry).toBe(old);
+    expect(sync.scene.meshes[1].geometry).toBe(old);
+    expect(old.position.array[0]).toBe(2);
+    expect(old.uv!.array[0]).toBe(.75);
+    expect(old.boundingBox.max[0]).toBe(2);
+    expect(old.version).toBe(version + 1);
+    expect(old.topologyVersion).toBe(topologyVersion);
+    sync.update();
+    expect(old.version).toBe(version + 1);
+    geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(data, 3, 0));
     sync.update();
     expect(sync.scene.meshes[0].geometry).not.toBe(old);
+  });
+
+  it('regenerates missing normals and replaces geometry for simultaneous position and index edits', () => {
+    const { sync, geometry } = fixture();
+    geometry.deleteAttribute('normal');
+    sync.update();
+    const old = sync.scene.meshes[0].geometry, normal = old.normal;
+    const position = geometry.getAttribute('position');
+    position.setX(0, 1);
+    position.needsUpdate = true;
+    sync.update();
+    expect(sync.scene.meshes[0].geometry).toBe(old);
+    expect(old.normal).toBe(normal);
+    const expected = geometry.clone();
+    expected.computeVertexNormals();
+    expect(normal.array).toEqual(expected.getAttribute('normal').array);
+    position.setX(0, 2);
+    position.needsUpdate = true;
+    geometry.index!.setX(0, 3);
+    geometry.index!.needsUpdate = true;
+    sync.update();
+    expect(sync.scene.meshes[0].geometry).not.toBe(old);
+    expect(old.position.array[0]).toBe(1);
+  });
+
+  it('refreshes authored back-face normals and tangent signs even across inactive poses', () => {
+    const { sync, geometry, material } = fixture();
+    const position = geometry.getAttribute('position');
+    const normal = new THREE.Int8BufferAttribute(new Int8Array(position.count * 3), 3, true);
+    const tangent = new THREE.Float32BufferAttribute(new Float32Array(position.count * 4), 4);
+    geometry.setAttribute('normal', normal);
+    geometry.setAttribute('tangent', tangent);
+    material.side = THREE.BackSide;
+    sync.update();
+    const back = sync.scene.meshes[0].geometry;
+    material.side = THREE.FrontSide;
+    position.setX(0, 2); position.needsUpdate = true;
+    normal.setXYZ(0, 0, 1, 0); normal.needsUpdate = true;
+    tangent.setXYZW(0, 1, 0, 0, -1); tangent.needsUpdate = true;
+    sync.update();
+    const front = sync.scene.meshes[0].geometry;
+    expect(front.normal.array[1]).toBe(1);
+    expect(front.tangent!.array[3]).toBe(-1);
+    material.side = THREE.BackSide;
+    sync.update();
+    expect(sync.scene.meshes[0].geometry).toBe(back);
+    expect(back.position.array[0]).toBe(2);
+    expect(back.normal.array[1]).toBe(-1);
+    expect(back.tangent!.array[3]).toBe(1);
   });
 
   it.each(['array', 'count', 'itemSize', 'normalized'] as const)('detects %s edits without an attribute version bump', field => {
