@@ -372,8 +372,9 @@ impl Bindings {
             false
         }
     }
-    fn pack(&mut self, trace: &[u8], frames: &[[u8; 16]]) {
-        for (slot, frame) in frames.iter().enumerate() {
+    fn pack(&mut self, trace: &[u8], target: &Target, samples: std::ops::Range<u32>) {
+        for (slot, sample) in samples.enumerate() {
+            let frame = target.frame.at(sample);
             let at = slot * self.stride;
             self.bytes[at..at + trace.len()].copy_from_slice(trace);
             for (source, destination) in FRAME_FIELDS {
@@ -424,7 +425,7 @@ impl<'a> Uploads<'a> {
         Self { gpu, encoder: None }.frame(target, target.samples - 1);
     }
     pub(super) fn frame(&mut self, target: &Target, sample: u32) {
-        let frame = &target.frames[sample as usize];
+        let frame = target.frame.at(sample);
         let original = &target.buffers[&layout::resource::TRACE_UNIFORM];
         for (source, destination) in FRAME_FIELDS {
             self.write(original, destination as u64, &frame[source..source + 4]);
@@ -525,10 +526,7 @@ impl GpuScene {
         if !bindings.can_prepare() {
             return None;
         }
-        bindings.pack(
-            trace,
-            &target.frames[start as usize..(start + count) as usize],
-        );
+        bindings.pack(trace, target, start..start + count);
         #[cfg(target_os = "macos")]
         bindings
             .shared
@@ -598,7 +596,7 @@ impl GpuScene {
         // passes. Sampling itself reads the immutable per-dispatch ranges below.
         let mut uploads = Uploads::new(&self.gpu, target);
         uploads.frame(target, end - 1);
-        bindings.pack(trace, &target.frames[start as usize..end as usize]);
+        bindings.pack(trace, target, start..end);
         uploads.write(
             &bindings.uniform,
             0,

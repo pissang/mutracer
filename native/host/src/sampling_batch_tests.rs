@@ -226,7 +226,7 @@ fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
         ] {
             assert_eq!(
                 &uniform[destination..destination + 4],
-                &target.frames[64][source..source + 4]
+                &target.frame.at(64)[source..source + 4]
             );
         }
     }

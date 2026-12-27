@@ -5,7 +5,7 @@ pub(crate) struct TargetPacket {
     pub camera: Vec<u8>,
     pub trace: Vec<u8>,
     /// Prepared before GPU publication so it never waits for AOT under REGISTRY.
-    pub frames: Vec<[u8; 16]>,
+    pub frame: runtime::FrameTemplate,
     pub shader: Option<String>,
     pub caustics: Option<crate::caustics::Packet>,
     pub capture_reflections: bool,
@@ -190,7 +190,7 @@ impl PreparedState {
         let word = |at: usize| -> [u8; 4] { trace_bytes[at..at + 4].try_into().unwrap() };
         let seed = u32::from_le_bytes(word(layout::ray_uniform::SEQUENCE_SEED));
         let bounces = i32::from_le_bytes(word(layout::ray_uniform::BOUNCES)) as f32;
-        let frames = runtime::frames_with_loss(loss, bounces, seed)?;
+        let frame = runtime::FrameTemplate::new(Some(loss), bounces, seed)?;
         Ok(TargetPacket {
             scratch: None,
             volume,
@@ -198,7 +198,7 @@ impl PreparedState {
             capture_reflections,
             camera: camera_bytes,
             trace: trace_bytes,
-            frames,
+            frame,
             shader: (shader > 0)
                 .then(|| {
                     String::from_utf8(

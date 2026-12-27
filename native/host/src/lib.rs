@@ -672,7 +672,7 @@ struct Target {
     /// FRAME and OUTPUT groups.
     groups: [wgpu::BindGroup; 2],
     samples: u32,
-    frames: Vec<[u8; 16]>,
+    frame: runtime::FrameTemplate,
     sampling_batch: Option<Mutex<sampling_batch::State>>,
     /// Disabled targets allocate no frame guides or geometry history.
     frame_inputs: Option<Box<denoiser_inputs::GpuFrameHistory>>,
@@ -1112,7 +1112,7 @@ impl GpuScene {
                     groups[layout::group::OUTPUT].clone(),
                 ],
                 samples: 0,
-                frames: runtime::frames(options.bounces, options.seed)?,
+                frame: runtime::FrameTemplate::new(None, options.bounces, options.seed)?,
                 sampling_batch: sampling_batch::for_target(&gpu, use_hwrt, &display_trace, false),
                 frame_inputs: None,
                 reflected_radiance: None,
@@ -1542,7 +1542,7 @@ impl GpuScene {
             groups: [frame, output],
             samples: 0,
             sampling_batch,
-            frames: packet.frames,
+            frame: packet.frame,
             frame_inputs,
         })
     }
@@ -1678,7 +1678,6 @@ impl GpuScene {
         );
         let completion = native_completion::Recording::new();
         for sample in start..end {
-            let frame = &target.frames[sample as usize];
             let mut uploads = sampling_batch::Uploads::new(&self.gpu, target);
             uploads.frame(target, sample);
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1686,8 +1685,7 @@ impl GpuScene {
             });
             let pair = (sample - start) * target.caustics.as_ref().map_or(1, |c| c.pass_count());
             let pt_pair = pair + target.caustics.as_ref().map_or(0, |c| c.pt_pair());
-            let sample_count = f32::from_le_bytes(frame[..4].try_into().unwrap()).max(0.);
-            let batch = caustics::emission_batch(sample_count, target.caustic_sequence_offset);
+            let batch = caustics::emission_batch(sample as f32, target.caustic_sequence_offset);
             if let Some(c) = &target.caustics {
                 c.before(
                     &mut uploads,
@@ -2160,7 +2158,7 @@ impl GpuScene {
                 let at = *offset as usize;
                 self.display_trace[at..at + data.len()].copy_from_slice(data);
                 // All persistent target-uniform changes pass through this upload.
-                // Per-sample metadata is patched separately from Target::frames.
+                // Per-sample metadata is patched separately from Target::frame.
                 if let Some(state) = target.and_then(|t| t.sampling_batch.as_ref()) {
                     state.lock().unwrap().write_trace(at, data);
                 }

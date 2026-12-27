@@ -141,7 +141,7 @@ fn aot_selects_only_eligible_targets_without_mutating_the_retained_shader() {
             assert_eq!(specialized.volume, if eligible { request } else { 0 });
             assert_eq!(specialized.trace, original.trace);
             assert_eq!(specialized.camera, original.camera);
-            assert_eq!(specialized.frames, original.frames);
+            assert_eq!(specialized.frame, original.frame);
             if eligible {
                 let module =
                     wgpu::naga::front::wgsl::parse_str(specialized.shader.as_ref().unwrap())
@@ -217,7 +217,7 @@ fn surface_is_explicit_and_requires_ordinary_sobol_paths() {
     queue_layout(x.shader.as_ref().unwrap());
     assert_eq!(x.camera, original.camera);
     assert_eq!(x.trace, original.trace);
-    assert_eq!(x.frames, original.frames);
+    assert_eq!(x.frame, original.frame);
     assert_eq!(get(wire::COMPACT, 0).volume, 0);
     assert_eq!(get(wire::SURFACE, 1).volume, 0);
     assert_eq!(get(wire::SURFACE, 2).volume, 0);

@@ -26,7 +26,7 @@ fn generic_requests_use_the_right_integrator_and_preserve_the_frame() {
         assert_eq!(probe.volume, wire::PROBE);
         assert_eq!(probe.camera, original.camera);
         assert_eq!(probe.trace, original.trace);
-        assert_eq!(probe.frames, original.frames);
+        assert_eq!(probe.frame, original.frame);
         let module = wgpu::naga::front::wgsl::parse_str(probe.shader.as_ref().unwrap()).unwrap();
         let (_, survey) = module
             .global_variables
