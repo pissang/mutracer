@@ -280,8 +280,8 @@ scene and hardware. Coplanar or overlapping surfaces can resolve to different
 triangles in the two backends.
 
 Metal HWRT can miss intersections even when the GPU reports success. The SDK
-allows [one retry per accumulation](docs/context.md#jobs) for a detected
-miss or a reported tracing hang. On observed Metal queues, saving completed
+can [retry interrupted work](docs/context.md#jobs) after a detected miss
+or a reported tracing hang. On observed Metal queues, saving completed
 samples for recovery uses additional GPU memory and bandwidth.
 
 Short bursts of misses can escape detection and produce incorrect images.

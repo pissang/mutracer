@@ -168,7 +168,7 @@ impl Capture {
                     {
                         pass.set_bind_group(i as u32, group, &[]);
                     }
-                    pass.dispatch_workgroups(grid.x, grid.y, 1);
+                    grid.dispatch(&mut pass);
                     drop(pass);
                     if let Some(encoder) = tile_encoder {
                         commands.push(encoder.finish());

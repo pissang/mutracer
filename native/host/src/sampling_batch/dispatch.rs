@@ -5,12 +5,15 @@ use crate::{GpuScene, Target, continuation, layout};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Grid {
-    pub x: u32,
-    pub y: u32,
+    x: u32,
+    y: u32,
 }
 
 impl Grid {
-    pub fn full(size: [u32; 2], edge: u32) -> Self {
+    pub(crate) fn dispatch(self, pass: &mut wgpu::ComputePass<'_>) {
+        pass.dispatch_workgroups(self.x, self.y, 1);
+    }
+    fn full(size: [u32; 2], edge: u32) -> Self {
         Self {
             x: size[0].div_ceil(edge),
             y: size[1].div_ceil(edge),
@@ -18,32 +21,54 @@ impl Grid {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Sweep {
     Beauty,
     Guides,
+    Fine,
 }
 
-impl Sweep {
-    // Whole workgroup rows preserve full-raster coordinates and RNG streams.
-    // Short guide passes benefit from smaller Metal dispatches. Avoid splitting
-    // a single beauty tile, and limit extra command buffers on large rasters.
-    pub fn strips(
-        self,
-        size: [u32; 2],
-        edge: u32,
-        bounded: bool,
-    ) -> impl Iterator<Item = (u32, Grid)> {
+/// All raster-addressed path traces use this geometry. Only the compact
+/// pixel list addresses lanes by invocation index instead of raster offset.
+#[derive(Clone, Copy)]
+pub(crate) struct Raster {
+    size: [u32; 2],
+    edge: u32,
+    backend: wgpu::Backend,
+}
+
+impl Raster {
+    pub(crate) fn new(backend: wgpu::Backend, size: [u32; 2], edge: u32) -> Self {
+        Self {
+            size,
+            edge,
+            backend,
+        }
+    }
+
+    pub(crate) fn strips(self, sweep: Sweep) -> impl ExactSizeIterator<Item = (u32, Grid)> {
+        self.rows(sweep, false)
+    }
+
+    fn rows(self, sweep: Sweep, compact: bool) -> impl ExactSizeIterator<Item = (u32, Grid)> {
+        let Self {
+            size,
+            edge,
+            backend,
+        } = self;
+        // Keep strip boundaries on whole workgroups. Guide passes share the
+        // single-strip fast path, slow and recovering samples can split sooner.
         const BEAUTY_PIXELS: u32 = 256 * 1024;
         const GUIDE_PIXELS: u32 = 80 * 1024;
         const GUIDE_STRIPS: u32 = 32;
         let [width, height] = size;
         let rows = |pixels: u32| (pixels / width / edge).max(1) * edge;
         let beauty = rows(BEAUTY_PIXELS);
-        let step = match self {
-            _ if !bounded || height <= beauty => height,
-            Self::Beauty => beauty,
-            Self::Guides => {
+        let step = match sweep {
+            _ if compact || backend != wgpu::Backend::Metal => height,
+            Sweep::Guides if height <= beauty => height,
+            Sweep::Beauty => beauty,
+            Sweep::Guides | Sweep::Fine => {
                 let minimum = height.div_ceil(GUIDE_STRIPS * edge) * edge;
                 rows(GUIDE_PIXELS).max(minimum).min(beauty)
             }
@@ -54,6 +79,19 @@ impl Sweep {
     }
 }
 
+impl Target {
+    pub(super) fn sample_strips(&self, sweep: Sweep) -> impl ExactSizeIterator<Item = (u32, Grid)> {
+        self.raster.rows(sweep, self.pixel_list.is_some())
+    }
+}
+
+pub(crate) const STRIP_Y: usize = layout::ray_uniform::SCALE_OFFSET + 12;
+
+pub(crate) fn set_strip_y(trace: &mut [u8], y: u32) {
+    trace[STRIP_Y..STRIP_Y + 4].copy_from_slice(&(y as f32).to_le_bytes());
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Trace<'a> {
     pub pipeline: &'a wgpu::ComputePipeline,
     pub scene: &'a wgpu::BindGroup,
@@ -95,7 +133,7 @@ impl<'a> Trace<'a> {
                 self.bind(pass);
             }
             pass.set_bind_group(layout::group::FRAME as u32, frame, &[]);
-            pass.dispatch_workgroups(grid.x, grid.y, 1);
+            grid.dispatch(pass);
             if let Some(queue) = dispatch {
                 queue.prepare(pass);
                 self.bind(pass);
@@ -122,14 +160,16 @@ mod tests {
             [513, 1043],
         ] {
             for edge in [1, 2, 4, 8] {
-                for sweep in [Sweep::Beauty, Sweep::Guides] {
+                for sweep in [Sweep::Beauty, Sweep::Guides, Sweep::Fine] {
                     let full = Grid::full(size, edge);
                     assert_eq!(
-                        sweep.strips(size, edge, false).collect::<Vec<_>>(),
+                        Raster::new(wgpu::Backend::Vulkan, size, edge)
+                            .strips(sweep)
+                            .collect::<Vec<_>>(),
                         [(0, full)]
                     );
                     let mut next = 0;
-                    for (y, grid) in sweep.strips(size, edge, true) {
+                    for (y, grid) in Raster::new(wgpu::Backend::Metal, size, edge).strips(sweep) {
                         assert_eq!(y, next);
                         assert_eq!(grid.x, full.x);
                         assert!(grid.y > 0);
@@ -143,15 +183,18 @@ mod tests {
 
     #[test]
     fn metal_guide_granularity_scales_without_changing_beauty() {
-        let counts = |size| [Sweep::Beauty, Sweep::Guides].map(|s| s.strips(size, 8, true).count());
+        let counts = |size| {
+            [Sweep::Beauty, Sweep::Guides]
+                .map(|s| Raster::new(wgpu::Backend::Metal, size, 8).strips(s).count())
+        };
         assert_eq!(counts([640, 360]), [1, 1]);
         assert_eq!(counts([1280, 720]), [4, 12]);
         assert_eq!(counts([1920, 1080]), [8, 27]);
         assert_eq!(counts([3840, 2160]), [34, 34]);
         assert_eq!(counts([16384, 16384]), [1024, 1024]);
         assert_eq!(
-            Sweep::Beauty
-                .strips([1280, 720], 8, true)
+            Raster::new(wgpu::Backend::Metal, [1280, 720], 8)
+                .strips(Sweep::Beauty)
                 .map(|(y, _)| y)
                 .collect::<Vec<_>>(),
             [0, 200, 400, 600]

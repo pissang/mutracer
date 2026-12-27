@@ -324,3 +324,248 @@ fn surface_passes_detect_silent_misses_and_share_one_retry() {
         assert_eq!(output.samples, 0);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn interrupted_strip_preserves_the_last_complete_sample_when_moving() {
+    let _lock = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    let render = Render::new(&engine, RenderSettings::fixed(724, 743)).unwrap();
+    render.converge(ConvergeOptions::new(27)).unwrap();
+    let handle = render.test_context_id().unwrap();
+    let images = || [0, 1, 2].map(|kind| context::read_pixels(handle, kind).unwrap());
+    let prefix = images();
+    let run = |job| {
+        poll_job(job, 1).unwrap();
+        GpuDevice::wait(&gpu.device).unwrap();
+    };
+    let reference_job = submit(handle, 1).unwrap();
+    run(reference_job);
+    poll_job(reference_job, 0).unwrap();
+    assert!(context::job_gpu_sample_time(handle).is_some());
+    let reference = images();
+    assert!(prefix != reference);
+    for moving in [true, false] {
+        reset(handle).unwrap();
+        let first = submit(handle, 27).unwrap();
+        for _ in 0..30 {
+            poll_job(first, 4).unwrap();
+            GpuDevice::wait(&gpu.device).unwrap();
+            if job_info(first).unwrap().completed_samples == 27 {
+                break;
+            }
+        }
+        assert!(images() == prefix);
+        let job = submit(handle, 1).unwrap();
+        gpu.completion_test
+            .lock()
+            .unwrap()
+            .hangs
+            .push_back("second trace");
+        run(job);
+        assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+        if moving {
+            context::supersede_job(job).unwrap();
+        }
+        poll_job(job, 0).unwrap();
+        let info = job_info(job).unwrap();
+        assert_eq!((info.base_samples, info.completed_samples), (27, 0));
+        let next = if moving {
+            assert_eq!(info.state, JobState::Cancelled as u32);
+            assert!(images() == prefix);
+            submit(handle, 1).unwrap()
+        } else {
+            job
+        };
+        run(next);
+        poll_job(next, 0).unwrap();
+        assert_eq!(job_info(next).unwrap().completed_samples, 1);
+        assert!(images() == reference);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn camera_update_retires_an_interrupted_view_without_replaying_it() {
+    let _lock = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    let (scene, mut camera) = crate::api::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    let render = Render::new(&engine, RenderSettings::fixed(724, 743)).unwrap();
+    render.converge(ConvergeOptions::new(1)).unwrap();
+    let hook = &gpu.completion_test;
+    let previous = hook.lock().unwrap().submissions;
+    hook.lock().unwrap().hangs.push_back("second trace");
+    render.refine().unwrap();
+    assert!(hook.lock().unwrap().hangs.is_empty());
+    camera.world_matrix[12] += 0.25;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    assert_eq!(hook.lock().unwrap().submissions, previous + 1);
+    assert_eq!(render.samples(), 0);
+    render.converge(ConvergeOptions::new(2)).unwrap();
+    assert_eq!(render.samples(), 2);
+    let pixels = render.read_pixels(crate::api::PixelKind::Hdr).unwrap();
+    let fresh = Render::new(&engine, render.settings().unwrap()).unwrap();
+    fresh.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(pixels.data == fresh.read_pixels(crate::api::PixelKind::Hdr).unwrap().data);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn reported_hang_rearms_recovery_only_once_after_verified_progress() {
+    let _lock = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    for scenario in [
+        "later hang",
+        "later miss",
+        "replay fails",
+        "checkpoint fails",
+    ] {
+        let render = Render::new(&engine, RenderSettings::fixed(37, 25)).unwrap();
+        render.converge(ConvergeOptions::new(3)).unwrap();
+        let handle = render.test_context_id().unwrap();
+        let reference = context::read_hdr(handle).unwrap();
+        reset(handle).unwrap();
+        let prefix = submit(handle, 1).unwrap();
+        poll_job(prefix, 1).unwrap();
+        GpuDevice::wait(&gpu.device).unwrap();
+        poll_job(prefix, 0).unwrap();
+        let job = submit(handle, 2).unwrap();
+        let run = |fault: Option<&'static str>| {
+            if let Some(fault) = fault {
+                gpu.completion_test.lock().unwrap().hangs.push_back(fault);
+            }
+            poll_job(job, 1).unwrap();
+            GpuDevice::wait(&gpu.device).unwrap();
+            poll_job(job, 0)
+        };
+        run(Some("sampling")).unwrap();
+        assert_eq!(job_info(job).unwrap().completed_samples, 0);
+        if scenario == "replay fails" {
+            assert!(run(Some("sampling")).is_err());
+            assert_eq!(job_info(job).unwrap().completed_samples, 0);
+            continue;
+        }
+        run(None).unwrap();
+        assert_eq!(job_info(job).unwrap().completed_samples, 1);
+        if scenario == "checkpoint fails" {
+            assert!(run(Some("checkpoint")).is_err());
+            assert_eq!(job_info(job).unwrap().completed_samples, 1);
+            continue;
+        }
+        if scenario == "later miss" {
+            visible(gpu, false);
+            poll_job(job, 1).unwrap();
+            visible(gpu, true);
+            poll_job(job, 0).unwrap();
+        } else {
+            run(Some("sampling")).unwrap();
+        }
+        assert_eq!(job_info(job).unwrap().completed_samples, 1);
+        run(None).unwrap();
+        assert_eq!(job_info(job).unwrap().completed_samples, 2);
+        assert!(context::read_hdr(handle).unwrap() == reference);
+        let last = submit(handle, 1).unwrap();
+        gpu.completion_test
+            .lock()
+            .unwrap()
+            .hangs
+            .push_back("sampling");
+        poll_job(last, 1).unwrap();
+        GpuDevice::wait(&gpu.device).unwrap();
+        assert!(poll_job(last, 0).is_err());
+        assert_eq!(job_info(last).unwrap().completed_samples, 0);
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn metal_raster_strips_preserve_caustics_and_replay_as_one_sample() {
+    let _lock = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    for (light_tracing, photon_mapping) in [(true, false), (false, true), (true, true)] {
+        let render = Render::new(
+            &engine,
+            RenderSettings {
+                size: RenderSize::Fixed {
+                    width: 724,
+                    height: 743,
+                },
+                max_samples: 2,
+                bounces: 8,
+                caustics: CausticSettings {
+                    light_tracing,
+                    photon_mapping,
+                    light_photons: 4096,
+                    photon_map_photons: 4096,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut options = ConvergeOptions::new(2);
+        options.sample_sequence_offset = 17;
+        options.samples_per_batch = 1;
+        render.converge(options).unwrap();
+        let handle = render.test_context_id().unwrap();
+        let images = || [0, 1, 2].map(|kind| context::read_pixels(handle, kind).unwrap());
+        let reference = images();
+        reset(handle).unwrap();
+        let job = submit(handle, 2).unwrap();
+        let run = || {
+            poll_job(job, 1).unwrap();
+            GpuDevice::wait(&gpu.device).unwrap();
+            poll_job(job, 0).unwrap();
+            job_info(job).unwrap().completed_samples
+        };
+        assert_eq!(run(), 1);
+        gpu.completion_test
+            .lock()
+            .unwrap()
+            .hangs
+            .push_back("second trace");
+        assert_eq!(run(), 1);
+        assert_eq!(run(), 2);
+        for (actual, expected) in images().iter().zip(&reference) {
+            for (&a, &b) in actual.iter().zip(expected) {
+                assert!((a - b).abs() < 1e-5, "{a} vs {b}");
+            }
+        }
+    }
+}

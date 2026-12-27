@@ -46,13 +46,16 @@ can prepare alongside it and drains it on publication.
 [examples/job-host.c](../examples/job-host.c) shows polling from several
 threads, cancellation and resuming.
 
-Metal HWRT allows one retry per accumulation after a detected intersection
-miss or a reported tracing hang. On an observed Metal queue, sampling resumes
-after the last successful batch with the original sample sequence. The renderer
-can also repeat a dropped upload of sampling or caustic parameters. Keep
-polling with a positive sample budget. During blocking convergence, a hang
-confined to surface AOV tracing restarts only those AOVs. Both paths preserve
-earlier temporal frames.
+Metal HWRT can retry once per accumulation after a detected intersection
+miss or a reported tracing hang. If sampling recovers from a reported hang
+and completes a batch, one more retry is available for a later interruption.
+A failed retry stops the job.
+
+On an observed Metal queue, sampling resumes after the last successful batch
+with the original sample sequence. The renderer can also repeat a dropped
+upload of sampling or caustic parameters. Keep polling with a positive sample
+budget. During blocking convergence, a hang confined to surface AOV tracing
+restarts only those AOVs. Both paths preserve earlier temporal frames.
 
 On observed queues, the renderer saves completed samples before each
 subsequent batch. This uses GPU bandwidth and 96 extra bytes per pixel per

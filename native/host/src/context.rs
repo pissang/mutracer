@@ -100,7 +100,7 @@ struct RenderJob {
     submitted: u32,
     completed: u32,
     state: JobState,
-    cancelled: bool,
+    stop: Option<Stop>,
     flight: Option<Flight>,
     gpu_ms: Option<f64>,
 }
@@ -342,8 +342,7 @@ fn retire_targets(registry: &mut Registry, owner: u64) -> Result<()> {
         .filter(|c| c.link.as_ref().is_some_and(|l| l.scene == owner))
     {
         if let Some(job) = context.job.as_mut().filter(|j| j.active()) {
-            job.prepared = None;
-            job.cancelled = true;
+            job.stop(Stop::Superseded);
             while job_active(context) {
                 advance_job(context, None, 0)?;
                 std::thread::yield_now();
@@ -1124,8 +1123,7 @@ fn commit_inner(
         // A pending render batch owns the old scene until its fence completes.
         if let Some(job) = context.job.as_mut() {
             if job.active() {
-                job.prepared = None;
-                job.cancelled = true;
+                job.stop(Stop::Superseded);
                 while job_active(context) {
                     advance_job(context, None, 0)?;
                     std::thread::yield_now();
@@ -1187,8 +1185,7 @@ fn apply_incremental(
     // As with full publication, an unfinished job is cancelled and drained first.
     if let Some(job) = context.job.as_mut() {
         if job.active() {
-            job.prepared = None;
-            job.cancelled = true;
+            job.stop(Stop::Superseded);
             while job_active(context) {
                 advance_job(context, None, 0)?;
                 std::thread::yield_now();
@@ -1903,7 +1900,7 @@ pub(crate) fn submit_chunk(
             .as_mut()
             .filter(|previous| {
                 previous.following > 0
-                    && !previous.cancelled
+                    && previous.stop.is_none()
                     && previous.state == JobState::Complete
             })
             .and_then(|previous| previous.prepared.take());
@@ -1918,7 +1915,7 @@ pub(crate) fn submit_chunk(
             submitted: 0,
             completed: 0,
             state: JobState::Queued,
-            cancelled: false,
+            stop: None,
             flight: None,
             gpu_ms: Some(0.),
         });
@@ -1950,7 +1947,8 @@ pub(crate) fn job_gpu_sample_time(handle: u64) -> Option<f64> {
         .map(|ms| ms / f64::from(job.completed))
 }
 mod sampling;
-use sampling::advance_job;
+use sampling::{Stop, advance_job};
+pub(crate) use sampling::{cancel_job, supersede_job};
 pub(crate) fn poll_job(id: u64, budget: u32) -> Result<()> {
     with_registry(|registry| {
         if budget > 64 {
@@ -2026,24 +2024,6 @@ pub unsafe extern "C" fn mt_job_info(
         Ok(())
     });
     write_result(error, capacity, result)
-}
-pub(crate) fn cancel_job(id: u64) -> Result<()> {
-    with_registry(|registry| {
-        let context = job_context(registry, id)?;
-        let job = context.job.as_mut().unwrap();
-        if !job.active() {
-            return Ok(());
-        }
-        job.prepared = None;
-        job.cancelled = true;
-        job.state =
-            if job.flight.is_some() || context.target.as_ref().is_some_and(|t| job.rebuilding(t)) {
-                JobState::Cancelling
-            } else {
-                JobState::Cancelled
-            };
-        Ok(())
-    })
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mt_job_cancel(id: u64, error: *mut c_char, capacity: usize) -> i32 {

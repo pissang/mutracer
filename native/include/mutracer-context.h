@@ -160,8 +160,10 @@ int32_t mt_context_read_pixels(mt_context handle, uint32_t kind, void *pixels, s
  * It stops queued work. Keep polling for completion, cancellation or failure.
  * A later job continues the same sequence. Full completion takes precedence over
  * late cancellation. Metal HWRT can retry once per accumulation after a
- * detected miss or reported tracing hang. Observed queues preserve earlier
- * batches. Keep polling with a positive budget. Cancellation disables hang retries.
+ * detected miss or reported tracing hang. Completing a sampling batch after
+ * a reported sampling hang allows one more retry for a later interruption.
+ * Observed queues preserve earlier batches. Keep polling with a positive
+ * budget. Cancellation disables hang retries.
  * On observed Metal queues, unrecovered execution errors return
  * MT_ERROR_CONTEXT_FAILED. Earlier completed counts remain in job info.
  * Discard the image and commit again before continuing.

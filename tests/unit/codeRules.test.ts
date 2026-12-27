@@ -143,11 +143,11 @@ describe('code structure rules (AGENTS.md)', () => {
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
     'native/host/src/api/render.rs': 4673,
-    'native/host/src/context.rs': 3244,
+    'native/host/src/context.rs': 3224,
     'src/renderer/WGPURayTracePass.ts': 3112,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 2922,
-    'native/host/src/lib.rs': 2240,
+    'native/host/src/lib.rs': 2179,
     'src/renderer/WGPURenderingPipeline.ts': 1962,
     'native/src/scene-core.ts': 2029,
     'native/host/src/scene_api/mod.rs': 1778,

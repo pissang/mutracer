@@ -1,5 +1,47 @@
 use super::*;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Stop {
+    Cancelled,
+    Superseded,
+}
+
+impl RenderJob {
+    pub(super) fn stop(&mut self, reason: Stop) {
+        self.prepared = None;
+        // Publication must never override an explicit cancellation.
+        if self.stop.is_none() || reason == Stop::Cancelled {
+            self.stop = Some(reason);
+        }
+    }
+}
+
+pub(crate) fn cancel_job(id: u64) -> Result<()> {
+    stop_job(id, Stop::Cancelled)
+}
+
+pub(crate) fn supersede_job(id: u64) -> Result<()> {
+    stop_job(id, Stop::Superseded)
+}
+
+fn stop_job(id: u64, reason: Stop) -> Result<()> {
+    with_registry(|registry| {
+        let context = job_context(registry, id)?;
+        let job = context.job.as_mut().unwrap();
+        if !job.active() {
+            return Ok(());
+        }
+        job.stop(reason);
+        job.state =
+            if job.flight.is_some() || context.target.as_ref().is_some_and(|t| job.rebuilding(t)) {
+                JobState::Cancelling
+            } else {
+                JobState::Cancelled
+            };
+        Ok(())
+    })
+}
+
 /// `owner` is the scene a linked context renders; it is needed only to dispatch.
 pub(super) fn advance_job(
     context: &mut Context,
@@ -52,7 +94,7 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
             context.id, job.id, flight.start, flight.end
         )) {
             Ok(false) => return Ok(()),
-            Err(e) if job.cancelled => return Err(e),
+            Err(e) if job.stop == Some(Stop::Cancelled) => return Err(e),
             result => result.map(|_| ()),
         };
         if result.is_ok()
@@ -63,6 +105,8 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
         {
             return flight.native.check_deadline();
         }
+        // A superseded view can roll back to the last verified checkpoint.
+        // The stop below prevents replaying a single ray for the old camera.
         let restarted = target.restart_sampling(gpu, &flight.native, result)?;
         let flight = job.flight.take().unwrap();
         gpu.release_sampling(&flight.done);
@@ -77,7 +121,7 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
         }
     }
     let scene = owner.or(context.scene.as_ref());
-    if (job.following == 0 && job.completed == job.requested) || job.cancelled {
+    if (job.following == 0 && job.completed == job.requested) || job.stop.is_some() {
         if let Some(scene) = scene {
             scene.flush_sample_uniform(target);
         }
@@ -86,7 +130,7 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
         job.state = JobState::Complete;
         return Ok(());
     }
-    if job.cancelled {
+    if job.stop.is_some() {
         if job.rebuilding(target) {
             return Err(fail(
                 Status::ContextFailed,
