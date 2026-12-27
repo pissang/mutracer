@@ -29,7 +29,7 @@ function bindVariant(checker, bindingsByFile, call, name) {
 // Monomorphization changes only types and call targets. All branches, arithmetic,
 // scale values and loop bodies remain the shared source's AST, without name-based
 // rewrites. Iterate because a concrete wrapper can expose further generic calls.
-export function specializeStorageLoops(stage, entry) {
+export function specializeStorageLoops(stage, entry, writeSource = writeFileSync) {
   // TypeScript canonicalizes Windows source-file names to forward slashes.
   stage = resolve(stage).replaceAll('\\', '/');
   entry = resolve(stage, entry).replaceAll('\\', '/');
@@ -140,7 +140,7 @@ export function specializeStorageLoops(stage, entry) {
       for (const [name, {declaration, types}] of functions ?? []) {
         if (declaration.parent === file) extra.push(cloneVariant(name, declaration, types));
       }
-      writeFileSync(file.fileName, ts.createPrinter().printFile(f.updateSourceFile(transformed.transformed[0], [...transformed.transformed[0].statements, ...extra])));
+      writeSource(file.fileName, ts.createPrinter().printFile(f.updateSourceFile(transformed.transformed[0], [...transformed.transformed[0].statements, ...extra])));
       transformed.dispose();
     }
     if (pass === 11) throw new Error('Numeric monomorphization did not converge');
@@ -171,7 +171,7 @@ export function specializeStorageLoops(stage, entry) {
           if (dead.has(node)) return undefined;
           return ts.visitEachChild(node,visit,context);
         })]);
-        writeFileSync(file.fileName,ts.createPrinter().printFile(cleaned.transformed[0]));cleaned.dispose();
+        writeSource(file.fileName,ts.createPrinter().printFile(cleaned.transformed[0]));cleaned.dispose();
         for (const node of dead) summary.prunedTemplates.push({file:file.fileName.slice(stage.length + 1), name:node.name.text});
         pruned += dead.size;
       }
@@ -199,7 +199,7 @@ export function specializeStorageLoops(stage, entry) {
         if(!kept.length&&!node.importClause.name)return node.importClause.isTypeOnly?undefined:f.updateImportDeclaration(node,node.modifiers,undefined,node.moduleSpecifier,node.attributes);
         return f.updateImportDeclaration(node,node.modifiers,f.updateImportClause(node.importClause,node.importClause.isTypeOnly,node.importClause.name,kept.length?f.updateNamedImports(node.importClause.namedBindings,kept):undefined),node.moduleSpecifier,node.attributes);
       }).filter(Boolean);
-      if(changed)writeFileSync(file.fileName,ts.createPrinter().printFile(f.updateSourceFile(file,statements)));
+      if(changed)writeSource(file.fileName,ts.createPrinter().printFile(f.updateSourceFile(file,statements)));
     }
   }
   writeFileSync(resolve(stage, 'storage-specialization.json'), JSON.stringify(summary, null, 2));

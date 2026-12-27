@@ -82,20 +82,6 @@ jobs:
       - name: Identify Rust toolchain
         id: rust
         run: echo "version=$(rustc -V | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
-      # Cargo checks local sources on restore. Save once per dependency graph,
-      # and only after the SDK, CLI and viewer have all built successfully.
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            ${{ runner.temp }}/mutracer-native/host-target
-            ${{ runner.temp }}/mutracer-native/viewer-target
-            ${{ runner.temp }}/mutracer-native/apps-target
-          key: native-v4-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('native/host/Cargo.lock', 'native/Cargo.lock') }}
-          restore-keys: |
-            native-v4-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
       - name: Set up MSVC and Windows SDK
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -121,18 +107,45 @@ jobs:
       - name: Install pinned DX12 shader compiler
         if: runner.os == 'Windows'
         run: node native/scripts/fetch-dxc.mjs >> "$GITHUB_PATH"
-      - name: Fingerprint AOT sources and toolchain
+      - name: Fingerprint native inputs and toolchain
         id: aot
         run: |
-          key=$(node native/scripts/aot-cache.mjs)
-          test -n "$key"
-          echo "key=$key" >> "$GITHUB_OUTPUT"
+          node native/scripts/aot-cache.mjs --github >> "$GITHUB_OUTPUT"
+          node native/scripts/cargo-inputs.mjs >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v4
         with:
           path: .cache/native-aot
-          key: aot-${{ matrix.platform }}-${{ steps.aot.outputs.key }}
+          key: aot-v2-${{ matrix.platform }}-${{ steps.aot.outputs.key }}
+          restore-keys: aot-v2-${{ matrix.platform }}-
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tinybvh
+          key: tinybvh-${{ runner.os }}-${{ hashFiles('src/tinybvh/upstream.json') }}
+      - name: Prepare verified TinyBVH headers
+        run: |
+          for delay in 0 3 10; do
+            sleep "$delay"
+            if npm run fetch:tinybvh; then exit 0; fi
+          done
+          exit 1
+      # Cargo checks local sources on restore. Save once per dependency graph,
+      # and only after the SDK, CLI and viewer have all built successfully.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/mutracer-native/host-target
+            ${{ runner.temp }}/mutracer-native/viewer-target
+            ${{ runner.temp }}/mutracer-native/apps-target
+          key: native-v5-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ steps.aot.outputs.host }}-${{ steps.aot.outputs.core }}
+          restore-keys: |
+            native-v5-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
       - name: Build and validate CPU modules and static WGSL contracts
         id: contracts
+        env:
+          MUTRACER_CARGO_SNAPSHOT: 1
         run: npm run native:ci
       - name: Package SDK with public exports and separate symbols
         env:

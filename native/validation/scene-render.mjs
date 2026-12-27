@@ -48,9 +48,12 @@ if (!summarizeCoverage(composedDiagnostics, composed.status).passed)
     throw new Error('Full AOT entry graph has compiler diagnostics');
 if (!prebuilt)
     run('aot-build', compiler, ['build', '--lib', '--profile', 'native/src/render-core-profile.json', '-o', env.MUTRACER_AOT_ARCHIVE]);
-await prepareTinyBvh();
-run('native-build', 'cargo', ['build', '--release', '--locked', '--manifest-path', 'native/host/Cargo.toml'], true, {...env, ...sdkBuildFlags(env)});
-finalizeHostLibrary(target);
+if (!staticOnly || !prebuilt || process.env.MUTRACER_SDK_PREBUILT !== '1') {
+    await prepareTinyBvh();
+    run('native-build', 'cargo', ['build', '--release', '--locked', '--manifest-path', 'native/host/Cargo.toml',
+        '--lib', ...(staticOnly ? [] : ['--bin', 'incremental-oracle'])], true, {...env, ...sdkBuildFlags(env)});
+    finalizeHostLibrary(target);
+}
 const sceneHost=resolve(out,executable('scene-host')), minimalHost=resolve(out,executable('minimal-host'));
 const linkLibrary=windows?[resolve(target,'release/mutracer.dll.lib')]:['-L',resolve(target,'release'),'-lmutracer',`-Wl,-rpath,${resolve(target,'release')}`];
 run('scene-host-build', cCompiler, ['-Wall', '-Wextra', '-Werror', '-I', 'native/include', 'native/examples/scene-host.c', ...linkLibrary, ...cLinkFlags,'-o',sceneHost]);

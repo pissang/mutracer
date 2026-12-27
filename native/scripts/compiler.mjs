@@ -15,7 +15,13 @@ import {nativeToolchainEnv} from './platform.mjs';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 let staged, nativeMatrices = false;
 const snapshots = new Map();
-const loweredGraphs = new Set();
+// Specialization edits imported files in place. A later cache miss must see the
+// same inputs whether previous entries were compiled or restored from cache.
+const edits = new Map();
+function writeSource(path, text) {
+  if (!edits.has(path)) edits.set(path, readFileSync(path));
+  writeFileSync(path, text);
+}
 const originals = new Map();
 // Make storage branches explicit only in generated native compiler inputs,
 // keeping Web hot loops branch-free.
@@ -162,6 +168,8 @@ export function spawnCompiler(compiler, args, options = {}, matrixPrecision) {
     entry = resolve(dirname(profile), JSON.parse(readFileSync(profile, 'utf8')).entry);
   }
   nativeMatrices = matrixPrecision ?? (resolve(root, entry ?? '') === resolve(root, 'native/src/render-core.ts'));
+  for (const [path, original] of edits) writeFileSync(path, original);
+  edits.clear();
   staged = snapshots.get(nativeMatrices);
   const mapped = [...args];
   let compiledEntry;
@@ -175,12 +183,11 @@ export function spawnCompiler(compiler, args, options = {}, matrixPrecision) {
       originals.set(target, profile); mapped[i] = target; compiledEntry = entry;
     } else if (/\.tsx?$/.test(args[i]) && existsSync(resolve(root, args[i]))) compiledEntry = mapped[i] = sourcePath(args[i]);
   }
-  if (compiledEntry && !loweredGraphs.has(compiledEntry)) {
-    specializeVectorCalls(staged, compiledEntry);
-    specializeStorageLoops(staged, compiledEntry);
-    lowerConcreteAccess(staged, compiledEntry);
+  if (compiledEntry) {
+    specializeVectorCalls(staged, compiledEntry, writeSource);
+    specializeStorageLoops(staged, compiledEntry, writeSource);
+    lowerConcreteAccess(staged, compiledEntry, writeSource);
     auditNumericAccess(staged, compiledEntry, nativeMatrices);
-    loweredGraphs.add(compiledEntry);
   }
   // Always start Windows library emission from the compiler's original archive;
   // the post-link MSVC bridge must not accumulate across unchanged rebuilds.

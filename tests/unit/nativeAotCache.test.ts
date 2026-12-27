@@ -85,3 +85,26 @@ it('keys inputs by relative names, bytes and settings, ignoring timestamps', () 
   writeFileSync(entry, 'other');
   expect(key()).not.toBe(initial);
 });
+
+it('invalidates only the entries that reach an edited source through imports and re-exports', () => {
+  const {run, compile} = fixture();
+  const dependency = join(root, 'value.ts');
+  const types = join(root, 'types.d.ts');
+  const barrel = join(root, 'barrel.ts');
+  const other = join(root, 'other.ts');
+  writeFileSync(entry, "export * from './barrel.js';");
+  writeFileSync(barrel, "export {value} from './value.js';");
+  writeFileSync(dependency, "import type {T} from './types.js'; export const value: T = 1;");
+  writeFileSync(types, 'export type T = number;');
+  writeFileSync(other, 'export const x = 1;');
+  expect(run().cache).toBe('miss');
+  writeFileSync(other, 'export const x = 2;');
+  expect(run().cache).toBe('hit');
+  writeFileSync(types, 'export type T = 1 | 2;');
+  expect(run().cache).toBe('miss');
+  writeFileSync(dependency, "import type {T} from './types.js'; export const value: T = 2;");
+  expect(run().cache).toBe('miss');
+  rmSync(dependency);
+  expect(run().cache).toBe('miss');
+  expect(compile).toHaveBeenCalledTimes(4);
+});

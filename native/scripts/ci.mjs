@@ -1,6 +1,7 @@
 // Reproducible native CI, with outputs isolated from the Web install/build.
 import {buildWebviewUI} from './webview-ui-build.mjs';
 import {ciOptions,ciTargets,steps} from './ci-options.mjs';
+import {prepareHostedCargo} from './cargo-inputs.mjs';
 import {prepareTinyBvh} from '../../scripts/fetch-tinybvh.mjs';
 import {finalizeHostLibrary} from './finalize-host-library.mjs';
 import {spawn,spawnSync} from 'node:child_process';
@@ -56,17 +57,25 @@ async function run(name,command,args,extra={},{allowFailure=false,timeout=900000
  closeSync(fd);
  const check=record(name,command,args,result.status,started,fields);
  if(result.error||result.signal||result.status!==0&&!allowFailure)throw result.error??Error(`${name} failed; see ${log}`);
- return {...result,check,output:readFileSync(log,'utf8')};
+ const output=readFileSync(log,'utf8');
+ if(command==='cargo'&&['native-build','host-tests','viewer-tests'].includes(name))
+  console.log(name+' host compilations: '+(output.match(/Compiling.*mutracer-native v/g)??[]).length);
+ return {...result,check,output};
 }
 const version=runSync('compiler-version',compiler,['--version']);
 if(version&&version.stdout.trim()!=='0.4.4')throw Error('Native CI requires scriptc0.4.4.');
 if(windows)runSync('windows-msvc-runtime',process.execPath,['native/validation/windows-msvc-runtime.mjs']);
 if(enabled('aot-build'))mkdirSync(dirname(archive),{recursive:true});
 runSync('aot-build',compiler,['build','--lib','--profile','native/src/render-core-profile.json','-o',archive]);
-if(enabled('native-build'))await prepareTinyBvh();
+if(enabled('native-build')){
+ const include=await prepareTinyBvh();
+ if(process.env.GITHUB_ACTIONS==='true'&&process.env.MUTRACER_CARGO_SNAPSHOT==='1'&&!subset)
+  prepareHostedCargo(root,hostTarget,archive,include);
+}
 // The module probes use their own compiler staging and no Cargo or GPU resources.
 // Start them alongside the host build. Only module verification imports lib/.
 const lane=work=>work().then(()=>null,error=>error);
+const joinLane=async pending=>{const error=await pending;if(error)throw error;};
 const modulesLane=lane(async()=>{
  await run('build-lib','npm',['run','build:lib']);
  await run('modules-build',process.execPath,['native/validation/module-check.mjs'],{},{allowFailure:true});
@@ -79,7 +88,9 @@ const modulesLane=lane(async()=>{
  await run('modules-verify','npm',['run','native:modules:verify']);
  await run('storage-verify','npm',['run','native:storage:verify'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'storage')});
 });
-await run('native-build','cargo',['build','--release','--locked','--manifest-path','native/host/Cargo.toml'],sdkBuildFlags(env));
+// The incremental oracle and ray-query probe are executed only by the GPU lane.
+const sdkTargets=hostGpuValidation?[]:['--lib','--bin','gpu-availability'];
+const sdk=await run('native-build','cargo',['build','--release','--locked','--manifest-path','native/host/Cargo.toml',...sdkTargets],sdkBuildFlags(env));
 if(enabled('native-build'))finalizeHostLibrary(hostTarget);
 if(windows)await run('windows-dll-exit',process.execPath,['native/validation/windows-dll-exit.mjs']);
 await run('adapter-info',resolve(hostTarget,'release',executable('gpu-availability')),['--adapter-only']);
@@ -89,6 +100,9 @@ if(hostGpuValidation&&enabled('gpu-availability')){
  gpu=JSON.parse(probe.stdout);
  if(!gpu.hardware||!gpu.rayQuery)throw Error('Full GPU validation requires a real GPU with ray-query support.');
 }
+// Static checks and CPU tests only read the finalized SDK and use separate outputs.
+const staticLane=!gpuValidation&&lane(()=>run('scene-static','npm',['run','native:scene:static'],
+ {MUTRACER_NATIVE_OUTPUT:resolve(out,'fixtures'),...prebuilt,...(sdk?{MUTRACER_SDK_PREBUILT:'1'}:{})}));
 if(!gpuFilter&&!batch)await run('host-tests','cargo',['test','--locked','--manifest-path','native/host/Cargo.toml','--','--test-threads=1'],
  {MUTRACER_TEST_CPU_ONLY:gpuValidation?'0':'1'});
 await run('postprocess-shaders',process.execPath,['native/validation/postprocess-shaders.mjs'],
@@ -105,16 +119,12 @@ if(enabled('viewer-tests')){
  if(process.env.GITHUB_OUTPUT&&enabled('aot-build'))
   appendFileSync(process.env.GITHUB_OUTPUT,`archive=${archive}\nassets=${env.MUTRACER_WEBVIEW_ASSETS}\n`);
 }
-// Static fixtures consume the finalized host, independently of the viewer target.
-await Promise.all([
- run('viewer-tests','cargo',['test','--locked','--manifest-path','native/webview-viewer/Cargo.toml'],{CARGO_TARGET_DIR:viewerTarget}),
- !gpuValidation&&run('scene-static','npm',['run','native:scene:static'],{MUTRACER_NATIVE_OUTPUT:resolve(out,'fixtures'),...prebuilt})
-]);
+await run('viewer-tests','cargo',['test','--locked','--manifest-path','native/webview-viewer/Cargo.toml'],{CARGO_TARGET_DIR:viewerTarget});
+if(staticLane)await joinLane(staticLane);
 // The release viewer has its own target dir, so it never waits on the test builds' lock.
 const viewerLane=gpuValidation&&lane(()=>run('viewer-build','npm',['run','native:viewer:build'],
  {MUTRACER_NATIVE_OUTPUT:resolve(out,'viewer'),CARGO_TARGET_DIR:viewerReleaseTarget,
   MUTRACER_WEBVIEW_PREBUILT:env.MUTRACER_WEBVIEW_ASSETS,...prebuilt}));
-const joinLane=async pending=>{const error=await pending;if(error)throw error;};
 let hostGpuTests;
 if(hostGpuValidation&&enabled('host-tests'))hostGpuTests=await runHostGpuTests();
 if(gpuValidation){

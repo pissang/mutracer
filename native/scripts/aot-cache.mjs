@@ -4,6 +4,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import ts from 'typescript';
 import {nativeToolchainEnv} from './platform.mjs';
 import {summarizeCoverage} from '../validation/diagnostics.mjs';
 
@@ -37,12 +38,38 @@ export function aotKey(compiler, env) {
   const settings = ['MACOSX_DEPLOYMENT_TARGET', 'SDKROOT', 'CC', 'CXX', 'CL', '_CL_',
     'VCToolsVersion', 'WindowsSDKVersion', ...Object.keys(env).filter(k => k.startsWith('SCRIPTC_')).sort()];
   const files = ['package.json', 'package-lock.json', 'tsconfig.json', 'node_modules/typescript/lib/typescript.js',
-    'native/toolchain/package-lock.json', 'native/validation/module-check.mjs', 'native/validation/diagnostics.mjs',
-    'native/validation/storage-verify.mjs', 'native/tests/storage-typed.ts',
-    ...tree(root, 'src/'), ...tree(root, 'native/src/'), ...tree(root, 'native/tests/modules/'),
-    ...tree(root, 'native/scripts/').filter(name => name.endsWith('.mjs'))];
+    'native/toolchain/package-lock.json', 'native/validation/diagnostics.mjs',
+    ...['aot-cache', 'compiler', 'numeric-access-audit', 'platform', 'windows-msvc-archive',
+      'storage-lowering', 'vector-lowering', 'attribute-lowering', 'aov-id-lowering'].map(name => 'native/scripts/' + name + '.mjs')];
   if (process.platform === 'win32') files.push('native/host/windows-msvc-compat.c');
   return hashTree(root, files, [toolchain, process.version, settings.map(key => [key, env[key]])]);
+}
+
+// Follow the same NodeNext resolution as the lowering passes, including type
+// imports, re-exports, triple-slash references and generated absolute imports.
+// Share immutable library ASTs across probes, but resolve each new entry afresh.
+function sourceGraph() {
+  const config = ts.readConfigFile(resolve(root, 'tsconfig.json'), ts.sys.readFile);
+  const {options} = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
+  const host = ts.createCompilerHost(options);
+  const load = host.getSourceFile;
+  const libraries = new Map();
+  host.getSourceFile = (name, ...args) => {
+    if (!name.includes('/node_modules/')) return load(name, ...args);
+    if (!libraries.has(name)) libraries.set(name, load(name, ...args));
+    return libraries.get(name);
+  };
+  const files = entries => ts.createProgram(entries, options, host).getSourceFiles().map(f => resolve(f.fileName));
+  return entry => {
+    const inputs = new Set(files([entry]));
+    if (!inputs.has(entry)) throw Error('Missing AOT entry: ' + entry);
+    // compilerSource injects these edges before the per-entry transformations.
+    const injected = [];
+    if (inputs.has(resolve(root, 'native/src/scene-core.ts'))) injected.push(resolve(root, 'native/src/browser-types.d.ts'));
+    if ([...inputs].some(path => dirname(path) === resolve(root, 'src/math'))) injected.push(resolve(root, 'src/math/access.ts'));
+    if (injected.length) for (const file of files(injected)) inputs.add(file);
+    return hashTree(root, [...inputs].sort(), []);
+  };
 }
 
 function publish(path, data) {
@@ -96,7 +123,7 @@ export function cachedCompiler(spawnCompiler, fingerprint = aotKey) {
       args[2] === '--profile' && args[4] === '-o';
     if (env.MUTRACER_AOT_CACHE === '0' || !(coverage || library)) return invoke();
     if (!snapshot || snapshot.compiler !== compiler)
-      snapshot = {compiler, key: fingerprint(compiler, env)};
+      snapshot = {compiler, key: fingerprint(compiler, env), sources: sourceGraph()};
     if (!snapshot.key) return invoke();
     const profile = library && resolve(root, args[3]);
     const spec = profile && JSON.parse(readFileSync(profile, 'utf8'));
@@ -105,7 +132,7 @@ export function cachedCompiler(spawnCompiler, fingerprint = aotKey) {
     // One slot per operation keeps disk use bounded across local source edits.
     const slot = digest(JSON.stringify([args[0], entry, matrixPrecision]));
     const path = resolve(env.MUTRACER_AOT_CACHE ?? resolve(root, '.cache/native-aot'), slot);
-    const key = digest(JSON.stringify([snapshot.key, slot, coverage ? args : spec, digest(readFileSync(entry))]));
+    const key = digest(JSON.stringify([snapshot.key, slot, coverage ? args : spec, snapshot.sources(entry)]));
     const result = cachedInvocation(path, key, archive, invoke);
     if (result.cache) console.log(`AOT cache ${result.cache}: ${spec?.name || args[1]}`);
     return result;
@@ -116,5 +143,14 @@ if (process.argv[1] && resolve(process.argv[1]) === here) {
   const env = nativeToolchainEnv();
   const key = aotKey(env.MUTRACER_SCRIPTC, env);
   if (!key) throw Error('Expected the installed scriptc toolchain');
-  console.log(key);
+  // The outer CI key selects a snapshot. A prefix restore seeds unchanged
+  // entries after edits. Each individual hit still requires its own graph key.
+  const sources = ['src/', 'native/src/', 'native/tests/modules/'].flatMap(prefix => tree(root, prefix));
+  const snapshot = hashTree(root, [...sources, 'native/tests/storage-typed.ts', 'native/validation/module-check.mjs',
+    'native/validation/storage-verify.mjs'], key);
+  if (process.argv.includes('--github')) {
+    console.log('key=' + snapshot);
+    console.log('core=' + hashTree(root, ['native/src/render-core-profile.json'],
+      [key, sourceGraph()(resolve(root, 'native/src/render-core.ts'))]));
+  } else console.log(snapshot);
 }

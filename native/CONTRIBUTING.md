@@ -155,10 +155,16 @@ inspect fixed-sample images separately.
 With the pinned compiler, native CI, scene and viewer builds reuse successful
 AOT archives and coverage reports in `.cache/native-aot/`. Module and storage
 checks reuse compilation but still run their C and JavaScript comparisons.
-The cache invalidates conservatively across shared source, compiler, build
-script and locked dependency changes. Set `MUTRACER_AOT_CACHE` to a trusted
-cache directory or `0` to bypass reads and writes. Bypass it for changes to
-external tools or local dependency edits outside the lockfiles.
+Each entry tracks its imported sources and declarations. Changing a shared
+dependency invalidates the entries that use it. Changes to the compiler,
+lowering passes, TypeScript configuration or dependency locks invalidate all
+entries. Set `MUTRACER_AOT_CACHE` to a trusted cache directory or `0` to bypass
+reads and writes, for example after local edits to external tools.
+
+On GitHub-hosted runners, the Cargo cache includes the host input timestamps.
+Only identical sources, headers, fixtures, weights, AOT archive and build
+environment qualify for timestamp restoration. Cargo still checks freshness
+and all test suites run. Local builds leave checkout timestamps alone.
 
 By default `native:ci` writes reports to a fresh temporary directory and keeps
 the render-core archive and Cargo targets in `.cache/native-ci/`. Set
