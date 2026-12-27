@@ -103,6 +103,12 @@ automatic sample offsets.
 For automatic preview filtering, use `Render::set_oidn3_temporal` or
 `mt_render_set_oidn3_temporal`.
 
+OIDN 3 Temporal tracks vertex motion on deforming meshes. Keep object and
+instance IDs, vertex order and triangle indices stable across frames.
+Position history costs about 12 CPU bytes per vertex per snapshot, shared
+across instances. Reprojecting a deformed mesh also uses about 12 GPU bytes
+per vertex for its previous positions.
+
 Lighting, visibility and scene changes preserve history. Abrupt changes can
 leave trails. Call `sequence.reset()` or `mt_render_reset_temporal_history`
 before a cut. Reconstruction supports 1–3× per axis. OIDN 3 uses the same

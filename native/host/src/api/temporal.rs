@@ -263,7 +263,9 @@ impl State {
             .aov_metadata_for(
                 request.camera,
                 request.size,
-                false,
+                // The OIDN viewport reprojects deformed triangles with the previous
+                // vertices. The independent custom filter path uses rigid motion.
+                request.viewport,
                 request.window,
                 Default::default(),
             )?

@@ -314,3 +314,6 @@ impl Render {
         })
     }
 }
+
+#[cfg(test)]
+mod motion_tests;
