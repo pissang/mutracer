@@ -9,7 +9,7 @@ import {appendFileSync,closeSync,mkdirSync,openSync,readFileSync,writeFileSync,m
 import {tmpdir} from 'node:os';
 import {resolve,dirname} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {spawnCachedCompiler} from './compiler.mjs';
+import {scriptcVersion,spawnCachedCompiler} from './compiler.mjs';
 import {classifyHostGpuResult,hwrtLoopIterations,manualHostGpuTestSkips} from './host-gpu-results.mjs';
 import {gpuValidationCoverage} from './ci-gpu-summary.mjs';
 import {executable,nativeToolchainEnv,sdkBuildFlags,windows} from './platform.mjs';
@@ -63,7 +63,7 @@ async function run(name,command,args,extra={},{allowFailure=false,timeout=900000
  return {...result,check,output};
 }
 const version=runSync('compiler-version',compiler,['--version']);
-if(version&&version.stdout.trim()!=='0.4.4')throw Error('Native CI requires scriptc0.4.4.');
+if(version&&version.stdout.trim()!==scriptcVersion)throw Error(`Native CI requires scriptc ${scriptcVersion}.`);
 if(windows)runSync('windows-msvc-runtime',process.execPath,['native/validation/windows-msvc-runtime.mjs']);
 if(enabled('aot-build'))mkdirSync(dirname(archive),{recursive:true});
 runSync('aot-build',compiler,['build','--lib','--profile','native/src/render-core-profile.json','-o',archive]);
@@ -179,7 +179,7 @@ const totalSeconds=seconds(ciStarted);
 console.log(`Native CI: ${totalSeconds} s`);
 const completed=new Set(checks.map(check=>check.name));
 const skippedSteps=[...steps].filter(name=>!completed.has(name));
-writeFileSync(resolve(out,'summary.json'),JSON.stringify({passed:!hostGpuFailure,validated:!subset&&gpu.validated,subset,skippedSteps,gpuTestsSkipped:hostGpuTests?.skipped??[],scriptc:'0.4.4',gpu,hostGpuTests,requiredModules:15,totalSeconds,checks},null,2)+'\n');
+writeFileSync(resolve(out,'summary.json'),JSON.stringify({passed:!hostGpuFailure,validated:!subset&&gpu.validated,subset,skippedSteps,gpuTestsSkipped:hostGpuTests?.skipped??[],scriptc:scriptcVersion,gpu,hostGpuTests,requiredModules:15,totalSeconds,checks},null,2)+'\n');
 if(hostGpuFailure)throw Error(hostGpuFailure);
 
 // Each ignored test runs in its own process, so a panic cannot poison the shared

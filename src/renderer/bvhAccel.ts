@@ -798,9 +798,9 @@ function getBlasRefitData(buffer: ArrayBuffer): BlasRefitData {
 }
 
 /** Refit a BVH2 BLAS after vertex deformation, preserving topology. */
-export function refitBLAS(
+export function refitBLAS<G extends Pick<Geometry, 'position'> & Partial<Pick<Geometry, 'dynamic'>>>(
   flattened: FlattendBVH,
-  geometry: Pick<Geometry, 'position'> & Partial<Pick<Geometry, 'dynamic'>>,
+  geometry: G,
   displacement?: {normal: Float32Array; scale: number; ranges: Float32Array}
 ) {
   if ((flattened.layout ?? 'bvh2') !== 'bvh2' || !flattened.buffer.byteLength) {

@@ -2,6 +2,8 @@ import Geometry, {Attribute} from '../../../src/scene/Geometry.js';
 import MaterialState from '../../../src/scene/MaterialState.js';
 import {computeDisplacementMinmax, computeTrianglesDisplacementRange} from '../../../src/renderer/displacementPreparation.js';
 
+export * from '../../../src/renderer/displacementPreparation.js';
+
 export function displacementParameters(bytes: Uint8Array): Uint8Array {
   const u = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
   const size = u[0], flags = u[1];

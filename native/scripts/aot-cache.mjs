@@ -3,6 +3,7 @@
 import {createHash, randomUUID} from 'node:crypto';
 import {existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {dirname, isAbsolute, join, resolve} from 'node:path';
+import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import ts from 'typescript';
 import {nativeToolchainEnv} from './platform.mjs';
@@ -33,8 +34,21 @@ export function aotKey(compiler, env) {
   // scriptc installations, including the LLVM helpers and runtime pack.
   if (!compiler || !isAbsolute(compiler) || !existsSync(compiler)) return;
   const dist = resolve(dirname(compiler), '..');
-  if (!existsSync(join(dist, 'lib', 'llvm'))) return;
-  const toolchain = hashTree(dist, tree(dist), [compiler, process.platform, process.arch]);
+  const manifest = resolve(dist, '../package.json');
+  if (!existsSync(manifest)) return;
+  const {name, dependencies} = JSON.parse(readFileSync(manifest, 'utf8'));
+  if (!name?.startsWith('@scriptc/cli-')) return;
+  const require = createRequire(manifest);
+  const parts = [dist];
+  for (const kind of ['llvm', 'runtime']) {
+    const dependency = '@scriptc/' + kind + '-' + name.slice('@scriptc/cli-'.length);
+    if (!dependencies?.[dependency]) return;
+    parts.push(dirname(require.resolve(dependency + '/package.json')));
+  }
+  // scriptc writes a local verification memo containing inode numbers and
+  // timestamps. Hash the shipped runtime manifest and objects, never that memo.
+  const toolchain = parts.map(path => hashTree(path,
+    tree(path).filter(file => file !== 'runtime-pack.verified.json'), [path, compiler, process.platform, process.arch]));
   const settings = ['MACOSX_DEPLOYMENT_TARGET', 'SDKROOT', 'CC', 'CXX', 'CL', '_CL_',
     'VCToolsVersion', 'WindowsSDKVersion', ...Object.keys(env).filter(k => k.startsWith('SCRIPTC_')).sort()];
   const files = ['package.json', 'package-lock.json', 'tsconfig.json', 'node_modules/typescript/lib/typescript.js',

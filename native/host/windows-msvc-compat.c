@@ -1,4 +1,4 @@
-/* MuTracer's own UCRT/Win32 bridge for scriptc 0.4.4 binary imports.
+/* MuTracer's own UCRT/Win32 bridge for scriptc 0.6.0 binary imports.
  * This implements the imported ABI, without linking a second MinGW CRT.
  * The runtime's dirent name starts at byte 8; confirmed against its COFF code.
  */

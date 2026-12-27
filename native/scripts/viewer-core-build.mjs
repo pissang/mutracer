@@ -1,6 +1,6 @@
 // Startup preparation for the packaged native viewer.
 import {prepareTinyBvh} from '../../scripts/fetch-tinybvh.mjs';
-import {spawnCachedCompiler} from './compiler.mjs';
+import {scriptcVersion,spawnCachedCompiler} from './compiler.mjs';
 import {spawnSync} from 'node:child_process';
 import {mkdirSync,writeFileSync} from 'node:fs';
 import {dirname,resolve} from 'node:path';
@@ -28,7 +28,7 @@ export async function prepareViewerCore(out,target,environment=process.env) {
     if(result.error||result.status!==0)throw new Error(`${command} failed: ${result.error?.message??result.signal??result.status}`);
   }
   const version=spawnCachedCompiler(compiler,['--version'],{encoding:'utf8'});
-  if(version.status!==0||version.stdout.trim()!=='0.4.4')throw new Error('Set MUTRACER_SCRIPTC to scriptc 0.4.4.');
+  if(version.status!==0||version.stdout.trim()!==scriptcVersion)throw new Error(`Set MUTRACER_SCRIPTC to scriptc ${scriptcVersion}.`);
   const coverage=spawnCachedCompiler(compiler,['coverage','native/src/render-core.ts','--print','diagnostics','--fail-on','blockers'],
     {cwd:viewerRoot,encoding:'utf8',maxBuffer:32*1024*1024});
   writeFileSync(resolve(out,'coverage.json'),coverage.stdout??'');

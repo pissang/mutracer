@@ -32,9 +32,9 @@ export MUTRACER_SCRIPTC="$(node native/toolchain/compiler.mjs)"
 export MUTRACER_NATIVE_OUTPUT=/absolute/evidence/directory
 ```
 
-- Use scriptc 0.4.4, Rust with locked dependencies and a C++20 compiler. Root
-  Web dependencies do not include the compiler; `toolchain/compiler.mjs`
-  resolves the platform package and restores its executable permissions.
+- Use scriptc 0.6.0, Rust with locked dependencies and a C++20 compiler. Root
+  Web dependencies do not include the compiler. Install the platform package
+  and its LLVM and runtime dependencies with the command above.
 - Keep `MUTRACER_NATIVE_OUTPUT` outside the checkout.
 - For direct Cargo builds, run `npm run fetch:tinybvh` to
   [prepare the headers](../src/tinybvh/CONTRIBUTING.md#preparing-headers) and
@@ -72,7 +72,7 @@ instruction limits. Keep the SDK's `dxcompiler.dll` and `dxil.dll` beside the
 executable, together with the other packaged runtime DLLs. This is a process
 environment setting; the SDK does not change the system compiler configuration.
 
-The scriptc 0.4.4 runtime pack still imports several GNU-compatible interfaces.
+The Windows bridge handles GNU-compatible imports from scriptc runtime objects.
 `windows-msvc-archive.mjs` edits only MuTracer's generated COFF archives: it
 maps constructor sections to `.CRT$XCU`, uses MSVC's stack probe, and prefixes
 runtime compatibility imports to avoid collisions with the independently linked
@@ -234,7 +234,7 @@ regressions.
 
 | Variable | Purpose |
 | --- | --- |
-| `MUTRACER_SCRIPTC` | scriptc 0.4.4 executable |
+| `MUTRACER_SCRIPTC` | scriptc 0.6.0 executable |
 | `MUTRACER_NATIVE_OUTPUT` | Output and evidence directory |
 | `MUTRACER_AOT_ARCHIVE` | Archive for direct Cargo builds |
 | `MUTRACER_NATIVE_SAMPLES` | Fixture sample count; byte comparisons across stages need the same count and seed |

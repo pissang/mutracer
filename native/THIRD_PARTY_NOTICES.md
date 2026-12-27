@@ -9,7 +9,7 @@ Native-specific license texts are in [LICENSES/](./LICENSES).
 
 Windows native builds use the Microsoft UCRT and MSVC C++ runtime. MuTracer's
 original UCRT/Win32 compatibility bridge provides the interfaces imported by the
-scriptc 0.4.4 runtime pack; it does not link MinGW CRT or GCC's C++ runtime.
+scriptc 0.6.0 runtime pack; it does not link MinGW CRT or GCC's C++ runtime.
 The separately licensed scriptc runtime remains covered by its upstream notices.
 
 ## wgpu native ray-query probe

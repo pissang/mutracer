@@ -103,7 +103,7 @@ export async function createBufferFilter(engine: Engine, options: OIDNFilterOpti
   }
 
   return {
-    async denoise(input, {signal, priority} = {}, prepareColor) {
+    async denoise(input, {signal, priority}: OIDNFilterCallOptions = {}, prepareColor) {
       validateOIDNPriority(priority);
       const callPriority = priority ?? settings.priority;
       const cancellation = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal;

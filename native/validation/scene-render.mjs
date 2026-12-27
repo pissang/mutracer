@@ -1,7 +1,7 @@
 import {spawnNative as spawnSync} from '../scripts/platform.mjs';
 import {prepareTinyBvh} from '../../scripts/fetch-tinybvh.mjs';
 import {finalizeHostLibrary} from '../scripts/finalize-host-library.mjs';
-import {spawnCachedCompiler} from '../scripts/compiler.mjs';
+import {scriptcVersion,spawnCachedCompiler} from '../scripts/compiler.mjs';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,8 +31,8 @@ function run(name, command, args, check = true, environment = env) {
         throw new Error(`${name}: ${result.error?.message || result.stderr || result.stdout}`);
     return result;
 }
-if (run('compiler-version', compiler, ['--version']).stdout.trim() !== '0.4.4')
-    throw new Error('Requires scriptc 0.4.4');
+if (run('compiler-version', compiler, ['--version']).stdout.trim() !== scriptcVersion)
+    throw new Error(`Requires scriptc ${scriptcVersion}`);
 run('material-property-contract', process.execPath, ['native/scripts/generate-material-properties.mjs', '--check']);
 const coverage = run('scene-coverage', compiler, ['coverage', 'native/src/scene-core.ts', '--print', 'diagnostics', '--fail-on', 'blockers'], false);
 const diagnostics = JSON.parse(coverage.stdout);

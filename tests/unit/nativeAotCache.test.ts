@@ -1,8 +1,8 @@
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
-import {mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {cachedCompiler, hashTree} from '../../native/scripts/aot-cache.mjs';
+import {aotKey, cachedCompiler, hashTree} from '../../native/scripts/aot-cache.mjs';
 
 let root: string, cache: string, entry: string, profile: string, archive: string;
 beforeEach(() => {
@@ -107,4 +107,28 @@ it('invalidates only the entries that reach an edited source through imports and
   rmSync(dependency);
   expect(run().cache).toBe('miss');
   expect(compile).toHaveBeenCalledTimes(4);
+});
+
+it('hashes the split compiler packages without the generated runtime verification memo', () => {
+  const packages = join(root, 'node_modules', '@scriptc');
+  const cli = join(packages, 'cli-test');
+  const llvm = join(packages, 'llvm-test');
+  const runtime = join(packages, 'runtime-test');
+  const bin = join(cli, 'dist', 'bin');
+  for (const path of [bin, llvm, runtime]) mkdirSync(path, {recursive:true});
+  writeFileSync(join(cli, 'package.json'), JSON.stringify({name:'@scriptc/cli-test',
+    dependencies:{'@scriptc/llvm-test':'1', '@scriptc/runtime-test':'1'}}));
+  for (const path of [llvm, runtime]) writeFileSync(join(path, 'package.json'), '{}');
+  const compiler = join(bin, 'scriptc');
+  writeFileSync(compiler, 'compiler');
+  const key = () => aotKey(compiler, {});
+  const initial = key();
+  expect(initial).toBeDefined();
+  writeFileSync(join(runtime, 'runtime-pack.verified.json'), 'local timestamps');
+  expect(key()).toBe(initial);
+  writeFileSync(join(runtime, 'runtime-pack.json'), 'runtime');
+  const changed = key();
+  expect(changed).not.toBe(initial);
+  writeFileSync(join(llvm, 'helper'), 'llvm');
+  expect(key()).not.toBe(changed);
 });

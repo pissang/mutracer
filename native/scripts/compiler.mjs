@@ -13,6 +13,11 @@ import ts from 'typescript';
 import {nativeToolchainEnv} from './platform.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const toolchain = JSON.parse(readFileSync(resolve(root, 'native/toolchain/package.json'), 'utf8'));
+const versions = new Set(Object.values(toolchain.optionalDependencies));
+if (versions.size !== 1) throw Error('Pin the same scriptc version on all native platforms.');
+export const scriptcVersion = [...versions][0];
+
 let staged, nativeMatrices = false;
 const snapshots = new Map();
 // Specialization edits imported files in place. A later cache miss must see the
