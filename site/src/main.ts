@@ -3,6 +3,8 @@ import {
   HANDOFF_HASH, isHDRFile, isModelFile, readDroppedItems, stashFiles, toPathedFiles, type PathedFile
 } from '../../viewer/src/engine/droppedFiles';
 import { MODEL_PRESETS } from '../../viewer/src/engine/presets';
+import pulsePoster from './assets/pulse-press.webp';
+import pulsePreview from './assets/pulse-press.mp4';
 import './style.css';
 
 declare const __NATIVE_VIEWER_DOWNLOADS__: { macos: string; linux: string; windows: string };
@@ -121,8 +123,36 @@ for (const [path, url] of Object.entries(SWATCHES)) {
   swatches.append(li);
 }
 
+// Keep the poster visible until playback starts, including when video is unsupported.
+function addPreview(link: HTMLAnchorElement, url: string) {
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.setAttribute('aria-hidden', 'true');
+  const motion = matchMedia('(prefers-reduced-motion: no-preference)');
+  const stop = () => {
+    video.pause();
+    video.remove();
+  };
+  const play = () => {
+    if (!motion.matches || !video.paused) return;
+    if (!video.src || video.error) video.src = url;
+    video.currentTime = 0;
+    void video.play().catch(() => { /* Leave the still in place. */ });
+  };
+  video.addEventListener('playing', () => { if (!video.paused) link.append(video); });
+  video.addEventListener('ended', stop);
+  video.addEventListener('error', stop);
+  link.addEventListener('pointerenter', event => { if (event.pointerType === 'mouse') play(); });
+  link.addEventListener('pointerleave', stop);
+  link.addEventListener('focus', () => { if (link.matches(':focus-visible')) play(); });
+  link.addEventListener('blur', stop);
+  motion.addEventListener('change', stop);
+}
+
 // Gallery tiles: which preset to show and the feature it demonstrates.
-const GALLERY: { id: string; feature: string; size?: 'wide' | 'big' }[] = [
+const GALLERY: { id: string; feature: string; size?: 'wide' | 'big'; poster?: string; preview?: string }[] = [
+  { id: 'pulse-press', feature: 'Soft-body simulation', size: 'big', poster: pulsePoster, preview: pulsePreview },
   { id: 'aperture', feature: 'Iridescent lens coatings', size: 'big' },
   { id: 'headphones', feature: 'Interactive color controls' },
   { id: 'crystal-lens', feature: 'Spectral dispersion' },
@@ -146,7 +176,7 @@ for (const item of GALLERY) {
   a.href = `./viewer/#model=${encodeURIComponent(preset.id)}`;
   const img = document.createElement('img');
   img.addEventListener('error', () => retryThumbnail(img), { once: true });
-  img.src = preset.thumbnail;
+  img.src = item.poster ?? preset.thumbnail;
   img.alt = `${preset.name} rendered in MuTracer`;
   img.loading = 'lazy';
   img.decoding = 'async';
@@ -158,11 +188,15 @@ for (const item of GALLERY) {
   name.textContent = preset.name;
   caption.append(feature, name);
   a.append(img, caption);
+  if (item.preview) {
+    li.classList.add('tile--preview');
+    addPreview(a, item.preview);
+  }
   const credit = document.createElement('small');
   credit.className = 'tile__credit';
   const author = document.createElement('a');
   author.href = preset.sourceUrl;
-  author.textContent = preset.credit;
+  author.textContent = preset.name === preset.credit ? 'Source' : preset.credit;
   credit.append(author);
   if (preset.licenseUrl) {
     const terms = document.createElement('a');

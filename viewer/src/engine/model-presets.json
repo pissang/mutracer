@@ -19,6 +19,19 @@
     }
   },
   {
+    "id": "pulse-press",
+    "name": "Pulse Press",
+    "kind": "scene",
+    "tags": ["Animated", "Controls", "Clearcoat", "Metal"],
+    "url": "pulse-press/pulse-press.mjs",
+    "format": "sketch",
+    "webOnly": true,
+    "thumbnail": "pulse-press/thumbnail.webp",
+    "license": "Original sketch",
+    "credit": "Pulse Press",
+    "sourceUrl": "https://github.com/pissang/mutracer-assets/tree/main/sources/pulse-press"
+  },
+  {
     "id": "mx-master-3s",
     "name": "MX Master 3S",
     "kind": "product",

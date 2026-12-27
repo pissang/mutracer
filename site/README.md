@@ -15,13 +15,13 @@ npm run build:site      # everything in dist-site/
 npm run typecheck:site
 ```
 
-The home page has no Three.js or renderer code. Gallery tiles and
-example cards use the viewer's preset thumbnails; the MaterialX swatches reuse
-the viewer's sample thumbnails.
-Example cards link to
-`viewer/#model=<id>` and use the viewer's presets and thumbnails. Dropped or
-picked files are stored in IndexedDB (same origin) and the viewer opens with
-`#open=files`, loads them and clears the store.
+Gallery tiles and example cards open `viewer/#model=<id>`. Hover over
+**Pulse Press** or focus it with the keyboard to play a two-second preview.
+With reduced motion enabled, the preview stays still. Only opening the
+sketch loads the physics engine.
+
+Dropped or selected files open in the viewer. The browser stores them locally
+until the viewer loads them, then clears the temporary copies.
 
 ## Cloudflare deployment
 
