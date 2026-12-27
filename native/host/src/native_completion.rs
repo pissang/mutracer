@@ -60,24 +60,32 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
+    #[cfg(all(test, target_os = "macos"))]
+    pub(crate) fn compute_commands(&self) -> usize {
+        self.buffers.iter().filter(|(_, compute)| *compute).count()
+    }
+
     pub(crate) fn sampling_gpu_ms(&self) -> Option<f64> {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
             self.sampling_started?;
             // A replayable sampling copy is not a second timed trace.
-            let mut traces = self.sampling.iter().filter_map(|&i| {
+            let traces = self.sampling.iter().filter_map(|&i| {
                 let (buffer, compute) = &self.buffers[i];
                 compute.then_some(buffer)
             });
-            let cb = traces.next()?;
-            if traces.next().is_some() {
-                return None;
+            let mut ms = 0.;
+            for cb in traces {
+                let start = cb.GPUStartTime();
+                let end = cb.GPUEndTime();
+                if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start)
+                {
+                    return None;
+                }
+                ms += (end - start) * 1000.;
             }
-            let start = cb.GPUStartTime();
-            let end = cb.GPUEndTime();
-            (cb.status() == MTLCommandBufferStatus::Completed && start > 0. && end > start)
-                .then_some((end - start) * 1000.)
+            (ms > 0.).then_some(ms)
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -305,6 +313,7 @@ impl Batch {
         };
         const SHARED: &str = "(wgpu internal) PendingWrites";
         let _label = match (stage, fault) {
+            ("sampling", "second trace") => None,
             ("sampling", "trace and mirror") => Some("MuTracer batched path trace"),
             ("sampling", "sample upload") => Some(crate::sampling_batch::UPLOAD_LABEL),
             ("sampling", "shared upload") => Some(SHARED),
@@ -330,6 +339,12 @@ impl Batch {
                 .flatten()
                 .or_else(|| match _label {
                     Some(label) => named(label),
+                    None if fault == "second trace" => self
+                        .sampling
+                        .iter()
+                        .copied()
+                        .filter(|&i| self.buffers[i].1)
+                        .nth(1),
                     None => self.buffers.iter().position(|(_, compute)| *compute),
                 })
                 .unwrap_or_else(|| panic!("no command for {fault}"));

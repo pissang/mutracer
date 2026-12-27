@@ -1703,12 +1703,12 @@ fn poll_job(render: &mut RenderState) -> Result<Poll> {
         _ => Ok(Poll::Running),
     }
 }
-/// Cancels further dispatch and retains any samples L0 already submitted.
+/// Retains completed samples while replacing a render target.
 fn cancel_batch(render: &mut RenderState) -> Result<Vec<SampleEvent>> {
     if let Some(flight) = render.job.as_mut() {
         flight.cancelled = true;
         let job = flight.job;
-        match context_blocking(|| context::cancel_job(job)) {
+        match context_blocking(|| context::supersede_job(job)) {
             Err(e) if e.status != Status::InvalidHandle => return Err(e),
             _ => {}
         }
@@ -2758,10 +2758,10 @@ impl Render {
     /// Collects a finished batch without waiting for it, submits the next one and
     /// starts due denoising. Preparation, shader compilation, target changes,
     /// denoising input readback and recovery can exceed the frame budget.
-    /// Metal HWRT retries once per accumulation for a detected miss or
-    /// a reported tracing hang. Failed batches earn no samples. Render failures return
-    /// `Ok(RenderStatus::Error)` with an engine error event. Replace the failed render.
-    /// Terminal device loss returns `Err(Status::Unavailable)`.
+    /// Metal HWRT can retry a miss or hang once per accumulation. Completing a batch
+    /// after a reported sampling hang allows one more retry. Failed batches earn no
+    /// samples. Replace the render on `Ok(RenderStatus::Error)` and check the engine
+    /// error event. Terminal device loss returns `Err(Status::Unavailable)`.
     pub fn refine(&self) -> Result<RenderStatus> {
         self.refine_with_options(RefineOptions::default())
     }
@@ -2947,9 +2947,9 @@ impl Render {
     /// begins, waiting for preparation as needed. New input commits interrupt convergence.
     /// Entering or leaving OIDN during convergence returns [`Status::InvalidState`].
     /// Progress callbacks may use the API. Refinement on this render is rejected meanwhile.
-    /// Metal HWRT allows one retry per accumulation for a detected miss or reported
-    /// tracing hang. Retrying separate surface AOVs preserves beauty samples. Unrecovered
-    /// execution errors on an observed Metal queue return [`Status::ContextFailed`].
+    /// Metal HWRT can retry a miss or hang once per accumulation. Completing a batch
+    /// after a reported sampling hang allows one more retry. Separate surface AOV retries
+    /// preserve beauty. Unrecovered observed Metal errors return [`Status::ContextFailed`].
     pub fn converge(&self, options: ConvergeOptions) -> Result<ConvergeResult> {
         self.converge_inner(options, None, None, false)
     }

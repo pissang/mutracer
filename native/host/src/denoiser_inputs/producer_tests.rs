@@ -608,3 +608,63 @@ fn real_frame_inputs_match_plane_oracle_and_preserve_path_rng() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a real Metal GPU"]
+fn metal_first_surface_splits_independent_trace_without_losing_tail_rows() {
+    let _lock = crate::abi_test_lock();
+    let gpu = test_gpu(wgpu::Backends::METAL).unwrap();
+    let size = [520, 515];
+    let mut input = plane(false, true, false);
+    set(&mut input, layout::header::WIDTH, size[0]);
+    set(&mut input, layout::header::HEIGHT, size[1]);
+    let (description, assets) =
+        scene::prepare_frame_inputs(&input, &settings::RenderSettings::default()).unwrap();
+    let source = String::from_utf8(
+        assets[&AssetId::Packet(layout::resource::SOFTWARE_FRAME_SHADER)].clone(),
+    )
+    .unwrap();
+    let camera = &assets[&AssetId::Packet(layout::resource::CAMERA)];
+    let trace = &assets[&AssetId::Packet(layout::resource::TRACE_UNIFORM)];
+    let (scene, _) =
+        GpuScene::new(description, &RenderOptions::default(), &assets, gpu.clone()).unwrap();
+    let producer = FrameProducer::new(&scene, source).unwrap();
+    let mut metadata = super::tests::metadata();
+    metadata.input_extent = size;
+    metadata.output_extent = size;
+    metadata.camera = camera_metadata(camera, true);
+    let mut history = GpuFrameHistory::new(gpu.frame_device, size);
+    let recording = native_completion::Recording::new();
+    let (frame, _) = producer
+        .produce(
+            &scene,
+            &mut history,
+            metadata,
+            GeometrySnapshot::default(),
+            camera,
+            trace,
+        )
+        .unwrap();
+    let batch = recording.finish();
+    GpuDevice::wait(&gpu.device).unwrap();
+    batch.require_success("independent first surface").unwrap();
+    assert_eq!(
+        batch.compute_commands(),
+        3,
+        "two trace strips and one resolve"
+    );
+    let read = |guide| {
+        values(&read_texture(
+            &gpu,
+            &frame.current.resources.guide(guide).unwrap().texture,
+        ))
+    };
+    let depth = read(Guide::LinearDepth);
+    let color = read(Guide::NoisyColor);
+    for y in 0..size[1] {
+        let i = (y * size[0] + size[0] / 2) as usize;
+        assert!((depth[i] - 3.).abs() < 1e-5, "missing hit on row {y}");
+        assert_eq!(color[4 * i + 3], 1., "missing color on row {y}");
+    }
+}

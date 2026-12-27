@@ -1,6 +1,7 @@
 //! Group short Metal HWRT dispatches without adding a normal CPU wait. Each
 //! dispatch reads its own uniform range; uploads are ordered before its buffer.
-//! Callers retire each buffer before submitting another sampling flight.
+//! Callers retire the whole flight before submitting another sample.
+mod direct;
 pub(crate) mod dispatch;
 mod encode;
 use crate::{GpuDevice, GpuScene, Mutex, Result, Target, layout, native_completion, profiling};
@@ -111,6 +112,28 @@ impl State {
     }
     pub(super) fn limit(&self) -> u32 {
         self.limit
+    }
+    fn sweep(&self, target: &Target) -> dispatch::Sweep {
+        if target.recovering() || self.long_flight() {
+            dispatch::Sweep::Fine
+        } else {
+            dispatch::Sweep::Beauty
+        }
+    }
+    pub(super) fn flight_limit(&self, target: &Target) -> u32 {
+        // Calibrate a large raster with one sample. Reuse the adaptive
+        // duration budget for cheap samples without joining strips together.
+        if target.sample_strips(self.sweep(target)).len() > 1
+            && (self.sample_ms.is_none() || self.long_flight() || target.recovering())
+        {
+            1
+        } else {
+            self.limit()
+        }
+    }
+    fn capacity(&self, target: &Target, count: u32) -> u32 {
+        self.limit
+            .max(count * target.sample_strips(self.sweep(target)).len() as u32)
     }
     #[cfg(test)]
     pub(super) fn set_limit(&mut self, limit: u32) {
@@ -293,6 +316,7 @@ const FRAME_FIELDS: [(usize, usize); 3] = [
 ];
 
 struct Bindings {
+    sweep: dispatch::Sweep,
     #[cfg(target_os = "macos")]
     shared: Option<SharedBuffer>,
     uniform: wgpu::Buffer,
@@ -354,6 +378,7 @@ impl Bindings {
             })
             .collect();
         Self {
+            sweep: dispatch::Sweep::Beauty,
             uniform,
             #[cfg(target_os = "macos")]
             shared,
@@ -372,16 +397,30 @@ impl Bindings {
             false
         }
     }
-    fn pack(&mut self, trace: &[u8], target: &Target, samples: std::ops::Range<u32>) {
-        for (slot, sample) in samples.enumerate() {
-            let frame = target.frame.at(sample);
-            let at = slot * self.stride;
-            self.bytes[at..at + trace.len()].copy_from_slice(trace);
-            for (source, destination) in FRAME_FIELDS {
-                self.bytes[at + destination..at + destination + 4]
-                    .copy_from_slice(&frame[source..source + 4]);
+    fn pack(
+        &mut self,
+        trace: &[u8],
+        target: &Target,
+        samples: std::ops::Range<u32>,
+        sweep: dispatch::Sweep,
+    ) -> usize {
+        self.sweep = sweep;
+        let mut used = 0;
+        for (y, _) in target.sample_strips(sweep) {
+            for sample in samples.clone() {
+                let frame = target.frame.at(sample);
+                let slot = &mut self.bytes[used..used + trace.len()];
+                slot.copy_from_slice(trace);
+                for (source, destination) in FRAME_FIELDS {
+                    slot[destination..destination + 4].copy_from_slice(&frame[source..source + 4]);
+                }
+                if y != 0 {
+                    dispatch::set_strip_y(slot, y);
+                }
+                used += self.stride;
             }
         }
+        used
     }
 }
 
@@ -413,12 +452,12 @@ impl<'a> Uploads<'a> {
 
     pub(super) fn commands(
         self,
-        dispatch: wgpu::CommandBuffer,
+        dispatch: impl IntoIterator<Item = wgpu::CommandBuffer>,
     ) -> impl Iterator<Item = wgpu::CommandBuffer> {
         self.encoder
             .into_iter()
             .map(wgpu::CommandEncoder::finish)
-            .chain([dispatch])
+            .chain(dispatch)
     }
 
     pub(super) fn mirror(gpu: &'a GpuDevice, target: &Target) {
@@ -434,7 +473,7 @@ impl<'a> Uploads<'a> {
 }
 
 pub(super) struct Prepared {
-    command: wgpu::CommandBuffer,
+    commands: Vec<wgpu::CommandBuffer>,
     mirrored: bool,
     start: u32,
     count: u32,
@@ -447,7 +486,11 @@ impl Prepared {
             && self.count == count
             && target.sampling_batch.as_ref().is_some_and(|state| {
                 let s = state.lock().unwrap();
-                s.limit == self.limit && s.bindings.is_some()
+                s.limit == self.limit
+                    && s.bindings.is_some()
+                    && s.standby
+                        .as_ref()
+                        .is_some_and(|b| b.sweep == s.sweep(target))
             })
     }
     pub(super) fn commit(
@@ -464,7 +507,7 @@ impl Prepared {
         std::mem::swap(bindings, standby);
         state.mirror_pending = !self.mirrored;
         (
-            submit(scene, target, [self.command], completion, begun),
+            submit(scene, target, self.commands, completion, begun),
             self.timer,
         )
     }
@@ -508,36 +551,37 @@ impl GpuScene {
             return None;
         }
         let mut state = target.sampling_batch.as_ref()?.lock().unwrap();
-        if count > state.limit {
+        if count > state.flight_limit(target) {
             return None;
         }
-        let limit = state.limit;
+        let sweep = state.sweep(target);
+        let capacity = state.capacity(target, count);
         let state_is_slow = state.long_flight();
         let State { trace, standby, .. } = &mut *state;
         // Only the retired slot can be filled by the CPU. Preparing a second
         // command never changes the uniform memory of the active flight.
         if standby
             .as_ref()
-            .is_none_or(|b| !b.can_prepare() || b.groups.len() < (limit as usize))
+            .is_none_or(|b| !b.can_prepare() || b.groups.len() < (capacity as usize))
         {
-            *standby = Some(Bindings::new(self, target, limit, true));
+            *standby = Some(Bindings::new(self, target, capacity, true));
         }
         let bindings = standby.as_mut()?;
         if !bindings.can_prepare() {
             return None;
         }
-        bindings.pack(trace, target, start..start + count);
+        let _used = bindings.pack(trace, target, start..start + count, sweep);
         #[cfg(target_os = "macos")]
         bindings
             .shared
             .as_mut()?
-            .fill_idle(&bindings.bytes[..count as usize * bindings.stride]);
+            .fill_idle(&bindings.bytes[.._used]);
         let timer = if self.native_sampling_time(target) {
             None
         } else {
             profiling::GpuTimer::realtime(&self.gpu.device, 1, false)
         };
-        let (mut encoder, _) =
+        let (mut commands, mut encoder, _) =
             self.encode_samples(target, bindings, start, start + count, timer.as_ref(), None);
         // Keep the final sample metadata available to AOV and producer passes.
         let mirror = terminal || state_is_slow;
@@ -550,10 +594,10 @@ impl GpuScene {
                 trace.len() as u64,
             );
         }
-        let command = encoder.finish();
+        commands.push(encoder.finish());
         Some(Prepared {
             mirrored: mirror,
-            command,
+            commands,
             start,
             count,
             limit: state.limit,
@@ -574,21 +618,19 @@ impl GpuScene {
         let end = start + additional;
         let mut state = target.sampling_batch.as_ref().unwrap().lock().unwrap();
         state.mirror_pending = false;
-        let State {
-            trace,
-            bindings,
-            limit,
-            ..
-        } = &mut *state;
-        let limit = *limit;
-        if additional > limit {
-            return Err("Sampling flight exceeds one Metal command buffer".into());
+        if additional > state.flight_limit(target) {
+            return Err("Sampling flight exceeds the Metal dispatch limit".into());
         }
+        let sweep = state.sweep(target);
+        let capacity = state.capacity(target, additional);
+        let State {
+            trace, bindings, ..
+        } = &mut *state;
         if bindings
             .as_ref()
-            .is_none_or(|b| b.groups.len() < (limit as usize))
+            .is_none_or(|b| b.groups.len() < (capacity as usize))
         {
-            *bindings = Some(Bindings::new(self, target, limit, false));
+            *bindings = Some(Bindings::new(self, target, capacity, false));
         }
         let bindings = bindings.as_mut().unwrap();
         let completion = native_completion::Recording::new();
@@ -596,19 +638,16 @@ impl GpuScene {
         // passes. Sampling itself reads the immutable per-dispatch ranges below.
         let mut uploads = Uploads::new(&self.gpu, target);
         uploads.frame(target, end - 1);
-        bindings.pack(trace, target, start..end);
-        uploads.write(
-            &bindings.uniform,
-            0,
-            &bindings.bytes[..additional as usize * bindings.stride],
-        );
-        let (mut encoder, aov_encoded) =
+        let used = bindings.pack(trace, target, start..end, sweep);
+        uploads.write(&bindings.uniform, 0, &bindings.bytes[..used]);
+        let (mut commands, mut encoder, aov_encoded) =
             self.encode_samples(target, bindings, start, end, timer, aov);
         crate::aov_scheduled::ScheduledAov::finish_unmerged(aov, &mut encoder, aov_encoded);
+        commands.push(encoder.finish());
         Ok(submit(
             self,
             target,
-            uploads.commands(encoder.finish()),
+            uploads.commands(commands),
             completion,
             started,
         ))

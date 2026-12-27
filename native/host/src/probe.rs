@@ -85,13 +85,24 @@ pub(super) fn layout_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
     ]
 }
 
+// A reported Metal hang can be followed by a separate interruption after
+// the queue has resumed. A failed replay never opens a new retry window.
+#[derive(Default, PartialEq)]
+enum HangRecovery {
+    #[default]
+    Fresh,
+    Verifying,
+    Resumed,
+}
+
 pub(super) struct Probe {
+    hang: HangRecovery,
     checkpoint: std::sync::OnceLock<Vec<(wgpu::Buffer, wgpu::Buffer)>>,
     pub(super) canary: Arc<Canary>,
 }
 
 // The target owns its checkpoints. Surface queries share only the hit test
-// and its one retry per accumulation.
+// and the current retry allowance.
 pub(super) struct Canary {
     tlas: wgpu::Tlas,
     pub(super) flag: wgpu::Buffer,
@@ -125,6 +136,7 @@ impl Probe {
             );
         Ok(Some(Self {
             checkpoint: Default::default(),
+            hang: HangRecovery::Fresh,
             canary: Arc::new(Canary {
                 tlas: cache.get().unwrap().clone(),
                 #[cfg(not(target_os = "macos"))]
@@ -216,6 +228,12 @@ impl Target {
             .chain(self.reflected_radiance.as_ref())
     }
 
+    pub(super) fn recovering(&self) -> bool {
+        self.probe.as_ref().is_some_and(|p| {
+            p.hang != HangRecovery::Fresh || p.canary.retried.load(Ordering::Relaxed)
+        })
+    }
+
     fn checkpoint(&self, gpu: &GpuDevice, start: u32) -> Option<wgpu::CommandBuffer> {
         let probe = self.probe.as_ref()?;
         // A caustic flight submits several samples. Save its prefix only once.
@@ -269,11 +287,23 @@ impl Target {
         batch: &native_completion::Batch,
         result: Result<()>,
     ) -> Result<bool> {
-        let Some(probe) = &self.probe else {
+        let Some(probe) = &mut self.probe else {
             return result.map(|_| false);
         };
         let completed = result.is_ok();
         let retry = probe.canary.retry(gpu, batch, result, "sampling");
+        match (&probe.hang, &retry) {
+            (HangRecovery::Fresh, Ok(true)) if !completed => {
+                probe.hang = HangRecovery::Verifying;
+            }
+            (HangRecovery::Verifying, Ok(false)) => {
+                // A verified sample makes a new checkpoint possible. Keep the
+                // smaller dispatches even after rearming the shared allowance.
+                probe.hang = HangRecovery::Resumed;
+                probe.canary.retried.store(false, Ordering::Relaxed);
+            }
+            _ => {}
+        }
         // Discard a completed batch even on a second miss. Never touch the
         // buffers of a failed submission unless it was cleared for replay.
         if matches!(retry, Ok(true)) || (completed && retry.is_err()) {
@@ -300,7 +330,10 @@ impl Target {
                 encoder.clear_buffer(buffer, 0, None);
             }
         }
-        if let Some(probe) = &self.probe {
+        if let Some(probe) = &mut self.probe {
+            if !retry {
+                probe.hang = HangRecovery::Fresh;
+            }
             encoder.clear_buffer(&probe.canary.flag, 0, None);
             probe.canary.retried.store(retry, Ordering::Relaxed);
         }

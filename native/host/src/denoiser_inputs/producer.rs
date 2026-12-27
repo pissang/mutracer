@@ -2,7 +2,7 @@
 //! records remain unverified.
 use super::*;
 use crate::api::RenderWindow;
-use crate::sampling_batch::dispatch::{Grid, Sweep, Trace};
+use crate::sampling_batch::dispatch::{Grid, Raster, Sweep, Trace, set_strip_y};
 use crate::{CachedPipeline, GpuScene, Result, compile_pipeline, layout, storage_layout};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -73,8 +73,7 @@ impl FrameBindings<'_> {
         uniforms: &mut Vec<wgpu::Buffer>,
     ) -> wgpu::BindGroup {
         let mut words = trace.to_vec();
-        let at = layout::ray_uniform::SCALE_OFFSET + 12;
-        words[at..at + 4].copy_from_slice(&(y as f32).to_le_bytes());
+        set_strip_y(&mut words, y);
         let parameters = self.uniform("Frame immutable tile parameters", &words);
         let group = self.bind(layout::group::FRAME, &[camera, &parameters, light]);
         uniforms.push(parameters);
@@ -444,7 +443,7 @@ impl FrameProducer {
         } else {
             vec![0; 52]
         };
-        let bounded = viewport && gpu.info.backend == wgpu::Backend::Metal;
+        let raster = Raster::new(gpu.info.backend, size, layout::continuation::EDGE as u32);
         let mut tile_uniforms = Vec::new();
         // Both grids address the same raster. Share immutable uniforms whenever
         // their starting rows coincide, including the full-frame fast path.
@@ -467,8 +466,8 @@ impl FrameProducer {
                 .clone()
         };
         let mut tiles = |sweep: Sweep| {
-            sweep
-                .strips(size, layout::continuation::EDGE as u32, bounded)
+            raster
+                .strips(sweep)
                 .map(|(y, grid)| (group_for_row(y), grid))
                 .collect::<Vec<_>>()
         };

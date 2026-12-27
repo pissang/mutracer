@@ -660,7 +660,7 @@ struct Target {
     /// its threads over a compact list instead of the image.
     pixel_list: Option<wgpu::Buffer>,
     reflected_radiance: Option<wgpu::Buffer>,
-    workgroup_size: u32,
+    raster: sampling_batch::dispatch::Raster,
     caustic_sequence_offset: u32,
     caustics: Option<caustics::State>,
     aov_shader: wgpu::ShaderModule,
@@ -684,7 +684,7 @@ impl Target {
             .as_ref()
             .filter(|_| self.caustics.is_none())
         {
-            additional.clamp(1, state.lock().unwrap().limit())
+            additional.clamp(1, state.lock().unwrap().flight_limit(self))
         } else {
             1
         }
@@ -1098,7 +1098,11 @@ impl GpuScene {
                 continuation: None,
                 sample_targets: None,
                 pixel_list: None,
-                workgroup_size: layout::continuation::EDGE as u32,
+                raster: sampling_batch::dispatch::Raster::new(
+                    gpu.info.backend,
+                    [scene.width, scene.height],
+                    layout::continuation::EDGE as u32,
+                ),
                 caustic_sequence_offset: 0,
                 caustics: None,
                 aov_shader: depth_shader.clone(),
@@ -1490,7 +1494,11 @@ impl GpuScene {
             sample_targets: None,
             pixel_list,
             reflected_radiance,
-            workgroup_size,
+            raster: sampling_batch::dispatch::Raster::new(
+                self.gpu.info.backend,
+                size,
+                workgroup_size,
+            ),
             caustic_sequence_offset,
             caustics,
             aov_shader,
@@ -1622,75 +1630,6 @@ impl GpuScene {
         self.dispatch_single_samples_with_aov(target, start, end, timer, aov)
     }
 
-    fn dispatch_single_samples_with_aov(
-        &self,
-        target: &Target,
-        start: u32,
-        end: u32,
-        timer: Option<&profiling::GpuTimer>,
-        aov: Option<&aov_scheduled::ScheduledAov>,
-    ) -> Result<native_completion::Batch> {
-        let device = &self.gpu.device;
-        let trace = sampling_batch::dispatch::Trace::target(self, target);
-        let grid = sampling_batch::dispatch::Grid::full(
-            [target.width, target.height],
-            target.workgroup_size,
-        );
-        let completion = native_completion::Recording::new();
-        for sample in start..end {
-            let mut uploads = sampling_batch::Uploads::new(&self.gpu, target);
-            uploads.frame(target, sample);
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("MuTracer path trace sample"),
-            });
-            let pair = (sample - start) * target.caustics.as_ref().map_or(1, |c| c.pass_count());
-            let pt_pair = pair + target.caustics.as_ref().map_or(0, |c| c.pt_pair());
-            let batch = caustics::emission_batch(sample as f32, target.caustic_sequence_offset);
-            if let Some(c) = &target.caustics {
-                c.before(
-                    &mut uploads,
-                    &mut encoder,
-                    [trace.scene, trace.textures, &target.groups[0]],
-                    sample,
-                    batch,
-                    timer,
-                    pair,
-                );
-            }
-            let aov_for_sample = (sample == 0).then_some(aov).flatten();
-            let aov_encoded = {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("MuTracer path trace"),
-                    timestamp_writes: timer.map(|t| t.pass(pt_pair)),
-                    ..Default::default()
-                });
-                trace.encode(&mut pass, grid, &target.groups[..1]);
-                aov_scheduled::ScheduledAov::try_encode_in_pass(
-                    aov_for_sample,
-                    &mut pass,
-                    timer.is_none() && target.caustics.is_none(),
-                )
-            };
-            if let Some(c) = &target.caustics {
-                c.after(
-                    &mut uploads,
-                    &mut encoder,
-                    [trace.scene, trace.textures, &target.groups[0]],
-                    batch,
-                    timer,
-                    pt_pair + 1,
-                );
-            }
-            aov_scheduled::ScheduledAov::finish_unmerged(aov_for_sample, &mut encoder, aov_encoded);
-            if sample + 1 == end {
-                if let Some(t) = timer {
-                    t.resolve(&mut encoder);
-                }
-            }
-            target.submit_sampling(&self.gpu, sample, uploads.commands(encoder.finish()));
-        }
-        Ok(completion.finish_sampling(&self.gpu, end - start))
-    }
     fn read_target(&self, target: &Target, kind: u32) -> Result<Vec<u8>> {
         if target.samples == 0 {
             return Err("No completed samples".into());
