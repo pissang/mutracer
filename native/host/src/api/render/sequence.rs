@@ -313,7 +313,6 @@ impl Render {
             {
                 return Err(error(Status::InvalidState, "No OIDN 3 sequence"));
             }
-            r.sequence = None;
             if r.denoise.oidn3.is_some() {
                 cancel_denoise(r);
                 r.denoise = Denoise::default();
@@ -328,6 +327,7 @@ impl Render {
                     r.published = None;
                 }
             }
+            r.sequence = None;
             Ok(())
         })
     }

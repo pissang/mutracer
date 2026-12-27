@@ -100,8 +100,18 @@ Use `begin_with_warmup` in Rust or
 `mt_render_begin_oidn3_temporal_with_warmup` in C to choose 0–64 extra inputs.
 Zero disables warmup. Extra inputs increase first-frame time and advance
 automatic sample offsets.
-For automatic preview filtering, use `Render::set_oidn3_temporal` or
-`mt_render_set_oidn3_temporal`.
+
+For interactive previews, set `max_samples` to 1 and enable OIDN 3 with
+`Render::set_oidn3_temporal` or `mt_render_set_oidn3_temporal`. The render loop
+automatically shares one jittered sample between HDR and reconstruction on
+full frames without extra AOVs, caustics or JNLM. It finishes the current
+preview before committing further camera edits.
+
+If you drive rendering yourself, call `Render::refine_preview` or
+`mt_render_refine_preview` for each preview tick. Collect camera edits and
+commit the latest pose once the current preview finishes. While the filter
+prepares, a pose can finish with raw HDR only. Use ordinary refinement or
+convergence when you need an independent HDR accumulation.
 
 Lighting, visibility and scene changes preserve history. Abrupt changes can
 leave trails. Call `sequence.reset()` or `mt_render_reset_temporal_history`

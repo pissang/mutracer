@@ -1,61 +1,84 @@
-//! Single-sample viewer previews use the same jittered input as an OIDN 3
+//! Single-sample previews use the same jittered input as an OIDN 3
 //! sequence. The ordinary target remains available during pipeline preparation.
 use super::*;
-use crate::api::{GpuDenoiseInput, Oidn3TemporalDenoiser};
+use crate::api::{GpuDenoiseInput, Selection};
 
-fn enabled(r: &RenderState) -> bool {
-    r.denoise.preview.is_some()
-        && r.settings.max_samples == 1
-        && r.sequence.is_none()
-        && r.can_capture_viewport()
+impl Render {
+    /// Advance an interactive preview without waiting for GPU completion.
+    /// With OIDN 3 Temporal and one full-frame sample, HDR and reconstruction
+    /// share a jittered sample. Extra AOVs, caustics or JNLM use ordinary refinement.
+    /// During preparation a pose may finish with raw HDR only. Calling
+    /// [Self::refine] afterwards restarts a shared sample as ordinary HDR.
+    pub fn refine_preview(&self) -> Result<RenderStatus> {
+        self.refine_with_options_internal(RefineOptions::default(), Some(Selection::Preview))
+    }
+
+    pub(in crate::api) fn uses_oidn3(&self) -> bool {
+        self.get(|_, r| r.denoise.oidn3.is_some() && r.sequence.is_none())
+            .unwrap_or(false)
+    }
 }
 
-// During preparation, or when a final render has already traced its fallback,
-// keep the ordinary sample. Filtering it would block on the cold pipeline and
-// run a second trace for the very same camera pose.
-pub(super) fn uses_ordinary_sample(r: &RenderState) -> bool {
-    !r.busy && !r.viewport_direct && enabled(r)
-}
-
-pub(super) fn begin(state: &mut State, id: u64) -> Result<()> {
-    let r = &state.renders[&id];
-    if !enabled(r) || r.samples != 0 || r.job.is_some() || r.denoise.failed {
-        return Ok(());
+// A fallback may already have an ordinary sample. Keep it for this pose, as
+// during compilation. Filtering it would force a second trace on the same pose.
+pub(super) fn prepare_refinement(state: &mut State, id: u64, preview: bool) -> Result<bool> {
+    let r = state.renders.get_mut(&id).unwrap();
+    if r.sequence.is_some() || r.denoise.oidn3.is_none() {
+        return Ok(true);
+    }
+    if !preview || r.settings.max_samples != 1 || !r.can_capture_viewport() {
+        if r.viewport_direct {
+            cancel_denoise(r);
+        }
+        return Ok(true);
+    }
+    if r.samples != 0 || r.job.is_some() || r.denoise.failed {
+        return Ok(r.viewport_direct || r.denoise.worker.is_some());
     }
     let started = Instant::now();
-    if temporal_backend::capture_viewport_frame(state, id, 1, true)? {
-        let r = state.renders.get_mut(&id).unwrap();
-        r.denoise.preview.as_mut().unwrap().started = Some(started);
-        r.gpu_sample_ms = None;
+    if !temporal_backend::capture_viewport_frame(state, id, 1, true)? {
+        return Ok(false);
     }
-    Ok(())
+    let r = state.renders.get_mut(&id).unwrap();
+    r.denoise.oidn3.as_mut().unwrap().started = Some(started);
+    r.gpu_sample_ms = None;
+    Ok(true)
 }
 
 pub(super) fn discard(render: &mut RenderState) {
-    if let Some(preview) = &mut render.denoise.preview {
+    if render.sequence.is_none()
+        && let Some(preview) = &mut render.denoise.oidn3
+    {
         preview.cancel(render.denoise.frame_status.as_ref());
         // The ordinary target has no accumulated samples for a direct frame.
         if render.viewport_direct {
             render.viewport_direct = false;
             render.samples = 0;
             render.captured = 0;
+            render.first_frame = true;
+            render.needs_capture = false;
+            render.adaptive.frame = None;
             render.capture_key = None;
         }
     }
 }
 
-// Encoding after preparation is inexpensive and keeps all measured passes
-// in the viewer's capture. Leave the loop free to accept newer camera poses.
+// Encode on the calling thread so GPU timestamps cover all preview passes.
+// Report completion asynchronously so the application can process input.
 pub(super) fn submit(
     render: &mut RenderState,
     gpu: &crate::GpuDevice,
-    filter: Arc<Oidn3TemporalDenoiser>,
     input: GpuDenoiseInput,
     cancel: CancelToken,
 ) -> Result<()> {
     let start = Instant::now();
     let status = input.status();
-    let output = filter
+    let output = render
+        .denoise
+        .oidn3
+        .as_ref()
+        .unwrap()
+        .filter
         .submit(input, cancel)
         .map(DenoisedImage::Resident)
         .map_err(|e| format!("{e:#}"));
@@ -80,11 +103,17 @@ pub(super) fn complete(render: &mut RenderState, gpu: &crate::GpuDevice) -> Resu
     context_result(std::mem::take(&mut render.completion).verify(gpu, "OIDN 3 preview"))?;
     let started = render
         .denoise
-        .preview
+        .oidn3
         .as_mut()
         .and_then(|p| p.started.take())
         .ok_or_else(|| error(Status::InvalidState, "Missing OIDN 3 preview start"))?;
     let elapsed = started.elapsed().as_secs_f64() * 1000.;
+    render.adaptive.frame = Some(AdaptiveFrame {
+        started,
+        elapsed_ms: elapsed,
+        scale: render.adaptive.scale.min(render.adaptive.configured),
+    });
+    render.adapt_resolution();
     render.sample_ms = Some(elapsed);
     render.first_frame = false;
     Ok(SampleEvent {

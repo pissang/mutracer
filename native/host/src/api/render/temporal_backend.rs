@@ -77,7 +77,7 @@ fn try_input(
                 scene_revision: key.scene,
                 camera_revision: key.camera,
             },
-            render.denoise.preview.as_deref_mut().zip(display),
+            render.denoise.oidn3.as_deref_mut().zip(display),
         ),
     )
 }
@@ -243,29 +243,6 @@ impl Render {
 }
 
 impl Render {
-    /// Installs a GPU-resident OIDN 3 Temporal filter. Supply a full-frame
-    /// render, with optional perspective depth of field. Each inference traces an independent one-sample frame.
-    /// Scene and camera edits keep history. Use Render::reset_temporal_history
-    /// for cuts. Changing input or output dimensions starts a new sequence.
-    pub fn set_oidn3_temporal(
-        &self,
-        options: Option<crate::api::Oidn3TemporalOptions>,
-        schedule: DenoiseSchedule,
-    ) -> Result<()> {
-        self.set_oidn3_temporal_cut(options, schedule, 0)
-    }
-
-    /// Viewer shot counter, allowing repeated configuration without reloading the model.
-    #[doc(hidden)]
-    pub fn set_oidn3_temporal_cut(
-        &self,
-        options: Option<crate::api::Oidn3TemporalOptions>,
-        schedule: DenoiseSchedule,
-        cut: u64,
-    ) -> Result<()> {
-        self.configure_oidn3(options, schedule, cut, false)
-    }
-
     /// Identifies a finished temporal preview. Ordinary warm-up frames have no ID.
     #[cfg(any(test, feature = "viewer-support"))]
     #[doc(hidden)]
@@ -277,23 +254,27 @@ impl Render {
         .flatten()
     }
 
-    #[cfg(any(test, feature = "viewer-support"))]
-    /// Use the jittered frame for both preview and reconstruction on single-sample views.
-    #[doc(hidden)]
-    pub fn set_viewer_oidn3_preview(
+    /// Installs a GPU-resident OIDN 3 Temporal filter. Supply a full-frame
+    /// render, with optional perspective depth of field. Ordinary refinement and
+    /// convergence can trace an independent input for inference. A preview in
+    /// [`crate::api::RenderLoop`] or [`Self::refine_preview`] can share the HDR sample.
+    /// Scene and camera edits keep history. Use Render::reset_temporal_history
+    /// for cuts. Changing input or output dimensions starts a new sequence.
+    pub fn set_oidn3_temporal(
         &self,
-        options: crate::api::Oidn3TemporalOptions,
-        cut: u64,
+        options: Option<crate::api::Oidn3TemporalOptions>,
+        schedule: DenoiseSchedule,
     ) -> Result<()> {
-        self.configure_oidn3(Some(options), DenoiseSchedule::EverySample, cut, true)
+        self.set_oidn3_temporal_cut(options, schedule, 0)
     }
 
-    fn configure_oidn3(
+    // Repeated configurations with a new shot counter invalidate the current frame.
+    #[doc(hidden)]
+    pub fn set_oidn3_temporal_cut(
         &self,
         options: Option<crate::api::Oidn3TemporalOptions>,
         schedule: DenoiseSchedule,
         cut: u64,
-        preview: bool,
     ) -> Result<()> {
         let Some(options) = options else {
             return self.set_custom_denoiser(None, schedule);
@@ -306,24 +287,20 @@ impl Render {
                     "OIDN 3 Temporal requires a full-frame render",
                 ));
             }
-            if render.denoise.preview.is_some() == preview
-                && render
-                    .denoise
-                    .oidn3
-                    .as_ref()
-                    .is_some_and(|(current, _)| *current == options)
+            if let Some(current) = &render.denoise.oidn3
+                && current.filter.options == options
                 && render
                     .denoise
                     .options
                     .as_ref()
                     .is_some_and(|o| o.schedule == schedule)
             {
-                if render.denoise.oidn3.as_ref().unwrap().1 != cut {
+                if current.cut != cut {
                     cancel_denoise(render);
                     if let Some(history) = render.temporal.as_mut() {
                         history.reset();
                     }
-                    render.denoise.oidn3.as_mut().unwrap().1 = cut;
+                    render.denoise.oidn3.as_mut().unwrap().cut = cut;
                 }
                 return Ok(true);
             }
@@ -333,12 +310,11 @@ impl Render {
             return Ok(());
         }
         let filter = Arc::new(context_result(crate::api::Oidn3TemporalDenoiser::new(
-            options.clone(),
+            options,
         ))?);
-        let preview = preview.then(|| {
-            super::super::temporal::Preview::new(filter.clone(), self.engine.inner.gpu.clone())
-        });
-        self.set_custom_denoiser_inner(Some(filter), schedule, Some((options, cut)), preview)
+        let oidn3 =
+            super::super::temporal::Oidn3::new(filter.clone(), self.engine.inner.gpu.clone(), cut);
+        self.set_custom_denoiser_inner(Some(filter), schedule, Some(oidn3))
     }
     #[cfg(any(test, feature = "viewer-support"))]
     #[doc(hidden)]

@@ -110,7 +110,7 @@ impl Host {
             self.timing.temporal = temporal;
             self.timing.preview_revision = revision;
         }
-        let coalesce = temporal || v["coalesce"].as_bool().unwrap_or(false);
+        let coalesce = v["coalesce"].as_bool().unwrap_or(false);
         if let Some(final_target) = final_id.and_then(|id| self.targets.get(&id)) {
             if self.render_loop.is_none() {
                 self.render_loop = Some(api::RenderLoop::new(

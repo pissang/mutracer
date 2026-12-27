@@ -1442,7 +1442,7 @@ fn temporal_preview_reprojects_motion_and_hands_off_to_final() {
 
 #[test]
 #[ignore = "requires OIDN 3 weights and a real GPU"]
-fn viewer_oidn3_preview_matches_one_sample_sequence() {
+fn sdk_oidn3_preview_matches_one_sample_sequence() {
     let _guard = crate::abi_test_lock();
     let engine = software_engine(Backend::Software).expect("GPU");
     engine.display().set_size(64, 48).unwrap();
@@ -1466,7 +1466,7 @@ fn viewer_oidn3_preview_matches_one_sample_sequence() {
         ..Default::default()
     };
     preview
-        .set_viewer_oidn3_preview(options.clone(), 0)
+        .set_oidn3_temporal(Some(options.clone()), DenoiseSchedule::EverySample)
         .unwrap();
     let events = Arc::new(Mutex::new(Vec::new()));
     let observed = events.clone();
@@ -1477,7 +1477,7 @@ fn viewer_oidn3_preview_matches_one_sample_sequence() {
         engine.update().unwrap();
         events.lock().unwrap().clear();
         loop {
-            let status = preview.refine().unwrap();
+            let status = preview.refine_preview().unwrap();
             assert_ne!(status, RenderStatus::Error, "{:?}", engine.last_error());
             if status == RenderStatus::Finished {
                 break;
@@ -1489,21 +1489,17 @@ fn viewer_oidn3_preview_matches_one_sample_sequence() {
         assert_eq!(preview.samples(), 1);
     };
     finish(camera);
-    assert_eq!(preview.viewer_temporal_frame(), None);
     assert!(preview.denoise_report().is_none());
     let mut sequence = options.clone().begin_with_warmup(&control, 0).unwrap();
-    let mut previous = None;
     for index in 0..3 {
         loop {
             camera.world_matrix[12] += 0.002;
             finish(camera);
-            if preview.viewer_temporal_frame().is_some() {
+            if preview.denoise_report().is_some() {
                 break;
             }
             assert!(Instant::now() < deadline);
         }
-        assert_ne!(preview.viewer_temporal_frame(), previous);
-        previous = preview.viewer_temporal_frame();
         let report = preview.denoise_report().unwrap();
         assert_eq!(report.backend, "oidn3-temporal");
         assert!(report.milliseconds > 0.);
@@ -1521,8 +1517,10 @@ fn viewer_oidn3_preview_matches_one_sample_sequence() {
             assert!(actual.data == reference.data, "frame {index}, {kind:?}");
         }
     }
-    preview.set_viewer_oidn3_preview(options, 1).unwrap();
-    assert!(preview.viewer_temporal_frame().is_none());
+    preview
+        .set_oidn3_temporal_cut(Some(options), DenoiseSchedule::EverySample, 1)
+        .unwrap();
+    assert!(preview.denoise_report().is_none());
     #[cfg(feature = "viewer-support")]
     {
         let gpu = &engine.inner.gpu;
@@ -1541,10 +1539,127 @@ fn viewer_oidn3_preview_matches_one_sample_sequence() {
     }
     #[cfg(not(feature = "viewer-support"))]
     finish(camera);
-    assert!(preview.viewer_temporal_frame().is_some());
+    assert!(preview.denoise_report().is_some());
+    let raw = new_render();
+    raw.converge(ConvergeOptions::new(1)).unwrap();
+    let expected = raw.read_pixels(PixelKind::Hdr).unwrap();
+    assert!(preview.read_pixels(PixelKind::Hdr).unwrap().data != expected.data);
+    events.lock().unwrap().clear();
+    while preview.refine().unwrap() != RenderStatus::Finished {
+        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(*events.lock().unwrap(), vec![1]);
+    assert!(preview.read_pixels(PixelKind::Hdr).unwrap().data == expected.data);
+    assert!(preview.denoise_report().unwrap().error.is_none());
+    camera.world_matrix[12] += 0.01;
+    finish(camera);
+    assert!(preview.denoise_report().is_some());
     preview
-        .set_custom_denoiser(None, DenoiseSchedule::EverySample)
+        .set_oidn3_temporal(None, DenoiseSchedule::EverySample)
         .unwrap();
     finish(camera);
-    assert!(preview.viewer_temporal_frame().is_none());
+    assert!(preview.denoise_report().is_none());
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_multisample_preview_keeps_ordinary_hdr() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let settings = RenderSettings {
+        max_samples: 2,
+        ..RenderSettings::fixed(32, 24)
+    };
+    let preview = Render::new(&engine, settings.clone()).unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::Converged)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while preview.refine_preview().unwrap() != RenderStatus::Finished {
+        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let report = preview.denoise_report().unwrap();
+    assert!(report.error.is_none());
+    assert_eq!(report.samples, 2);
+    control.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(
+        preview.read_pixels(PixelKind::Hdr).unwrap().data
+            == control.read_pixels(PixelKind::Hdr).unwrap().data
+    );
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_loop_holds_preview_until_complete_with_continuous_edits() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let settings = RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(32, 24)
+    };
+    let mut loop_ = RenderLoop::new(
+        &engine,
+        RenderLoopOptions {
+            preview: Some(LoopRender::Settings(settings.clone())),
+            select: Some(Box::new(|_| Selection::Preview)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let preview = loop_.preview().unwrap().clone();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    let mut completed = 0;
+    let mut previous = loop_.presentations();
+    while completed < 3 {
+        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+        let pending = preview.denoising();
+        camera.world_matrix[12] += 0.001;
+        engine.set_camera(Some(camera)).unwrap();
+        assert_ne!(loop_.tick().unwrap(), RenderLoopStatus::Error);
+        if pending {
+            assert!(
+                engine.inputs_pending(),
+                "a new camera displaced an unfinished preview"
+            );
+        }
+        if loop_.presentations() > previous {
+            previous = loop_.presentations();
+            if let Some(report) = preview.denoise_report() {
+                assert!(report.error.is_none());
+                assert!(!preview.denoising());
+                assert_eq!(
+                    sequence.render_frame(ConvergeOptions::new(1)).unwrap(),
+                    completed
+                );
+                for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+                    assert!(
+                        preview.read_pixels(kind).unwrap().data
+                            == control.read_pixels(kind).unwrap().data,
+                        "preview {completed} {kind:?}"
+                    );
+                }
+                completed += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
 }

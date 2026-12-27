@@ -23,12 +23,10 @@ extern "C" {
  * Threads: an engine and everything created from it may be called from any
  * thread, one thread at a time. Only mt_render_cancel may be called concurrently,
  * from any thread. Full scene preparation and denoising run on library threads.
- * Event/progress callbacks run synchronously on the calling thread inside
- * mt_engine_update,
- * mt_engine_read_depth_samples,
- * mt_render_refine, mt_render_refine_until, mt_render_converge and the render loop calls, and may call
- * back into this API, except into the render loop that is running them
- * (MT_ERROR_INVALID_STATE).
+ * Event and progress callbacks run synchronously on the calling thread during
+ * mt_engine_update, mt_engine_read_depth_samples, all mt_render_refine variants,
+ * mt_render_converge and render loop calls. They may call back into this API
+ * except into the loop that is running them (MT_ERROR_INVALID_STATE).
  *
  * Handles are unique until process exit. mt_engine_destroy releases the
  * engine's display, renders and loops; their handles then return
@@ -560,8 +558,9 @@ int32_t mt_render_set_denoiser(mt_render render, const mt_render_denoiser *denoi
  * Both dimensions zero select the tracing extent; otherwise specify exact output
  * dimensions between 1 and 3 times the input. Full-frame rendering required;
  * perspective depth of field is supported.
- * Inference uses an independent one-sample frame. Scene and camera edits keep
- * history. Call mt_render_reset_temporal_history before a cut. */
+ * Ordinary refinement and convergence can trace a separate sample for inference.
+ * Loop previews and mt_render_refine_preview can share the jittered sample.
+ * Scene and camera edits keep history. Call mt_render_reset_temporal_history before a cut. */
 int32_t mt_render_set_oidn3_temporal(mt_render render, const char *weights, uint32_t width, uint32_t height,
   uint32_t schedule, char *error, size_t capacity);
 /* Begin explicit export before convergence on a render without another filter.
@@ -630,6 +629,12 @@ int32_t mt_render_set_custom_denoiser(mt_render render, const mt_custom_denoiser
  * status (optional) receives mt_render_status. A render failure returns MT_OK
  * with MT_RENDER_ERROR and an error event. */
 int32_t mt_render_refine(mt_render render, uint32_t *status, char *error, size_t capacity);
+/* Like mt_render_refine for interactive previews. With OIDN 3 Temporal and
+ * max_samples = 1, full frames without extra AOVs, caustics or JNLM share
+ * one jittered sample for HDR and reconstruction. During preparation a pose
+ * can finish with raw HDR only. Ordinary refinement restarts shared samples.
+ * mt_render_loop_tick selects this behavior for its preview automatically. */
+int32_t mt_render_refine_preview(mt_render render, uint32_t *status, char *error, size_t capacity);
 /* Runs one ordinary refine, then blocks collecting/refilling queued samples until
  * a monotonic deadline budget_ms milliseconds after entry. budget_ms must be finite and >=0;
  * 0 runs only the initial refine. Invalid input returns MT_ERROR_INVALID_ARGUMENT
@@ -791,7 +796,7 @@ typedef struct mt_render_loop_options {
   /* 1 creates a preview render (preview_options, or the browser preview
    * defaults when NULL); 0 none. Default 1. */
   uint32_t preview;
-  /* Hold preview inference before committing the latest camera/scene. Default 0. */
+  /* Wait for preview filtering before committing edits. Default 0. OIDN 3 always waits. */
   uint32_t coalesce_scene_updates;
   uint32_t reserved; /* Must be 0. */
   /* Idle delay for consecutive edits without sync activity. Default 150. */

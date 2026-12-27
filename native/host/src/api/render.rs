@@ -890,8 +890,7 @@ pub(super) struct Denoise {
     filter: Arc<Mutex<Option<crate::denoise::Denoiser>>>,
     gpu_filter: Option<crate::oidn_webgpu::Denoiser>,
     reconstructed: Option<Box<crate::display::Display>>,
-    oidn3: Option<(super::Oidn3TemporalOptions, u64)>,
-    preview: Option<Box<super::temporal::Preview>>,
+    oidn3: Option<Box<super::temporal::Oidn3>>,
     worker: Option<(u32, mpsc::Receiver<DenoiseResult>)>,
     frame_status: Option<super::DenoiseFrameStatus>,
     last: Option<Instant>,
@@ -1960,7 +1959,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             if let Ok(DenoisedImage::Resident(output)) = &mut outcome {
                 render.completion.include(output.completion.take());
             }
-            if render.denoise.preview.is_some() {
+            if render.sequence.is_none() {
                 let event = viewport_preview::complete(render, &state.gpu)?;
                 state.sample_events.push((id, event));
             }
@@ -2024,7 +2023,6 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             DenoiseSchedule::EverySample => true,
         };
     if !due
-        || viewport_preview::uses_ordinary_sample(render)
         || render.denoise.failed
         || render.samples == 0
         || render.job.is_some()
@@ -2164,10 +2162,11 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
         None
     };
     render.denoise.frame_status = resident.as_ref().map(|input| input.status());
-    if direct_oidn3 && let Some(preview) = &render.denoise.preview {
+    if direct_oidn3 && render.sequence.is_none() {
         let input = resident.ok_or_else(|| error(Status::InvalidState, "Missing preview input"))?;
-        return viewport_preview::submit(render, &gpu, preview.filter.clone(), input, cancel);
+        return viewport_preview::submit(render, &gpu, input, cancel);
     }
+    let wait_for_oidn3 = oidn3 && render.sequence.is_none();
     let cpu = if custom.is_none() {
         Some(denoise_inputs(render.context)?)
     } else {
@@ -2177,7 +2176,7 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     std::thread::Builder::new()
         .name("MuTracer denoising".into())
         .spawn(move || {
-            let retirement = resident.as_ref().map(|input| input.status());
+            let mut retirement = resident.as_ref().map(|input| input.status());
             let result = if let Some(custom) = custom {
                 let started = Instant::now();
                 let status = resident.as_ref().unwrap().status();
@@ -2316,6 +2315,11 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 status.close();
                 if result.is_err() {
                     status.reject();
+                }
+                // Automatic OIDN inference is complete only after the queue retires.
+                // Explicit sequences own their completion checks and can pipeline exports.
+                if wait_for_oidn3 && let Some(frame) = retirement.take() {
+                    frame.maintain_retirement(&gpu);
                 }
                 (
                     result,
@@ -2515,11 +2519,12 @@ impl Render {
     pub(super) fn refine_display(
         &self,
         stationary: bool,
+        selection: super::Selection,
         options: RefineOptions,
     ) -> Result<RenderStatus> {
         let channel = self.engine.lock().display.settings.channel;
         let Some(kind) = channel.aov_kind() else {
-            return self.refine_with_options_internal(options, true);
+            return self.refine_with_options_internal(options, Some(selection));
         };
         self.engine.poll_device();
         self.with(|state, id| {
@@ -2670,19 +2675,6 @@ impl Render {
             Ok(())
         })
     }
-    /// Replaces the denoiser; `None` disables denoising. Default none. A loaded
-    /// OIDN device is kept while the library and backend stay the same;
-    /// oidn-webgpu reuses its resources while weights, tiling and size stay the same.
-    /// Entering or leaving OIDN restarts accumulation at the next update or render.
-    pub fn set_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
-        if let Some(options) = options.as_ref().filter(|o| o.backend == DENOISE_OIDN3_TEMPORAL) {
-            return self.set_oidn3_temporal(Some(super::Oidn3TemporalOptions {
-                weights: options.library.clone(), ..Default::default()
-            }), options.schedule);
-        }
-        self.set_denoiser_domain(options, DenoiseDomain::SceneLinear)
-    }
-
     // Viewer-only plumbing; the installed SDK keeps its HDR denoiser contract.
     #[cfg(any(test, feature = "viewer-support"))]
     #[doc(hidden)]
@@ -2769,7 +2761,7 @@ impl Render {
         filter: Option<Arc<dyn super::CustomDenoiser>>,
         schedule: DenoiseSchedule,
     ) -> Result<()> {
-        self.set_custom_denoiser_inner(filter, schedule, None, None)
+        self.set_custom_denoiser_inner(filter, schedule, None)
     }
 
     /// Collects a finished batch without waiting for it, submits the next one and
@@ -2785,12 +2777,12 @@ impl Render {
     /// Advances this render using per-call batching and capture overrides.
     /// Invalid budgets return `InvalidArgument` before scheduling work.
     pub fn refine_with_options(&self, options: RefineOptions) -> Result<RenderStatus> {
-        self.refine_with_options_internal(options, false)
+        self.refine_with_options_internal(options, None)
     }
     fn refine_with_options_internal(
         &self,
         options: RefineOptions,
-        display_tick: bool,
+        selection: Option<super::Selection>,
     ) -> Result<RenderStatus> {
         options.validate()?;
         self.engine.poll_device();
@@ -2803,7 +2795,7 @@ impl Render {
                     "Cannot refine a render while converge is running",
                 ));
             }
-            if display_tick
+            if selection.is_some()
                 && (render.status == RenderStatus::Finished
                     || (render.denoise.worker.is_none() && render.denoise.denoised.is_some()))
                 && render.current(state.scene_revision, state.camera_revision)
@@ -2819,7 +2811,7 @@ impl Render {
                 }
             }
             render.refine_options = options;
-            let result = refine(state, id);
+            let result = refine(state, id, selection == Some(super::Selection::Preview));
             state.renders.get_mut(&id).unwrap().refine_options = RefineOptions::default();
             match result {
                 Ok(status) => Ok(status),
@@ -3988,7 +3980,7 @@ impl Drop for Render {
     }
 }
 
-fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
+fn refine(state: &mut State, id: u64, preview: bool) -> Result<RenderStatus> {
     let Some(key) = desired(state, &state.renders[&id]) else {
         state.renders.get_mut(&id).unwrap().status = RenderStatus::Idle;
         return Ok(RenderStatus::Idle);
@@ -4070,12 +4062,15 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
             RenderStatus::Preparing
         });
     }
-    viewport_preview::begin(state, id)?;
-    // Collect the finished batch and start a due filter before tracing further;
-    // samples may also have completed in read_pixels since the last refine.
-    denoise(state, id, false)?;
-    if state.renders[&id].denoise.worker.is_none() && collect(state, id)? {
+    let filter = viewport_preview::prepare_refinement(state, id, preview)?;
+    // Samples may also have completed in read_pixels since the last refine.
+    if filter {
         denoise(state, id, false)?;
+    }
+    if state.renders[&id].denoise.worker.is_none() && collect(state, id)? {
+        if filter {
+            denoise(state, id, false)?;
+        }
         let render = state.renders.get_mut(&id).unwrap();
         if render.denoise.worker.is_none() {
             let limit = next_target(render);
@@ -4083,7 +4078,7 @@ fn refine(state: &mut State, id: u64) -> Result<RenderStatus> {
         }
     }
     let render = state.renders.get_mut(&id).unwrap();
-    if render.denoise.worker.is_none() {
+    if filter && render.denoise.worker.is_none() {
         render.adapt_resolution();
     }
     let mut converged = render.samples >= render.settings.max_samples;

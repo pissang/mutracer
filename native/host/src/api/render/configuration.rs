@@ -146,12 +146,31 @@ impl Render {
         })
     }
 
+    /// Replaces the denoiser. `None` disables denoising (the default). A loaded
+    /// OIDN device is kept while the library and backend stay the same.
+    /// oidn-webgpu reuses its resources while weights, tiling and size stay the same.
+    /// Entering or leaving OIDN restarts accumulation at the next update or render.
+    pub fn set_denoiser(&self, options: Option<DenoiserOptions>) -> Result<()> {
+        if let Some(options) = options
+            .as_ref()
+            .filter(|o| o.backend == DENOISE_OIDN3_TEMPORAL)
+        {
+            return self.set_oidn3_temporal(
+                Some(crate::api::Oidn3TemporalOptions {
+                    weights: options.library.clone(),
+                    ..Default::default()
+                }),
+                options.schedule,
+            );
+        }
+        self.set_denoiser_domain(options, DenoiseDomain::SceneLinear)
+    }
+
     pub(super) fn set_custom_denoiser_inner(
         &self,
         filter: Option<Arc<dyn crate::api::CustomDenoiser>>,
         schedule: DenoiseSchedule,
-        oidn3: Option<(crate::api::Oidn3TemporalOptions, u64)>,
-        preview: Option<Box<crate::api::temporal::Preview>>,
+        oidn3: Option<Box<crate::api::temporal::Oidn3>>,
     ) -> Result<()> {
         let filter = crate::api::custom_denoise::Filter(filter);
         let (requested_aovs, input_mode, reproject_edits) = filter.requirements()?;
@@ -189,7 +208,6 @@ impl Render {
                     ..Default::default()
                 }),
                 oidn3,
-                preview,
                 custom: filter,
                 custom_aovs: requested_aovs,
                 custom_mode: input_mode,

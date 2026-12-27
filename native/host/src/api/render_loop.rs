@@ -79,7 +79,7 @@ pub struct RenderLoopOptions {
     pub syncs: Vec<SharedSync>,
     /// Idle delay for consecutive edits without explicit sync activity. Default 150 ms.
     pub idle_ms: f64,
-    /// Hold preview inference before committing the latest camera/scene. Default false.
+    /// Wait for preview filtering before committing edits. Default false. OIDN 3 always waits.
     pub coalesce_scene_updates: bool,
     /// Selection policy. Default [`select_default`].
     pub select: Option<Box<dyn FnMut(SelectInfo) -> Selection + Send>>,
@@ -282,7 +282,7 @@ pub struct RenderLoop {
     syncs: Vec<SharedSync>,
     /// Heuristic idle delay in milliseconds.
     pub idle_ms: f64,
-    /// Defer engine commits while preview inference is pending.
+    /// Defer commits during preview filtering. OIDN 3 always defers them.
     pub coalesce_scene_updates: bool,
     select: Box<dyn FnMut(SelectInfo) -> Selection + Send>,
     policy: ProgressiveState,
@@ -594,6 +594,10 @@ impl RenderLoop {
         self.engine.flush();
         result
     }
+    fn preview_denoising(&self) -> bool {
+        self.preview.as_ref().is_some_and(|p| p.denoising())
+            && self.display.settings().channel.aov_kind().is_none()
+    }
     fn tick_inner(&mut self) -> Result<RenderLoopStatus> {
         self.engine.check_device()?;
         for sync in &self.syncs {
@@ -610,19 +614,18 @@ impl RenderLoop {
             self.finished_image = None;
             return Ok(self.set_status(RenderLoopStatus::Idle));
         }
-        let preview_state = self.preview.as_ref().map(|p| {
-            (
-                p.status(),
-                p.display_samples(),
-                p.denoising() && self.display.settings().channel.aov_kind().is_none(),
-            )
-        });
+        let coalesce = self.coalesce_scene_updates
+            || self.preview.as_ref().is_some_and(|p| p.uses_oidn3());
+        let preview_state = self
+            .preview
+            .as_ref()
+            .map(|p| (p.status(), p.display_samples(), self.preview_denoising()));
         let owner = self.preview_frame_owner;
         let frame = preview_frame(
             owner.is_some_and(|o| self.preview.as_ref().is_some_and(|p| p.id() == o)),
             owner.map(|o| self.render(o).display_complete()),
             preview_state,
-            self.coalesce_scene_updates,
+            coalesce,
         );
         // Inference belongs to a presentation, not merely to a background render.
         // A fallback result must never replace an already available final image.
@@ -653,6 +656,7 @@ impl RenderLoop {
                 if frame.tracing {
                     let status = preview.refine_display(
                         false,
+                        Selection::Preview,
                         RefineOptions {
                             batch_samples: Some(false),
                             target_batch_time_ms: Some(4.),
@@ -670,9 +674,7 @@ impl RenderLoop {
                     // Collect without tracing another stale-camera sample.
                     preview.denoise_current()?;
                 }
-                if (!self.coalesce_scene_updates
-                    || !(preview.denoising()
-                        && self.display.settings().channel.aov_kind().is_none()))
+                if (!coalesce || !self.preview_denoising())
                     && self.present(&preview)?.is_some()
                 {
                     self.preview_frame_owner = None;
@@ -680,11 +682,11 @@ impl RenderLoop {
                 return Ok(self.set_status(RenderLoopStatus::Previewing));
             }
         }
-        let current = match (&self.preview, selected) {
-            (Some(preview), Selection::Preview) => preview.clone(),
-            _ => self.final_render.clone(),
+        let (current, selected) = match (&self.preview, selected) {
+            (Some(preview), Selection::Preview) => (preview.clone(), Selection::Preview),
+            _ => (self.final_render.clone(), Selection::Final),
         };
-        let current_is_final = current.id() == self.final_render.id();
+        let current_is_final = selected == Selection::Final;
         let (preview, channel) = (self.preview.as_deref(), self.display.settings().channel);
         self.temporal_handoff
             .select(preview, channel, current_is_final, Instant::now());
@@ -751,12 +753,12 @@ impl RenderLoop {
         let stationary_motion = self
             .motion
             .is_some_and(|m| matches!(m.phase, MotionPhase::Settling | MotionPhase::Settled));
-        let mut refined = current.refine_display(stationary_motion, options)?;
+        let mut refined = current.refine_display(stationary_motion, selected, options)?;
         if self.motion.is_some_and(|m| m.phase == MotionPhase::Priming)
             && refined == RenderStatus::Finished
         {
             self.motion.as_mut().unwrap().phase = MotionPhase::Settling;
-            refined = current.refine_display(true, options)?;
+            refined = current.refine_display(true, selected, options)?;
         }
         if self
             .motion
@@ -766,7 +768,7 @@ impl RenderLoop {
             self.motion.as_mut().unwrap().phase = MotionPhase::Settled;
         }
         let preview_id = self.preview.as_ref().map(|p| p.id());
-        let current_is_preview = Some(current.id()) == preview_id;
+        let current_is_preview = selected == Selection::Preview;
         // Keep the display on the last completed image while the next preview
         // frame traces; presenting now would show the fallback over it.
         let waiting = waits_for_preview(
@@ -774,10 +776,8 @@ impl RenderLoop {
             current_is_preview,
             refined,
             current.display_samples(),
-            self.coalesce_scene_updates,
-            self.preview.as_ref().is_some_and(|p| {
-                p.denoising() && self.display.settings().channel.aov_kind().is_none()
-            }),
+            coalesce,
+            self.preview_denoising(),
             current.display_complete(),
             current.fallback_id().is_some() && current.fallback_id() == preview_id,
         );
@@ -792,9 +792,7 @@ impl RenderLoop {
         // Execution may already trace final samples while the display still shows
         // the preview; only a successful presentation transfers the image.
         let previewing = waiting
-            || (current_is_preview
-                && current.denoising()
-                && self.display.settings().channel.aov_kind().is_none())
+            || (current_is_preview && self.preview_denoising())
             || (preview_id.is_some() && self.presented == preview_id);
         let next = loop_status(refined, previewing);
         self.finished_image = (next == RenderLoopStatus::Finished)

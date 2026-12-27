@@ -132,7 +132,7 @@ impl State {
     pub fn produce(
         &mut self,
         request: Request<'_>,
-        mut preview: Option<(&mut Preview, [u32; 2])>,
+        mut preview: Option<(&mut Oidn3, [u32; 2])>,
     ) -> crate::Result<Option<TemporalFrame>> {
         if let Some((preview, _)) = &mut preview
             && !preview.poll(self)?
@@ -355,7 +355,7 @@ fn halton(mut index: u32, base: u32) -> f32 {
 pub use crate::denoiser_inputs::FramePixelRecord as TemporalPixelRecord;
 pub use crate::denoiser_inputs::validity as temporal_validity;
 
-// The desktop viewer can keep tracing ordinary previews while the first
+// Interactive renders can keep tracing ordinary previews while the first
 // jittered pipeline and OIDN workspace compile. Only one preparation per
 // filter may own the workspace, even across rapid camera and resize events.
 type PreviewKey = (u64, [u32; 2], [u32; 2]);
@@ -364,16 +364,18 @@ struct Prepared {
     producer: Option<(String, frame::FrameProducer)>,
 }
 
-pub(super) struct Preview {
+pub(super) struct Oidn3 {
+    pub cut: u64,
     pub filter: Arc<Oidn3TemporalDenoiser>,
     gpu: crate::GpuDevice,
     pub started: Option<Instant>,
     ready: Option<PreviewKey>,
     pending: Option<std::sync::mpsc::Receiver<std::result::Result<Prepared, String>>>,
 }
-impl Preview {
-    pub fn new(filter: Arc<Oidn3TemporalDenoiser>, gpu: crate::GpuDevice) -> Box<Self> {
+impl Oidn3 {
+    pub fn new(filter: Arc<Oidn3TemporalDenoiser>, gpu: crate::GpuDevice, cut: u64) -> Box<Self> {
         Box::new(Self {
+            cut,
             filter,
             gpu,
             ready: None,
@@ -383,7 +385,7 @@ impl Preview {
     }
 
     pub fn cancel(&mut self, status: Option<&DenoiseFrameStatus>) {
-        // No further viewer ticks are guaranteed after cancellation or shutdown.
+        // No further render ticks are guaranteed after cancellation or shutdown.
         if self.started.take().is_some()
             && let Some(status) = status
             && !status.is_retired()

@@ -73,7 +73,7 @@ struct Workspace {
 /// filter; the renderer supplies GPU-resident temporal guides.
 pub struct Oidn3TemporalDenoiser {
     model: ViewportModel,
-    options: Oidn3TemporalOptions,
+    pub(super) options: Oidn3TemporalOptions,
     workspace: Mutex<Option<Workspace>>,
 }
 impl Oidn3TemporalDenoiser {
