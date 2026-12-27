@@ -14,7 +14,9 @@ impl GpuScene {
             .gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("MuTracer sampling batch"),
+                // The Metal observer records the path trace prefix before wgpu
+                // relabels a trailing sample-uniform mirror as its queue signal.
+                label: Some("MuTracer path trace batch"),
             });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("MuTracer batched path trace"),

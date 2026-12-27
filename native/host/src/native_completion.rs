@@ -50,7 +50,7 @@ pub(crate) struct Batch {
     pub(crate) sampling_done: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     sampling: Vec<usize>,
     #[cfg(all(test, target_os = "macos"))]
-    injected_hang: Option<usize>,
+    injected_hangs: Vec<usize>,
     #[cfg(target_os = "macos")]
     buffers: Vec<(MetalBuffer, bool)>,
     #[cfg(test)]
@@ -64,10 +64,16 @@ impl Batch {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            if self.sampling_started.is_none() || self.sampling.len() != 1 {
+            self.sampling_started?;
+            // A replayable sampling copy is not a second timed trace.
+            let mut traces = self.sampling.iter().filter_map(|&i| {
+                let (buffer, compute) = &self.buffers[i];
+                compute.then_some(buffer)
+            });
+            let cb = traces.next()?;
+            if traces.next().is_some() {
                 return None;
             }
-            let (cb, _) = &self.buffers[self.sampling[0]];
             let start = cb.GPUStartTime();
             let end = cb.GPUEndTime();
             (cb.status() == MTLCommandBufferStatus::Completed && start > 0. && end > start)
@@ -157,7 +163,7 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
     extern "C" fn record(buffer: *mut c_void, sampling: bool, compute: bool) {
         RECORDINGS.with_borrow_mut(|stack| {
             if let Some(batch) = stack.last_mut() {
-                if sampling {
+                if sampling && compute {
                     type Signal = (
                         std::sync::Arc<std::sync::atomic::AtomicBool>,
                         Option<std::sync::Arc<Wake>>,
@@ -192,6 +198,8 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
                         mt_native_on_complete(buffer, Box::into_raw(notification).cast(), finish);
                     }
                     batch.sampling_done = Some(done);
+                }
+                if sampling {
                     batch.sampling.push(batch.buffers.len());
                 }
                 batch
@@ -297,6 +305,7 @@ impl Batch {
         };
         const SHARED: &str = "(wgpu internal) PendingWrites";
         let _label = match (stage, fault) {
+            ("sampling", "trace and mirror") => Some("MuTracer batched path trace"),
             ("sampling", "sample upload") => Some(crate::sampling_batch::UPLOAD_LABEL),
             ("sampling", "shared upload") => Some(SHARED),
             ("sampling", "sample clear") => Some("MuTracer path trace sample"),
@@ -315,15 +324,21 @@ impl Batch {
                     .iter()
                     .position(|(buffer, _)| buffer.label().is_some_and(|l| l.to_string() == name))
             };
-            self.injected_hang = hook
+            let failed = hook
                 .discard_pending_writes
                 .then(|| named(SHARED))
                 .flatten()
                 .or_else(|| match _label {
                     Some(label) => named(label),
                     None => self.buffers.iter().position(|(_, compute)| *compute),
-                });
-            assert!(self.injected_hang.is_some(), "no command for {fault}");
+                })
+                .unwrap_or_else(|| panic!("no command for {fault}"));
+            self.injected_hangs.push(failed);
+            if fault == "trace and mirror" {
+                let mirror = named("(wgpu internal) Signal").expect("missing sample mirror");
+                assert!(self.buffers[failed].1 && !self.buffers[mirror].1 && mirror > failed);
+                self.injected_hangs.push(mirror);
+            }
         }
         self.injected_error = Some("controlled Metal hang".into());
     }
@@ -341,8 +356,8 @@ impl Batch {
     fn replayable_command(&self, index: usize) -> bool {
         use objc2_metal::MTLCommandBuffer;
         let (buffer, compute) = &self.buffers[index];
-        // Single-sample encoders also clear caustic scratch buffers between
-        // passes. The sampling observer tracks these even after relabelling.
+        // The observer retains sampling ownership of scratch clears and sample
+        // metadata copies. A final Signal label alone cannot establish that.
         *compute
             || self.sampling.contains(&index)
             || (!self.sampling.is_empty()
@@ -355,13 +370,16 @@ impl Batch {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
-            #[cfg(test)]
-            if let Some(index) = self.injected_hang {
-                return self.is_retired() && self.replayable_command(index);
-            }
             let mut failed = false;
             for (index, (buffer, _)) in self.buffers.iter().enumerate() {
                 if buffer.status() == Status::Completed {
+                    #[cfg(test)]
+                    if self.injected_hangs.contains(&index) {
+                        if !self.replayable_command(index) {
+                            return false;
+                        }
+                        failed = true;
+                    }
                     continue;
                 }
                 if buffer.status() != Status::Error

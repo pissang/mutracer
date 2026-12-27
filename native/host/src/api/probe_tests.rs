@@ -128,6 +128,57 @@ fn a_missed_workgroup_retries_only_the_failed_batch_once() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn discarded_trace_and_sample_mirror_replay_from_the_checkpoint() {
+    let _lock = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    let render = Render::new(&engine, RenderSettings::fixed(37, 25)).unwrap();
+    render.converge(ConvergeOptions::new(18)).unwrap();
+    let handle = render.test_context_id().unwrap();
+    let reference = context::read_hdr(handle).unwrap();
+    reset(handle).unwrap();
+    let prefix = submit(handle, 17).unwrap();
+    for _ in 0..20 {
+        poll_job(prefix, 4).unwrap();
+        GpuDevice::wait(&gpu.device).unwrap();
+        if job_info(prefix).unwrap().completed_samples == 17 {
+            break;
+        }
+    }
+    assert_eq!(job_info(prefix).unwrap().completed_samples, 17);
+    // The mirror is replayable but must not count as a second timed trace.
+    assert!(context::job_gpu_sample_time(handle).is_some());
+    let job = submit(handle, 1).unwrap();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("trace and mirror");
+    poll_job(job, 1).unwrap();
+    GpuDevice::wait(&gpu.device).unwrap();
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    poll_job(job, 0).unwrap();
+    assert_eq!(job_info(job).unwrap().completed_samples, 0);
+    poll_job(job, 1).unwrap();
+    GpuDevice::wait(&gpu.device).unwrap();
+    poll_job(job, 0).unwrap();
+    let info = job_info(job).unwrap();
+    assert_eq!((info.base_samples, info.completed_samples), (17, 1));
+    // Exclude retried work from adaptive timing.
+    assert!(context::job_gpu_sample_time(handle).is_none());
+    assert!(context::read_hdr(handle).unwrap() == reference);
+}
+
 #[test]
 #[ignore = "requires real Metal ray queries"]
 fn only_recoverable_metal_failures_restart_sampling() {
