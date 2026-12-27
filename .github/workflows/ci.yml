@@ -92,10 +92,10 @@ jobs:
             ~/.cargo/git/db
             ${{ runner.temp }}/mutracer-native/host-target
             ${{ runner.temp }}/mutracer-native/viewer-target
-            ${{ runner.temp }}/mutracer-native/cli-target
-          key: native-v3-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('native/host/Cargo.lock', 'native/webview-viewer/Cargo.lock', 'native/cli/Cargo.lock') }}
+            ${{ runner.temp }}/mutracer-native/apps-target
+          key: native-v4-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('native/host/Cargo.lock', 'native/Cargo.lock') }}
           restore-keys: |
-            native-v3-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
+            native-v4-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-
       - name: Set up MSVC and Windows SDK
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -139,21 +139,17 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/host-target
           MUTRACER_NATIVE_DIST: ${{ runner.temp }}/native-dist
         run: npm run native:sdk:package
-      - name: Test and package the video CLI
+      - name: Test and package CLI and build standalone native app
         env:
-          MUTRACER_CLI_TARGET: ${{ runner.temp }}/mutracer-native/cli-target
           MUTRACER_NATIVE_DIST: ${{ runner.temp }}/native-dist
-        run: npm run native:cli:package
-      - name: Build standalone native app
-        env:
           MUTRACER_NATIVE_OUTPUT: ${{ runner.temp }}/mutracer-native/viewer
-          CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/viewer-target
+          CARGO_TARGET_DIR: ${{ runner.temp }}/mutracer-native/apps-target
           MUTRACER_AOT_PREBUILT: ${{ steps.contracts.outputs.archive }}
           MUTRACER_WEBVIEW_PREBUILT: ${{ steps.contracts.outputs.assets }}
         run: |
           set -o pipefail
           mkdir -p "$MUTRACER_NATIVE_OUTPUT"
-          npm run native:viewer:build 2>&1 | tee "$MUTRACER_NATIVE_OUTPUT/build.log"
+          npm run native:apps:build 2>&1 | tee "$MUTRACER_NATIVE_OUTPUT/build.log"
       - name: Package and verify relocated app and assets
         env:
           MUTRACER_NATIVE_OUTPUT: ${{ runner.temp }}/mutracer-native/viewer

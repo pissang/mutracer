@@ -1,0 +1,5 @@
+[workspace]
+members = ["cli", "webview-viewer"]
+# The SDK builds independently without viewer-support.
+exclude = ["host"]
+resolver = "3"

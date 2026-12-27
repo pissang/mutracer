@@ -330,7 +330,7 @@ For `native:scene:static` outputs, the default `.../cargo-target` applies.
 and shared/static libraries plus a relocatable CMake config; debug symbols are
 archived separately in `sdk-symbols/`. Change the native version only in
 `host/Cargo.toml`, then run `node native/scripts/generate-sdk-version.mjs` and
-refresh the host and viewer Cargo lockfiles. The build rejects a stale C version
+refresh both `native/host/Cargo.lock` and `native/Cargo.lock`. The build rejects a stale C version
 header. macOS builds through the native scripts set `MACOSX_DEPLOYMENT_TARGET=14.0`
 for Rust, C and Objective-C dependencies; set the same variable for direct Cargo
 builds. Hydra defaults `CMAKE_OSX_DEPLOYMENT_TARGET` to 14.0. Packaging excludes
@@ -341,6 +341,15 @@ hides the staged SDK, and configures, builds and runs CMake consumers of both
 targets with Node, npm, scriptc and Rust tools removed from `PATH`. These CPU
 consumers check the ABI and scene creation/destruction. Rendering still requires
 `native:ci:gpu` validation.
+
+## Combined CLI and viewer build
+
+Run `npm run native:apps:build` to test and package the CLI and build the standalone
+viewer together. Run `npm run native:viewer:package` afterwards to archive the app.
+Both commands default to `.native-build/viewer` for output. The combined build
+uses `apps-target` under that directory. If overriding `CARGO_TARGET_DIR`, keep
+separate directories for combined, CLI-only, viewer-only and SDK builds because
+their host dependencies can have different features.
 
 ## Video CLI packages
 

@@ -35,5 +35,5 @@ wgpu = { version = "=30.0.1", default-features = false, features = ["dx12", "vul
 wgpu = { version = "=30.0.1", default-features = false, features = ["vulkan"] }
 gtk = "0.18"
 
-[dev-dependencies]
+[target.'cfg(target_os = "windows")'.dev-dependencies]
 naga = { version = "=30.0.1", features = ["spv-out"] }

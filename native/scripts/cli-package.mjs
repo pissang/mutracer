@@ -11,7 +11,8 @@ const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.native-build/scene-core'));
 const dist=resolve(process.env.MUTRACER_NATIVE_DIST??resolve(out,'dist'));
 const archive=resolve(process.env.MUTRACER_AOT_ARCHIVE??resolve(out,archiveName('render-core')));
-const target=resolve(process.env.MUTRACER_CLI_TARGET??resolve(out,'cli-target'));
+const workspace=process.argv.includes('--workspace');
+const target=workspace?resolve(process.env.CARGO_TARGET_DIR):resolve(process.env.MUTRACER_CLI_TARGET??resolve(out,'cli-target'));
 const python=process.env.PYTHON??(windows?'python':'python3');
 
 function run(command,args,options={}) {
@@ -32,9 +33,12 @@ const stale=Object.entries(versions).filter(([,value])=>value!==version);
 if(stale.length)throw Error(`CLI versions must match the SDK version ${version}: ${stale.map(([file,value])=>`${file} has ${value}`).join(', ')}`);
 
 const env=nativeToolchainEnv({...process.env,MUTRACER_AOT_ARCHIVE:archive,CARGO_TARGET_DIR:target});
-const manifest=['--manifest-path','native/cli/Cargo.toml'];
-run('cargo',['test','--release','--locked',...manifest],{env});
-run('cargo',['build','--release','--locked',...manifest],{env});
+// Select both packages in both commands so Cargo unifies the host's dependencies
+// identically. The viewer test suite already runs in native:ci.
+const selection=workspace?['--manifest-path','native/Cargo.toml','--workspace']:['--manifest-path','native/cli/Cargo.toml'];
+const release=['--release','--locked',...selection];
+run('cargo',['test',...release,...(workspace?['--bin','mutracer','--test','*']:[])],{env});
+run('cargo',['build',...release,'--bins'],{env});
 run('npm',['--prefix','cli','run','build'],{shell:windows});
 const binary=resolve(target,'release',executable('mutracer'));
 const staging=mkdtempSync(resolve(out,'cli-package-'));

@@ -13,7 +13,7 @@ to print the command-line guide. Author procedural scenes with
 `MUTRACER_AOT_ARCHIVE` to the absolute path of the resulting core archive.
 
 ```sh
-cargo build --release --locked --manifest-path native/cli/Cargo.toml
+cargo build --release --locked --manifest-path native/cli/Cargo.toml --target-dir native/cli/target
 native/cli/target/release/mutracer guide
 ```
 

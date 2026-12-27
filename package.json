@@ -131,6 +131,7 @@
     "native:scene:static": "node native/validation/scene-render.mjs --static",
     "native:scene:verify": "node native/validation/scene-verify.mjs",
     "native:viewer": "node native/scripts/viewer-build.mjs",
+    "native:apps:build": "node native/scripts/viewer-build.mjs --build-only --with-cli",
     "native:viewer:build": "node native/scripts/viewer-build.mjs --build-only",
     "native:viewer:package": "node native/scripts/viewer-package.mjs",
     "native:sdk:package": "node native/scripts/sdk-package.mjs",

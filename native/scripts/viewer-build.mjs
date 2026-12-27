@@ -7,12 +7,18 @@ import {prepareDxc} from './fetch-dxc.mjs';
 import {bundleWindowsRuntime} from './windows-redist.mjs';
 import {sdkVersion} from './sdk-cmake.mjs';
 const out=resolve(process.env.MUTRACER_NATIVE_OUTPUT??resolve(root,'.native-build/viewer'));
-const target=resolve(process.env.CARGO_TARGET_DIR??resolve(out,'cargo-target'));
+const args=process.argv.slice(2);
+const withCli=args.includes('--build-only')&&args.includes('--with-cli');
+const target=resolve(process.env.CARGO_TARGET_DIR??resolve(out,withCli?'apps-target':'cargo-target'));
 const platform=viewerPlatform(),mac=platform==='macos-arm64';
 const {run,env}=await prepareViewerCore(out,target);
 // CI embeds the same compressed assets that the viewer tests consumed.
 env.MUTRACER_WEBVIEW_ASSETS=process.env.MUTRACER_WEBVIEW_PREBUILT??buildWebviewUI(root,out,env);
-run('cargo',['build','--release','--locked','--manifest-path','native/webview-viewer/Cargo.toml',...(process.env.MUTRACER_VIEWER_DLSS==='1'?['--features','dlss-rr']:[])]);
+if(withCli) {
+  if(env.MUTRACER_VIEWER_DLSS==='1')throw Error('Build the optional DLSS viewer separately.');
+  env.MUTRACER_NATIVE_OUTPUT=out;
+  run(process.execPath,['native/scripts/cli-package.mjs','--workspace']);
+} else run('cargo',['build','--release','--locked','--manifest-path','native/webview-viewer/Cargo.toml',...(process.env.MUTRACER_VIEWER_DLSS==='1'?['--features','dlss-rr']:[])]);
 const app=resolve(out,viewerAppName(platform)),contents=mac?resolve(app,'Contents'):app;
 const bin=mac?resolve(contents,'MacOS'):contents,resources=mac?resolve(contents,'Resources'):contents;
 mkdirSync(bin,{recursive:true});mkdirSync(resources,{recursive:true});
@@ -94,7 +100,7 @@ if(process.platform==='win32') {
 }
 if(mac)run('/usr/bin/codesign',['--force','--sign','-',app]);
 console.log(`Native app: ${app}`);
-const args=process.argv.slice(2);if(!args.includes('--build-only')) {
+if(!args.includes('--build-only')) {
   if(mac)run('/usr/bin/open',['-n',app,...(args.length?['--args',...args]:[])]);
   else run(resolve(bin,executable('mutracer-viewer')),args);
 }
