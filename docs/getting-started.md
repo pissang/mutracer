@@ -98,7 +98,9 @@ On WebGPU, call `camera.setShutter(angle, poseAt)` after setting the frame's
 center pose and before `engine.update()`. The angle ranges from 0° (off by
 default) to 360° (one frame). At 24 fps, 90° exposes for 1/96 s and 120° for
 1/72 s. Wider angles spread the same samples over more motion, which can
-increase noise at low sample counts.
+increase noise at low sample counts. With [builtin temporal denoising](./temporal-denoising.md),
+fast-moving edges can look noisier when a pixel sees multiple surfaces
+during the exposure. Reduce the angle or raise the sample count if needed.
 
 For Three.js, use a separate camera to evaluate your shot at each end of
 the exposure. Here `poseAtTime` sets the pose of an unparented camera at

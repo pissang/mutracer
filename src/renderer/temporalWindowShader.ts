@@ -1,4 +1,4 @@
-import {forwardMotionWGSL} from './temporalForwardMotionShader.js';
+import {cameraCutFlag, forwardMotionWGSL} from './temporalForwardMotionShader.js';
 import {lightingConfidenceWGSL} from './temporalLightingShader.js';
 import {reflectionWindowWGSL} from './temporalReflectionShader.js';
 import {temporalMaterialWGSL, temporalMetadataWGSL, temporalOverflowWGSL, temporalRadianceWGSL} from './temporalKernels.js';
@@ -78,8 +78,9 @@ ${interactive ? `  // A short surface-aligned history reduces single-sample nois
 ${directGeometryWGSL}
 ${temporalRadianceWGSL}
 fn radiance(x:vec2i,frame:u32)->vec3f { return loadRadiance(x, frame, p.size.x).rgb; }
-fn overflowMissing(x:vec2i,frame:u32)->bool {
-  return (frameFlags(x, frame) & HDR_MISSING) != 0u;
+fn unusableHistory(x:vec2i,frame:u32)->bool {
+  let mask = select(HDR_MISSING | MIXED_EXPOSURE, HDR_MISSING, (p.mode & ${cameraCutFlag}u) != 0u);
+  return (frameFlags(x, frame) & mask) != 0u;
 }
 fn landingNormal(q: vec2f, id: vec3u, revision:u32) -> vec3f {
   // Follow the same surface as the trace when the nearest texel belongs to
@@ -135,7 +136,7 @@ fn rejection(x:vec2i, q:vec3f, nearest:vec2i, partial:bool)->u32 {
   if (!(pos.w>0.0001)) { return 1u; }
   if (!(all(q.xy>=vec2f(0)) && all(q.xy<=vec2f(p.size)-1.0) && q.z>0.0)) { return 3u; }
   // Focus changes can invalidate a radiance tap without breaking camera correspondence.
-  if ((p.mode & 128u) == 0u && !(abs(coc(pos.w,p.current)-coc(q.z,p.source))<=0.5)) { return 4u; }
+  if ((p.mode & ${cameraCutFlag}u) == 0u && !(abs(coc(pos.w,p.current)-coc(q.z,p.source))<=0.5)) { return 4u; }
   let id=ident(x,p.current);
   let revision=revisionAt(x,p.current);
   let endpointNormal=landingNormal(q.xy,id,revision);
@@ -276,7 +277,7 @@ fn silhouetteConfidence(x: vec2i, at: vec2i, pos: vec4f, rgb: vec3f) -> f32 {
       let neighbor = x+vec2i(dx,dy);
       if (!inFrame(vec2f(neighbor)) || !sameMaterial(neighbor,p.current,id,revision) ||
           abs(surface(neighbor,p.current,0u).w-pos.w) > .04*pos.w ||
-          overflowMissing(neighbor,p.current)) { continue; }
+          unusableHistory(neighbor,p.current)) { continue; }
       let value = dot(radiance(neighbor,p.current),luma);
       supportedPeak = max(supportedPeak,min(peak,value));
       peak = max(peak,value);
@@ -348,7 +349,7 @@ ${diagnostics ? '    for (var lane=0u; lane<12u; lane++) { atomicStore(&rejects[
     normalSum[index]/=total[index].a;` : ''}${diagnostics ? `
     atomicStore(&rejects[diagnosticBase(index)+10u],bitcast<u32>(total[index].a));
     ${reflections ? 'atomicStore(&rejects[diagnosticBase(index)+11u],bitcast<u32>(reflectedTotal[index].a));' : ''}` : ''} return; }
-  if(overflowMissing(x,p.current)){return;}
+  if(unusableHistory(x,p.current)){return;}
   let pos=surface(x,p.current,0u);
   if(pos.w<=0.0001){return;}
   var radius=f32(p.radiusMax);
@@ -369,7 +370,7 @@ ${diagnostics ? '  diagnosticTap(index,0u); diagnosticReason(index,3u,distance >
 
 // Keep the original tap and weighting expressions for the strict and round-1 controls.
 export const directWindowWGSL = /* wgsl */ `${createWindowBindingsAndGeometry()}
-${startWindowWGSL()}  if(reason!=0u || overflowMissing(nearest,p.source)){atomicAdd(&rejects[reason],1u);return;}
+${startWindowWGSL()}  if(reason!=0u || unusableHistory(nearest,p.source)){atomicAdd(&rejects[reason],1u);return;}
   atomicAdd(&rejects[0],1u);
   var weight=(surfaceWindow+1.0-distance)/(surfaceWindow+1.0);
   if(partial){weight*=footprintWeight(x,q.xy,nearest,q.z);}
@@ -433,11 +434,11 @@ fn neighborSampleWeight(x: vec2i, tap: HistoryTap) -> f32 {
   }
 ${diagnostics ? `
   diagnosticReason(index,1u,distance <= surfaceWindow && tap.support<=0.);
-  diagnosticReason(index,2u,distance <= surfaceWindow && tap.support>0. && overflowMissing(tap.at,p.source));
+  diagnosticReason(index,2u,distance <= surfaceWindow && tap.support>0. && unusableHistory(tap.at,p.source));
   diagnosticReason(index,11u,distance <= surfaceWindow && tap.support>0. && tap.support<.95);
   diagnosticReason(index,14u,distance <= surfaceWindow && reason==8u);
   diagnosticReason(index,15u,distance <= surfaceWindow && reason==9u);
-` : ''}${reflections ? `  let accepted = distance <= surfaceWindow && tap.support>0. && !overflowMissing(tap.at,p.source);
+` : ''}${reflections ? `  let accepted = distance <= surfaceWindow && tap.support>0. && !unusableHistory(tap.at,p.source);
   if (distance <= surfaceWindow) { atomicAdd(&rejects[select(reason,0u,accepted)],1u); }
   let tent = path.w*((radius+1.-distance)/(radius+1.));
   var weight = 0.;
@@ -448,7 +449,7 @@ ${diagnostics ? `
     weight *= path.w * ${diagnostics ? 'observeConfidence(index,5u,silhouetteConfidence(x,tap.at,pos,rgb))' : 'silhouetteConfidence(x,tap.at,pos,rgb)'};
     surfaceConfidence = dielectricSurfaceConfidence(x,q.xy,material);
   }
-  accumulateReflection(x,index,tap,q,weight,rgb,tent,material.y,surfaceConfidence,hasGlossyDielectric(material));` : `  if(tap.support<=0. || overflowMissing(tap.at,p.source)){atomicAdd(&rejects[reason],1u);return;}
+  accumulateReflection(x,index,tap,q,weight,rgb,tent,material.y,surfaceConfidence,hasGlossyDielectric(material));` : `  if(tap.support<=0. || unusableHistory(tap.at,p.source)){atomicAdd(&rejects[reason],1u);return;}
   atomicAdd(&rejects[0],1u);
   var weight=(surfaceWindow+1.-distance)/(surfaceWindow+1.)*tap.support${sampleTileSize ? '*neighborSampleWeight(x,tap)' : ''}*${diagnostics ? 'observeConfidence(index,4u,lightingConfidence(x,tap.at,false))' : 'lightingConfidence(x,tap.at,false)'};
   let rgb=skyCorrection(x,tap.at,pos,radiance(tap.at,p.source));
@@ -460,7 +461,6 @@ ${diagnostics ? '  if (weight>0.) { diagnosticTap(index,1u); diagnosticReason(in
   }` : ''}
 }
 `;
-
 export const mixedWindowWGSL = createMixedWindowWGSL(false);
 
 export interface InteractiveWindowOptions {
@@ -506,7 +506,7 @@ fn fillInteractiveEdge(x: vec2i, pos: vec4f, center: vec3f, sum: vec4f, color: v
     }
     let sampleGuide = packedGuide(at, p.current);
     if ((sampleGuide & 255u) < 250u || abs(f32(sampleGuide >> 8u) - f32(guide >> 8u)) > 3. ||
-      overflowMissing(at, p.current)) { continue; }
+      unusableHistory(at, p.current)) { continue; }
     rgb += tap;
     count++;
   }
@@ -750,7 +750,7 @@ fn interactiveTap(x: vec2i, pos: vec4f, radius: f32, useRecursive: bool${needsMa
   if (countCoverage && (frameFlags(x,p.current) & CENTER_HIT) != 0u) {
     atomicAdd(&rejects[1],1u);
   }
-  if (pos.w <= .0001 || overflowMissing(x,p.current)) { return vec4f(0); }
+  if (pos.w <= .0001 || unusableHistory(x,p.current)) { return vec4f(0); }
   let path = traceInteractiveMotion(x);
   if (path.w <= .5) {
 ${fillEdges ? '    if (useRecursive && roughNonMetal) { return recoverInteractiveEdge(x,pos); }\n' : ''}    return vec4f(0);
@@ -766,7 +766,7 @@ ${carryMixed ? /* wgsl */ `  if (!useRecursive && (p.mode & (256u | 16u)) == 256
 ` : ''}  var tap = HistoryTap(nearest,0.);
   if (reason == 0u) { tap.support = footprintWeight(x,q.xy,nearest,q.z); }
   if (reason >= 5u || (reason == 0u && tap.support < 1.)) { tap = recoverTap(x,pos,q,tap); }
-  if (tap.support <= 0. || overflowMissing(tap.at,p.source)) { return vec4f(0); }
+  if (tap.support <= 0. || unusableHistory(tap.at,p.source)) { return vec4f(0); }
 ${guideHistory ? `  if (useRecursive && all(tap.at == nearest)) { *albedo = blendInteractiveAlbedo(q,x,tap,*albedo); }
 ` : ''}  if (countCoverage) { atomicAdd(&rejects[0],1u); }
   let distance = abs(f32(p.delta));
@@ -811,7 +811,7 @@ ${movingHistoryWeight > 0 ? /* wgsl */ `      var softLimit = 0.;
   let center = loadRadiance(x,p.current,p.size.x);
 ${guideHistory ? `  var albedo = vec4f(currentAlbedo(x),1.);
 ` : ''}  // Feed back the beauty sample only when its coverage agrees with the center hit.
-  let useRecursive = !smoothMetal && pos.w > .0001 && !overflowMissing(x,p.current) && hitCoverage(x,p.current) >= .98;
+  let useRecursive = !smoothMetal && pos.w > .0001 && !unusableHistory(x,p.current) && hitCoverage(x,p.current) >= .98;
 ${carryMixed ? `  var carried = vec4f(0.);
   var mixedDirect = false;
 ` : ''}  var sum = vec4f(center.rgb,1.);

@@ -188,6 +188,10 @@ export class BuiltinTemporalDenoiser {
     this.assertAlive();
     const direct = metadata as typeof metadata & {projection?: number[]; viewProjection?: number[]; apertureRadius?: number; focusDistance?: number};
     const targetCamera = metadata.targetCamera ?? metadata.camera;
+    if (targetCamera._shutter) {
+      await this.history!.enableShutterCapture();
+      this.assertAlive();
+    }
     const frame = this.frames, sampleCount = metadata.samples;
     if (metadata.sampleTiles) this.window!.setSampleTiles(frame, metadata.sampleTiles);
     const settings = this.engine.display._snapshotSettings(this.engine.display.toneMappingExposure);
@@ -210,7 +214,8 @@ export class BuiltinTemporalDenoiser {
       }
       await this.history!.capture(frame, captureMeta,
         {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
-        centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!},
+        centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!,
+        ...(targetCamera._shutter && input.sampledRecords ? {shutterSamples: input.sampledRecords} : {})},
         revisionEntries, input.reflection, input.centerRecords);
       if (auto && aovs.centerPosition && this.activeOptions.historyRadius.max > 0 &&
           continuesTemporalFrame(this.previousFrame, current) && this.info.epoch(frame - 1) === this.epoch &&

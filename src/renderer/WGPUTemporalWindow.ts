@@ -1,4 +1,4 @@
-import {oidnMotionFlag} from './temporalForwardMotionShader.js';
+import {cameraCutFlag, oidnMotionFlag} from './temporalForwardMotionShader.js';
 import {reuseShift, reuseScale} from './temporalLightingShader.js';
 import type {createTemporalExchange} from './WGPUTemporalExchange.js';
 import type {TemporalHistoryGPU} from './WGPUTemporalHistory.js';
@@ -102,7 +102,7 @@ export class DirectWindowGPU {
     // Camera-cut validation uses stage 1 without a preceding window initialization.
     const mode = Number(this.adaptiveRadius) | 2 | (Number(includeMaterialRevisions) << 2) |
       (Number(!!this.guides && includeMaterialRevisions) << 3) | (Number(checkLighting) << 4) |
-      (Number(symmetric && !includeMaterialRevisions) << 7) | (limitMotion ? oidnMotionFlag : 0) | (Math.round(reuse * reuseScale) << reuseShift);
+      (symmetric && !includeMaterialRevisions ? cameraCutFlag : 0) | (limitMotion ? oidnMotionFlag : 0) | (Math.round(reuse * reuseScale) << reuseShift);
     d.queue.writeBuffer(this.params, 0, new Uint32Array([h.width, h.height, h.slot(current), h.slot(source),
       source - current, Number(symmetric), stage, mode, radiusMin, radiusMax]));
     const resources = [this.params, h.surface, h.id, h.raw, h.meta, this.total, this.output, h.overflow, this.rejects, h.motion, h.material];

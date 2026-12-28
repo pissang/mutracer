@@ -1,3 +1,4 @@
+export const cameraCutFlag = 1 << 7;
 export const oidnMotionFlag = 1 << 9;
 
 export const forwardMotionWGSL = /* wgsl */ `
