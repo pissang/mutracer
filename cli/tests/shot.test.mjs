@@ -256,7 +256,7 @@ for (const [auto, tracking] of [[false, true], [true, true], [false, undefined]]
       import {readFileSync} from 'node:fs';
       export const output = {size:[32,24],fps:10,duration:5.4,spp:2,denoise:'temporal',
         display:{${auto ? 'autoExposure:{},' : ''}toneMappingExposure:{keys:[[0,1],[5,2]]}},
-        sampleSequence:'frame',temporal:{reflectionMotion:${tracking},cuts:[16,{time:3.6}]}};
+        sampleSequence:'frame',temporal:{reflectionMotion:${tracking},${auto ? 'motionBlur:{shutterAngle:120},' : ''}cuts:[16,{time:3.6}]}};
       let retry = false;
       export function setup({THREE}) {
         const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(40);
@@ -292,6 +292,7 @@ for (const [auto, tracking] of [[false, true], [true, true], [false, undefined]]
     const plan = events.find(e => e.event === 'temporal');
     assert.equal(plan.latency, 23);
     assert.equal(plan.temporal.selected.stabilizationRadius, 4);
+    assert.deepEqual(plan.temporal.selected.motionBlur, auto ? {shutterAngle:120} : undefined);
     const retries = events.filter(e => e.event === 'retry');
     assert.equal(retries.length,1);
     const next = retries[0].frame;

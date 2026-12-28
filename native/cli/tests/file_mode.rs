@@ -66,6 +66,17 @@ fn validate_rejects_unused_temporal_fields_and_reports_planned_settings() {
         validate(path.to_str().unwrap())
     };
     shot["output"]["temporal"]["strength"] = 1.into();
+    for invalid in [
+        serde_json::json!([120]),
+        serde_json::json!({}),
+        serde_json::json!({"shutterAngle": -1}),
+        serde_json::json!({"shutterAngle": 361}),
+        serde_json::json!({"shutterAngle": 120, "mode": "physical"}),
+    ] {
+        shot["output"]["temporal"]["motionBlur"] = invalid;
+        assert_eq!(check(&shot).0, 2);
+    }
+    shot["output"]["temporal"]["motionBlur"] = serde_json::json!({"shutterAngle": 120});
     for key in ["taa", "historyRadius", "stabilizationRadius", "other/key"] {
         shot["output"]["temporal"][key] = 32.into();
         let (code, error) = check(&shot);
@@ -80,6 +91,7 @@ fn validate_rejects_unused_temporal_fields_and_reports_planned_settings() {
     let (code, valid) = check(&shot);
     assert_eq!(code, 0, "{valid}");
     let plan = &valid["cost"]["temporal"];
+    assert_eq!(plan["selected"]["motionBlur"]["shutterAngle"], 120.);
     assert_eq!(plan["selected"]["historyRadius"]["max"], 16);
     assert_eq!(plan["selected"]["stabilizationRadius"], 16);
     assert_eq!(valid["cost"]["latency"], 35);

@@ -171,6 +171,13 @@ with `descriptor-v9` support.
 Set `output.render`, `output.display`, `output.denoise` and
 `output.sampleSequence` using the
 [shot output fields](../native/cli/schema/shot.md#output-and-animation).
+
+For [vector motion blur](../docs/temporal-denoising.md#vector-motion-blur), set
+`output.denoise` to `"temporal"` and
+`output.temporal` to `{motionBlur: {shutterAngle: 120}}`.
+The default is off. Use 0–360 degrees. The `balanced`, `high` and `final`
+presets support this option.
+
 For [OIDN 3 Temporal](../native/cli/guide.md#oidn-3-temporal) at four samples per frame, use
 `--denoise oidn3-temporal --spp 4`.
 Use `--warmup-frames N` to override `output.temporal.warmupFrames` (default 8, 0 disables it).

@@ -16,6 +16,7 @@ pub(crate) struct KeyLimits {
 pub(crate) struct Sources {
     pub windows: std::collections::BTreeMap<String, String>,
     pub adaptive_windows: std::collections::BTreeMap<String, String>,
+    pub blur_group: u32,
     pub key_limits: KeyLimits,
     pub reuse: [u32; 2],
     pub temporal: std::collections::BTreeMap<String, String>,

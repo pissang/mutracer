@@ -70,6 +70,11 @@ export interface VideoOptions extends Animation {
     strength?: number;
     /** Bidirectional reflection tracking. Default auto. */
     reflectionMotion?: boolean|'auto';
+    /** Bidirectional vector blur. Omit or use zero to disable. */
+    motionBlur?: {
+      /** Centered shutter angle in degrees, 0–360. Required when motionBlur is set. */
+      shutterAngle: number;
+    };
     /** Bidirectional GPU memory limit in bytes. Default device budget. */
     memoryBudget?: number;
   };

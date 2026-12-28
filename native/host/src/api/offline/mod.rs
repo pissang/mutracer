@@ -11,7 +11,9 @@ use storage::Storage;
 mod supplement;
 mod window;
 use self::gpu::{Passes, Resource};
-pub use self::plan::{HistoryInvalidation, HistoryRadius, TemporalOptions, TemporalPlan};
+pub use self::plan::{
+    HistoryInvalidation, HistoryRadius, MotionBlur, TemporalOptions, TemporalPlan,
+};
 pub use self::request::{
     DEFAULT_TEMPORAL_STRENGTH, REFLECTION_MOTION_ROUGHNESS, ReflectionMotionRequest,
     TemporalRequest, TemporalWindows,
@@ -118,6 +120,7 @@ struct State {
     intervals: Vec<[u32; 2]>,
     frame: u32,
     epoch: u64,
+    continuous_motion: bool,
     post_distance: f64,
     background: crate::display::Metadata,
     lighting_revision: u64,
@@ -474,6 +477,10 @@ impl TemporalDenoiser {
             self.previous_lighting = Some(metadata.lighting_key);
             self.previous_emissions = metadata.emissions;
         }
+        // The previous state can leave the ring before this frame is published.
+        let continuous_motion = self
+            .previous
+            .is_some_and(|(_, _, epoch)| epoch == self.epoch);
         self.previous = Some((index, metadata.scene_key, self.epoch));
         let custom = matches!(self.spatial, TemporalSpatial::Custom(_))
             .then(|| [3, 7].map(|k| Resource::Buffer(guides[k].buffer().clone())));
@@ -498,6 +505,7 @@ impl TemporalDenoiser {
                 intervals,
                 frame: index,
                 epoch: self.epoch,
+                continuous_motion,
                 post_distance,
                 background: metadata.background,
                 lighting_revision: self.lighting_revision,
@@ -597,6 +605,34 @@ impl TemporalDenoiser {
         }
         Ok(())
     }
+    fn motion_sides(&self, i: u32) -> Option<[bool; 2]> {
+        if !self.options.motion_blur.enabled() {
+            return None;
+        }
+        let past = self.frames[&i].continuous_motion;
+        let future = self
+            .frames
+            .get(&(i + 1))
+            .is_some_and(|next| next.continuous_motion);
+        (past || future).then_some([past, future])
+    }
+
+    fn finish_color(&mut self, i: u32, motion: Option<[bool; 2]>, codes: bool) -> Result<Resource> {
+        let p = self.passes.as_ref().unwrap();
+        let spatial = self.frames.get_mut(&i).unwrap().spatial.take();
+        if motion.is_none() && !codes {
+            return Ok(spatial.unwrap());
+        }
+        // Without a spatial filter, the input may alias accumulated HDR.
+        let mut color = spatial.as_ref().unwrap_or_else(|| &p["postOutput"]);
+        if let Some(sides) = motion {
+            color = p.blur(i, sides, color, codes)?;
+        }
+        let out = p.alloc("Finished temporal frame", p.bytes);
+        p.copy(color, &out);
+        Ok(out)
+    }
+
     fn publish(&mut self, ready: u32, capacity: usize, end: bool) -> Result<()> {
         let plan = self.plan().unwrap();
         while self.finished.len() < capacity
@@ -615,36 +651,15 @@ impl TemporalDenoiser {
             if self.output + plan.stabilization_radius >= self.post && (!end || self.post < ready) {
                 continue;
             }
-            let p = self.passes.as_ref().unwrap();
             let i = self.output;
+            let codes = plan.post_radius > 0 && plan.stabilization_radius == 0;
+            let motion = self.motion_sides(i);
             let denoised = if plan.stabilization_radius > 0 {
-                let hdr = replay_compute(&p.gpu, "temporal stabilization", || {
-                    Ok(p.stabilize(i, self.post, &self.frames, &self.lights))
-                })?;
-                let frame = self.frames.get_mut(&i).unwrap();
-                self.meter.apply(
-                    &p.gpu,
-                    &mut frame.display,
-                    p.size,
-                    hdr.buffer(),
-                    1,
-                    Some((frame.epoch, frame.frame)),
-                    None,
-                )?;
-                self.display.as_mut().unwrap().compose_stabilized(
-                    &frame.display.composition(),
-                    frame.background,
-                    hdr.buffer(),
-                    p["postOutput"].buffer(),
-                )?;
-                hdr
-            } else if plan.post_radius > 0 {
-                let out = p.alloc("Finished temporal frame", p.bytes);
-                p.copy(&p["postOutput"], &out);
-                out
+                self.finish_stabilized(i, motion)?
             } else {
-                self.frames.get_mut(&i).unwrap().spatial.take().unwrap()
+                self.finish_color(i, motion, codes)?
             };
+            let p = self.passes.as_ref().unwrap();
             let f = self.frames.get_mut(&i).unwrap();
             self.finished.push_back(OfflineFrame {
                 index: f.frame,
@@ -654,7 +669,7 @@ impl TemporalDenoiser {
                 gpu: p.gpu.clone(),
                 accumulated: f.accumulated.take().unwrap(),
                 denoised,
-                codes: plan.post_radius > 0 && plan.stabilization_radius == 0,
+                codes,
             });
             self.output += 1;
             let keep = self

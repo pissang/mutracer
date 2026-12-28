@@ -23,6 +23,12 @@ pub struct Config {
     pub strength: Option<f64>,
     /// Defaults to "auto", using the first scene and available GPU budget.
     pub reflection_motion: api::ReflectionMotionRequest,
+    /// Centered vector shutter for offline temporal output. Default off.
+    #[serde(
+        deserialize_with = "motion_blur",
+        skip_serializing_if = "api::MotionBlur::disabled"
+    )]
+    pub motion_blur: api::MotionBlur,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_invalidation: Option<api::HistoryInvalidation>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -37,6 +43,15 @@ pub enum Cut {
     Frame(u32),
     Time { time: f64 },
 }
+// Serde also decodes structs from positional arrays. Shot and stream JSON
+// require the named shutterAngle field, just like the Node API.
+fn motion_blur<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<api::MotionBlur, D::Error> {
+    let fields = serde_json::Map::deserialize(d)?;
+    serde_json::from_value(Value::Object(fields)).map_err(serde::de::Error::custom)
+}
+
 impl Config {
     pub fn warmup_count(&self, denoise: Denoise) -> u32 {
         if denoise == Denoise::Oidn3Temporal {
@@ -46,7 +61,18 @@ impl Config {
             0
         }
     }
-    pub fn check_offset(&self, settings: Settings, frame: u32, pointer: &str) -> Result<()> {
+    pub fn check_frame(&self, settings: Settings, frame: u32, pointer: &str) -> Result<()> {
+        // Preview uses a larger stride and skips temporal reconstruction.
+        if settings.stride == 1
+            && self.motion_blur.enabled()
+            && settings.denoise != Denoise::Temporal
+        {
+            return Err(Error::validation(
+                format!("{pointer}/temporal/motionBlur"),
+                "Vector motion blur requires offline temporal denoising",
+                "Set denoise to temporal or remove motionBlur.",
+            ));
+        }
         let offset = settings.offset(frame, pointer)?;
         if settings.denoise == Denoise::Oidn3Temporal {
             reserved_oidn3_offset(
@@ -62,6 +88,7 @@ impl Config {
         api::TemporalRequest {
             strength: self.strength,
             reflection_motion: self.reflection_motion,
+            motion_blur: self.motion_blur,
             history_invalidation: self.history_invalidation,
             memory_budget: self.memory_budget,
         }
@@ -82,7 +109,7 @@ impl Config {
                 max: plan.max,
             },
         };
-        json!({
+        let mut report = json!({
             "requested": {
                 "strength": self.strength.unwrap_or(api::DEFAULT_TEMPORAL_STRENGTH),
                 "historyRadius": options.history_radius,
@@ -100,7 +127,12 @@ impl Config {
                 "stabilizeSparkle": options.stabilize_sparkle && plan.post_radius > 0,
             },
             "reduced": plan.is_reduced(options),
-        })
+        });
+        if self.motion_blur.enabled() {
+            report["requested"]["motionBlur"] = json!(self.motion_blur);
+            report["selected"]["motionBlur"] = json!(plan.motion_blur);
+        }
+        report
     }
 
     pub fn estimate(&self, settings: Settings, objects: usize, cost: &mut Value) {
@@ -144,7 +176,7 @@ impl Config {
             Error::validation(
                 pointer,
                 e,
-                "Check the strength, history invalidation and byte budget.",
+                "Check strength, shutter angle, history invalidation and byte budget.",
             )
         })?;
         for (i, cut) in self.cuts.iter().enumerate() {

@@ -96,6 +96,11 @@ impl Video {
             output.upscale = None;
             output.temporal = crate::temporal::Config {
                 cuts: std::mem::take(&mut output.temporal.cuts),
+                motion_blur: if preset.denoise == Denoise::Temporal {
+                    output.temporal.motion_blur
+                } else {
+                    Default::default()
+                },
                 ..Default::default()
             };
         }

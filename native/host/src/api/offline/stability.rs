@@ -1,7 +1,8 @@
 //! Stationary intervals, linear-depth cameras and the post-image ring.
 use super::{
-    Arc, BTreeMap, Passes, Resource, State,
+    Arc, BTreeMap, Passes, Resource, State, TemporalDenoiser,
     lighting::{LightPath, word},
+    replay_compute,
 };
 use crate::{
     Result,
@@ -155,6 +156,7 @@ impl Passes {
         count: u32,
         frames: &BTreeMap<u32, State>,
         lights: &LightPath,
+        blur: bool,
     ) -> Resource {
         let [w, h] = self.size;
         let radius = self.plan.stabilization_radius;
@@ -218,6 +220,10 @@ impl Passes {
             ],
         );
         let out = self.alloc("Stabilized temporal output", self.bytes);
+        if blur {
+            self.image_pass("resolveBlurHDR", &params, &[&self["scratch"], &out]);
+            return out;
+        }
         // The next short window rewrites postOutput before reading it.
         self.image_pass(
             resolve,
@@ -225,5 +231,46 @@ impl Passes {
             &[&self["scratch"], &out, &self["postOutput"]],
         );
         out
+    }
+}
+
+impl TemporalDenoiser {
+    pub(super) fn finish_stabilized(
+        &mut self,
+        i: u32,
+        motion: Option<[bool; 2]>,
+    ) -> Result<Resource> {
+        let p = self.passes.as_ref().unwrap();
+        let hdr = replay_compute(&p.gpu, "temporal stabilization", || {
+            Ok(p.stabilize(i, self.post, &self.frames, &self.lights, motion.is_some()))
+        })?;
+        let frame = self.frames.get_mut(&i).unwrap();
+        let flat = frame.background.opaque_background();
+        // Meter the unfiltered image. The history window has released sum.
+        let meter = if motion.is_some() && frame.display.auto_exposure.is_some() {
+            p.pack_blur_hdr(&hdr, &p["sum"], flat)?;
+            &p["sum"]
+        } else {
+            &hdr
+        };
+        self.meter.apply(
+            &p.gpu,
+            &mut frame.display,
+            p.size,
+            meter.buffer(),
+            1,
+            Some((frame.epoch, frame.frame)),
+            None,
+        )?;
+        if let Some(sides) = motion {
+            p.pack_blur_hdr(p.blur(i, sides, &hdr, false)?, &hdr, flat)?;
+        }
+        self.display.as_mut().unwrap().compose_stabilized(
+            &frame.display.composition(),
+            frame.background,
+            hdr.buffer(),
+            p["postOutput"].buffer(),
+        )?;
+        Ok(hdr)
     }
 }

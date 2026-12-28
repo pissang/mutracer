@@ -28,10 +28,13 @@ class ShotSchemaTest(unittest.TestCase):
         output.pop("sampleSequence", None)
         self.validator.validate(shot)
         output["sampleSequence"] = "frame"
+        output["temporal"]["motionBlur"] = {"shutterAngle": 120}
         for motion in [True, False, "auto"]:
             output["temporal"]["reflectionMotion"] = motion
             self.validator.validate(shot)
         for key, value in [("reflectionMotion", None), ("reflectionMotion", "on"), ("reflectionMotion", 1),
+                           ("motionBlur", {}), ("motionBlur", None), ("motionBlur", {"shutterAngle": 361}),
+                           ("motionBlur", {"shutterAngle": 90, "mode": "physical"}),
                            ("mode", "interactive"), ("postRadius", 2), ("historyRadius", 4),
                            ("stabilizationRadius", 8), ("strength", 1.5), ("cuts", [-1])]:
             with self.subTest(key=key):

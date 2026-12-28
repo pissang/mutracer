@@ -262,6 +262,12 @@ shots. The latter starts at output index `first` and accepts at most
 `frame.read_pixels(false)` returns display-linear colors with offline OIDN.
 Use `frame.read_pixels(true)` for scene-linear HDR before spatial filtering.
 
+Set `request.motion_blur = MotionBlur { shutter_angle: 120.0 };` for
+[vector motion blur](../../docs/temporal-denoising.md#vector-motion-blur)
+on the finished frame. The centered angle ranges from 0° (default, off)
+to 360° (one frame). At 1080p, allow about 63 MiB of scratch space and
+potentially more history at high strength. The sample count stays the same.
+
 The default `TemporalRequest` uses strength 0.5. With offline OIDN, automatic
 history invalidation and active reflection tracking, this adds up to four
 frames per side for stationary surfaces. Disabling tracking, using a custom

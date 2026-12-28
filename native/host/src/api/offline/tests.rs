@@ -1819,6 +1819,7 @@ fn check_stationary_history(engine: &Engine, tracking: bool) {
                 intervals: vec![],
                 frame: i,
                 epoch: 0,
+                continuous_motion: i > 0,
                 post_distance: 0.,
                 background: crate::display::Metadata::from_trace(&trace),
                 lighting_revision: i.into(),
@@ -1834,7 +1835,7 @@ fn check_stationary_history(engine: &Engine, tracking: bool) {
         );
     }
     let pixels = p
-        .read::<[f32; 4]>(&p.stabilize(1, 3, &frames, &lights))
+        .read::<[f32; 4]>(&p.stabilize(1, 3, &frames, &lights, false))
         .unwrap();
     let linear = |code: f32| ((code / 255. + 0.055) / 1.055).powf(2.4);
     let mask = p.read::<[f32; 4]>(&p["postOutput"]).unwrap();
@@ -2110,5 +2111,162 @@ fn bounded_reflection_history_matches_full_width_across_promotion_and_wrap() {
         while compare(wide.flush().unwrap(), narrow.flush().unwrap()) {}
         assert_eq!(outputs, count);
         assert!(narrow.plan().is_none());
+    }
+}
+
+#[test]
+fn vector_blur_budgets_scratch_and_retains_motion_until_publication() {
+    let size = [128, 64];
+    let off = TemporalOptions::default();
+    let mut on = TemporalOptions {
+        motion_blur: MotionBlur {
+            shutter_angle: 120.,
+        },
+        ..off
+    };
+    let estimate = |o: TemporalOptions| o.estimate(size, 1).unwrap();
+    let cost = 128 * 64 * 32 + 32;
+    assert_eq!(estimate(on).bytes, estimate(off).bytes + cost);
+    assert_eq!(estimate(on).latency(), estimate(off).latency());
+    on.stabilization_radius = 16;
+    assert_eq!(estimate(on).slots(), 36);
+    let minimum = estimate(TemporalOptions {
+        history_radius: HistoryRadius::Fixed(1),
+        post_radius: 0,
+        stabilize_sparkle: false,
+        ..off
+    })
+    .bytes;
+    on.memory_budget = Some(minimum + cost);
+    assert_eq!(estimate(on).motion_blur.shutter_angle, 120.);
+    assert_eq!(estimate(on).bytes, minimum + cost);
+    on.memory_budget = Some(minimum + cost - 1);
+    assert!(on.estimate(size, 1).is_err());
+    for angle in [f64::NAN, -1., 360.1] {
+        on.motion_blur.shutter_angle = angle;
+        assert!(on.validate().is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn offline_vector_blur_matches_web_moving_edge_and_cuts() {
+    use crate::api::Camera;
+    use crate::scene_api::{Geometry, Mesh, OpenPbrMaterial, Scene};
+    use glam::{Mat4, Vec3};
+    let engine = gpu_test_engine();
+    engine.display().set_size(128, 64).unwrap();
+    let mut scene = Scene::new();
+    let quad = scene
+        .add_geometry(Geometry::new(
+            vec![-1., 1., 0., 1., 1., 0., -1., -1., 0., 1., -1., 0.],
+            vec![0, 2, 1, 2, 3, 1],
+        ))
+        .unwrap();
+    let mut black = OpenPbrMaterial::default();
+    black.values.color = [0.; 3];
+    black.values.metalness = 1.;
+    let dark = scene.add_material(black).unwrap();
+    let mut white = OpenPbrMaterial::default();
+    white.values.color = [0.; 3];
+    white.values.emission_strength = 1.;
+    let bright = scene.add_material(white).unwrap();
+    let edge = scene.add_mesh(Mesh::new(quad, bright)).unwrap();
+    for (position, scale) in [
+        (Vec3::new(0., 0., -2.), Vec3::splat(4.)),
+        (
+            Vec3::new(1. / 64., 0.25, 0.5),
+            Vec3::new(1. / 64., 0.125, 1.),
+        ),
+    ] {
+        let mut mesh = Mesh::new(quad, dark);
+        mesh.transform = Mat4::from_translation(position) * Mat4::from_scale(scale);
+        scene.add_mesh(mesh).unwrap();
+    }
+    let mut camera = Camera {
+        projection: 1,
+        left: -1.,
+        right: 1.,
+        top: 0.5,
+        bottom: -0.5,
+        ..Default::default()
+    };
+    camera.world_matrix[14] = 2.;
+    scene.set_default_camera(Some(camera));
+    engine.set_scene_object(&scene).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(&engine, Default::default()).unwrap();
+    // Same 24 px and 12 px steps as tests/gpu/vectorBlur.ts. Also exercise
+    // the minimum budget ring, where spatial and accumulated share a buffer.
+    for short in [false, true] {
+        let options = TemporalOptions {
+            history_invalidation: HistoryInvalidation::Manual,
+            motion_blur: MotionBlur {
+                shutter_angle: 120.,
+            },
+            ..if short {
+                TemporalOptions {
+                    history_radius: HistoryRadius::Fixed(1),
+                    post_radius: 0,
+                    stabilize_sparkle: false,
+                    ..Default::default()
+                }
+            } else {
+                Default::default()
+            }
+        };
+        let filter = TemporalDenoiser::new(&engine, options, TemporalSpatial::None).unwrap();
+        let edges = [40, 64, 76, 36, 36];
+        let mut sequence = filter
+            .begin_bounded(&render, 0, edges.len() as u32)
+            .unwrap();
+        let mut widths = Vec::new();
+        let mut check = |frame: OfflineFrame| {
+            let x = edges[frame.index as usize];
+            let row = |image: Image| {
+                (x - 12..x + 12)
+                    .map(|col| image.data[4 * (32 * 128 + col)])
+                    .collect::<Vec<f32>>()
+            };
+            let before = row(frame.read_pixels(true).unwrap());
+            let image = frame.read_pixels(false).unwrap();
+            if frame.index == 1 {
+                assert!(image.data[4 * (16 * 128 + 64)] < 0.01);
+            }
+            let after = row(image);
+            assert!(
+                before
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &v)| (v - if i < 12 { 1. } else { 0. }).abs() < 0.01),
+                "{before:?}"
+            );
+            assert!(after.windows(2).all(|p| p[1] <= p[0] + 0.01), "{after:?}");
+            if frame.index == 1 {
+                assert!(
+                    after[8] < 0.99 && after[7] > 0.99 && after[13] > 0.01 && after[14] < 0.01,
+                    "{after:?}"
+                );
+            }
+            widths.push(after.iter().filter(|&&v| v > 0.01 && v < 0.99).count());
+        };
+        for (i, x) in edges.into_iter().enumerate() {
+            if i == 3 {
+                sequence.reset();
+            }
+            scene.mesh_mut(edge).unwrap().transform =
+                Mat4::from_translation(Vec3::new(x as f32 / 64. - 3., 0., 0.))
+                    * Mat4::from_scale(Vec3::splat(2.));
+            engine.set_scene_object(&scene).unwrap();
+            engine.update().unwrap();
+            render.converge(ConvergeOptions::new(4)).unwrap();
+            if let Some(frame) = sequence.push().unwrap() {
+                check(frame);
+            }
+        }
+        while let Some(frame) = sequence.flush().unwrap() {
+            check(frame);
+        }
+        assert_eq!(widths, [8, 6, 4, 0, 0]);
     }
 }

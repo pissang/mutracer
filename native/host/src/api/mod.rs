@@ -24,7 +24,7 @@ mod offline;
 #[doc(hidden)]
 pub use offline::TemporalWindows;
 pub use offline::{
-    DEFAULT_TEMPORAL_STRENGTH, HistoryInvalidation, HistoryRadius, OfflineFrame,
+    DEFAULT_TEMPORAL_STRENGTH, HistoryInvalidation, HistoryRadius, MotionBlur, OfflineFrame,
     OfflineSpatialFilter, REFLECTION_MOTION_ROUGHNESS, ReflectionMotionRequest, SupplementNeed,
     TemporalDenoiser, TemporalOptions, TemporalPlan, TemporalRequest, TemporalSpatial,
 };
