@@ -17,7 +17,7 @@ function args() {
   const {values, positionals} = parseArgs({
     allowPositionals: true,
     options: {
-      json: {type:'boolean'}, template: {type:'string'}, motion: {type:'string'}, duration: {type:'string'},
+      json: {type:'boolean'}, motion: {type:'string'}, duration: {type:'string'},
       preset: {type:'string'}, output: {type: 'string', short: 'o'}, help: {type: 'boolean', short: 'h'},
       size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, 'warmup-frames': {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
       t: {type: 'string'}, set: {type: 'string', multiple: true}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
@@ -39,12 +39,12 @@ function args() {
   if (values.help) return {};
   let [command, file] = positionals;
   if (['doctor','guide','init'].includes(command)) {
-    const allowed = {doctor:'json',init:'template'}[command];
+    const allowed = command === 'doctor' ? 'json' : undefined;
     if (positionals.length > (command === 'doctor' ? 1 : 2) ||
         Object.keys(values).some(key => key !== allowed)) throw Error(help);
     return {command,file,values};
   }
-  if (values.json || values.template !== undefined) throw Error(help);
+  if (values.json) throw Error(help);
   if (command === 'demo') {
     if (file !== undefined || !/\.(png|mp4)$/i.test(values.output)) throw Error('Use demo -o demo.png or demo --preset draft -o demo.mp4.');
     file = demo;
@@ -62,7 +62,7 @@ async function main() {
   if (!command) return console.log(help);
   if (command === 'doctor') return doctor(values.json);
   if (command === 'guide') return guide(file);
-  if (command === 'init') return init(file,values.template);
+  if (command === 'init') return init(file);
   const url = pathToFileURL(file);
   if (['still','preview','render'].includes(command)) report.start(command,file,resolve(values.output));
   // Keep authored diagnostics away from the CLI's JSON lines.

@@ -1,7 +1,7 @@
-import {studio} from './studio.js';
+import {demoStage} from './demo-stage.js';
 
 export async function setup({THREE, rng}) {
-  const {scene, camera} = studio(THREE);
+  const {scene, camera} = demoStage(THREE);
   const knot = new THREE.Mesh(
     new THREE.TorusKnotGeometry(0.56, 0.18, 192, 32),
     new THREE.MeshPhysicalMaterial({metalness: 0.7, clearcoat: 0.38}),

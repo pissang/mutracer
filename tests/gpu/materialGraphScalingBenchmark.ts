@@ -120,7 +120,7 @@ interface RunOptions {
    * thin film, subsurface, transmission), anisotropy directions and emission, so the base kernel
    * compiles with all of them; a comma list of lobe names (coat, fuzz, thinfilm, subsurface, transmission,
    * medium, anisotropy, emission) enables them with hidden spheres. Default `lean`. */ features?: string;
-  /** Viewer MaterialX sample ids (`viewer/src/assets/materialx/<id>.mtlx`) used as the graph materials
+  /** Viewer MaterialX sample ids (`cli/skills/mutracer-render/assets/studio/materials/<id>.mtlx`) used as the graph materials
    * instead of generated structures; `structures` is ignored. Constant mode keeps only their values. */ mtlx?: string[];
   /** Apply the samples' constant values (lobe weights) as well as their graphs. Default true. */ mtlxValues?: boolean;
   /** Concurrency probe (auto mode): `contended` starts a fully specialized upgrade, then makes a
@@ -148,7 +148,7 @@ async function run(options: RunOptions) {
   const indices = structures(count, graphClass, firstIndex);
   let bakeMs = 0;
   const samples = options.mtlx && await Promise.all(options.mtlx.map(async id =>
-    parseMaterialXGraph((await import(/* @vite-ignore */ `../../viewer/src/assets/materialx/${id}.mtlx?raw`)).default as string)));
+    parseMaterialXGraph((await import(/* @vite-ignore */ `../../cli/skills/mutracer-render/assets/studio/materials/${id}.mtlx?raw`)).default as string)));
   const materials = samples ? samples.map(sample => new OpenPBRMaterial({...(options.mtlxValues === false ? {} : sample.values as object),
     ...(graphs && sample.graph ? {graph: sample.graph} : {})})) : indices.map((index, i) => {
     if (graphs) return new OpenPBRMaterial({graph: scalingGraph(index, graphClass)});

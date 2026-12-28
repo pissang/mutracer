@@ -1350,8 +1350,8 @@ mod tests {
 
     #[test]
     fn viewer_materials_match_browser_ir() {
-        let directory =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../viewer/src/assets/materialx");
+        let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../cli/skills/mutracer-render/assets/studio/materials");
         let fixtures: Vec<BrowserFixture> =
             serde_json::from_str(include_str!("../tests/fixtures/materialx-browser-ir.json"))
                 .unwrap();

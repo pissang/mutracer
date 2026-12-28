@@ -1,4 +1,4 @@
-import {studio} from '../examples/studio.js';
+import {demoStage} from '../examples/demo-stage.js';
 import {NativeError} from './worker.mjs';
 
 export function modelShot(url, values) {
@@ -11,7 +11,7 @@ export function modelShot(url, values) {
   return {
     output,
     async setup({THREE,load,size}) {
-      const {scene,camera} = studio(THREE, 200);
+      const {scene,camera} = demoStage(THREE, 200);
       let model;
       try {
         ({scene:model} = await load.gltf(url));

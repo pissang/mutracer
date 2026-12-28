@@ -1,10 +1,10 @@
-import {studio} from './studio.js';
+import {demoStage} from './demo-stage.js';
 
 export const output = {duration: 2, fps: 24, size: [384, 216], spp: 16,
   denoise: 'temporal', sampleSequence: 'frame', temporal: {strength: 0.25}};
 
 export function setup({THREE}) {
-  const {scene, camera} = studio(THREE);
+  const {scene, camera} = demoStage(THREE);
   const ball = new THREE.Mesh(new THREE.SphereGeometry(0.6, 32, 20),
     new THREE.MeshStandardMaterial({color: 0xb85e24, roughness: 0.28}));
   ball.position.y = 0.6;

@@ -1,6 +1,6 @@
 ---
 name: mutracer-render
-description: Render PNG stills and MP4 animations with @meimu/mutracer-node from Three.js scenes, GLB models or editable shot modules. Use for product shots, turntables, assembly animations, revisions, Rapier rigid collisions, gravity, friction, bounce, water ripples, cloth, soft-body and smoke previews.
+description: Render PNG stills and MP4 animations with @meimu/mutracer-node from Three.js scenes, GLB models or editable shot modules. Use for natural materials, interiors, product finishes, studio, window and outdoor lighting, camera moves, depth of field, turntables, assembly animations, revisions, Rapier rigid collisions, gravity, friction, bounce, water ripples, cloth, soft-body and smoke previews.
 ---
 
 # MuTracer Render
@@ -12,13 +12,13 @@ editable and reuse unchanged geometry when revising a render.
 
 Use Node 22+ and a local GPU. Start with `npx @meimu/mutracer-node doctor --json`.
 Check the exit code, warnings and unknowns. Use `npx @meimu/mutracer-node guide`
-for the packaged instructions. For a first render in an empty directory, run
+for the packaged instructions. To render the Crema lever espresso machine, run
 `npx @meimu/mutracer-node demo -o demo.png` or
 `npx @meimu/mutracer-node demo --preset draft -o demo.mp4`.
 
-For editable sources, run `npx @meimu/mutracer-node init my-scene --template product`.
-Choose product, animation, sculta, rapier, cloth or liquid. Enter the new
-directory and run `npm install`, then `npm run still` or `npm run draft`.
+For an editable shot run `npx @meimu/mutracer-node init my-scene`.
+Enter the new directory and run `npm install`, then `npm run still` or
+`npm run draft`.
 
 In a writable project directory, check
 `npm ls @meimu/mutracer-node three`. Install the published package with
@@ -26,6 +26,19 @@ In a writable project directory, check
 Use Three.js 0.185.x. For an unpublished build, install the matching wrapper
 and platform tarballs together. A matching standalone executable can be
 selected with `MUTRACER_BIN`. Linux MP4 export needs ffmpeg on PATH.
+
+## Edit the shot
+
+Replace the sphere and its height adjustment in [scene.mjs](assets/studio/scene.mjs)
+with your geometry or `const subject = (await load.gltf('./model.glb')).scene;`.
+Fit the camera to the subject. Preview the first, middle and last frames.
+
+Read just the guide you need with `npx --no-install mutracer-node guide TOPIC`.
+
+- [materials](references/materials.md) covers the shared library in `materials.mjs` and `materials/`, plus [local PBR scans](references/materials.md#poly-haven-pbr-materials).
+- [lighting](references/lighting.md) covers studio, window, outdoor and practical lights.
+- [motion](references/motion.md) covers camera moves, focus pulls and exploded views.
+- [simulation](references/simulation.md) covers physics. See [Sculta](#optional-sculta-camera-example) below for modeling.
 
 ## Choose the input
 
@@ -52,14 +65,13 @@ npx @meimu/mutracer-node render model.glb --motion turntable --duration 5 --pres
 
 ## Optional Sculta camera example
 
-Use the sculta template or copy [camera.sculta](assets/camera.sculta) and
-[render.mjs](assets/render.mjs) into a project with the packages installed. Use the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
-and check `sculta --version` and `sculta spec`. Export with
-`sculta eval --strict --scene --out model.glb camera.sculta`. If export fails,
-fix the reported part before rendering so a stale GLB is never used.
-The camera is modeled in millimetres with Z up. The exported GLB is already
-Y-up in metres. Render with `node render.mjs still.png 32` or
-`node render.mjs draft.mp4 draft`.
+Copy [camera.sculta](assets/camera.sculta) from
+`node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/` into the
+project. With the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
+on PATH, run `sculta eval --strict --scene --out model.glb camera.sculta`.
+After a successful export, run `npx --no-install mutracer-node still model.glb -o camera.png`
+or load the GLB in `scene.mjs`.
+Sculta converts the Z-up millimetre model to Y-up metres.
 
 - Use the installed CLI's `spec` for current syntax. Declare units, block out
   proportions, then refine silhouettes, joints and edge bevels at the visible scale.
@@ -78,18 +90,17 @@ Y-up in metres. Render with `node render.mjs still.png 32` or
 - Preserve the node hierarchy and transforms, including scaled instances. Look up names
   after loading. Reparent with world transforms preserved if a hinge needs
   its own pivot. Clone shared materials or geometry before changing one instance.
-- The example maps part name prefixes to finishes. Adapt or remove that map for
-  other models. Preserve authored material groups. Use standard or physical
-  materials, broad area lights for readable reflections and a grounded subject.
-  Check a low-sample preview before starting a long render.
-- Set `size`, `duration`, `fps` and the shot's motion in `render.mjs`. Match the
+- Preserve authored material groups. Check a low-sample preview for contact
+  shadows, reflections and readable silhouettes.
+- Set `size`, `duration`, `fps` and the shot's motion in `scene.mjs`. Match the
   user's framing and resolution. Recheck cropping at the extremes of motion,
   especially in portrait layouts. Keep MP4 dimensions even.
 
 ### Stills
 
-Use `renderImage` with an explicit sample count. It applies spatial denoising. The
-example accepts a time in seconds, e.g. `node render.mjs pose.png 8 1.5`.
+For a pose at 1.5 seconds run
+`npx --no-install mutracer-node still scene.mjs --spp 8 --t 1.5 -o pose.png`.
+With the SDK use `renderImage` with an explicit sample count.
 Check the PNG for clipping, floating parts, lost highlights and noisy shadows.
 Adjust the scene before increasing samples. A still cannot show temporal ghosting.
 

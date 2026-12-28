@@ -222,11 +222,7 @@ def npm(out, binary, exe, wrapper, platform, os_name, arch, bundle, license_file
     files["package/skills/mutracer-video/SKILL.md"] = ((ROOT / "native/cli/skills/mutracer-video/SKILL.md").read_bytes(), 0o644)
     for item in (source / "examples").iterdir():
         if item.is_file():
-            data = item.read_bytes()
-            if item.name == "turntable.js":
-                data = data.replace(b"../../examples/assets/chess.glb", b"./assets/chess.glb")
-            files[f"package/examples/{item.name}"] = (data, 0o644)
-    files["package/examples/assets/chess.glb"] = ((ROOT / "examples" / "assets" / "chess.glb").read_bytes(), 0o644)
+            files[f"package/examples/{item.name}"] = (item.read_bytes(), 0o644)
     tar(out / f"{archive}-{version}.tgz", files)
 
 

@@ -54,7 +54,9 @@ def inspect_package(path):
             for item in SOURCE["files"]:
                 if item != "examples":
                     check(read(item), item)
-            for item in ["animation.md", "skills/mutracer-video/SKILL.md", "examples/assets/chess.glb",
+            check(not any(f.lower().endswith(".glb") for f in archive.getnames()), "Unexpected bundled GLB")
+            check(sum(f.endswith(".mtlx") for f in archive.getnames()) == 45, "Wrong MaterialX catalog")
+            for item in ["animation.md", "skills/mutracer-video/SKILL.md", "examples/crema.mjs",
                          "LICENSES/Float16-MIT.txt", "LICENSES/OIDNWeb-MIT.txt"]:
                 check(read(item), item)
         else:
@@ -167,25 +169,38 @@ def smoke(work, url, gpu, missing=False):
     run(*validate, check=True)
     shutil.copyfile(ROOT / "tests/scripts/node-consumer.mjs", work / "consumer.mjs")
     run("node", "consumer.mjs", VERSION, check=True)
-    run(*cli, "init", "studio", check=True)
-    run(*cli, "validate", "studio/scene.mjs", "--preset", "draft", check=True)
-    run(*cli, "validate", wrapper / "examples/assets/chess.glb", "--motion", "turntable",
+    run(*cli, "validate", wrapper / "examples/crema.mjs", "--preset", "draft", check=True)
+    run(*cli, "init", "my-scene", check=True)
+    project = work / "my-scene"
+    check({p.name for p in project.iterdir()} == {"package.json", "scene.mjs", "materials.mjs", "materials"},
+          "Unexpected project files")
+    library = wrapper / "skills/mutracer-render/assets/studio/materials"
+    check({p.name: p.read_bytes() for p in (project / "materials").iterdir()} ==
+          {p.name: p.read_bytes() for p in library.iterdir()}, "Incomplete material library")
+    run(*cli, "validate", project / "scene.mjs", "--preset", "draft", check=True)
+    run(*cli, "validate", project / "materials/swatches.mjs", "--set", "collection=surface-metal", check=True)
+    run(*cli, "validate", wrapper / "examples/turntable.js", check=True)
+    shutil.copyfile(ROOT / "examples/assets/chess.glb", work / "model.glb")
+    run(*cli, "validate", "model.glb", "--motion", "turntable",
         "--duration", "5", "--preset", "balanced", check=True)
     if gpu:
         report = json.loads(run(*cli, "doctor", "--json", check=True, capture_output=True).stdout)
         for key in ("native", "weights", "gpu", "video"):
             check(report["checks"][key]["status"] == "ok", report)
-        run(*cli, "demo", "--preset", "draft", "--size", "320x180", "--frames", "0-2",
-            "-o", "demo.mp4", check=True)
-        check((work / "demo.mp4").stat().st_size > 0, "Empty demo")
+        for output, options in [("demo.png", []), ("demo.mp4", ["--preset", "draft", "--frames", "0-2"])]:
+            result = run(*cli, "demo", "--size", "320x180", *options, "-o", output, check=True, capture_output=True)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            check(Path(events[0]["shot"]).name == "crema.mjs", "Incorrect demo scene")
+            check(events[-1]["ok"] and not events[-1]["warnings"] and (work / output).stat().st_size > 0,
+                  result.stderr)
         example = (wrapper / "animation.md").read_text(encoding="utf8").split("```js\n", 1)[1].split("```", 1)[0]
         (work / "render.mjs").write_text(example, encoding="utf8")
         run("node", "render.mjs", check=True)
         run("node", ROOT / "tests/scripts/check-node-media.mjs", check=True)
         # Run the skill against an existing GLB, without a modeling tool.
-        shutil.copyfile(wrapper / "skills/mutracer-render/assets/render.mjs", work / "studio.mjs")
-        shutil.copyfile(wrapper / "examples/assets/chess.glb", work / "model.glb")
-        run("node", "studio.mjs", "product.png", "1", check=True)
+        for file in ("render.mjs", "sculta.mjs"):
+            shutil.copyfile(wrapper / "skills/mutracer-render/assets" / file, work / file)
+        run("node", "render.mjs", "product.png", "1", check=True)
         check((work / "product.png").stat().st_size > 0, "Empty GLB render")
         run(*cli, "still", shot, "--t", "0", "--size", "320x180", "--spp", "1", "-o", "agent.png", check=True)
         check((work / "agent.png").stat().st_size > 0, "Empty CLI still")

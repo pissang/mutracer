@@ -1,5 +1,5 @@
 import type { OpenPBRMaterial } from '@meimu/mutracer';
-import presets from './material-presets.json';
+import presets from '../../../cli/skills/mutracer-render/assets/studio/materials/material-presets.json';
 
 type NumberKey = {
   [K in keyof OpenPBRMaterial]-?: OpenPBRMaterial[K] extends number ? K : never

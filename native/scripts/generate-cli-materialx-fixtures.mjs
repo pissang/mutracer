@@ -18,7 +18,7 @@ const result = await build({
 });
 const {parseMaterialX, normalizeGraph, flattenGraphUnchecked} =
     await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].contents).toString('base64'));
-const assets = resolve(root, 'viewer/src/assets/materialx');
+const assets = resolve(root, 'cli/skills/mutracer-render/assets/studio/materials');
 const files = readdirSync(assets).filter(file => file.endsWith('.mtlx')).sort();
 const rows = files.map(file => {
     const xml = readFileSync(resolve(assets, file), 'utf8');

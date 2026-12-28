@@ -145,8 +145,12 @@ Use `npm run deploy` on `main` for `mutracer.meimu-studio.com` and
 Workers Builds for `mutracer-dev` watches only `dev`. Leave the build command
 empty and set the deploy command to `npm run deploy:dev`.
 
-## Commit messages
+## Commit messages and pull requests
 
 Keep subjects concise and use the `viewer` scope for viewer changes.
-Report validation and documentation review in the task reply or evidence files,
-outside commit messages.
+Follow the [pull request template](.github/pull_request_template.md). Summarize
+what changed and why. Include `Try it` only when a usage example helps.
+
+Keep validation results and documentation review notes out of commit messages
+and pull request descriptions. Do not add a `Validation` section to a PR.
+Report these details in the task reply or evidence files.

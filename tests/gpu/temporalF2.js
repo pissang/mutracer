@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import {Engine, Render, getRecommendedDeviceDescriptor} from '../../src/main';
 import {THREESync, fromTHREECamera} from '../../src/three';
 import {BuiltinTemporalDenoiser} from '../../src/temporal/builtin';
-import {studio} from '../../cli/examples/studio.js';
+import {demoStage} from '../../cli/examples/demo-stage.js';
 
 function check(ok, message) { if (!ok) throw Error(message); }
 async function save(name, data) {
@@ -29,7 +29,7 @@ window.runBenchmark = async variant => {
   const errors = [];
   device?.addEventListener('uncapturederror', e => errors.push(e.error.message));
   const engine = new Engine({canvas:document.querySelector('canvas'), device});
-  const {scene, camera} = studio(THREE);
+  const {scene, camera} = demoStage(THREE);
   const key = scene.children.find(m => m.isRectAreaLight);
   const ball = new THREE.Mesh(new THREE.SphereGeometry(.78,48,32),
     new THREE.MeshStandardMaterial({metalness:.9, roughness:.09, color:0x98b8cf}));
