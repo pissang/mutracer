@@ -1,5 +1,6 @@
 import { cameraFocalLength, cameraApertureRadius } from '../../src/renderer/cameraLens';
 import { describe, expect, it } from 'vitest';
+import {cameraShutter} from '../../src/scene/cameraShutter';
 import Camera from '../../src/scene/Camera';
 
 describe('Camera', () => {
@@ -62,4 +63,37 @@ it('copies and clones settings without sharing transform storage',()=>{
  const source=new Camera({projection:'orthographic',left:-3,right:4,near:.2,far:42});source.position=[1,2,3];source.fStop=2;
  const clone=source.clone();expect(clone).toMatchObject({projection:'orthographic',left:-3,right:4,near:.2,far:42,fStop:2});expect(clone.transform).not.toBe(source.transform);
  clone.position=[4,5,6];expect(source.position).toEqual([1,2,3]);expect(clone.copy(source)).toBe(clone);expect(clone.position).toEqual([1,2,3]);
+});
+
+describe('Camera.setShutter', () => {
+  it('evaluates centered offsets in frames and freezes each pose before the next callback', () => {
+    const camera = new Camera({projection: 'perspective'});
+    const pose = camera.clone(), offsets: number[] = [];
+    const shutter = cameraShutter(camera.transform, 90, offset => {
+      offsets.push(offset);
+      pose.position = [offset*8,0,0];
+      return pose.transform;
+    });
+    expect(offsets).toEqual([-.125,.125]);
+    camera.setShutter(0, () => { throw Error('disabled shutter sampled'); });
+    expect(Array.from(shutter!)).toEqual([0,0,0,1,-1,0,0,1, 0,0,0,1,1,0,0,1]);
+  });
+
+  it('retains rotation about the eye even for a half turn', () => {
+    const camera = new Camera({projection: 'orthographic'});
+    camera.position = [4,5,6];
+    const shutter = cameraShutter(camera.transform, 360, () => [-1,0,0,0, 0,1,0,0, 0,0,-1,0, 4,5,6,1]);
+    expect(Array.from(shutter!.slice(0,8))).toEqual([0,1,0,0, 0,0,0,1]);
+  });
+
+  it('rejects invalid angles and non-rigid transforms', () => {
+    const camera = new Camera({projection: 'perspective'});
+    for (const angle of [-1,361,NaN,Infinity]) expect(() => camera.setShutter(angle)).toThrow(RangeError);
+    expect(() => camera.setShutter(90)).toThrow(TypeError);
+    for (const scale of [0,-1,2,NaN]) {
+      const pose = camera.transform.slice();
+      pose[0] = scale;
+      expect(() => camera.setShutter(120, () => pose)).toThrow(RangeError);
+    }
+  });
 });

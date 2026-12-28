@@ -4,6 +4,7 @@ import {original, stripped, tokens, gpu} from './shaderSourceFormattingFixture';
 import {terminalTypes} from '../../src/renderer/materialGraph/nodes';
 import {GraphOp} from '../../src/renderer/materialGraph/interpreter';
 import {universalEditingConstants} from '../../src/renderer/wgpuEditingVariant';
+import {browserCameraFloats} from '../../src/renderer/cameraUniform';
 import {makeRayTraceUniform} from '../../src/renderer/wgpuSceneUniform';
 
 afterEach(() => { vi.unstubAllGlobals(); });
@@ -31,7 +32,7 @@ describe('unified editing query generation', () => {
         const parsed = makeShaderDataDefinitions(compact);
         expect(Object.keys(parsed.entryPoints).sort()).toEqual(['aovTrace', 'aovTraceCenter', 'depthQuery', 'main']);
         expect(parsed.uniforms.rtUniform.size).toBe(makeRayTraceUniform(true).buffer.byteLength);
-        expect(parsed.uniforms.cameraUniform.size).toBe(224);
+        expect(parsed.uniforms.cameraUniform.size).toBe(browserCameraFloats * Float32Array.BYTES_PER_ELEMENT);
         const values = makeShaderDataDefinitions(full.replace(/struct\s+\w+\s*\{[^}]*\}/g, text => text.replace(/\bbool\b/g, 'u32')));
         expect(values.structs.SurfaceInteraction.size).toBe(272);
         expect(values.structs.OpenPbrPreparedBsdf.size).toBe(736);

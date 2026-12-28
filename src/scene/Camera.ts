@@ -1,3 +1,4 @@
+import {cameraShutter} from './cameraShutter.js';
 import type { Mat4 } from '../types.js';
 import { mat4 } from '../math.js';
 import SceneNode from './SceneNode.js';
@@ -39,6 +40,20 @@ export default class Camera extends SceneNode {
    * to scene units. glTF scenes are in metres. Default `1`.
    */
   metersPerUnit = 1;
+
+  /** @internal Relative rotations and translations at shutter open and close. */
+  _shutter?: Float32Array;
+
+  /**
+   * Set WebGPU camera motion blur for the current frame. Default off.
+   * Angle is in degrees from 0 (off) to 360 (one frame). For nonzero angles
+   * supply rigid camera-to-world matrices at signed offsets in frames.
+   * Calls poseAt twice, at shutter open and close. Set the center pose first
+   * and repeat after moving the camera. Projection and scene stay fixed.
+   */
+  setShutter(angle: number, poseAt?: (offsetFrames: number) => Mat4): void {
+    this._shutter = cameraShutter(this.transform, angle, poseAt);
+  }
 
   /** Vertical field of view in degrees (perspective). Default `45`. */
   fov = 45;
@@ -102,6 +117,7 @@ export default class Camera extends SceneNode {
     target.far = source.far;
     target.aspect = source.aspect;
     target.zoom = source.zoom;
+    target._shutter = source._shutter?.slice();
     target.fStop = source.fStop;
     target.focusDistance = source.focusDistance;
     target.sensorHeight = source.sensorHeight;

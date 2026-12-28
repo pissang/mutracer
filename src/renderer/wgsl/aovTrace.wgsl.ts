@@ -7,7 +7,7 @@ import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation.
 export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false,
-    display?: {access: string; color: string; volumeMode?: VolumeMode; nativeHardwareIndices?: boolean}) {
+    display?: {access: string; color: string; volumeMode?: VolumeMode; nativeHardwareIndices?: boolean}, shutter = false) {
   const instanceOffset = (surface: string) => `52u + u32(${surface}.instanceIndex) * 24u`;
   const viewportPaired = viewportGuides === 'paired';
   const pixel = display ? 'pixel' : 'aovAccum[index]';
@@ -134,7 +134,7 @@ ${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : coord}) + .5;
     let origin = (cameraUniform.viewInv * vec4f(lens, 0.0, 1.0)).xyz;
     initRay(&ray, origin, normalize(focusPoint-origin));
   }
-  var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
+${shutter ? '  applyShutter(&ray);\n' : ''}  var si: SurfaceInteraction; var material: OpenPbrResolvedMaterial;
   if (!aovSurface(ray, &si, &material)) { ${display ? 'aovStore(index,pixel); ' : ''}return; }
   let depth = max(dot(si.position-cameraUniform.viewInv[3].xyz, -normalize(cameraUniform.viewInv[2].xyz)), 0.0);
   let unsupported = (material.materialType != STANDARD) | (material.alpha < 1.0) |

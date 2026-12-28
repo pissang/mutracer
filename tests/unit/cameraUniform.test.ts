@@ -38,8 +38,15 @@ describe('shared native/browser camera block', () => {
     expect(browser.slice(0, 36)).toEqual(legacy);
     expect(browser.slice(36, 52)).toEqual(projectionInverse);
     expect(layouts[1].fields.rasterWindow.offset).toBe(52 * Float32Array.BYTES_PER_ELEMENT);
-    expect([...browser.slice(52)]).toEqual([48, 32, 640, 480]);
-    expect([...packCameraUniform(inverse, world, .025, 7.5, .01, projectionInverse).slice(52)]).toEqual([0, 0, 0, 0]);
+    const motion = Float32Array.from({length: 16}, (_, i) => i + 1);
+    const moving = packCameraUniform(inverse, world, .025, 7.5, .01, projectionInverse, raster, motion);
+    for (const [i, name] of ['openRotation', 'openTranslation', 'closeRotation', 'closeTranslation'].entries()) {
+      const first = layouts[1].fields[name].offset / Float32Array.BYTES_PER_ELEMENT;
+      expect(browser.slice(first, first+4)).toEqual(new Float32Array(4));
+      expect(moving.slice(first, first+4)).toEqual(motion.slice(i*4, i*4+4));
+    }
+    expect([...browser.slice(52, 56)]).toEqual([48, 32, 640, 480]);
+    expect([...packCameraUniform(inverse, world, .025, 7.5, .01, projectionInverse).slice(52, 56)]).toEqual([0, 0, 0, 0]);
   });
 
   it('packs the native window after the unchanged full-frame camera block', () => {

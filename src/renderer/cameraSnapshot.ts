@@ -4,7 +4,7 @@ import type Camera from '../scene/Camera.js';
 export function cameraParameters(camera: Camera) {
   return [camera.projection, camera.fov, camera.near, camera.far, camera.aspect,
     camera.left, camera.right, camera.bottom, camera.top, camera.zoom, camera.fStop,
-    camera.focusDistance, camera.sensorHeight, camera.metersPerUnit, ...camera.transform];
+    camera.focusDistance, camera.sensorHeight, camera.metersPerUnit, ...camera.transform, ...(camera._shutter ?? [])];
 }
 
 /** Freeze camera values without rounding Three.js's double-precision matrices. */

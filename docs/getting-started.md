@@ -92,6 +92,37 @@ copy camera settings; `getProjectionMatrix(targetAspect = 1)` includes zoom.
 For orbit/pan/zoom, use Three.js OrbitControls with THREESync as above.
 `fromTHREECamera` remains available for one-shot camera conversion.
 
+### Camera motion blur
+
+On WebGPU, call `camera.setShutter(angle, poseAt)` after setting the frame's
+center pose and before `engine.update()`. The angle ranges from 0° (off by
+default) to 360° (one frame). At 24 fps, 90° exposes for 1/96 s and 120° for
+1/72 s. Wider angles spread the same samples over more motion, which can
+increase noise at low sample counts.
+
+For Three.js, use a separate camera to evaluate your shot at each end of
+the exposure. Here `poseAtTime` sets the pose of an unparented camera at
+a time in seconds.
+
+```ts
+const probe = threeCamera.clone();
+poseAtTime(threeCamera, time);
+sync.update();
+engine.camera!.setShutter(90, offsetFrames => {
+  poseAtTime(probe, time + offsetFrames / fps);
+  probe.updateMatrixWorld();
+  return probe.matrixWorld.elements;
+});
+engine.update();
+await render.converge({samples: 4});
+```
+
+Repeat for each frame. Return rigid camera-to-world matrices without scale
+or shear. The renderer interpolates through the center pose and holds the
+scene and lens settings fixed during exposure. Picking, center depth and
+motion vectors use the center pose. At cuts, keep both endpoints within
+the shot or call `camera.setShutter(0)` to disable blur.
+
 ### Depth of field
 
 Depth of field uses a thin lens described in photographic terms:

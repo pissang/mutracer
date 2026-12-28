@@ -314,7 +314,11 @@ struct CameraUniform {
   viewInv: mat4x4<f32>,
   apertureRadius: f32,
   focusDistance: f32,
-  metersPerUnit: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,' : ''}${rasterWindow ? '\n  rasterWindow: vec4f,' : ''}
+  metersPerUnit: f32,${cameraProjectionInverse ? '\n  projectionInv: mat4x4<f32>,' : ''}${rasterWindow ? '\n  rasterWindow: vec4f,' : ''}${cameraProjectionInverse ? `
+  openRotation: vec4f,
+  openTranslation: vec4f,
+  closeRotation: vec4f,
+  closeTranslation: vec4f,` : ''}
 };
 
 ${hasVolumes ? /* wgsl */ `struct VolumeRecord {

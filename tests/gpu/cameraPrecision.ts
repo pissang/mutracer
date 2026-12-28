@@ -1,6 +1,7 @@
+import {measureCameraShutter} from './cameraShutter.js';
 import Camera from '../../src/scene/Camera.js';
 import {mat4} from '../../src/math.js';
-import {packCameraUniform} from '../../src/renderer/cameraUniform.js';
+import {browserCameraFloats, packCameraUniform} from '../../src/renderer/cameraUniform.js';
 import rayTraceCompute from '../../src/renderer/wgsl/rayTrace.compute.js';
 
 // Test the production shader functions on the GPU. CPU-only arithmetic misses
@@ -30,7 +31,7 @@ export async function measureCameraPrecision(backend: 'webgpu') {
     const info = await module.getCompilationInfo();
     if (info.messages.some(message => message.type === 'error')) throw new Error(info.messages.map(message => message.message).join('\n'));
     const pipeline = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint: 'main'}});
-    const uniform = device.createBuffer({size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
+    const uniform = device.createBuffer({size: browserCameraFloats * Float32Array.BYTES_PER_ELEMENT, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST});
     const output = device.createBuffer({size: 48, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC});
     const staging = device.createBuffer({size: 48, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
     const group = device.createBindGroup({layout: pipeline.getBindGroupLayout(0), entries: [
@@ -76,7 +77,7 @@ export async function measureCameraPrecision(backend: 'webgpu') {
   } finally {dispose();}
 }
 
-const run = () => measureCameraPrecision('webgpu');
+const run = async () => ({...await measureCameraPrecision('webgpu'), shutter: await measureCameraShutter()});
 (window as unknown as {runBenchmark: typeof run}).runBenchmark = run;
 document.getElementById('run')?.addEventListener('click', () => {
   void run().then(result => {document.getElementById('result')!.textContent = JSON.stringify(result, null, 2);})
