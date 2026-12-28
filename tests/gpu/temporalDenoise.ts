@@ -1,3 +1,4 @@
+import {exerciseVectorBlur} from './vectorBlur';
 import {Engine, Render, getRecommendedDeviceDescriptor} from '../../src/main';
 import {createTemporal, normalizeWithWindows} from '../temporalWindows';
 import {type TemporalFrame} from '../../src/temporal';
@@ -276,10 +277,11 @@ async function run() {
     const analyticReflection = await exerciseAnalyticReflection(engine, device);
     const reflectionMotion = await exerciseReflectionMotion(engine, device);
     await exercisePackedHistory(device);
+    const vectorBlur = await exerciseVectorBlur(device);
     const publicSequences = await exercisePublicTemporalSequences(device);
     await device.queue.onSubmittedWorkDone();
     check(uncaptured.length === 0, `Uncaptured WebGPU errors: ${uncaptured.join(' | ')}`);
-    return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, analyticReflection, publicSequences, uncapturedErrors: uncaptured.length, plan: temporal.plan};
+    return {identity: true, max, sequence: true, oidnMax, presentationIdentity, vignetteChange, customAov: receivedRoughness, fullIdResult, overflowResult, floatingPostResult, materialAcceptanceResult, glossyAcceptance, offlineCounts, retainedBaseSamples, forwardSeed, reflectionMotion, analyticReflection, vectorBlur, publicSequences, uncapturedErrors: uncaptured.length, plan: temporal.plan};
   } finally { temporal.dispose(); render.dispose(); sync.dispose(); engine.dispose(); device.destroy(); }
 }
 

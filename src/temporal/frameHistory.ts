@@ -13,6 +13,7 @@ interface FrameInfo {
   epoch: number;
   lightingRevision: number;
   flatBackground?: boolean;
+  continuousMotion?: boolean;
 }
 
 // Display and cut metadata can outlive a GPU history slot. The oldest stability

@@ -1,3 +1,4 @@
+import {shutterHalfFrames} from '../scene/cameraShutter.js';
 import {validateCustomGuides} from '../renderer/denoisingGuides.browser.js';
 import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
 import type {OIDNTemporalModel, CustomTemporalFilter} from './interactiveModel.js';
@@ -27,6 +28,11 @@ export interface BuiltinTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
   type?: 'builtin';
   model?: never;
   denoiser?: never;
+  /** Screen-space motion blur on finished frames. Default off. Incompatible with an active camera shutter. */
+  motionBlur?: {
+    /** Centered exposure in degrees, 0 (off) through 360 (one frame). Required when enabling motion blur. */
+    shutterAngle: number;
+  };
   /**
    * How much history to trust, from 0 through 1. Higher values flicker less
    * on still surfaces and under steady lighting, and add latency, GPU memory
@@ -110,6 +116,7 @@ export function normalizeRealtimeOptions(options: RealtimeTemporalDenoiserOption
 export interface NormalizedTemporalOptions {
   readonly highFrequencyRetention?: 'baseline' | 'fixed' | 'adaptive';
   readonly type: 'builtin';
+  readonly blurHalfFrames?: number;
   readonly historyRadius: Readonly<{min: number; max: number}>;
   readonly postRadius: number;
   readonly stabilizeSparkle: boolean;
@@ -133,7 +140,7 @@ function integer(value: number, name: string, min: number, max: number) {
 // Offline windows come from `strength`; see strength.ts.
 const OFFLINE_DEFAULTS = Object.freeze({stabilizeSparkle: true,
   spatial: Object.freeze({type: 'oidn' as const, model: 'cleanAuxLarge' as const})});
-const OFFLINE_KEYS = new Set(['type', 'spatial', 'historyInvalidation', 'memoryBudget', 'strength', 'reflectionMotion']);
+const OFFLINE_KEYS = new Set(['type', 'spatial', 'historyInvalidation', 'memoryBudget', 'strength', 'reflectionMotion', 'motionBlur']);
 const WINDOW_KEYS = new Set(['highFrequencyRetention', 'historyRadius', 'postRadius', 'stabilizationRadius', 'stabilizeSparkle', 'accumulateGuides']);
 
 /** @internal Resolves public options and test window overrides into one internal form. */
@@ -143,12 +150,18 @@ export function normalizeTemporalOptions(options: BuiltinTemporalDenoiserOptions
   if (type !== 'builtin') throw new Error('Expected the builtin temporal denoiser.');
   for (const key of Object.keys(options)) if (!OFFLINE_KEYS.has(key)) throw new Error(`Unknown builtin temporal denoiser option ${key}.`);
   for (const key of Object.keys(windows ?? {})) if (!WINDOW_KEYS.has(key)) throw new Error(`Unknown temporal window ${key}.`);
+  const blur = options.motionBlur;
+  if (blur !== undefined && (!blur || typeof blur !== 'object' || Object.keys(blur).some(key => key !== 'shutterAngle'))) {
+    throw new TypeError('motionBlur requires {shutterAngle}.');
+  }
+  const blurHalfFrames = blur && shutterHalfFrames(blur.shutterAngle);
   const strength = options.strength ?? DEFAULT_TEMPORAL_STRENGTH;
   const derived = strengthSettings(strength);
   const retention = windows?.highFrequencyRetention;
   if (retention !== undefined && retention !== 'baseline' && retention !== 'fixed' && retention !== 'adaptive') {
     throw new Error('Unknown highFrequencyRetention mode.');
   }
+  if (blurHalfFrames && retention === 'adaptive') throw new Error('Motion blur is incompatible with adaptive detail retention.');
   const requested = windows?.historyRadius ?? derived.historyRadius;
   let historyRadius: {min: number; max: number};
   if (typeof requested === 'number') {
@@ -183,7 +196,7 @@ export function normalizeTemporalOptions(options: BuiltinTemporalDenoiserOptions
   if (historyInvalidation !== 'auto' && historyInvalidation !== 'manual') throw new Error("historyInvalidation must be 'auto' or 'manual'.");
   if (options.memoryBudget !== undefined && (!Number.isSafeInteger(options.memoryBudget) || options.memoryBudget < 0)) throw new RangeError('memoryBudget must be a non-negative safe integer.');
   return resolveReflectionMotion({type, historyRadius: Object.freeze(historyRadius), postRadius, stabilizeSparkle,
-    spatial, accumulateGuides, reflectionMotion, ...(reflectionMotionAuto ? {reflectionMotionAuto: true as const} : {}),
+    ...(blurHalfFrames ? {blurHalfFrames} : {}), spatial, accumulateGuides, reflectionMotion, ...(reflectionMotionAuto ? {reflectionMotionAuto: true as const} : {}),
     strength, historyInvalidation, memoryBudget: options.memoryBudget}, reflectionMotion, windows);
 }
 

@@ -36,13 +36,17 @@ function relativePose(center: number[], end: number[]) {
   return [...q.map(v => v/norm), end[12]-center[12], end[13]-center[13], end[14]-center[14], 1];
 }
 
-export function cameraShutter(world: Mat4, angle: number, poseAt?: (frames: number) => Mat4) {
+export function shutterHalfFrames(angle: number) {
   const fullTurn = 360;
   if (!Number.isFinite(angle) || angle < 0 || angle > fullTurn)
     throw new RangeError('Shutter angle must be between 0 and 360 degrees.');
-  if (!angle) return;
+  return angle / (2*fullTurn);
+}
+
+export function cameraShutter(world: Mat4, angle: number, poseAt?: (frames: number) => Mat4) {
+  const half = shutterHalfFrames(angle);
+  if (!half) return;
   if (!poseAt) throw new TypeError('A nonzero shutter angle requires poseAt.');
-  const half = angle / (2*fullTurn);
   const center = pose(world), open = pose(poseAt(-half)), close = pose(poseAt(half));
   if (center.every((v,i) => v === open[i] && v === close[i])) return;
   return new Float32Array([...relativePose(center,open), ...relativePose(center,close)]);

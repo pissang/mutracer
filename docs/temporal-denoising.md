@@ -175,11 +175,30 @@ yourself. Both modes reset on frame gaps and jitter mode changes.
 | Option | Default | Effect |
 | --- | --- | --- |
 | `type` | `'builtin'` | MuTracer's bidirectional temporal window. |
+| `motionBlur` | Off | Set `{shutterAngle: 120}` for [vector motion blur](#vector-motion-blur). |
 | `strength` | `0.5` | How much history to trust, from 0 to 1. See [strength](#strength). |
 | `reflectionMotion` | `'auto'` | Follows apparent reflection motion, with curvature correction in perspective views. `'auto'` enables it at sequence start when the scene has a visible smooth reflector and the device supports it. `true` fails on devices that cannot. |
 | `spatial` | OIDN `cleanAuxLarge`. | Spatial filter applied to the accumulated frame. Accepts the same OIDN options as `Render`, a custom denoiser, or `null`. |
 | `historyInvalidation` | `'auto'` | Splits history on detected cuts, background, visibility and scene membership changes. Material edits invalidate history on affected surfaces. Light edits and abrupt mesh emission changes can reduce history locally. Call `sequence.reset()` before known jumps. `'manual'` uses explicit cuts and frame gaps. |
 | `memoryBudget` | Full plan | GPU bytes for temporal history and scratch. A tight budget shortens or removes the extra stationary window, then disables automatic reflection tracking before reducing the main windows. Explicit tracking stays enabled. |
+
+### Vector motion blur
+
+Use `new TemporalDenoiser(engine, {motionBlur: {shutterAngle: 120}})` for
+camera and object motion. Leave [camera shutter sampling](./getting-started.md#camera-motion-blur)
+off. The angle spans 0° (off) to 360° (one frame), centered on the frame.
+At 24 fps, 120° gives 1/72 s. Push evenly spaced frames and call
+`sequence.reset()` before cuts.
+
+The effect applies to the finished frame, including `readPixels('denoised')`.
+It leaves raw HDR, accumulated history and the sample count unchanged.
+It uses about 63 MiB of scratch at 1080p and can retain extra history at
+high strength.
+
+Motion comes from visible surfaces in adjacent frames. At shot boundaries
+the available direction estimates both halves of the exposure. An isolated
+frame stays sharp. Each half is limited to 32 pixels. Fast rotations,
+occluded detail, reflections and shadows can blur incorrectly.
 
 ### Strength
 

@@ -94,6 +94,11 @@ For orbit/pan/zoom, use Three.js OrbitControls with THREESync as above.
 
 ### Camera motion blur
 
+For both camera and object motion in an animation, use
+[vector motion blur](./temporal-denoising.md#vector-motion-blur) with the
+builtin temporal denoiser. For camera motion sampled during tracing,
+leave vector blur off and use the shutter below.
+
 On WebGPU, call `camera.setShutter(angle, poseAt)` after setting the frame's
 center pose and before `engine.update()`. The angle ranges from 0° (off by
 default) to 360° (one frame). At 24 fps, 90° exposes for 1/96 s and 120° for

@@ -1,3 +1,4 @@
+import {VectorBlur} from '../renderer/vectorBlur.js';
 import {compactKeys} from '../renderer/temporalIdentity.js';
 import Engine from '../Engine.js';
 import {FrameHistory, frameInfoSlots} from './frameHistory.js';
@@ -52,6 +53,7 @@ export class BuiltinTemporalDenoiser {
   private detachRender?: () => void;
   private history?: TemporalHistoryGPU;
   private window?: DirectWindowGPU;
+  private blur?: VectorBlur;
   private post?: TemporalPostGPU;
   private sparkle?: Awaited<ReturnType<typeof createSparklePost>>;
   private oidn?: BufferFilter;
@@ -168,6 +170,10 @@ export class BuiltinTemporalDenoiser {
     const metadata = render._temporalMetadata;
     if (!metadata.camera || !metadata.samples) throw new Error('Temporal push requires a completed converge call.');
     if (this.frames >= (this.sequence?.frameCount ?? Infinity)) throw new RangeError('Temporal sequence exceeds frameCount.');
+    const targetCamera = metadata.targetCamera ?? metadata.camera;
+    if (targetCamera._shutter && this.options.blurHalfFrames) {
+      throw new Error('Disable camera.setShutter with angle 0 before using vector motion blur.');
+    }
     const needsTiles = this.sampleTileSize !== undefined;
     if (needsTiles !== !!metadata.sampleTiles) throw new Error('The render and temporal window must use the same offline sampling mode.');
     // Capture includes the spatial context discarded by presentation.
@@ -187,7 +193,6 @@ export class BuiltinTemporalDenoiser {
     await this.replay.ensure(render, metadata.camera);
     this.assertAlive();
     const direct = metadata as typeof metadata & {projection?: number[]; viewProjection?: number[]; apertureRadius?: number; focusDistance?: number};
-    const targetCamera = metadata.targetCamera ?? metadata.camera;
     if (targetCamera._shutter) {
       await this.history!.enableShutterCapture();
       this.assertAlive();
@@ -250,7 +255,8 @@ export class BuiltinTemporalDenoiser {
     this.frames++;
     const background = metadata.scene?.background;
     const flatBackground = Array.isArray(background) && background[3] >= .99999;
-    this.info.set(frame, {index: this.pushIndex++, samples: sampleCount, settings, auto: exposure, epoch: this.epoch, lightingRevision, flatBackground},
+    this.info.set(frame, {index: this.pushIndex++, samples: sampleCount, settings, auto: exposure, epoch: this.epoch, lightingRevision, flatBackground,
+      continuousMotion: frame > 0 && this.info.epoch(frame - 1) === this.epoch},
       !!this.post && !!this.oidn && !this.stabilizeHDR);
     this.assertAlive();
     await this.process(false);
@@ -447,6 +453,7 @@ export class BuiltinTemporalDenoiser {
     this.history = await TemporalHistoryGPU.create(device, width, height, temporalHistorySlots(this.activeOptions),
       temporalGuideSlots(this.activeOptions), denoiser?.type === 'custom', reflectionMotion, offAxis, endpointEligibility,
       this.activeOptions._sequence?.compact, temporalMaterialSlots(this.activeOptions));
+    if (this.activeOptions.blurHalfFrames) this.blur = await VectorBlur.create(this.history, this.activeOptions.blurHalfFrames);
     // The selected mixed window stays enabled when the post sparkle pass is disabled.
     this.window = await DirectWindowGPU.create(this.history, historyRadius.min !== historyRadius.max,
       accumulateGuides, this.sampleTileSize, offAxis, !!this.activeOptions.stabilizationRadius);
@@ -625,12 +632,15 @@ export class BuiltinTemporalDenoiser {
         : this.packer!.repackedSource(this.accumulated.get(i)!, this.history!.guides, this.history!.guideSlot(i), samples, settings,
           !!this.sequence && !this.stability?.adaptive);
       if (this.info.get(i).auto && (this.stabilizeHDR || !this.oidn)) await this.info.meter(i, device, denoised, this.history!);
+      const encoded = this.activeOptions.postRadius > 0 && !this.stabilizeHDR;
+      this.blur?.apply(denoised, i, !!this.info.get(i).continuousMotion,
+        i + 1 < this.frames && !!this.info.get(i + 1).continuousMotion, encoded);
       if (this.stabilizeHDR) this.packer!.composeStabilized(this.replay.target, source, denoised, !!flatBackground);
       const frame = new OfflineTemporalFrame(device, this.replay.target, index, this.history!.width, this.history!.height, {
         denoised,
         accumulated: this.accumulated.get(i)!
       }, source, this.activeOptions.spatial?.type === 'oidn',
-      this.activeOptions.postRadius > 0 && !this.stabilizeHDR, this.info.get(i).ev);
+      encoded, this.info.get(i).ev);
       // Snapshot the presentation guide before its slot wraps. Only delay
       // publication, never gathering or the post/stability ring cursors.
       if (this.stability?.adaptive) {
@@ -665,6 +675,7 @@ export class BuiltinTemporalDenoiser {
   }
 
   private releaseResources() {
+    this.blur?.dispose(); this.blur = undefined;
     this.sparkle?.dispose(); this.sparkle = undefined;
     this.oidn?.dispose(); this.oidn = undefined;
     this.history?.dispose(); this.history = undefined;
