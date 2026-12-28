@@ -7,21 +7,42 @@ calling `pose(t)`. Keep the floor and lights outside those bounds.
 
 ```js
 import {cameraMove} from './motion.mjs';
-const pose = cameraMove(THREE, camera, subject, {
-  move:'rack', duration:3, fStop:3.2,
+const pose = cameraMove(T, camera, subject, {
+  move:'push', duration:3, fStop:3.2,
   focus:subject.getObjectByName('Lens'),
   endFocus:subject.getObjectByName('Release'),
 });
 pose(0);
 ```
 
+Use `focus` and `endFocus` with any move to pull focus between two objects.
+Set a positive `fStop`. Each pose measures both depths along the current
+view axis. Choose `rack` to hold the camera still during the pull.
+
+After a preview, replace `cameraMove` with your own `pose(t)` for a path
+through the scene. For example, with the subject near the origin in metres,
+sample a Three.js curve from absolute time. Keep the camera above the floor
+and check for collisions between the control points.
+
+```js
+const path = new T.CatmullRomCurve3([
+  new T.Vector3(-.24,.05,.18), new T.Vector3(0,.12,.32), new T.Vector3(.19,.06,.22),
+]);
+function pose(t) {
+  camera.position.copy(path.getPointAt(T.MathUtils.clamp(t/3,0,1)));
+  camera.lookAt(0,.02,0);
+}
+```
+
+## Preview moves
+
 | move | Use |
 | --- | --- |
 | orbit | Sweep around a product. Set yaw and arc in radians. Use arc 2π for a loop with ease false. |
 | push / pull | Move between 1.4× and 1× fitted distance, keeping focal length fixed. |
 | reveal | Truck sideways past a foreground edge while aiming at the center. |
-| rise | Raise the viewpoint along an arc to show top controls. |
-| macro | Crop to a detail and slide parallel to its face. Frame the part itself and check near clipping. |
+| rise | Raise the viewpoint along an arc. The move stops short of the poles. |
+| macro | Slide across a detail. The camera stays outside the framing sphere even at wide angles. |
 | follow | Track the current bounds center of a moving group with a fixed world offset. |
 | rack | Hold framing and interpolate axial depth between two mesh or group references. |
 
@@ -38,10 +59,10 @@ Increase margin for extra space. Check first, middle and last poses in both
 orientations, especially if the subject changes size.
 
 The helper writes `camera.userData.mutracerLens`. Start in metres.
-Default fStop 0 disables blur. Try 5.6 for a small product and increase
-it if the label softens. Focus defaults to the subject center along the
+Use a nonnegative fStop. The default 0 disables blur. Try 5.6 for a small
+product and increase it if the label softens. Focus defaults to the subject center along the
 view axis. Pass a mesh or a unique visible name like `focus:'Lens'` for
 tracking. Inspect names after loading a GLB. Spaces and punctuation may
-change during import. A rack needs two objects and a positive fStop. Check both marks
-at full size. For a hard cut at 1.5 seconds select the next pose from t
+change during import. Check both focus marks at full size.
+For a hard cut at 1.5 seconds select the next pose from t
 and set `output.temporal = {cuts:[{time:1.5}]}` to reset temporal history.

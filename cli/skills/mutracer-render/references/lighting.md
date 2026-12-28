@@ -1,41 +1,85 @@
-# Studio lighting
+# Lighting a shot
 
-In [scene.mjs](../assets/studio/scene.mjs), pose the camera first. Pass the
-product alone, excluding floor and backdrop. Add the returned group once
-to an untransformed scene. It stays fixed as the camera moves.
+Inspect the existing lights, emissive surfaces and environment before adding
+sources. Choose a direction that explains the shadows. Compare first frames
+at fixed exposure and check highlights throughout the move. Try these
+independent examples in async setup with Three.js as `T`, Y up and metres.
+
+## Studio
+
+Shape the reflections seen by the camera. A large apparent source softens
+shadows and widens highlights. For glass, move the key behind the subject
+and place a black flag beside it to separate the edges. Keep flags outside
+the frame. For dark metal try a lit white card instead.
 
 ```js
-import {lightRig} from './lights.mjs';
-const rig = lightRig(THREE, subject, camera, 'strip');
-scene.add(rig);
-rig.children[0].intensity *= .8;
+const key = new T.RectAreaLight(0xfff2df, 7, .35, .5);
+key.position.set(-.28, .35, .25);
+key.lookAt(0, .08, 0);
+const flag = new T.Mesh(new T.PlaneGeometry(.35,.5),
+  new T.MeshStandardMaterial({color:0x080808, side:T.DoubleSide}));
+flag.position.set(.22,.14,0);
+flag.rotation.y = Math.PI/2;
+scene.add(key, flag);
 ```
 
-Inspect existing lights, emissive surfaces and environment first. Preserve
-a lit GLB or interior by default. Try one extra panel for a missing highlight.
-Remove the trial group with `scene.remove(rig)` before comparing another.
+For a quick preview, pose the camera and call
+`scene.add(lightRig(T, subject, camera, 'strip'))` with the subject alone.
+[lights.mjs](../assets/studio/lights.mjs) offers broad panels (`soft`),
+narrow reflections (`strip`), backlight (`glass`) and side light (`window`).
+Offsets and sizes scale with the subject. The panels stay fixed as the
+camera moves. Replace them freely after inspecting the first frame.
 
-| Style | Choose for | First adjustment |
-| --- | --- | --- |
-| soft | Headphones, plastic or mixed finishes | Widen the key to smooth the shell and keep a narrow rim on the padding. |
-| strip | Dark metal, a lens barrel or polished bevels | Move the tall side panels until the edge reflects an unbroken line. |
-| glass | A perfume bottle like Essence | Put the broad source behind the liquid and offset the two rims to separate both walls. |
-| window | A desk or tabletop | Align the warm side with the opening. Keep the cool fill low enough to see contact shadows. |
+## Interior
 
-Edit the panel rows in [lights.mjs](../assets/studio/lights.mjs). Positive X is
-camera right, Y is up and Z approaches the camera in the ground plane.
-Overhead shots use +Z as front. Width, height and offsets scale with the
-largest subject dimension. Larger apparent sources soften shadows and widen
-reflections. Re-aim a moved panel at the subject center with `lookAt`.
+Leave a real opening in the wall. Aim sunlight through it at a table or
+floor, then let the lit surfaces bounce light into the room. In
+[indoor.js](../../../examples/indoor.js) the window is on the left wall
+at X = −3. Compare the shadow with and without the cool fill before
+raising exposure. Enable caustics for focused light through glass.
 
-For black metal, rotate a broad white card into the reflected view. Use a
-lit, rough plane outside the frame or an area light for direct control.
-For washed-out glass, place matte black planes beside the bottle as negative
-fill. Check that cards stay out of view through the entire move.
+```js
+const sun = new T.DirectionalLight(0xffdfae, 4);
+sun.position.set(-6, 3.2, -.4);
+sun.target.position.set(0, .7, -.45);
+scene.add(sun, sun.target);
+scene.background = new T.Color(0x87949c);
+```
 
-In shot setup use `scene.environment = await load.hdr('./room.hdr')` for
-reflections and `scene.background = new THREE.Color(0x202124)` for an
-independent backdrop. Reduce environment intensity if the strips disappear.
-Hold exposure fixed across comparisons. Try `output.display = {toneMapping:
-'agx', toneMappingExposure: .8}` for a 20% reduction. If only one edge clips,
-reduce that panel before darkening the whole shot.
+## Outdoor
+
+Use a local equirectangular HDR for sky fill and reflections. A low sun
+reveals relief in rock and bark. Skip the extra sun if the HDR already
+casts a distinct shadow. Without an HDR, try a cool AmbientLight for fill.
+
+```js
+scene.environment = await load.hdr('./sky.hdr');
+scene.environmentIntensity = .45;
+scene.background = scene.environment;
+const sun = new T.DirectionalLight(0xffebca, 3);
+sun.position.set(-5, 2, -3);
+scene.add(sun, sun.target);
+```
+
+For a controlled close-up, the [woodland study](materials.md#reproduce-the-woodland-shot)
+uses a gap in the canopy and small panels to highlight a leaf above water.
+
+## Moody and practical lighting
+
+Place a PointLight inside an open shade or use a SpotLight for a pool of
+light. An emissive filament can make the source visible. Avoid blocking
+the light with an opaque bulb or counting the same output twice. Keep
+fill low and use bounded fog only when the beam itself should be visible.
+
+```js
+const lamp = new T.SpotLight(0xffbb74, 12, 0, .38, .45);
+lamp.position.set(-.8, 2, .5);
+lamp.target.position.set(0, .7, 0);
+scene.add(lamp, lamp.target);
+scene.background = new T.Color(0x080b12);
+scene.fog = new T.FogExp2(0xe1e6ed, .06);
+scene.userData.mutracerFogBounds = {min:[-2,0,-2], max:[2,3,2]};
+```
+
+The Node shot loader requires world bounds for fog. Check noise in the
+beam before increasing density or committing to a full sequence.

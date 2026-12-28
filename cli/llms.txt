@@ -2,8 +2,8 @@
 
 - With Node 22+ and a GPU, run `npx @meimu/mutracer-node demo -o demo.png` or `npx @meimu/mutracer-node demo --preset draft -o demo.mp4`. [First render](README.md#first-render)
 - Use `doctor --json` for [diagnostics](README.md#check-the-environment), `guide` for offline help or `init my-scene` for an [editable project](README.md#create-an-editable-project).
-- Use `init shot --template studio` for [nature, interior and product materials](skills/mutracer-render/references/materials.md), [lighting](skills/mutracer-render/references/lighting.md) and [camera moves](skills/mutracer-render/references/motion.md).
+- Use `init shot` for [nature, interior and product materials](skills/mutracer-render/references/materials.md), [lighting](skills/mutracer-render/references/lighting.md) and [camera moves](skills/mutracer-render/references/motion.md).
 - For [optional Rapier setup](README.md#simulate-motion), GLB drops, Three.js collisions, water, cloth, soft bodies or smoke, follow the [simulation examples](skills/mutracer-render/references/simulation.md).
 - [MuTracer Render](skills/mutracer-render/SKILL.md) renders existing Three.js scenes and [GLB models](README.md#render-a-glb-in-node) to PNG or MP4.
-- [Model with Sculta Native](README.md#model-with-sculta-and-render-in-node) and render PNG or MP4 with `@meimu/mutracer-node`. Copy the [model](skills/mutracer-render/assets/camera.sculta) and [renderer](skills/mutracer-render/assets/render.mjs) into a new project folder.
+- [Model with Sculta Native](README.md#model-with-sculta-and-render-in-node) with `init shot --template sculta` to export a GLB for the same studio shot.
 - For an existing Three.js scene, call `renderImage` for a still or `validateVideo` and `renderVideo` for animation. For an editable timeline, use a [shot module](README.md#shot-modules).

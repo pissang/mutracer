@@ -1,5 +1,5 @@
 import {RoundedBoxGeometry} from 'three/addons/geometries/RoundedBoxGeometry.js';
-import {studio} from './studio.js';
+import {demoStage} from './demo-stage.js';
 
 export const output = {duration: 2, fps: 24, size: [960, 540], display: {toneMapping: 'agx'}};
 
@@ -61,7 +61,7 @@ function backdrop(THREE,scene,part) {
 }
 
 export function setup({THREE,load,size = output.size}) {
-  const {scene, camera} = studio(THREE, 100);
+  const {scene, camera} = demoStage(THREE, 100);
   camera.userData.zoomOut = Math.max(1, 1.25 * size[1] / size[0]);
   const finish = (color, roughness, metalness = 0) =>
     new THREE.MeshStandardMaterial({color,roughness,metalness});

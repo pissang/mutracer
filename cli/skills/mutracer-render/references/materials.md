@@ -1,16 +1,24 @@
 # Materials for landscapes, interiors and products
 
-Run `npx --no-install mutracer-node init shot --template studio` inside a
-project with Three.js and MuTracer Node, or copy the [studio folder](../assets/studio).
-Keep its `materials/` directory beside `materials.mjs`. Inside the shot folder try
+| Use | Function from `materials.mjs` | Offline | Cost or limit |
+| --- | --- | --- | --- |
+| Uniform color, glass or metal | `finish(T, id)` | Yes | No texture generation |
+| Detailed grain, weave or veining | `await surface(T, load, id)` | Yes | Load a MaterialX graph in shot setup |
+| Repeatable bark, terrain or paper | `textured(T, id, options)` | Yes | Three generated maps, about 0.75 MiB at 256² |
+| Photographed wear and relief | `await scanned(T, load, id, options)` | With local files | Three maps, about 12 MiB at 1K |
+
+Run `npx @meimu/mutracer-node init shot`, enter the new directory and run
+`npm install`. Keep `materials/` beside `materials.mjs`. To compare samples run
 
 ```sh
-npx --no-install mutracer-node still swatches.mjs --set collection=forest --spp 16 -o forest.png
+npx --no-install mutracer-node still swatches.mjs --set collection=textured-forest --spp 16 -o forest.png
 ```
 
-Replace `forest` with a collection below. The tables list IDs left to right,
-top row first. The default `overview` shows brushed, ceramic, cotton, plastic,
-glass and bottle above the six `studio` surfaces.
+The collection prefix names the function. Pass the exact ID in its row,
+for example `finish(T,'carpaint')` or `await surface(T,load,'car-paint')`.
+The tables list spheres left to right, top row first. The default `overview`
+shows brushed, ceramic, cotton, plastic, glass and bottle above anodized-aluminum,
+car-paint, denim, leather, marble and varnished-wood.
 
 ## Poly Haven PBR materials
 
@@ -65,14 +73,17 @@ a procedural material.
 
 ### Reproduce the woodland shot
 
+This optional macro study needs ten local files. The commands below copy
+[woodland.mjs](../assets/studio/woodland.mjs) beside `scene.mjs` once.
 Prepare Diffuse, nor_gl and Rough for `rock_boulder_dry` (1.8 m),
 `mossy_rock` (3 m) and `bark_brown_01` (1 m). The widths are approximate.
-The [woodland shot](../assets/studio/woodland.mjs) also requires Displacement
-for `rock_boulder_dry` to shape the foreground stone. It uses finer grain
-than real scale for the miniature scene. After preparing the files, run
+Add Displacement for `rock_boulder_dry` to shape the foreground stone.
+The shot uses finer grain for miniature scale. Run these commands from
+the project directory after preparing the maps.
 
 ```sh
-npx --no-install mutracer-node still swatches.mjs --set collection=scans --spp 16 -o scans.png
+node -e "const fs=require('node:fs'); fs.copyFileSync('node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/studio/woodland.mjs','woodland.mjs',fs.constants.COPYFILE_EXCL)"
+npx --no-install mutracer-node still swatches.mjs --set collection=scanned --spp 16 -o scans.png
 npx --no-install mutracer-node still woodland.mjs --spp 32 -o stream.png
 ```
 
@@ -85,10 +96,10 @@ wrap a trunk, bend a leaf, map a stone cap and place gravel under water.
 
 | Collection | IDs | Placement |
 | --- | --- | --- |
-| forest | bark, birch, leaf, autumn-leaf, moss, grass | Align trunks along V. Give each leaf a full UV island with the stem at (0.5, 0) and tip at (0.5, 1). |
-| terrain | soil, mud, gravel, granite, sandstone, slate | Use mud for damp patches and soil for dry paths. Keep sandstone and slate layers horizontal. |
-| elements | sand, snow, ice, ripples, dry-clay, basalt | Put a visible bed under a closed water volume. The ripple pattern is static. |
-| everyday | oak, walnut, linen, kraft, paper, plaster | Run wood grain along V. Try linen on upholstery and kraft on uncoated boxes. |
+| textured-forest | bark, birch, leaf, autumn-leaf, moss, grass | Align trunks along V. Give each leaf a full UV island with the stem at (0.5, 0) and tip at (0.5, 1). |
+| textured-terrain | soil, mud, gravel, granite, sandstone, slate | Use mud for damp patches and soil for dry paths. Keep sandstone and slate layers horizontal. |
+| textured-elements | sand, snow, ice, ripples, dry-clay, basalt | Put a visible bed under a closed water volume. The ripple pattern is static. |
+| textured-everyday | oak, walnut, linen, kraft, paper, plaster | Run wood grain along V. Try linen on upholstery and kraft on uncoated boxes. |
 
 ```js
 import {textured} from './materials.mjs';
@@ -113,33 +124,32 @@ do not supply `load`. Share the result across instances with the same finish.
 
 | Collection | IDs | Use |
 | --- | --- | --- |
-| studio | anodized-aluminum, car-paint, denim, leather, marble, varnished-wood | Product close-ups, furniture and vehicles |
-| home | cork, rattan, terrazzo, zellige-tile, exposed-concrete, crackle-glaze | Interiors, kitchens and architecture |
-| fabric | knit-wool, silk-satin, herringbone-tweed, tartan-velvet, suede, woven-leather | Clothing, seating and accessories |
-| trim | quilted-leather, saddle-leather, crocodile, carbon-fiber, perforated-metal, damascus-steel | Luggage, tools, cars and speakers |
-| street | wet-asphalt, lichen, rain-glass, chipped-paint, weathered-steel, patina-bronze | Roads, ruins and aged props |
-| metal | aircraft-aluminum, riveted-steel, galvanized-steel, hammered-copper, heat-tinted-titanium, holo-glitter | Machinery, cookware and specialty coatings |
-| craft | abalone, agate, kintsugi, guilloche-enamel, stained-glass, candle-wax | Jewelry, ceramics and decorative glass |
-| tech | circuit-board, hex-plating, dragon-scales | Electronics, armor and fantasy props |
+| surface-home | varnished-wood, cork, rattan, marble, terrazzo, zellige-tile, exposed-concrete, crackle-glaze | Furniture, kitchens and architecture |
+| surface-fabric | denim, knit-wool, silk-satin, herringbone-tweed, tartan-velvet | Clothing and upholstery |
+| surface-leather | leather, suede, woven-leather, quilted-leather, saddle-leather, crocodile | Grips, seats and luggage |
+| surface-metal | anodized-aluminum, aircraft-aluminum, riveted-steel, galvanized-steel, hammered-copper, heat-tinted-titanium, perforated-metal, damascus-steel | Machinery, tools and cookware |
+| surface-weathered | wet-asphalt, lichen, rain-glass, chipped-paint, weathered-steel, patina-bronze | Streets and aged props |
+| surface-craft | abalone, agate, kintsugi, guilloche-enamel, stained-glass, candle-wax | Jewelry, ceramics and decorative glass |
+| surface-decorative | car-paint, holo-glitter, dragon-scales | Specialty finishes and fantasy props |
+| surface-tech | carbon-fiber, circuit-board, hex-plating | Electronics and composite panels |
 
 ## Parameter presets
 
 Use `finish(THREE, id)` for quick variations without texture generation.
-Select `--set collection=finishes` for all four rows.
+Use `--set collection=finish-glass` to judge refraction against a checkerboard.
 
-| Row | IDs |
+| Collection | IDs |
 | --- | --- |
-| Basic | white, plastic, clay, rubber, ceramic, carpaint, pearl, glow |
-| Metal | metal, chrome, gold, copper, brass, iron, brushed, anodized |
-| Glass | glass, frosted, bottle, acrylic, diamond, water, honey, soap |
-| Soft | skin, wax, jade, marble, milk, velvet, cotton, leather |
+| finish-basic | white, plastic, clay, rubber, ceramic, carpaint, pearl, glow |
+| finish-metal | metal, chrome, gold, copper, brass, iron, brushed, anodized |
+| finish-glass | glass, frosted, bottle, acrylic, diamond, water, honey, soap |
+| finish-soft | skin, wax, jade, marble, milk, velvet, cotton, leather |
 
-Keep authored GLB groups, maps and UVs where possible. Use MeshStandardMaterial
-for a simple metal or dielectric and MeshPhysicalMaterial for clearcoat or
-transmission. Use `finish` for editable Physical materials with OpenPBR extras
-such as fuzz, film or anisotropy. Edit `m.color`, `m.roughness` and
-`m.clearcoat` directly, and `m.userData.mutracerOpenPBR.fuzzWeight` for nap.
-Preset colors are linear RGB. Clone shared materials before local edits.
+Keep authored GLB groups, maps and UVs. Clone shared materials before
+local edits. Edit Three.js properties such as `color`, `opacity`, `sheen`
+and `iridescence` directly. Preset colors are linear RGB. The `brushed`
+finish uses OpenPBR anisotropy. For a Three.js `anisotropyMap`, start with
+`metal` or delete `m.userData.mutracerOpenPBR.specularAnisotropy` first.
 
 ## Apply finishes to a GLB
 

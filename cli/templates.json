@@ -1,8 +1,8 @@
 {
-  "product": {"scene": "radio.mjs"},
   "studio": {"studio": true},
+  "product": {"scene": "radio.mjs"},
   "animation": {"scene": "assembly.mjs"},
-  "sculta": {"model": "camera.sculta"},
+  "sculta": {"studio": true, "model": "camera.sculta"},
   "rapier": {"simulation": "rigid", "dependencies": {"@dimforge/rapier3d-compat": "0.21.0"}},
   "cloth": {"simulation": "cloth"},
   "liquid": {"simulation": "water"}

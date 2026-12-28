@@ -1,9 +1,9 @@
-import {studio} from './studio.js';
+import {demoStage} from './demo-stage.js';
 
 export const output = {size: [1280, 720], fps: 24, duration: 1, spp: 32};
 
 export async function setup({THREE, load}) {
-  const {scene, camera} = studio(THREE);
+  const {scene, camera} = demoStage(THREE);
   const {scene: model} = await load.gltf('../../examples/assets/chess.glb');
   const bounds = new THREE.Box3().setFromObject(model);
   const center = bounds.getCenter(new THREE.Vector3());

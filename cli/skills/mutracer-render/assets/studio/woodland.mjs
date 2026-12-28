@@ -1,4 +1,5 @@
-import {finish, scanned, textured} from './materials.mjs';
+// Optional macro study. Prepare the ten local maps in "guide materials" before rendering.
+import {finish, scanned, scanTexture, textured} from './materials.mjs';
 
 export const output = {size:[1200,800],display:{toneMapping:'agx'}};
 
@@ -118,7 +119,7 @@ export async function setup({THREE:T,rng,size,load}) {
   put(new T.BoxGeometry(2,.04,2),sand,0,-.05,0);
   put(new T.BoxGeometry(2,.065,2),pool,0,0,0);
   const rock=stoneGeometry(T);
-  const height=await load.texture(new URL('./materials/scans/rock_boulder_dry_disp.jpg',import.meta.url));
+  const height=await scanTexture(load,'rock_boulder_dry_disp.jpg');
   function stone(m,x,y,z,w,h,d) {
     const mesh=put(rock,m,x,y,z);
     mesh.scale.set(w,h,d);

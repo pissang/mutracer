@@ -48,28 +48,30 @@ Use Three.js 0.185.x for scripts. For TypeScript add `@types/three@0.185`.
 ## Create an editable project
 
 ```sh
-npx @meimu/mutracer-node init my-scene --template product
+npx @meimu/mutracer-node init my-scene
 cd my-scene
 npm install
 npm run still
 npm run draft
 ```
 
-Use a new directory. Choose `product` (default radio) or `animation`
-(exploded assembly) to edit `scene.mjs` and `studio.js`.
-Choose `studio` for an editable [camera shot](skills/mutracer-render/assets/studio/scene.mjs).
-Run `npx --no-install mutracer-node still swatches.mjs --spp 16 -o samples.png`
-to compare [finishes](skills/mutracer-render/references/materials.md).
-Add `--set collection=forest` for procedural leaves, moss and grass.
-For `--set collection=scans` or [woodland.mjs](skills/mutracer-render/assets/studio/woodland.mjs),
-[prepare the local Poly Haven maps](skills/mutracer-render/references/materials.md#poly-haven-pbr-materials) first.
-Edit `scene.mjs` to change the [lights](skills/mutracer-render/references/lighting.md)
-or [camera move and focus](skills/mutracer-render/references/motion.md).
-For the other templates edit `render.mjs` and the model or simulation.
-Only `sculta` needs the Sculta executable on PATH. Its scripts export
-`camera.sculta` before rendering. Only `rapier` installs a physics engine
-for the domino chain. Use `cloth` for a pinned sheet without collision
-and `liquid` for surface ripples without pouring or splashes.
+Use a new directory. The default `studio` shot renders a camera offline.
+Edit [subject.mjs](skills/mutracer-render/assets/studio/subject.mjs) for geometry
+and finishes. In [scene.mjs](skills/mutracer-render/assets/studio/scene.mjs),
+set `model` to your own GLB or change the [lighting](skills/mutracer-render/references/lighting.md)
+and [camera path](skills/mutracer-render/references/motion.md).
+
+Compare [materials](skills/mutracer-render/references/materials.md) with
+`npx --no-install mutracer-node still swatches.mjs --spp 16 -o samples.png`.
+Add `--set collection=textured-forest` for bark, leaves and moss.
+The optional [woodland study](skills/mutracer-render/references/materials.md#reproduce-the-woodland-shot)
+requires ten local maps.
+
+Use `--template sculta` to model the subject in CAD and keep the studio shot.
+For the radio demo source choose `product`, or choose `animation` for an
+exploded assembly. For simulations, edit `render.mjs`. Only `rapier` installs
+a physics engine for the domino chain. Use `cloth` for a pinned sheet without
+collision and `liquid` for surface ripples without pouring or splashes.
 
 For live Three.js objects, use `validateVideo`, `renderVideo` or `renderImage`
 from ESM or CommonJS. See the [animation guide](../docs/animation.md) for
@@ -94,27 +96,26 @@ animations, frame interiors or choose your own lighting.
 ## Model with Sculta and render in Node
 
 Install the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
-on PATH. From a project with the Node packages installed, run the commands
-below to make an editable camera model, a still and a four-second camera move.
-You can run the example without installing an agent skill.
+on PATH. The still and draft scripts export `camera.sculta` to `model.glb`
+before rendering the same three-second shot as `studio`.
 
 ```sh
-node -e "require('node:fs').cpSync('node_modules/@meimu/mutracer-node/skills/mutracer-render/assets', 'studio', {recursive:true,force:false,errorOnExist:true})"
-cd studio
-sculta eval --strict --scene --out model.glb camera.sculta
-node render.mjs still.png 32
-node render.mjs draft.mp4 draft
+npx @meimu/mutracer-node init camera --template sculta
+cd camera
+npm install
+npm run still
+npm run draft
 ```
 
-Rebuild the GLB after geometry edits. Reuse it for lighting, material and
-camera changes. For a different subject or a higher-quality export, follow the
-[modeling and rendering guide](skills/mutracer-render/SKILL.md).
+After geometry changes run `npm run model`. To reuse the current GLB while
+adjusting finishes, lights or framing, run
+`npx --no-install mutracer-node still scene.mjs -o preview.png`.
 
 ## Simulate motion
 
-Copy the [assets folder](skills/mutracer-render/assets) as above. No Skill
-installation is required. For Rapier shots only, run the following from the
-copy. The domino example needs no model.
+Copy the [assets folder](skills/mutracer-render/assets) into a writable project
+with the Node packages installed. For Rapier shots only, run the following
+from the copy. The domino example needs no model.
 
 ```sh
 npm install --save-exact @dimforge/rapier3d-compat@0.21.0

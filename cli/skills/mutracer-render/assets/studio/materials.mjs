@@ -8,21 +8,34 @@ export const finishes = presets.map(({id, category, label}) => ({id, category, l
 export function finish(T, id) {
   const preset = presets.find(row => row.id === id);
   if (!preset) throw Error('Unknown finish ' + id);
-  const v = structuredClone(preset.values);
+  const {
+    baseColor, baseMetalness, specularRoughness, specularIor, opacity,
+    specularWeight, specularColor, specularAnisotropy, transmissionWeight,
+    transmissionColor, transmissionDepth, transmissionDispersionScale,
+    emissionColor, emissionLuminance, coatWeight, coatRoughness,
+    fuzzWeight, fuzzColor, fuzzRoughness, thinFilmWeight, thinFilmThickness, thinFilmIor,
+    ...extras
+  } = structuredClone(preset.values);
   const rgb = array => new T.Color().fromArray(array);
   const m = new T.MeshPhysicalMaterial({
-    name:id, color:rgb(v.baseColor), metalness:v.baseMetalness,
-    roughness:v.specularRoughness, ior:v.specularIor,
-    transmission:v.transmissionWeight, attenuationColor:rgb(v.transmissionColor),
-    attenuationDistance:v.transmissionDepth || Infinity,
-    emissive:rgb(v.emissionColor ?? [0,0,0]), emissiveIntensity:v.emissionLuminance,
-    clearcoat:v.coatWeight, clearcoatRoughness:v.coatRoughness,
+    name:id, color:rgb(baseColor), metalness:baseMetalness, opacity,
+    roughness:specularRoughness, ior:specularIor,
+    specularIntensity:specularWeight, specularColor:rgb(specularColor),
+    transmission:transmissionWeight, attenuationColor:rgb(transmissionColor),
+    attenuationDistance:transmissionDepth || Infinity, dispersion:transmissionDispersionScale,
+    emissive:rgb(emissionColor ?? [0,0,0]), emissiveIntensity:emissionLuminance,
+    clearcoat:coatWeight, clearcoatRoughness:coatRoughness,
+    sheen:fuzzWeight, sheenColor:rgb(fuzzColor ?? [1,1,1]), sheenRoughness:fuzzRoughness ?? 1,
+    iridescence:thinFilmWeight,
   });
-  // Three owns the base channels. Keep only the additional OpenPBR inputs here.
-  for (const key of ['baseColor','baseMetalness','specularRoughness','specularIor',
-    'transmissionWeight','transmissionColor','transmissionDepth','emissionColor',
-    'emissionLuminance','coatWeight','coatRoughness']) delete v[key];
-  m.userData.mutracerOpenPBR = v;
+  if (thinFilmWeight) {
+    m.iridescenceIOR = thinFilmIor;
+    m.iridescenceThicknessRange = [0,thinFilmThickness*1000]; // µm to nm
+  }
+  // An authored OpenPBR brush uses a different lobe from Three's glTF anisotropy.
+  // Even a zero override would discard a subsequently assigned anisotropyMap.
+  if (specularAnisotropy) extras.specularAnisotropy = specularAnisotropy;
+  m.userData.mutracerOpenPBR = extras;
   return m;
 }
 
@@ -36,15 +49,22 @@ export async function surface(T, load, id) {
 // Poly Haven CC0, https://polyhaven.com/a/<id>. Nominal tile widths in metres.
 export const scans = {rock_boulder_dry:1.8,mossy_rock:3,bark_brown_01:1};
 
+export async function scanTexture(load, filename) {
+  if (!/^[a-zA-Z0-9_-]+\.jpg$/.test(filename)) throw Error('Invalid scan filename');
+  const url = new URL('./materials/scans/'+filename,import.meta.url);
+  try {
+    return await load.texture(url);
+  } catch (error) {
+    throw Error('Could not load '+url.href+'. Prepare local PBR maps first (guide materials).',{cause:error});
+  }
+}
+
 export async function scanned(T,load,id,{repeat=[1,1],strength=1}={}) {
   if (typeof id!=='string' || !/^[a-zA-Z0-9_-]+$/.test(id)) throw Error('Invalid scan ID');
   if (!Array.isArray(repeat) || repeat.length!==2 || !repeat.every(x=>Number.isFinite(x) && x>0) ||
       !Number.isFinite(strength) || strength<0) throw Error('Invalid scan settings');
   async function read(suffix) {
-    const url=new URL('./materials/scans/'+id+suffix+'.jpg',import.meta.url);
-    const texture=await load.texture(url).catch(error=>{
-      throw Error('Could not load '+url.href+'. Prepare local PBR maps first (guide materials).',{cause:error});
-    });
+    const texture=await scanTexture(load,id+suffix+'.jpg');
     texture.colorSpace=suffix ? T.NoColorSpace : T.SRGBColorSpace;
     texture.flipY=true;
     texture.wrapS=texture.wrapT=T.RepeatWrapping;

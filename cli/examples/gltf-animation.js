@@ -1,9 +1,9 @@
-import {studio} from './studio.js';
+import {demoStage} from './demo-stage.js';
 
 export const output = {size:[1280,720],fps:24,duration:1,spp:32};
 
 export async function setup({THREE, load}) {
-  const {scene,camera} = studio(THREE);
+  const {scene,camera} = demoStage(THREE);
   const gltf = await load.gltf('./animated-triangle.gltf');
   gltf.scene.position.y = 0.75;
   scene.add(gltf.scene);

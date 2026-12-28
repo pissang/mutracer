@@ -9,6 +9,7 @@ const pkg = createRequire(import.meta.url)('../package.json');
 const root = new URL('../',import.meta.url);
 const skill = 'skills/mutracer-render/';
 const references = ['simulation','materials','lighting','motion'];
+const defaultTemplate = 'studio';
 const templates = createRequire(import.meta.url)('../templates.json');
 export const demo = fileURLToPath(new URL('examples/' + templates.product.scene,root));
 
@@ -17,7 +18,7 @@ export const help = `Usage: mutracer-node COMMAND [options]
   guide [skill|${references.join('|')}]  Read offline
   demo -o demo.png
   demo --preset draft -o demo.mp4
-  init my-scene [--template ${Object.keys(templates).join('|')}]
+  init my-scene [--template ${Object.keys(templates).join('|')}] (default ${defaultTemplate})
   still model.glb -o image.png
   render model.glb --motion turntable --duration 5 --preset balanced -o video.mp4
   validate|still|preview|render|capture SHOT.mjs [-o FILE] [--set NAME=VALUE]
@@ -34,7 +35,7 @@ export async function guide(topic) {
   process.stdout.write(await readFile(new URL(path,root)));
 }
 
-export async function init(folder,template = 'product') {
+export async function init(folder,template = defaultTemplate) {
   if (!folder || !Object.hasOwn(templates,template)) throw Error('Use init DIRECTORY --template ' + Object.keys(templates).join('|'));
   const destination = resolve(folder);
   const {studio,model:sculta,simulation:mode,scene,dependencies:extra} = templates[template];
@@ -45,20 +46,28 @@ export async function init(folder,template = 'product') {
   if (studio) {
     const prefix = skill + 'assets/studio/';
     for (const path of pkg.files) {
-      if (path.startsWith(prefix)) files.set(path.slice(prefix.length),path);
+      if (!path.startsWith(prefix) || path === prefix+'woodland.mjs') continue;
+      files.set(path.slice(prefix.length),path);
     }
-  } else if (mode || sculta) {
-    const render = 'node render.mjs' + (mode ? ' --simulation ' + mode : '');
-    if (sculta) scripts.model = `sculta eval --strict --scene --out model.glb ${sculta}`;
-    const build = sculta ? 'npm run model && ' : '';
-    scripts.still = build + render + ' still.png 32';
-    scripts.draft = build + render + ' draft.mp4 draft';
-    for (const name of ['render.mjs', ...(mode ? ['physics.mjs','simulation.mjs'] : [sculta])]) {
+    if (sculta) {
+      files.set(sculta,skill + 'assets/' + sculta);
+      files.set('subject.mjs',skill + 'assets/sculta.mjs');
+      scripts.model = `sculta eval --strict --scene --out model.glb ${sculta}`;
+      scripts.still = 'npm run model && ' + scripts.still;
+      scripts.draft = 'npm run model && ' + scripts.draft;
+    }
+  } else if (mode) {
+    const render = 'node render.mjs --simulation ' + mode;
+    scripts.still = render + ' still.png 32';
+    scripts.draft = render + ' draft.mp4 draft';
+    const helpers = ['render.mjs','physics.mjs','simulation.mjs'];
+    if (mode === 'rigid') helpers.push('drop.mjs','sculta.mjs');
+    for (const name of helpers) {
       files.set(name,skill + 'assets/' + name);
     }
   } else {
     files.set('scene.mjs','examples/' + scene);
-    files.set('studio.js','examples/studio.js');
+    files.set('demo-stage.js','examples/demo-stage.js');
   }
   try {
     await mkdir(destination);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -56,9 +56,9 @@ test('doctor distinguishes inaccessible temporary storage from a GPU failure', {
 test('init isolates optional dependencies and refuses existing projects', async t => {
   const root = await mkdtemp(join(tmpdir(),'mutracer-init-'));
   t.after(() => rm(root,{recursive:true,force:true}));
-  for (const name of ['product','studio','animation','sculta','rapier','cloth','liquid']) {
+  for (const name of ['default','product','studio','animation','sculta','rapier','cloth','liquid']) {
     const dir = join(root,name);
-    const {stdout} = await cli('init',dir,...(name === 'product' ? [] : ['--template',name]));
+    const {stdout} = await cli('init',dir,...(name === 'default' ? [] : ['--template',name]));
     assert.match(stdout,/npm run draft/);
     const {scripts,dependencies} = JSON.parse(await readFile(join(dir,'package.json')));
     assert.ok(scripts.still && scripts.draft);
@@ -66,6 +66,22 @@ test('init isolates optional dependencies and refuses existing projects', async 
     assert.equal(!!dependencies['@dimforge/rapier3d-compat'],name === 'rapier');
     const scene = scripts.still.includes('scene.mjs') ? 'scene.mjs' : 'render.mjs';
     assert.ok((await readFile(join(dir,scene))).length);
+  }
+  const studio = join(root,'studio');
+  const assets = file('../skills/mutracer-render/assets/studio/');
+  const {files} = JSON.parse(await readFile(file('../package.json')));
+  const prefix = 'skills/mutracer-render/assets/studio/materials/';
+  const expected = files.filter(path=>path.startsWith(prefix)).map(path=>path.slice(prefix.length));
+  assert.deepEqual((await readdir(join(studio,'materials'))).sort(),expected.sort());
+  for (const name of expected) {
+    assert.deepEqual(await readFile(join(studio,'materials',name)),await readFile(join(assets,'materials',name)));
+  }
+  for (const name of ['default','studio','sculta']) {
+    const dir = join(root,name);
+    assert.deepEqual(await readFile(join(dir,'scene.mjs')),await readFile(join(assets,'scene.mjs')));
+    assert.ok(!(await readdir(dir)).includes('woodland.mjs'));
+    const subject = name === 'sculta' ? '../sculta.mjs' : 'subject.mjs';
+    assert.deepEqual(await readFile(join(dir,'subject.mjs')),await readFile(join(assets,subject)));
   }
   const scene = join(root,'product','scene.mjs');
   await writeFile(scene,'edited');

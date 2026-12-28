@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {basename} from 'node:path';
 import {readFile, readdir} from 'node:fs/promises';
 import * as T from 'three';
+import {createSubject} from '../skills/mutracer-render/assets/studio/subject.mjs';
+import {setup as woodland} from '../skills/mutracer-render/assets/studio/woodland.mjs';
 import * as swatches from '../skills/mutracer-render/assets/studio/swatches.mjs';
 import {finish, finishes, scanned, scans, surface, surfaces, textured, tiles} from '../skills/mutracer-render/assets/studio/materials.mjs';
 import {lightRig} from '../skills/mutracer-render/assets/studio/lights.mjs';
@@ -14,6 +17,10 @@ test('studio ships all helpers and only the supported MaterialX catalog', async 
   assert.ok(!entries.some(path=>/\.(jpg|jpeg|png|exr)$/i.test(path)));
   const helpers = entries.filter(path=>/\.(mjs|json)$/.test(path))
     .map(path=>folder+path.replaceAll('\\','/'));
+  const viewerOnly = entries.filter(path=>path.endsWith('.mtlx'))
+    .map(path=>basename(path,'.mtlx')).filter(id=>!surfaces.includes(id));
+  assert.deepEqual(viewerOnly.sort(),['brick-wall','cobblestone','cooling-lava','embers','hex-panel',
+    'hot-steel','led-matrix','mossy-stone','nebula','neon-truchet']);
   const catalog = surfaces.map(id=>folder+'materials/'+id+'.mtlx');
   assert.deepEqual(files.filter(f=>f.startsWith(folder)).sort(),[...helpers,...catalog].sort());
 });
@@ -23,8 +30,8 @@ test('finish instances are independent and graph import errors propagate', async
   assert.equal(finish(T,'bottle').attenuationDistance,.5);
   assert.equal(finish(T,'brushed').userData.mutracerOpenPBR.specularAnisotropy,.8);
   const a = finish(T,'cotton');
-  a.userData.mutracerOpenPBR.fuzzColor[0] = 0;
-  assert.equal(finish(T,'cotton').userData.mutracerOpenPBR.fuzzColor[0],1);
+  a.sheenColor.r = 0;
+  assert.equal(finish(T,'cotton').sheenColor.r,1);
   for (const id of surfaces) {
     const m = await surface(T,{materialX: url => readFile(url)},id);
     assert.ok(m.userData.mutracerMaterialX.length);
@@ -89,18 +96,58 @@ test('swatch selection loads only visible graphs and supports replay', async () 
   const loaded=[];
   const shot=swatches.setup({THREE:T,size:[900,600],load:{materialX:async url=>loaded.push(url)}});
   const select=collection=>swatches.frame({...shot,state:{collection:swatches.controls.collection.options.indexOf(collection)}});
-  await select('forest');
+  await select('textured-forest');
   assert.equal(loaded.length,0);
-  await select('home');
-  await select('home');
-  assert.equal(loaded.length,6);
+  await select('surface-fabric');
+  await select('surface-fabric');
+  assert.equal(loaded.length,5);
+  const positions = [];
+  shot.scene.traverseVisible(o=>{if(o.geometry?.type==='SphereGeometry') positions.push(o.position);});
+  assert.equal(positions.length,5);
+  assert.equal(positions[3].x,-positions[4].x);
+  assert.equal(positions[3].y,positions[4].y);
   await select('overview');
-  assert.equal(loaded.length,12);
+  assert.equal(loaded.length,11);
   const names=[];
   shot.scene.traverseVisible(o=>{if(o.isMesh) names.push(o.material.name);});
   assert.ok(names.includes('varnished-wood'));
   assert.ok(names.includes('brushed'));
   assert.ok(!names.includes('bark'));
+});
+
+test('finish pages show every preset once with a visible rim light and refraction reference', async () => {
+  const shot = swatches.setup({THREE:T,size:[640,360]});
+  const seen = [];
+  for (const [collection,name] of swatches.controls.collection.options.entries()) {
+    if (!name.startsWith('finish-')) continue;
+    await swatches.frame({...shot,state:{collection}});
+    const panels = [];
+    let wall;
+    shot.scene.traverseVisible(o=>{
+      if (o.isRectAreaLight) panels.push(o);
+      if (o.geometry?.type==='PlaneGeometry') wall=o;
+      if (o.geometry?.type==='SphereGeometry') seen.push(o.material.name);
+    });
+    if (name==='finish-glass') assert.ok(wall.material.map);
+    const rim = panels.find(o=>o.position.z<0);
+    assert.ok(wall.position.z < rim.position.z);
+  }
+  assert.deepEqual(seen,finishes.map(m=>m.id));
+});
+
+test('camera ribs share geometry', async () => {
+  const subject = await createSubject(T,{materialX:readFile});
+  const ribs = subject.children.filter(o=>o.name==='Knurl');
+  assert.equal(ribs.length,96);
+  assert.equal(new Set(ribs.map(o=>o.geometry)).size,1);
+});
+
+test('woodland describes a missing height map', async () => {
+  const load = {async texture(url) {
+    if (url.pathname.endsWith('_disp.jpg')) throw Error('missing');
+    return new T.DataTexture();
+  }};
+  await assert.rejects(woodland({THREE:T,size:[640,360],load}),/rock_boulder_dry_disp.jpg.*guide materials/);
 });
 
 function fixture(aspect) {
@@ -125,12 +172,12 @@ test('camera replay, axial rack focus and framing at both aspects', () => {
       const snapshot = () => [...camera.matrixWorld.elements,camera.userData.mutracerLens.focusDistance];
       pose(1.25);
       const original = snapshot();
-      for (const t of [3,1.5,0]) {
+      for (const t of [3,1.5,.75,0]) {
         pose(t);
-        if (move === 'rack') {
-          const distance = camera.position.z - subject.position.z + .1*(1-2*t/3);
-          assert.ok(Math.abs(distance-camera.userData.mutracerLens.focusDistance)<1e-9);
-        }
+        const progress = T.MathUtils.smoothstep(t,0,3);
+        const mark = focus.getWorldPosition(new T.Vector3()).lerp(endFocus.getWorldPosition(new T.Vector3()),progress);
+        const depth = -camera.worldToLocal(mark).z;
+        assert.ok(Math.abs(depth-camera.userData.mutracerLens.focusDistance)<1e-9,move);
         if (move === 'macro') continue;
         for (const mesh of subject.children) {
           const vertices = mesh.geometry.attributes.position;
@@ -186,4 +233,22 @@ test('seeking across a cut restores each focal length and follows parent transfo
   assert.equal(camera.userData.mutracerLens.focusDistance,'Dial');
   assert.ok(Math.abs(camera.position.x-x-2)<1e-9);
   assert.ok(first.equals(camera.projectionMatrix));
+});
+
+test('wide macro stays outside the subject and rise never crosses a pole', () => {
+  const {subject,camera} = fixture(1.5);
+  const [focus,endFocus] = subject.children;
+  for (const options of [{fStop:-1},{move:'rack'},{focus,endFocus},{focus:'Dial',endFocus,fStop:4}]) {
+    assert.throws(()=>cameraMove(T,camera,subject,options));
+  }
+  const sphere = new T.Box3().setFromObject(subject).getBoundingSphere(new T.Sphere());
+  cameraMove(T,camera,subject,{move:'macro',focal:8})(1.5);
+  assert.ok(camera.position.distanceTo(sphere.center)>sphere.radius+camera.near);
+  for (const elevation of [-1.5,1.5]) {
+    const pose = cameraMove(T,camera,subject,{move:'rise',elevation,yaw:0});
+    for (const t of [0,1.5,3]) {
+      pose(t);
+      assert.ok(camera.position.z>sphere.center.z);
+    }
+  }
 });

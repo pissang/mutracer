@@ -1,9 +1,9 @@
-import {studio} from './studio.js';
+import {demoStage} from './demo-stage.js';
 
 export const output = {duration:2, fps:24, size:[640,360], temporal:{cuts:[24]}, seedValue:0};
 
 export function setup({THREE}) {
-  const {scene,camera} = studio(THREE);
+  const {scene,camera} = demoStage(THREE);
   const casework = new THREE.Group();
   casework.name = 'Case';
   for (const [i,radius] of [0.86,0.79,0.71,0.79,0.86].entries()) {

@@ -1,3 +1,4 @@
+// First-frame examples. Move, reshape or replace the panels to match the scene.
 // Right, height, toward camera, width, height, radiance, sRGB tint.
 // Distances and panel dimensions are multiples of the subject's largest span.
 const rigs = {
