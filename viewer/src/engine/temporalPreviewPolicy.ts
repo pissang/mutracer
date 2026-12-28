@@ -152,12 +152,12 @@ export class TemporalPreviewResolution {
   }
 
   /** A final sample gives an initial estimate of tracing cost, before temporal timing is available. */
-  estimate(fullScaleSampleMs: number | undefined) {
+  estimate(fullScaleSampleMs: number | undefined, {minScale = .35, maxScale = .6} = {}) {
     if (this.measured || this.estimated || !fullScaleSampleMs || !(fullScaleSampleMs > 0) || !this.viewport) return;
     const traceBudget = this.budget.target * .5;
     const fullScaleMs = fullScaleSampleMs * FRAME_COST_PER_SAMPLE;
-    this.current = this.candidates.find(pair => pair.scale >= .35 && pair.scale <= .6 && fullScaleMs * pixels(pair.input) / pixels(this.viewport!) <= traceBudget) ??
-      this.candidates.find(pair => pair.scale <= .35) ?? this.current;
+    this.current = this.candidates.find(pair => pair.scale >= minScale && pair.scale <= maxScale && fullScaleMs * pixels(pair.input) / pixels(this.viewport!) <= traceBudget) ??
+      this.candidates.find(pair => pair.scale <= minScale) ?? this.current;
     this.estimated = true;
   }
 
@@ -176,6 +176,16 @@ export class TemporalPreviewResolution {
     // a gap do not represent the cost of a preview frame.
     if (moving !== this.moving) this.lastMeasured = undefined;
     this.moving = moving;
+  }
+
+  // Presentation-only feedback already excludes the wait for the first
+  // frame. After warmup, allow an early downshift only if every interval
+  // misses budget. Keep the normal windows for trials and quality changes.
+  recordPresentation(intervalMs: number) {
+    this.record(intervalMs);
+    if (!this.current || this.trial || this.anchor || this.windows.length ||
+        this.samples.length !== DECISION_WINDOWS || !this.samples.every(s => s.frame > this.budget.over)) return;
+    this.adjust(this.current, settledMeasurement(this.samples));
   }
 
   record(frameMs: number, gpu?: GpuFrameTiming, intervalMs?: number) {

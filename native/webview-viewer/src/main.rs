@@ -1,4 +1,6 @@
 //! Shared WebEngine + React UI; only Engine/Render/Display execution crosses IPC.
+#[cfg(target_os = "macos")]
+mod activity;
 mod assets;
 mod binary;
 mod catalog;
@@ -102,6 +104,8 @@ pub(crate) struct Host {
     pub(crate) last_publish: Instant,
     pub(crate) publish_first_sample: bool,
     pub(crate) timing: timing::Timing,
+    pub(crate) awaiting_camera: Option<Instant>,
+    pub(crate) polling_sample: bool,
     pub(crate) last_loop_frame: Instant,
     pub(crate) profile: bool,
     pub(crate) commit_started: Option<Instant>,
@@ -445,6 +449,8 @@ impl Host {
             last_publish: Instant::now(),
             publish_first_sample: false,
             timing: Default::default(),
+            awaiting_camera: None,
+            polling_sample: false,
             last_loop_frame: Instant::now(),
             profile: std::env::var("MUTRACER_NATIVE_PROFILE").as_deref() == Ok("1"),
             commit_started: None,
@@ -480,6 +486,8 @@ impl Host {
 }
 
 struct App {
+    #[cfg(target_os = "macos")]
+    activity: Option<activity::RenderActivity>,
     host: Option<Host>,
     proxy: EventLoopProxy<Message>,
     model: Option<PathBuf>,
@@ -590,8 +598,8 @@ impl ApplicationHandler<Message> for App {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event {
-            if let Some(host) = self.host.as_ref().filter(|host| host.pointer_captured) {
-                let _ = host.event("navigationInput", json!({"dx": dx, "dy": dy}));
+            if let Some(host) = self.host.as_mut().filter(|host| host.pointer_captured) {
+                let _ = host.navigation_delta(dx, dy);
             }
         }
     }
@@ -627,10 +635,25 @@ impl ApplicationHandler<Message> for App {
             gtk::main_iteration_do(false);
         }
         if let Some(host) = &self.host {
-            if host.needs_tick() {
-                e.set_control_flow(ControlFlow::WaitUntil(
-                    Instant::now() + Duration::from_millis(1),
-                ));
+            let ticking = host.needs_tick();
+            #[cfg(target_os = "macos")]
+            activity::RenderActivity::sync(
+                &mut self.activity,
+                ticking
+                    && !host.paused
+                    && host.render_loop.as_ref().is_some_and(|l| {
+                        !matches!(
+                            l.status(),
+                            api::RenderLoopStatus::Idle
+                                | api::RenderLoopStatus::Finished
+                                | api::RenderLoopStatus::Error
+                        )
+                    }),
+                host.awaiting_camera.is_some()
+                    || host.render_loop.as_ref().is_some_and(|l| l.changing()),
+            );
+            if ticking {
+                e.set_control_flow(ControlFlow::WaitUntil(Instant::now() + host.tick_delay()));
             } else {
                 e.set_control_flow(ControlFlow::Wait);
             }
@@ -647,7 +670,7 @@ impl ApplicationHandler<Message> for App {
             if host.evidence.is_some() {
                 if host.started.elapsed() > Duration::from_secs(120) {
                     e.exit();
-                } else if !host.needs_tick() {
+                } else if !ticking {
                     e.set_control_flow(ControlFlow::WaitUntil(
                         Instant::now() + Duration::from_millis(16),
                     ));
@@ -656,7 +679,7 @@ impl ApplicationHandler<Message> for App {
             // GTK still needs polling when the renderer is idle. Do not replace
             // the 1 ms refill wakeup while rendering.
             #[cfg(target_os = "linux")]
-            if !host.needs_tick() {
+            if !ticking {
                 e.set_control_flow(ControlFlow::WaitUntil(
                     Instant::now() + Duration::from_millis(16),
                 ));
@@ -703,6 +726,8 @@ fn main() -> Result<()> {
     gtk::init()?;
     let event_loop = EventLoop::<Message>::with_user_event().build()?;
     let mut app = App {
+        #[cfg(target_os = "macos")]
+        activity: None,
         host: None,
         proxy: event_loop.create_proxy(),
         model,
