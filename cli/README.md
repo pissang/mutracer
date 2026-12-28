@@ -4,16 +4,64 @@ Render Three.js scenes to PNG or MP4 on a local GPU. Use Node 22+ on
 macOS 14+ (Apple silicon), Linux x64 (glibc and Vulkan) or Windows x64.
 Linux MP4 export needs ffmpeg on PATH. Allow space for all temporary PNG frames.
 
-Install the published package with optional dependencies enabled. npm selects
-the native executable for the OS and architecture of your Node process.
-Use Three.js 0.185.x. For TypeScript add `@types/three@0.185`.
+## First render
+
+With the package available from your npm registry, run either demo in an
+empty writable directory. The radio scene needs no script, model or Skill.
 
 ```sh
-npm install @meimu/mutracer-node
-npx --no-install mutracer-node validate node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft
-npx --no-install mutracer-node still node_modules/@meimu/mutracer-node/examples/assembly.mjs --t 0 -o still.png
-npx --no-install mutracer-node render node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft -o draft.mp4
+npx @meimu/mutracer-node demo -o demo.png
+npx @meimu/mutracer-node demo --preset draft -o demo.mp4
 ```
+
+The demo uses 960 × 540, 32 samples per pixel for PNG or two seconds at
+24 fps for MP4. Start with Draft for motion review. Try Balanced for a
+cleaner video at higher cost. Use a fresh output path after changing settings.
+For scripts, run `validate` with the same preset before a long render.
+Read JSON lines from stdout and diagnostics from stderr. Check the final
+`summary.ok` and decode the MP4 to verify the frame count.
+
+## Check the environment
+
+```sh
+npx @meimu/mutracer-node doctor --json
+npx @meimu/mutracer-node guide
+```
+
+Omit `--json` for a readable report. Doctor renders a small PNG and encodes
+one MP4 frame in temporary storage. It reports free space in the current
+directory. Check the destination separately if you write to another disk.
+An unknown GPU memory budget can occur on unified memory systems.
+Check the actual render's `traversal` event for hardware ray tracing.
+
+Read `checks` and `exitCode` in the JSON object. Warnings and unknowns alone
+return 0. Exit 2 means invalid input or unsupported Node, 3 means a dependency,
+asset or output failure, 4 means a budget limit and 5 means GPU or worker
+failure. Keep npm optional dependencies enabled. For local builds, install
+the matching wrapper and platform tarballs together or set `MUTRACER_BIN`
+to a compatible executable.
+
+Once installed, use `npx --no-install mutracer-node guide`, `guide skill`
+or `guide simulation` for offline instructions without a GPU.
+Use Three.js 0.185.x for scripts. For TypeScript add `@types/three@0.185`.
+
+## Create an editable project
+
+```sh
+npx @meimu/mutracer-node init my-scene --template product
+cd my-scene
+npm install
+npm run still
+npm run draft
+```
+
+Use a new directory. Choose `product` (default radio) or `animation`
+(exploded assembly) to edit `scene.mjs` and `studio.js`.
+For the other templates edit `render.mjs` and the model or simulation.
+Only `sculta` needs the Sculta executable on PATH. Its scripts export
+`camera.sculta` before rendering. Only `rapier` installs a physics engine
+for the domino chain. Use `cloth` for a pinned sheet without collision
+and `liquid` for surface ripples without pouring or splashes.
 
 For live Three.js objects, use `validateVideo`, `renderVideo` or `renderImage`
 from ESM or CommonJS. See the [animation guide](../docs/animation.md) for
@@ -21,12 +69,19 @@ a complete example, presets, progress and cancellation.
 
 ## Render a GLB in Node
 
-Use the [MuTracer Render skill](skills/mutracer-render/SKILL.md) with an
-existing Three.js scene or a GLB from your modeling tool. To try the
-[example renderer](skills/mutracer-render/assets/render.mjs), copy it beside
-an untextured `model.glb` and run `node render.mjs still.png 32` or
-`node render.mjs draft.mp4 draft`. For textured models, use a shot module
-with `load.gltf`.
+```sh
+npx @meimu/mutracer-node still model.glb -o image.png
+npx @meimu/mutracer-node render model.glb --motion turntable --duration 5 --preset balanced -o video.mp4
+```
+
+Use a local GLB or glTF for a single product. The CLI fits the whole model
+above a floor with studio lights and automatic exposure. It preserves the
+hierarchy and materials and orbits the camera once in five seconds by
+default. Model video defaults to Draft at 1280 × 720 and 24 fps.
+Use `--size 720x1280` for portrait or `--spp 8` for a quick still.
+Keep external buffers and textures beside the model at their relative paths.
+Draco and Basis/KTX2 are unsupported. Use a shot module to play embedded
+animations, frame interiors or choose your own lighting.
 
 ## Model with Sculta and render in Node
 
@@ -70,6 +125,14 @@ preview runs without Rapier. NeDO and the gas preview require Chrome with WebGPU
 
 ## Shot modules
 
+After `npm install @meimu/mutracer-node`, try the bundled example.
+
+```sh
+npx --no-install mutracer-node validate node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft
+npx --no-install mutracer-node still node_modules/@meimu/mutracer-node/examples/assembly.mjs --t 0 -o still.png
+npx --no-install mutracer-node render node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft -o draft.mp4
+```
+
 Run only trusted modules. They execute with your Node permissions.
 To edit the assembly example, copy the entire `examples` directory so
 relative imports still work. Use `--preset balanced` and a fresh output
@@ -78,10 +141,10 @@ path for a higher-quality export.
 Events and run reports are JSON lines on stdout, as for the
 [native CLI](../native/cli/guide.md).
 
-A shot module exports `output`, `setup({THREE, load, mutracer, rng})`
+A shot module exports `output`, `setup({THREE, load, mutracer, rng, size})`
 returning a Three.js `{scene, camera}`, and `frame({t, frame, scene, camera, state})`.
-Set `output.duration` in seconds to render video; without it the shot is a
-still at `t = 0`. The CLI validates optional
+Use `size` for the requested `[width, height]` in pixels.
+Set `output.duration` in seconds to render video. Omit it for a still at `t = 0`. The CLI validates optional
 [`controls`](../docs/sketches.md#options) and passes their defaults in
 `state` on every frame. Override them with `--set NAME=VALUE`, repeated as
 needed. Use `true` or `false` for a toggle, a number for a slider, `#rrggbb`

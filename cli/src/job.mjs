@@ -173,6 +173,12 @@ async function captureShot(worker, shot, replayShot, opts, values, directory, de
   },null,2) + '\n');
 }
 
+/**
+ * @param {{command:string, file?:string, url?:string|URL, values:Record<string,any>,
+ *   module:{output:object, controls?:import('../../src/util/sketchControls.ts').Controls}, signal?:AbortSignal, quiet?:boolean, strict?:boolean,
+ *   report:{emit:Function, warn?:Function, frames?:Function, scan?:Function},
+ *   onFrame?:(frame:{frame:number,t:number,bytes:Buffer})=>unknown}} job
+ */
 export async function runJob({command, file, url, values, module, report, signal, onFrame, quiet = false, strict = false}) {
   const check = () => signal?.throwIfAborted();
   const emit = record => {

@@ -43,7 +43,7 @@ export async function prepare(module, url, worker, settings, defaults) {
   }
   const dependencies = new Map();
   const shared = await libraries(module.requires, dependencies);
-  const setup = await module.setup({...shared, THREE, load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
+  const setup = await module.setup({...shared, THREE, size:[...settings.size], load:loaders(worker,url,dependencies), mutracer, rng:rng(settings.seedValue)});
   const {scene,camera} = setup ?? {};
   const threeScene = scene?.isScene;
   const threeCamera = camera?.isPerspectiveCamera || camera?.isOrthographicCamera;

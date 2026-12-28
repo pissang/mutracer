@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Render scene modules written with Three.js or MuTracer objects through MuTracer's native video CLI",
+  "description": "Render GLB models and Three.js or MuTracer scenes to PNG and MP4 on a local GPU",
   "engines": {
     "node": ">=22"
   },
@@ -15,6 +15,7 @@
     "dist/main.mjs",
     "dist/worker.mjs",
     "examples",
+    "templates.json",
     "llms.txt",
     "skills/mutracer-render/SKILL.md",
     "skills/mutracer-render/agents/openai.yaml",

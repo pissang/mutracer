@@ -309,6 +309,10 @@ export class Worker {
   }
 }
 
+/**
+ * @param {string[]} args
+ * @param {{signal?:AbortSignal, quiet?:boolean, expectedFrames?:number}} [options]
+ */
 export async function nativeCommand(args, {signal,quiet = false,expectedFrames} = {}) {
   signal?.throwIfAborted();
   const child = spawnNative(args, ['ignore', quiet ? 'pipe' : 'inherit', quiet ? 'pipe' : 'inherit']);

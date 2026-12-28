@@ -1,3 +1,6 @@
+import {doctor} from './doctor.mjs';
+import {demo, guide, help, init} from './start.mjs';
+import {modelShot} from './model.mjs';
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
@@ -5,15 +8,16 @@ import {Report} from './report.mjs';
 import {NativeError} from './worker.mjs';
 import {runJob} from './job.mjs';
 
-const report = new Report(record => process.stdout.write(JSON.stringify(record) + '\n'));
-
-report.warn = warning => console.error(`Warning ${warning.pointer}: ${warning.message} ${warning.hint}`.trim());
-report.scan = (first,last) => { process.env.MUTRACER_TEMPORAL_SCAN_FRAMES = `${first}-${last}`; };
+const report = Object.assign(new Report(record => process.stdout.write(JSON.stringify(record) + '\n')), {
+  warn: warning => console.error(`Warning ${warning.pointer}: ${warning.message} ${warning.hint}`.trim()),
+  scan(first,last) { process.env.MUTRACER_TEMPORAL_SCAN_FRAMES = `${first}-${last}`; },
+});
 
 function args() {
   const {values, positionals} = parseArgs({
     allowPositionals: true,
     options: {
+      json: {type:'boolean'}, template: {type:'string'}, motion: {type:'string'}, duration: {type:'string'},
       preset: {type:'string'}, output: {type: 'string', short: 'o'}, help: {type: 'boolean', short: 'h'},
       size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, 'warmup-frames': {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
       t: {type: 'string'}, set: {type: 'string', multiple: true}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
@@ -33,9 +37,21 @@ function args() {
     },
   });
   if (values.help) return {};
-  const [command, file] = positionals;
-  if (positionals.length !== 2 || !['validate','still','preview','render','capture'].includes(command)) {
-    throw new Error('Usage: mutracer-node validate|still|preview|render|capture SHOT.mjs [-o FILE]');
+  let [command, file] = positionals;
+  if (['doctor','guide','init'].includes(command)) {
+    const allowed = {doctor:'json',init:'template'}[command];
+    if (positionals.length > (command === 'doctor' ? 1 : 2) ||
+        Object.keys(values).some(key => key !== allowed)) throw Error(help);
+    return {command,file,values};
+  }
+  if (values.json || values.template !== undefined) throw Error(help);
+  if (command === 'demo') {
+    if (file !== undefined || !/\.(png|mp4)$/i.test(values.output)) throw Error('Use demo -o demo.png or demo --preset draft -o demo.mp4.');
+    file = demo;
+    command = /\.mp4$/i.test(values.output) ? 'render' : 'still';
+    if (command === 'render') values.preset ??= 'draft';
+  } else if (positionals.length !== 2 || !['validate','still','preview','render','capture'].includes(command)) {
+    throw Error(help);
   }
   if (command !== 'validate' && !values.output) throw new Error('Specify -o FILE.');
   return {command, file: resolve(file), values};
@@ -43,20 +59,21 @@ function args() {
 
 async function main() {
   const {command,file,values} = args();
-  if (!command) {
-    console.log('Usage: mutracer-node validate|still|preview|render|capture SHOT.mjs [-o FILE] [--preset NAME] [--size WxH] [--spp N] [--frames N|A-B] [--set NAME=VALUE]\n' +
-      'Use --preset draft|fast|balanced|high|final with validate or render.\n' +
-      'Frame indices are zero-based. Ranges are inclusive. By default, use the whole shot.\n' +
-      'render and preview accept --png-compression fast|balanced|high|none.\n' +
-      'capture --region x,y,width,height selects a top-left rectangle within --size.');
-    return;
-  }
+  if (!command) return console.log(help);
+  if (command === 'doctor') return doctor(values.json);
+  if (command === 'guide') return guide(file);
+  if (command === 'init') return init(file,values.template);
   const url = pathToFileURL(file);
   if (['still','preview','render'].includes(command)) report.start(command,file,resolve(values.output));
   // Keep authored diagnostics away from the CLI's JSON lines.
   console.log = console.error.bind(console);
   console.info = console.log;
-  const module = await import(url.href);
+  const model = /\.gl(?:b|tf)$/i.test(file);
+  if (!model && (values.motion !== undefined || values.duration !== undefined)) {
+    throw Error('Use --motion and --duration with a GLB or glTF model.');
+  }
+  if (model && ['render','validate'].includes(command)) values.preset ??= 'draft';
+  const module = model ? modelShot(url,values) : await import(url.href);
   if (values['artifact-scan']) {
     process.env.MUTRACER_TEMPORAL_SCAN = resolve(values.output);
   }
