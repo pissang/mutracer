@@ -11,7 +11,7 @@ const skill = 'skills/mutracer-render/';
 const references = ['simulation','materials','lighting','motion'];
 const defaultTemplate = 'studio';
 const templates = createRequire(import.meta.url)('../templates.json');
-export const demo = fileURLToPath(new URL('examples/' + templates.product.scene,root));
+export const demo = fileURLToPath(new URL('examples/radio.mjs',root));
 
 export const help = `Usage: mutracer-node COMMAND [options]
   doctor [--json]                  Check native GPU, memory, weights, MP4 and disk
@@ -38,36 +38,15 @@ export async function guide(topic) {
 export async function init(folder,template = defaultTemplate) {
   if (!folder || !Object.hasOwn(templates,template)) throw Error('Use init DIRECTORY --template ' + Object.keys(templates).join('|'));
   const destination = resolve(folder);
-  const {shot,assets = [],model:sculta,simulation:mode,scene,dependencies:extra} = templates[template];
-  const dependencies = {[pkg.name]:pkg.version, three:pkg.peerDependencies.three,...extra};
+  const {shot,assets = []} = templates[template];
+  const dependencies = {[pkg.name]:pkg.version, three:pkg.peerDependencies.three};
   const scripts = {still:'mutracer-node still scene.mjs -o still.png',
     draft:'mutracer-node render scene.mjs --preset draft -o draft.mp4'};
-  const files = new Map();
-  if (shot) {
-    const prefix = skill + 'assets/studio/';
-    files.set('scene.mjs',prefix + shot);
-    for (const name of ['materials.mjs', ...assets]) files.set(name,prefix + name);
-    for (const path of pkg.files) {
-      if (path.startsWith(prefix + 'materials/')) files.set(path.slice(prefix.length),path);
-    }
-    if (sculta) {
-      files.set(sculta,skill + 'assets/' + sculta);
-      scripts.model = `sculta eval --strict --scene --out model.glb ${sculta}`;
-      scripts.still = 'npm run model && ' + scripts.still;
-      scripts.draft = 'npm run model && ' + scripts.draft;
-    }
-  } else if (mode) {
-    const render = 'node render.mjs --simulation ' + mode;
-    scripts.still = render + ' still.png 32';
-    scripts.draft = render + ' draft.mp4 draft';
-    const helpers = ['render.mjs','physics.mjs','simulation.mjs'];
-    if (mode === 'rigid') helpers.push('drop.mjs','sculta.mjs');
-    for (const name of helpers) {
-      files.set(name,skill + 'assets/' + name);
-    }
-  } else {
-    files.set('scene.mjs','examples/' + scene);
-    files.set('demo-stage.js','examples/demo-stage.js');
+  const prefix = skill + 'assets/studio/';
+  const files = new Map([['scene.mjs',prefix + shot]]);
+  for (const name of ['materials.mjs', ...assets]) files.set(name,prefix + name);
+  for (const path of pkg.files) {
+    if (path.startsWith(prefix + 'materials/')) files.set(path.slice(prefix.length),path);
   }
   try {
     await mkdir(destination);
@@ -81,7 +60,6 @@ export async function init(folder,template = defaultTemplate) {
   } catch (error) {
     throw new NativeError(`${error.message}. Choose a new directory under a writable parent.`,3);
   }
-  if (sculta) console.log('Install the Sculta CLI on PATH before rendering.');
   const quoted = process.platform === 'win32' ? JSON.stringify(destination) : "'" + destination.replaceAll("'", "'\\''") + "'";
   console.log(`cd ${quoted}\nnpm install\nnpm run still\nnpm run draft`);
 }

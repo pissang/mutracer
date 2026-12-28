@@ -61,9 +61,13 @@ change [lighting](skills/mutracer-render/references/lighting.md) or motion.
 
 | Template | Starting shot | Replace the subject |
 | --- | --- | --- |
-| [studio](skills/mutracer-render/assets/studio/scene.mjs) (default) | A pocket camera in a [three-second orbit shot](skills/mutracer-render/references/motion.md) | Replace `model.glb` with a standalone product. The floor sits at its lowest point. |
+| [studio](skills/mutracer-render/assets/studio/scene.mjs) (default) | Orbit a Three.js lens, then separate and reassemble its seven parts | Set `model` to `'./model.glb'` to orbit your own product without moving its parts. |
 | [interior](skills/mutracer-render/assets/studio/interior.mjs) | Moving window shadows and glass caustics | Set objects on the tabletop at Y = 0.8 m. |
-| [outdoor](skills/mutracer-render/assets/studio/outdoor.mjs) | A leaf drifting through dappled sunlight | Replace the contents of `Subject` at the waterline, Y = 0. |
+| [outdoor](skills/mutracer-render/assets/studio/outdoor.mjs) | Golden-hour shadows sweep across stone steps and a reflecting pool | Place the new object at Y = 0.30 m and name it `Subject` for focus. |
+
+Preview the [exploded view](skills/mutracer-render/references/motion.md) with
+`npx --no-install mutracer-node still scene.mjs --t 2 -o parts.png`.
+For an uninterrupted orbit use `npm run draft -- --set explode=false`.
 
 In `interior`, Draft can lose small caustic highlights. Check them in a
 still or render with `--preset balanced`. Compare [materials](skills/mutracer-render/references/materials.md)
@@ -71,11 +75,8 @@ with `npx --no-install mutracer-node still materials/swatches.mjs --spp 16 -o sa
 The optional [woodland macro study](skills/mutracer-render/references/materials.md#reproduce-the-woodland-shot)
 requires ten local maps.
 
-Use `--template sculta` to model the subject in CAD and keep the studio shot.
-For the radio demo source choose `product`, or choose `animation` for an
-exploded assembly. For simulations, edit `render.mjs`. Only `rapier` installs
-a physics engine for the domino chain. Use `cloth` for a pinned sheet without
-collision and `liquid` for surface ripples without pouring or splashes.
+For optional examples, run `npx --no-install mutracer-node guide skill` for
+Sculta or `npx --no-install mutracer-node guide simulation` for physics.
 
 For live Three.js objects, use `validateVideo`, `renderVideo` or `renderImage`
 from ESM or CommonJS. See the [animation guide](../docs/animation.md) for
@@ -99,21 +100,12 @@ animations, frame interiors or choose your own lighting.
 
 ## Model with Sculta and render in Node
 
-Install the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
-on PATH. The still and draft scripts export `camera.sculta` to `model.glb`
-before rendering the same three-second shot as `studio`.
-
-```sh
-npx @meimu/mutracer-node init camera --template sculta
-cd camera
-npm install
-npm run still
-npm run draft
-```
-
-After geometry changes run `npm run model`. To reuse the current GLB while
-adjusting finishes, lights or framing, run
-`npx --no-install mutracer-node still scene.mjs -o preview.png`.
+In a studio project, copy [camera.sculta](skills/mutracer-render/assets/camera.sculta)
+beside `scene.mjs`. Install the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
+on PATH. After each modeling change, export the assembly with
+`sculta eval --strict --scene --out model.glb camera.sculta`.
+Once the export succeeds, set `model` to `'./model.glb'` in `scene.mjs` and run
+`npm run still`. Reuse the GLB while adjusting lights or framing.
 
 ## Simulate motion
 

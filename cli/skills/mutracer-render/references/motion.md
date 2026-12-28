@@ -1,6 +1,16 @@
 # Camera moves and focus
 
-Use [scene.mjs](../assets/studio/scene.mjs) for the setup and frame exports.
+The camera orbits the [studio lens](../assets/studio/scene.mjs) for one
+second, then cuts to a side view. The parts slide apart along Z, reach full separation
+at 2 s and close by the last frame. Use `--set explode=false` for a continuous
+orbit. A replacement GLB always stays intact.
+
+In [interior](../assets/studio/interior.mjs), window shadows move across
+the table. In [outdoor](../assets/studio/outdoor.mjs), the camera pushes in as the
+sun drops. Keep the name `Subject` on the sculpture or update `focusDistance`.
+
+## Change the studio move
+
 Pass a root-level perspective camera with aspect `size[0]/size[1]` and a
 subject with finite bounds. Pose the subject from absolute seconds before
 calling `pose(t)`. Keep the floor and lights outside those bounds.
@@ -9,8 +19,8 @@ calling `pose(t)`. Keep the floor and lights outside those bounds.
 import {cameraMove} from './motion.mjs';
 const pose = cameraMove(T, camera, subject, {
   move:'push', duration:3, fStop:3.2,
-  focus:subject.getObjectByName('glass_front'),
-  endFocus:subject.getObjectByName('orange_button'),
+  focus:subject.getObjectByName('Optic'),
+  endFocus:subject.getObjectByName('Bayonet'),
 });
 pose(0);
 ```
@@ -63,8 +73,8 @@ and last poses after changing the subject or aspect ratio.
 The helper writes `camera.userData.mutracerLens`. Start in metres.
 Use a nonnegative fStop. The default 0 disables blur. Try 5.6 for a small
 product and increase it if the label softens. Focus defaults to the subject center along the
-view axis. Pass a mesh or a unique visible name like `focus:'glass_front'` for
+view axis. Pass a mesh or a unique visible name like `focus:'Optic'` for
 tracking. Inspect names after loading a GLB. Spaces and punctuation may
 change during import. Check both focus marks at full size.
-For a hard cut at 1.5 seconds select the next pose from t
-and set `output.temporal = {cuts:[{time:1.5}]}` to reset temporal history.
+For a hard cut, switch poses at the same time as the entry in
+`output.temporal.cuts` so the denoiser resets on the first frame of the new shot.

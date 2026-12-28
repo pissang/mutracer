@@ -49,18 +49,15 @@ scene.background = new T.Color(0x87949c);
 
 ## Outdoor
 
-Use a local equirectangular HDR for sky fill and reflections. A low sun
-reveals relief in rock and bark. Skip the extra sun if the HDR already
-casts a distinct shadow. Without an HDR, try a cool AmbientLight for fill.
+The [outdoor template](../assets/studio/outdoor.mjs) uses a blue sky with
+a warm horizon for fill and reflections. Adjust the low sun in `frame` to
+move the slat shadows and the glint on the pool. Keep the sky fixed when
+comparing sun angles.
 
-```js
-scene.environment = await load.hdr('./sky.hdr');
-scene.environmentIntensity = .45;
-scene.background = scene.environment;
-const sun = new T.DirectionalLight(0xffebca, 3);
-sun.position.set(-5, 2, -3);
-scene.add(sun, sun.target);
-```
+To use a local equirectangular HDR, replace the sky assignment in `setup` with
+`scene.environment = scene.background = await load.hdr('./sky.hdr')`.
+Remove the directional light and its animation if the HDR already casts
+a distinct shadow.
 
 For a controlled close-up, the [woodland study](materials.md#reproduce-the-woodland-shot)
 uses a gap in the canopy and small panels to highlight a leaf above water.

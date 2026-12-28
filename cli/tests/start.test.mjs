@@ -53,43 +53,42 @@ test('doctor distinguishes inaccessible temporary storage from a GPU failure', {
   });
 });
 
-test('init isolates optional dependencies and refuses existing projects', async t => {
+test('init offers three offline shots, defaults to studio and refuses existing projects', async t => {
   const root = await mkdtemp(join(tmpdir(),'mutracer-init-'));
   t.after(() => rm(root,{recursive:true,force:true}));
-  for (const name of ['default','product','studio','interior','outdoor','animation','sculta','rapier','cloth','liquid']) {
+  assert.match((await cli('--help')).stdout,/--template studio\|interior\|outdoor\] \(default studio\)/);
+  for (const name of ['product','animation','sculta','rapier','cloth','liquid','constructor']) {
     const dir = join(root,name);
-    const {stdout} = await cli('init',dir,...(name === 'default' ? [] : ['--template',name]));
-    assert.match(stdout,/npm run draft/);
-    const {scripts,dependencies} = JSON.parse(await readFile(join(dir,'package.json')));
-    assert.ok(scripts.still && scripts.draft);
-    assert.equal(!!scripts.model,name === 'sculta');
-    assert.equal(!!dependencies['@dimforge/rapier3d-compat'],name === 'rapier');
-    const scene = scripts.still.includes('scene.mjs') ? 'scene.mjs' : 'render.mjs';
-    assert.ok((await readFile(join(dir,scene))).length);
+    await assert.rejects(cli('init',dir,'--template',name),{code:2});
+    await assert.rejects(readdir(dir),{code:'ENOENT'});
   }
   const assets = file('../skills/mutracer-render/assets/studio/');
   const {files} = JSON.parse(await readFile(file('../package.json')));
   const prefix = 'skills/mutracer-render/assets/studio/materials/';
   const expected = files.filter(path=>path.startsWith(prefix)).map(path=>path.slice(prefix.length)).sort();
   assert.equal(expected.filter(name=>name.endsWith('.mtlx')).length,45);
-  for (const name of ['default','studio','sculta','interior','outdoor']) {
+  for (const name of ['default','studio','interior','outdoor']) {
     const dir = join(root,name);
-    const camera = ['default','studio','sculta'].includes(name);
+    const {stdout} = await cli('init',dir,...(name === 'default' ? [] : ['--template',name]));
+    assert.match(stdout,/npm run draft/);
+    const {scripts,dependencies} = JSON.parse(await readFile(join(dir,'package.json')));
+    assert.deepEqual(Object.keys(scripts).sort(),['draft','still']);
+    assert.deepEqual(Object.keys(dependencies).sort(),['@meimu/mutracer-node','three']);
+    const studio = name === 'default' || name === 'studio';
     const entries = ['scene.mjs','materials','materials.mjs','package.json'];
-    if (camera) entries.push('motion.mjs',name === 'sculta' ? 'camera.sculta' : 'model.glb');
+    if (studio) entries.push('motion.mjs');
     assert.deepEqual((await readdir(dir)).sort(),entries.sort());
     assert.deepEqual((await readdir(join(dir,'materials'))).sort(),expected);
-    const source = camera ? 'scene.mjs' : name+'.mjs';
+    const source = studio ? 'scene.mjs' : name+'.mjs';
     assert.deepEqual(await readFile(join(dir,'scene.mjs')),await readFile(join(assets,source)));
   }
   for (const name of expected) {
     assert.deepEqual(await readFile(join(root,'studio','materials',name)),await readFile(join(assets,'materials',name)));
   }
-  const scene = join(root,'product','scene.mjs');
+  const scene = join(root,'studio','scene.mjs');
   await writeFile(scene,'edited');
-  await assert.rejects(cli('init',join(root,'product')),{code:3});
+  await assert.rejects(cli('init',join(root,'studio')),{code:3});
   assert.equal(await readFile(scene,'utf8'),'edited');
-  await assert.rejects(cli('init',join(root,'invalid'),'--template','constructor'),{code:2});
 });
 
 test('turntable fits translated, scaled hierarchies throughout the orbit', async () => {

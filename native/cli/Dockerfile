@@ -29,11 +29,9 @@ RUN if [ -z "$MUTRACER_CLI_REVISION" ]; then \
  && cp /build/target/release/mutracer /out/ \
  && cp -r cli/dist cli/src cli/examples cli/package.json cli/templates.json cli/README.md cli/skills /out/js/ \
  && cp -r native/cli/examples /out/examples \
- && mkdir -p /out/examples/assets /out/js/examples/assets \
+ && mkdir -p /out/examples/assets \
  && cp examples/assets/chess.glb /out/examples/assets/ \
- && cp examples/assets/chess.glb /out/js/examples/assets/ \
- && sed -i 's#\.\./\.\./\.\./examples/assets/#./assets/#' /out/examples/turntable.json \
- && sed -i 's#\.\./\.\./examples/assets/#./assets/#' /out/js/examples/turntable.js
+ && sed -i 's#\.\./\.\./\.\./examples/assets/#./assets/#' /out/examples/turntable.json
 
 FROM ${NODE_IMAGE}-slim AS base
 # The NVIDIA container runtime mounts the Vulkan driver only with the graphics capability.

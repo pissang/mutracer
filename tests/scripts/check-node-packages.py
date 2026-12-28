@@ -54,7 +54,9 @@ def inspect_package(path):
             for item in SOURCE["files"]:
                 if item != "examples":
                     check(read(item), item)
-            for item in ["animation.md", "skills/mutracer-video/SKILL.md", "examples/assets/chess.glb",
+            check(not any(f.lower().endswith(".glb") for f in archive.getnames()), "Unexpected bundled GLB")
+            check(set(json.loads(read("templates.json"))) == {"studio", "interior", "outdoor"}, "Wrong templates")
+            for item in ["animation.md", "skills/mutracer-video/SKILL.md", "examples/radio.mjs",
                          "LICENSES/Float16-MIT.txt", "LICENSES/OIDNWeb-MIT.txt"]:
                 check(read(item), item)
         else:
@@ -171,10 +173,13 @@ def smoke(work, url, gpu, missing=False):
         run(*cli, "init", shot_name, "--template", shot_name, check=True)
         run(*cli, "validate", f"{shot_name}/scene.mjs", "--preset", "draft", check=True)
     run(*cli, "validate", "studio/materials/swatches.mjs", "--set", "collection=surface-metal", check=True)
-    run(*cli, "init", "sculta", "--template", "sculta", check=True)
-    shutil.copyfile(wrapper / "examples/assets/chess.glb", work / "sculta/model.glb")
-    run(*cli, "validate", "sculta/scene.mjs", "--preset", "draft", check=True)
-    run(*cli, "validate", wrapper / "examples/assets/chess.glb", "--motion", "turntable",
+    for name in ("product", "animation", "sculta", "rapier", "cloth", "liquid"):
+        result = run(*cli, "init", name, "--template", name, capture_output=True)
+        check(result.returncode == 2 and not (work / name).exists(), f"Expected invalid template: {name}")
+    run(*cli, "validate", "studio/scene.mjs", "--set", "explode=false", "--preset", "draft", check=True)
+    run(*cli, "validate", wrapper / "examples/turntable.js", check=True)
+    shutil.copyfile(ROOT / "examples/assets/chess.glb", work / "model.glb")
+    run(*cli, "validate", "model.glb", "--motion", "turntable",
         "--duration", "5", "--preset", "balanced", check=True)
     if gpu:
         report = json.loads(run(*cli, "doctor", "--json", check=True, capture_output=True).stdout)
@@ -190,7 +195,6 @@ def smoke(work, url, gpu, missing=False):
         # Run the skill against an existing GLB, without a modeling tool.
         for file in ("render.mjs", "sculta.mjs"):
             shutil.copyfile(wrapper / "skills/mutracer-render/assets" / file, work / file)
-        shutil.copyfile(wrapper / "examples/assets/chess.glb", work / "model.glb")
         run("node", "render.mjs", "product.png", "1", check=True)
         check((work / "product.png").stat().st_size > 0, "Empty GLB render")
         run(*cli, "still", shot, "--t", "0", "--size", "320x180", "--spp", "1", "-o", "agent.png", check=True)

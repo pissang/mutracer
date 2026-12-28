@@ -3,7 +3,6 @@ import {test} from 'node:test';
 import {basename} from 'node:path';
 import {readFile, readdir} from 'node:fs/promises';
 import * as T from 'three';
-import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
 import * as studio from '../skills/mutracer-render/assets/studio/scene.mjs';
 import * as interior from '../skills/mutracer-render/assets/studio/interior.mjs';
 import * as outdoor from '../skills/mutracer-render/assets/studio/outdoor.mjs';
@@ -17,8 +16,8 @@ test('studio ships all helpers and only the supported MaterialX catalog', async 
   const {files} = JSON.parse(await readFile(new URL('../package.json',import.meta.url)));
   const folder = 'skills/mutracer-render/assets/studio/';
   const entries = await readdir(new URL('../'+folder,import.meta.url),{recursive:true});
-  assert.ok(!entries.some(path=>/\.(jpg|jpeg|png|exr)$/i.test(path)));
-  const helpers = entries.filter(path=>/\.(mjs|json|glb)$/.test(path))
+  assert.ok(!entries.some(path=>/\.(jpg|jpeg|png|exr|glb)$/i.test(path)));
+  const helpers = entries.filter(path=>/\.(mjs|json)$/.test(path))
     .map(path=>folder+path.replaceAll('\\','/'));
   const viewerOnly = entries.filter(path=>path.endsWith('.mtlx'))
     .map(path=>basename(path,'.mtlx')).filter(id=>!surfaces.includes(id));
@@ -138,64 +137,117 @@ test('finish pages show every preset once with a visible rim light and refractio
   assert.deepEqual(seen,finishes.map(m=>m.id));
 });
 
-test('the studio frames the supplied camera and preserves a replacement GLB', async () => {
-  const load = {async gltf(path) {
-    const folder = new URL('../skills/mutracer-render/assets/studio/',import.meta.url);
-    const bytes = await readFile(new URL(path,folder));
-    return new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer,'');
-  }};
-  const shot = await studio.setup({THREE:T,load,size:studio.output.size});
-  assert.equal(shot.scene.getObjectByName('glass_front').material.transmission,1);
-  const model = shot.scene.getObjectByName('teal_body').parent;
-  checkMotion(studio,shot,shot.camera,model);
-
-  const replacement = new T.Group();
-  const material = new T.MeshStandardMaterial();
-  const mesh = new T.Mesh(new T.BoxGeometry(),material);
-  mesh.name = 'glass_pane';
-  replacement.add(mesh,new T.PointLight());
-  replacement.position.set(2,3,4);
-  const {scene} = await studio.setup({THREE:T,size:studio.output.size,load:{gltf:()=>({scene:replacement})}});
-  assert.equal(mesh.material,material);
-  assert.equal(scene.children.filter(node=>node.isLight).length,0);
-  assert.deepEqual(replacement.position.toArray(),[2,3,4]);
-});
-
-function checkMotion(module, shot, moving, subject) {
+function checkMotion(module, shot, subjects, moving, extra = []) {
   const {duration,fps} = module.output;
   const {camera} = shot;
   function sample(t) {
     module.frame({...shot,t});
     camera.updateMatrixWorld();
-    subject.updateWorldMatrix(true,true);
-    subject.traverse(node=>{
-      if (!node.isMesh) return;
-      const positions = node.geometry.attributes.position;
-      const point = new T.Vector3();
-      for (let i=0; i<positions.count; i++) {
-        point.fromBufferAttribute(positions,i).applyMatrix4(node.matrixWorld).project(camera);
-        assert.ok(Math.max(Math.abs(point.x),Math.abs(point.y),Math.abs(point.z))<1,node.name);
-      }
-    });
-    return [...moving.position.toArray(),...moving.quaternion.toArray()];
+    const point = new T.Vector3();
+    for (const subject of subjects) {
+      subject.updateWorldMatrix(true,true);
+      subject.traverse(node=>{
+        if (!node.isMesh) return;
+        const positions = node.geometry.attributes.position;
+        for (let i=0; i<positions.count; i++) {
+          point.fromBufferAttribute(positions,i).applyMatrix4(node.matrixWorld).project(camera);
+          assert.ok(Math.max(Math.abs(point.x),Math.abs(point.y),Math.abs(point.z))<1,
+            (node.name || node.material.name)+' outside frame at '+t);
+        }
+      });
+    }
+    return [camera,...moving].map(node=>[...node.position.toArray(),...node.quaternion.toArray()]);
   }
-  const start = sample(0);
-  const middle = sample(duration/2);
-  const end = sample(duration-1/fps);
-  assert.notDeepEqual(start,middle);
-  assert.notDeepEqual(end,middle);
-  assert.notDeepEqual(start,end);
-  assert.deepEqual(sample(0),start);
+  const times = [0,duration/2,duration-1/fps,...extra];
+  const poses = times.map(sample);
+  for (let i=1;i<3;i++) assert.notDeepEqual(poses[i],poses[i-1]);
+  for (let i=times.length-1;i>=0;i--) assert.deepEqual(sample(times[i]),poses[i]);
+  return poses;
 }
 
-test('window light and drifting subject move on seek and stay in shot', () => {
+test('studio cuts from orbit to a reversible axial explosion and keeps every part in frame', async () => {
+  const {duration,fps,temporal} = studio.output;
+  const [{time:cut}] = temporal.cuts;
+  const open = (duration+cut)/2;
+  for (const size of [studio.output.size,[360,640]]) {
+    const shot = await studio.setup({THREE:T,size});
+    const lens = shot.scene.getObjectByName('Subject');
+    const parts = lens.children;
+    assert.equal(new Set(parts.map(part=>part.name)).size,7);
+    assert.equal(lens.getObjectByName('Optic').material.transmission,1);
+    assert.ok(lens.getObjectByName('Bayonet').material.metalness > .9);
+    const [start,half,end,before,at,peak,closed] = checkMotion(studio,shot,[lens],parts,
+      [cut-1/fps,cut,open,duration]);
+    assert.notDeepEqual(start[0],before[0]);
+    assert.notDeepEqual(before[0],at[0]);
+    assert.ok(start[1][2]>half[1][2] && half[1][2]>peak[1][2]);
+    assert.deepEqual(start.slice(1),at.slice(1));
+    for (let i=1;i<peak.length;i++) {
+      assert.deepEqual(peak[i].slice(0,2),start[i].slice(0,2));
+      assert.deepEqual(end[i],start[i]);
+      assert.deepEqual(closed[i],start[i]);
+      if (i>1) assert.ok(peak[i][2]-peak[i-1][2] > 20);
+    }
+    studio.frame({...shot,t:open,state:{explode:1}});
+    studio.frame({...shot,t:open,state:{explode:0}});
+    assert.deepEqual(parts.map(p=>p.position.z),start.slice(1).map(p=>p[2]));
+  }
+});
+
+test('replacement GLBs keep their lighting, transforms and materials even with matching part names', async () => {
+  const replacement = new T.Group();
+  const material = new T.MeshStandardMaterial();
+  const mesh = new T.Mesh(new T.BoxGeometry(),material);
+  mesh.name = 'Optic';
+  replacement.add(mesh,new T.PointLight());
+  replacement.position.set(2,3,4);
+  const load = {gltf(path) {
+    assert.equal(path,'./custom.glb');
+    return {scene:replacement};
+  }};
+  const shot = await studio.setup({THREE:T,size:studio.output.size,source:'./custom.glb',load});
+  shot.state = {explode:1};
+  checkMotion(studio,shot,[replacement],[mesh],[2]);
+  studio.frame({...shot,t:2});
+  assert.equal(mesh.material,material);
+  assert.equal(shot.scene.children.filter(node=>node.isLight).length,0);
+  assert.deepEqual(replacement.position.toArray(),[2,3,4]);
+  assert.deepEqual(mesh.position.toArray(),[0,0,0]);
+});
+
+test('window sunlight moves across the framed tabletop vessels and replays on seek', () => {
   const room = interior.setup({THREE:T,size:interior.output.size});
-  const flask = room.scene.children.find(mesh=>mesh.material?.transmission === 1);
+  const vessels = room.scene.children.filter(mesh=>mesh.geometry?.type==='LatheGeometry');
+  assert.equal(vessels.length,3);
   assert.ok(interior.output.render.caustics.photonMapping);
-  checkMotion(interior,room,room.scene.getObjectByName('Sun'),flask);
-  const creek = outdoor.setup({THREE:T,size:outdoor.output.size,rng:()=>.45});
-  const subject = creek.scene.getObjectByName('Subject');
-  checkMotion(outdoor,creek,subject,subject);
+  const poses = checkMotion(interior,room,vessels,[room.scene.getObjectByName('Sun')]);
+  assert.ok(poses[0][1][1]>poses[1][1][1] && poses[1][1][1]>poses[2][1][1]);
+});
+
+test('outdoor replays the low sun and push-in under a correctly oriented HDR sky', async () => {
+  const load = {pixels(w,h,rgba,options) {
+    assert.deepEqual([w,h,options.environment],[64,32,true]);
+    assert.ok(rgba instanceof Float32Array);
+    assert.equal(rgba.length,w*h*4);
+    return new T.DataTexture(rgba,w,h,T.RGBAFormat,T.FloatType);
+  }};
+  const yard = await outdoor.setup({THREE:T,size:outdoor.output.size,load,rng:()=>.45});
+  const {scene} = yard;
+  assert.equal(scene.environment,scene.background);
+  assert.equal(scene.environment.flipY,false);
+  const {data} = scene.environment.image;
+  assert.ok(data[0]<.1 && data[16*64*4]>1 && data.at(-2)>data.at(-4));
+  assert.equal(scene.getObjectsByProperty('isAmbientLight',true).length,0);
+  const poses = checkMotion(outdoor,yard,[scene.getObjectByName('Subject')],[scene.getObjectByName('Sun')]);
+  for (const [camera,[x,y,z]] of poses) {
+    const angle = T.MathUtils.radToDeg(Math.atan2(y,Math.hypot(x,z)));
+    assert.ok(angle>=15 && angle<=25);
+    assert.ok(camera[1]>0);
+  }
+  for (const i of [0,1]) {
+    assert.notDeepEqual(poses[0][i],poses[1][i]);
+    assert.notDeepEqual(poses[1][i],poses[2][i]);
+  }
 });
 
 test('woodland describes a missing height map', async () => {

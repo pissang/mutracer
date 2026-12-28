@@ -89,7 +89,6 @@
     "skills/mutracer-render/assets/studio/scene.mjs",
     "skills/mutracer-render/assets/studio/interior.mjs",
     "skills/mutracer-render/assets/studio/outdoor.mjs",
-    "skills/mutracer-render/assets/studio/model.glb",
     "skills/mutracer-render/assets/studio/materials/swatches.mjs",
     "skills/mutracer-render/assets/studio/examples/woodland.mjs",
     "skills/mutracer-render/references/materials.md",

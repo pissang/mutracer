@@ -20,6 +20,11 @@ The tables list spheres left to right, top row first. The default `overview`
 shows brushed, ceramic, cotton, plastic, glass and bottle above anodized-aluminum,
 car-paint, denim, leather, marble and varnished-wood.
 
+For a product, edit the [studio lens](../assets/studio/scene.mjs) finishes.
+Preview the glass, brushed metal and brass separately with `--t 2`.
+The [outdoor courtyard](../assets/studio/outdoor.mjs) pairs sandstone and
+slate with `ripples` over dark gravel. Reduce water `strength` for a clearer reflection.
+
 ## Poly Haven PBR materials
 
 Preserve good authored maps. For a close-up that needs real grain, pores or
@@ -74,7 +79,7 @@ a procedural material.
 ### Reproduce the woodland shot
 
 The optional [woodland study](../assets/studio/examples/woodland.mjs) needs
-ten local maps. For an offline stream, use `--template outdoor`.
+ten local maps.
 Prepare Diffuse, nor_gl and Rough for `rock_boulder_dry` (1.8 m),
 `mossy_rock` (3 m) and `bark_brown_01` (1 m). The widths are approximate.
 Add Displacement for `rock_boulder_dry` to shape the foreground stone.
