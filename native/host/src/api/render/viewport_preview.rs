@@ -40,6 +40,16 @@ pub(super) fn prepare_refinement(state: &mut State, id: u64, preview: bool) -> R
         return Ok(Filter);
     }
     if !preview || !r.can_share_preview() {
+        // Ordinary previews do not call Preview::Capture. Collect speculative
+        // preparation here so take_input can reuse the producer after checking
+        // its shader, without compiling a second copy on the caller's thread.
+        if preview
+            && let Some(temporal) = r.temporal.as_mut()
+            && !context_result(r.denoise.oidn3.as_mut().unwrap().poll(temporal))?
+        {
+            r.status = RenderStatus::Preparing;
+            return Ok(Preparing);
+        }
         if r.viewport_direct {
             cancel_denoise(r);
         }

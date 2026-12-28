@@ -421,7 +421,7 @@ impl Oidn3 {
         self.requested != Some((scene, (context, size, display)))
     }
 
-    fn poll(&mut self, state: &mut State) -> crate::Result<bool> {
+    pub(super) fn poll(&mut self, state: &mut State) -> crate::Result<bool> {
         use std::sync::mpsc::TryRecvError;
         let Some(rx) = &self.pending else {
             return Ok(true);

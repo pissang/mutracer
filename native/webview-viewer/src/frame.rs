@@ -9,7 +9,64 @@ pub(crate) struct Export {
     pub(crate) camera: api::Camera,
 }
 
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const POLL_INTERVAL: Duration = Duration::from_millis(1);
+
+// A slow final sample outlives the refill lease. Repeated ticks in the
+// meantime recompose the same image and queue more work behind that sample.
+fn timer_delay(elapsed: Duration, stationary_final: bool, can_refill: bool) -> Duration {
+    if stationary_final && !can_refill {
+        FRAME_INTERVAL.saturating_sub(elapsed).max(POLL_INTERVAL)
+    } else {
+        POLL_INTERVAL
+    }
+}
+
 impl Host {
+    // Walk/fly motion is integrated by the UI. Stop topping up the old
+    // camera while the first delta makes the round trip. Never extend the
+    // deadline on repeated events if the UI doesn't produce a new pose.
+    pub(crate) fn navigation_delta(&mut self, dx: f64, dy: f64) -> Result<()> {
+        self.event("navigationInput", json!({"dx": dx, "dy": dy}))?;
+        if dx != 0. || dy != 0. {
+            self.orbit.navigation_motion();
+            if self.stationary_final() {
+                self.awaiting_camera.get_or_insert_with(Instant::now);
+            }
+        }
+        Ok(())
+    }
+
+    fn waiting_for_camera(&mut self) -> bool {
+        if let Some(since) = self.awaiting_camera {
+            if self.stationary_final() && since.elapsed() < FRAME_INTERVAL * 2 {
+                return true;
+            }
+            self.awaiting_camera = None;
+        }
+        false
+    }
+
+    fn stationary_final(&self) -> bool {
+        !self.dirty
+            && !self.paused
+            && self.export.is_none()
+            && self
+                .render_loop
+                .as_ref()
+                .is_some_and(|l| l.status() == api::RenderLoopStatus::Converging)
+    }
+
+    pub(crate) fn tick_delay(&self) -> Duration {
+        timer_delay(
+            self.last_loop_frame.elapsed(),
+            self.stationary_final(),
+            self.render_loop
+                .as_ref()
+                .is_some_and(|l| l.needs_refill() || self.polling_sample),
+        )
+    }
+
     pub(crate) fn profile_samples(&mut self) {
         if !self.profile {
             return;
@@ -66,6 +123,17 @@ impl Host {
     }
 
     pub(crate) fn refill(&mut self) -> Result<bool> {
+        if self.waiting_for_camera() {
+            return Ok(true);
+        }
+        if self.stationary_final() && self.last_loop_frame.elapsed() < FRAME_INTERVAL {
+            let render = self.render_loop.as_ref().unwrap().final_render();
+            if mutracer_native::scene_api::viewer_support::service_flight(render)? {
+                self.polling_sample = true;
+                return Ok(true);
+            }
+        }
+        self.polling_sample = false;
         // Stationary final batches do not need a FIFO surface acquisition. Input
         // and commits mark the host dirty or revoke the RenderLoop refill lease.
         if self.render_failure.is_none()
@@ -73,7 +141,7 @@ impl Host {
             && self.temporal.is_none()
             && self.export.is_none()
             && !self.dirty
-            && self.last_loop_frame.elapsed() < Duration::from_millis(16)
+            && self.last_loop_frame.elapsed() < FRAME_INTERVAL
             && self
                 .render_loop
                 .as_ref()
@@ -97,9 +165,10 @@ impl Host {
     }
 
     pub(crate) fn frame(&mut self) -> Result<()> {
-        if self.temporal.is_some() || self.render_failure.is_some() {
+        if self.temporal.is_some() || self.render_failure.is_some() || self.waiting_for_camera() {
             return Ok(());
         }
+        self.polling_sample = false;
         self.last_loop_frame = Instant::now();
         let mut presented = false;
         if let Some(job) = self.export.as_ref().filter(|job| !job.completed) {
@@ -240,6 +309,7 @@ impl Host {
                 json!({
                     "phase": if self.paused { "paused" } else { &self.phase },
                     "targets": states,
+                    "previewRevision": self.timing.preview_revision,
                     "viewportSize": self.engine.display().size(),
                     "diagnostics": {
                         "backend": "webgpu",
@@ -257,6 +327,11 @@ impl Host {
             }
         }
         self.dirty = false;
+        if self.stationary_final() {
+            let render = self.render_loop.as_ref().unwrap().final_render();
+            self.polling_sample =
+                mutracer_native::scene_api::viewer_support::service_flight(render)?;
+        }
         self.write_evidence()?;
         Ok(())
     }
@@ -362,5 +437,19 @@ impl Host {
                     .render_loop
                     .as_ref()
                     .is_some_and(api::RenderLoop::needs_tick)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_stationary_frames_without_refill_wait_for_the_frame_boundary() {
+        let elapsed = Duration::from_millis(3);
+        assert_eq!(timer_delay(elapsed, true, false) + elapsed, FRAME_INTERVAL);
+        assert_eq!(timer_delay(elapsed, true, true), POLL_INTERVAL);
+        assert_eq!(timer_delay(elapsed, false, false), POLL_INTERVAL);
+        assert_eq!(timer_delay(FRAME_INTERVAL, true, false), POLL_INTERVAL);
     }
 }

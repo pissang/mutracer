@@ -1,5 +1,5 @@
 import { MAX_TEMPORAL_UPSCALE } from '../../../src/temporal/interactiveResolution';
-import { TemporalPreviewResolution } from './temporalPreviewPolicy';
+import { PREVIEW_FRAME_BUDGET_RANGE, PREVIEW_MIN_SCALE, TemporalPreviewResolution } from './temporalPreviewPolicy';
 import { temporalDenoiseEnabled } from './denoiserSettings';
 import Engine, { type EngineInfo, type EngineDiagnostics, type WaitForMaterialGraphsOptions } from '../../../src/Engine';
 import Render, { type RenderOptions, type DenoiserOptions, type RenderStatus, type SampleEvent, type ConvergeOptions, type ConvergeResult } from '../../../src/Render';
@@ -186,6 +186,7 @@ export class NativeRenderHost extends Engine {
             const state = value as {
                 phase: RenderLoopStatus;
                 targets: Record<string, TargetState>;
+                previewRevision?: string;
                 diagnostics?: EngineDiagnostics;
                 viewportSize?: [
                     number,
@@ -200,6 +201,9 @@ export class NativeRenderHost extends Engine {
             for (const [id, target] of this.targets)
                 if (state.targets[id])
                     target.accept(state.targets[id]);
+            if (this.previewId !== undefined && this.finalId !== undefined && state.previewRevision) {
+                this.targets.get(this.previewId)?.estimatePreview(state.previewRevision, state.targets[this.finalId]);
+            }
             if (state.diagnostics)
                 this.nativeDiagnostics = state.diagnostics;
         }
@@ -492,6 +496,18 @@ export class NativeRender extends Render {
     private previewKey?: string;
     private revision = 0;
 
+    estimatePreview(revision: string, final?: TargetState) {
+        const preview = this.preview, before = preview?.resolution;
+        if (!preview || !before || revision !== this.previewRevision || !final?.samples ||
+            !final.width || !final.height || !final.frameTimeMs || !Number.isFinite(final.frameTimeMs)) return;
+        // The final target may be scaled independently. Use its measured
+        // cost to cap the first preview, never to speculate on an upgrade.
+        const canvas = this.host.display.canvas;
+        const fullScaleMs = final.frameTimeMs * canvas.width * canvas.height / (final.width * final.height);
+        preview.estimate(fullScaleMs, {minScale: PREVIEW_MIN_SCALE, maxScale: before.scale});
+        if (preview.resolution !== before) this.revision++;
+    }
+
     observePreview(frame: ViewerFrame & {previewRevision?: string}) {
         const preview = this.preview;
         if (!preview || frame.previewRevision !== this.previewRevision) return;
@@ -499,7 +515,7 @@ export class NativeRender extends Render {
         // include the full cost. Rust clears the interval across idle gaps.
         if (frame.source !== 'temporal' || !frame.intervalMs) return;
         const before = preview.resolution;
-        preview.record(frame.intervalMs);
+        preview.recordPresentation(frame.intervalMs);
         if (preview.resolution !== before) this.revision++;
     }
 
@@ -518,10 +534,14 @@ export class NativeRender extends Render {
             this.previewKey = key;
             this.revision++;
             // Native raster dimensions round to individual pixels.
-            const preview = this.preview ??= new TemporalPreviewResolution(1);
+            const preview = this.preview = new TemporalPreviewResolution(1);
             preview.setViewport(viewport);
-            preview.setFrameBudget(budget);
-            preview.resetMeasurements();
+            // Steady presentation intervals exclude both the input-to-commit
+            // delay and draining the previous gather on a change of camera.
+            // Leave room for both when selecting a temporal resolution.
+            const reserve = this.caustics?.photonMapping || this.caustics?.lightTracing
+                ? Math.min(budget / 3, 2 * 1000 / 60) : 0;
+            preview.setFrameBudget(Math.max(PREVIEW_FRAME_BUDGET_RANGE[0], budget - reserve));
             preview.setMoving(true);
         }
         return this.preview?.resolution;

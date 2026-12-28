@@ -231,3 +231,17 @@ fn batch_uniform_updates_and_slot_reuse_match_unbatched_outputs() {
         }
     }
 }
+
+#[test]
+fn direct_sample_limit_calibrates_and_backs_off_with_cost() {
+    let mut state = automatic();
+    assert_eq!(state.direct_limit(), 1);
+    state.observe(1, Some(0.25), None);
+    assert_eq!(state.direct_limit(), DEFAULT_DISPATCHES);
+    state.observe(4, Some(4. * FLIGHT_MS / 2.), None);
+    assert_eq!(state.direct_limit(), 2);
+    state.observe(2, Some(3. * FLIGHT_MS), None);
+    assert_eq!(state.direct_limit(), 1);
+    state.reset_accumulation();
+    assert_eq!(state.direct_limit(), 1);
+}

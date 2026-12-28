@@ -113,6 +113,13 @@ impl Recording {
         RECORDINGS.with_borrow_mut(|stack| stack.push(Batch::default()));
         Self(std::marker::PhantomData)
     }
+    // Append the next queue submission to the original flight. The deadline,
+    // checkpoint, command indices and accumulated GPU time cover the whole sample.
+    pub(crate) fn resume(_batch: Batch) -> Self {
+        #[cfg(target_os = "macos")]
+        RECORDINGS.with_borrow_mut(|stack| stack.push(_batch));
+        Self(std::marker::PhantomData)
+    }
     pub(crate) fn finish_sampling(self, _gpu: &crate::GpuDevice, _count: u32) -> Batch {
         #[allow(unused_mut)]
         let mut batch = self.finish();
@@ -313,7 +320,7 @@ impl Batch {
         };
         const SHARED: &str = "(wgpu internal) PendingWrites";
         let _label = match (stage, fault) {
-            ("sampling", "second trace") => None,
+            ("sampling", "second trace" | "second emission") => None,
             ("sampling", "trace and mirror") => Some("MuTracer batched path trace"),
             ("sampling", "sample upload") => Some(crate::sampling_batch::UPLOAD_LABEL),
             ("sampling", "shared upload") => Some(SHARED),
@@ -339,11 +346,25 @@ impl Batch {
                 .flatten()
                 .or_else(|| match _label {
                     Some(label) => named(label),
-                    None if fault == "second trace" => self
+                    None if matches!(fault, "second trace" | "second emission") => self
                         .sampling
                         .iter()
                         .copied()
-                        .filter(|&i| self.buffers[i].1)
+                        .filter(|&i| {
+                            let (buffer, compute) = &self.buffers[i];
+                            *compute
+                                && buffer.label().is_some_and(|l| {
+                                    let label = l.to_string();
+                                    if fault == "second emission" {
+                                        label == crate::caustics::EMISSION_LABEL
+                                    } else {
+                                        matches!(
+                                            label.as_str(),
+                                            "MuTracer batched path trace" | "MuTracer path trace"
+                                        )
+                                    }
+                                })
+                        })
                         .nth(1),
                     None => self.buffers.iter().position(|(_, compute)| *compute),
                 })
@@ -429,6 +450,25 @@ impl Batch {
         }
         Ok(())
     }
+    // None stops submission on a failed command, including a failed upload.
+    pub(crate) fn pending_compute(&self) -> Option<usize> {
+        #[cfg(target_os = "macos")]
+        {
+            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
+            let mut pending = 0;
+            for (buffer, compute) in &self.buffers {
+                match buffer.status() {
+                    Status::Error => return None,
+                    Status::Completed => (),
+                    _ => pending += usize::from(*compute),
+                }
+            }
+            Some(pending)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
     /// Execution retirement, independent of whether the finished work succeeded.
     /// Sampling admission must not depend on another render polling its job.
     pub(crate) fn is_retired(&self) -> bool {

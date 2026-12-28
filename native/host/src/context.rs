@@ -78,18 +78,9 @@ pub(super) enum JobState {
     Failed = 4,
     Cancelling = 5,
 }
-struct Flight {
-    start: u32,
-    aov_merged: bool,
-    native: crate::native_completion::Batch,
-    end: u32,
-    done: Arc<AtomicBool>,
-    timer: Option<(
-        crate::profiling::GpuTimer,
-        mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
-    )>,
-}
+
 struct RenderJob {
+    interactive: bool,
     following: u32,
     prepared: Option<crate::sampling_batch::Prepared>,
     aov: Option<crate::aov_scheduled::ScheduledAov>,
@@ -101,7 +92,7 @@ struct RenderJob {
     completed: u32,
     state: JobState,
     stop: Option<Stop>,
-    flight: Option<Flight>,
+    flight: Option<sampling::Flight>,
     gpu_ms: Option<f64>,
 }
 impl RenderJob {
@@ -798,7 +789,8 @@ fn commit_inner(
         // One copy of the caller's descriptor serves the sync and, once applied, the context.
         let next = shared.cloned().unwrap_or_else(|| Arc::new(bytes.to_vec()));
         let copied = started.elapsed();
-        let static_textures = valid && (changes.is_some() || crate::scene_api::textures_unchanged(bytes, &unchanged));
+        let static_textures =
+            valid && (changes.is_some() || crate::scene_api::textures_unchanged(bytes, &unchanged));
         let compatible = valid
             && crate::scene_api::predict_with_hints(&previous, bytes, changes, &unchanged)
                 == crate::api::CommitKind::Incremental;
@@ -1865,14 +1857,15 @@ fn job_handle(registry: &mut Registry, id: u64) -> Result<u64> {
     Ok(*handle)
 }
 
+pub(crate) use sampling::JobMode;
 pub(crate) fn submit(handle: u64, additional: u32) -> Result<u64> {
-    submit_chunk(handle, additional, 0, false)
+    submit_chunk(handle, additional, 0, JobMode::Direct)
 }
 pub(crate) fn submit_chunk(
     handle: u64,
     additional: u32,
     following: u32,
-    continuous: bool,
+    mode: JobMode,
 ) -> Result<u64> {
     with_registry(|registry| {
         let id = registry.next;
@@ -1882,7 +1875,7 @@ pub(crate) fn submit_chunk(
         let (_, target) = render_parts(context, linked)?;
         let (additional, following) = if let Some(batch) = &target.sampling_batch {
             let mut batch = batch.lock().unwrap();
-            batch.continuous(continuous);
+            batch.continuous(mode == JobMode::Continuous);
             let count = batch.logical_count(additional);
             (count, following + additional - count)
         } else {
@@ -1905,6 +1898,7 @@ pub(crate) fn submit_chunk(
             })
             .and_then(|previous| previous.prepared.take());
         context.job = Some(RenderJob {
+            interactive: mode == JobMode::Interactive,
             following,
             prepared,
             aov: None,
@@ -1947,6 +1941,8 @@ pub(crate) fn job_gpu_sample_time(handle: u64) -> Option<f64> {
         .map(|ms| ms / f64::from(job.completed))
 }
 mod sampling;
+#[cfg(feature = "viewer-support")]
+pub(crate) use sampling::service_flight;
 use sampling::{Stop, advance_job};
 pub(crate) use sampling::{cancel_job, supersede_job};
 pub(crate) fn poll_job(id: u64, budget: u32) -> Result<()> {

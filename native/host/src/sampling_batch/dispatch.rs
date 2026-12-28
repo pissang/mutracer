@@ -25,7 +25,27 @@ impl Grid {
 pub(crate) enum Sweep {
     Beauty,
     Guides,
+    Timed(u32),
+    Replay,
     Fine,
+}
+
+// Both bounds are multiples of a complete emission workgroup.
+const BEAUTY_RAYS: u32 = 256 * 1024;
+const FINE_RAYS: u32 = 80 * 1024;
+// A measured gather can cost several times as much per pixel as a
+// regular ray. Reserve smaller work units for slow samples and replay.
+const REPLAY_SUBDIVISIONS: u32 = 4;
+const REPLAY_RAYS: u32 = FINE_RAYS / REPLAY_SUBDIVISIONS;
+const GUIDE_STRIPS: u32 = 32;
+const REPLAY_STRIPS: u32 = GUIDE_STRIPS * REPLAY_SUBDIVISIONS;
+
+/// Photon frames advance in whole workgroups. Balance the tail so that a
+/// count just over the limit does not submit a nearly empty final command.
+pub(super) fn photon_step(photons: u32, recovering: bool, width: u32) -> u32 {
+    let limit = if recovering { FINE_RAYS } else { BEAUTY_RAYS };
+    let chunks = photons.div_ceil(limit).max(1);
+    photons.max(1).div_ceil(chunks).next_multiple_of(width)
 }
 
 /// All raster-addressed path traces use this geometry. Only the compact
@@ -46,6 +66,11 @@ impl Raster {
         }
     }
 
+    // Start at guide granularity until the first gather has been timed.
+    pub(super) fn gather_sweep(self) -> Sweep {
+        Sweep::Timed(self.strips(Sweep::Fine).len() as u32)
+    }
+
     pub(crate) fn strips(self, sweep: Sweep) -> impl ExactSizeIterator<Item = (u32, Grid)> {
         self.rows(sweep, false)
     }
@@ -58,20 +83,26 @@ impl Raster {
         } = self;
         // Keep strip boundaries on whole workgroups. Guide passes share the
         // single-strip fast path, slow and recovering samples can split sooner.
-        const BEAUTY_PIXELS: u32 = 256 * 1024;
-        const GUIDE_PIXELS: u32 = 80 * 1024;
-        const GUIDE_STRIPS: u32 = 32;
         let [width, height] = size;
         let rows = |pixels: u32| (pixels / width / edge).max(1) * edge;
-        let beauty = rows(BEAUTY_PIXELS);
+        let beauty = rows(BEAUTY_RAYS);
+        // Limit the number of encoders built before a single queue submit.
+        // Very tall targets still need at least the ordinary beauty strips.
+        let bounded = |pixels, strips| {
+            let minimum = height.div_ceil(strips * edge) * edge;
+            rows(pixels).max(minimum).min(beauty)
+        };
         let step = match sweep {
             _ if compact || backend != wgpu::Backend::Metal => height,
             Sweep::Guides if height <= beauty => height,
             Sweep::Beauty => beauty,
-            Sweep::Guides | Sweep::Fine => {
-                let minimum = height.div_ceil(GUIDE_STRIPS * edge) * edge;
-                rows(GUIDE_PIXELS).max(minimum).min(beauty)
+            Sweep::Timed(strips) => {
+                let strips = strips.max(height.div_ceil(beauty));
+                let balanced = height.div_ceil(edge).div_ceil(strips) * edge;
+                balanced.clamp(bounded(REPLAY_RAYS, REPLAY_STRIPS), beauty)
             }
+            Sweep::Replay => bounded(REPLAY_RAYS, REPLAY_STRIPS),
+            Sweep::Guides | Sweep::Fine => bounded(FINE_RAYS, GUIDE_STRIPS),
         };
         (0..height)
             .step_by(step as usize)
@@ -85,7 +116,8 @@ impl Target {
     }
 }
 
-pub(crate) const STRIP_Y: usize = layout::ray_uniform::SCALE_OFFSET + 12;
+pub(super) const PHOTON_X: usize = layout::ray_uniform::SCALE_OFFSET + 8;
+pub(crate) const STRIP_Y: usize = PHOTON_X + 4;
 
 pub(crate) fn set_strip_y(trace: &mut [u8], y: u32) {
     trace[STRIP_Y..STRIP_Y + 4].copy_from_slice(&(y as f32).to_le_bytes());
@@ -149,6 +181,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn photon_chunks_cover_uneven_tails_and_bound_replay_work() {
+        for count in [1, 63, 64, 65, FINE_RAYS, BEAUTY_RAYS + 1, 524291, 4194240] {
+            for recovering in [false, true] {
+                let step = photon_step(count, recovering, 64);
+                let cap = if recovering { FINE_RAYS } else { BEAUTY_RAYS };
+                assert_eq!(step % 64, 0);
+                assert!(step <= cap);
+                assert_eq!(count.div_ceil(step), count.div_ceil(cap));
+            }
+        }
+    }
+
+    #[test]
     fn bounded_sweeps_cover_each_raster_row_once() {
         for size in [
             [1, 1],
@@ -160,7 +205,14 @@ mod tests {
             [513, 1043],
         ] {
             for edge in [1, 2, 4, 8] {
-                for sweep in [Sweep::Beauty, Sweep::Guides, Sweep::Fine] {
+                for sweep in [
+                    Sweep::Beauty,
+                    Sweep::Guides,
+                    Sweep::Fine,
+                    Sweep::Timed(3),
+                    Sweep::Timed(80),
+                    Sweep::Replay,
+                ] {
                     let full = Grid::full(size, edge);
                     assert_eq!(
                         Raster::new(wgpu::Backend::Vulkan, size, edge)
@@ -168,6 +220,12 @@ mod tests {
                             .collect::<Vec<_>>(),
                         [(0, full)]
                     );
+                    let raster = Raster::new(wgpu::Backend::Metal, size, edge);
+                    let limit = raster
+                        .strips(Sweep::Beauty)
+                        .len()
+                        .max(REPLAY_STRIPS as usize);
+                    assert!(raster.strips(sweep).len() <= limit);
                     let mut next = 0;
                     for (y, grid) in Raster::new(wgpu::Backend::Metal, size, edge).strips(sweep) {
                         assert_eq!(y, next);
@@ -179,6 +237,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn slow_caustic_samples_can_split_below_guide_granularity() {
+        let raster = Raster::new(wgpu::Backend::Metal, [956, 795], 8);
+        let initial = raster.strips(raster.gather_sweep()).len();
+        let timed = raster.strips(Sweep::Timed(16)).len();
+        let replay = raster.strips(Sweep::Replay).len();
+        assert!(initial >= raster.strips(Sweep::Fine).len());
+        assert!(timed > initial);
+        assert!(replay > timed);
+        assert_eq!(
+            raster.strips(Sweep::Timed(1)).len(),
+            raster.strips(Sweep::Beauty).len()
+        );
     }
 
     #[test]

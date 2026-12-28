@@ -395,6 +395,7 @@ impl Host {
                     if let Some(camera) = self.benchmark_camera {
                         self.camera = camera;
                     }
+                    self.awaiting_camera = None;
                     self.engine.set_camera(Some(self.camera))?;
                 }
             }
@@ -402,7 +403,6 @@ impl Host {
                 if let Some(message) = &self.render_failure {
                     bail!("{message}");
                 }
-                self.engine.update()?;
                 if let Some(loop_) = &self.render_loop {
                     ensure!(
                         loop_.status() != api::RenderLoopStatus::Error,
@@ -412,6 +412,7 @@ impl Host {
                 }
                 return Ok(Some(json!(self.render_loop.as_ref().is_some_and(
                     |l| l.status() == api::RenderLoopStatus::Finished
+                        && !l.needs_tick()
                         && l.final_render().status() == api::RenderStatus::Finished
                         && !self.engine.diagnostics().preparing
                         && !self.engine.diagnostics().compiling
@@ -625,8 +626,8 @@ impl Host {
                 return Ok(Some(json!(depth.map(|a| a.to_vec()))));
             }
             "graphs" => {
-                self.engine.update()?;
-                let d = self.engine.diagnostics();
+                let d =
+                    mutracer_native::scene_api::viewer_support::graph_diagnostics(&self.engine)?;
                 return Ok(Some(json!({
                     "outcome": "settled",
                     "state": {

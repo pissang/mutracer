@@ -1,5 +1,60 @@
 use super::*;
 
+pub(super) fn submit(
+    render: &mut RenderState,
+    count: u32,
+    following: u32,
+    mode: JobMode,
+) -> Result<()> {
+    let context = render.context;
+    let prepared = super::super::aov_render::prepare_query(render, count);
+    let job = match context_result(context::submit_chunk(context, count, following, mode)) {
+        Ok(job) => job,
+        Err(e) if e.status == Status::Busy => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let merged_aov = super::super::aov_render::attach_job_aov(render, job, prepared);
+    let scale = render.adaptive.scale.min(render.adaptive.configured);
+    render.job = Some(Flight {
+        job,
+        count,
+        started: Instant::now(),
+        cancelled: false,
+        scale,
+        merged_aov,
+    });
+    // Dispatch now; a busy registry dispatches at the next poll instead.
+    match context_result(context::poll_job(job, count.min(MAX_BATCH))) {
+        Err(e) if e.status != Status::Busy => {
+            render.job = None;
+            Err(e)
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(feature = "viewer-support")]
+impl Render {
+    pub(crate) fn service_flight(&self) -> Result<bool> {
+        if self.engine().inputs_pending() {
+            return Ok(false);
+        }
+        let id = self
+            .get(|_, r| {
+                r.job
+                    .as_ref()
+                    .filter(|flight| !flight.cancelled)
+                    .map(|flight| flight.job)
+            })
+            .flatten();
+        let Some(id) = id else { return Ok(false) };
+        match context_result(context::service_flight(id)) {
+            Err(e) if matches!(e.status, Status::Busy | Status::InvalidHandle) => Ok(false),
+            result => result,
+        }
+    }
+}
+
 /// Sets the target of every render that is not converging on the published scene.
 pub(super) fn refresh_targets(state: &mut State, events: &mut Vec<EngineEvent>) {
     // A previous scene's worker can still fill the device cache. It must

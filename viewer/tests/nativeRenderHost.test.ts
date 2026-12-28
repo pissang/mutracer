@@ -88,6 +88,72 @@ describe('native Engine boundary', () => {
         viewerState.settings.denoise = false;
         expect(preview.configuration().settings.adaptiveResolution).toEqual(preview.adaptiveResolution);
     });
+    it('sizes the first temporal frame from the matching final sample and ignores late estimates', () => {
+        const {host} = setup();
+        viewerState.settings.denoise = true;
+        const preview = new NativeRender(host, {adaptiveResolution: {targetFrameMs: 100, minScale: 1 / 3}});
+        const final = new NativeRender(host, {resolutionScale: .5});
+        host.previewId = preview.id;
+        host.finalId = final.id;
+        const scale = () => Number(preview.configuration().settings.resolutionScale);
+        const revision = () => (preview.configuration().denoiser as {previewRevision: string}).previewRevision;
+        const state = (previewRevision: string, frameTimeMs: number) => window.mutracerNativeReceive?.({
+            event: 'state', value: {phase: 'converging', previewRevision, targets: {
+                [final.id]: {samples: 8, aovSamples: 0, width: 48, height: 32, status: 'converging', denoising: false, frameTimeMs}
+            }}
+        });
+        const initial = scale(), first = revision();
+        state('stale', 120);
+        state(first, 0);
+        expect(scale()).toBe(initial);
+        state(first, 110);
+        const reduced = scale();
+        expect(reduced).toBeLessThan(initial);
+        expect(revision()).not.toBe(first);
+        state(revision(), 500);
+        expect(scale()).toBe(reduced);
+        host.temporalCut++;
+        expect(scale()).toBe(initial);
+        state(first, 110);
+        expect(scale()).toBe(initial);
+        state(revision(), 10);
+        expect(scale()).toBe(initial);
+    });
+    it('reacts to sustained initial presentation misses before a full decision window', () => {
+        const {host} = setup();
+        viewerState.settings.denoise = true;
+        const preview = new NativeRender(host, {adaptiveResolution: {targetFrameMs: 100, minScale: 1 / 3}});
+        host.previewId = preview.id;
+        const initial = preview.configuration();
+        const {previewRevision} = initial.denoiser as {previewRevision: string};
+        const send = (intervalMs: number) => window.mutracerNativeReceive?.({
+            event: 'frame', value: {source: 'temporal', intervalMs, previewRevision}
+        });
+        for (const ms of [450, 270, 112, 110]) send(ms);
+        expect(preview.configuration().settings.resolutionScale).toBe(initial.settings.resolutionScale);
+        send(111);
+        expect(preview.configuration().settings.resolutionScale).toBeLessThan(Number(initial.settings.resolutionScale));
+    });
+    it('keeps headroom to interrupt caustics without changing the requested SDK budget', () => {
+        const {host} = setup();
+        viewerState.settings.denoise = true;
+        const preview = new NativeRender(host, {
+            timeBudgetMs: 100, caustics: {photonMapping: true, lightTracing: true},
+            adaptiveResolution: {targetFrameMs: 100, minScale: 1 / 3}
+        });
+        host.previewId = preview.id;
+        const initial = preview.configuration();
+        const {previewRevision} = initial.denoiser as {previewRevision: string};
+        for (let i = 0; i < 6; i++) window.mutracerNativeReceive?.({
+            event: 'frame', value: {source: 'temporal', intervalMs: 95, previewRevision}
+        });
+        const next = preview.configuration();
+        expect(next.settings.resolutionScale).toBeLessThan(Number(initial.settings.resolutionScale));
+        expect(next.settings).toMatchObject({
+            timeBudgetMs: 100, caustics: {photonMapping: true, lightTracing: true}
+        });
+        expect(next.denoiser).toMatchObject({type: 'temporal'});
+    });
     it('forwards the updated preview frame budget with adaptive resolution to the native render', async () => {
         const {host, commands} = setup();
         const preview = new NativeRender(host, {timeBudgetMs: 100, adaptiveResolution: {targetFrameMs: 100, minScale: 1 / 3}});

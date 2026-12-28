@@ -11,39 +11,55 @@ pub(super) struct SamplePass<'a> {
     pub inline_aov: Option<&'a ScheduledAov>,
 }
 
+// Keep every split under sampling ownership for timing and checkpoint replay.
+pub(crate) struct Commands<'a> {
+    scene: &'a GpuScene,
+    target: &'a Target,
+    pub(crate) encoder: wgpu::CommandEncoder,
+    pub(super) finished: Vec<wgpu::CommandBuffer>,
+}
+impl<'a> Commands<'a> {
+    pub(super) fn new(scene: &'a GpuScene, target: &'a Target) -> Self {
+        Self {
+            scene,
+            target,
+            encoder: scene.trace_encoder(target),
+            finished: Vec::new(),
+        }
+    }
+    pub(crate) fn split(&mut self) {
+        let next = self.scene.trace_encoder(self.target);
+        self.finished
+            .push(std::mem::replace(&mut self.encoder, next).finish());
+    }
+}
+
 impl SamplePass<'_> {
-    pub(super) fn encode(
-        self,
-        scene: &GpuScene,
-        target: &Target,
-        mut encoder: wgpu::CommandEncoder,
-    ) -> (Vec<wgpu::CommandBuffer>, wgpu::CommandEncoder, bool) {
+    pub(super) fn encode(self, commands: &mut Commands<'_>) -> bool {
+        let target = commands.target;
         let strips = target.sample_strips(self.sweep);
         let n = strips.len();
-        let mut commands = Vec::with_capacity(n - usize::from(target.sampling_batch.is_none()));
+        commands
+            .finished
+            .reserve(n - usize::from(!target.batched()));
         let count = self.frames.len() / n;
         debug_assert!(count > 0 && self.frames.len() == count * n);
-        let batched = target.sampling_batch.is_some();
+        let batched = target.batched();
         for (i, (_, grid)) in strips.enumerate() {
             let last = i + 1 == n;
-            let timestamp_writes = self.timer.filter(|_| i == 0 || last).map(|(t, pair)| {
-                let mut writes = t.pass(pair);
-                if i != 0 {
-                    writes.beginning_of_pass_write_index = None;
-                }
-                if !last {
-                    writes.end_of_pass_write_index = None;
-                }
-                writes
-            });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(if batched {
-                    "MuTracer batched path trace"
-                } else {
-                    "MuTracer path trace"
-                }),
-                timestamp_writes,
-            });
+            let timestamp_writes = self
+                .timer
+                .and_then(|(t, pair)| t.segment(pair, i == 0, last));
+            let mut pass = commands
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some(if batched {
+                        "MuTracer batched path trace"
+                    } else {
+                        "MuTracer path trace"
+                    }),
+                    timestamp_writes,
+                });
             self.trace
                 .encode(&mut pass, grid, &self.frames[i * count..(i + 1) * count]);
             if last {
@@ -53,11 +69,10 @@ impl SamplePass<'_> {
                     self.timer.is_none(),
                 );
                 drop(pass);
-                return (commands, encoder, merged);
+                return merged;
             }
             drop(pass);
-            commands.push(encoder.finish());
-            encoder = scene.trace_encoder(target);
+            commands.split();
         }
         unreachable!("render targets have at least one row")
     }
@@ -69,7 +84,7 @@ impl GpuScene {
         self.gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some(if target.sampling_batch.is_some() {
+                label: Some(if target.batched() {
                     "MuTracer path trace batch"
                 } else {
                     "MuTracer path trace sample"
@@ -94,7 +109,9 @@ impl GpuScene {
             timer: timer.map(|t| (t, 0)),
             inline_aov: aov.filter(|_| first == 0),
         };
-        let (commands, mut encoder, merged) = pass.encode(self, target, self.trace_encoder(target));
+        let mut commands = Commands::new(self, target);
+        let merged = pass.encode(&mut commands);
+        let mut encoder = commands.encoder;
         if first == 0
             && let Some(queue) = &target.continuation
         {
@@ -103,6 +120,6 @@ impl GpuScene {
         if let Some(timer) = timer {
             timer.resolve(&mut encoder);
         }
-        (commands, encoder, merged)
+        (commands.finished, encoder, merged)
     }
 }

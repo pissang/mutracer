@@ -313,12 +313,22 @@ impl Target {
     }
 
     pub(super) fn reset_accumulation(&mut self, gpu: &GpuDevice, retry: bool) -> Result<()> {
+        self.restore_sums(gpu, retry, retry)
+    }
+
+    pub(super) fn abandon_strips(&mut self, gpu: &GpuDevice) -> Result<()> {
+        // An incomplete sample did not fail. Roll back without consuming
+        // the canary's retry or crediting any of the partial raster.
+        self.restore_sums(gpu, true, false)
+    }
+
+    fn restore_sums(&mut self, gpu: &GpuDevice, restore: bool, retry: bool) -> Result<()> {
         let recording = native_completion::Recording::new();
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let saved = self
             .probe
             .as_mut()
-            .filter(|_| retry && self.samples > 0)
+            .filter(|_| restore && self.samples > 0)
             .and_then(|p| p.checkpoint.take());
         if let Some(copies) = &saved {
             for (original, copy) in copies {

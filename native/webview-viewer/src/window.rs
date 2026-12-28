@@ -246,7 +246,7 @@ impl Host {
                         let dy = (self.cursor[1] - from[1]) / scale;
                         if self.navigation_dragging || dx.hypot(dy) > 4. {
                             self.navigation_dragging = true;
-                            let _ = self.event("navigationInput", json!({"dx": dx, "dy": dy}));
+                            let _ = self.navigation_delta(dx.into(), dy.into());
                         }
                     }
                     return;

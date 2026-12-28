@@ -13,7 +13,7 @@ pub use sequence::{DEFAULT_OIDN3_WARMUP_FRAMES, Oidn3Sequence, TemporalSequence}
 use temporal_backend::interactive_filter;
 use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};
-use crate::context::{self, CommitOutcome, CommitPath};
+use crate::context::{self, CommitOutcome, CommitPath, JobMode};
 use crate::display::Display as Capture;
 use crate::settings::RenderSettings as L0Settings;
 use std::path::PathBuf;
@@ -1610,7 +1610,7 @@ pub(super) fn scene_step(
     Ok(SceneStep::Waiting)
 }
 mod target;
-use target::{refresh_targets, target_step};
+use target::{refresh_targets, submit, target_step};
 fn commit_step(
     state: &mut State,
     id: u64,
@@ -1794,33 +1794,6 @@ fn capture(render: &mut RenderState) -> Result<bool> {
         Err(error) => Err(error),
     }
 }
-fn submit(render: &mut RenderState, count: u32, following: u32, continuous: bool) -> Result<()> {
-    let context = render.context;
-    let prepared = super::aov_render::prepare_query(render, count);
-    let job = match context_result(context::submit_chunk(context, count, following, continuous)) {
-        Ok(job) => job,
-        Err(e) if e.status == Status::Busy => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let merged_aov = super::aov_render::attach_job_aov(render, job, prepared);
-    let scale = render.adaptive.scale.min(render.adaptive.configured);
-    render.job = Some(Flight {
-        job,
-        count,
-        started: Instant::now(),
-        cancelled: false,
-        scale,
-        merged_aov,
-    });
-    // Dispatch now; a busy registry dispatches at the next poll instead.
-    match context_result(context::poll_job(job, count.min(MAX_BATCH))) {
-        Err(e) if e.status != Status::Busy => {
-            render.job = None;
-            Err(e)
-        }
-        _ => Ok(()),
-    }
-}
 fn batch_count(enabled: bool, sample_ms: Option<f64>, budget: f64, remaining: u32) -> u32 {
     let count = match (enabled, sample_ms) {
         (true, Some(ms)) if ms.is_finite() && ms > 0. => {
@@ -1865,7 +1838,12 @@ fn collect(state: &mut State, id: u64) -> Result<bool> {
 fn submit_toward(render: &mut RenderState, limit: u32) -> Result<()> {
     if render.samples < limit {
         let count = batch_size(render, limit - render.samples);
-        submit(render, count, limit - render.samples - count, false)?;
+        submit(
+            render,
+            count,
+            limit - render.samples - count,
+            JobMode::refine(render.settings.max_samples),
+        )?;
     }
     Ok(())
 }
@@ -3251,7 +3229,7 @@ impl Render {
                             render,
                             count,
                             target - render.samples - count,
-                            options.target_batch_time_ms.is_none() && batch > 32,
+                            JobMode::converge(options.target_batch_time_ms.is_none() && batch > 32),
                         )?;
                     }
                     Ok((render.samples, render.samples >= target))
