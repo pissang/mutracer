@@ -88,11 +88,15 @@ fn a_missed_workgroup_retries_only_the_failed_batch_once() {
         poll_job(job, 0).unwrap();
         assert_eq!(job_info(job).unwrap().completed_samples, 0);
         assert!(context::read_hdr(handle).is_err());
-        // The previous job is intact. One batch adds two new samples.
+        // The previous job is intact. A recovering caustic target must
+        // verify one complete sample before continuing the flight.
         poll_job(job, 2).unwrap();
         GpuDevice::wait(&gpu.device).unwrap();
         poll_job(job, 0).unwrap();
-        assert_eq!(job_info(job).unwrap().completed_samples, 2);
+        assert_eq!(
+            job_info(job).unwrap().completed_samples,
+            if caustics { 1 } else { 2 }
+        );
         finish(job);
         let info = job_info(job).unwrap();
         assert_eq!(
@@ -508,6 +512,20 @@ fn reported_hang_rearms_recovery_only_once_after_verified_progress() {
 #[test]
 #[ignore = "requires real Metal ray queries"]
 fn metal_raster_strips_preserve_caustics_and_replay_as_one_sample() {
+    caustic_replay([724, 743], [4096; 2], "second trace");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn metal_photon_chunks_preserve_sequence_and_replay_without_double_credit() {
+    // A small raster cannot split the camera pass. Both emission counts
+    // straddle workgroup boundaries and use different tail lengths.
+    caustic_replay([64, 48], [262177, 350003], "second emission");
+}
+
+#[cfg(target_os = "macos")]
+fn caustic_replay([width, height]: [u32; 2], counts: [u32; 2], fault: &'static str) {
     let _lock = crate::abi_test_lock();
     let engine = Engine::new(EngineOptions {
         backend: Backend::Hardware,
@@ -522,17 +540,14 @@ fn metal_raster_strips_preserve_caustics_and_replay_as_one_sample() {
         let render = Render::new(
             &engine,
             RenderSettings {
-                size: RenderSize::Fixed {
-                    width: 724,
-                    height: 743,
-                },
+                size: RenderSize::Fixed { width, height },
                 max_samples: 2,
                 bounces: 8,
                 caustics: CausticSettings {
                     light_tracing,
                     photon_mapping,
-                    light_photons: 4096,
-                    photon_map_photons: 4096,
+                    light_photons: counts[0],
+                    photon_map_photons: counts[1],
                     ..Default::default()
                 },
                 ..Default::default()
@@ -549,23 +564,98 @@ fn metal_raster_strips_preserve_caustics_and_replay_as_one_sample() {
         reset(handle).unwrap();
         let job = submit(handle, 2).unwrap();
         let run = || {
-            poll_job(job, 1).unwrap();
+            poll_job(job, 2).unwrap();
             GpuDevice::wait(&gpu.device).unwrap();
             poll_job(job, 0).unwrap();
             job_info(job).unwrap().completed_samples
         };
         assert_eq!(run(), 1);
-        gpu.completion_test
-            .lock()
-            .unwrap()
-            .hangs
-            .push_back("second trace");
+        gpu.completion_test.lock().unwrap().hangs.push_back(fault);
         assert_eq!(run(), 1);
+        assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
         assert_eq!(run(), 2);
         for (actual, expected) in images().iter().zip(&reference) {
             for (&a, &b) in actual.iter().zip(expected) {
                 assert!((a - b).abs() < 1e-5, "{a} vs {b}");
             }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn interrupted_caustic_gather_discards_unsubmitted_strips() {
+    let _lock = crate::abi_test_lock();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            size: RenderSize::Fixed {
+                width: 1024,
+                height: 960,
+            },
+            max_samples: 2,
+            caustics: CausticSettings {
+                light_tracing: true,
+                photon_mapping: true,
+                light_photons: 4096,
+                photon_map_photons: 4096,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    render.converge(ConvergeOptions::new(2)).unwrap();
+    let handle = render.test_context_id().unwrap();
+    let images = || [0, 1, 2].map(|kind| context::read_pixels(handle, kind).unwrap());
+    let reference = images();
+    reset(handle).unwrap();
+    let run = |job| {
+        for _ in 0..32 {
+            poll_job(job, 1).unwrap();
+            GpuDevice::wait(&gpu.device).unwrap();
+            if job_info(job).unwrap().completed_samples == 1 {
+                return;
+            }
+        }
+        panic!("strip submission did not finish");
+    };
+    let start = || context::submit_chunk(handle, 1, 0, context::JobMode::Interactive).unwrap();
+    let interrupt = |samples| {
+        let job = start();
+        poll_job(job, 1).unwrap();
+        GpuDevice::wait(&gpu.device).unwrap();
+        // Retire and extend the same flight before changing the camera.
+        poll_job(job, 1).unwrap();
+        GpuDevice::wait(&gpu.device).unwrap();
+        context::supersede_job(job).unwrap();
+        poll_job(job, 0).unwrap();
+        let info = job_info(job).unwrap();
+        assert_eq!(
+            (info.state, info.base_samples, info.completed_samples),
+            (JobState::Cancelled as u32, samples, 0)
+        );
+    };
+    interrupt(0);
+    run(start());
+    let prefix = images();
+    interrupt(1);
+    assert!(images() == prefix);
+    run(start());
+    assert!(context::job_gpu_sample_time(handle).is_some());
+    for (actual, expected) in images().iter().zip(&reference) {
+        for (&a, &b) in actual.iter().zip(expected) {
+            assert!((a - b).abs() < 1e-5, "{a} vs {b}");
         }
     }
 }

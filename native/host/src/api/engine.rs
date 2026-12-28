@@ -316,6 +316,9 @@ pub(super) struct State {
     pub(super) sample_events: Vec<(u64, SampleEvent)>,
 }
 impl State {
+    fn scene_pending(&self) -> bool {
+        self.source_scene.as_ref().map(Arc::as_ptr) != self.scene.as_ref().map(Arc::as_ptr)
+    }
     fn observe_device_loss(&mut self) {
         if self.disposed || self.device_failed {
             return;
@@ -650,19 +653,12 @@ impl Engine {
         let changed = crate::runtime::with_loss(&self.inner.gpu, || {
             let mut state = self.live()?;
             state.last_error = None;
-            let mut changed = false;
-            let same = match (&state.source_scene, &state.scene) {
-                (Some(source), Some(scene)) => {
-                    Arc::ptr_eq(source, scene) || !state.source_shared && **source == **scene
-                }
-                (None, None) => true,
-                _ => false,
-            };
-            if !same {
+            let mut changed =
+                state.scene_pending() && (state.source_shared || state.source_scene != state.scene);
+            if changed {
                 state.scene = state.source_scene.clone();
                 state.scene_delta = state.source_delta.clone();
                 state.scene_revision += 1;
-                changed = true;
                 if state.scene.is_none() {
                     super::render::clear_scene(&mut state)?;
                 }
@@ -777,12 +773,11 @@ impl Engine {
     /// Whether `set_scene`/`set_camera` recorded inputs that `update` has not committed.
     pub(super) fn inputs_pending(&self) -> bool {
         let state = self.lock();
-        let scene = match (&state.source_scene, &state.scene) {
-            (Some(source), Some(scene)) => !Arc::ptr_eq(source, scene),
-            (None, None) => false,
-            _ => true,
-        };
-        scene || state.source_camera.map(|c| c.to_bytes()) != state.camera
+        state.scene_pending() || state.source_camera.map(|c| c.to_bytes()) != state.camera
+    }
+    #[cfg(feature = "viewer-support")]
+    pub(crate) fn scene_pending(&self) -> bool {
+        self.lock().scene_pending()
     }
     /// Message of the last error since the previous successful `update`.
     /// Device-loss errors persist until disposal.

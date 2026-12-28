@@ -2,7 +2,7 @@
 use super::{CancelToken, CustomDenoiser, DenoiseBuffers, DenoiseGpu};
 use crate::{GpuDevice, Result};
 use std::sync::{
-    Arc, Mutex,
+    Arc, Condvar, Mutex,
     atomic::{AtomicBool, AtomicU8, Ordering},
 };
 
@@ -47,8 +47,13 @@ pub enum DenoiseAcceptance {
 #[derive(Clone)]
 pub struct DenoiseFrameStatus {
     accepted: Arc<AtomicU8>,
-    retired: Arc<AtomicBool>,
-    work: Arc<Mutex<RetirementWork>>,
+    retirement: Arc<Retirement>,
+}
+#[derive(Default)]
+struct Retirement {
+    done: AtomicBool,
+    work: Mutex<RetirementWork>,
+    ready: Condvar,
 }
 #[derive(Default)]
 struct RetirementWork {
@@ -59,12 +64,11 @@ impl DenoiseFrameStatus {
     fn new() -> Self {
         Self {
             accepted: Default::default(),
-            retired: Default::default(),
-            work: Default::default(),
+            retirement: Default::default(),
         }
     }
     pub(super) fn begin(&self) -> bool {
-        let mut work = self.work.lock().unwrap();
+        let mut work = self.retirement.work.lock().unwrap();
         if work.closed {
             return false;
         }
@@ -72,17 +76,19 @@ impl DenoiseFrameStatus {
         true
     }
     pub(super) fn close(&self) {
-        let mut work = self.work.lock().unwrap();
+        let mut work = self.retirement.work.lock().unwrap();
         work.closed = true;
-        if work.pending == 0 {
-            self.retired.store(true, Ordering::Release);
-        }
+        self.check_retirement(&work);
     }
     pub(super) fn complete(&self) {
-        let mut work = self.work.lock().unwrap();
+        let mut work = self.retirement.work.lock().unwrap();
         work.pending -= 1;
+        self.check_retirement(&work);
+    }
+    fn check_retirement(&self, work: &RetirementWork) {
         if work.pending == 0 && work.closed {
-            self.retired.store(true, Ordering::Release);
+            self.retirement.done.store(true, Ordering::Release);
+            self.retirement.ready.notify_all();
         }
     }
     pub fn acceptance(&self) -> DenoiseAcceptance {
@@ -95,7 +101,7 @@ impl DenoiseFrameStatus {
     /// True after the frame closes and every coordinated submission completes,
     /// including early submissions when no output could be sealed.
     pub fn is_retired(&self) -> bool {
-        self.retired.load(Ordering::Acquire)
+        self.retirement.done.load(Ordering::Acquire)
     }
     pub(super) fn reject(&self) {
         let _ = self
@@ -115,7 +121,20 @@ impl DenoiseFrameStatus {
             if gpu.loss.check().is_err() || gpu.device.poll(wgpu::PollType::Poll).is_err() {
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(1));
+            // poll can run the last completion itself. If another thread
+            // retires the frame, wake immediately even on coalesced timers.
+            self.wait_for_retirement(std::time::Duration::from_millis(1));
+        }
+    }
+    fn wait_for_retirement(&self, timeout: std::time::Duration) {
+        if !self.is_retired() {
+            let work = self.retirement.work.lock().unwrap();
+            drop(
+                self.retirement
+                    .ready
+                    .wait_timeout_while(work, timeout, |_| !self.is_retired())
+                    .unwrap(),
+            );
         }
     }
 }
@@ -317,6 +336,28 @@ mod tests {
         let unused = DenoiseFrameStatus::new();
         unused.close();
         assert!(unused.is_retired());
+    }
+    #[test]
+    fn closing_a_frame_wakes_retirement_only_after_its_last_submission() {
+        let status = DenoiseFrameStatus::new();
+        assert!(status.begin());
+        assert!(status.begin());
+        status.close();
+        let worker = status.clone();
+        let (send, receive) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            worker.wait_for_retirement(std::time::Duration::from_secs(10));
+            send.send(worker.is_retired()).unwrap();
+        });
+        status.complete();
+        assert!(!status.is_retired());
+        status.complete();
+        assert!(
+            receive
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap()
+        );
+        thread.join().unwrap();
     }
     #[test]
     fn accumulation_snapshot_shader_validates_and_emits_for_both_native_backends() {

@@ -5,7 +5,32 @@ mod direct;
 pub(crate) mod dispatch;
 mod encode;
 use crate::{GpuDevice, GpuScene, Mutex, Result, Target, layout, native_completion, profiling};
+pub(super) use encode::Commands;
 const DEFAULT_DISPATCHES: u32 = 4;
+const FLIGHT_MS: f64 = 16.;
+// One strip running and one queued. Shorter rasters can submit together.
+pub(crate) const STRIPS_AHEAD: usize = 2;
+const GROWTH_MS: f64 = FLIGHT_MS * 0.75;
+
+impl Target {
+    // Caustics use the same device admission and feedback as other HWRT
+    // samples. Their photon grids must still be rebuilt between samples.
+    pub(super) fn batched(&self) -> bool {
+        self.sampling_batch.is_some() && self.caustics.is_none()
+    }
+    pub(super) fn sampling_flight_samples(&self, additional: u32) -> u32 {
+        self.sampling_batch.as_ref().map_or(additional, |state| {
+            additional.min(state.lock().unwrap().flight_limit(self))
+        })
+    }
+    pub(super) fn timer_pairs(&self, additional: u32) -> u32 {
+        if self.batched() {
+            1
+        } else {
+            additional * self.caustics.as_ref().map_or(1, |c| c.pass_count())
+        }
+    }
+}
 
 // Hosts can wrap the same wgpu device in more than one engine. Hold a weak
 // registry of live admissions so dropping the last engine releases its device.
@@ -56,14 +81,8 @@ impl Pending {
     }
 }
 
-pub(super) fn for_target(
-    gpu: &GpuDevice,
-    hardware: bool,
-    trace: &[u8],
-    caustics: bool,
-) -> Option<Mutex<State>> {
-    (hardware && gpu.info.backend == wgpu::Backend::Metal && !caustics)
-        .then(|| Mutex::new(State::new(trace)))
+pub(super) fn for_target(gpu: &GpuDevice, hardware: bool, trace: &[u8]) -> Option<Mutex<State>> {
+    (hardware && gpu.info.backend == wgpu::Backend::Metal).then(|| Mutex::new(State::new(trace)))
 }
 
 pub(super) struct State {
@@ -108,19 +127,47 @@ impl State {
     }
     pub(super) fn long_flight(&self) -> bool {
         self.sample_ms
-            .is_some_and(|ms| ms * f64::from(DEFAULT_DISPATCHES) > 16.)
+            .is_some_and(|ms| ms * f64::from(DEFAULT_DISPATCHES) > FLIGHT_MS)
     }
     pub(super) fn limit(&self) -> u32 {
         self.limit
     }
     fn sweep(&self, target: &Target) -> dispatch::Sweep {
-        if target.recovering() || self.long_flight() {
+        if target.recovering() {
+            if target.caustics.is_some() {
+                return dispatch::Sweep::Replay;
+            }
+            dispatch::Sweep::Fine
+        } else if let Some(caustics) = &target.caustics {
+            // Size the camera work from total observed time. The photon count
+            // is independent of image size and has its own dispatch bound.
+            let strips = match self.sample_ms {
+                // Dense photon gathers can concentrate in a few raster rows.
+                None if caustics.gathers_photons() => return target.raster.gather_sweep(),
+                None => 1,
+                Some(ms) => (ms / GROWTH_MS).ceil() as u32,
+            };
+            dispatch::Sweep::Timed(strips.max(1))
+        } else if self.long_flight() {
             dispatch::Sweep::Fine
         } else {
             dispatch::Sweep::Beauty
         }
     }
+    fn direct_limit(&self) -> u32 {
+        // Measure one sample before queuing a burst, even for tiny rasters.
+        self.sample_ms.map_or(1, |ms| {
+            ((FLIGHT_MS / ms) as u32).clamp(1, DEFAULT_DISPATCHES)
+        })
+    }
     pub(super) fn flight_limit(&self, target: &Target) -> u32 {
+        if target.caustics.is_some() {
+            return if target.recovering() {
+                1
+            } else {
+                self.direct_limit()
+            };
+        }
         // Calibrate a large raster with one sample. Reuse the adaptive
         // duration budget for cheap samples without joining strips together.
         if target.sample_strips(self.sweep(target)).len() > 1
@@ -206,12 +253,12 @@ impl State {
                 None
             }
         };
-        let safe = stable_cap(16.).unwrap_or_else(|| tier(16.));
+        let safe = stable_cap(FLIGHT_MS).unwrap_or_else(|| tier(FLIGHT_MS));
         if safe < self.limit {
             self.limit = safe;
             self.upshift_streak = 0;
         } else {
-            let higher = stable_cap(15.5).unwrap_or_else(|| tier(12.));
+            let higher = stable_cap(15.5).unwrap_or_else(|| tier(GROWTH_MS));
             if higher > self.limit {
                 self.upshift_streak = self.upshift_streak.saturating_add(1);
                 if self.upshift_streak >= 2 {
@@ -521,7 +568,16 @@ fn submit(
     started: std::time::Instant,
 ) -> native_completion::Batch {
     target.submit_sampling(&scene.gpu, target.samples, commands);
-    let mut batch = completion.finish_sampling(&scene.gpu, 1);
+    timed_completion(completion, &scene.gpu, 1, started)
+}
+
+fn timed_completion(
+    completion: native_completion::Recording,
+    gpu: &GpuDevice,
+    count: u32,
+    started: std::time::Instant,
+) -> native_completion::Batch {
+    let mut batch = completion.finish_sampling(gpu, count);
     batch.deadline = Some(started + std::time::Duration::from_secs(30));
     batch.sampling_started = Some(started);
     batch
@@ -547,7 +603,7 @@ impl GpuScene {
         count: u32,
         terminal: bool,
     ) -> Option<Prepared> {
-        if start == 0 || count == 0 {
+        if start == 0 || count == 0 || !target.batched() {
             return None;
         }
         let mut state = target.sampling_batch.as_ref()?.lock().unwrap();

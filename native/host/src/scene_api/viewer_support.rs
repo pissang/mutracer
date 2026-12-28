@@ -28,3 +28,21 @@ pub fn encode_temporal_png(image: crate::api::Image) -> crate::Result<Vec<u8>> {
     pixels.write_to(&mut out, image::ImageFormat::Png)?;
     Ok(out.into_inner())
 }
+
+// Poll an already submitted sample without queuing another display of the
+// same image. The next tick handles publication, cancellation or an error.
+pub fn service_flight(render: &crate::api::Render) -> crate::api::Result<bool> {
+    render.service_flight()
+}
+
+// A graph query may need to publish a new scene, including while paused.
+// A camera-only edit belongs to the next RenderLoop tick. Committing it here
+// would invalidate the preview being traced or filtered for presentation.
+pub fn graph_diagnostics(
+    engine: &crate::api::Engine,
+) -> crate::api::Result<crate::api::Diagnostics> {
+    if engine.scene_pending() {
+        engine.update()?;
+    }
+    Ok(engine.diagnostics())
+}

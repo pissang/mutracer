@@ -142,12 +142,12 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 4673,
-    'native/host/src/context.rs': 3224,
+    'native/host/src/api/render.rs': 4651,
+    'native/host/src/context.rs': 3220,
     'src/renderer/WGPURayTracePass.ts': 3112,
     'native/host/src/scene.rs': 3282,
     'native/host/src/api/abi.rs': 2922,
-    'native/host/src/lib.rs': 2179,
+    'native/host/src/lib.rs': 2154,
     'src/renderer/WGPURenderingPipeline.ts': 1962,
     'native/src/scene-core.ts': 2029,
     'native/host/src/scene_api/mod.rs': 1778,
@@ -166,7 +166,6 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/Render.ts': 1042,
     'native/host/src/api/d3d12_export.rs': 1091,
     'src/renderer/temporalWindowShader.ts': 841,
-    'native/host/src/caustics.rs': 908,
     'native/host/src/api/abi_vulkan.rs': 971,
     'native/host/src/api/render_loop.rs': 902,
     'src/renderer/openPbrEnergyLut.ts': 937,
@@ -175,7 +174,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/renderer/bvhAccel.ts': 892,
     'native/host/src/scene_api/gltf/decode.rs': 868,
     'src/renderer/materialGraph/state.ts': 849,
-    'native/host/src/api/engine.rs': 814
+    'native/host/src/api/engine.rs': 809
   };
 
   it('keeps library files within their line limits', () => {

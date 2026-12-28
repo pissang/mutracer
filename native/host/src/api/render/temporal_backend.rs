@@ -2,11 +2,12 @@ use super::*;
 use crate::api::temporal::Preview;
 
 impl RenderState {
+    fn can_prepare_viewport(&self) -> bool {
+        self.settings.aovs == 0 && self.jnlm.is_none() && self.settings.region.is_none()
+    }
+
     pub(super) fn can_capture_viewport(&self) -> bool {
-        self.settings.aovs == 0
-            && self.jnlm.is_none()
-            && self.settings.region.is_none()
-            && self.settings.caustics == CausticSettings::default()
+        self.can_prepare_viewport() && self.settings.caustics == CausticSettings::default()
     }
 
     pub(super) fn capture_viewport_guides(&self) -> bool {
@@ -99,7 +100,10 @@ impl Render {
                 .as_ref()
                 .is_some_and(|p| p.cold(state.scene_revision, render.context, size, display))
                 && render.sequence.is_none()
-                && render.can_share_preview()
+                // Caustics require ordinary beauty samples but use the same
+                // temporal guide compiler and reconstruction workspace.
+                && render.settings.max_samples == 1
+                && render.can_prepare_viewport()
                 && state.display.settings.channel.aov_kind().is_none()
                 && render.current(state.scene_revision, state.camera_revision)
                 && !render.busy

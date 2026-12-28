@@ -56,6 +56,26 @@ impl GpuTimer {
             end_of_pass_write_index: Some(pair * 2 + 1),
         }
     }
+    // A logical pass can span multiple command buffers. Keep one query pair
+    // and write its endpoints only at the outer boundaries.
+    pub fn segment(
+        &self,
+        pair: u32,
+        first: bool,
+        last: bool,
+    ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+        if !first && !last {
+            return None;
+        }
+        let mut writes = self.pass(pair);
+        if !first {
+            writes.beginning_of_pass_write_index = None;
+        }
+        if !last {
+            writes.end_of_pass_write_index = None;
+        }
+        Some(writes)
+    }
     pub fn stamp(&self, encoder: &mut wgpu::CommandEncoder, index: u32) {
         encoder.write_timestamp(&self.queries, index);
     }

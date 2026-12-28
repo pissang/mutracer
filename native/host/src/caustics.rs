@@ -1,5 +1,9 @@
+mod dispatch;
 use super::*;
 use crate::pipeline_cache::{CausticPipeline, caustic_pipeline as pipeline};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use dispatch::EMISSION_LABEL;
+pub(crate) use dispatch::EmissionFrames;
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Metadata {
@@ -7,6 +11,7 @@ pub(crate) struct Metadata {
     pub material_graphs: Vec<crate::api::MaterialGraphDiagnostic>,
     pub flags: u32,
     pub workgroup_size: u32,
+    pub emission_workgroup_size: Option<std::num::NonZeroU32>,
     pub light_width: u32,
     pub light_height: u32,
     pub distribution_width: u32,
@@ -86,6 +91,7 @@ pub(crate) struct State {
     pub(crate) material_graphs: Vec<crate::api::MaterialGraphDiagnostic>,
     pub textures: wgpu::BindGroup,
     emission_textures: wgpu::BindGroup,
+    pub(crate) emission_workgroup_size: Option<std::num::NonZeroU32>,
     pub pt_color: Option<wgpu::Buffer>,
     light: Option<Light>,
     photons: Option<Photons>,
@@ -296,33 +302,6 @@ fn emitter(
         uniform,
         count,
     }
-}
-fn emit(
-    uploads: &mut sampling_batch::Uploads,
-    encoder: &mut wgpu::CommandEncoder,
-    emission: &Emission,
-    groups: [&wgpu::BindGroup; 3],
-    template: &[u8],
-    batch: u32,
-    timer: Option<&profiling::GpuTimer>,
-    pair: u32,
-) {
-    let mut uniform = template.to_vec();
-    uniform[80..84].copy_from_slice(&emission.count.to_le_bytes());
-    uniform[84..88].copy_from_slice(&batch.to_le_bytes());
-    uploads.write(&emission.uniform, 0, &uniform);
-    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-        label: Some("Caustic emission"),
-        timestamp_writes: timer.map(|t| t.pass(pair)),
-        ..Default::default()
-    });
-    pass.set_pipeline(&emission.pipeline);
-    for (i, group) in groups.iter().enumerate() {
-        pass.set_bind_group(i as u32, *group, &[]);
-    }
-    pass.set_bind_group(3, &emission.group, &[]);
-    let groups = emission.count.div_ceil(64);
-    pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
 }
 impl State {
     pub(super) fn light_sums(&self) -> impl Iterator<Item = &wgpu::Buffer> {
@@ -717,6 +696,7 @@ impl State {
             material_graphs: m.material_graphs.clone(),
             textures: texture_group,
             emission_textures,
+            emission_workgroup_size: m.emission_workgroup_size,
             pt_color,
             light,
             photons,
@@ -733,139 +713,6 @@ impl State {
             _distribution: distribution,
             _lighting: lighting,
         })
-    }
-    pub fn before(
-        &self,
-        uploads: &mut sampling_batch::Uploads,
-        encoder: &mut wgpu::CommandEncoder,
-        groups: [&wgpu::BindGroup; 3],
-        sample: u32,
-        batch: u32,
-        timer: Option<&profiling::GpuTimer>,
-        pair: u32,
-    ) {
-        if sample == 0 {
-            for sum in self.light_sums() {
-                encoder.clear_buffer(sum, 0, None);
-            }
-        }
-        let Some(p) = &self.photons else { return };
-        encoder.clear_buffer(&p.grid, 0, None);
-        emit(
-            uploads,
-            encoder,
-            &p.emit,
-            [groups[0], &self.emission_textures, groups[2]],
-            &self.template,
-            batch,
-            timer,
-            pair,
-        );
-        let radius = self
-            .radius_scaling
-            .radius(self.initial_radius, sample + 1, p.emit.count);
-        let mut data = [0u8; 32];
-        data[..4].copy_from_slice(&radius.to_le_bytes());
-        data[4..8].copy_from_slice(&p.emit.count.to_le_bytes());
-        data[8..12].copy_from_slice(&2.0f32.to_le_bytes());
-        data[16..20].copy_from_slice(&p.buckets.to_le_bytes());
-        // Same caster-center footprint as the web host; only the index changes.
-        let word =
-            |i: usize| f32::from_le_bytes(self.template[i * 4..i * 4 + 4].try_into().unwrap());
-        let depth = if u32::from_le_bytes(self.template[104..108].try_into().unwrap()) != 0 {
-            1.0
-        } else {
-            (word(7) * word(0) + word(11) * word(1) + word(15) * word(2) + word(19)).abs()
-        };
-        let projection = (word(4).powi(2) + word(8).powi(2) + word(12).powi(2)).sqrt();
-        let footprint = 4.0 * depth / (self.size[0] as f32 * projection);
-        let fine_radius = if footprint.is_finite() && footprint > 0.0 {
-            radius.min(footprint.max(1e-8))
-        } else {
-            radius
-        };
-        data[20..24].copy_from_slice(&fine_radius.to_le_bytes());
-        data[24..28].copy_from_slice(&self.experiments.to_le_bytes());
-        uploads.write(&p.uniform, 0, &data);
-        let dispatch =
-            |pass: &mut wgpu::ComputePass<'_>, i: usize, pipeline: &wgpu::ComputePipeline| {
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(0, &p.group, &[]);
-                let groups = match i {
-                    1 => p.buckets / 256,
-                    2 => 1,
-                    3 => p.emit.count.max(p.buckets).div_ceil(64),
-                    _ => p.emit.count.div_ceil(64),
-                };
-                pass.dispatch_workgroups(
-                    groups.min(65535),
-                    if i == 1 || i == 2 {
-                        2
-                    } else {
-                        groups.div_ceil(65535)
-                    },
-                    1,
-                );
-            };
-        if let Some(timer) = timer {
-            for (i, pipeline) in p.pipelines.iter().enumerate() {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Photon grid stage"),
-                    timestamp_writes: Some(timer.pass(pair + 1 + i as u32)),
-                    ..Default::default()
-                });
-                dispatch(&mut pass, i, pipeline);
-            }
-        } else {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Photon grid"),
-                ..Default::default()
-            });
-            for (i, pipeline) in p.pipelines.iter().enumerate() {
-                dispatch(&mut pass, i, pipeline);
-            }
-        }
-    }
-    pub fn after(
-        &self,
-        uploads: &mut sampling_batch::Uploads,
-        encoder: &mut wgpu::CommandEncoder,
-        groups: [&wgpu::BindGroup; 3],
-        batch: u32,
-        timer: Option<&profiling::GpuTimer>,
-        pair: u32,
-    ) {
-        let Some(light) = &self.light else { return };
-        encoder.clear_buffer(&light.splats, 0, None);
-        emit(
-            uploads,
-            encoder,
-            &light.emit,
-            groups,
-            &self.template,
-            batch,
-            timer,
-            pair,
-        );
-        for (i, (pipeline, group)) in [
-            (&light.resolve, &light.resolve_group),
-            (&light.compose, &light.compose_group),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Caustic resolve"),
-                timestamp_writes: timer.map(|t| t.pass(pair + 1 + i as u32)),
-                ..Default::default()
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
-            let workgroups = self.pixels.div_ceil(64);
-            let gpu = uploads.gpu;
-            let columns = workgroups.min(gpu.device.limits().max_compute_workgroups_per_dimension);
-            pass.dispatch_workgroups(columns, workgroups.div_ceil(columns), 1);
-        }
     }
 }
 

@@ -1,6 +1,90 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq)]
+pub(crate) enum JobMode {
+    Direct,
+    Continuous,
+    Interactive,
+}
+
+impl JobMode {
+    // The render loop finishes one preview before accepting a new camera.
+    // There is no useful cancellation point inside that single sample.
+    pub(crate) fn refine(max_samples: u32) -> Self {
+        if max_samples == 1 {
+            Self::Direct
+        } else {
+            Self::Interactive
+        }
+    }
+
+    pub(crate) fn converge(continuous: bool) -> Self {
+        if continuous {
+            Self::Continuous
+        } else {
+            Self::Direct
+        }
+    }
+}
+
+pub(super) struct Flight {
+    remaining: std::collections::VecDeque<wgpu::CommandBuffer>,
+    start: u32,
+    aov_merged: bool,
+    pub(super) native: crate::native_completion::Batch,
+    end: u32,
+    pub(super) done: Arc<AtomicBool>,
+    timer: Option<(
+        crate::profiling::GpuTimer,
+        mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+    )>,
+}
+
+impl Flight {
+    // Keep admission device-wide even when a different view acquired it
+    // between two polls. No poll waits for a command or another owner.
+    fn feed(&mut self, gpu: &GpuDevice) -> Result<bool> {
+        if self.remaining.is_empty() {
+            return Ok(false);
+        }
+        self.native.check_deadline()?;
+        let Some(pending) = self.native.pending_compute() else {
+            return Ok(false);
+        };
+        if pending >= sampling_batch::STRIPS_AHEAD {
+            return Ok(true);
+        }
+        let Ok(mut slot) = gpu.sampling_admission.flight.try_lock() else {
+            return Ok(true);
+        };
+        if let Some(other) = slot
+            .as_ref()
+            .filter(|s| !s.belongs_to(&self.done) && !s.is_retired())
+        {
+            other.check_deadline()?;
+            return Ok(true);
+        }
+        let n = self
+            .remaining
+            .len()
+            .min(sampling_batch::STRIPS_AHEAD - pending);
+        let recording = native_completion::Recording::resume(std::mem::take(&mut self.native));
+        gpu.queue.submit(self.remaining.drain(..n));
+        self.native = recording.finish();
+        self.done = self
+            .native
+            .sampling_done
+            .clone()
+            .ok_or("Missing strip completion")?;
+        *slot = Some(sampling_batch::Pending::new(
+            self.native.clone(),
+            self.done.clone(),
+        ));
+        Ok(true)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Stop {
     Cancelled,
     Superseded,
@@ -81,7 +165,10 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
     gpu.retire_sampling();
     gpu.loss.check()?;
     let target = context.target.as_mut().ok_or("No render target")?;
-    if let Some(flight) = &job.flight {
+    if let Some(flight) = &mut job.flight {
+        if job.stop.is_none() && flight.feed(gpu)? {
+            return Ok(());
+        }
         if !flight.done.load(Ordering::Acquire) {
             let result = flight.native.check_deadline();
             if result.is_err() && flight.native.is_retired() {
@@ -107,7 +194,13 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
         }
         // A superseded view can roll back to the last verified checkpoint.
         // The stop below prevents replaying a single ray for the old camera.
-        let restarted = target.restart_sampling(gpu, &flight.native, result)?;
+        let restarted = if !flight.remaining.is_empty() && result.is_ok() {
+            debug_assert!(job.stop.is_some());
+            target.abandon_strips(gpu)?;
+            true
+        } else {
+            target.restart_sampling(gpu, &flight.native, result)?
+        };
         let flight = job.flight.take().unwrap();
         gpu.release_sampling(&flight.done);
         if restarted {
@@ -197,7 +290,27 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     };
     let aov = job.aov.as_ref().filter(|_| start == 0);
     let had_aov = aov.is_some();
-    let (native, timer) = if let Some(next) = if aov.is_none() {
+    let mut remaining = std::collections::VecDeque::new();
+    let (native, timer) = if job.interactive
+        && count == 1
+        && aov.is_none()
+        && scene.native_sampling_time(t)
+        && t.probe.is_some()
+        && !t.recovering()
+        && t.caustics.is_some()
+    {
+        (
+            scene.dispatch_single_samples_with_aov(
+                t,
+                start,
+                end,
+                None,
+                None,
+                Some(&mut remaining),
+            )?,
+            None,
+        )
+    } else if let Some(next) = if aov.is_none() {
         job.prepared
             .take()
             .filter(|p| p.matches(t, start, count))
@@ -240,6 +353,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     drop(admission);
     job.submitted = job.submitted.max(end.saturating_sub(job.base));
     job.flight = Some(Flight {
+        remaining,
         start,
         aov_merged: had_aov,
         native,
@@ -262,10 +376,33 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     } else {
         job.following
     };
-    if next > 0 && t.sampling_batch.is_some() {
+    if next > 0 && t.batched() {
         let count = t.sampling_flight_samples(budget.min(next));
         job.prepared = scene.prepare_next(t, end, count, job.following == 0 && end + count == goal);
     }
     job.state = JobState::Running;
     Ok(())
+}
+
+// Service only the existing flight. Credit, errors, replay and the next
+// sample stay with advance(), which runs on the next normal frame.
+#[cfg(feature = "viewer-support")]
+pub(crate) fn service_flight(id: u64) -> Result<bool> {
+    with_registry(|registry| {
+        let context = job_context(registry, id)?;
+        let job = context.job.as_mut().unwrap();
+        if !job.active() || job.stop.is_some() {
+            return Ok(false);
+        }
+        let Some(flight) = job.flight.as_mut() else {
+            return Ok(false);
+        };
+        if flight.native.sampling_done.is_none() {
+            return Ok(false);
+        }
+        let gpu = &context.gpu;
+        gpu.loss.check()?;
+        flight.native.check_deadline()?;
+        Ok(flight.feed(gpu)? || !flight.done.load(Ordering::Acquire))
+    })
 }

@@ -678,28 +678,6 @@ struct Target {
     frame_inputs: Option<Box<denoiser_inputs::GpuFrameHistory>>,
 }
 impl Target {
-    fn dispatches_per_buffer(&self, additional: u32) -> u32 {
-        if let Some(state) = self
-            .sampling_batch
-            .as_ref()
-            .filter(|_| self.caustics.is_none())
-        {
-            additional.clamp(1, state.lock().unwrap().flight_limit(self))
-        } else {
-            1
-        }
-    }
-    fn sampling_flight_samples(&self, additional: u32) -> u32 {
-        if self.sampling_batch.is_some() && self.caustics.is_none() {
-            self.dispatches_per_buffer(additional)
-        } else {
-            additional
-        }
-    }
-    fn timer_pairs(&self, additional: u32) -> u32 {
-        additional.div_ceil(self.dispatches_per_buffer(additional))
-            * self.caustics.as_ref().map_or(1, |c| c.pass_count())
-    }
     #[allow(dead_code)]
     fn enable_frame_inputs(&mut self, gpu: &GpuDevice) -> &mut denoiser_inputs::GpuFrameHistory {
         self.frame_inputs.get_or_insert_with(|| {
@@ -1117,7 +1095,7 @@ impl GpuScene {
                 ],
                 samples: 0,
                 frame: runtime::FrameTemplate::new(None, options.bounces, options.seed)?,
-                sampling_batch: sampling_batch::for_target(&gpu, use_hwrt, &display_trace, false),
+                sampling_batch: sampling_batch::for_target(&gpu, use_hwrt, &display_trace),
                 frame_inputs: None,
                 reflected_radiance: None,
             })
@@ -1223,7 +1201,8 @@ impl GpuScene {
         }
         let gpu_ms = timer
             .as_ref()
-            .and_then(|t| t.optional_milliseconds(&self.gpu.device, &self.gpu.queue));
+            .and_then(|t| t.optional_milliseconds(&self.gpu.device, &self.gpu.queue))
+            .or_else(|| completion.sampling_gpu_ms());
         sampling_batch::completed(target, additional, gpu_ms, &completion);
         if profiling::gpu_enabled() {
             native_log!(
@@ -1482,12 +1461,8 @@ impl GpuScene {
         let offset = layout::ray_uniform::SAMPLE_SEQUENCE_OFFSET;
         let caustic_sequence_offset =
             u32::from_le_bytes(packet.trace[offset..offset + 4].try_into().unwrap());
-        let sampling_batch = sampling_batch::for_target(
-            &self.gpu,
-            self.hwrt_shader,
-            &packet.trace,
-            caustics.is_some(),
-        );
+        let sampling_batch =
+            sampling_batch::for_target(&self.gpu, self.hwrt_shader, &packet.trace);
         Ok(Target {
             probe,
             continuation,
@@ -1624,10 +1599,10 @@ impl GpuScene {
         if additional == 0 || end > 16384 {
             return Err("Total samples must be 1..16384".into());
         }
-        if target.sampling_batch.is_some() {
+        if target.batched() {
             return self.dispatch_target_batched_with_aov(target, start, additional, timer, aov);
         }
-        self.dispatch_single_samples_with_aov(target, start, end, timer, aov)
+        self.dispatch_single_samples_with_aov(target, start, end, timer, aov, None)
     }
 
     fn read_target(&self, target: &Target, kind: u32) -> Result<Vec<u8>> {

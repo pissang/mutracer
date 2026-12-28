@@ -1634,6 +1634,12 @@ fn sdk_oidn3_loop_holds_preview_until_complete_with_continuous_edits() {
         let pending = preview.denoising();
         camera.world_matrix[12] += 0.001;
         engine.set_camera(Some(camera)).unwrap();
+        #[cfg(feature = "viewer-support")]
+        if pending {
+            let graphs = crate::scene_api::viewer_support::graph_diagnostics(&engine).unwrap();
+            assert!(graphs.has_scene);
+            assert!(engine.inputs_pending(), "graph polling consumed the camera");
+        }
         assert_ne!(loop_.tick().unwrap(), RenderLoopStatus::Error);
         if pending {
             assert!(
@@ -1807,4 +1813,52 @@ fn sdk_oidn3_resize_keeps_the_filtered_preview_until_reconstruction() {
     assert_eq!([preview.width(), preview.height()], [24, 18]);
     assert_eq!(preview.samples(), 1);
     assert!(preview.denoise_report().is_none());
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn caustic_preview_warms_without_sampling_or_replacing_the_beauty() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    let (scene, camera) = super::caustics_tests::caustic_plane();
+    engine.display().set_size(64, 48).unwrap();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    let settings = RenderSettings {
+        max_samples: 1,
+        caustics: CausticSettings {
+            light_tracing: true,
+            photon_mapping: true,
+            light_photons: 4096,
+            photon_map_photons: 4096,
+            ..Default::default()
+        },
+        ..RenderSettings::fixed(32, 24)
+    };
+    let control = Render::new(&engine, settings.clone()).unwrap();
+    let preview = Render::new(&engine, settings).unwrap();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    engine.update().unwrap();
+    control.converge(ConvergeOptions::new(1)).unwrap();
+    engine.update().unwrap();
+    let (entered, resume) = engine.inner.gpu.compilation.pause_next();
+    preview.warm_preview();
+    entered.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(preview.samples(), 0);
+    assert!(preview.denoise_report().is_none());
+    assert_eq!(preview.refine_preview().unwrap(), RenderStatus::Preparing);
+    resume.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while preview.refine_preview().unwrap() != RenderStatus::Finished {
+        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(preview.samples(), 1);
+    assert!(preview.denoise_report().unwrap().error.is_none());
+    let raw = preview.read_pixels(PixelKind::Hdr).unwrap().data;
+    let expected = control.read_pixels(PixelKind::Hdr).unwrap().data;
+    assert_eq!(raw.len(), expected.len());
+    assert!(raw.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-4));
 }
