@@ -55,8 +55,8 @@ def inspect_package(path):
                 if item != "examples":
                     check(read(item), item)
             check(not any(f.lower().endswith(".glb") for f in archive.getnames()), "Unexpected bundled GLB")
-            check(set(json.loads(read("templates.json"))) == {"studio", "interior", "outdoor"}, "Wrong templates")
-            for item in ["animation.md", "skills/mutracer-video/SKILL.md", "examples/radio.mjs",
+            check(sum(f.endswith(".mtlx") for f in archive.getnames()) == 45, "Wrong MaterialX catalog")
+            for item in ["animation.md", "skills/mutracer-video/SKILL.md", "examples/crema.mjs",
                          "LICENSES/Float16-MIT.txt", "LICENSES/OIDNWeb-MIT.txt"]:
                 check(read(item), item)
         else:
@@ -169,14 +169,16 @@ def smoke(work, url, gpu, missing=False):
     run(*validate, check=True)
     shutil.copyfile(ROOT / "tests/scripts/node-consumer.mjs", work / "consumer.mjs")
     run("node", "consumer.mjs", VERSION, check=True)
-    for shot_name in ("studio", "interior", "outdoor"):
-        run(*cli, "init", shot_name, "--template", shot_name, check=True)
-        run(*cli, "validate", f"{shot_name}/scene.mjs", "--preset", "draft", check=True)
-    run(*cli, "validate", "studio/materials/swatches.mjs", "--set", "collection=surface-metal", check=True)
-    for name in ("product", "animation", "sculta", "rapier", "cloth", "liquid"):
-        result = run(*cli, "init", name, "--template", name, capture_output=True)
-        check(result.returncode == 2 and not (work / name).exists(), f"Expected invalid template: {name}")
-    run(*cli, "validate", "studio/scene.mjs", "--set", "explode=false", "--preset", "draft", check=True)
+    run(*cli, "validate", wrapper / "examples/crema.mjs", "--preset", "draft", check=True)
+    run(*cli, "init", "my-scene", check=True)
+    project = work / "my-scene"
+    check({p.name for p in project.iterdir()} == {"package.json", "scene.mjs", "materials.mjs", "materials"},
+          "Unexpected project files")
+    library = wrapper / "skills/mutracer-render/assets/studio/materials"
+    check({p.name: p.read_bytes() for p in (project / "materials").iterdir()} ==
+          {p.name: p.read_bytes() for p in library.iterdir()}, "Incomplete material library")
+    run(*cli, "validate", project / "scene.mjs", "--preset", "draft", check=True)
+    run(*cli, "validate", project / "materials/swatches.mjs", "--set", "collection=surface-metal", check=True)
     run(*cli, "validate", wrapper / "examples/turntable.js", check=True)
     shutil.copyfile(ROOT / "examples/assets/chess.glb", work / "model.glb")
     run(*cli, "validate", "model.glb", "--motion", "turntable",
@@ -185,9 +187,12 @@ def smoke(work, url, gpu, missing=False):
         report = json.loads(run(*cli, "doctor", "--json", check=True, capture_output=True).stdout)
         for key in ("native", "weights", "gpu", "video"):
             check(report["checks"][key]["status"] == "ok", report)
-        run(*cli, "demo", "--preset", "draft", "--size", "320x180", "--frames", "0-2",
-            "-o", "demo.mp4", check=True)
-        check((work / "demo.mp4").stat().st_size > 0, "Empty demo")
+        for output, options in [("demo.png", []), ("demo.mp4", ["--preset", "draft", "--frames", "0-2"])]:
+            result = run(*cli, "demo", "--size", "320x180", *options, "-o", output, check=True, capture_output=True)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            check(Path(events[0]["shot"]).name == "crema.mjs", "Incorrect demo scene")
+            check(events[-1]["ok"] and not events[-1]["warnings"] and (work / output).stat().st_size > 0,
+                  result.stderr)
         example = (wrapper / "animation.md").read_text(encoding="utf8").split("```js\n", 1)[1].split("```", 1)[0]
         (work / "render.mjs").write_text(example, encoding="utf8")
         run("node", "render.mjs", check=True)

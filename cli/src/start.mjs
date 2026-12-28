@@ -1,7 +1,7 @@
 import {constants} from 'node:fs';
 import {createRequire} from 'node:module';
 import {copyFile, mkdir, readFile, writeFile} from 'node:fs/promises';
-import {dirname, join, resolve} from 'node:path';
+import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {NativeError} from './worker.mjs';
 
@@ -9,16 +9,14 @@ const pkg = createRequire(import.meta.url)('../package.json');
 const root = new URL('../',import.meta.url);
 const skill = 'skills/mutracer-render/';
 const references = ['simulation','materials','lighting','motion'];
-const defaultTemplate = 'studio';
-const templates = createRequire(import.meta.url)('../templates.json');
-export const demo = fileURLToPath(new URL('examples/radio.mjs',root));
+export const demo = fileURLToPath(new URL('examples/crema.mjs',root));
 
 export const help = `Usage: mutracer-node COMMAND [options]
   doctor [--json]                  Check native GPU, memory, weights, MP4 and disk
   guide [skill|${references.join('|')}]  Read offline
-  demo -o demo.png
+  demo -o demo.png                 Render the Crema espresso machine
   demo --preset draft -o demo.mp4
-  init my-scene [--template ${Object.keys(templates).join('|')}] (default ${defaultTemplate})
+  init my-scene                    Create a minimal scene and material library
   still model.glb -o image.png
   render model.glb --motion turntable --duration 5 --preset balanced -o video.mp4
   validate|still|preview|render|capture SHOT.mjs [-o FILE] [--set NAME=VALUE]
@@ -35,25 +33,22 @@ export async function guide(topic) {
   process.stdout.write(await readFile(new URL(path,root)));
 }
 
-export async function init(folder,template = defaultTemplate) {
-  if (!folder || !Object.hasOwn(templates,template)) throw Error('Use init DIRECTORY --template ' + Object.keys(templates).join('|'));
+export async function init(folder) {
+  if (!folder) throw Error('Use init DIRECTORY');
   const destination = resolve(folder);
-  const {shot,assets = []} = templates[template];
   const dependencies = {[pkg.name]:pkg.version, three:pkg.peerDependencies.three};
   const scripts = {still:'mutracer-node still scene.mjs -o still.png',
     draft:'mutracer-node render scene.mjs --preset draft -o draft.mp4'};
   const prefix = skill + 'assets/studio/';
-  const files = new Map([['scene.mjs',prefix + shot]]);
-  for (const name of ['materials.mjs', ...assets]) files.set(name,prefix + name);
-  for (const path of pkg.files) {
-    if (path.startsWith(prefix + 'materials/')) files.set(path.slice(prefix.length),path);
-  }
   try {
     await mkdir(destination);
-    for (const [name,source] of files) {
-      const target = join(destination,name);
-      if (dirname(target) !== destination) await mkdir(dirname(target),{recursive:true});
-      await copyFile(new URL(source,root),target,constants.COPYFILE_EXCL);
+    await mkdir(join(destination,'materials'));
+    for (const source of pkg.files) {
+      if (!source.startsWith(prefix)) continue;
+      const name = source.slice(prefix.length);
+      if (name === 'scene.mjs' || name === 'materials.mjs' || name.startsWith('materials/')) {
+        await copyFile(new URL(source,root),join(destination,name),constants.COPYFILE_EXCL);
+      }
     }
     await writeFile(join(destination,'package.json'),
       JSON.stringify({private:true,type:'module',scripts,dependencies},null,2) + '\n',{flag:'wx'});

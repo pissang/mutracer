@@ -54,6 +54,10 @@ For animation, [export from a Web editor](./docs/animation.md#web-editor),
 [run a shot from the command line](./docs/animation.md#command-line).
 The Web video helpers require a local build.
 
+On a local GPU, [render the Crema lever espresso machine](./cli/README.md#first-render)
+as a PNG or a two-second MP4. Use `mutracer-node init my-scene` for a
+[minimal Three.js scene and shared material library](./cli/README.md#create-an-editable-project).
+
 ## Platforms
 
 MuTracer has one renderer implementation, used in the browser and in native
@@ -240,7 +244,7 @@ The first frame compiles large shaders, which can take several seconds.
 | [BVH](./docs/bvh.md) | BVH builders, TinyBVH layouts, worker preparation |
 | [Performance](./docs/performance.md) | Tuning checklist |
 | [Viewer](./docs/viewer.md) | Using the online viewer, MaterialX import, shareable links |
-| [Product shots](./cli/README.md#create-an-editable-project) | Editable materials, studio lighting and camera moves in Node |
+| [Node projects](./cli/README.md#create-an-editable-project) | Offline guides for materials, lighting, camera moves, simulation and Sculta |
 | [Sketches](./docs/sketches.md) | Scene modules for the viewers and `mutracer-node` |
 | [`llms.txt`](./llms.txt) | Compact usage guide for coding agents |
 

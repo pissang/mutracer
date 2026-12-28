@@ -2,8 +2,9 @@
 
 Inspect the existing lights, emissive surfaces and environment before adding
 sources. Choose a direction that explains the shadows. Compare first frames
-at fixed exposure and check highlights throughout the move. Try these
-independent examples in async setup with Three.js as `T`, Y up and metres.
+at fixed exposure and check highlights throughout the move. In `scene.mjs`, replace
+the starter lights in `setup` with one example below. Keep `scene.add(floor)`.
+The examples use Three.js as `T`, Y up and metres.
 
 ## Studio
 
@@ -32,12 +33,11 @@ camera moves. Replace them freely after inspecting the first frame.
 
 ## Interior
 
-Leave a real opening in the wall. Aim sunlight through it at a table or
-floor, then let the lit surfaces bounce light into the room. In the
-[interior template](../assets/studio/interior.mjs), change the sun direction
-in `frame` to steer the window shadow. Compare the shot with and without
-the cool fill before raising exposure. Caustics focus light through glass
-and increase render time.
+Leave an opening in the wall and aim the sun through it at the table.
+Animate the sun position in `frame` to move the window shadow. For focused
+highlights through glass, see the caustics settings in
+[indoor.js](../../../examples/indoor.js). Caustics increase render time.
+Check small highlights in a still before committing to video.
 
 ```js
 const sun = new T.DirectionalLight(0xffdfae, 4);
@@ -49,15 +49,27 @@ scene.background = new T.Color(0x87949c);
 
 ## Outdoor
 
-The [outdoor template](../assets/studio/outdoor.mjs) uses a blue sky with
-a warm horizon for fill and reflections. Adjust the low sun in `frame` to
-move the slat shadows and the glint on the pool. Keep the sky fixed when
-comparing sun angles.
+Use a warm horizon and a low sun for golden hour. The sky stores linear HDR
+pixels with row 0 = nadir and last row = zenith.
 
-To use a local equirectangular HDR, replace the sky assignment in `setup` with
-`scene.environment = scene.background = await load.hdr('./sky.hdr')`.
-Remove the directional light and its animation if the HDR already casts
-a distinct shadow.
+```js
+const sky = new Float32Array(64 * 32 * 4);
+const haze = new T.Color(4.2, 1.67, .36);
+const blue = new T.Color(.055, .155, .4), ground = new T.Color(.06, .038, .026);
+for (let y = 0; y < 32; y++) {
+  const h = (y + .5) / 16 - 1;
+  const color = haze.clone().lerp(h > 0 ? blue : ground, 1 - Math.exp(-Math.abs(h) * 10));
+  for (let x = 0; x < 64; x++) sky.set([...color, 1], (y * 64 + x) * 4);
+}
+scene.environment = scene.background = load.pixels(64, 32, sky, {environment: true});
+const sun = new T.DirectionalLight(0xffce8d, 13);
+sun.position.set(-6, 2, 0);
+scene.add(sun, sun.target);
+```
+
+For a local equirectangular sky, replace the pixel generation and assignment with
+`scene.environment = scene.background = await load.hdr('./sky.hdr');`.
+Omit the directional light if the HDR already casts a distinct shadow.
 
 For a controlled close-up, the [woodland study](materials.md#reproduce-the-woodland-shot)
 uses a gap in the canopy and small panels to highlight a leaf above water.

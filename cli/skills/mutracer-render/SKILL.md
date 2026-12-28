@@ -12,13 +12,11 @@ editable and reuse unchanged geometry when revising a render.
 
 Use Node 22+ and a local GPU. Start with `npx @meimu/mutracer-node doctor --json`.
 Check the exit code, warnings and unknowns. Use `npx @meimu/mutracer-node guide`
-for the packaged instructions. For a first render in an empty directory, run
+for the packaged instructions. To render the Crema lever espresso machine, run
 `npx @meimu/mutracer-node demo -o demo.png` or
 `npx @meimu/mutracer-node demo --preset draft -o demo.mp4`.
 
 For an editable shot run `npx @meimu/mutracer-node init my-scene`.
-Use the default `studio` for a lens assembly, `--template interior` for
-moving window light or `--template outdoor` for a golden-hour courtyard.
 Enter the new directory and run `npm install`, then `npm run still` or
 `npm run draft`.
 
@@ -31,15 +29,16 @@ selected with `MUTRACER_BIN`. Linux MP4 export needs ffmpeg on PATH.
 
 ## Edit the shot
 
-Edit `scene.mjs`. Preview the first, middle and last frames before rendering video.
+Replace the sphere and its height adjustment in [scene.mjs](assets/studio/scene.mjs)
+with your geometry or `const subject = (await load.gltf('./model.glb')).scene;`.
+Fit the camera to the subject. Preview the first, middle and last frames.
 
-- [Studio](assets/studio/scene.mjs) orbits a procedural lens and cuts to a side view at 1 s. Preview the separated parts with `npx --no-install mutracer-node still scene.mjs --t 2 -o parts.png`. Set `model` to a GLB path to orbit your product without separating its parts. The floor follows the bounds and active model lights disable the panels.
-- [Interior](assets/studio/interior.mjs) places objects at table height (0.8 m). Adjust the sun in `frame` to steer the window shadow.
-- [Outdoor](assets/studio/outdoor.mjs) moves low sunlight over steps and shallow water. Replace `Subject` at Y = 0.30 m and keep its name for focus.
+Read just the guide you need with `npx --no-install mutracer-node guide TOPIC`.
 
-- [Materials](references/materials.md) — Preserve authored maps. Reuse the local presets, MaterialX files and procedural textures. For photographed detail use the [local scan convention](references/materials.md#poly-haven-pbr-materials).
-- [Lighting](references/lighting.md) — Choose sources that belong in the scene. After a first preview, reshape reflections with Three.js lights, flags and bounce cards or replace the rig entirely.
-- [Motion](references/motion.md) — Choose what the shot reveals and where focus should land. The example moves are starting points. Write a custom camera curve when it better serves the shot.
+- [materials](references/materials.md) covers the shared library in `materials.mjs` and `materials/`, plus [local PBR scans](references/materials.md#poly-haven-pbr-materials).
+- [lighting](references/lighting.md) covers studio, window, outdoor and practical lights.
+- [motion](references/motion.md) covers camera moves, focus pulls and exploded views.
+- [simulation](references/simulation.md) covers physics. See [Sculta](#optional-sculta-camera-example) below for modeling.
 
 ## Choose the input
 
@@ -68,9 +67,10 @@ npx @meimu/mutracer-node render model.glb --motion turntable --duration 5 --pres
 
 Copy [camera.sculta](assets/camera.sculta) from
 `node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/` into the
-studio project. With the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
+project. With the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
 on PATH, run `sculta eval --strict --scene --out model.glb camera.sculta`.
-Fix export errors before setting `model` to `'./model.glb'` in `scene.mjs`.
+After a successful export, run `npx --no-install mutracer-node still model.glb -o camera.png`
+or load the GLB in `scene.mjs`.
 Sculta converts the Z-up millimetre model to Y-up metres.
 
 - Use the installed CLI's `spec` for current syntax. Declare units, block out

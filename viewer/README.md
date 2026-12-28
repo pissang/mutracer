@@ -131,7 +131,7 @@ the home page and the examples. See [`site/README.md`](../site/README.md).
 
 ## Structure
 
-The viewer and the Node studio template share [material presets and MaterialX
+The viewer and Node projects share [material presets and MaterialX
 documents](../cli/skills/mutracer-render/assets/studio/materials/).
 The [Node material guide](../cli/skills/mutracer-render/references/materials.md)
 lists the surfaces available in shot modules.

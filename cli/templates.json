@@ -1,5 +1,0 @@
-{
-  "studio": {"shot": "scene.mjs", "assets": ["motion.mjs"]},
-  "interior": {"shot": "interior.mjs"},
-  "outdoor": {"shot": "outdoor.mjs"}
-}

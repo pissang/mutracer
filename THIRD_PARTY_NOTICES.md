@@ -4,6 +4,11 @@ MuTracer is released under the MIT License (see [`LICENSE`](./LICENSE)). It
 includes or adapts the following third-party work. License texts are in
 [`LICENSES/`](./LICENSES) unless noted otherwise.
 
+## Node espresso machine demo
+
+`cli/examples/crema.mjs` adapts [Crema by Yi Shen](https://github.com/pissang/mutracer-assets/tree/42297c0c75ecee1f3bbe3f3f9c93f6c633b75f49/sources/crema)
+under [CC0 1.0 Universal](LICENSES/Classroom-CC0.txt).
+
 ## Browser animation export
 
 The MP4 examples use [MP4Box.js 2.6.0](https://github.com/gpac/mp4box.js)

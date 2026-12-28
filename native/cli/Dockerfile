@@ -27,7 +27,7 @@ RUN if [ -z "$MUTRACER_CLI_REVISION" ]; then \
  && npm --prefix cli run build \
  && mkdir -p /out/js \
  && cp /build/target/release/mutracer /out/ \
- && cp -r cli/dist cli/src cli/examples cli/package.json cli/templates.json cli/README.md cli/skills /out/js/ \
+ && cp -r cli/dist cli/src cli/examples cli/package.json cli/README.md cli/skills /out/js/ \
  && cp -r native/cli/examples /out/examples \
  && mkdir -p /out/examples/assets \
  && cp examples/assets/chess.glb /out/examples/assets/ \

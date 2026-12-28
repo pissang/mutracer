@@ -6,8 +6,9 @@ Linux MP4 export needs ffmpeg on PATH. Allow space for all temporary PNG frames.
 
 ## First render
 
-With the package available from your npm registry, run either demo in an
-empty writable directory. The radio scene needs no script, model or Skill.
+Render [Crema](examples/crema.mjs), a lever espresso machine, in a writable
+directory. The PNG shows the espresso mid-pour. The MP4 follows the lever
+down as the pressure changes. Both run without external assets.
 
 ```sh
 npx @meimu/mutracer-node demo -o demo.png
@@ -42,7 +43,7 @@ the matching wrapper and platform tarballs together or set `MUTRACER_BIN`
 to a compatible executable.
 
 Once installed, run `npx --no-install mutracer-node guide` offline without a GPU.
-Append `skill`, `materials`, `lighting`, `motion` or `simulation` for a specific guide.
+Choose a [topic](#create-an-editable-project) to read a shorter guide.
 Use Three.js 0.185.x for scripts. For TypeScript add `@types/three@0.185`.
 
 ## Create an editable project
@@ -55,28 +56,25 @@ npm run still
 npm run draft
 ```
 
-Use a new directory. Choose a shot with `init my-scene --template NAME`.
-These three shots work offline after installation. Edit `scene.mjs` to
-change [lighting](skills/mutracer-render/references/lighting.md) or motion.
+Choose a new directory. After installation the project works offline.
+In [scene.mjs](skills/mutracer-render/assets/studio/scene.mjs), replace the
+sphere and its height adjustment with your geometry or
+`const subject = (await load.gltf('./model.glb')).scene;`.
+Adjust the camera in `frame` to fit the subject.
 
-| Template | Starting shot | Replace the subject |
-| --- | --- | --- |
-| [studio](skills/mutracer-render/assets/studio/scene.mjs) (default) | Orbit a Three.js lens, then separate and reassemble its seven parts | Set `model` to `'./model.glb'` to orbit your own product without moving its parts. |
-| [interior](skills/mutracer-render/assets/studio/interior.mjs) | Moving window shadows and glass caustics | Set objects on the tabletop at Y = 0.8 m. |
-| [outdoor](skills/mutracer-render/assets/studio/outdoor.mjs) | Golden-hour shadows sweep across stone steps and a reflecting pool | Place the new object at Y = 0.30 m and name it `Subject` for focus. |
+Keep `materials.mjs` and `materials/` together. The library includes 32 finishes,
+24 procedural textures and 45 MaterialX surfaces. Preview a selection with
+`npx --no-install mutracer-node still materials/swatches.mjs --spp 16 -o samples.png`.
 
-Preview the [exploded view](skills/mutracer-render/references/motion.md) with
-`npx --no-install mutracer-node still scene.mjs --t 2 -o parts.png`.
-For an uninterrupted orbit use `npm run draft -- --set explode=false`.
+Use `npx --no-install mutracer-node guide` with a topic as needed.
 
-In `interior`, Draft can lose small caustic highlights. Check them in a
-still or render with `--preset balanced`. Compare [materials](skills/mutracer-render/references/materials.md)
-with `npx --no-install mutracer-node still materials/swatches.mjs --spp 16 -o samples.png`.
-The optional [woodland macro study](skills/mutracer-render/references/materials.md#reproduce-the-woodland-shot)
-requires ten local maps.
-
-For optional examples, run `npx --no-install mutracer-node guide skill` for
-Sculta or `npx --no-install mutracer-node guide simulation` for physics.
+| Topic | What to try |
+| --- | --- |
+| [materials](skills/mutracer-render/references/materials.md) | Apply finishes or prepare the ten local maps for the woodland study. |
+| [lighting](skills/mutracer-render/references/lighting.md) | Shape reflections, light a room or generate a golden-hour sky. |
+| [motion](skills/mutracer-render/references/motion.md) | Move the camera, pull focus or separate parts along an axis. |
+| [simulation](skills/mutracer-render/references/simulation.md) | Add collisions, cloth, water or smoke. |
+| [skill](skills/mutracer-render/SKILL.md) | Export a Sculta model or plan a shot. |
 
 For live Three.js objects, use `validateVideo`, `renderVideo` or `renderImage`
 from ESM or CommonJS. See the [animation guide](../docs/animation.md) for
@@ -100,12 +98,12 @@ animations, frame interiors or choose your own lighting.
 
 ## Model with Sculta and render in Node
 
-In a studio project, copy [camera.sculta](skills/mutracer-render/assets/camera.sculta)
-beside `scene.mjs`. Install the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
-on PATH. After each modeling change, export the assembly with
-`sculta eval --strict --scene --out model.glb camera.sculta`.
-Once the export succeeds, set `model` to `'./model.glb'` in `scene.mjs` and run
-`npm run still`. Reuse the GLB while adjusting lights or framing.
+Copy [camera.sculta](skills/mutracer-render/assets/camera.sculta) beside
+`scene.mjs`. With the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
+on PATH, run `sculta eval --strict --scene --out model.glb camera.sculta`
+after each modeling change. After a successful export, use the
+[GLB command](#render-a-glb-in-node) for automatic framing or load the model
+in [your scene](#create-an-editable-project) for custom lighting and motion.
 
 ## Simulate motion
 

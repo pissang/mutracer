@@ -37,9 +37,7 @@ export function cameraMove(T, camera, subject, {
     const u = T.MathUtils.clamp(t/duration,0,1);
     const p = ease ? u*u*(3-2*u) : u;
     const angle = yaw + (move === 'orbit' ? arc*p : 0);
-    const pitch = move === 'rise'
-      ? T.MathUtils.clamp(elevation + (p-.5)*.6,-maxPitch,maxPitch)
-      : elevation;
+    const pitch = T.MathUtils.clamp(elevation + (move === 'rise' ? (p-.5)*.6 : 0),-maxPitch,maxPitch);
     const aim = move === 'follow' ? bounds(subject).getCenter(new T.Vector3()) : (target ?? center).clone();
     const right = new T.Vector3(Math.cos(angle),0,-Math.sin(angle));
     const travel = move === 'reveal' ? 1.6 : move === 'macro' ? .48 : 0;

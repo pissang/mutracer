@@ -3,14 +3,13 @@ import {test} from 'node:test';
 import {basename} from 'node:path';
 import {readFile, readdir} from 'node:fs/promises';
 import * as T from 'three';
-import * as studio from '../skills/mutracer-render/assets/studio/scene.mjs';
-import * as interior from '../skills/mutracer-render/assets/studio/interior.mjs';
-import * as outdoor from '../skills/mutracer-render/assets/studio/outdoor.mjs';
+import * as starter from '../skills/mutracer-render/assets/studio/scene.mjs';
+import * as crema from '../examples/crema.mjs';
 import {setup as woodland} from '../skills/mutracer-render/assets/studio/examples/woodland.mjs';
 import * as swatches from '../skills/mutracer-render/assets/studio/materials/swatches.mjs';
 import {finish, finishes, scanned, scans, surface, surfaces, textured, tiles} from '../skills/mutracer-render/assets/studio/materials.mjs';
 import {lightRig} from '../skills/mutracer-render/assets/studio/materials/lights.mjs';
-import {cameraMove} from '../skills/mutracer-render/assets/studio/motion.mjs';
+import {cameraMove} from '../skills/mutracer-render/assets/studio/materials/motion.mjs';
 
 test('studio ships all helpers and only the supported MaterialX catalog', async () => {
   const {files} = JSON.parse(await readFile(new URL('../package.json',import.meta.url)));
@@ -156,7 +155,7 @@ function checkMotion(module, shot, subjects, moving, extra = []) {
         }
       });
     }
-    return [camera,...moving].map(node=>[...node.position.toArray(),...node.quaternion.toArray()]);
+    return [camera,...moving].map(node=>[...node.position.toArray(),...node.quaternion.toArray(),...node.scale.toArray()]);
   }
   const times = [0,duration/2,duration-1/fps,...extra];
   const poses = times.map(sample);
@@ -165,88 +164,32 @@ function checkMotion(module, shot, subjects, moving, extra = []) {
   return poses;
 }
 
-test('studio cuts from orbit to a reversible axial explosion and keeps every part in frame', async () => {
-  const {duration,fps,temporal} = studio.output;
-  const [{time:cut}] = temporal.cuts;
-  const open = (duration+cut)/2;
-  for (const size of [studio.output.size,[360,640]]) {
-    const shot = await studio.setup({THREE:T,size});
-    const lens = shot.scene.getObjectByName('Subject');
-    const parts = lens.children;
-    assert.equal(new Set(parts.map(part=>part.name)).size,7);
-    assert.equal(lens.getObjectByName('Optic').material.transmission,1);
-    assert.ok(lens.getObjectByName('Bayonet').material.metalness > .9);
-    const [start,half,end,before,at,peak,closed] = checkMotion(studio,shot,[lens],parts,
-      [cut-1/fps,cut,open,duration]);
-    assert.notDeepEqual(start[0],before[0]);
-    assert.notDeepEqual(before[0],at[0]);
-    assert.ok(start[1][2]>half[1][2] && half[1][2]>peak[1][2]);
-    assert.deepEqual(start.slice(1),at.slice(1));
-    for (let i=1;i<peak.length;i++) {
-      assert.deepEqual(peak[i].slice(0,2),start[i].slice(0,2));
-      assert.deepEqual(end[i],start[i]);
-      assert.deepEqual(closed[i],start[i]);
-      if (i>1) assert.ok(peak[i][2]-peak[i-1][2] > 20);
+test('the starter frames one subject above a floor without external assets', async () => {
+  const shot = await starter.setup({THREE:T,size:starter.output.size});
+  const meshes = shot.scene.getObjectsByProperty('isMesh',true);
+  assert.equal(meshes.length,2);
+  const subject = meshes.find(mesh=>mesh.geometry.type!=='PlaneGeometry');
+  assert.equal(new T.Box3().setFromObject(subject).min.y,0);
+  checkMotion(starter,shot,[subject],[]);
+});
+
+test('Crema starts under pressure and replays the camera, press, dial and pour at any aspect', () => {
+  assert.deepEqual(crema.output,{
+    duration:2,fps:24,size:[960,540],spp:32,render:{bounces:8},
+    display:{toneMapping:'agx',toneMappingExposure:1},
+  });
+  for (const size of [crema.output.size,[540,540],[540,960]]) {
+    const shot = crema.setup({THREE:T,size,rng:()=>.5});
+    const get = name=>shot.scene.getObjectByName(name);
+    const moving = ['Lever','Piston','Needle','Pour'].map(get);
+    const poses = checkMotion(crema,shot,[get('Machine')],moving,[crema.output.duration]);
+    assert.ok(get('Lever').rotation.z<0 && get('Piston').position.y<257);
+    assert.ok(get('Needle').rotation.z<0);
+    assert.ok(get('Pour').visible && get('Pour').scale.x>1);
+    for (let part=0;part<=moving.length;part++) {
+      assert.notDeepEqual(poses[0][part],poses[1][part]);
+      assert.notDeepEqual(poses[1][part],poses[2][part]);
     }
-    studio.frame({...shot,t:open,state:{explode:1}});
-    studio.frame({...shot,t:open,state:{explode:0}});
-    assert.deepEqual(parts.map(p=>p.position.z),start.slice(1).map(p=>p[2]));
-  }
-});
-
-test('replacement GLBs keep their lighting, transforms and materials even with matching part names', async () => {
-  const replacement = new T.Group();
-  const material = new T.MeshStandardMaterial();
-  const mesh = new T.Mesh(new T.BoxGeometry(),material);
-  mesh.name = 'Optic';
-  replacement.add(mesh,new T.PointLight());
-  replacement.position.set(2,3,4);
-  const load = {gltf(path) {
-    assert.equal(path,'./custom.glb');
-    return {scene:replacement};
-  }};
-  const shot = await studio.setup({THREE:T,size:studio.output.size,source:'./custom.glb',load});
-  shot.state = {explode:1};
-  checkMotion(studio,shot,[replacement],[mesh],[2]);
-  studio.frame({...shot,t:2});
-  assert.equal(mesh.material,material);
-  assert.equal(shot.scene.children.filter(node=>node.isLight).length,0);
-  assert.deepEqual(replacement.position.toArray(),[2,3,4]);
-  assert.deepEqual(mesh.position.toArray(),[0,0,0]);
-});
-
-test('window sunlight moves across the framed tabletop vessels and replays on seek', () => {
-  const room = interior.setup({THREE:T,size:interior.output.size});
-  const vessels = room.scene.children.filter(mesh=>mesh.geometry?.type==='LatheGeometry');
-  assert.equal(vessels.length,3);
-  assert.ok(interior.output.render.caustics.photonMapping);
-  const poses = checkMotion(interior,room,vessels,[room.scene.getObjectByName('Sun')]);
-  assert.ok(poses[0][1][1]>poses[1][1][1] && poses[1][1][1]>poses[2][1][1]);
-});
-
-test('outdoor replays the low sun and push-in under a correctly oriented HDR sky', async () => {
-  const load = {pixels(w,h,rgba,options) {
-    assert.deepEqual([w,h,options.environment],[64,32,true]);
-    assert.ok(rgba instanceof Float32Array);
-    assert.equal(rgba.length,w*h*4);
-    return new T.DataTexture(rgba,w,h,T.RGBAFormat,T.FloatType);
-  }};
-  const yard = await outdoor.setup({THREE:T,size:outdoor.output.size,load,rng:()=>.45});
-  const {scene} = yard;
-  assert.equal(scene.environment,scene.background);
-  assert.equal(scene.environment.flipY,false);
-  const {data} = scene.environment.image;
-  assert.ok(data[0]<.1 && data[16*64*4]>1 && data.at(-2)>data.at(-4));
-  assert.equal(scene.getObjectsByProperty('isAmbientLight',true).length,0);
-  const poses = checkMotion(outdoor,yard,[scene.getObjectByName('Subject')],[scene.getObjectByName('Sun')]);
-  for (const [camera,[x,y,z]] of poses) {
-    const angle = T.MathUtils.radToDeg(Math.atan2(y,Math.hypot(x,z)));
-    assert.ok(angle>=15 && angle<=25);
-    assert.ok(camera[1]>0);
-  }
-  for (const i of [0,1]) {
-    assert.notDeepEqual(poses[0][i],poses[1][i]);
-    assert.notDeepEqual(poses[1][i],poses[2][i]);
   }
 });
 
@@ -343,7 +286,7 @@ test('seeking across a cut restores each focal length and follows parent transfo
   assert.ok(first.equals(camera.projectionMatrix));
 });
 
-test('wide macro stays outside the subject and rise never crosses a pole', () => {
+test('wide macro stays outside the subject and camera moves never cross a pole', () => {
   const {subject,camera} = fixture(1.5);
   const [focus,endFocus] = subject.children;
   for (const options of [{fStop:-1},{move:'rack'},{focus,endFocus},{focus:'Dial',endFocus,fStop:4}]) {
@@ -352,11 +295,13 @@ test('wide macro stays outside the subject and rise never crosses a pole', () =>
   const sphere = new T.Box3().setFromObject(subject).getBoundingSphere(new T.Sphere());
   cameraMove(T,camera,subject,{move:'macro',focal:8})(1.5);
   assert.ok(camera.position.distanceTo(sphere.center)>sphere.radius+camera.near);
-  for (const elevation of [-1.5,1.5]) {
-    const pose = cameraMove(T,camera,subject,{move:'rise',elevation,yaw:0});
-    for (const t of [0,1.5,3]) {
-      pose(t);
-      assert.ok(camera.position.z>sphere.center.z);
+  for (const move of ['orbit','push','pull','reveal','rise','macro','follow','rack']) {
+    for (const elevation of [-2,2]) {
+      const pose = cameraMove(T,camera,subject,{move,elevation,yaw:0,arc:0,focus,endFocus,fStop:4});
+      for (const t of [0,1.5,3]) {
+        pose(t);
+        assert.ok(camera.position.z>sphere.center.z,move);
+      }
     }
   }
 });

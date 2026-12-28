@@ -7,8 +7,9 @@
 | Repeatable bark, terrain or paper | `textured(T, id, options)` | Yes | Three generated maps, about 0.75 MiB at 256² |
 | Photographed wear and relief | `await scanned(T, load, id, options)` | With local files | Three maps, about 12 MiB at 1K |
 
-Run `npx @meimu/mutracer-node init shot`, enter the new directory and run
-`npm install`. Keep `materials/` beside `materials.mjs`. To compare samples run
+Run `npx @meimu/mutracer-node init my-scene`, enter the directory and run
+`npm install`. Keep `materials/` beside `materials.mjs`. Preview the swatches
+before applying a finish in `scene.mjs`.
 
 ```sh
 npx --no-install mutracer-node still materials/swatches.mjs --set collection=textured-forest --spp 16 -o forest.png
@@ -20,10 +21,10 @@ The tables list spheres left to right, top row first. The default `overview`
 shows brushed, ceramic, cotton, plastic, glass and bottle above anodized-aluminum,
 car-paint, denim, leather, marble and varnished-wood.
 
-For a product, edit the [studio lens](../assets/studio/scene.mjs) finishes.
-Preview the glass, brushed metal and brass separately with `--t 2`.
-The [outdoor courtyard](../assets/studio/outdoor.mjs) pairs sandstone and
-slate with `ripples` over dark gravel. Reduce water `strength` for a clearer reflection.
+To change the starter sphere, import `finish` from `./materials.mjs` and use
+`subject.material = finish(T, 'brushed')` in `setup`. For a reflecting pool,
+layer `textured(T, 'ripples')` over dark gravel and reduce `strength` for
+a clearer reflection.
 
 ## Poly Haven PBR materials
 
