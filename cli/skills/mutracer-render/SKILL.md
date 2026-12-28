@@ -1,6 +1,6 @@
 ---
 name: mutracer-render
-description: Render PNG stills and MP4 animations with @meimu/mutracer-node from Three.js scenes, GLB models or editable shot modules. Use for product shots, turntables, assembly animations, revisions, Rapier rigid collisions, gravity, friction, bounce, water ripples, cloth, soft-body and smoke previews.
+description: Render PNG stills and MP4 animations with @meimu/mutracer-node from Three.js scenes, GLB models or editable shot modules. Use for natural materials, interiors, product finishes, studio lighting, camera moves, depth of field, turntables, assembly animations, revisions, Rapier rigid collisions, gravity, friction, bounce, water ripples, cloth, soft-body and smoke previews.
 ---
 
 # MuTracer Render
@@ -17,7 +17,7 @@ for the packaged instructions. For a first render in an empty directory, run
 `npx @meimu/mutracer-node demo --preset draft -o demo.mp4`.
 
 For editable sources, run `npx @meimu/mutracer-node init my-scene --template product`.
-Choose product, animation, sculta, rapier, cloth or liquid. Enter the new
+Choose product, studio, animation, sculta, rapier, cloth or liquid. Enter the new
 directory and run `npm install`, then `npm run still` or `npm run draft`.
 
 In a writable project directory, check
@@ -26,6 +26,18 @@ In a writable project directory, check
 Use Three.js 0.185.x. For an unpublished build, install the matching wrapper
 and platform tarballs together. A matching standalone executable can be
 selected with `MUTRACER_BIN`. Linux MP4 export needs ffmpeg on PATH.
+
+## Materials and product shots
+
+Use `init my-shot --template studio` or copy the [studio folder](assets/studio).
+Start with [scene.mjs](assets/studio/scene.mjs) for a leather and metal camera.
+For a GLB set `model` to its relative path. The example skips the floor,
+focuses on the whole model and adds lights only if no active light is
+visible. Check emissive surfaces and choose a part for close focus.
+
+- [Materials](references/materials.md) — For realistic close-ups, follow the [Poly Haven workflow](references/materials.md#poly-haven-pbr-materials) to select and download local PBR maps. For offline work, use existing maps, procedural textures, finishes or MaterialX.
+- [Lighting](references/lighting.md) — Shape reflections with softboxes, strips, backlight or a window.
+- [Motion](references/motion.md) — Frame a move, track a part or pull focus.
 
 ## Choose the input
 

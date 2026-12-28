@@ -240,6 +240,7 @@ The first frame compiles large shaders, which can take several seconds.
 | [BVH](./docs/bvh.md) | BVH builders, TinyBVH layouts, worker preparation |
 | [Performance](./docs/performance.md) | Tuning checklist |
 | [Viewer](./docs/viewer.md) | Using the online viewer, MaterialX import, shareable links |
+| [Product shots](./cli/README.md#create-an-editable-project) | Editable materials, studio lighting and camera moves in Node |
 | [Sketches](./docs/sketches.md) | Scene modules for the viewers and `mutracer-node` |
 | [`llms.txt`](./llms.txt) | Compact usage guide for coding agents |
 

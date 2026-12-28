@@ -131,6 +131,11 @@ the home page and the examples. See [`site/README.md`](../site/README.md).
 
 ## Structure
 
+The viewer and the Node studio template share [material presets and MaterialX
+documents](../cli/skills/mutracer-render/assets/studio/materials/).
+The [Node material guide](../cli/skills/mutracer-render/references/materials.md)
+lists the surfaces available in shot modules.
+
 ```
 src/
   engine/ViewerEngine.ts   Engine/Display/RenderLoop, THREESync, picking,
@@ -147,8 +152,7 @@ src/
                            and render edits
   engine/presets.ts        Example models and HDRIs with licenses
   engine/materialxSamples.ts
-                           Bundled MaterialX samples (assets/materialx/), also
-                           the importer's regression fixtures
+                           MaterialX samples and importer fixtures
   engine/graphEdit.ts      Node graph edits, palette, connection checks and
                            layout, derived from the engine's node tables
   engine/materialxExport.ts

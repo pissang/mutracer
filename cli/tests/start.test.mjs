@@ -19,6 +19,10 @@ test('help and bundled guides work offline without a worker', async () => {
     [['--help'],/doctor.*--json/], [['guide'],/demo -o demo.png/],
     [['guide','skill'],/--motion turntable/], [['guide','simulation'],/domino.mp4/],
   ]) assert.match((await cli(...args)).stdout,pattern);
+  for (const name of ['materials','lighting','motion']) {
+    const expected = await readFile(file('../skills/mutracer-render/references/'+name+'.md'),'utf8');
+    assert.equal((await cli('guide',name)).stdout,expected);
+  }
   await assert.rejects(cli('guide','../../package.json'),{code:2});
 });
 
@@ -52,7 +56,7 @@ test('doctor distinguishes inaccessible temporary storage from a GPU failure', {
 test('init isolates optional dependencies and refuses existing projects', async t => {
   const root = await mkdtemp(join(tmpdir(),'mutracer-init-'));
   t.after(() => rm(root,{recursive:true,force:true}));
-  for (const name of ['product','animation','sculta','rapier','cloth','liquid']) {
+  for (const name of ['product','studio','animation','sculta','rapier','cloth','liquid']) {
     const dir = join(root,name);
     const {stdout} = await cli('init',dir,...(name === 'product' ? [] : ['--template',name]));
     assert.match(stdout,/npm run draft/);

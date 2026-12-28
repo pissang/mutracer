@@ -41,8 +41,8 @@ failure. Keep npm optional dependencies enabled. For local builds, install
 the matching wrapper and platform tarballs together or set `MUTRACER_BIN`
 to a compatible executable.
 
-Once installed, use `npx --no-install mutracer-node guide`, `guide skill`
-or `guide simulation` for offline instructions without a GPU.
+Once installed, run `npx --no-install mutracer-node guide` offline without a GPU.
+Append `skill`, `materials`, `lighting`, `motion` or `simulation` for a specific guide.
 Use Three.js 0.185.x for scripts. For TypeScript add `@types/three@0.185`.
 
 ## Create an editable project
@@ -57,6 +57,14 @@ npm run draft
 
 Use a new directory. Choose `product` (default radio) or `animation`
 (exploded assembly) to edit `scene.mjs` and `studio.js`.
+Choose `studio` for an editable [camera shot](skills/mutracer-render/assets/studio/scene.mjs).
+Run `npx --no-install mutracer-node still swatches.mjs --spp 16 -o samples.png`
+to compare [finishes](skills/mutracer-render/references/materials.md).
+Add `--set collection=forest` for procedural leaves, moss and grass.
+For `--set collection=scans` or [woodland.mjs](skills/mutracer-render/assets/studio/woodland.mjs),
+[prepare the local Poly Haven maps](skills/mutracer-render/references/materials.md#poly-haven-pbr-materials) first.
+Edit `scene.mjs` to change the [lights](skills/mutracer-render/references/lighting.md)
+or [camera move and focus](skills/mutracer-render/references/motion.md).
 For the other templates edit `render.mjs` and the model or simulation.
 Only `sculta` needs the Sculta executable on PATH. Its scripts export
 `camera.sculta` before rendering. Only `rapier` installs a physics engine

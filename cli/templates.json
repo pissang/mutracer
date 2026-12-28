@@ -1,5 +1,6 @@
 {
   "product": {"scene": "radio.mjs"},
+  "studio": {"studio": true},
   "animation": {"scene": "assembly.mjs"},
   "sculta": {"model": "camera.sculta"},
   "rapier": {"simulation": "rigid", "dependencies": {"@dimforge/rapier3d-compat": "0.21.0"}},
