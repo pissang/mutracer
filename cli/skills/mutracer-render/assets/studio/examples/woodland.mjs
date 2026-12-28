@@ -1,5 +1,5 @@
 // Optional macro study. Prepare the ten local maps in "guide materials" before rendering.
-import {finish, scanned, scanTexture, textured} from './materials.mjs';
+import {finish, scanned, scanTexture, textured} from '../materials.mjs';
 
 export const output = {size:[1200,800],display:{toneMapping:'agx'}};
 

@@ -55,16 +55,20 @@ npm run still
 npm run draft
 ```
 
-Use a new directory. The default `studio` shot renders a camera offline.
-Edit [subject.mjs](skills/mutracer-render/assets/studio/subject.mjs) for geometry
-and finishes. In [scene.mjs](skills/mutracer-render/assets/studio/scene.mjs),
-set `model` to your own GLB or change the [lighting](skills/mutracer-render/references/lighting.md)
-and [camera path](skills/mutracer-render/references/motion.md).
+Use a new directory. Choose a shot with `init my-scene --template NAME`.
+These three shots work offline after installation. Edit `scene.mjs` to
+change [lighting](skills/mutracer-render/references/lighting.md) or motion.
 
-Compare [materials](skills/mutracer-render/references/materials.md) with
-`npx --no-install mutracer-node still swatches.mjs --spp 16 -o samples.png`.
-Add `--set collection=textured-forest` for bark, leaves and moss.
-The optional [woodland study](skills/mutracer-render/references/materials.md#reproduce-the-woodland-shot)
+| Template | Starting shot | Replace the subject |
+| --- | --- | --- |
+| [studio](skills/mutracer-render/assets/studio/scene.mjs) (default) | A pocket camera in a [three-second orbit shot](skills/mutracer-render/references/motion.md) | Replace `model.glb` with a standalone product. The floor sits at its lowest point. |
+| [interior](skills/mutracer-render/assets/studio/interior.mjs) | Moving window shadows and glass caustics | Set objects on the tabletop at Y = 0.8 m. |
+| [outdoor](skills/mutracer-render/assets/studio/outdoor.mjs) | A leaf drifting through dappled sunlight | Replace the contents of `Subject` at the waterline, Y = 0. |
+
+In `interior`, Draft can lose small caustic highlights. Check them in a
+still or render with `--preset balanced`. Compare [materials](skills/mutracer-render/references/materials.md)
+with `npx --no-install mutracer-node still materials/swatches.mjs --spp 16 -o samples.png`.
+The optional [woodland macro study](skills/mutracer-render/references/materials.md#reproduce-the-woodland-shot)
 requires ten local maps.
 
 Use `--template sculta` to model the subject in CAD and keep the studio shot.

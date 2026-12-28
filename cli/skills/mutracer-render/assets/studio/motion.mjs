@@ -5,7 +5,7 @@ const moves = ['orbit','push','pull','reveal','rise','macro','follow','rack'];
 export function cameraMove(T, camera, subject, {
   move = 'orbit', duration = 3, ease = true, yaw = -.55, arc = .95,
   elevation = .25, margin = 1.12, focal = 55, sensorHeight = 24,
-  fStop = 0, focus, endFocus,
+  fStop = 0, focus, endFocus, target,
 } = {}) {
   if (!moves.includes(move) || !(duration > 0 && focal > 0 && sensorHeight > 0 &&
     Number.isFinite(fStop) && fStop >= 0 && camera.isPerspectiveCamera && camera.aspect > 0 && margin > 0)) {
@@ -22,8 +22,8 @@ export function cameraMove(T, camera, subject, {
   if (!Number.isFinite(radius) || radius <= 0) throw Error('Frame a subject with nonempty bounds.');
   const half = Math.atan(sensorHeight / (2*focal));
   const fit = margin * radius / Math.sin(Math.min(half, Math.atan(Math.tan(half)*camera.aspect)));
-  function depth(target) {
-    const box = bounds(target);
+  function depth(mark) {
+    const box = bounds(mark);
     if (box.isEmpty()) throw Error('Focus target has no bounds.');
     return box.getCenter(new T.Vector3()).sub(camera.position).dot(camera.getWorldDirection(new T.Vector3()));
   }
@@ -40,7 +40,7 @@ export function cameraMove(T, camera, subject, {
     const pitch = move === 'rise'
       ? T.MathUtils.clamp(elevation + (p-.5)*.6,-maxPitch,maxPitch)
       : elevation;
-    const aim = move === 'follow' ? bounds(subject).getCenter(new T.Vector3()) : center.clone();
+    const aim = move === 'follow' ? bounds(subject).getCenter(new T.Vector3()) : (target ?? center).clone();
     const right = new T.Vector3(Math.cos(angle),0,-Math.sin(angle));
     const travel = move === 'reveal' ? 1.6 : move === 'macro' ? .48 : 0;
     const offset = right.multiplyScalar((p-.5)*radius*travel);

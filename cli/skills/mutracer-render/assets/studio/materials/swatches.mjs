@@ -1,5 +1,5 @@
-import {finish, finishes, scanned, scans, surface, textured, tiles} from './materials.mjs';
-import {graphs} from './materials/catalog.mjs';
+import {finish, finishes, scanned, scans, surface, textured, tiles} from '../materials.mjs';
+import {graphs} from './catalog.mjs';
 import {lightRig} from './lights.mjs';
 
 export const output = {size:[1200,640], display:{toneMapping:'agx'}};

@@ -1,12 +1,3 @@
-// The CAD export is already Y-up in metres. Focus on the whole assembly.
-export const focus = undefined;
-
-export async function createSubject(THREE, load) {
-  const {scene} = await load.gltf('./model.glb');
-  applyCameraFinishes(THREE, scene);
-  return scene;
-}
-
 export function applyCameraFinishes(THREE, model) {
   const finish = (color, metalness, roughness) =>
     new THREE.MeshStandardMaterial({color, metalness, roughness});

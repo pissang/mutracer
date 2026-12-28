@@ -38,20 +38,20 @@ export async function guide(topic) {
 export async function init(folder,template = defaultTemplate) {
   if (!folder || !Object.hasOwn(templates,template)) throw Error('Use init DIRECTORY --template ' + Object.keys(templates).join('|'));
   const destination = resolve(folder);
-  const {studio,model:sculta,simulation:mode,scene,dependencies:extra} = templates[template];
+  const {shot,assets = [],model:sculta,simulation:mode,scene,dependencies:extra} = templates[template];
   const dependencies = {[pkg.name]:pkg.version, three:pkg.peerDependencies.three,...extra};
   const scripts = {still:'mutracer-node still scene.mjs -o still.png',
     draft:'mutracer-node render scene.mjs --preset draft -o draft.mp4'};
   const files = new Map();
-  if (studio) {
+  if (shot) {
     const prefix = skill + 'assets/studio/';
+    files.set('scene.mjs',prefix + shot);
+    for (const name of ['materials.mjs', ...assets]) files.set(name,prefix + name);
     for (const path of pkg.files) {
-      if (!path.startsWith(prefix) || path === prefix+'woodland.mjs') continue;
-      files.set(path.slice(prefix.length),path);
+      if (path.startsWith(prefix + 'materials/')) files.set(path.slice(prefix.length),path);
     }
     if (sculta) {
       files.set(sculta,skill + 'assets/' + sculta);
-      files.set('subject.mjs',skill + 'assets/sculta.mjs');
       scripts.model = `sculta eval --strict --scene --out model.glb ${sculta}`;
       scripts.still = 'npm run model && ' + scripts.still;
       scripts.draft = 'npm run model && ' + scripts.draft;

@@ -3,11 +3,14 @@ import {test} from 'node:test';
 import {basename} from 'node:path';
 import {readFile, readdir} from 'node:fs/promises';
 import * as T from 'three';
-import {createSubject} from '../skills/mutracer-render/assets/studio/subject.mjs';
-import {setup as woodland} from '../skills/mutracer-render/assets/studio/woodland.mjs';
-import * as swatches from '../skills/mutracer-render/assets/studio/swatches.mjs';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import * as studio from '../skills/mutracer-render/assets/studio/scene.mjs';
+import * as interior from '../skills/mutracer-render/assets/studio/interior.mjs';
+import * as outdoor from '../skills/mutracer-render/assets/studio/outdoor.mjs';
+import {setup as woodland} from '../skills/mutracer-render/assets/studio/examples/woodland.mjs';
+import * as swatches from '../skills/mutracer-render/assets/studio/materials/swatches.mjs';
 import {finish, finishes, scanned, scans, surface, surfaces, textured, tiles} from '../skills/mutracer-render/assets/studio/materials.mjs';
-import {lightRig} from '../skills/mutracer-render/assets/studio/lights.mjs';
+import {lightRig} from '../skills/mutracer-render/assets/studio/materials/lights.mjs';
 import {cameraMove} from '../skills/mutracer-render/assets/studio/motion.mjs';
 
 test('studio ships all helpers and only the supported MaterialX catalog', async () => {
@@ -15,7 +18,7 @@ test('studio ships all helpers and only the supported MaterialX catalog', async 
   const folder = 'skills/mutracer-render/assets/studio/';
   const entries = await readdir(new URL('../'+folder,import.meta.url),{recursive:true});
   assert.ok(!entries.some(path=>/\.(jpg|jpeg|png|exr)$/i.test(path)));
-  const helpers = entries.filter(path=>/\.(mjs|json)$/.test(path))
+  const helpers = entries.filter(path=>/\.(mjs|json|glb)$/.test(path))
     .map(path=>folder+path.replaceAll('\\','/'));
   const viewerOnly = entries.filter(path=>path.endsWith('.mtlx'))
     .map(path=>basename(path,'.mtlx')).filter(id=>!surfaces.includes(id));
@@ -135,11 +138,64 @@ test('finish pages show every preset once with a visible rim light and refractio
   assert.deepEqual(seen,finishes.map(m=>m.id));
 });
 
-test('camera ribs share geometry', async () => {
-  const subject = await createSubject(T,{materialX:readFile});
-  const ribs = subject.children.filter(o=>o.name==='Knurl');
-  assert.equal(ribs.length,96);
-  assert.equal(new Set(ribs.map(o=>o.geometry)).size,1);
+test('the studio frames the supplied camera and preserves a replacement GLB', async () => {
+  const load = {async gltf(path) {
+    const folder = new URL('../skills/mutracer-render/assets/studio/',import.meta.url);
+    const bytes = await readFile(new URL(path,folder));
+    return new GLTFLoader().parseAsync(Uint8Array.from(bytes).buffer,'');
+  }};
+  const shot = await studio.setup({THREE:T,load,size:studio.output.size});
+  assert.equal(shot.scene.getObjectByName('glass_front').material.transmission,1);
+  const model = shot.scene.getObjectByName('teal_body').parent;
+  checkMotion(studio,shot,shot.camera,model);
+
+  const replacement = new T.Group();
+  const material = new T.MeshStandardMaterial();
+  const mesh = new T.Mesh(new T.BoxGeometry(),material);
+  mesh.name = 'glass_pane';
+  replacement.add(mesh,new T.PointLight());
+  replacement.position.set(2,3,4);
+  const {scene} = await studio.setup({THREE:T,size:studio.output.size,load:{gltf:()=>({scene:replacement})}});
+  assert.equal(mesh.material,material);
+  assert.equal(scene.children.filter(node=>node.isLight).length,0);
+  assert.deepEqual(replacement.position.toArray(),[2,3,4]);
+});
+
+function checkMotion(module, shot, moving, subject) {
+  const {duration,fps} = module.output;
+  const {camera} = shot;
+  function sample(t) {
+    module.frame({...shot,t});
+    camera.updateMatrixWorld();
+    subject.updateWorldMatrix(true,true);
+    subject.traverse(node=>{
+      if (!node.isMesh) return;
+      const positions = node.geometry.attributes.position;
+      const point = new T.Vector3();
+      for (let i=0; i<positions.count; i++) {
+        point.fromBufferAttribute(positions,i).applyMatrix4(node.matrixWorld).project(camera);
+        assert.ok(Math.max(Math.abs(point.x),Math.abs(point.y),Math.abs(point.z))<1,node.name);
+      }
+    });
+    return [...moving.position.toArray(),...moving.quaternion.toArray()];
+  }
+  const start = sample(0);
+  const middle = sample(duration/2);
+  const end = sample(duration-1/fps);
+  assert.notDeepEqual(start,middle);
+  assert.notDeepEqual(end,middle);
+  assert.notDeepEqual(start,end);
+  assert.deepEqual(sample(0),start);
+}
+
+test('window light and drifting subject move on seek and stay in shot', () => {
+  const room = interior.setup({THREE:T,size:interior.output.size});
+  const flask = room.scene.children.find(mesh=>mesh.material?.transmission === 1);
+  assert.ok(interior.output.render.caustics.photonMapping);
+  checkMotion(interior,room,room.scene.getObjectByName('Sun'),flask);
+  const creek = outdoor.setup({THREE:T,size:outdoor.output.size,rng:()=>.45});
+  const subject = creek.scene.getObjectByName('Subject');
+  checkMotion(outdoor,creek,subject,subject);
 });
 
 test('woodland describes a missing height map', async () => {

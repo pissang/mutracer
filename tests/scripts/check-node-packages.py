@@ -167,9 +167,10 @@ def smoke(work, url, gpu, missing=False):
     run(*validate, check=True)
     shutil.copyfile(ROOT / "tests/scripts/node-consumer.mjs", work / "consumer.mjs")
     run("node", "consumer.mjs", VERSION, check=True)
-    run(*cli, "init", "studio", "--template", "studio", check=True)
-    run(*cli, "validate", "studio/scene.mjs", "--preset", "draft", check=True)
-    run(*cli, "validate", "studio/swatches.mjs", "--set", "collection=surface-metal", check=True)
+    for shot_name in ("studio", "interior", "outdoor"):
+        run(*cli, "init", shot_name, "--template", shot_name, check=True)
+        run(*cli, "validate", f"{shot_name}/scene.mjs", "--preset", "draft", check=True)
+    run(*cli, "validate", "studio/materials/swatches.mjs", "--set", "collection=surface-metal", check=True)
     run(*cli, "init", "sculta", "--template", "sculta", check=True)
     shutil.copyfile(wrapper / "examples/assets/chess.glb", work / "sculta/model.glb")
     run(*cli, "validate", "sculta/scene.mjs", "--preset", "draft", check=True)

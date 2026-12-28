@@ -1,8 +1,10 @@
 {
-  "studio": {"studio": true},
+  "studio": {"shot": "scene.mjs", "assets": ["motion.mjs", "model.glb"]},
+  "interior": {"shot": "interior.mjs"},
+  "outdoor": {"shot": "outdoor.mjs"},
   "product": {"scene": "radio.mjs"},
   "animation": {"scene": "assembly.mjs"},
-  "sculta": {"studio": true, "model": "camera.sculta"},
+  "sculta": {"shot": "scene.mjs", "assets": ["motion.mjs"], "model": "camera.sculta"},
   "rapier": {"simulation": "rigid", "dependencies": {"@dimforge/rapier3d-compat": "0.21.0"}},
   "cloth": {"simulation": "cloth"},
   "liquid": {"simulation": "water"}

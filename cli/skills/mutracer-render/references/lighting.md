@@ -23,9 +23,9 @@ flag.rotation.y = Math.PI/2;
 scene.add(key, flag);
 ```
 
-For a quick preview, pose the camera and call
+For a quick preview, import `lightRig` from `./materials/lights.mjs`. Pose the camera and call
 `scene.add(lightRig(T, subject, camera, 'strip'))` with the subject alone.
-[lights.mjs](../assets/studio/lights.mjs) offers broad panels (`soft`),
+[lights.mjs](../assets/studio/materials/lights.mjs) offers broad panels (`soft`),
 narrow reflections (`strip`), backlight (`glass`) and side light (`window`).
 Offsets and sizes scale with the subject. The panels stay fixed as the
 camera moves. Replace them freely after inspecting the first frame.
@@ -33,10 +33,11 @@ camera moves. Replace them freely after inspecting the first frame.
 ## Interior
 
 Leave a real opening in the wall. Aim sunlight through it at a table or
-floor, then let the lit surfaces bounce light into the room. In
-[indoor.js](../../../examples/indoor.js) the window is on the left wall
-at X = −3. Compare the shadow with and without the cool fill before
-raising exposure. Enable caustics for focused light through glass.
+floor, then let the lit surfaces bounce light into the room. In the
+[interior template](../assets/studio/interior.mjs), change the sun direction
+in `frame` to steer the window shadow. Compare the shot with and without
+the cool fill before raising exposure. Caustics focus light through glass
+and increase render time.
 
 ```js
 const sun = new T.DirectionalLight(0xffdfae, 4);

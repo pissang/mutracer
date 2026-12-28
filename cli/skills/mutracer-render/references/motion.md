@@ -9,8 +9,8 @@ calling `pose(t)`. Keep the floor and lights outside those bounds.
 import {cameraMove} from './motion.mjs';
 const pose = cameraMove(T, camera, subject, {
   move:'push', duration:3, fStop:3.2,
-  focus:subject.getObjectByName('Lens'),
-  endFocus:subject.getObjectByName('Release'),
+  focus:subject.getObjectByName('glass_front'),
+  endFocus:subject.getObjectByName('orange_button'),
 });
 pose(0);
 ```
@@ -55,13 +55,15 @@ use `(Math.ceil(duration*fps)-1)/fps` for the move duration at two or more frame
 The fit uses the tighter horizontal or vertical angle. Recreate the move
 after changing aspect. Vertical FOV in radians is
 `2*Math.atan(sensorHeight/(2*focal))` with defaults 24 and 55 mm.
-Increase margin for extra space. Check first, middle and last poses in both
-orientations, especially if the subject changes size.
+Increase margin for extra space. To aim off center, pass a world-space
+`THREE.Vector3` as `target`. The default is the center of the subject bounds.
+The `follow` move always tracks the current center. Check the first, middle
+and last poses after changing the subject or aspect ratio.
 
 The helper writes `camera.userData.mutracerLens`. Start in metres.
 Use a nonnegative fStop. The default 0 disables blur. Try 5.6 for a small
 product and increase it if the label softens. Focus defaults to the subject center along the
-view axis. Pass a mesh or a unique visible name like `focus:'Lens'` for
+view axis. Pass a mesh or a unique visible name like `focus:'glass_front'` for
 tracking. Inspect names after loading a GLB. Spaces and punctuation may
 change during import. Check both focus marks at full size.
 For a hard cut at 1.5 seconds select the next pose from t

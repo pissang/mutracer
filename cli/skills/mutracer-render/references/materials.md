@@ -11,7 +11,7 @@ Run `npx @meimu/mutracer-node init shot`, enter the new directory and run
 `npm install`. Keep `materials/` beside `materials.mjs`. To compare samples run
 
 ```sh
-npx --no-install mutracer-node still swatches.mjs --set collection=textured-forest --spp 16 -o forest.png
+npx --no-install mutracer-node still materials/swatches.mjs --set collection=textured-forest --spp 16 -o forest.png
 ```
 
 The collection prefix names the function. Pass the exact ID in its row,
@@ -39,7 +39,7 @@ single photographed set for all channels. Record its asset URL and
    if the final crop shows blur. Download only the selected channels into
    the editable shot folder. Check HTTP success, byte count against
    `.jpg.size` and image decoding before using the files.
-3. For the studio helper, save the files below relative to `materials.mjs`.
+3. For `scanned`, save the files below relative to `materials.mjs`.
    Keep existing project assets intact. The helper reads local files only.
    If a channel is unavailable, choose another set or bind the available
    maps explicitly and disclose the difference.
@@ -73,25 +73,24 @@ a procedural material.
 
 ### Reproduce the woodland shot
 
-This optional macro study needs ten local files. The commands below copy
-[woodland.mjs](../assets/studio/woodland.mjs) beside `scene.mjs` once.
+The optional [woodland study](../assets/studio/examples/woodland.mjs) needs
+ten local maps. For an offline stream, use `--template outdoor`.
 Prepare Diffuse, nor_gl and Rough for `rock_boulder_dry` (1.8 m),
 `mossy_rock` (3 m) and `bark_brown_01` (1 m). The widths are approximate.
 Add Displacement for `rock_boulder_dry` to shape the foreground stone.
-The shot uses finer grain for miniature scale. Run these commands from
-the project directory after preparing the maps.
+Run these commands once in the project directory after preparing the maps.
 
 ```sh
-node -e "const fs=require('node:fs'); fs.copyFileSync('node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/studio/woodland.mjs','woodland.mjs',fs.constants.COPYFILE_EXCL)"
-npx --no-install mutracer-node still swatches.mjs --set collection=scanned --spp 16 -o scans.png
-npx --no-install mutracer-node still woodland.mjs --spp 32 -o stream.png
+node -e "const fs=require('node:fs'); fs.mkdirSync('examples',{recursive:true}); fs.copyFileSync('node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/studio/examples/woodland.mjs','examples/woodland.mjs',fs.constants.COPYFILE_EXCL)"
+npx --no-install mutracer-node still materials/swatches.mjs --set collection=scanned --spp 16 -o scans.png
+npx --no-install mutracer-node still examples/woodland.mjs --spp 32 -o stream.png
 ```
 
 ## Procedural nature and everyday textures
 
 Use `textured` in a Three.js scene, SDK project or shot module. It creates
 a Physical material with color, roughness and tangent-space normal maps.
-Use UV0. The [woodland shot](../assets/studio/woodland.mjs) shows how to
+Use UV0. The [woodland shot](../assets/studio/examples/woodland.mjs) shows how to
 wrap a trunk, bend a leaf, map a stone cap and place gravel under water.
 
 | Collection | IDs | Placement |
@@ -184,8 +183,7 @@ can miss OpenPBR and graph effects, so inspect the rendered crop.
 
 - **Scale** — Use UV0 for denim and edit `tiles` in the local MaterialX file.
   Align its weave and the brushed tangent with the part. Wood runs along
-  object Y. Set `ring_density` per local unit. The camera example scales
-  geometry and inversely scales its mesh to shrink object-space leather grain.
+  object Y. Set `ring_density` per local unit.
 - **Relief** — Use sRGB for albedo and linear data for normals and roughness
   (green channel). Check UV seams in grazing light. Flip normalScale.y for
   inverted green, then lower normal strength if the surface sparkles.
