@@ -29,20 +29,7 @@ struct Params { size: vec2u, slot: u32, centerRecords: u32, reflections: u32, ma
 @group(0) @binding(6) var<storage, read> motion: array<vec4f>;
 `;
 
-// A center ray can see only the background while a shutter sample sees a
-// bright moving foreground. The center motion cannot reproject that mixture.
-const shutterCapture = (binding: number) => /* wgsl */ `
-${aovResolveRecordTypes}
-@group(0) @binding(${binding}) var<storage, read> sampled: array<AovResolvedAccumulation>;
-fn mixedExposure(at: vec2u, centerDepth: f32, coverage: f32) -> bool {
-  let record = sampled[(p.size.y - 1u - at.y) * p.size.x + at.x];
-  let hits = record.position.w;
-  return coverage < 1. || abs(record.geometry.x - hits * centerDepth) > (1. - FOREGROUND_DEPTH_RATIO) * hits * centerDepth;
-}
-`;
-
-function createCaptureWGSL(input: 'snapshot' | 'shutter' | 'records') {
-  const records = input === 'records', shutter = input === 'shutter';
+function createCaptureWGSL(records: boolean) {
   const output = records ? 5 : 7;
   return /* wgsl */ `${records ? nativeRecordsInput : captureSnapshotInput}@group(0) @binding(${output}) var surfaceOut: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(${output + 1}) var hdrOut: texture_storage_2d_array<rgba16float, write>;
@@ -52,7 +39,6 @@ ${temporalOverflowWGSL}
 @group(0) @binding(${output + 4}) var materialOut: texture_storage_2d_array<${temporalMaterialFormat}, write>;
 ${temporalFlagsWGSL}
 ${temporalMaterialWGSL}
-const FOREGROUND_DEPTH_RATIO = .96;${shutter ? shutterCapture(output + 5) : ''}
 fn nearestHalf(value:f32)->f32{
   let magnitude=abs(value);if(magnitude==0. || magnitude>65504.){return value;}
   let step=select(exp2(floor(log2(magnitude))-10.),exp2(-24.),magnitude<exp2(-14.));
@@ -75,7 +61,7 @@ fn nearerForeground(at: vec2i, currentDepth: f32) -> bool {
       let neighbor = at + vec2i(dx,dy);
       if (any(neighbor < vec2i(0)) || any(neighbor >= vec2i(p.size))) { continue; }
       let sample = centerDepthAndHit(vec2u(neighbor));
-      if (sample.y > .5 && sample.x > 0. && sample.x < FOREGROUND_DEPTH_RATIO*currentDepth) { return true; }
+      if (sample.y > .5 && sample.x > 0. && sample.x < .96*currentDepth) { return true; }
     }
   }
   return false;
@@ -108,8 +94,7 @@ ${records ? /* wgsl */ `  let pixel = accumulation[source];
 ${records ? /* wgsl */ `  let motion = center[source].motion;
   let m = vec4f(motion.xy, motion.w, select(0.0, 3.0, motion.w != 0.0));` : '  let m = motion[i];'}
   var flags = u32(m.w) | (guide << 10u) | (coverage << 2u) |
-    select(0u, CENTER_HIT, hit);${shutter ? `
-  if (hit && mixedExposure(g.xy, depthAndHit.x, r.w)) { flags |= MIXED_EXPOSURE; }` : ''}
+    select(0u, CENTER_HIT, hit);
 ${records ? '' : `  if (p.centerRecords != 0u && depthAndHit.y == ${CLEAR_TRANSMISSION_HIT}) { flags |= CLEAR_TRANSMISSION; }
 `}  if (hit && nearerForeground(at, depthAndHit.x)) { flags |= NEARER_FOREGROUND; }
 
@@ -139,9 +124,8 @@ ${records ? '' : `  if (p.centerRecords != 0u && depthAndHit.y == ${CLEAR_TRANSM
 `;
 }
 
-export const captureWGSL = createCaptureWGSL('snapshot');
-export const shutterCaptureWGSL = createCaptureWGSL('shutter');
-export const captureNativeAovRecordsWGSL = createCaptureWGSL('records');
+export const captureWGSL = createCaptureWGSL(false);
+export const captureNativeAovRecordsWGSL = createCaptureWGSL(true);
 
 export const captureNativeAovGuidesWGSL = /* wgsl */ `${recordParams}
 @group(0) @binding(1) var<storage, read> center: array<AovResolvedCenter>;

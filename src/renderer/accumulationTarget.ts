@@ -5,8 +5,6 @@ import type { RenderPasses } from './RenderingPipeline.js';
 
 interface TemporalBufferCapture extends DenoiseInput {
   centerRecords?: GPUBuffer;
-  /** Borrowed full-resolution sampled AOV records, bottom row first. */
-  sampledRecords?: GPUBuffer;
   reflection?: { radiance: GPUBuffer; albedo: GPUBuffer; records: GPUBuffer; samples: number };
 }
 

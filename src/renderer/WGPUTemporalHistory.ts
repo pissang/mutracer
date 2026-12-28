@@ -2,7 +2,7 @@ import {endpointPlanes, expandKeysWGSL, idPlanes, type KeyLayout} from './tempor
 import {createCaptureReflectionsWGSL} from './temporalReflectionShader.js';
 import {reflectionEndpointShrinkSamples, reflectionEndpointSlotBytes} from './temporalReflectionLayout.js';
 import type {TemporalCaptureInput} from './accumulationTarget.js';
-import {captureWGSL, shutterCaptureWGSL} from './temporalCaptureShader.js';
+import {captureWGSL} from './temporalCaptureShader.js';
 import {TemporalRevisionTable} from './temporalRevisionTable.js';
 import {guideSnapshot, createIdSnapshot, temporalGuideFormat, temporalMaterialBytes, temporalMotionFormat, temporalMaterialFormat, temporalOverflowBuckets, temporalOverflowEntryBytes} from './temporalKernels.js';
 
@@ -20,7 +20,6 @@ export class TemporalHistoryGPU {
   private readonly guideFrames = new Map<number, number>();
   private revisions!: TemporalRevisionTable;
   private capturePipeline!: GPUComputePipeline;
-  private shutterCapturePipeline?: GPUComputePipeline;
   private guidePipeline!: GPUComputePipeline;
   private idPipeline!: GPUComputePipeline;
   private reflectionPipeline?: GPUComputePipeline;
@@ -211,11 +210,9 @@ export class TemporalHistoryGPU {
     }
     d.queue.submit([encoder.finish()]);
 
-    const sampledRecords = buffers.shutterSamples;
-    const capture = sampledRecords ? this.shutterCapturePipeline! : this.capturePipeline;
-    this.dispatch(capture, [slot, Number(!!centerRecords), Number(!!reflection), frame % this.material.depthOrArrayLayers],
+    this.dispatch(this.capturePipeline, [slot, Number(!!centerRecords), Number(!!reflection), frame % this.material.depthOrArrayLayers],
       [centerRecords ?? buffers.centerDepth, buffers.centerNormal, buffers.roughness, buffers.albedo, buffers.color,
-        buffers.motion, this.surface, this.raw, this.motion, this.overflow, this.material, ...(sampledRecords ? [sampledRecords] : [])]);
+        buffers.motion, this.surface, this.raw, this.motion, this.overflow, this.material]);
     this.writeCamera(meta, slot, eligibility ? reflection!.samples : 0);
     if (this.reflections && reflection) {
       this.dispatch(eligibility ? this.eligibleReflectionPipeline! : this.reflectionPipeline!, [slot, reflection.samples],
@@ -229,11 +226,6 @@ export class TemporalHistoryGPU {
     else this.eligibilitySlots.delete(slot);
     this.frames.set(slot, frame);
     this.guideFrames.set(guideSlot, frame);
-  }
-
-  // Finish compiling before borrowing the render's AOV buffers.
-  async enableShutterCapture() {
-    this.shutterCapturePipeline ??= await this.createPipeline('Temporal shutter capture', shutterCaptureWGSL);
   }
 
   getCustomGuides(frame: number) {

@@ -1,4 +1,3 @@
-import {shutterHalfFrames} from '../scene/cameraShutter.js';
 import {validateCustomGuides} from '../renderer/denoisingGuides.browser.js';
 import type {CustomDenoiserOptions, OIDNDenoiserOptions} from '../Render.js';
 import type {OIDNTemporalModel, CustomTemporalFilter} from './interactiveModel.js';
@@ -28,7 +27,7 @@ export interface BuiltinTemporalDenoiserOptions extends TemporalDenoiserBaseOpti
   type?: 'builtin';
   model?: never;
   denoiser?: never;
-  /** Screen-space motion blur on finished frames. Default off. Incompatible with an active camera shutter. */
+  /** Screen-space motion blur on finished frames. Default off. */
   motionBlur?: {
     /** Centered exposure in degrees, 0 (off) through 360 (one frame). Required when enabling motion blur. */
     shutterAngle: number;
@@ -154,7 +153,12 @@ export function normalizeTemporalOptions(options: BuiltinTemporalDenoiserOptions
   if (blur !== undefined && (!blur || typeof blur !== 'object' || Object.keys(blur).some(key => key !== 'shutterAngle'))) {
     throw new TypeError('motionBlur requires {shutterAngle}.');
   }
-  const blurHalfFrames = blur && shutterHalfFrames(blur.shutterAngle);
+  const fullTurn = 360;
+  const angle = blur === undefined ? 0 : blur.shutterAngle;
+  if (!Number.isFinite(angle) || angle < 0 || angle > fullTurn) {
+    throw new RangeError('motionBlur.shutterAngle must be between 0 and 360 degrees.');
+  }
+  const blurHalfFrames = angle / (2 * fullTurn);
   const strength = options.strength ?? DEFAULT_TEMPORAL_STRENGTH;
   const derived = strengthSettings(strength);
   const retention = windows?.highFrequencyRetention;

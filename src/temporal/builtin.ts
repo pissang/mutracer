@@ -170,10 +170,6 @@ export class BuiltinTemporalDenoiser {
     const metadata = render._temporalMetadata;
     if (!metadata.camera || !metadata.samples) throw new Error('Temporal push requires a completed converge call.');
     if (this.frames >= (this.sequence?.frameCount ?? Infinity)) throw new RangeError('Temporal sequence exceeds frameCount.');
-    const targetCamera = metadata.targetCamera ?? metadata.camera;
-    if (targetCamera._shutter && this.options.blurHalfFrames) {
-      throw new Error('Disable camera.setShutter with angle 0 before using vector motion blur.');
-    }
     const needsTiles = this.sampleTileSize !== undefined;
     if (needsTiles !== !!metadata.sampleTiles) throw new Error('The render and temporal window must use the same offline sampling mode.');
     // Capture includes the spatial context discarded by presentation.
@@ -193,10 +189,7 @@ export class BuiltinTemporalDenoiser {
     await this.replay.ensure(render, metadata.camera);
     this.assertAlive();
     const direct = metadata as typeof metadata & {projection?: number[]; viewProjection?: number[]; apertureRadius?: number; focusDistance?: number};
-    if (targetCamera._shutter) {
-      await this.history!.enableShutterCapture();
-      this.assertAlive();
-    }
+    const targetCamera = metadata.targetCamera ?? metadata.camera;
     const frame = this.frames, sampleCount = metadata.samples;
     if (metadata.sampleTiles) this.window!.setSampleTiles(frame, metadata.sampleTiles);
     const settings = this.engine.display._snapshotSettings(this.engine.display.toneMappingExposure);
@@ -219,8 +212,7 @@ export class BuiltinTemporalDenoiser {
       }
       await this.history!.capture(frame, captureMeta,
         {color: input.color, albedo: input.albedo, normal: input.normal, centerDepth: aovs.centerDepth!,
-        centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!,
-        ...(targetCamera._shutter && input.sampledRecords ? {shutterSamples: input.sampledRecords} : {})},
+        centerNormal: aovs.centerNormal!, roughness: aovs.roughness!, motion: aovs.motion!, id: aovs.id!},
         revisionEntries, input.reflection, input.centerRecords);
       if (auto && aovs.centerPosition && this.activeOptions.historyRadius.max > 0 &&
           continuesTemporalFrame(this.previousFrame, current) && this.info.epoch(frame - 1) === this.epoch &&

@@ -358,7 +358,7 @@ fn virtualWeight(x: vec2i, landing: vec4f, surfaceDepth: f32, record: vec4u) -> 
   let oldPos = surface(nearest,p.source,0u);
   if (oldPos.w<=0.0001 || abs(oldPos.w-surfaceDepth)>.05*surfaceDepth) { return vec2f(0,10); }
   if (abs(coc(pos.w,p.current)-coc(oldPos.w,p.source))>.5) { return vec2f(0,11); }
-  if (unusableHistory(nearest,p.source)) { return vec2f(0,10); }
+  if (overflowMissing(nearest,p.source)) { return vec2f(0,10); }
   let normal = surface(x,p.current,1u).xyz;
   let oldNormal = surface(nearest,p.source,1u).xyz;
   let alignment = clamp(dot(normal,oldNormal),-1.,1.);

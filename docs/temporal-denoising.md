@@ -185,8 +185,8 @@ yourself. Both modes reset on frame gaps and jitter mode changes.
 ### Vector motion blur
 
 Use `new TemporalDenoiser(engine, {motionBlur: {shutterAngle: 120}})` for
-camera and object motion. Leave [camera shutter sampling](./getting-started.md#camera-motion-blur)
-off. The angle spans 0° (off) to 360° (one frame), centered on the frame.
+camera and object motion. The exposure is centered on the current frame
+and ranges from 0° (off) to 360° (one frame).
 At 24 fps, 120° gives 1/72 s. Push evenly spaced frames and call
 `sequence.reset()` before cuts.
 

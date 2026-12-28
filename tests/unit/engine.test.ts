@@ -12,26 +12,6 @@ import { updateMeshInstances } from '../../src/renderer/prepareMeshBVH';
 import { updatePreparedGeometries } from '../../src/renderer/geometryUpdates';
 
 describe('Engine commits inputs', () => {
-  it('invalidates accumulation only when the sampled camera motion changes', () => {
-    const {engine, camera} = renderFixture();
-    camera.setShutter(120, () => camera.transform);
-    expect(engine.update()).toBe(false);
-    const poseAt = (offset: number) => {
-      const pose = camera.transform.slice();
-      pose[12] += offset;
-      return pose;
-    };
-    camera.setShutter(90, poseAt);
-    expect(engine.update()).toBe(true);
-    engine.camera = camera.clone();
-    expect(engine.update()).toBe(false);
-    engine.camera.setShutter(120, poseAt);
-    expect(engine.update()).toBe(true);
-    engine.camera.setShutter(0);
-    expect(engine.update()).toBe(true);
-    engine.dispose();
-  });
-
   it('keeps accumulation for equivalent replacement cameras and detects subsequent parameter edits', () => {
     const {engine, camera} = renderFixture();
     const render = new Render(engine);

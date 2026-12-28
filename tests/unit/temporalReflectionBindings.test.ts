@@ -1,7 +1,5 @@
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {makeShaderDataDefinitions} from 'webgpu-utils';
-import {AOV_LAYOUT} from '../../src/renderer/aov';
-import {captureWGSL, shutterCaptureWGSL} from '../../src/renderer/temporalCaptureShader';
 import {createCaptureReflectionsWGSL} from '../../src/renderer/temporalReflectionShader';
 import {createMixedWindowWGSL} from '../../src/renderer/temporalWindowShader';
 import {createVetoShader} from '../../src/renderer/temporalSparkleShader';
@@ -32,15 +30,4 @@ it('keeps the reflection capture and post resource contracts', () => {
   expect(sparkle.textures.endpoints.binding).toBe(9);
   expect(sparkle.textures.reflected.binding).toBe(10);
   expect(makeShaderDataDefinitions(createVetoShader()).textures.endpoints).toBeUndefined();
-});
-
-it('keeps the shutter capture within eight storage buffers and reuses the sampled AOV layout', () => {
-  const base = makeShaderDataDefinitions(captureWGSL);
-  const shutter = makeShaderDataDefinitions(shutterCaptureWGSL);
-  expect(base.storages.sampled).toBeUndefined();
-  expect(shutter.uniforms).toEqual(base.uniforms);
-  expect(Object.keys(shutter.storages)).toHaveLength(8);
-  const bindings = shutter.entryPoints.main.resources.map(resource => resource.entry.binding);
-  expect(new Set(bindings).size).toBe(bindings.length);
-  expect(shutter.structs.AovResolvedAccumulation.size).toBe(AOV_LAYOUT.accumulatedBytes);
 });

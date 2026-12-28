@@ -1,4 +1,3 @@
-import {cameraRayWgsl} from './cameraRay.wgsl.js';
 import type {DenoisingGuideFeatures} from '../denoisingGuidePolicy.js';
 import {shadowBudget} from './chunks/transparentShadow.wgsl.js';
 import {activeCoordinates} from './activeCoordinates.wgsl.js';
@@ -553,7 +552,26 @@ fn completeVertex(path: ptr<function, Path>, depth: ptr<function, i32>, si: ptr<
   *depth += select(1, 0, sampleIgnored);
 }
 
-${cameraRayWgsl(options.cameraProjectionInverse)}
+${options.cameraProjectionInverse ? /* wgsl */ `
+fn initCameraRay(coord: vec2f) -> Ray {
+  // Unproject before applying world translation. A tiny near plane makes the
+  // combined world inverse lose ray-direction precision through cancellation.
+  let origin = cameraUniform.projectionInv * vec4f(coord * 2.0 - 1.0, -1.0, 1.0);
+  let center = cameraUniform.projectionInv * vec4f(coord * 2.0 - 1.0, 1.0, 1.0);
+  let direction = center.xyz * origin.w - origin.xyz * center.w;
+  var cam: Ray;
+  initRay(&cam, (cameraUniform.viewInv * vec4f(origin.xyz / origin.w, 1.0)).xyz,
+    normalize((cameraUniform.viewInv * vec4f(direction, 0.0)).xyz));
+  return cam;
+}
+` : /* wgsl */ `fn initCameraRay(coord: vec2f) -> Ray {
+  let origin = cameraUniform.viewProjectionInv * vec4f(coord * 2.0 - 1.0, -1.0, 1.0);
+  let center = cameraUniform.viewProjectionInv * vec4f(coord * 2.0 - 1.0, 1.0, 1.0);
+  var cam: Ray;
+  initRay(&cam, origin.xyz / origin.w, normalize(center.xyz * origin.w - origin.xyz * center.w));
+
+  return cam;
+}`}
 
 
 fn bevelCubicSample(radius: f32, xi: f32) -> vec2f {
@@ -1155,7 +1173,7 @@ ${options.previewJitter ? `  if (hasPreviewJitter()) {
     initRay(&cam, origin, dir);
   }
 
-${options.cameraProjectionInverse ? '  applyShutter(&cam);\n' : ''}  var outAux: RayTraceAuxiliary;
+  var outAux: RayTraceAuxiliary;
   outAux.albedo = vec3f(0.0);
   outAux.normal = vec3f(0.0);
   outAux.isBlank = false;
@@ -1214,15 +1232,7 @@ ${accumulateGuide(splitGuide, viewport)}    accumulateDenoiseMoments(idx, dot(li
 ${accumulateReflection(radianceOutputs, splitGuide)}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
   // Append the query and AOV entry points, then specialize scene feature flags.
-  const aovSource = options.displayAovStorage
-    ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow,
-        options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry,
-        viewport ? 'paired' : options.previewJitter, hasVolumes ? options.volumeMode ?? 'analytic' : undefined,
-        options.nativeHardwareIndices, options.cameraProjectionInverse)
-    : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov,
-        rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides,
-        !!options.samplingEntry, false, undefined, options.cameraProjectionInverse);
-  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + aovSource;
+  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, viewport ? 'paired' : options.previewJitter, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, options.nativeHardwareIndices) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,
     USE_BACKGROUND_MAP: 2,

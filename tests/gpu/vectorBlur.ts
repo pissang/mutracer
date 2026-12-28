@@ -52,14 +52,6 @@ export async function exerciseVectorBlur(device: GPUDevice) {
       }
     }
     if (widths.join() !== '8,6,4,0,0') throw Error('Wrong motion at shot boundaries: '+widths);
-    const conflict = filter.begin(render, {frameCount: 1});
-    const pose = camera.matrixWorld.clone();
-    engine.camera!.setShutter(90, offset => pose.setPosition(offset, 0, 2).elements);
-    engine.update();
-    await render.converge({samples: 4});
-    try { await conflict.push(); throw Error('Allowed double exposure'); }
-    catch (error) { if (!String(error).includes('setShutter')) throw error; }
-    finally { conflict.dispose(); }
     return widths;
   } finally {
     filter.dispose(); render.dispose(); sync.dispose(); engine.dispose();

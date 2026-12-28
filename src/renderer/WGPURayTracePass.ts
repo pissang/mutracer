@@ -73,7 +73,7 @@ import InstancedMesh from '../scene/InstancedMesh.js';
 import {dirtyMeshInstanceIndices} from './prepareMeshBVH.js';
 import {cameraApertureRadius, normalizedMetersPerUnit} from './cameraLens.js';
 import {getGeometryBvh, setGeometryBvh} from './geometryBvh.js';
-import {browserCameraFloats, packCameraUniform} from './cameraUniform.js';
+import {packCameraUniform} from './cameraUniform.js';
 import {SHADOW_CATCHER_ACCUMULATION_BYTES} from './wgsl/chunks/shadowCatcherAccumulation.wgsl.js';
 import type {SamplingPattern} from './sampling.js';
 import {MAX_ANALYTIC_LIGHTS, type LightSamplingMode} from './lightConstants.js';
@@ -474,7 +474,6 @@ class WGPURayTracePass {
 
   private _viewProjInv = mat4.create();
   private _projectionInv = mat4.create();
-  private _shutter?: Float32Array;
   private _cameraWorld = mat4.create();
   private _apertureRadius = 0;
   private _metersPerUnit = 1;
@@ -519,7 +518,7 @@ class WGPURayTracePass {
     if (_textureSelection.support) this._bindless = new WGPUBindlessTextures(device);
 
     this._uniforms = {
-      cameraUniform: this._uniformBuffer(browserCameraFloats * Float32Array.BYTES_PER_ELEMENT),
+      cameraUniform: this._uniformBuffer(56 * 4),
       rtUniform: this._uniformBuffer(this._rtUniform.buffer.byteLength),
       analyticLights: this._storageBuffer(PIXELS_PER_LIGHT * 4 * 4)
     };
@@ -2941,32 +2940,33 @@ class WGPURayTracePass {
     this._needsUpdateLightSamplingData = true;
   }
 
+  private _updateViewProjInv(camera: Camera, viewProjInv: mat4.Mat4Array) {
+    mat4.invert(viewProjInv, camera.getProjectionMatrix(this._targetAspect));
+    mat4.mul(viewProjInv, camera.transform, viewProjInv);
+  }
+
+  // TODO reuse the code of RayTraceNode
   setCamera(camera: Camera) {
-    this._shutter = camera._shutter;
     this._causticPerspective = camera.projection === 'perspective';
     const projection = camera.getProjectionMatrix(this._targetAspect);
     this._causticCameraScale = Math.abs(projection[0] * projection[5]) / 4;
     this._setCaustics(this._causticSettings);
+    const viewProjectionInvMat = this._viewProjInv;
     this._apertureRadius = cameraApertureRadius(camera);
     this._focusDistance = camera.focusDistance;
     this._metersPerUnit = normalizedMetersPerUnit(camera);
     mat4.invert(this._projectionInv, projection);
-    mat4.mul(this._viewProjInv, camera.transform, this._projectionInv);
+    mat4.mul(viewProjectionInvMat, camera.transform, this._projectionInv);
     mat4.copy(this._cameraWorld, camera.transform);
   }
 
-  private _cameraUniformData() {
-    return packCameraUniform(this._viewProjInv, this._cameraWorld, this._apertureRadius,
-      this._focusDistance, this._metersPerUnit, this._projectionInv, this._raster, this._shutter);
-  }
+  private _cameraUniformData() { return packCameraUniform(this._viewProjInv, this._cameraWorld, this._apertureRadius, this._focusDistance, this._metersPerUnit, this._projectionInv, this._raster); }
 
   cameraChanged(camera: Camera) {
     const tmp = mat4.create();
-    mat4.invert(tmp, camera.getProjectionMatrix(this._targetAspect));
-    mat4.mul(tmp, camera.transform, tmp);
+    this._updateViewProjInv(camera, tmp);
     return (
       !numberArraysEqual(this._viewProjInv, tmp) ||
-      this._shutter?.length !== camera._shutter?.length || !numberArraysEqual(this._shutter ?? [], camera._shutter ?? [], 0) ||
       cameraApertureRadius(camera) !== this._apertureRadius ||
       camera.focusDistance !== this._focusDistance || normalizedMetersPerUnit(camera) !== this._metersPerUnit
     );
