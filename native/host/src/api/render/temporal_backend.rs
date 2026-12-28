@@ -18,7 +18,7 @@ impl RenderState {
             && self
                 .sequence
                 .as_ref()
-                .is_some_and(sequence::Inputs::is_oidn3)
+                .map_or(self.settings.max_samples == 1, sequence::Inputs::is_oidn3)
             && self.settings.caustics.flags() != 0
             && self.settings.region.is_none()
     }
@@ -287,10 +287,14 @@ impl Render {
 }
 
 impl Render {
-    /// Identifies a finished temporal preview. Ordinary warm-up frames have no ID.
     #[cfg(any(test, feature = "viewer-support"))]
+    /// Identifies a finished temporal preview. Ordinary warm-up frames have no ID.
     #[doc(hidden)]
     pub fn viewer_temporal_frame(&self) -> Option<u64> {
+        self.temporal_frame_id()
+    }
+
+    pub(in crate::api) fn temporal_frame_id(&self) -> Option<u64> {
         self.get(|_, r| match &r.denoise.denoised {
             Some((_, DenoisedImage::Resident(output))) => Some(output.id.frame),
             _ => None,

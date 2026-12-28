@@ -1244,11 +1244,7 @@ fn desired(state: &State, render: &RenderState) -> Option<TargetKey> {
         .settings
         .region
         .map(|region| region.window(full_size));
-    let sequence = render.denoise.interactive.as_ref().map_or(0, |preview| {
-        (state.scene_revision as u32)
-            .wrapping_add(state.camera_revision as u32)
-            .wrapping_add(preview.repeats)
-    });
+    let sequence = render.preview_offset(state);
     Some(TargetKey {
         scene: state.scene_revision,
         camera: state.camera_revision,
@@ -2170,7 +2166,9 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                     };
                     let (color, normal, albedo, resident) = if resident_mode {
                         let mut input = resident.unwrap();
-                        if !direct_oidn3 {
+                        // Built-in OIDN reads only the frozen temporal guide textures.
+                        // Custom filters can read the sums and need their own snapshot.
+                        if !oidn3 {
                             let pipeline = gpu
                                 .custom_snapshot_pipeline
                                 .get_or_init(|| super::custom_gpu::snapshot_pipeline(&gpu.device));
@@ -2764,21 +2762,7 @@ impl Render {
                     "Cannot refine a render while converge is running",
                 ));
             }
-            if selection.is_some()
-                && (render.status == RenderStatus::Finished
-                    || (render.denoise.worker.is_none() && render.denoise.denoised.is_some()))
-                && render.current(state.scene_revision, state.camera_revision)
-            {
-                let size = render.published_size();
-                if let Some(preview) = render
-                    .denoise
-                    .interactive
-                    .as_mut()
-                    .filter(|p| p.available(size))
-                {
-                    preview.repeats = preview.repeats.wrapping_add(1);
-                }
-            }
+            render.select_preview_sample(selection, state.scene_revision, state.camera_revision);
             render.refine_options = options;
             let result = refine(state, id, selection == Some(super::Selection::Preview));
             state.renders.get_mut(&id).unwrap().refine_options = RefineOptions::default();

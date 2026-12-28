@@ -104,8 +104,10 @@ automatic sample offsets.
 For interactive previews, set `max_samples` to 1 and enable OIDN 3 with
 `Render::set_oidn3_temporal` or `mt_render_set_oidn3_temporal`. The render loop
 automatically shares one jittered sample between HDR and reconstruction on
-full frames without extra AOVs, caustics or JNLM. It finishes the current
-preview before committing further camera edits.
+full frames without extra AOVs, caustics or JNLM. With caustics enabled,
+each camera or scene change uses a new sample so bright paths are less
+likely to persist across frames. The loop finishes the current preview
+before committing further camera edits.
 
 If you drive rendering yourself, call `Render::refine_preview` or
 `mt_render_refine_preview` for each preview tick. Collect camera edits and

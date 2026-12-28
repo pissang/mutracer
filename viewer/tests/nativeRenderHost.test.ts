@@ -10,11 +10,11 @@ import { NativeRenderHost, NativeRender } from '../src/engine/NativeRenderHost';
 import { createCameraTargetReader } from '../src/engine/modelCamera';
 import { changeNativeDevice, nativeWindowAction, notifyNativeViewportLayout } from '../src/engine/nativeCapabilities';
 const viewerState = vi.hoisted(() => ({ settings: {denoise: false, denoiseWhileConverging: false,
-    output: 'final', fStop: 0, previewEnabled: false, temporalPreview: false, previewHandoffSamples: 4} }));
+    output: 'final', fStop: 0, previewEnabled: false, temporalPreview: false, keepTemporalPreview: false, previewHandoffSamples: 4} }));
 vi.mock('../src/store', () => ({ useViewer: { subscribe: () => () => { }, setState: () => { },
     getState: () => ({ ui: {debug: true}, nativeRayReconstruction: false, settings: viewerState.settings }) } }));
 const hosts: NativeRenderHost[] = [];
-afterEach(() => { viewerState.settings.denoise = false; hosts.splice(0).forEach(h => h.dispose()); vi.unstubAllGlobals(); });
+afterEach(() => { viewerState.settings.denoise = false; viewerState.settings.keepTemporalPreview = false; hosts.splice(0).forEach(h => h.dispose()); vi.unstubAllGlobals(); });
 function setup(responses:Record<string,unknown>={}) {
     const commands: {
         command: string;
@@ -46,6 +46,25 @@ function setup(responses:Record<string,unknown>={}) {
     return { host, canvas, commands, uploads, gpu, setFailure: (fail: boolean) => { failCommit = fail; } };
 }
 describe('native Engine boundary', () => {
+    it('keeps only the OIDN preview and reports settled samples independently of final', () => {
+        const {host} = setup();
+        const preview = new NativeRender(host);
+        const final = new NativeRender(host);
+        host.previewId = preview.id;
+        viewerState.settings.denoise = true;
+        expect(preview.configuration().keepTemporalPreview).toBe(false);
+        viewerState.settings.keepTemporalPreview = true;
+        expect(preview.configuration().keepTemporalPreview).toBe(true);
+        expect(final.configuration().keepTemporalPreview).toBe(false);
+        viewerState.settings.denoise = false;
+        expect(preview.configuration().keepTemporalPreview).toBe(false);
+        for (const count of [0, 4, null]) {
+            window.mutracerNativeReceive?.({event: 'state', value: {
+                phase: count === 4 ? 'finished' : 'previewing', targets: {}, stationarySamples: count
+            }});
+            expect(host.stationarySamples).toBe(count ?? undefined);
+        }
+    });
     it('uses the master denoiser switch for native temporal preview', () => {
         const {host} = setup();
         const preview = new NativeRender(host);

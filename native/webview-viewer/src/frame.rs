@@ -309,6 +309,7 @@ impl Host {
                 json!({
                     "phase": if self.paused { "paused" } else { &self.phase },
                     "targets": states,
+                    "stationarySamples": self.render_loop.as_ref().and_then(api::RenderLoop::stationary_preview_samples),
                     "previewRevision": self.timing.preview_revision,
                     "viewportSize": self.engine.display().size(),
                     "diagnostics": {
@@ -342,7 +343,8 @@ impl Host {
                 && !dir.join("final.hdr.f32").exists()
             {
                 std::fs::create_dir_all(dir)?;
-                let render = loop_.final_render();
+                // A kept preview can finish before the final target has any samples.
+                let render = loop_.presented_render().unwrap_or(loop_.final_render());
                 let image = render.read_pixels(api::PixelKind::Hdr)?;
                 std::fs::write(
                     dir.join("final.hdr.f32"),

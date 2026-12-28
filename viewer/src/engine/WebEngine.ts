@@ -2375,7 +2375,7 @@ export class WebEngine implements ViewerEngine {
     if (phase === 'error') this.handoff.finalFailed();
     timing?.endProgressive(phase !== 'previewing' && phase !== 'converging' && phase !== 'denoising');
     this.publishLens(this.activeCamera());
-    const shown = phase === 'previewing' ? this.preview : this.final;
+    const shown = phase === 'previewing' || this.host.stationarySamples?.() !== undefined ? this.preview : this.final;
     if (!this.handoff.waiting && this.displaySamples(shown) > 0) this.displayed = shown;
     // Query only after the renderer uploads the current animation pose and
     // camera. Readback runs alongside subsequent frames.
@@ -2560,7 +2560,7 @@ export class WebEngine implements ViewerEngine {
   }
 
   private publishStats(phase: RenderPhase, now: number, force: boolean) {
-    const samples = this.stationary.samples ?? (phase === 'previewing' ? 0 : this.displaySamples(this.final));
+    const samples = this.stationary.samples ?? this.host.stationarySamples?.() ?? (phase === 'previewing' ? 0 : this.displaySamples(this.final));
     // Restarted accumulation (an edit, a camera move or an animation frame).
     if (samples < this.lastSamples || samples <= 1) this.sampleStart = now;
     // Time stops at the last added sample, so it freezes once rendering finishes.

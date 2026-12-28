@@ -604,4 +604,98 @@ mod tests {
         assert!(image.data.iter().all(|v| v.is_finite()));
         assert_eq!(render.denoise_report().unwrap().samples, 4);
     }
+
+    #[test]
+    #[ignore = "requires a real GPU"]
+    fn oidn3_pack_preserves_projectable_background_motion_until_a_cut() {
+        use wgpu::util::DeviceExt;
+        let _guard = crate::abi_test_lock();
+        let gpu = crate::GpuDevice::with_backend(0).unwrap();
+        let device = &gpu.device;
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            module: &device.create_shader_module(wgpu::include_wgsl!("oidn3_temporal_pack.wgsl")),
+            label: None,
+            layout: None,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let texture = |pixels: [[f32; 4]; 3]| {
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 3,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            gpu.queue.write_texture(
+                t.as_image_copy(),
+                bytemuck::cast_slice(&pixels),
+                Default::default(),
+                t.size(),
+            );
+            t.create_view(&Default::default())
+        };
+        let depth = texture([[0.; 4], [0.; 4], [3.; 4]]);
+        let motion = texture([
+            [2., -1., 0., 0.],
+            [0., 0., -f32::MAX, 0.],
+            [1., 2., -0.5, 0.],
+        ]);
+        let outputs: [_; 7] = std::array::from_fn(|_| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 48,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        });
+        for reset in [0u32, 1] {
+            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: None,
+                contents: bytemuck::cast_slice(&[3, 1, reset, 0]),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+            let inputs = [&depth, &depth, &depth, &depth, &depth, &motion];
+            let entries = std::iter::once(params.as_entire_binding())
+                .chain(inputs.into_iter().map(wgpu::BindingResource::TextureView))
+                .chain(outputs.iter().map(wgpu::Buffer::as_entire_binding))
+                .enumerate()
+                .map(|(i, resource)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource,
+                })
+                .collect::<Vec<_>>();
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            dispatch(&mut encoder, &pipeline, &group, [3, 1]);
+            gpu.queue.submit([encoder.finish()]);
+            let bytes = gpu
+                .queue
+                .read_buffer(device, outputs.last().unwrap().slice(..))
+                .unwrap();
+            let packed: Vec<f32> = bytemuck::pod_collect_to_vec(&bytes);
+            assert_eq!(
+                packed[..3],
+                if reset == 0 {
+                    [2., -1., 0.]
+                } else {
+                    [0., 0., -f32::MAX]
+                }
+            );
+            assert_eq!(packed[3..6], [0., 0., -f32::MAX]);
+            assert_eq!(packed[6..9], [1., 2., -0.5]);
+        }
+    }
 }

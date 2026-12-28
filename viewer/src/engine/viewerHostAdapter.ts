@@ -40,6 +40,7 @@ export interface ViewerHostAdapter {
   capturePointer(capture: boolean): Promise<boolean>;
   nativeSize(): [number, number] | undefined;
   viewAspect(canvas: HTMLCanvasElement): number;
+  stationarySamples?(): number | undefined;
   frameTiming?(): import('./frameTiming').ViewerFrameTiming | undefined;
   subscribeFrame(
     listener: (value: ViewerEngineEvents['frame']) => void
@@ -111,6 +112,7 @@ function createNativeHostAdapter(host: NativeRenderHost): ViewerHostAdapter {
         ? host.nativeSize[0] / Math.max(1, host.nativeSize[1])
         : canvas.clientWidth / Math.max(1, canvas.clientHeight),
     frameTiming: () => host.frameTiming,
+    stationarySamples: () => host.stationarySamples,
     subscribeFrame: listener => host.frames.on('frame', listener),
     openFiles: ({ onHostModel, onFiles, onError }) => {
       void host.transport

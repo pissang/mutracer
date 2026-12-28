@@ -133,7 +133,12 @@ impl Host {
                     .find(|c| c["id"].as_u64() == final_id)
                     .is_some_and(|c| !c["fallback"].is_null());
             let requested = v["selection"] == "preview";
-            self.render_loop.as_mut().unwrap().set_select(move |info| {
+            let keep = preview_id
+                .and_then(|id| self.target_configs.get(&id))
+                .is_some_and(|c| c["keepTemporalPreview"] == true);
+            let loop_ = self.render_loop.as_mut().unwrap();
+            loop_.set_keep_temporal_preview(preview_enabled && temporal && keep);
+            loop_.set_select(move |info| {
                 if preview_enabled && (requested || info.changing) {
                     api::Selection::Preview
                 } else {
@@ -413,7 +418,8 @@ impl Host {
                 return Ok(Some(json!(self.render_loop.as_ref().is_some_and(
                     |l| l.status() == api::RenderLoopStatus::Finished
                         && !l.needs_tick()
-                        && l.final_render().status() == api::RenderStatus::Finished
+                        && (l.stationary_preview_samples().is_some()
+                            || l.final_render().status() == api::RenderStatus::Finished)
                         && !self.engine.diagnostics().preparing
                         && !self.engine.diagnostics().compiling
                 ))));

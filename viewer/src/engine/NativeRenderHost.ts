@@ -54,6 +54,7 @@ function matchesNativeCamera(words: number[], native: Uint32Array) {
 /** Viewer-private remote Engine. The inherited data/settings objects allocate no GPU. */
 export class NativeRenderHost extends Engine {
     frameTiming?: ViewerFrameTiming;
+    stationarySamples?: number;
     readonly frames = new Events<{frame: ViewerFrame}>();
     readonly transport: NativeTransport;
     readonly targets = new Map<number, NativeRender>();
@@ -185,6 +186,7 @@ export class NativeRenderHost extends Engine {
         if (name === 'state') {
             const state = value as {
                 phase: RenderLoopStatus;
+                stationarySamples?: number | null;
                 targets: Record<string, TargetState>;
                 previewRevision?: string;
                 diagnostics?: EngineDiagnostics;
@@ -194,6 +196,7 @@ export class NativeRenderHost extends Engine {
                 ];
             };
             this.phase = state.phase;
+            this.stationarySamples = state.stationarySamples ?? undefined;
             if (this.capabilities?.layout === 'split' && state.viewportSize && (state.viewportSize[0] !== this.nativeSize?.[0] || state.viewportSize[1] !== this.nativeSize?.[1])) {
                 this.nativeSize = state.viewportSize;
                 this.onResize?.();
@@ -510,7 +513,7 @@ export class NativeRender extends Render {
 
     observePreview(frame: ViewerFrame & {previewRevision?: string}) {
         const preview = this.preview;
-        if (!preview || frame.previewRevision !== this.previewRevision) return;
+        if (!preview || this.host.stationarySamples !== undefined || frame.previewRevision !== this.previewRevision) return;
         // Native submits inference asynchronously. Only successive presentations
         // include the full cost. Rust clears the interval across idle gaps.
         if (frame.source !== 'temporal' || !frame.intervalMs) return;
@@ -572,6 +575,7 @@ export class NativeRender extends Render {
             fallback: this.fallback ? (this.fallback as NativeRender).id : null,
             denoiser,
             handoffSamples: settings.previewHandoffSamples,
+            keepTemporalPreview: temporal && !dlss && settings.keepTemporalPreview,
         };
     }
     accept(state: TargetState) {this.state=state;}

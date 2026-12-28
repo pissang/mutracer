@@ -631,8 +631,11 @@ int32_t mt_render_set_custom_denoiser(mt_render render, const mt_custom_denoiser
 int32_t mt_render_refine(mt_render render, uint32_t *status, char *error, size_t capacity);
 /* Like mt_render_refine for interactive previews. With OIDN 3 Temporal and
  * max_samples = 1, full frames without extra AOVs, caustics or JNLM share
- * one jittered sample for HDR and reconstruction. During preparation a pose
- * can finish with raw HDR only. Ordinary refinement restarts shared samples.
+ * one jittered sample for HDR and reconstruction. With caustics enabled,
+ * one-sample OIDN 3 previews advance the sampling sequence on camera or
+ * scene changes. Polling an unchanged view keeps its sample.
+ * During preparation a pose can finish with raw HDR only.
+ * Ordinary refinement restarts shared samples.
  * mt_render_loop_tick selects this behavior for its preview automatically. */
 int32_t mt_render_refine_preview(mt_render render, uint32_t *status, char *error, size_t capacity);
 /* Runs one ordinary refine, then blocks collecting/refilling queued samples until

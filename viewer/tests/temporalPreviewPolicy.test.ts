@@ -1,3 +1,4 @@
+import schedule from '../../tests/fixtures/display-schedule.json';
 import { temporalDenoiseEnabled } from '../src/engine/denoiserSettings';
 import { expect, it } from 'vitest';
 import { StationaryPreview, TemporalPreviewResolution, temporalMotion, DEFAULT_PREVIEW_FRAME_BUDGET_MS } from '../src/engine/temporalPreviewPolicy';
@@ -483,4 +484,16 @@ it('restarts the stationary sample budget after motion, a camera change or a sce
   expect(preview.next(true, true, pose, 1)).toBe('preview');
   expect(preview.next(false, true, pose, 1)).toBe('preview');
   expect(preview.samples).toBe(0);
+});
+
+it('counts only presented samples toward the stationary preview limit', () => {
+  const preview = new StationaryPreview();
+  const pose = {camera: 1, scene: 1};
+  const {limit, presented, expectedSamples} = schedule.stationaryPreview;
+  presented.forEach((samples, i) => {
+    expect(preview.next(false, true, pose, limit)).toBe('preview');
+    if (samples) preview.presented(samples);
+    expect(preview.samples).toBe(expectedSamples[i]);
+  });
+  expect(preview.next(false, true, pose, limit)).toBe('finished');
 });

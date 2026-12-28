@@ -23,7 +23,9 @@ export function RenderPanel() {
   const bvhBusy = useViewer((state) => state.stats.phase === 'preparing' || state.loading !== null || state.export !== null);
 
   const webgpu = backend === 'WebGPU';
-  const temporal = OIDN3_PREVIEW_AVAILABLE && webgpu && temporalDenoiseEnabled(s);
+  const temporal = temporalDenoiseEnabled(s) && (native
+    ? s.fStop <= 0 && !(native.dlssRR && rr)
+    : OIDN3_PREVIEW_AVAILABLE && webgpu);
   const jnlm = s.denoiseModel === 'jnlm';
   const [open, setOpen] = useState({ effects: false, jnlm: false });
   const update = (patch: Partial<Settings>) => setSettings(patch);

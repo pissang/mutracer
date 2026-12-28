@@ -384,6 +384,8 @@ struct Prepared {
 }
 
 pub(super) struct Oidn3 {
+    pub repeats: u32,
+    pub last_preview: Option<(u64, u64)>,
     pub cut: u64,
     pub filter: Arc<Oidn3TemporalDenoiser>,
     gpu: crate::GpuDevice,
@@ -396,6 +398,8 @@ impl Oidn3 {
     pub fn new(filter: Arc<Oidn3TemporalDenoiser>, gpu: crate::GpuDevice, cut: u64) -> Box<Self> {
         Box::new(Self {
             cut,
+            repeats: 0,
+            last_preview: None,
             filter,
             gpu,
             ready: None,

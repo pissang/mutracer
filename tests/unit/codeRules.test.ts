@@ -142,7 +142,7 @@ describe('code structure rules (AGENTS.md)', () => {
   // Files above the limit may shrink but not grow. Lower a cap when a file
   // shrinks and delete it once the file is at or under the limit; never raise one.
   const FILE_LINE_CAPS: Record<string, number> = {
-    'native/host/src/api/render.rs': 4651,
+    'native/host/src/api/render.rs': 4635,
     'native/host/src/context.rs': 3220,
     'src/renderer/WGPURayTracePass.ts': 3112,
     'native/host/src/scene.rs': 3282,
@@ -167,7 +167,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'native/host/src/api/d3d12_export.rs': 1091,
     'src/renderer/temporalWindowShader.ts': 841,
     'native/host/src/api/abi_vulkan.rs': 971,
-    'native/host/src/api/render_loop.rs': 902,
+    'native/host/src/api/render_loop.rs': 890,
     'src/renderer/openPbrEnergyLut.ts': 937,
     'native/host/src/scene_api/encoder.rs': 929,
     'native/host/src/commit_plan.rs': 809,

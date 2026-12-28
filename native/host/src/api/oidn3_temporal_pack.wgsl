@@ -28,9 +28,11 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     let normalValue = textureLoad(normalRoughness, pixel, 0);
     let linearDepth = textureLoad(depth, pixel, 0).r;
     var motionValue = textureLoad(motion, pixel, 0).rgb;
-    if (linearDepth <= 0.) {
-        // As on WebGPU, a miss can warp color but cannot validate a depth test.
-        motionValue = vec3f(select(motionValue.xy, vec2f(0.), params.reset != 0u), -3.402823466e38);
+    // The viewport guide already distinguishes a projected background
+    // (zero depth delta) from a miss with no previous projection. Forcing
+    // the latter also rejects history on adjacent foreground pixels.
+    if (linearDepth <= 0. && params.reset != 0u) {
+        motionValue = vec3f(0., 0., -3.402823466e38);
     }
     for (var channel = 0u; channel < 3u; channel++) {
         diffuseOut[index * 3u + channel] = saturate(diffuseValue[channel]);

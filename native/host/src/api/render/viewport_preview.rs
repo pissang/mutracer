@@ -7,6 +7,8 @@ impl Render {
     /// Advance an interactive preview without waiting for GPU completion.
     /// With OIDN 3 Temporal and one full-frame sample, HDR and reconstruction
     /// share a jittered sample. Extra AOVs, caustics or JNLM use ordinary refinement.
+    /// One-sample temporal caustic previews advance the sampling sequence
+    /// when the camera or scene changes. Polling the same view keeps its sample.
     /// The first preview of a scene may finish with raw HDR. After a filtered
     /// preview, keep displaying it and poll again if a resize returns
     /// [RenderStatus::Preparing]. Calling [Self::refine] afterwards restarts
@@ -22,6 +24,57 @@ impl Render {
 }
 
 impl RenderState {
+    pub(super) fn select_preview_sample(
+        &mut self,
+        selection: Option<Selection>,
+        scene: u64,
+        camera: u64,
+    ) {
+        if selection.is_some()
+            && (self.status == RenderStatus::Finished
+                || (self.denoise.worker.is_none() && self.denoise.denoised.is_some()))
+            && self.current(scene, camera)
+        {
+            let size = self.published_size();
+            if let Some(preview) = self
+                .denoise
+                .interactive
+                .as_mut()
+                .filter(|p| p.available(size))
+            {
+                preview.repeats = preview.repeats.wrapping_add(1);
+            }
+        }
+        // Caustics use the beauty sample's offset, outside the jittered
+        // viewport sequence. Replaying sample zero locks bright paths in place.
+        let caustics = self.sequence.is_none() && self.capture_viewport_guides();
+        if let Some(oidn) = &mut self.denoise.oidn3 {
+            if selection != Some(Selection::Preview) {
+                oidn.last_preview = None;
+                oidn.repeats = 0;
+            } else if caustics {
+                let pose = (scene, camera);
+                if oidn
+                    .last_preview
+                    .replace(pose)
+                    .is_some_and(|last| last != pose)
+                {
+                    oidn.repeats = oidn.repeats.wrapping_add(1);
+                }
+            }
+        }
+    }
+
+    pub(super) fn preview_offset(&self, state: &State) -> u32 {
+        if let Some(preview) = &self.denoise.interactive {
+            (state.scene_revision as u32)
+                .wrapping_add(state.camera_revision as u32)
+                .wrapping_add(preview.repeats)
+        } else {
+            self.denoise.oidn3.as_ref().map_or(0, |p| p.repeats)
+        }
+    }
+
     pub(super) fn can_share_preview(&self) -> bool {
         self.settings.max_samples == 1 && self.can_capture_viewport()
     }
@@ -159,4 +212,38 @@ pub(super) fn complete(render: &mut RenderState, gpu: &crate::GpuDevice) -> Resu
         is_first_frame: true,
         frame_time_ms: elapsed,
     })
+}
+
+// Changing the sample offset restarts just the one-sample accumulation.
+// OIDN keeps its accepted history and the previous pose for reprojection.
+impl Render {
+    pub(in crate::api) fn stationary_input(&self) -> Option<(RenderSettings, [u32; 2], u64, u64)> {
+        self.get(|state, r| {
+            let oidn = r.denoise.oidn3.as_ref()?;
+            (r.sequence.is_none() && !r.denoise.failed && r.settings.max_samples == 1).then(|| {
+                (
+                    r.settings.clone(),
+                    state.display.size,
+                    r.denoiser_revision,
+                    oidn.cut,
+                )
+            })
+        })
+        .flatten()
+    }
+
+    pub(in crate::api) fn advance_temporal_sample(&self) -> Result<()> {
+        self.with(|state, id| {
+            let r = state.renders.get_mut(&id).unwrap();
+            if r.samples == 1
+                && r.denoise.worker.is_none()
+                && r.job.is_none()
+                && r.current(state.scene_revision, state.camera_revision)
+                && let Some(preview) = r.denoise.oidn3.as_mut()
+            {
+                preview.repeats = preview.repeats.wrapping_add(1);
+            }
+            Ok(())
+        })
+    }
 }

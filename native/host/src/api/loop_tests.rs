@@ -1850,15 +1850,175 @@ fn caustic_preview_warms_without_sampling_or_replacing_the_beauty() {
     assert!(preview.denoise_report().is_none());
     assert_eq!(preview.refine_preview().unwrap(), RenderStatus::Preparing);
     resume.send(()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(45);
-    while preview.refine_preview().unwrap() != RenderStatus::Finished {
-        assert!(Instant::now() < deadline, "{:?}", engine.last_error());
-        std::thread::sleep(Duration::from_millis(1));
+    let finish = || {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        while preview.refine_preview().unwrap() != RenderStatus::Finished {
+            assert!(Instant::now() < deadline, "{:?}", engine.last_error());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    #[cfg(feature = "viewer-support")]
+    {
+        let gpu = &engine.inner.gpu;
+        if let Some(mut capture) = crate::profiling::viewer::Capture::new(&gpu.device) {
+            capture.during(finish);
+            let pending = capture.resolve(&gpu.device, &gpu.queue).unwrap();
+            crate::GpuDevice::wait(&gpu.device).unwrap();
+            let times = pending.read().unwrap().unwrap();
+            // The main sample has its own timer. An extra trace here would
+            // mean the viewport repeated the walk just to collect guides.
+            assert!(times.temporal > 0. && times.trace == 0., "{times:?}");
+        } else {
+            finish();
+        }
     }
+    #[cfg(not(feature = "viewer-support"))]
+    finish();
     assert_eq!(preview.samples(), 1);
     assert!(preview.denoise_report().unwrap().error.is_none());
     let raw = preview.read_pixels(PixelKind::Hdr).unwrap().data;
     let expected = control.read_pixels(PixelKind::Hdr).unwrap().data;
     assert_eq!(raw.len(), expected.len());
     assert!(raw.iter().zip(expected).all(|(a, b)| (a - b).abs() < 1e-4));
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    sequence.render_frame(ConvergeOptions::new(1)).unwrap();
+    let filtered = preview.read_pixels(PixelKind::Denoised).unwrap().data;
+    let reference = control.read_pixels(PixelKind::Denoised).unwrap().data;
+    assert_eq!(filtered.len(), reference.len());
+    assert!(
+        filtered
+            .iter()
+            .zip(reference)
+            .all(|(a, b)| (a - b).abs() < 1e-4)
+    );
+
+    let mut moved = camera;
+    moved.world_matrix[12] += 0.01;
+    for (offset, pose) in [(1, moved), (2, camera)] {
+        engine.set_camera(Some(pose)).unwrap();
+        engine.update().unwrap();
+        finish();
+        finish(); // Polling a completed preview must not skip another sample.
+        let mut options = ConvergeOptions::new(1);
+        options.sample_sequence_offset = offset;
+        sequence.render_frame(options).unwrap();
+        let actual = preview.read_pixels(PixelKind::Hdr).unwrap().data;
+        let expected = control.read_pixels(PixelKind::Hdr).unwrap().data;
+        assert_eq!(actual.len(), expected.len());
+        assert!(
+            actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-4)
+        );
+        if offset == 2 {
+            assert_ne!(actual, raw);
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires OIDN 3 weights and a real GPU"]
+fn sdk_oidn3_stationary_preview_counts_fresh_frames_and_resumes_final() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    engine.display().set_size(64, 48).unwrap();
+    let (scene, mut camera) = super::caustics_tests::caustic_plane();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    let schedule: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/display-schedule.json"
+    ))
+    .unwrap();
+    let request = &schedule["stationaryPreview"];
+    let limit = request["limit"].as_u64().unwrap() as u32;
+    for caustics in [false, true] {
+        let preview_settings = RenderSettings {
+            max_samples: 1,
+            caustics: CausticSettings {
+                light_tracing: caustics,
+                photon_mapping: caustics,
+                ..Default::default()
+            },
+            ..RenderSettings::fixed(32, 24)
+        };
+        let mut loop_ = RenderLoop::new(
+            &engine,
+            RenderLoopOptions {
+                preview: Some(LoopRender::Settings(preview_settings)),
+                final_render: LoopRender::Settings(RenderSettings {
+                    max_samples: limit,
+                    ..RenderSettings::fixed(64, 48)
+                }),
+                idle_ms: 0.,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let preview = loop_.preview().unwrap().clone();
+        preview
+            .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+            .unwrap();
+        loop_.set_keep_temporal_preview(true);
+        for _ in 0..2 {
+            camera.world_matrix[12] += 0.01;
+            engine.set_camera(Some(camera)).unwrap();
+            let mut previous = None;
+            let mut counts = vec![0];
+            let mut images = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                assert!(
+                    Instant::now() < deadline,
+                    "{counts:?} {:?}",
+                    engine.last_error()
+                );
+                let before = loop_.presentations();
+                let status = loop_.tick().unwrap();
+                assert_ne!(status, RenderLoopStatus::Error, "{:?}", engine.last_error());
+                if loop_.presentations() != before
+                    && let Some(id) = preview.viewer_temporal_frame()
+                    && Some(id) != previous
+                {
+                    previous = Some(id);
+                    counts.push(loop_.stationary_preview_samples().unwrap());
+                    images.push(preview.read_pixels(PixelKind::Hdr).unwrap().data);
+                    assert!(
+                        preview
+                            .read_pixels(PixelKind::Denoised)
+                            .unwrap()
+                            .data
+                            .iter()
+                            .all(|v| v.is_finite())
+                    );
+                }
+                if status == RenderLoopStatus::Finished {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(serde_json::json!(counts), request["expectedSamples"]);
+            assert!(images.windows(2).all(|pair| pair[0] != pair[1]));
+            assert_eq!(loop_.final_render().samples(), 0);
+            assert!(!loop_.needs_tick());
+            let before = loop_.presentations();
+            assert_eq!(loop_.tick().unwrap(), RenderLoopStatus::Finished);
+            assert_eq!(before, loop_.presentations());
+        }
+        let mut settings = preview.settings().unwrap();
+        settings.bounces += 1;
+        preview.set_settings(settings).unwrap();
+        assert!(loop_.needs_tick());
+        assert_ne!(loop_.tick().unwrap(), RenderLoopStatus::Finished);
+        assert!(loop_.stationary_preview_samples().unwrap() <= 1);
+        tick_until(&mut loop_, |_, status| status == RenderLoopStatus::Finished);
+        assert_eq!(loop_.stationary_preview_samples(), Some(limit));
+        loop_.set_keep_temporal_preview(false);
+        assert!(loop_.needs_tick());
+        tick_until(&mut loop_, |_, status| status == RenderLoopStatus::Finished);
+        assert_eq!(loop_.final_render().samples(), limit);
+        assert_eq!(loop_.stationary_preview_samples(), None);
+    }
 }

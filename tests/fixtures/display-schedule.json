@@ -1,4 +1,7 @@
 {
+  "stationaryPreview": {
+    "limit": 3, "presented": [0, 1, 1, 1], "expectedSamples": [0, 1, 2, 3]
+  },
   "browserWebGpuTilePrediction": {
     "minimumTileSize": 8, "width": 32, "height": 32, "maximumColumns": 4, "maximumRows": 4,
     "targetMs": 21, "minimumProportionalImprovement": 0.5, "budgetTolerance": 1.1,

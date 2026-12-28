@@ -2,6 +2,7 @@
 //! `RenderLoop._tick` and `progressiveScheduler.ts`. The host drives it: call
 //! [`RenderLoop::tick`] once per frame while [`RenderLoop::needs_tick`] is true,
 //! and after editing engine inputs, render settings or the display.
+mod stationary;
 use super::display::DisplaySettings;
 use super::engine::Engine;
 use super::loop_sync::{SharedSync, same_sync};
@@ -286,6 +287,7 @@ pub struct RenderLoop {
     pub coalesce_scene_updates: bool,
     select: Box<dyn FnMut(SelectInfo) -> Selection + Send>,
     policy: ProgressiveState,
+    stationary: stationary::Stationary,
     shared: Arc<Mutex<Shared>>,
     /// Render whose next presentation waits for a complete preview frame.
     preview_frame_owner: Option<u64>,
@@ -404,6 +406,7 @@ impl RenderLoop {
             last_presented: None,
             presentations: 0,
             refill_until: None,
+            stationary: Default::default(),
             motion: None,
             _final_samples: final_samples,
         })
@@ -525,6 +528,7 @@ impl RenderLoop {
             }
         });
         if let Some(id) = shown {
+            self.preview_presented(id);
             self.presented = shown;
             let channel = self.display.settings().channel;
             self.temporal_handoff =
@@ -561,16 +565,7 @@ impl RenderLoop {
         if status == RenderLoopStatus::Error {
             return self.engine.inputs_pending() || self.syncs_active();
         }
-        let idle = status == RenderLoopStatus::Finished
-            && self.final_render.display_finished()
-            && !self.policy.changing
-            && self.preview_frame_owner.is_none()
-            && self.motion.is_none_or(|m| m.phase == MotionPhase::Settled)
-            && !self.engine.inputs_pending()
-            && !self.syncs_active()
-            && !self.display.passes_pending()
-            && image_state(&self.final_render, &self.display).ok() == self.finished_image;
-        !idle
+        !self.idle_image()
     }
     fn window_pending(&self) -> bool {
         self.engine
@@ -610,6 +605,7 @@ impl RenderLoop {
             }
             self.preview_frame_owner = None;
             self.presented = None;
+            self.stationary.reset();
             self.temporal_handoff = TemporalHandoff::Idle;
             self.finished_image = None;
             return Ok(self.set_status(RenderLoopStatus::Idle));
@@ -672,9 +668,10 @@ impl RenderLoop {
                 if (!coalesce || !self.preview_denoising()) && self.present(&preview)?.is_some() {
                     self.preview_frame_owner = None;
                 }
-                return Ok(self.set_status(RenderLoopStatus::Previewing));
+                return self.finish_tick(RenderLoopStatus::Previewing);
             }
         }
+        let selected = self.choose_render(selected, changed)?;
         let (current, selected) = match (&self.preview, selected) {
             (Some(preview), Selection::Preview) => (preview.clone(), Selection::Preview),
             _ => (self.final_render.clone(), Selection::Final),
@@ -706,22 +703,13 @@ impl RenderLoop {
                 }
             });
         }
-        let state = image_state(&self.final_render, &self.display)?;
-        let status = self.status();
-        if !changed
-            && !self.policy.changing
-            && current_is_final
-            && status == RenderLoopStatus::Finished
-            && self.final_render.display_finished()
-            && !self.display.passes_pending()
-            && Some(&state) == self.finished_image.as_ref()
-            && self.motion.is_none_or(|m| m.phase == MotionPhase::Settled)
-        {
-            return Ok(status);
+        if !changed && (current_is_final || self.stationary.finished()) && self.idle_image() {
+            return Ok(RenderLoopStatus::Finished);
         }
         // Show display-setting changes of a finished image before refining.
-        if status == RenderLoopStatus::Finished
-            && Some(&state) != self.finished_image.as_ref()
+        if current_is_final
+            && self.status() == RenderLoopStatus::Finished
+            && Some(image_state(&self.final_render, &self.display)?) != self.finished_image
             && self.final_render.display_samples() > 0
         {
             let final_render = self.final_render.clone();
@@ -806,7 +794,7 @@ impl RenderLoop {
         {
             self.refill_until = Some(Instant::now() + Duration::from_millis(16));
         }
-        Ok(self.set_status(next))
+        self.finish_tick(next)
     }
     fn can_refill(&self) -> bool {
         let render = &self.final_render;
