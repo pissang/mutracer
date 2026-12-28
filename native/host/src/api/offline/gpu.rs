@@ -1,5 +1,6 @@
 //! Native dispatch of the capture, window and post shaders from the AOT packet.
 use super::{Storage, plan::TemporalPlan};
+mod blur;
 mod compile;
 mod history;
 use crate::{GpuDevice, Result};
@@ -239,6 +240,7 @@ impl Passes {
             pass.allocate_stability();
             names.extend(pass.stability_kernels());
         }
+        pass.prepare_blur(&mut names);
         if pass.scan.is_some() {
             let variants = names
                 .iter()
@@ -248,30 +250,6 @@ impl Passes {
         }
         pass.compile(names, sources, windows, off_axis, planar_reflections)?;
         Ok(pass)
-    }
-    fn allocate_stability(&mut self) {
-        use wgpu::TextureFormat::*;
-        for (name, format) in [
-            ("colors", Rgba16Float),
-            ("low", Rgba16Float),
-            ("keys", Rgba32Uint),
-        ] {
-            self.texture(
-                name,
-                self.storage.cap(self.plan.stability_slots()),
-                self.size,
-                format,
-            );
-        }
-        self.alias("scratch", "map");
-        self.resources.insert(
-            "linear",
-            Resource::Sampler(self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            })),
-        );
     }
     fn texture(
         &mut self,

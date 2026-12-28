@@ -643,6 +643,15 @@
               "default": 0.5,
               "description": "How much history to trust. Higher values flicker less on still surfaces and add latency, GPU memory and possible trails on moving content."
             },
+            "motionBlur": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["shutterAngle"],
+              "properties": {
+                "shutterAngle": {"type": "number", "minimum": 0, "maximum": 360}
+              },
+              "description": "Centered vector shutter in degrees for temporal denoising. Omit or set the angle to zero to disable."
+            },
             "reflectionMotion": {
               "enum": [false, true, "auto"],
               "default": "auto",

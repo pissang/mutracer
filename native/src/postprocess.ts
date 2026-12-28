@@ -252,8 +252,28 @@ import {keyLimits, expandKeysWGSL} from '../../src/renderer/temporalIdentity.js'
 import {guideSnapshot, idSnapshot, createIdSnapshot, snapshot, reproject, accumulate, blur} from '../../src/renderer/temporalKernels.js';
 import {createCombine, match, pyramid} from '../../src/renderer/temporalFlow.js';
 import {supplementBlendWGSL, supplementGatherWGSL, supplementNeedWGSL} from './offline-supplement.js';
+import {blurGroup, expandMotion, gatherMotion, invertMotion} from '../../src/renderer/vectorBlurShader.js';
 import {captureStability, createCaptureStability, createGatherStability, createResolveStability} from '../../src/renderer/temporalStabilityShader.js';
 import {reuseScale, reuseShift} from '../../src/renderer/temporalLightingShader.js';
+
+// Convert the top-first, straight HDR used for vector filtering back to
+// the sample sums and coverage expected by native metering and composition.
+const packBlurHDR = /* wgsl */ `
+struct Params { size: vec2u, flat: u32 }
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage,read> color: array<vec4f>;
+@group(0) @binding(2) var<storage,read_write> result: array<vec4f>;
+@group(0) @binding(3) var<storage,read_write> mask: array<vec4f>;
+@compute @workgroup_size(${blurGroup}, ${blurGroup})
+fn main(@builtin(global_invocation_id) g: vec3u) {
+  if (any(g.xy >= p.size)) { return; }
+  let pixel = color[g.y*p.size.x+g.x];
+  let dst = (p.size.y-1u-g.y)*p.size.x+g.x;
+  let coverage = select(1.,pixel.a,p.flat != 0u);
+  mask[dst] = vec4f(0,0,0,coverage);
+  result[dst] = vec4f(pixel.rgb*select(1.,coverage,coverage>0.),1.);
+}
+`;
 
 function offlineWindow(adaptive: boolean, guides = false, reflections = false, tile?: number, scan = false, actual = false, region = false, sparse = false) {
   return createMixedWindowWGSL(guides, reflections, tile, scan, actual, region, false, adaptive ? 'local' : false, sparse);
@@ -289,8 +309,9 @@ export function postprocessParameters(): Uint8Array {
   const trace = (callable: boolean) => createAovTraceWgsl({}, false, false, false, false, false, false, true, callable, false, undefined, true);
   const displayTrace = (callable: boolean) => createAovTraceDisplayWgsl({}, false, false, false, false, true, callable, false, undefined, false, true);
   return new TextEncoder().encode(JSON.stringify({
-    key_limits: keyLimits, windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
+    blur_group: blurGroup, key_limits: keyLimits, windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
     temporal: {resolve:offlineResolve, capture:captureWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,
+      invertMotion: invertMotion, expandMotion: expandMotion, gatherMotion: gatherMotion, packBlurHDR, resolveBlurHDR: createResolveStability(),
       interactiveCapture: captureNativeAovRecordsWGSL,
       interactiveGuides: captureNativeAovGuidesWGSL,
       // Match the Web viewer preview's causal window and OIDN guide history.

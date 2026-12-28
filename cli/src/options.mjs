@@ -16,8 +16,10 @@ function withPreset(input, command, values) {
   }
   const profile = presets.profiles[name];
   if (values.preset === undefined) return {...input,spp:input.spp ?? profile.spp,denoise:input.denoise ?? profile.denoise};
-  const {cuts} = input.temporal ?? {};
-  return {...input,...profile,upscale:undefined,sampleSequence:undefined,temporal:cuts ? {cuts} : undefined};
+  const {cuts, motionBlur} = input.temporal ?? {};
+  const temporal = cuts ? {cuts} : {};
+  if (profile.denoise === 'temporal' && motionBlur !== undefined) temporal.motionBlur = motionBlur;
+  return {...input,...profile,upscale:undefined,sampleSequence:undefined,temporal:Object.keys(temporal).length ? temporal : undefined};
 }
 
 export const number = (value, label, min, max) => {
@@ -163,6 +165,15 @@ export function options(input, command, values, warn) {
     throw new Error('--artifact-scan requires temporal denoising and sidecar output.');
   }
   const temporal = denoise === 'temporal' && experimental || values['warmup-frames'] !== undefined ? {...input.temporal} : input.temporal && {...input.temporal};
+  if (preview && temporal) delete temporal.motionBlur;
+  if (temporal?.motionBlur !== undefined) {
+    const blur = temporal.motionBlur;
+    if (!Number.isFinite(blur?.shutterAngle) || blur.shutterAngle < 0 || blur.shutterAngle > 360 ||
+        Object.keys(blur).some(key => key !== 'shutterAngle')) {
+      throw new Error('Use temporal.motionBlur with shutterAngle between 0 and 360 degrees.');
+    }
+    if (blur.shutterAngle && denoise !== 'temporal') throw new Error('Motion blur requires temporal denoising.');
+  }
   if (values['warmup-frames'] !== undefined) {
     if (denoise !== 'oidn3Temporal') throw new Error('--warmup-frames requires OIDN 3 Temporal.');
     temporal.warmupFrames = number(values['warmup-frames'], 'warmup frames', 0, 64);

@@ -80,6 +80,7 @@ The CLI uses the Large weights above when available. Otherwise it uses bundled w
 | --- | --- |
 | `mode` | `"offline"` (default). |
 | `strength` | How much history to trust, 0–1. The default 0.5 adds up to four frames per side for stationary surfaces when tracking reflections with automatic history invalidation. Higher values can reduce flicker and add latency, memory use and trails. See [strength](../../../docs/temporal-denoising.md#strength). |
+| `motionBlur` | Set `{"shutterAngle":120}` for [vector motion blur](../../../docs/temporal-denoising.md#vector-motion-blur) from camera and object motion. Use 0° (default, off) through 360° (one frame). |
 | `reflectionMotion` | `"auto"` (default) enables reflection motion for smooth reflectors when the GPU budget allows. `false` disables it. `true` requires it. File sequences use the scene at time zero even on resume. Stills and streams use the first submitted scene. See [capture cost and limits](../../docs/denoising.md#offline-animation). |
 | `historyInvalidation` | `"auto"` (default) reacts to scene and material changes. Choose `"manual"` when supplying shot boundaries yourself. |
 | `cuts` | Frame indices or `{"time": seconds}` entries. Each begins a new segment at the first frame at or after the cut. Default empty. |

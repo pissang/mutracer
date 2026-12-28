@@ -210,3 +210,30 @@ impl Passes {
         );
     }
 }
+
+impl Passes {
+    pub(super) fn allocate_stability(&mut self) {
+        use wgpu::TextureFormat::*;
+        for (name, format) in [
+            ("colors", Rgba16Float),
+            ("low", Rgba16Float),
+            ("keys", Rgba32Uint),
+        ] {
+            self.texture(
+                name,
+                self.storage.cap(self.plan.stability_slots()),
+                self.size,
+                format,
+            );
+        }
+        self.alias("scratch", "map");
+        self.resources.insert(
+            "linear",
+            Resource::Sampler(self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })),
+        );
+    }
+}

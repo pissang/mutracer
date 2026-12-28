@@ -627,7 +627,7 @@ impl Session {
                     .or_else(|| defaults.map(|o| o.temporal.clone()))
                     .unwrap_or_default();
                 config.validate("/settings/temporal", defaults.map(|o| o.duration), fps)?;
-                config.check_offset(settings, frame, "/settings")?;
+                config.check_frame(settings, frame, "/settings")?;
                 if overrides.region.is_none() {
                     config.check_budget(settings, 0, "/settings/temporal")?;
                 }

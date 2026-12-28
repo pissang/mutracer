@@ -22,6 +22,28 @@ pub enum HistoryInvalidation {
     Manual,
 }
 
+/// Screen-space blur of the finished temporal image. Disabled by default.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MotionBlur {
+    /// Centered shutter angle in degrees, 0 through 360. Zero disables blur.
+    pub shutter_angle: f64,
+}
+impl MotionBlur {
+    const TURN: f64 = 360.;
+    /// Whether the shutter spans a nonzero fraction of a frame.
+    pub fn enabled(self) -> bool {
+        self.shutter_angle > 0.
+    }
+    /// Whether the configured angle disables blur.
+    pub fn disabled(&self) -> bool {
+        self.shutter_angle == 0.
+    }
+    pub(super) fn half_frames(self) -> f32 {
+        (self.shutter_angle / (2. * Self::TURN)) as f32
+    }
+}
+
 /// Resolved offline options. Create them with [super::TemporalRequest::resolve_for];
 /// the window fields are internal and follow `strength`.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
@@ -46,6 +68,9 @@ pub struct TemporalOptions {
     /// Default false.
     /// Enable [crate::api::RenderSettings::capture_reflections] on input renders.
     pub reflection_motion: bool,
+    /// Vector blur applied only to finished frames. Default off.
+    #[serde(skip_serializing_if = "super::MotionBlur::disabled")]
+    pub motion_blur: MotionBlur,
     /// Set when `reflection_motion` was chosen automatically: the memory plan then
     /// drops it after removing extra stationary history. See [super::TemporalRequest]. Default false.
     #[serde(skip)]
@@ -66,6 +91,7 @@ impl Default for TemporalOptions {
             stabilize_sparkle: true,
             accumulate_guides: false,
             reflection_motion: false,
+            motion_blur: Default::default(),
             reflection_motion_optional: false,
             history_invalidation: HistoryInvalidation::Auto,
             memory_budget: None,
@@ -84,6 +110,8 @@ pub struct TemporalPlan {
     pub stabilization_radius: u32,
     /// Whether the window follows reflection motion.
     pub reflection_motion: bool,
+    /// Vector blur applied only to finished frames. Default off.
+    pub motion_blur: MotionBlur,
     pub bytes: u64,
 }
 impl TemporalPlan {
@@ -118,7 +146,17 @@ impl TemporalPlan {
         }
     }
     pub(super) fn slots(self) -> u32 {
-        (2 * self.max).max(self.max + 2 * self.post_radius) + 1
+        // Publication may outlive both history windows. Retain the center
+        // motion layer until the stationary window has finished with it.
+        let delay = if self.motion_blur.enabled() {
+            self.latency()
+        } else {
+            0
+        };
+        (2 * self.max)
+            .max(self.max + 2 * self.post_radius)
+            .max(delay)
+            + 1
     }
     pub(super) fn guide_slots(self, accumulate_guides: bool) -> u32 {
         if accumulate_guides {
@@ -145,6 +183,9 @@ impl TemporalOptions {
     /// Returns an error for invalid radii, incompatible filters or an invalid budget.
     pub fn validate(self) -> std::result::Result<(), String> {
         let (min, max) = self.range();
+        if !(0. ..=MotionBlur::TURN).contains(&self.motion_blur.shutter_angle) {
+            return Err("motionBlur.shutterAngle must be between 0 and 360 degrees".into());
+        }
         if min > max || max > 32 {
             return Err("historyRadius requires 0 <= min <= max <= 32".into());
         }
@@ -183,6 +224,7 @@ impl TemporalOptions {
             post_radius: self.post_radius,
             stabilization_radius: self.stabilization_radius,
             reflection_motion: self.reflection_motion,
+            motion_blur: self.motion_blur,
             bytes: 0,
         }
     }
@@ -251,6 +293,7 @@ impl TemporalOptions {
                 post_radius,
                 stabilization_radius,
                 reflection_motion,
+                motion_blur: self.motion_blur,
                 bytes: 0,
             };
             let layout = storage.unwrap_or_default();
@@ -358,6 +401,10 @@ impl TemporalOptions {
                 } else {
                     0
                 };
+            if plan.motion_blur.enabled() {
+                // Two packed vector pairs, RGBA scratch and shader parameters.
+                plan.bytes += 32 * px + 32;
+            }
             if slots > 0 {
                 plan.bytes += slots * 32 * px
                     + plan.tap_bytes()

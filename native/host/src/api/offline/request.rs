@@ -85,6 +85,9 @@ pub struct TemporalRequest {
     pub strength: Option<f64>,
     /// Default `"auto"`: on when the committed scene has a smooth reflector.
     pub reflection_motion: ReflectionMotionRequest,
+    /// Blur the finished frame using surface motion vectors. Default off.
+    #[serde(skip_serializing_if = "super::MotionBlur::disabled")]
+    pub motion_blur: super::MotionBlur,
     /// Default Auto. Light edits and abrupt mesh emission changes can reduce history locally.
     /// Manual uses explicit cuts and frame gaps only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -201,6 +204,7 @@ impl TemporalRequest {
                 .accumulate_guides
                 .unwrap_or(defaults.accumulate_guides),
             reflection_motion,
+            motion_blur: self.motion_blur,
             reflection_motion_optional: self.reflection_motion == ReflectionMotionRequest::Auto,
             history_invalidation,
             memory_budget: self.memory_budget,
