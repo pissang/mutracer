@@ -3,26 +3,21 @@ use super::*;
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum JobMode {
     Direct,
+    Converge,
     Continuous,
     Interactive,
 }
 
 impl JobMode {
-    // The render loop finishes one preview before accepting a new camera.
-    // There is no useful cancellation point inside that single sample.
-    pub(crate) fn refine(max_samples: u32) -> Self {
-        if max_samples == 1 {
-            Self::Direct
-        } else {
-            Self::Interactive
-        }
+    pub(crate) fn refine(_max_samples: u32) -> Self {
+        Self::Interactive
     }
 
     pub(crate) fn converge(continuous: bool) -> Self {
         if continuous {
             Self::Continuous
         } else {
-            Self::Direct
+            Self::Converge
         }
     }
 }
@@ -51,10 +46,10 @@ impl Flight {
         let Some(pending) = self.native.pending_compute() else {
             return Ok(false);
         };
-        if pending >= sampling_batch::STRIPS_AHEAD {
+        if pending >= crate::gpu_schedule::STRIPS_AHEAD {
             return Ok(true);
         }
-        let Ok(mut slot) = gpu.sampling_admission.flight.try_lock() else {
+        let Ok(mut slot) = gpu.schedule.flight.try_lock() else {
             return Ok(true);
         };
         if let Some(other) = slot
@@ -67,7 +62,7 @@ impl Flight {
         let n = self
             .remaining
             .len()
-            .min(sampling_batch::STRIPS_AHEAD - pending);
+            .min(crate::gpu_schedule::STRIPS_AHEAD - pending);
         let recording = native_completion::Recording::resume(std::mem::take(&mut self.native));
         gpu.queue.submit(self.remaining.drain(..n));
         self.native = recording.finish();
@@ -116,12 +111,14 @@ fn stop_job(id: u64, reason: Stop) -> Result<()> {
             return Ok(());
         }
         job.stop(reason);
-        job.state =
-            if job.flight.is_some() || context.target.as_ref().is_some_and(|t| job.rebuilding(t)) {
-                JobState::Cancelling
-            } else {
-                JobState::Cancelled
-            };
+        job.state = if job.flight.is_some()
+            || (reason == Stop::Cancelled
+                && context.target.as_ref().is_some_and(|t| job.rebuilding(t)))
+        {
+            JobState::Cancelling
+        } else {
+            JobState::Cancelled
+        };
         Ok(())
     })
 }
@@ -223,8 +220,8 @@ fn advance(context: &mut Context, owner: Option<&GpuScene>, budget: u32) -> Resu
         job.state = JobState::Complete;
         return Ok(());
     }
-    if job.stop.is_some() {
-        if job.rebuilding(target) {
+    if let Some(reason) = job.stop {
+        if reason == Stop::Cancelled && job.rebuilding(target) {
             return Err(fail(
                 Status::ContextFailed,
                 "Cancelled while rebuilding the accumulated image",
@@ -251,6 +248,7 @@ impl RenderJob {
             .and_then(|(timer, _)| timer.mapped_milliseconds(&gpu.queue))
             .or_else(|| flight.native.sampling_gpu_ms());
         crate::sampling_batch::completed(
+            gpu,
             target,
             flight.end - flight.start,
             measured,
@@ -269,11 +267,11 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     let gpu = &scene.gpu;
     let start = t.samples;
     let goal = job.base + job.requested;
-    let count = t.sampling_flight_samples(budget.min(goal - start));
+    let count = t.sampling_flight_samples(gpu, budget.min(goal - start));
     let end = start + count;
     let terminal = job.following == 0 && end == goal;
     let mut admission = if t.sampling_batch.is_some() {
-        let slot = match gpu.sampling_admission.flight.try_lock() {
+        let slot = match gpu.schedule.flight.try_lock() {
             Ok(slot) => slot,
             Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
             Err(std::sync::TryLockError::Poisoned(_)) => {
@@ -291,14 +289,12 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     let aov = job.aov.as_ref().filter(|_| start == 0);
     let had_aov = aov.is_some();
     let mut remaining = std::collections::VecDeque::new();
-    let (native, timer) = if job.interactive
+    let pace_interactive = job.interactive
         && count == 1
         && aov.is_none()
         && scene.native_sampling_time(t)
-        && t.probe.is_some()
-        && !t.recovering()
-        && t.caustics.is_some()
-    {
+        && t.probe.is_some();
+    let (native, timer) = if pace_interactive {
         (
             scene.dispatch_single_samples_with_aov(
                 t,
@@ -313,7 +309,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
     } else if let Some(next) = if aov.is_none() {
         job.prepared
             .take()
-            .filter(|p| p.matches(t, start, count))
+            .filter(|p| p.matches(gpu, t, start, count))
             .or_else(|| scene.prepare_next(t, start, count, terminal))
     } else {
         None
@@ -377,7 +373,7 @@ fn submit_flight(scene: &GpuScene, t: &Target, job: &mut RenderJob, budget: u32)
         job.following
     };
     if next > 0 && t.batched() {
-        let count = t.sampling_flight_samples(budget.min(next));
+        let count = t.sampling_flight_samples(gpu, budget.min(next));
         job.prepared = scene.prepare_next(t, end, count, job.following == 0 && end + count == goal);
     }
     job.state = JobState::Running;

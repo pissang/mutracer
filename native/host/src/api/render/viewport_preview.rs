@@ -190,8 +190,258 @@ pub(super) fn submit(
     Ok(())
 }
 
-pub(super) fn complete(render: &mut RenderState, gpu: &crate::GpuDevice) -> Result<SampleEvent> {
-    context_result(std::mem::take(&mut render.completion).verify(gpu, "OIDN 3 preview"))?;
+// Start interactive temporal preview or spatial OIDN WebGPU filtering under
+// native completion recording so Metal hangs are caught before publication.
+pub(super) fn start_gpu_denoise(
+    state: &mut State,
+    id: u64,
+    options: &DenoiserOptions,
+) -> Result<bool> {
+    let render = state.renders.get_mut(&id).unwrap();
+    if let Some(preview) = &render.denoise.interactive {
+        let size = render.published_size();
+        if render.aov_pending || !preview.available(size) {
+            return Ok(true);
+        }
+        let started = Instant::now();
+        let recording = crate::native_completion::Recording::new();
+        let filtered =
+            interactive_filter(&state.gpu, state.scene.as_ref().unwrap(), render, options);
+        render.completion.finish(recording);
+        match filtered {
+            Ok(image) => {
+                let (send, receive) = mpsc::channel();
+                state.gpu.queue.on_submitted_work_done(move || {
+                    let _ = send.send((
+                        Ok(image),
+                        "temporal-preview".into(),
+                        started.elapsed().as_secs_f64() * 1e3,
+                    ));
+                });
+                render.denoise.worker = Some((render.samples, receive));
+            }
+            Err(message) => {
+                render.denoise.interactive.as_mut().unwrap().failed(size);
+                state.report(format!(
+                    "Temporal preview fell back to ordinary preview: {message}"
+                ));
+            }
+        }
+        return Ok(true);
+    }
+    if options.backend == crate::oidn_webgpu::BACKEND && render.denoise.custom.0.is_none() {
+        let started = Instant::now();
+        let recording = crate::native_completion::Recording::new();
+        let outcome = (|| -> std::result::Result<_, String> {
+            let (sources, size, flat) =
+                context::denoise_buffers(render.context).map_err(|e| e.to_string())?;
+            crate::oidn_webgpu::Denoiser::fit(
+                &mut render.denoise.gpu_filter,
+                &state.gpu,
+                size,
+                options.library.as_deref(),
+            )
+            .map_err(|e| format!("{e:#}"))?;
+            if render.denoise.domain == DenoiseDomain::Display {
+                let settings = state.display.settings.composition();
+                let capture = render.capture.as_mut().ok_or("Missing display snapshot")?;
+                let inputs = capture
+                    .oidn_display_inputs(&settings)
+                    .map_err(|e| e.to_string())?;
+                let pixels = render
+                    .denoise
+                    .gpu_filter
+                    .as_mut()
+                    .unwrap()
+                    .submit_display(
+                        &state.gpu,
+                        &inputs[0],
+                        &inputs[1],
+                        capture.oidn_normal(),
+                        render.samples,
+                        false,
+                    )
+                    .map_err(|e| e.to_string())?;
+                return Ok(DenoisedImage::DisplayGpu { pixels, settings });
+            }
+            let (pixels, preview) = render
+                .denoise
+                .gpu_filter
+                .as_mut()
+                .unwrap()
+                .submit_scene(
+                    &state.gpu,
+                    [&sources[0], &sources[1], &sources[2]],
+                    render.samples,
+                    flat,
+                    render.denoise.domain == DenoiseDomain::GuardedSceneLinear,
+                )
+                .map_err(|e| format!("{e:#}"))?;
+            Ok(DenoisedImage::Gpu { pixels, preview })
+        })();
+        render.completion.finish(recording);
+        let (send, receive) = mpsc::channel();
+        state.gpu.queue.on_submitted_work_done(move || {
+            let _ = send.send((
+                outcome,
+                "oidn-webgpu".into(),
+                started.elapsed().as_secs_f64() * 1e3,
+            ));
+        });
+        render.denoise.worker = Some((render.samples, receive));
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+// Unified GPU completion verification and single-retry recovery for all
+// denoiser paths (OIDN 3 preview, OIDN 3 sequence, paired OIDN 3 guides,
+// spatial OIDN WebGPU, and interactive temporal preview). Runs BEFORE any
+// denoised image or temporal history is accepted or published.
+//
+// Returns `Ok(true)` to accept and publish `outcome`, `Ok(false)` when a
+// recoverable Metal hang triggered a clean replay, or `Err` on fatal /
+// exhausted failure.
+pub(super) fn finish_denoise(
+    state: &mut State,
+    id: u64,
+    outcome: &mut std::result::Result<DenoisedImage, String>,
+    options: DenoiserOptions,
+) -> Result<bool> {
+    let render = state.renders.get_mut(&id).unwrap();
+    let reconstruction = match outcome {
+        Ok(DenoisedImage::Resident(output)) => output.completion.take(),
+        _ => None,
+    };
+    if render.sequence.as_ref().is_some_and(|s| s.deferred()) {
+        render.completion.include(reconstruction);
+        return Ok(true);
+    }
+    if render.viewport_direct {
+        let is_sequence = render.sequence.is_some();
+        let stage = if is_sequence {
+            "OIDN 3 frame"
+        } else {
+            "OIDN 3 preview"
+        };
+        let allow_retry = reconstruction.is_some() && !render.denoise.retrying;
+        let samples = render.samples;
+        let verified = std::mem::take(&mut render.completion).verify_independent(
+            &state.gpu,
+            stage,
+            reconstruction,
+            "OIDN 3 reconstruction",
+            allow_retry,
+        );
+        match verified {
+            Ok(Some((beauty_ms, aov_ms))) => {
+                render.denoise.retrying = false;
+                if let Some(temporal) = render.temporal.as_mut() {
+                    temporal.observe_completed(&state.gpu, beauty_ms, aov_ms);
+                }
+                if !is_sequence {
+                    state.sample_events.push((id, complete(render)?));
+                }
+                return Ok(true);
+            }
+            Ok(None) => {
+                if let Some(temporal) = render.temporal.as_mut() {
+                    temporal.record_hang_and_reset(&state.gpu);
+                }
+                cancel_denoise(render);
+                render.denoise.retrying = true;
+                if is_sequence {
+                    temporal_backend::capture_viewport_frame(state, id, samples, false)?;
+                } else if !matches!(prepare_refinement(state, id, true)?, Refinement::Filter) {
+                    return Err(error(
+                        Status::ContextFailed,
+                        "Preview inputs changed during GPU recovery",
+                    ));
+                }
+                start_denoise(state, id, options)?;
+                return Ok(false);
+            }
+            Err(err) => {
+                cancel_denoise(render);
+                return context_result(Err(err));
+            }
+        }
+    }
+    if render.denoise.oidn3.is_some() {
+        let allow_retry = reconstruction.is_some() && !render.denoise.retrying;
+        let verified = std::mem::take(&mut render.completion).verify_independent(
+            &state.gpu,
+            "OIDN 3 guides",
+            reconstruction,
+            "OIDN 3 reconstruction",
+            allow_retry,
+        );
+        match verified {
+            Ok(Some((beauty_ms, aov_ms))) => {
+                render.denoise.retrying = false;
+                if let Some(temporal) = render.temporal.as_mut() {
+                    temporal.observe_completed(&state.gpu, beauty_ms, aov_ms);
+                }
+                return Ok(true);
+            }
+            Ok(None) => {
+                if let Some(temporal) = render.temporal.as_mut() {
+                    temporal.record_hang_and_reset(&state.gpu);
+                }
+                if let Some(status) = render.denoise.frame_status.take() {
+                    status.reject();
+                }
+                render.denoise.retrying = true;
+                start_denoise(state, id, options)?;
+                return Ok(false);
+            }
+            Err(err) => {
+                if let Some(temporal) = render.temporal.as_mut() {
+                    temporal.reject();
+                }
+                if let Some(status) = render.denoise.frame_status.take() {
+                    status.reject();
+                }
+                render.denoise.retrying = false;
+                return context_result(Err(err));
+            }
+        }
+    }
+    if !render.completion.is_empty() {
+        let stage = if render.denoise.interactive.is_some() {
+            "temporal preview filter"
+        } else {
+            "OIDN spatial"
+        };
+        let allow_retry = outcome.is_ok() && !render.denoise.retrying;
+        let verified =
+            std::mem::take(&mut render.completion).verify_compute(&state.gpu, stage, allow_retry);
+        match verified {
+            Ok(true) => {
+                render.denoise.retrying = false;
+                return Ok(true);
+            }
+            Ok(false) => {
+                if let Some(preview) = &mut render.denoise.interactive {
+                    preview.discard_pending();
+                }
+                render.denoise.retrying = true;
+                start_denoise(state, id, options)?;
+                return Ok(false);
+            }
+            Err(err) => {
+                if let Some(preview) = &mut render.denoise.interactive {
+                    preview.discard_pending();
+                }
+                render.denoise.retrying = false;
+                return context_result(Err(err));
+            }
+        }
+    }
+    Ok(true)
+}
+
+fn complete(render: &mut RenderState) -> Result<SampleEvent> {
     let started = render
         .denoise
         .oidn3

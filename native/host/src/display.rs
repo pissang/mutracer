@@ -6,8 +6,8 @@ mod effects;
 pub(crate) mod effects_tests;
 pub(crate) mod jnlm;
 mod oidn;
-mod reconstruction;
 mod readback;
+mod reconstruction;
 pub(crate) use readback::{PendingReadback, queue_image, read_image};
 mod settings;
 pub use settings::Settings;
@@ -730,8 +730,8 @@ impl Display {
             agx[1].to_bits(),
         ])
         .to_vec();
-        self.gpu.queue.write_buffer(&self.params, 0, &bytes);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        self.gpu.stage_copy(&mut encoder, &self.params, 0, &bytes);
         {
             let mut pass = crate::profiling::viewer::present(&mut encoder);
             pass.set_pipeline(&self.pipeline);
@@ -741,7 +741,6 @@ impl Display {
         self.gpu.queue.submit([encoder.finish()]);
         Ok(())
     }
-
 }
 
 pub(crate) fn image(

@@ -68,6 +68,7 @@ impl Capture {
         metadata: &FrameMetadata,
         previous: Option<&FrameMetadata>,
         resources: &GpuFrameResources,
+        preview: bool,
     ) -> Vec<wgpu::Buffer> {
         let mut resolve = resolve;
         let size = metadata.input_extent;
@@ -114,9 +115,19 @@ impl Capture {
         // Keep center and material passes on the same guide grid. Beauty uses
         // its own grid and completes before these passes consume the sums.
         let tiled = tiles.len() > 1;
+        let max_inflight = if preview {
+            crate::gpu_schedule::MAX_PREVIEW_INFLIGHT
+        } else {
+            crate::gpu_schedule::MAX_SYNC_INFLIGHT
+        };
+        let mut aborted = false;
         if tiled {
             commands.push(resolve.finish());
-            gpu.queue.submit(std::mem::take(commands));
+            aborted = crate::gpu_schedule::submit_paced_strips(
+                gpu,
+                std::mem::take(commands),
+                max_inflight,
+            );
             resolve = gpu
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -126,7 +137,10 @@ impl Capture {
         // The paired spatial walk already accumulated material records. Match
         // WebGPU's capped independent AOV sampling for pixels needing a fallback.
         let mut parameters = Vec::new();
-        for sample in 0..metadata.sample_count.min(aov_samples).max(1) {
+        'samples: for sample in 0..metadata.sample_count.min(aov_samples).max(1) {
+            if aborted {
+                break;
+            }
             let words = [size[0], size[1], sample, layout::AOV_MASK as u32];
             let params = initialize(
                 "Viewport AOV parameters",
@@ -156,9 +170,10 @@ impl Capture {
                             })
                     });
                     let encoder = tile_encoder.as_mut().unwrap_or(&mut resolve);
-                    let mut pass = crate::profiling::viewer::pass(
+                    let mut pass = crate::profiling::viewer::named_pass(
                         encoder,
                         crate::profiling::viewer::Stage::Temporal,
+                        Some("MuTracer temporal AOV"),
                     );
                     pass.set_pipeline(pipeline);
                     for (i, group) in scene_groups
@@ -175,10 +190,29 @@ impl Capture {
                     }
                 }
                 if tiled {
-                    gpu.queue.submit(std::mem::take(commands));
+                    if crate::gpu_schedule::submit_paced_strips(
+                        gpu,
+                        std::mem::take(commands),
+                        max_inflight,
+                    ) {
+                        aborted = true;
+                        parameters.push(params);
+                        break 'samples;
+                    }
                 }
             }
             parameters.push(params);
+        }
+        if !aborted && tiled && gpu.info.backend == wgpu::Backend::Metal {
+            // Drain AOV strips before submitting the resolve pass, which
+            // references the fresh guide textures and triggers wgpu's lazy
+            // zero-init PendingWrites command buffer.
+            aborted = crate::native_completion::drain_current_recording();
+        }
+        if aborted {
+            commands.clear();
+            parameters.extend([material, receivers, center, scene]);
+            return parameters;
         }
 
         let resolve_words = [

@@ -4,6 +4,94 @@ use super::*;
 use crate::{aov_scheduled, caustics};
 
 impl GpuScene {
+    pub(crate) fn add_samples(&self, target: &mut Target, additional: u32) -> Result<()> {
+        let end = target
+            .samples
+            .checked_add(additional)
+            .ok_or("Sample count overflow")?;
+        if additional == 0 || end > 16384 {
+            return Err("Total samples must be 1..16384".into());
+        }
+        while target.samples < end {
+            let count = target.sampling_flight_samples(&self.gpu, end - target.samples);
+            self.add_samples_flight(target, count)?;
+        }
+        Ok(())
+    }
+
+    fn add_samples_flight(&self, target: &mut Target, additional: u32) -> Result<()> {
+        let mut admission = if target.sampling_batch.is_some() {
+            Some(
+                self.gpu
+                    .schedule
+                    .flight
+                    .lock()
+                    .map_err(|_| "Metal sampling admission is poisoned")?,
+            )
+        } else {
+            None
+        };
+        if admission
+            .as_ref()
+            .and_then(|slot| slot.as_ref())
+            .is_some_and(|batch| !batch.is_retired())
+        {
+            admission
+                .as_ref()
+                .and_then(|slot| slot.as_ref())
+                .unwrap()
+                .check_deadline()?;
+            // This API already blocks. An asynchronous job on the same device
+            // may own the previous buffer even if its caller has not polled it.
+            GpuDevice::wait(&self.gpu.device)?;
+            self.gpu.loss.check()?;
+            if admission
+                .as_ref()
+                .and_then(|slot| slot.as_ref())
+                .is_some_and(|batch| !batch.is_retired())
+            {
+                return Err("Previous Metal sampling buffer did not retire after GPU wait".into());
+            }
+        }
+        let timer =
+            profiling::GpuTimer::new(&self.gpu.device, target.timer_pairs(additional), false);
+        let completion =
+            self.dispatch_target(target, target.samples, additional, timer.as_ref())?;
+        let sampling_done = admission
+            .as_ref()
+            .map(|_| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+        if let Some(slot) = admission.as_mut() {
+            let done = sampling_done.as_ref().unwrap().clone();
+            let signal = done.clone();
+            self.gpu.queue.on_submitted_work_done(move || {
+                signal.store(true, std::sync::atomic::Ordering::Release)
+            });
+            **slot = Some(Pending::new(completion.clone(), done));
+        }
+        drop(admission);
+        GpuDevice::wait(&self.gpu.device)?;
+        let result = completion.require_success("blocking render");
+        if let Some(done) = &sampling_done {
+            self.gpu.release_sampling(done);
+        }
+        if target.restart_sampling(&self.gpu, &completion, result)? {
+            return Ok(());
+        }
+        let gpu_ms = timer
+            .as_ref()
+            .and_then(|t| t.optional_milliseconds(&self.gpu.device, &self.gpu.queue))
+            .or_else(|| completion.sampling_gpu_ms());
+        completed(&self.gpu, target, additional, gpu_ms, &completion);
+        if profiling::gpu_enabled() {
+            native_log!(
+                "{}",
+                serde_json::json!({"nativeRenderProfile": {"firstSample": target.samples, "samples": additional, "kernelGpuMs": gpu_ms}})
+            );
+        }
+        target.samples += additional;
+        Ok(())
+    }
+
     pub(crate) fn dispatch_single_samples_with_aov(
         &self,
         target: &Target,
@@ -16,11 +104,21 @@ impl GpuScene {
         let trace = dispatch::Trace::target(self, target);
         let started = std::time::Instant::now();
         let mut state = target.sampling_batch.as_ref().map(|s| s.lock().unwrap());
-        let sweep = state
-            .as_ref()
-            .map_or(dispatch::Sweep::Beauty, |s| s.sweep(target));
+        let sweep = state.as_ref().map_or_else(
+            || {
+                self.gpu.schedule.sweep(
+                    target.workload_kind(),
+                    target.scene_id,
+                    target.recovering(),
+                )
+            },
+            |s| s.sweep(&self.gpu, target),
+        );
+        if let Some(s) = state.as_deref_mut() {
+            s.mirror_pending = false;
+        }
         let rows = target.sample_strips(sweep).len();
-        let emission_plan = PhotonPlan::new(target);
+        let emission_plan = PhotonPlan::new(&self.gpu, target);
         let extra = emission_plan.extra;
         let slots = rows + extra as usize;
         let mut local = None;
@@ -96,14 +194,19 @@ impl GpuScene {
                     t.resolve(&mut encoder);
                 }
             }
-            // A long interactive sample keeps the grid and the first strip
-            // together in queue order. Retain the rest until there is room,
-            // so a superseded camera need not drain the entire raster.
-            if rows >= super::STRIPS_AHEAD * 2
+            // A long interactive sample keeps the initial strip window in queue
+            // order and retains the rest until there is room, so a superseded
+            // camera need not drain the entire raster.
+            if rows >= crate::gpu_schedule::STRIPS_AHEAD * 2
                 && let Some(tail) = tail.take()
             {
                 debug_assert!(end == start + 1 && timer.is_none());
-                tail.extend(commands.finished.drain(before + 1..));
+                let keep = if target.caustics.is_some() {
+                    1
+                } else {
+                    crate::gpu_schedule::STRIPS_AHEAD
+                };
+                tail.extend(commands.finished.drain(before + keep..));
                 tail.push_back(encoder.finish());
                 target.submit_sampling(&self.gpu, sample, uploads.commands(commands.finished));
                 continue;
@@ -127,15 +230,20 @@ struct PhotonPlan {
 }
 
 impl PhotonPlan {
-    fn new(target: &Target) -> Self {
+    fn new(gpu: &GpuDevice, target: &Target) -> Self {
         // Older prebuilt AOT entries don't read a frame offset. Preserve
         // their single dispatch and the original 64-lane emission layout.
         let caustics = target.caustics.as_ref();
         let width = caustics.and_then(|c| c.emission_workgroup_size);
         let photons = caustics.map_or(0, |c| c.max_photons());
         let step = match width {
-            Some(width) if target.probe.is_some() => {
-                dispatch::photon_step(photons, target.recovering(), width.get())
+            Some(width) if gpu.info.backend == wgpu::Backend::Metal => {
+                let cap = gpu.schedule.ray_budget(
+                    crate::gpu_schedule::WorkloadKind::CausticEmission,
+                    target.scene_id,
+                    target.recovering(),
+                );
+                dispatch::photon_step(photons, cap, width.get())
             }
             _ => u32::MAX,
         };

@@ -1,6 +1,8 @@
 //! Independent primary-surface passes; all allocations belong to one render.
 #[path = "frame_counters.rs"]
 pub(crate) mod counters;
+#[path = "aov_dispatch.rs"]
+mod dispatch;
 #[path = "aov_metadata.rs"]
 pub(crate) mod metadata;
 #[path = "aov_pipelines.rs"]
@@ -65,18 +67,21 @@ pub(crate) struct Layout {
     pub reflections: bool,
 }
 pub(crate) struct Query {
+    pub(crate) scene_id: u64,
     pub(crate) probe: Option<Arc<probe::Canary>>,
     pipelines: PipelineCache,
     pub(crate) gpu: GpuDevice,
     shader: wgpu::ShaderModule,
-    layouts: Vec<wgpu::BindGroupLayout>,
-    groups: Vec<wgpu::BindGroup>,
+    pub(super) layouts: Vec<wgpu::BindGroupLayout>,
+    pub(super) groups: Vec<wgpu::BindGroup>,
+    pub(super) frame_buffers: [wgpu::Buffer; 3],
     retained: scene::PreparedState,
     size: [u32; 2],
 }
 impl Query {
     pub(crate) fn snapshot(scene: &GpuScene, target: &Target) -> Result<Self> {
         Ok(Self {
+            scene_id: scene.id,
             probe: target.probe.as_ref().map(|p| p.canary.clone()),
             pipelines: target.aov_pipelines.clone(),
             gpu: scene.gpu.clone(),
@@ -98,6 +103,11 @@ impl Query {
                     .map(|c| c.textures.clone())
                     .unwrap_or_else(|| scene.groups[1].clone()),
                 target.groups[0].clone(),
+            ],
+            frame_buffers: [
+                target.buffers[&layout::resource::CAMERA].clone(),
+                target.buffers[&layout::resource::TRACE_UNIFORM].clone(),
+                scene.buffers[&layout::resource::LIGHT_UNIFORM].clone(),
             ],
             retained: scene
                 .retained
@@ -136,6 +146,7 @@ impl Query {
     pub(crate) fn pipelines(&self, layout: Layout) -> Result<Option<Arc<Pipelines>>> {
         let mut cached = self.pipelines.lock().unwrap_or_else(|e| e.into_inner());
         let checked = self.probe.is_some();
+        let tile_offset = f64::from(u8::from(self.gpu.info.backend == wgpu::Backend::Metal));
         if !layout.display {
             let index = usize::from(layout.primary);
             if let Some(pipelines) = &cached.default[index] {
@@ -149,6 +160,7 @@ impl Query {
                 &[
                     ("DEPTH_QUERY_MODE", 1.),
                     ("AOV_PRIMARY", f64::from(u8::from(layout.primary))),
+                    ("AOV_TILE_OFFSET", tile_offset),
                 ],
             )?);
             cached.default[index] = Some(pipelines.clone());
@@ -212,6 +224,7 @@ impl Query {
                                 ("AOV_DISPLAY", 1.),
                                 ("AOV_COMPACT", f64::from(u8::from(compact))),
                                 ("AOV_PRIMARY", f64::from(u8::from(primary))),
+                                ("AOV_TILE_OFFSET", tile_offset),
                             ],
                         )
                         .map(Arc::new)
@@ -247,6 +260,7 @@ pub(crate) struct Output {
     params_buffer: wgpu::Buffer,
     params_value: [u32; 4],
     bind_groups: [Option<wgpu::BindGroup>; 2],
+    tile_frames: Option<dispatch::TileFrames>,
     probe_flag: Option<wgpu::Buffer>,
     parity: usize,
     pipelines: Arc<Pipelines>,
@@ -424,6 +438,7 @@ impl Output {
             params_buffer,
             params_value: [u32::MAX; 4],
             bind_groups: [None, None],
+            tile_frames: None,
             probe_flag: None,
             parity: 0,
             pipelines,
@@ -583,7 +598,7 @@ impl Output {
             .read_buffer(&self.gpu.device, self.center.slice(..))
     }
 
-    fn prepare_single(&mut self, query: &Query, mask: u32) -> wgpu::BindGroup {
+    pub(super) fn prepare_single(&mut self, query: &Query, mask: u32) -> wgpu::BindGroup {
         let params = [self.size[0], self.size[1], self.samples, mask];
         if self.params_value != params {
             let bytes: &[u8] = bytemuck::cast_slice(&params);
@@ -646,94 +661,6 @@ impl Output {
         self.mask = mask;
     }
 
-    pub(crate) fn render(&mut self, query: &Query, samples: u32, mask: u32) -> Result<()> {
-        let Some(probe) = &query.probe else {
-            return self.dispatch(query, samples, mask);
-        };
-        loop {
-            let recording = native_completion::Recording::new();
-            self.dispatch(query, samples, mask)?;
-            let check = probe.check_aov(&self.gpu, recording.finish());
-            if matches!(check, Ok(false)) {
-                return Ok(());
-            }
-            // Sample zero overwrites both passes without rotating motion history.
-            self.samples = 0;
-            check?;
-        }
-    }
-
-    fn dispatch(&mut self, query: &Query, samples: u32, mask: u32) -> Result<()> {
-        self.gpu.loss.check()?;
-        let device = &self.gpu.device;
-        let center_only = mask & 31 == 0 || mask & (1 << 31) != 0;
-        let single_sample = center_only || samples <= self.samples + 1;
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("MuTracer AOV trace"),
-        });
-        let size = self.size;
-        let dispatch_with = |encoder: &mut wgpu::CommandEncoder,
-                             pipeline: &wgpu::ComputePipeline,
-                             outputs: &wgpu::BindGroup| {
-            let mut pass =
-                crate::profiling::viewer::pass(encoder, crate::profiling::viewer::Stage::Auxiliary);
-            pass.set_pipeline(pipeline);
-            for (i, group) in query.groups.iter().enumerate() {
-                pass.set_bind_group(i as u32, group, &[]);
-            }
-            pass.set_bind_group(3, outputs, &[]);
-            pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
-        };
-        let mut changed = false;
-        if single_sample {
-            let outputs = self.prepare_single(query, mask);
-            if self.samples == 0 && !self.layout.compact {
-                dispatch_with(&mut encoder, &self.pipelines.center, &outputs);
-                changed = true;
-            }
-            if center_only {
-                self.samples = samples.min(1);
-            } else if self.samples < samples {
-                dispatch_with(&mut encoder, &self.pipelines.trace, &outputs);
-                self.samples += 1;
-                changed = true;
-            }
-        } else {
-            let run = |encoder: &mut wgpu::CommandEncoder,
-                       pipeline: &wgpu::ComputePipeline,
-                       sample: u32| {
-                let words = [self.size[0], self.size[1], sample, mask];
-                let parameters: &[u8] = bytemuck::cast_slice(&words);
-                counters::record_aov_buffer_create();
-                counters::record_aov_upload_bytes(parameters.len() as u64);
-                let parameters = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("AOV parameters"),
-                    contents: parameters,
-                    usage: wgpu::BufferUsages::UNIFORM,
-                });
-                let outputs = self.outputs(query, &parameters);
-                dispatch_with(encoder, pipeline, &outputs);
-            };
-            if self.samples == 0 && !self.layout.compact {
-                run(&mut encoder, &self.pipelines.center, 0);
-            }
-            for sample in self.samples..samples {
-                run(&mut encoder, &self.pipelines.trace, sample);
-            }
-            self.samples = samples;
-            changed = true;
-        }
-        if changed {
-            // Resolve borrowed textures again on their next use.
-            for borrowed in self.borrowed.values_mut() {
-                borrowed.samples = u32::MAX;
-            }
-        }
-        self.mask = mask;
-        self.gpu.queue.submit([encoder.finish()]);
-        counters::record_aov_submit();
-        Ok(())
-    }
     /// Reuses an existing compatible `Output` in place (via compact header-only
     /// metadata and ping-pong buffers) or creates a fresh one when layout changes.
     pub(crate) fn sync(

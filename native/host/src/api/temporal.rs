@@ -69,6 +69,7 @@ impl TemporalFrame {
 pub(crate) struct Request<'a> {
     pub reproject_edits: bool,
     pub viewport: bool,
+    pub recovering: bool,
     pub samples: u32,
     pub aov_samples: u32,
     pub sequence_offset: Option<u32>,
@@ -97,6 +98,8 @@ pub(crate) struct State {
     source: String,
     sequence: u32,
     next_sample: u32,
+    last_start: (u32, u32),
+    last_dispatch: Option<(u64, u32, u32, bool)>,
     last: Option<Instant>,
     projection: Option<(Camera, [u32; 2], glam::Mat4)>,
 }
@@ -112,9 +115,68 @@ impl State {
             source: String::new(),
             sequence: 0,
             next_sample: 0,
+            last_start: (0, 0),
+            last_dispatch: None,
             last: None,
             projection: None,
         }
+    }
+    pub(super) fn observe_completed(
+        &self,
+        gpu: &crate::GpuDevice,
+        beauty_peak_ms: Option<f64>,
+        aov_peak_ms: Option<f64>,
+    ) {
+        let Some((scene_id, beauty_strip_rays, aov_strip_rays, paired_beauty)) = self.last_dispatch
+        else {
+            return;
+        };
+        if !paired_beauty
+            && beauty_strip_rays > 0
+            && let Some(ms) = beauty_peak_ms
+        {
+            gpu.schedule.observe(
+                crate::gpu_schedule::WorkloadKind::Beauty,
+                scene_id,
+                u64::from(beauty_strip_rays),
+                Some(ms),
+            );
+        }
+        if self.viewport
+            && aov_strip_rays > 0
+            && let Some(ms) = aov_peak_ms
+        {
+            gpu.schedule.observe(
+                crate::gpu_schedule::WorkloadKind::SurfaceAov,
+                scene_id,
+                u64::from(aov_strip_rays),
+                Some(ms),
+            );
+        }
+    }
+    pub(super) fn record_hang_and_reset(&mut self, gpu: &crate::GpuDevice) {
+        if let Some((scene_id, beauty_strip_rays, aov_strip_rays, paired_beauty)) =
+            self.last_dispatch
+        {
+            if !paired_beauty && beauty_strip_rays > 0 {
+                gpu.schedule.record_hang(
+                    crate::gpu_schedule::WorkloadKind::Beauty,
+                    scene_id,
+                    beauty_strip_rays,
+                );
+            }
+            if self.viewport && aov_strip_rays > 0 {
+                gpu.schedule.record_hang(
+                    crate::gpu_schedule::WorkloadKind::SurfaceAov,
+                    scene_id,
+                    aov_strip_rays,
+                );
+            }
+        }
+        // The producer advanced both the jitter and the path sequence when it
+        // submitted the frame. Replay that exact input with fresh GPU storage.
+        (self.sequence, self.next_sample) = self.last_start;
+        self.reset();
     }
     pub(super) fn has_viewport_history(&self, scene_revision: u64) -> bool {
         self.viewport
@@ -187,6 +249,7 @@ impl State {
         let source = packet.shader.ok_or("Missing temporal frame shader")?;
         let compile =
             self.producer.is_none() || self.source != source || self.viewport != request.viewport;
+        snapshot.recovering = request.recovering;
         if let Some((preview, mode)) = preview {
             let (Preview::Warm(display) | Preview::Capture(display)) = mode;
             let key = (request.context, request.size, display);
@@ -198,6 +261,7 @@ impl State {
             if matches!(mode, Preview::Warm(_)) {
                 return Ok(None);
             }
+            snapshot.preview = true;
         } else if compile {
             self.producer = Some(frame::FrameProducer::new_snapshot(
                 &snapshot,
@@ -345,6 +409,30 @@ impl State {
                     consumer: vec![],
                 })
             })?;
+        let raster = crate::sampling_batch::dispatch::Raster::new(
+            snapshot.gpu.info.backend,
+            request.size,
+            crate::layout::continuation::EDGE as u32,
+        );
+        let beauty_sweep = snapshot.gpu.schedule.raster_sweep(
+            crate::gpu_schedule::WorkloadKind::Beauty,
+            snapshot.scene_id,
+            snapshot.recovering,
+            snapshot.preview,
+        );
+        let aov_sweep = snapshot.gpu.schedule.raster_sweep(
+            crate::gpu_schedule::WorkloadKind::SurfaceAov,
+            snapshot.scene_id,
+            snapshot.recovering,
+            snapshot.preview,
+        );
+        self.last_start = (self.sequence, self.next_sample);
+        self.last_dispatch = Some((
+            snapshot.scene_id,
+            raster.max_strip_rays(beauty_sweep),
+            raster.max_strip_rays(aov_sweep),
+            snapshot.beauty.is_some(),
+        ));
         self.continuation
             .submitted(plan, snapshot.continuation.take());
         self.pending = Some(receipt);

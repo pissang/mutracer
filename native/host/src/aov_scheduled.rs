@@ -15,6 +15,25 @@ impl ScheduledPass {
         self.encode_shared_scene(&mut pass);
     }
 
+    pub(crate) fn encode_strip(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::BindGroup,
+        grid: crate::sampling_batch::dispatch::Grid,
+    ) {
+        let mut pass = crate::profiling::viewer::named_pass(
+            encoder,
+            crate::profiling::viewer::Stage::Auxiliary,
+            Some("MuTracer merged AOV"),
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.groups[0], &[]);
+        pass.set_bind_group(1, &self.groups[1], &[]);
+        pass.set_bind_group(2, frame, &[]);
+        pass.set_bind_group(3, &self.groups[3], &[]);
+        grid.dispatch(&mut pass);
+    }
+
     pub(crate) fn encode_in_pass(&self, pass: &mut wgpu::ComputePass<'_>) {
         // Group 0 already holds the scene and TLAS bound by the path-trace pass.
         self.encode_shared_scene(pass);
@@ -43,6 +62,20 @@ impl ScheduledAov {
         }
         if let Some(pass) = &self.trace {
             pass.encode(encoder);
+        }
+    }
+
+    pub(crate) fn encode_strip(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::BindGroup,
+        grid: crate::sampling_batch::dispatch::Grid,
+    ) {
+        if let Some(pass) = &self.center {
+            pass.encode_strip(encoder, frame, grid);
+        }
+        if let Some(pass) = &self.trace {
+            pass.encode_strip(encoder, frame, grid);
         }
     }
 

@@ -287,11 +287,30 @@ impl Target {
         batch: &native_completion::Batch,
         result: Result<()>,
     ) -> Result<bool> {
+        let kind = self.workload_kind();
+        let has_caustics = self.caustics.is_some();
+        let scene_id = self.scene_id;
         let Some(probe) = &mut self.probe else {
             return result.map(|_| false);
         };
         let completed = result.is_ok();
         let retry = probe.canary.retry(gpu, batch, result, "sampling");
+        if !completed && matches!(&retry, Ok(true)) {
+            let current = gpu.schedule.ray_budget(kind, scene_id, false);
+            gpu.schedule.record_hang(kind, scene_id, current);
+            if has_caustics {
+                let emit_cap = gpu.schedule.ray_budget(
+                    gpu_schedule::WorkloadKind::CausticEmission,
+                    scene_id,
+                    false,
+                );
+                gpu.schedule.record_hang(
+                    gpu_schedule::WorkloadKind::CausticEmission,
+                    scene_id,
+                    emit_cap,
+                );
+            }
+        }
         match (&probe.hang, &retry) {
             (HangRecovery::Fresh, Ok(true)) if !completed => {
                 probe.hang = HangRecovery::Verifying;

@@ -37,9 +37,17 @@ pub(crate) fn record<T>(
 }
 
 pub(crate) fn pass(encoder: &mut wgpu::CommandEncoder, stage: Stage) -> wgpu::ComputePass<'_> {
+    named_pass(encoder, stage, None)
+}
+
+pub(crate) fn named_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    stage: Stage,
+    label: Option<&'static str>,
+) -> wgpu::ComputePass<'a> {
     record(stage, |timestamp_writes| {
         encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: None,
+            label,
             timestamp_writes,
         })
     })

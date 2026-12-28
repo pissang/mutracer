@@ -45,6 +45,7 @@ impl SamplePass<'_> {
         let count = self.frames.len() / n;
         debug_assert!(count > 0 && self.frames.len() == count * n);
         let batched = target.batched();
+        let mut aov_merged = false;
         for (i, (_, grid)) in strips.enumerate() {
             let last = i + 1 == n;
             let timestamp_writes = self
@@ -60,18 +61,29 @@ impl SamplePass<'_> {
                     }),
                     timestamp_writes,
                 });
-            self.trace
-                .encode(&mut pass, grid, &self.frames[i * count..(i + 1) * count]);
-            if last {
-                let merged = ScheduledAov::try_encode_in_pass(
+            let strip_frames = &self.frames[i * count..(i + 1) * count];
+            self.trace.encode(&mut pass, grid, strip_frames);
+            if n == 1 {
+                aov_merged = ScheduledAov::try_encode_in_pass(
                     self.inline_aov,
                     &mut pass,
                     self.timer.is_none(),
                 );
                 drop(pass);
-                return merged;
+                return aov_merged;
             }
             drop(pass);
+            // When beauty is split into strips, tile merged AOV onto the same
+            // strip grid in its own bounded command buffer so neither pass can
+            // exceed the Metal per-command-buffer ray budget.
+            if let Some(aov) = self.inline_aov {
+                commands.split();
+                aov.encode_strip(&mut commands.encoder, &strip_frames[0], grid);
+                aov_merged = true;
+            }
+            if last {
+                return aov_merged;
+            }
             commands.split();
         }
         unreachable!("render targets have at least one row")

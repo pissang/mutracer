@@ -1898,7 +1898,7 @@ pub(crate) fn submit_chunk(
             })
             .and_then(|previous| previous.prepared.take());
         context.job = Some(RenderJob {
-            interactive: mode == JobMode::Interactive,
+            interactive: mode != JobMode::Direct,
             following,
             prepared,
             aov: None,

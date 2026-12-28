@@ -68,6 +68,7 @@ mod denoiser_inputs;
 mod depth;
 mod device_loss;
 pub mod display;
+mod gpu_schedule;
 mod hardware;
 mod hdr;
 pub mod hit_diagnostics;
@@ -400,7 +401,7 @@ struct GpuDevice {
     /// Clones share this identity; a recreated device never accepts old frames.
     frame_device: denoiser_inputs::DeviceKey,
     probe_triangle: Arc<std::sync::OnceLock<wgpu::Tlas>>,
-    sampling_admission: Arc<sampling_batch::Admission>,
+    schedule: Arc<gpu_schedule::Governor>,
     #[cfg(test)]
     completion_test: Arc<Mutex<native_completion::TestState>>,
     custom_snapshot_pipeline: Arc<std::sync::OnceLock<wgpu::ComputePipeline>>,
@@ -419,17 +420,17 @@ const INDEPENDENT_TEXTURE_FEATURES: wgpu::Features = wgpu::Features::TEXTURE_BIN
     .union(wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING);
 impl GpuDevice {
     fn release_sampling(&self, done: &Arc<std::sync::atomic::AtomicBool>) {
-        if let Ok(mut pending) = self.sampling_admission.flight.try_lock() {
-            if pending.as_ref().is_some_and(|batch| batch.belongs_to(done)) {
-                pending.take();
-            }
+        if let Ok(mut pending) = self.schedule.flight.try_lock()
+            && pending.as_ref().is_some_and(|batch| batch.belongs_to(done))
+        {
+            pending.take();
         }
     }
     fn retire_sampling(&self) {
-        if let Ok(mut pending) = self.sampling_admission.flight.try_lock() {
-            if pending.as_ref().is_some_and(|batch| batch.is_retired()) {
-                pending.take();
-            }
+        if let Ok(mut pending) = self.schedule.flight.try_lock()
+            && pending.as_ref().is_some_and(|batch| batch.is_retired())
+        {
+            pending.take();
         }
     }
     fn texture_limits(&self) -> [u32; 2] {
@@ -471,7 +472,7 @@ impl GpuDevice {
         Self {
             frame_device: denoiser_inputs::DeviceKey::new(),
             probe_triangle: Default::default(),
-            sampling_admission: sampling_batch::Admission::for_device(device),
+            schedule: gpu_schedule::Governor::for_device(device),
             #[cfg(test)]
             completion_test: Default::default(),
             custom_snapshot_pipeline: Default::default(),
@@ -599,7 +600,7 @@ impl GpuDevice {
         Ok(Self {
             frame_device: denoiser_inputs::DeviceKey::new(),
             probe_triangle: Default::default(),
-            sampling_admission: sampling_batch::Admission::for_device(&device),
+            schedule: gpu_schedule::Governor::for_device(&device),
             #[cfg(test)]
             completion_test: Default::default(),
             custom_snapshot_pipeline: Default::default(),
@@ -660,6 +661,7 @@ struct Target {
     /// its threads over a compact list instead of the image.
     pixel_list: Option<wgpu::Buffer>,
     reflected_radiance: Option<wgpu::Buffer>,
+    scene_id: u64,
     raster: sampling_batch::dispatch::Raster,
     caustic_sequence_offset: u32,
     caustics: Option<caustics::State>,
@@ -701,6 +703,7 @@ impl Target {
     }
 }
 struct GpuScene {
+    id: u64,
     checked: bool,
     continuation: continuation::Cache,
     aov_pipelines: aov::PipelineCache,
@@ -1066,6 +1069,7 @@ impl GpuScene {
             .collect();
         let display_trace = read(&AssetId::Packet(scene.rt_uniform))?.into_owned();
         let mut groups = groups;
+        let scene_id = gpu_schedule::next_scene_id();
         let target = if own_target {
             let target_buffers = target_ids
                 .into_iter()
@@ -1076,6 +1080,7 @@ impl GpuScene {
                 continuation: None,
                 sample_targets: None,
                 pixel_list: None,
+                scene_id,
                 raster: sampling_batch::dispatch::Raster::new(
                     gpu.info.backend,
                     [scene.width, scene.height],
@@ -1105,6 +1110,7 @@ impl GpuScene {
         groups.truncate(layout::group::FRAME);
         Ok((
             Self {
+                id: scene_id,
                 checked,
                 continuation: Default::default(),
                 aov_pipelines,
@@ -1127,93 +1133,6 @@ impl GpuScene {
             target,
         ))
     }
-    fn add_samples(&self, target: &mut Target, additional: u32) -> Result<()> {
-        let end = target
-            .samples
-            .checked_add(additional)
-            .ok_or("Sample count overflow")?;
-        if additional == 0 || end > 16384 {
-            return Err("Total samples must be 1..16384".into());
-        }
-        while target.samples < end {
-            let count = target.sampling_flight_samples(end - target.samples);
-            self.add_samples_flight(target, count)?;
-        }
-        Ok(())
-    }
-    fn add_samples_flight(&self, target: &mut Target, additional: u32) -> Result<()> {
-        let mut admission = if target.sampling_batch.is_some() {
-            Some(
-                self.gpu
-                    .sampling_admission
-                    .flight
-                    .lock()
-                    .map_err(|_| "Metal sampling admission is poisoned")?,
-            )
-        } else {
-            None
-        };
-        if admission
-            .as_ref()
-            .and_then(|slot| slot.as_ref())
-            .is_some_and(|batch| !batch.is_retired())
-        {
-            admission
-                .as_ref()
-                .and_then(|slot| slot.as_ref())
-                .unwrap()
-                .check_deadline()?;
-            // This API already blocks. An asynchronous job on the same device
-            // may own the previous buffer even if its caller has not polled it.
-            GpuDevice::wait(&self.gpu.device)?;
-            self.gpu.loss.check()?;
-            if admission
-                .as_ref()
-                .and_then(|slot| slot.as_ref())
-                .is_some_and(|batch| !batch.is_retired())
-            {
-                return Err("Previous Metal sampling buffer did not retire after GPU wait".into());
-            }
-        }
-        let timer =
-            profiling::GpuTimer::new(&self.gpu.device, target.timer_pairs(additional), false);
-        let completion =
-            self.dispatch_target(target, target.samples, additional, timer.as_ref())?;
-        let sampling_done = admission
-            .as_ref()
-            .map(|_| Arc::new(std::sync::atomic::AtomicBool::new(false)));
-        if let Some(slot) = admission.as_mut() {
-            let done = sampling_done.as_ref().unwrap().clone();
-            let signal = done.clone();
-            self.gpu.queue.on_submitted_work_done(move || {
-                signal.store(true, std::sync::atomic::Ordering::Release)
-            });
-            **slot = Some(sampling_batch::Pending::new(completion.clone(), done));
-        }
-        drop(admission);
-        crate::GpuDevice::wait(&self.gpu.device)?;
-        let result = completion.require_success("blocking render");
-        if let Some(done) = &sampling_done {
-            self.gpu.release_sampling(done);
-        }
-        if target.restart_sampling(&self.gpu, &completion, result)? {
-            return Ok(());
-        }
-        let gpu_ms = timer
-            .as_ref()
-            .and_then(|t| t.optional_milliseconds(&self.gpu.device, &self.gpu.queue))
-            .or_else(|| completion.sampling_gpu_ms());
-        sampling_batch::completed(target, additional, gpu_ms, &completion);
-        if profiling::gpu_enabled() {
-            native_log!(
-                "{}",
-                json!({"nativeRenderProfile": {"firstSample": target.samples, "samples": additional, "kernelGpuMs": gpu_ms}})
-            );
-        }
-        target.samples += additional;
-        Ok(())
-    }
-    /// L1 coverage/background conversion; L0 remains a raw average.
     fn read_hdr(&self, target: &Target) -> Result<Vec<f32>> {
         hdr::read(
             &self.gpu,
@@ -1461,14 +1380,14 @@ impl GpuScene {
         let offset = layout::ray_uniform::SAMPLE_SEQUENCE_OFFSET;
         let caustic_sequence_offset =
             u32::from_le_bytes(packet.trace[offset..offset + 4].try_into().unwrap());
-        let sampling_batch =
-            sampling_batch::for_target(&self.gpu, self.hwrt_shader, &packet.trace);
+        let sampling_batch = sampling_batch::for_target(&self.gpu, self.hwrt_shader, &packet.trace);
         Ok(Target {
             probe,
             continuation,
             sample_targets: None,
             pixel_list,
             reflected_radiance,
+            scene_id: self.id,
             raster: sampling_batch::dispatch::Raster::new(
                 self.gpu.info.backend,
                 size,

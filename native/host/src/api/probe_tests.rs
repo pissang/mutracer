@@ -659,3 +659,99 @@ fn interrupted_caustic_gather_discards_unsubmitted_strips() {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires real Metal ray queries"]
+fn metal_aov_strips_match_merged_and_recover_from_hang() {
+    use crate::aov::{Layout, Output};
+    use crate::gpu_schedule::{REPLAY_RAYS, WorkloadKind};
+    let _lock = crate::abi_test_lock();
+    let engine = super::aov_tests::aov_engine(Backend::Hardware);
+    let scene = super::tests::lit_scene();
+    engine.set_scene(&scene).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+    let offset = crate::layout::header::CAMERA_OFFSET * 4;
+    let start = u32::from_le_bytes(scene[offset..offset + 4].try_into().unwrap()) as usize * 4;
+    // 640x360 exceeds FINE_RAYS (80k) and splits into 3 strips on cold start.
+    let render = Render::new(
+        &engine,
+        RenderSettings {
+            size: RenderSize::Fixed {
+                width: 640,
+                height: 360,
+            },
+            aovs: 1 | 2 | 4 | 8 | 16,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    render.converge(ConvergeOptions::new(1)).unwrap();
+    let query = context::aov_query(render.test_context_id().unwrap()).unwrap();
+    let size = query.size();
+    let words = query
+        .metadata(&scene[start..start + 128], size, false, None)
+        .unwrap();
+    let layout = Layout {
+        size,
+        display: false,
+        compact: false,
+        primary: false,
+        reflections: false,
+    };
+    let mut output = Output::new(&query, 1, &words, None, layout).unwrap();
+    let cold_sweep = gpu
+        .schedule
+        .sweep(WorkloadKind::SurfaceAov, query.scene_id, false);
+    let cold_strips = crate::sampling_batch::dispatch::Raster::new(gpu.info.backend, size, 8)
+        .strips(cold_sweep)
+        .len();
+    assert!(
+        cold_strips >= 3,
+        "expected conservative tiled strips on Metal cold start, got {cold_strips}"
+    );
+    output.render(&query, 1, 1 | 2 | 4 | 8 | 16).unwrap();
+    let baseline_center = output.read_center_records().unwrap();
+    // Merged AOV during converge must produce identical center records.
+    let merged_center = render
+        .engine()
+        .lock()
+        .renders
+        .get(&render.id())
+        .unwrap()
+        .aov
+        .as_ref()
+        .unwrap()
+        .read_center_records()
+        .unwrap();
+    assert_eq!(merged_center, baseline_center);
+
+    // Recoverable Metal hang on AOV must shrink the SurfaceAov governor ceiling
+    // and replay cleanly without corrupting output.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("surface AOV");
+    let mut recovered = Output::new(&query, 2, &words, None, layout).unwrap();
+    recovered.render(&query, 1, 1 | 2 | 4 | 8 | 16).unwrap();
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    assert!(
+        gpu.schedule
+            .ray_budget(WorkloadKind::SurfaceAov, query.scene_id, false)
+            <= REPLAY_RAYS
+    );
+    assert_eq!(recovered.read_center_records().unwrap(), baseline_center);
+
+    // Second AOV fault must fail cleanly as ContextFailed without infinite retry.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("surface AOV");
+    let mut failed = Output::new(&query, 3, &words, None, layout).unwrap();
+    let err = failed.render(&query, 1, 1 | 2 | 4 | 8 | 16).unwrap_err();
+    assert_eq!(classify(err.as_ref(), Status::Error), Status::ContextFailed);
+    assert_eq!(failed.samples, 0);
+}

@@ -286,8 +286,8 @@ function offlineWindows(adaptive: boolean) {
 }
 export function postprocessParameters(): Uint8Array {
   // Match the transmission guides in the native scene shader for both AOV layouts.
-  const trace = (callable: boolean) => createAovTraceWgsl({}, false, false, false, false, false, false, true, callable);
-  const displayTrace = (callable: boolean) => createAovTraceDisplayWgsl({}, false, false, false, false, true, callable);
+  const trace = (callable: boolean) => createAovTraceWgsl({}, false, false, false, false, false, false, true, callable, false, undefined, true);
+  const displayTrace = (callable: boolean) => createAovTraceDisplayWgsl({}, false, false, false, false, true, callable, false, undefined, false, true);
   return new TextEncoder().encode(JSON.stringify({
     key_limits: keyLimits, windows: offlineWindows(false), adaptive_windows: offlineWindows(true), reuse: [reuseScale, reuseShift],
     temporal: {resolve:offlineResolve, capture:captureWGSL, sparkle:vetoShader, pack:composePackWGSL, coverage:motionCoverageWGSL,

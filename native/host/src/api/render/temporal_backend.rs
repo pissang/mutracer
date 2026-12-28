@@ -60,6 +60,7 @@ fn try_input(
             super::super::temporal::Request {
                 reproject_edits: render.denoise.reproject_edits,
                 viewport,
+                recovering: render.denoise.retrying,
                 samples: if viewport && render.sequence.is_some() {
                     samples
                 } else {
@@ -160,7 +161,9 @@ pub(super) fn capture_viewport_frame(
     let display = render.capture.as_mut().unwrap();
     display.set_jnlm(None);
     display.set_window(None);
-    frame.capture_display(display);
+    if !crate::native_completion::current_recording_has_error() {
+        frame.capture_display(display);
+    }
     render.completion.finish(recording);
     render.temporal.as_mut().unwrap().prepared = Some(frame);
     render.viewport_direct = true;

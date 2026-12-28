@@ -19,6 +19,7 @@ pub(super) struct Inputs {
     cancel: Option<CancelToken>,
     pushing: bool,
     direct: bool,
+    deferred: bool,
 }
 
 impl Inputs {
@@ -27,6 +28,9 @@ impl Inputs {
     }
     pub(super) fn direct(&self) -> bool {
         self.direct
+    }
+    pub(super) fn deferred(&self) -> bool {
+        self.deferred
     }
     pub(super) fn aovs(&self) -> u32 {
         if matches!(self.mode, Mode::Builtin { .. }) {
@@ -88,7 +92,12 @@ impl Render {
                 if deferred {
                     let recording = crate::native_completion::Recording::new();
                     denoise(state, id, true)?;
-                    state.renders.get_mut(&id).unwrap().completion.finish(recording);
+                    state
+                        .renders
+                        .get_mut(&id)
+                        .unwrap()
+                        .completion
+                        .finish(recording);
                 } else {
                     crate::api::checked_gpu(&self.engine.inner.gpu, "converge denoising", || {
                         denoise(state, id, true)
@@ -153,6 +162,7 @@ impl Render {
                 cancel: None,
                 pushing: false,
                 direct: false,
+                deferred: false,
             });
             Ok(())
         })
@@ -229,6 +239,7 @@ impl Render {
                         error(Status::InvalidState, "Push requires a fresh convergence")
                     })?;
                 input.pushing = true;
+                input.deferred = deferred;
                 Ok((
                     if input.next_index == 0 {
                         input.warmup_frames
@@ -245,6 +256,12 @@ impl Render {
             })?;
         let result = (|| {
             for _ in 0..warmup_frames {
+                self.with(|state, id| {
+                    if let Some(input) = state.renders.get_mut(&id).unwrap().sequence.as_mut() {
+                        input.deferred = false;
+                    }
+                    Ok(())
+                })?;
                 self.claim_input(false, false)?;
                 self.wait_oidn3_input(revisions, samples, false)?;
                 let mut options = ConvergeOptions::new(samples);
@@ -253,6 +270,12 @@ impl Render {
                 options.timeout_ms = timeout.as_millis() as u64;
                 self.converge_inner(options, None, None, direct)?;
             }
+            self.with(|state, id| {
+                if let Some(input) = state.renders.get_mut(&id).unwrap().sequence.as_mut() {
+                    input.deferred = deferred;
+                }
+                Ok(())
+            })?;
             let index = self.claim_input(false, true)?;
             self.wait_oidn3_input(revisions, samples, deferred)?;
             Ok(index)
@@ -260,6 +283,7 @@ impl Render {
         let _ = self.with(|state, id| {
             if let Some(input) = state.renders.get_mut(&id).unwrap().sequence.as_mut() {
                 input.pushing = false;
+                input.deferred = false;
             }
             Ok(())
         });
@@ -293,14 +317,19 @@ impl Render {
         )?;
         if !deferred {
             super::super::context_result(
-                self.take_completion()?.verify(&self.engine.inner.gpu, "OIDN 3 frame"),
+                self.take_completion()?
+                    .verify(&self.engine.inner.gpu, "OIDN 3 frame"),
             )?;
         }
         Ok(())
     }
 
     fn take_completion(&self) -> Result<crate::native_completion::Stages> {
-        self.with(|state, id| Ok(std::mem::take(&mut state.renders.get_mut(&id).unwrap().completion)))
+        self.with(|state, id| {
+            Ok(std::mem::take(
+                &mut state.renders.get_mut(&id).unwrap().completion,
+            ))
+        })
     }
 
     pub(in crate::api) fn end_oidn3(&self) -> Result<()> {

@@ -66,7 +66,7 @@ export interface RayTraceShaderOptions extends DenoisingGuideFeatures {
   /** Reuse RGB paths until the first wavelength-dependent IOR. Default false. */
   shareSpectralPrefix?: boolean;
   independentTextures?: boolean;
-  displayAovStorage?: boolean;
+  displayAovStorage?: boolean; aovTileOffset?: boolean;
   nativeHardwareIndices?: boolean;
   centerMaterialAov?: boolean;
   /** Add path-radiance split writes to the beauty invocation. Default false. */
@@ -1232,7 +1232,7 @@ ${accumulateGuide(splitGuide, viewport)}    accumulateDenoiseMoments(idx, dot(li
 ${accumulateReflection(radianceOutputs, splitGuide)}${pathDiagnostic ? '  mtPathEnd(outAux.normal, outAux.albedo);\n' : ''}${inputHooks?.end ?? ''}}
 `;
   // Append the query and AOV entry points, then specialize scene feature flags.
-  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, viewport ? 'paired' : options.previewJitter, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, options.nativeHardwareIndices) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry));
+  let specializedSource = source + createDepthQueryWgsl(materialHooks) + reflectanceWGSL + (options.displayAovStorage ? createAovTraceDisplayWgsl(materialHooks, radianceOutputs, hasCoatNormals, rasterWindow, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, viewport ? 'paired' : options.previewJitter, hasVolumes ? options.volumeMode ?? 'analytic' : undefined, options.nativeHardwareIndices, !!options.aovTileOffset) : createAovTraceWgsl(materialHooks, radianceOutputs, hasCoatNormals, options.centerMaterialAov, rasterWindow, false, options.previewJitter, options.transmissionDenoisingGuides, !!options.samplingEntry, false, undefined, !!options.aovTileOffset));
   const backgroundBits: Record<string, number> = {
     USE_BACKGROUND: 1,
     USE_BACKGROUND_MAP: 2,

@@ -1,6 +1,9 @@
-//! One path-tracing dispatch, shared by ordinary, batched and temporal sampling.
-//! Scheduling and submission belong to the caller. A continuation must resume
-//! before another tile or sample can reuse its scratch.
+//! One path-tracing dispatch, shared by ordinary, batched, AOV and temporal
+//! sampling. Scheduling and submission belong to the caller. A continuation
+//! must resume before another tile or sample can reuse its scratch.
+use crate::gpu_schedule::{
+    BEAUTY_RAYS, FINE_RAYS, GUIDE_STRIPS, MIN_RAYS, REPLAY_RAYS, REPLAY_STRIPS,
+};
 use crate::{GpuScene, Target, continuation, layout};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,29 +24,21 @@ impl Grid {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Sweep {
     Beauty,
-    Guides,
-    Timed(u32),
-    Replay,
     Fine,
+    Replay,
+    Rays(u32),
+    Timed(u32),
 }
-
-// Both bounds are multiples of a complete emission workgroup.
-const BEAUTY_RAYS: u32 = 256 * 1024;
-const FINE_RAYS: u32 = 80 * 1024;
-// A measured gather can cost several times as much per pixel as a
-// regular ray. Reserve smaller work units for slow samples and replay.
-const REPLAY_SUBDIVISIONS: u32 = 4;
-const REPLAY_RAYS: u32 = FINE_RAYS / REPLAY_SUBDIVISIONS;
-const GUIDE_STRIPS: u32 = 32;
-const REPLAY_STRIPS: u32 = GUIDE_STRIPS * REPLAY_SUBDIVISIONS;
 
 /// Photon frames advance in whole workgroups. Balance the tail so that a
 /// count just over the limit does not submit a nearly empty final command.
-pub(super) fn photon_step(photons: u32, recovering: bool, width: u32) -> u32 {
-    let limit = if recovering { FINE_RAYS } else { BEAUTY_RAYS };
+pub(super) fn photon_step(photons: u32, max_photons: u32, width: u32) -> u32 {
+    let width = width.max(1);
+    let limit = (max_photons / width).max(1) * width;
     let chunks = photons.div_ceil(limit).max(1);
     photons.max(1).div_ceil(chunks).next_multiple_of(width)
 }
@@ -66,13 +61,19 @@ impl Raster {
         }
     }
 
-    // Start at guide granularity until the first gather has been timed.
-    pub(super) fn gather_sweep(self) -> Sweep {
-        Sweep::Timed(self.strips(Sweep::Fine).len() as u32)
-    }
-
     pub(crate) fn strips(self, sweep: Sweep) -> impl ExactSizeIterator<Item = (u32, Grid)> {
         self.rows(sweep, false)
+    }
+
+    /// Maximum pixels dispatched in any single strip for `sweep`.
+    pub(crate) fn max_strip_rays(self, sweep: Sweep) -> u32 {
+        self.strips(sweep)
+            .map(|(y, grid)| {
+                let rows = (self.size[1] - y).min(grid.y * self.edge);
+                self.size[0].saturating_mul(rows)
+            })
+            .max()
+            .unwrap_or(0)
     }
 
     fn rows(self, sweep: Sweep, compact: bool) -> impl ExactSizeIterator<Item = (u32, Grid)> {
@@ -81,28 +82,37 @@ impl Raster {
             edge,
             backend,
         } = self;
-        // Keep strip boundaries on whole workgroups. Guide passes share the
-        // single-strip fast path, slow and recovering samples can split sooner.
+        // Keep strip boundaries on whole workgroups. Every Metal workload
+        // honors its ray budget without silently collapsing to full frame.
         let [width, height] = size;
-        let rows = |pixels: u32| (pixels / width / edge).max(1) * edge;
+        let rows = |pixels: u32| (pixels / width.max(1) / edge).max(1) * edge;
         let beauty = rows(BEAUTY_RAYS);
         // Limit the number of encoders built before a single queue submit.
         // Very tall targets still need at least the ordinary beauty strips.
-        let bounded = |pixels, strips| {
+        let bounded = |pixels: u32, strips: u32| {
             let minimum = height.div_ceil(strips * edge) * edge;
             rows(pixels).max(minimum).min(beauty)
         };
         let step = match sweep {
             _ if compact || backend != wgpu::Backend::Metal => height,
-            Sweep::Guides if height <= beauty => height,
             Sweep::Beauty => beauty,
+            Sweep::Fine => bounded(FINE_RAYS, GUIDE_STRIPS),
+            Sweep::Replay => bounded(REPLAY_RAYS, REPLAY_STRIPS),
+            Sweep::Rays(rays) => {
+                let rays = rays.clamp(MIN_RAYS, BEAUTY_RAYS);
+                if rays >= BEAUTY_RAYS {
+                    beauty
+                } else if rays >= FINE_RAYS {
+                    bounded(rays, GUIDE_STRIPS)
+                } else {
+                    bounded(rays, REPLAY_STRIPS)
+                }
+            }
             Sweep::Timed(strips) => {
                 let strips = strips.max(height.div_ceil(beauty));
                 let balanced = height.div_ceil(edge).div_ceil(strips) * edge;
-                balanced.clamp(bounded(REPLAY_RAYS, REPLAY_STRIPS), beauty)
+                balanced.clamp(bounded(MIN_RAYS, REPLAY_STRIPS), beauty)
             }
-            Sweep::Replay => bounded(REPLAY_RAYS, REPLAY_STRIPS),
-            Sweep::Guides | Sweep::Fine => bounded(FINE_RAYS, GUIDE_STRIPS),
         };
         (0..height)
             .step_by(step as usize)
@@ -183,9 +193,8 @@ mod tests {
     #[test]
     fn photon_chunks_cover_uneven_tails_and_bound_replay_work() {
         for count in [1, 63, 64, 65, FINE_RAYS, BEAUTY_RAYS + 1, 524291, 4194240] {
-            for recovering in [false, true] {
-                let step = photon_step(count, recovering, 64);
-                let cap = if recovering { FINE_RAYS } else { BEAUTY_RAYS };
+            for cap in [BEAUTY_RAYS, FINE_RAYS, REPLAY_RAYS, MIN_RAYS] {
+                let step = photon_step(count, cap, 64);
                 assert_eq!(step % 64, 0);
                 assert!(step <= cap);
                 assert_eq!(count.div_ceil(step), count.div_ceil(cap));
@@ -207,8 +216,10 @@ mod tests {
             for edge in [1, 2, 4, 8] {
                 for sweep in [
                     Sweep::Beauty,
-                    Sweep::Guides,
                     Sweep::Fine,
+                    Sweep::Rays(MIN_RAYS),
+                    Sweep::Rays(FINE_RAYS),
+                    Sweep::Rays(BEAUTY_RAYS),
                     Sweep::Timed(3),
                     Sweep::Timed(80),
                     Sweep::Replay,
@@ -240,14 +251,15 @@ mod tests {
     }
 
     #[test]
-    fn slow_caustic_samples_can_split_below_guide_granularity() {
+    fn slow_caustic_samples_can_split_below_fine_granularity() {
         let raster = Raster::new(wgpu::Backend::Metal, [956, 795], 8);
-        let initial = raster.strips(raster.gather_sweep()).len();
+        let initial = raster.strips(Sweep::Fine).len();
         let timed = raster.strips(Sweep::Timed(16)).len();
         let replay = raster.strips(Sweep::Replay).len();
-        assert!(initial >= raster.strips(Sweep::Fine).len());
+        let min = raster.strips(Sweep::Rays(MIN_RAYS)).len();
         assert!(timed > initial);
         assert!(replay > timed);
+        assert!(min >= replay);
         assert_eq!(
             raster.strips(Sweep::Timed(1)).len(),
             raster.strips(Sweep::Beauty).len()
@@ -255,12 +267,12 @@ mod tests {
     }
 
     #[test]
-    fn metal_guide_granularity_scales_without_changing_beauty() {
+    fn conservative_fine_sweep_bounds_medium_rasters_without_changing_beauty() {
         let counts = |size| {
-            [Sweep::Beauty, Sweep::Guides]
+            [Sweep::Beauty, Sweep::Fine]
                 .map(|s| Raster::new(wgpu::Backend::Metal, size, 8).strips(s).count())
         };
-        assert_eq!(counts([640, 360]), [1, 1]);
+        assert_eq!(counts([640, 360]), [1, 3]);
         assert_eq!(counts([1280, 720]), [4, 12]);
         assert_eq!(counts([1920, 1080]), [8, 27]);
         assert_eq!(counts([3840, 2160]), [34, 34]);

@@ -6,16 +6,15 @@ use super::engine::{
     Subscription,
 };
 use super::interactive_preview;
+mod sequence;
 mod temporal_backend;
 mod viewport_preview;
-mod sequence;
-pub use sequence::{DEFAULT_OIDN3_WARMUP_FRAMES, Oidn3Sequence, TemporalSequence};
-use temporal_backend::interactive_filter;
 use super::temporal_handoff::HandoffInput;
 use super::{Result, Status, context_blocking, context_result, error};
 use crate::context::{self, CommitOutcome, CommitPath, JobMode};
 use crate::display::Display as Capture;
 use crate::settings::RenderSettings as L0Settings;
+pub use sequence::{DEFAULT_OIDN3_WARMUP_FRAMES, Oidn3Sequence, TemporalSequence};
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
@@ -23,6 +22,7 @@ use std::sync::{
     mpsc,
 };
 use std::time::{Duration, Instant};
+use temporal_backend::interactive_filter;
 
 /// L0 limit on accumulated samples per context.
 const MAX_TOTAL_SAMPLES: u32 = 16384;
@@ -897,6 +897,7 @@ pub(super) struct Denoise {
     report: Option<DenoiseReport>,
     /// Samples of the denoised image and its pixels, bottom row first like L0.
     denoised: Option<(u32, DenoisedImage)>,
+    retrying: bool,
     failed: bool,
 }
 
@@ -964,7 +965,10 @@ impl RenderState {
         } else {
             0
         };
-        self.settings.aovs | self.denoise.custom_aovs | preview | self.sequence.as_ref().map_or(0, sequence::Inputs::aovs)
+        self.settings.aovs
+            | self.denoise.custom_aovs
+            | preview
+            | self.sequence.as_ref().map_or(0, sequence::Inputs::aovs)
     }
 
     fn target_settings(&self, samples: u32, offset: u32) -> L0Settings {
@@ -1068,7 +1072,8 @@ impl RenderState {
         let Some(frame) = self.adaptive.frame.take() else {
             return;
         };
-        self.adaptive.record(frame, adaptive, max_scale, self.aov_display);
+        self.adaptive
+            .record(frame, adaptive, max_scale, self.aov_display);
     }
     /// Destroys the target context once its GPU work has drained.
     pub(super) fn release(mut self) {
@@ -1119,10 +1124,16 @@ impl RenderState {
             .map_or((0, false), |c| (c.uploads, c.using_denoised))
     }
     pub(super) fn presentation_capture(&self) -> Option<&crate::display::Display> {
-        self.denoise.reconstructed.as_deref().or(self.capture.as_ref())
+        self.denoise
+            .reconstructed
+            .as_deref()
+            .or(self.capture.as_ref())
     }
     pub(super) fn presentation_capture_mut(&mut self) -> Option<&mut crate::display::Display> {
-        self.denoise.reconstructed.as_deref_mut().or(self.capture.as_mut())
+        self.denoise
+            .reconstructed
+            .as_deref_mut()
+            .or(self.capture.as_mut())
     }
     pub(super) fn presented_samples(&self) -> u32 {
         self.captured
@@ -1154,6 +1165,7 @@ fn cancel_denoise(render: &mut RenderState) {
     render.denoise.denoised = None;
     render.denoise.reconstructed = None;
     render.denoise.report = None;
+    render.denoise.retrying = false;
     if let Some(capture) = render.capture.as_mut() {
         capture.original();
     }
@@ -1312,7 +1324,12 @@ pub(super) fn synchronize(state: &mut State, id: u64, inputs_changed: bool) {
     let Some(key) = state.renders.get(&id).and_then(|r| desired(state, r)) else {
         return;
     };
-    if state.renders[&id].busy || state.renders[&id].sequence.as_ref().is_some_and(sequence::Inputs::direct) {
+    if state.renders[&id].busy
+        || state.renders[&id]
+            .sequence
+            .as_ref()
+            .is_some_and(sequence::Inputs::direct)
+    {
         return;
     }
     if let Err(e) = commit(state, id, key, Commit::Poll) {
@@ -1919,15 +1936,10 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             milliseconds,
             error: outcome.as_ref().err().cloned(),
         });
-        if render.viewport_direct {
-            if let Ok(DenoisedImage::Resident(output)) = &mut outcome {
-                render.completion.include(output.completion.take());
-            }
-            if render.sequence.is_none() {
-                let event = viewport_preview::complete(render, &state.gpu)?;
-                state.sample_events.push((id, event));
-            }
+        if !viewport_preview::finish_denoise(state, id, &mut outcome, options)? {
+            return Ok(());
         }
+        let render = state.renders.get_mut(&id).unwrap();
         match outcome {
             Ok(pixels) => {
                 if let Some(capture) = render.capture.as_mut() {
@@ -1939,10 +1951,15 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                                 render.denoise.reconstructed = None;
                                 capture.upload_gpu(&output.buffer)
                             } else {
-                                capture.reconstructed(&output.buffer, output.size, render.denoise.reconstructed.take())
+                                capture
+                                    .reconstructed(
+                                        &output.buffer,
+                                        output.size,
+                                        render.denoise.reconstructed.take(),
+                                    )
                                     .map(|image| render.denoise.reconstructed = Some(image))
                             }
-                        },
+                        }
                         DenoisedImage::DisplayGpu { pixels, settings } => {
                             capture.upload_display_oidn(pixels, *settings)
                         }
@@ -1995,93 +2012,13 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
     {
         return Ok(());
     }
-    if let Some(preview) = &render.denoise.interactive {
-        let size = render.published_size();
-        if render.aov_pending || !preview.available(size) {
-            return Ok(());
-        }
-        let started = Instant::now();
-        match interactive_filter(&state.gpu, state.scene.as_ref().unwrap(), render, &options) {
-            Ok(image) => {
-                let (send, receive) = mpsc::channel();
-                state.gpu.queue.on_submitted_work_done(move || {
-                    let _ = send.send((
-                        Ok(image),
-                        "temporal-preview".into(),
-                        started.elapsed().as_secs_f64() * 1e3,
-                    ));
-                });
-                render.denoise.worker = Some((render.samples, receive));
-            }
-            Err(message) => {
-                render.denoise.interactive.as_mut().unwrap().failed(size);
-                state.report(format!(
-                    "Temporal preview fell back to ordinary preview: {message}"
-                ));
-            }
-        }
+    start_denoise(state, id, options)
+}
+fn start_denoise(state: &mut State, id: u64, options: DenoiserOptions) -> Result<()> {
+    if viewport_preview::start_gpu_denoise(state, id, &options)? {
         return Ok(());
     }
-    if options.backend == crate::oidn_webgpu::BACKEND && render.denoise.custom.0.is_none() {
-        let started = Instant::now();
-        let outcome = (|| -> std::result::Result<_, String> {
-            let (sources, size, flat) =
-                context::denoise_buffers(render.context).map_err(|e| e.to_string())?;
-            crate::oidn_webgpu::Denoiser::fit(
-                &mut render.denoise.gpu_filter,
-                &state.gpu,
-                size,
-                options.library.as_deref(),
-            )
-            .map_err(|e| format!("{e:#}"))?;
-            if render.denoise.domain == DenoiseDomain::Display {
-                let settings = state.display.settings.composition();
-                let capture = render.capture.as_mut().ok_or("Missing display snapshot")?;
-                let inputs = capture
-                    .oidn_display_inputs(&settings)
-                    .map_err(|e| e.to_string())?;
-                let pixels = render
-                    .denoise
-                    .gpu_filter
-                    .as_mut()
-                    .unwrap()
-                    .submit_display(
-                        &state.gpu,
-                        &inputs[0],
-                        &inputs[1],
-                        capture.oidn_normal(),
-                        render.samples,
-                        false,
-                    )
-                    .map_err(|e| e.to_string())?;
-                return Ok(DenoisedImage::DisplayGpu { pixels, settings });
-            }
-            let (pixels, preview) = render
-                .denoise
-                .gpu_filter
-                .as_mut()
-                .unwrap()
-                .submit_scene(
-                    &state.gpu,
-                    [&sources[0], &sources[1], &sources[2]],
-                    render.samples,
-                    flat,
-                    render.denoise.domain == DenoiseDomain::GuardedSceneLinear,
-                )
-                .map_err(|e| format!("{e:#}"))?;
-            Ok(DenoisedImage::Gpu { pixels, preview })
-        })();
-        let (send, receive) = mpsc::channel();
-        state.gpu.queue.on_submitted_work_done(move || {
-            let _ = send.send((
-                outcome,
-                "oidn-webgpu".into(),
-                started.elapsed().as_secs_f64() * 1e3,
-            ));
-        });
-        render.denoise.worker = Some((render.samples, receive));
-        return Ok(());
-    }
+    let render = state.renders.get_mut(&id).unwrap();
     let filter = render.denoise.filter.clone();
     let custom = render.denoise.custom.0.clone();
     let input_mode = render.denoise.custom_mode;
@@ -2118,7 +2055,10 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
             input.retain_buffers();
         }
         if input_mode == super::DenoiseInputMode::TemporalGpu {
-            input.temporal = Some(temporal_backend::take_input(render, &gpu, size, oidn3, render.samples)?);
+            let recording = crate::native_completion::Recording::new();
+            let frame = temporal_backend::take_input(render, &gpu, size, oidn3, render.samples)?;
+            render.completion.finish(recording);
+            input.temporal = Some(frame);
             input.retain_buffers();
         }
         Some(input)
@@ -2289,7 +2229,11 @@ fn denoise(state: &mut State, id: u64, force: bool) -> Result<()> {
                 }
                 (
                     result,
-                    if oidn3 { super::oidn3_temporal::BACKEND_NAME.into() } else { "custom".into() },
+                    if oidn3 {
+                        super::oidn3_temporal::BACKEND_NAME.into()
+                    } else {
+                        "custom".into()
+                    },
                     started.elapsed().as_secs_f64() * 1000.,
                 )
             } else {
@@ -2683,7 +2627,10 @@ impl Render {
         self.with(|state, id| {
             let render = state.renders.get_mut(&id).unwrap();
             if render.sequence.is_some() {
-                return Err(error(Status::InvalidState, "End the temporal sequence before replacing the filter"));
+                return Err(error(
+                    Status::InvalidState,
+                    "End the temporal sequence before replacing the filter",
+                ));
             }
             if render.denoise.custom.0.is_none()
                 && render.denoise.interactive.is_none()
@@ -3449,7 +3396,8 @@ impl Render {
                 || r.busy
                 || r.error
                 || !r.current(state.scene_revision, state.camera_revision)
-                || r.samples == 0 || (r.sequence.is_none() && r.samples < r.settings.max_samples)
+                || r.samples == 0
+                || (r.sequence.is_none() && r.samples < r.settings.max_samples)
             {
                 return Err(error(
                     Status::InvalidState,
@@ -3626,7 +3574,11 @@ impl Render {
                             },
                             id_data: None,
                         }
-                        .crop(if [width, height] == input_size { render.published_region() } else { None }));
+                        .crop(if [width, height] == input_size {
+                            render.published_region()
+                        } else {
+                            None
+                        }));
                     }
                 }
             }
@@ -3638,8 +3590,12 @@ impl Render {
             };
             let [width, height] = context_size(render.context)?;
             let data = if render.viewport_direct {
-                render.capture.as_ref().ok_or_else(|| error(Status::InvalidState, "No captured input"))?
-                    .read_raw_kind(code).map_err(|e| error(Status::Error, e.to_string()))?
+                render
+                    .capture
+                    .as_ref()
+                    .ok_or_else(|| error(Status::InvalidState, "No captured input"))?
+                    .read_raw_kind(code)
+                    .map_err(|e| error(Status::Error, e.to_string()))?
             } else if code == 0 {
                 context_blocking(|| context::read_hdr(render.context))?
             } else {

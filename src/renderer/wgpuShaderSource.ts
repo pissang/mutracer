@@ -25,6 +25,8 @@ export interface WGPUShaderFeatures extends DenoisingGuideFeatures {
   shareSpectralPrefix?: boolean;
   /** WebGPU display AOV storage specialization. Default false preserves the native/default shader. */
   displayAovStorage?: boolean;
+  /** Emit AOV strip-tile Y offset override. Enabled automatically for baked native shaders. Default false. */
+  aovTileOffset?: boolean;
   /** Native ray-query triangle records use global vertex indices. */
   nativeHardwareIndices?: boolean;
   centerMaterialAov?: boolean;
@@ -94,6 +96,7 @@ export function wgpuShaderSource(constants: Record<string, boolean | number>, fe
   if (!constants.HAS_VOLUMES) constants = researchTransport()?.constants(constants, features) ?? constants;
   const source = rayTraceCompute({
     ...features,
+    aovTileOffset: bake || features.aovTileOffset,
     hasVolumes: Boolean(constants.HAS_VOLUMES),
     volumeMode: volumeShaderMode(constants),
     spectral: bake ? Boolean(constants.SPECTRAL) : undefined,

@@ -1,8 +1,7 @@
 mod dispatch;
 use super::*;
 use crate::pipeline_cache::{CausticPipeline, caustic_pipeline as pipeline};
-#[cfg(all(test, target_os = "macos"))]
-pub(crate) use dispatch::EMISSION_LABEL;
+pub(crate) const EMISSION_LABEL: &str = "MuTracer path trace caustic emission";
 pub(crate) use dispatch::EmissionFrames;
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]

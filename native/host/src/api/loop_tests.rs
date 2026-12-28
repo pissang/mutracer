@@ -2022,3 +2022,315 @@ fn sdk_oidn3_stationary_preview_counts_fresh_frames_and_resumes_final() {
         assert_eq!(loop_.stationary_preview_samples(), None);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_oidn3_preview_replays_a_discarded_trace_once_without_crediting_bad_history() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Software).expect("GPU");
+    let size = [384, 240];
+    engine.display().set_size(size[0], size[1]).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    let settings = RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(size[0], size[1])
+    };
+    let preview = Render::new(&engine, settings.clone()).unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    preview
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::EverySample)
+        .unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let observed = events.clone();
+    let _sub = preview.on_sample(move |e| observed.lock().unwrap().push(e.samples));
+    let gpu = &engine.inner.gpu;
+    let finish = |camera| {
+        engine.set_camera(Some(camera)).unwrap();
+        engine.update().unwrap();
+        events.lock().unwrap().clear();
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            let status = preview.refine_preview().unwrap();
+            if matches!(status, RenderStatus::Finished | RenderStatus::Error) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "{status:?}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let mut sequence = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    // The cold pose may use an ordinary sample while the viewport is prepared.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    loop {
+        camera.world_matrix[12] += 0.01;
+        assert_eq!(
+            finish(camera),
+            RenderStatus::Finished,
+            "{:?}",
+            engine.last_error()
+        );
+        if preview.denoise_report().is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    sequence.render_frame(ConvergeOptions::new(1)).unwrap();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("preview trace and transit");
+    camera.world_matrix[12] += 0.01;
+    assert_eq!(
+        finish(camera),
+        RenderStatus::Finished,
+        "{:?}",
+        engine.last_error()
+    );
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    assert_eq!(*events.lock().unwrap(), vec![1]);
+    assert!(preview.denoise_report().unwrap().error.is_none());
+    sequence.reset().unwrap();
+    let mut options = ConvergeOptions::new(1);
+    options.sample_sequence_offset = 1;
+    sequence.render_frame(options).unwrap();
+    for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+        let actual = preview.read_pixels(kind).unwrap().data;
+        let expected = control.read_pixels(kind).unwrap().data;
+        assert_eq!(actual.len(), expected.len());
+        let max_error = actual
+            .iter()
+            .zip(expected)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(max_error < 1e-4, "{kind:?} {max_error}");
+    }
+    // A discarded shared upload cannot be reconstructed from a new viewport.
+    {
+        let mut hook = gpu.completion_test.lock().unwrap();
+        hook.discard_pending_writes = true;
+        hook.hangs.push_back("OIDN 3 preview");
+    }
+    camera.world_matrix[12] += 0.01;
+    assert_eq!(finish(camera), RenderStatus::Error);
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(preview.samples(), 0);
+    gpu.completion_test.lock().unwrap().discard_pending_writes = false;
+
+    // A second fault must surface. No sample or temporal image may escape.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN 3 preview"; 2]);
+    camera.world_matrix[12] += 0.01;
+    assert_eq!(finish(camera), RenderStatus::Error);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    assert!(events.lock().unwrap().is_empty());
+    assert_eq!(preview.samples(), 0);
+    assert!(preview.temporal_frame_id().is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_oidn3_sequence_replays_once_and_keeps_tightened_budget() {
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Hardware).expect("GPU");
+    let size = [384, 240];
+    engine.display().set_size(size[0], size[1]).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let settings = RenderSettings {
+        max_samples: 1,
+        ..RenderSettings::fixed(size[0], size[1])
+    };
+    let render = Render::new(&engine, settings.clone()).unwrap();
+    let control = Render::new(&engine, settings).unwrap();
+    let mut seq = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&render, 0)
+        .unwrap();
+    let mut expected = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&control, 0)
+        .unwrap();
+    assert_eq!(seq.render_frame(ConvergeOptions::new(1)).unwrap(), 0);
+    assert_eq!(expected.render_frame(ConvergeOptions::new(1)).unwrap(), 0);
+
+    // Inject a recoverable hang + collateral Transit discard on frame 1.
+    let gpu = &engine.inner.gpu;
+    let scene_id = render
+        .engine()
+        .lock()
+        .shared
+        .context()
+        .and_then(|c| crate::context::temporal_query(c, true).ok())
+        .map(|(s, _)| s.scene_id)
+        .unwrap();
+    let before_hang =
+        gpu.schedule
+            .ray_budget(crate::gpu_schedule::WorkloadKind::Beauty, scene_id, false);
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("preview trace and transit");
+    camera.world_matrix[12] += 0.02;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    assert_eq!(seq.render_frame(ConvergeOptions::new(1)).unwrap(), 1);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+
+    // Replay must preserve exact sample offset and produce clean non-black output.
+    expected.reset().unwrap();
+    let mut opts = ConvergeOptions::new(1);
+    opts.sample_sequence_offset = 1;
+    expected.render_frame(opts).unwrap();
+    for kind in [PixelKind::Hdr, PixelKind::Denoised] {
+        let actual = render.read_pixels(kind).unwrap().data;
+        let reference = control.read_pixels(kind).unwrap().data;
+        let max_err = actual
+            .iter()
+            .zip(reference)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0f32, f32::max);
+        assert!(max_err < 1e-4, "{kind:?} max_err={max_err}");
+    }
+
+    // Subsequent frame must retain the tightened strip budget on the governor.
+    let after_hang =
+        gpu.schedule
+            .ray_budget(crate::gpu_schedule::WorkloadKind::Beauty, scene_id, false);
+    assert!(
+        gpu.schedule
+            .has_hang(crate::gpu_schedule::WorkloadKind::Beauty, scene_id),
+        "expected recoverable hang to be recorded in unified governor"
+    );
+    assert!(
+        after_hang < before_hang && after_hang <= crate::gpu_schedule::FINE_RAYS,
+        "before_hang={before_hang} after_hang={after_hang}"
+    );
+    camera.world_matrix[12] += 0.02;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    assert_eq!(seq.render_frame(ConvergeOptions::new(1)).unwrap(), 2);
+    // Even after a fast healthy frame, the sticky hang cap must hold.
+    assert!(
+        gpu.schedule
+            .ray_budget(crate::gpu_schedule::WorkloadKind::Beauty, scene_id, false)
+            <= after_hang
+    );
+
+    // Repeated fault must fail cleanly without infinite retry.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN 3 frame"; 2]);
+    camera.world_matrix[12] += 0.02;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let err = seq.render_frame(ConvergeOptions::new(1)).unwrap_err();
+    assert_eq!(err.status, Status::ContextFailed);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_spatial_oidn_and_paired_caustic_guides_recover_once_without_black_frames() {
+    let _guard = crate::abi_test_lock();
+    let (scene, camera) = crate::api::caustics_tests::caustic_plane();
+    let engine = Engine::new(EngineOptions {
+        backend: Backend::Hardware,
+    })
+    .unwrap();
+    engine.set_scene_object(&scene).unwrap();
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let gpu = &engine.inner.gpu;
+
+    // 1. Spatial OIDN WebGPU: recover from a single hang and match reference.
+    let spatial = Render::new(&engine, RenderSettings::fixed(128, 96)).unwrap();
+    let control = Render::new(&engine, RenderSettings::fixed(128, 96)).unwrap();
+    let opts = DenoiserOptions {
+        backend: crate::oidn_webgpu::BACKEND.into(),
+        library: None,
+        schedule: DenoiseSchedule::Converged,
+        max_tile_size: 0,
+    };
+    spatial.set_denoiser(Some(opts.clone())).unwrap();
+    control.set_denoiser(Some(opts)).unwrap();
+    control.converge(ConvergeOptions::new(2)).unwrap();
+    let reference = control.read_pixels(PixelKind::Denoised).unwrap().data;
+
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("OIDN spatial");
+    spatial.converge(ConvergeOptions::new(2)).unwrap();
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    let recovered = spatial.read_pixels(PixelKind::Denoised).unwrap().data;
+    assert_eq!(recovered, reference);
+
+    // Repeated spatial OIDN fault must error without publishing a black frame.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN spatial"; 2]);
+    let err = spatial.converge(ConvergeOptions::new(2)).unwrap_err();
+    assert_eq!(err.status, Status::ContextFailed);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+
+    // 2. Paired dual-caustics + OIDN 3 Temporal: guide hang recovers once.
+    let caustic_settings = RenderSettings {
+        size: RenderSize::Fixed {
+            width: 128,
+            height: 96,
+        },
+        max_samples: 1,
+        bounces: 6,
+        caustics: CausticSettings {
+            light_tracing: true,
+            photon_mapping: true,
+            light_photons: 4096,
+            photon_map_photons: 4096,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let paired = Render::new(&engine, caustic_settings).unwrap();
+    paired
+        .set_oidn3_temporal(Some(Default::default()), DenoiseSchedule::Converged)
+        .unwrap();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("OIDN 3 guides");
+    paired.converge(ConvergeOptions::new(1)).unwrap();
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+    assert_eq!(paired.samples(), 1);
+    let denoised = paired.read_pixels(PixelKind::Denoised).unwrap().data;
+    assert!(denoised.iter().all(|v| v.is_finite()));
+    assert!(denoised.chunks_exact(4).any(|p| p[0] > 0.01));
+
+    // Repeated paired guide fault must surface as ContextFailed.
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .extend(["OIDN 3 guides"; 2]);
+    let err = paired.converge(ConvergeOptions::new(1)).unwrap_err();
+    assert_eq!(err.status, Status::ContextFailed);
+    assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
+}

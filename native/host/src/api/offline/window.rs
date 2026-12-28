@@ -7,23 +7,14 @@ pub(super) fn replay_compute<T>(
     stage: &'static str,
     mut run: impl FnMut() -> Result<T>,
 ) -> Result<T> {
-    if !gpu.queue.observed.available() {
-        return run();
-    }
-    let recording = crate::native_completion::Recording::new();
-    let value = run()?;
-    let mut batch = recording.finish();
-    if let Err(error) = batch.verify_stage(gpu, stage) {
-        gpu.loss.check()?;
-        if !batch.replayable_hang() {
-            return Err(error);
-        }
-        drop(value);
-        drop(batch);
-        native_log!("{error}; replaying {stage}");
-        return super::super::checked_gpu(gpu, stage, run);
-    }
-    Ok(value)
+    crate::native_completion::retry_stage(
+        gpu,
+        stage,
+        crate::native_completion::ReplayScope::ComputeOnly,
+        |_| run(),
+        |_, _| {},
+        |_| {},
+    )
 }
 
 impl TemporalDenoiser {

@@ -182,7 +182,7 @@ fn shared_device_sampling_does_not_require_the_previous_render_to_be_polled() {
     let second = submit(handles[1], 9).unwrap();
     // A different producer is still encoding a sampling buffer. Polling must
     // yield without allocating/submitting work or waiting for its CPU lock.
-    let reservation = gpu.sampling_admission.flight.lock().unwrap();
+    let reservation = gpu.schedule.flight.lock().unwrap();
     poll_job(second, 64).unwrap();
     assert_eq!(job_info(second).unwrap().submitted_samples, 0);
     assert_eq!(other.completion_test.lock().unwrap().submissions, 0);
@@ -330,7 +330,7 @@ fn an_expired_shared_device_flight_does_not_leave_other_jobs_waiting_forever() {
             .unwrap();
         flight.native.deadline = Some(Instant::now() - Duration::from_secs(1));
         flight.done.store(false, Ordering::Release);
-        *gpu.sampling_admission.flight.lock().unwrap() = Some(crate::sampling_batch::Pending::new(
+        *gpu.schedule.flight.lock().unwrap() = Some(crate::sampling_batch::Pending::new(
             flight.native.clone(),
             flight.done.clone(),
         ));

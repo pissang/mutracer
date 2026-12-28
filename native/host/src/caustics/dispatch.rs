@@ -60,15 +60,15 @@ fn emit(
 }
 
 impl State {
-    pub(crate) fn gathers_photons(&self) -> bool {
-        self.photons.is_some()
-    }
-
     pub(crate) fn max_photons(&self) -> u32 {
         self.light
             .as_ref()
             .map_or(0, |l| l.emit.count)
             .max(self.photons.as_ref().map_or(0, |p| p.emit.count))
+    }
+    pub(crate) fn total_photons(&self) -> u64 {
+        self.light.as_ref().map_or(0, |l| u64::from(l.emit.count))
+            + self.photons.as_ref().map_or(0, |p| u64::from(p.emit.count))
     }
     pub fn before(
         &self,

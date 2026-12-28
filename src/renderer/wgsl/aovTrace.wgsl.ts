@@ -7,18 +7,19 @@ import {materialCall, type MaterialShaderHooks} from './materialShaderHooks.js';
 // These entry points use their own output bindings and never mutate beauty RNG
 // state or accumulation.
 export function createAovTraceWgsl(materialHooks: MaterialShaderHooks = {}, reflections = false, coatNormals = false, centerMaterial = false, cameraWindow = false, endpointEligibility = false, previewJitter = false, transmissionGuides = false, callable = false, viewportGuides: boolean | 'paired' = false,
-    display?: {access: string; color: string; volumeMode?: VolumeMode; nativeHardwareIndices?: boolean}) {
+    display?: {access: string; color: string; volumeMode?: VolumeMode; nativeHardwareIndices?: boolean}, aovTileOffset = false) {
   const instanceOffset = (surface: string) => `52u + u32(${surface}.instanceIndex) * 24u`;
   const viewportPaired = viewportGuides === 'paired';
+  const tileOffset = Boolean(viewportGuides) || aovTileOffset;
   const pixel = display ? 'pixel' : 'aovAccum[index]';
-  const coord = viewportGuides ? 'coord' : 'id.xy';
-  const coordIndex = viewportGuides ? 'coord.x + coord.y * size.x' : 'id.x + id.y * size.x';
-  const coordDecl = viewportGuides
+  const coord = tileOffset ? 'coord' : 'id.xy';
+  const coordIndex = tileOffset ? 'coord.x + coord.y * size.x' : 'id.x + id.y * size.x';
+  const coordDecl = tileOffset
     ? '\n  let coord = vec2u(id.x, id.y + select(0u, u32(rtUniform.scaleOffset.w), AOV_TILE_OFFSET));'
     : '';
   return /* wgsl */ `
 override AOV_REFLECTANCE: bool = true;
-override AOV_PRIMARY: bool = false;${viewportGuides ? '\noverride AOV_TILE_OFFSET: bool = false;' : ''}
+override AOV_PRIMARY: bool = false;${tileOffset ? '\noverride AOV_TILE_OFFSET: bool = false;' : ''}
 struct AovAccumulation {
   depthRoughness: vec4f,
   position: vec4f,

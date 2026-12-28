@@ -191,12 +191,7 @@ pub(super) fn render_aovs(render: &mut RenderState, mask: u32, samples: u32) -> 
         return Ok(());
     }
     let output = render.aov.as_mut().unwrap();
-    let mut run = || context_result(output.render(&query, samples, mask));
-    if render.busy && query.probe.is_none() {
-        super::checked_gpu(&query.gpu, "surface AOV", run)
-    } else {
-        run()
-    }
+    context_result(output.render(&query, samples, mask))
 }
 
 fn sync_aov_output(

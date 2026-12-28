@@ -651,8 +651,8 @@ fn metal_first_surface_splits_independent_trace_without_losing_tail_rows() {
     batch.require_success("independent first surface").unwrap();
     assert_eq!(
         batch.compute_commands(),
-        3,
-        "two trace strips and one resolve"
+        5,
+        "four conservative cold-start trace strips and one resolve"
     );
     let read = |guide| {
         values(&read_texture(
