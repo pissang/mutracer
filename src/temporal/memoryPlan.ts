@@ -1,3 +1,4 @@
+import {vectorBlurBytes} from '../renderer/vectorBlur.js';
 import {motionCoverageBytes} from '../renderer/temporalComposeShader.js';
 import {idPlanes, endpointPlanes, wideKeyBytes, type KeyLayout} from '../renderer/temporalIdentity.js';
 import {adaptiveParamsBytes, adaptivePlanes, stabilityBytes, stabilitySlots, tapBytes} from './stability.js';
@@ -52,7 +53,9 @@ export function temporalHistorySlots(options: TemporalMemoryOptions) {
   const history = options.historyRadius.max, post = options.postRadius;
   // At an offline push, the window center is R frames old. Its earliest
   // post dependency is another 2P frames back (output lag plus past tap).
-  return Math.min(options._sequence?.frameCount ?? Infinity, Math.max(2 * history, history + 2 * post) + 1);
+  // Vector blur reads the center motion layer at publication, after stabilization.
+  const delay = options.blurHalfFrames ? history + post + (options.stabilizationRadius ?? 0) : 0;
+  return Math.min(options._sequence?.frameCount ?? Infinity, Math.max(2 * history, history + 2 * post, delay) + 1);
 }
 
 // Only evaluated for the center frame, never for a neighbor or post tap.
@@ -128,7 +131,8 @@ export function estimateTemporalMemory(width: number, height: number, options: T
   // Persistent F2 guides plus one extra retained finished frame.
   const adaptive = options.highFrequencyRetention === 'adaptive' && stability
     ? adaptiveParamsBytes + pixels * (adaptivePlanes.length * 16 + finishedBytes) : 0;
-  return adaptive + stability + history + window + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
+  const blur = options.blurHalfFrames ? vectorBlurBytes(pixels) : 0;
+  return blur + adaptive + stability + history + window + reflection + endpoints + post + composition + queuedFrames + pendingAndTransient + customAovs + materialRevisionTable + changedMaterialIds;
 }
 
 const scales = [2, 4, 8] as const;
