@@ -4,6 +4,8 @@
 
 A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an experimental Rust/C SDK, desktop viewer and video CLI; see [native/llms.txt](native/llms.txt).
 
+- For Node and Agent rendering, run `npx @meimu/mutracer-node demo -o demo.png`. See [GLB input, video and diagnostics](cli/llms.txt).
+
 ## Essentials
 
 - Interactive loop: `new RenderLoop(engine, {sync, preview?, final?}).start()`; manual `tick()` is an alternative. Preview events/counts are excluded; [loop policy](docs/progressive-rendering.md#loop-policy).

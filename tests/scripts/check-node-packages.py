@@ -150,6 +150,11 @@ def smoke(work, url, gpu, missing=False):
     cli = [NPM, "exec", "--offline", "--", "mutracer-node"]
     validate = [*cli, "validate", str(shot), "--preset", "draft"]
     if missing:
+        run(*cli, "guide", "skill", check=True, capture_output=True)
+        result = run(*cli, "doctor", "--json", capture_output=True)
+        report = json.loads(result.stdout)
+        check(result.returncode == report["exitCode"] == 3 and
+              f"npm install {LOCAL}@{VERSION}" in report["checks"]["native"]["detail"], result.stdout)
         result = run(*validate, capture_output=True)
         check(result.returncode and f"npm install {LOCAL}@{VERSION}" in result.stderr, result.stderr)
         print("Missing platform reported with exact repair command")
@@ -162,7 +167,17 @@ def smoke(work, url, gpu, missing=False):
     run(*validate, check=True)
     shutil.copyfile(ROOT / "tests/scripts/node-consumer.mjs", work / "consumer.mjs")
     run("node", "consumer.mjs", VERSION, check=True)
+    run(*cli, "init", "studio", check=True)
+    run(*cli, "validate", "studio/scene.mjs", "--preset", "draft", check=True)
+    run(*cli, "validate", wrapper / "examples/assets/chess.glb", "--motion", "turntable",
+        "--duration", "5", "--preset", "balanced", check=True)
     if gpu:
+        report = json.loads(run(*cli, "doctor", "--json", check=True, capture_output=True).stdout)
+        for key in ("native", "weights", "gpu", "video"):
+            check(report["checks"][key]["status"] == "ok", report)
+        run(*cli, "demo", "--preset", "draft", "--size", "320x180", "--frames", "0-2",
+            "-o", "demo.mp4", check=True)
+        check((work / "demo.mp4").stat().st_size > 0, "Empty demo")
         example = (wrapper / "animation.md").read_text(encoding="utf8").split("```js\n", 1)[1].split("```", 1)[0]
         (work / "render.mjs").write_text(example, encoding="utf8")
         run("node", "render.mjs", check=True)

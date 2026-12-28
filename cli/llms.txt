@@ -1,6 +1,7 @@
 # MuTracer for Node
 
-- Use Node 22+ with Three.js and a matching native binary. Start with the [Node SDK guide](README.md).
+- With Node 22+ and a GPU, run `npx @meimu/mutracer-node demo -o demo.png` or `npx @meimu/mutracer-node demo --preset draft -o demo.mp4`. [First render](README.md#first-render)
+- Use `doctor --json` for [diagnostics](README.md#check-the-environment), `guide` for offline help or `init my-scene` for an [editable project](README.md#create-an-editable-project).
 - For [optional Rapier setup](README.md#simulate-motion), GLB drops, Three.js collisions, water, cloth, soft bodies or smoke, follow the [simulation examples](skills/mutracer-render/references/simulation.md).
 - [MuTracer Render](skills/mutracer-render/SKILL.md) renders existing Three.js scenes and [GLB models](README.md#render-a-glb-in-node) to PNG or MP4.
 - [Model with Sculta Native](README.md#model-with-sculta-and-render-in-node) and render PNG or MP4 with `@meimu/mutracer-node`. Copy the [model](skills/mutracer-render/assets/camera.sculta) and [renderer](skills/mutracer-render/assets/render.mjs) into a new project folder.

@@ -10,7 +10,17 @@ editable and reuse unchanged geometry when revising a render.
 
 ## Check the tools
 
-Use Node 22+ and a local GPU. In a writable project directory, check
+Use Node 22+ and a local GPU. Start with `npx @meimu/mutracer-node doctor --json`.
+Check the exit code, warnings and unknowns. Use `npx @meimu/mutracer-node guide`
+for the packaged instructions. For a first render in an empty directory, run
+`npx @meimu/mutracer-node demo -o demo.png` or
+`npx @meimu/mutracer-node demo --preset draft -o demo.mp4`.
+
+For editable sources, run `npx @meimu/mutracer-node init my-scene --template product`.
+Choose product, animation, sculta, rapier, cloth or liquid. Enter the new
+directory and run `npm install`, then `npm run still` or `npm run draft`.
+
+In a writable project directory, check
 `npm ls @meimu/mutracer-node three`. Install the published package with
 `npm install @meimu/mutracer-node` and keep optional dependencies enabled.
 Use Three.js 0.185.x. For an unpublished build, install the matching wrapper
@@ -31,30 +41,25 @@ selected with `MUTRACER_BIN`. Linux MP4 export needs ffmpeg on PATH.
   `npx --no-install mutracer-node validate shot.mjs --preset draft`, then use
   `still shot.mjs --t 0 -o still.png` or `render shot.mjs --preset draft -o draft.mp4`
   with the same command prefix.
-- **GLB model** — Copy [render.mjs](assets/render.mjs) into a fresh project
-  folder and place a self-contained, untextured GLB beside it as `model.glb`. The example
-  uses Three.js GLTFLoader in Node. For textured models, use a shot module
-  with `load.gltf` to decode images. Preserve the user's original files.
-
-From the folder containing the copied renderer and GLB, run the commands
-needed for the requested output. Use fresh filenames for revisions.
+- **GLB model** — Keep local textures and buffers at their relative paths.
+  Use a shot module for embedded animation or custom lighting. For automatic
+  framing, exposure and a studio floor, use these commands.
 
 ```sh
-node render.mjs preview.png 8
-node render.mjs still.png 32
-node render.mjs draft.mp4 draft
-node render.mjs movie.mp4 balanced
+npx @meimu/mutracer-node still model.glb -o image.png
+npx @meimu/mutracer-node render model.glb --motion turntable --duration 5 --preset balanced -o video.mp4
 ```
 
 ## Optional Sculta camera example
 
-For an editable example, copy [camera.sculta](assets/camera.sculta) beside
-the renderer. Use the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
+Use the sculta template or copy [camera.sculta](assets/camera.sculta) and
+[render.mjs](assets/render.mjs) into a project with the packages installed. Use the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
 and check `sculta --version` and `sculta spec`. Export with
 `sculta eval --strict --scene --out model.glb camera.sculta`. If export fails,
 fix the reported part before rendering so a stale GLB is never used.
 The camera is modeled in millimetres with Z up. The exported GLB is already
-Y-up in metres.
+Y-up in metres. Render with `node render.mjs still.png 32` or
+`node render.mjs draft.mp4 draft`.
 
 - Use the installed CLI's `spec` for current syntax. Declare units, block out
   proportions, then refine silhouettes, joints and edge bevels at the visible scale.

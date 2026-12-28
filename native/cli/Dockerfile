@@ -27,7 +27,7 @@ RUN if [ -z "$MUTRACER_CLI_REVISION" ]; then \
  && npm --prefix cli run build \
  && mkdir -p /out/js \
  && cp /build/target/release/mutracer /out/ \
- && cp -r cli/dist cli/src cli/examples cli/package.json /out/js/ \
+ && cp -r cli/dist cli/src cli/examples cli/package.json cli/templates.json cli/README.md cli/skills /out/js/ \
  && cp -r native/cli/examples /out/examples \
  && mkdir -p /out/examples/assets /out/js/examples/assets \
  && cp examples/assets/chess.glb /out/examples/assets/ \
@@ -46,7 +46,9 @@ COPY --from=build /out/mutracer /usr/local/bin/mutracer
 COPY --from=build /out/js /opt/mutracer-node
 COPY --from=build /out/examples /opt/mutracer/examples
 RUN cd /opt/mutracer-node && npm install --omit=dev --no-save --no-package-lock three@~0.185.0 \
- && ln -s /opt/mutracer-node/dist/main.mjs /usr/local/bin/mutracer-node
+ && ln -s /opt/mutracer-node/dist/main.mjs /usr/local/bin/mutracer-node \
+ && mutracer-node guide > /dev/null \
+ && mutracer-node guide skill > /dev/null
 ENV MUTRACER_BIN=/usr/local/bin/mutracer
 COPY native/cli/docker-entrypoint.sh /usr/local/bin/mutracer-entrypoint
 WORKDIR /workspace
