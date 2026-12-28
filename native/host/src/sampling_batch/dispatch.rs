@@ -28,8 +28,6 @@ impl Grid {
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Sweep {
     Beauty,
-    Fine,
-    Replay,
     Rays(u32),
     Timed(u32),
 }
@@ -96,8 +94,6 @@ impl Raster {
         let step = match sweep {
             _ if compact || backend != wgpu::Backend::Metal => height,
             Sweep::Beauty => beauty,
-            Sweep::Fine => bounded(FINE_RAYS, GUIDE_STRIPS),
-            Sweep::Replay => bounded(REPLAY_RAYS, REPLAY_STRIPS),
             Sweep::Rays(rays) => {
                 let rays = rays.clamp(MIN_RAYS, BEAUTY_RAYS);
                 if rays >= BEAUTY_RAYS {
@@ -216,13 +212,12 @@ mod tests {
             for edge in [1, 2, 4, 8] {
                 for sweep in [
                     Sweep::Beauty,
-                    Sweep::Fine,
                     Sweep::Rays(MIN_RAYS),
+                    Sweep::Rays(REPLAY_RAYS),
                     Sweep::Rays(FINE_RAYS),
                     Sweep::Rays(BEAUTY_RAYS),
                     Sweep::Timed(3),
                     Sweep::Timed(80),
-                    Sweep::Replay,
                 ] {
                     let full = Grid::full(size, edge);
                     assert_eq!(
@@ -253,9 +248,9 @@ mod tests {
     #[test]
     fn slow_caustic_samples_can_split_below_fine_granularity() {
         let raster = Raster::new(wgpu::Backend::Metal, [956, 795], 8);
-        let initial = raster.strips(Sweep::Fine).len();
+        let initial = raster.strips(Sweep::Rays(FINE_RAYS)).len();
         let timed = raster.strips(Sweep::Timed(16)).len();
-        let replay = raster.strips(Sweep::Replay).len();
+        let replay = raster.strips(Sweep::Rays(REPLAY_RAYS)).len();
         let min = raster.strips(Sweep::Rays(MIN_RAYS)).len();
         assert!(timed > initial);
         assert!(replay > timed);
@@ -269,7 +264,7 @@ mod tests {
     #[test]
     fn conservative_fine_sweep_bounds_medium_rasters_without_changing_beauty() {
         let counts = |size| {
-            [Sweep::Beauty, Sweep::Fine]
+            [Sweep::Beauty, Sweep::Rays(FINE_RAYS)]
                 .map(|s| Raster::new(wgpu::Backend::Metal, size, 8).strips(s).count())
         };
         assert_eq!(counts([640, 360]), [1, 3]);

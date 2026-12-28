@@ -68,7 +68,6 @@ impl Capture {
         metadata: &FrameMetadata,
         previous: Option<&FrameMetadata>,
         resources: &GpuFrameResources,
-        preview: bool,
     ) -> Vec<wgpu::Buffer> {
         let mut resolve = resolve;
         let size = metadata.input_extent;
@@ -115,18 +114,13 @@ impl Capture {
         // Keep center and material passes on the same guide grid. Beauty uses
         // its own grid and completes before these passes consume the sums.
         let tiled = tiles.len() > 1;
-        let max_inflight = if preview {
-            crate::gpu_schedule::MAX_PREVIEW_INFLIGHT
-        } else {
-            crate::gpu_schedule::MAX_SYNC_INFLIGHT
-        };
         let mut aborted = false;
         if tiled {
             commands.push(resolve.finish());
             aborted = crate::gpu_schedule::submit_paced_strips(
                 gpu,
                 std::mem::take(commands),
-                max_inflight,
+                crate::gpu_schedule::STRIPS_AHEAD,
             );
             resolve = gpu
                 .device
@@ -193,7 +187,7 @@ impl Capture {
                     if crate::gpu_schedule::submit_paced_strips(
                         gpu,
                         std::mem::take(commands),
-                        max_inflight,
+                        crate::gpu_schedule::STRIPS_AHEAD,
                     ) {
                         aborted = true;
                         parameters.push(params);

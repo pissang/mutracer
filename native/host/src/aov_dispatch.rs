@@ -1,7 +1,7 @@
 //! Unified strip-tiled AOV dispatch, completion verification, and recovery.
 use super::{Output, Query, counters};
-use crate::gpu_schedule::{MAX_SYNC_INFLIGHT, WorkloadKind, submit_paced_strips};
-use crate::sampling_batch::dispatch::{Grid, Raster, STRIP_Y, Sweep};
+use crate::gpu_schedule::{STRIPS_AHEAD, WorkloadKind, submit_paced_strips};
+use crate::sampling_batch::dispatch::{Grid, Raster, STRIP_Y};
 use crate::{GpuDevice, Result, layout, native_completion};
 use wgpu::util::DeviceExt;
 
@@ -64,6 +64,40 @@ impl TileFrames {
         }
         slot.as_ref().unwrap()
     }
+
+    /// Populate every strip's immutable uniform slot in one upfront copy encoder
+    /// before compute strips execute. Keeps every AOV strip purely compute-only
+    /// (avoiding per-strip blit CBs that could become InnocentVictims and block
+    /// hang recovery) and eliminates redundant copies across multi-sample passes.
+    fn populate(
+        &self,
+        gpu: &GpuDevice,
+        trace_src: &wgpu::Buffer,
+        strips: &[(u32, Grid)],
+    ) -> Result<()> {
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("MuTracer AOV tile setup"),
+            });
+        for (index, &(y, _)) in strips.iter().enumerate().skip(1) {
+            let offset = ((index - 1) * self.stride) as u64;
+            encoder.copy_buffer_to_buffer(trace_src, 0, &self.uniform, offset, trace_src.size());
+            gpu.stage_copy(
+                &mut encoder,
+                &self.uniform,
+                offset + STRIP_Y as u64,
+                &(y as f32).to_le_bytes(),
+            );
+        }
+        let recording = native_completion::Recording::new();
+        gpu.queue.submit([encoder.finish()]);
+        let mut batch = recording.finish();
+        if gpu.info.backend == wgpu::Backend::Metal && gpu.queue.observed.available() {
+            batch.verify_stage(gpu, "surface AOV tile setup")?;
+        }
+        Ok(())
+    }
 }
 
 struct DispatchReport {
@@ -82,8 +116,7 @@ fn encode_pass(
     single_encoder: &mut Option<wgpu::CommandEncoder>,
     commands: &mut Vec<wgpu::CommandBuffer>,
 ) {
-    let trace_src = &query.frame_buffers[1];
-    for (index, &(y, grid)) in strips.iter().enumerate() {
+    for (index, &(_, grid)) in strips.iter().enumerate() {
         let mut local_encoder = single_encoder.is_none().then(|| {
             gpu.device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -94,16 +127,7 @@ fn encode_pass(
         let frame_group = if index == 0 {
             &query.groups[2]
         } else {
-            let tiles = tile_frames.expect("AOV tile frames");
-            let offset = ((index - 1) * tiles.stride) as u64;
-            encoder.copy_buffer_to_buffer(trace_src, 0, &tiles.uniform, offset, trace_src.size());
-            gpu.stage_copy(
-                encoder,
-                &tiles.uniform,
-                offset + STRIP_Y as u64,
-                &(y as f32).to_le_bytes(),
-            );
-            &tiles.groups[index - 1]
+            &tile_frames.expect("AOV tile frames").groups[index - 1]
         };
         {
             let mut pass = crate::profiling::viewer::named_pass(
@@ -128,6 +152,21 @@ impl Output {
     pub(crate) fn render(&mut self, query: &Query, samples: u32, mask: u32) -> Result<()> {
         let initial_samples = self.samples;
         let scene_id = query.scene_id;
+        let gpu = self.gpu.clone();
+        let observe = |report: &DispatchReport, gpu_ms: Option<f64>| {
+            if report.passes > 0 && report.strip_rays > 0 {
+                gpu.schedule.observe(
+                    WorkloadKind::SurfaceAov,
+                    scene_id,
+                    u64::from(report.strip_rays),
+                    gpu_ms,
+                );
+            }
+        };
+        let on_hang = |report: &DispatchReport| {
+            gpu.schedule
+                .record_hang(WorkloadKind::SurfaceAov, scene_id, report.strip_rays);
+        };
         if let Some(probe) = &query.probe {
             let mut recovering = false;
             loop {
@@ -135,25 +174,13 @@ impl Output {
                 let report = self.dispatch(query, samples, mask, recovering)?;
                 let batch = recording.finish();
                 let gpu_ms = batch.max_compute_gpu_ms();
-                let check = probe.check_aov(&self.gpu, batch);
-                match check {
+                match probe.check_aov(&gpu, batch) {
                     Ok(false) => {
-                        if report.passes > 0 && report.strip_rays > 0 {
-                            self.gpu.schedule.observe(
-                                WorkloadKind::SurfaceAov,
-                                scene_id,
-                                u64::from(report.strip_rays),
-                                gpu_ms,
-                            );
-                        }
+                        observe(&report, gpu_ms);
                         return Ok(());
                     }
                     Ok(true) => {
-                        self.gpu.schedule.record_hang(
-                            WorkloadKind::SurfaceAov,
-                            scene_id,
-                            report.strip_rays,
-                        );
+                        on_hang(&report);
                         // Sample zero overwrites both passes without rotating motion history.
                         self.samples = 0;
                         recovering = true;
@@ -165,7 +192,6 @@ impl Output {
                 }
             }
         }
-        let gpu = self.gpu.clone();
         let result = native_completion::retry_stage(
             &gpu,
             "surface AOV",
@@ -174,20 +200,8 @@ impl Output {
                 self.samples = if recovering { 0 } else { initial_samples };
                 self.dispatch(query, samples, mask, recovering)
             },
-            |report, batch| {
-                if report.passes > 0 && report.strip_rays > 0 {
-                    gpu.schedule.observe(
-                        WorkloadKind::SurfaceAov,
-                        scene_id,
-                        u64::from(report.strip_rays),
-                        batch.max_compute_gpu_ms(),
-                    );
-                }
-            },
-            |report| {
-                gpu.schedule
-                    .record_hang(WorkloadKind::SurfaceAov, scene_id, report.strip_rays);
-            },
+            |report, batch| observe(report, batch.max_compute_gpu_ms()),
+            on_hang,
         );
         if result.is_err() {
             self.samples = 0;
@@ -195,6 +209,9 @@ impl Output {
         result.map(|_| ())
     }
 
+    /// Populate tile uniforms in their own verified recording (so setup copies
+    /// cannot become InnocentVictims in the compute recording), then submit
+    /// pure-compute strip command buffers into the caller's active recording.
     fn dispatch(
         &mut self,
         query: &Query,
@@ -206,64 +223,27 @@ impl Output {
         let center_only = mask & 31 == 0 || mask & (1 << 31) != 0;
         let single_sample = center_only || samples <= self.samples + 1;
         let raster = Raster::new(self.gpu.info.backend, self.size, 8);
-        let sweep: Sweep =
-            self.gpu
-                .schedule
-                .sweep(WorkloadKind::SurfaceAov, query.scene_id, recovering);
+        let sweep = self
+            .gpu
+            .schedule
+            .sweep(WorkloadKind::SurfaceAov, query.scene_id, recovering);
         let strips: Vec<(u32, Grid)> = raster.strips(sweep).collect();
         let strip_rays = raster.max_strip_rays(sweep);
         let tiled = strips.len() > 1;
-        let mut commands = Vec::new();
-        let mut passes = 0u64;
-        let mut changed = false;
-        let split_cb = tiled || !single_sample;
-        let mut single_encoder = (!split_cb).then(|| {
-            self.gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("MuTracer AOV trace"),
-                })
-        });
+        let mut work: Vec<(bool, wgpu::BindGroup)> = Vec::new();
 
         if single_sample {
             let outputs = self.prepare_single(query, mask);
-            let gpu = self.gpu.clone();
-            let pipelines = self.pipelines.clone();
-            let tiles =
-                tiled.then(|| TileFrames::ensure(&mut self.tile_frames, query, strips.len() - 1));
             if self.samples == 0 && !self.layout.compact {
-                encode_pass(
-                    &gpu,
-                    query,
-                    &pipelines.center,
-                    &outputs,
-                    &strips,
-                    tiles,
-                    &mut single_encoder,
-                    &mut commands,
-                );
-                passes += 1;
-                changed = true;
+                work.push((true, outputs.clone()));
             }
             if center_only {
                 self.samples = samples.min(1);
             } else if self.samples < samples {
-                encode_pass(
-                    &gpu,
-                    query,
-                    &pipelines.trace,
-                    &outputs,
-                    &strips,
-                    tiles,
-                    &mut single_encoder,
-                    &mut commands,
-                );
-                passes += 1;
+                work.push((false, outputs));
                 self.samples += 1;
-                changed = true;
             }
         } else {
-            let mut param_groups = Vec::new();
             let make_outputs = |this: &Self, sample: u32| {
                 let words = [this.size[0], this.size[1], sample, mask];
                 let parameters: &[u8] = bytemuck::cast_slice(&words);
@@ -280,40 +260,53 @@ impl Output {
                 this.outputs(query, &parameters)
             };
             if self.samples == 0 && !self.layout.compact {
-                param_groups.push((true, make_outputs(self, 0)));
+                work.push((true, make_outputs(self, 0)));
             }
             for sample in self.samples..samples {
-                param_groups.push((false, make_outputs(self, sample)));
-            }
-            let gpu = self.gpu.clone();
-            let pipelines = self.pipelines.clone();
-            let tiles =
-                tiled.then(|| TileFrames::ensure(&mut self.tile_frames, query, strips.len() - 1));
-            for (is_center, outputs) in &param_groups {
-                let pipeline = if *is_center {
-                    &pipelines.center
-                } else {
-                    &pipelines.trace
-                };
-                encode_pass(
-                    &gpu,
-                    query,
-                    pipeline,
-                    outputs,
-                    &strips,
-                    tiles,
-                    &mut single_encoder,
-                    &mut commands,
-                );
-                passes += 1;
+                work.push((false, make_outputs(self, sample)));
             }
             self.samples = samples;
-            changed = true;
+        }
+
+        let gpu = self.gpu.clone();
+        let pipelines = self.pipelines.clone();
+        let tiles = if tiled && !work.is_empty() {
+            let tiles = TileFrames::ensure(&mut self.tile_frames, query, strips.len() - 1);
+            tiles.populate(&gpu, &query.frame_buffers[1], &strips)?;
+            Some(tiles)
+        } else {
+            None
+        };
+
+        let split_cb = tiled || !single_sample;
+        let mut single_encoder = (!split_cb && !work.is_empty()).then(|| {
+            gpu.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("MuTracer AOV trace"),
+                })
+        });
+        let mut commands = Vec::new();
+        for (is_center, outputs) in &work {
+            let pipeline = if *is_center {
+                &pipelines.center
+            } else {
+                &pipelines.trace
+            };
+            encode_pass(
+                &gpu,
+                query,
+                pipeline,
+                outputs,
+                &strips,
+                tiles,
+                &mut single_encoder,
+                &mut commands,
+            );
         }
         if let Some(encoder) = single_encoder {
             commands.push(encoder.finish());
         }
-        if changed {
+        if !work.is_empty() {
             // Resolve borrowed textures again on their next use.
             for borrowed in self.borrowed.values_mut() {
                 borrowed.samples = u32::MAX;
@@ -321,9 +314,12 @@ impl Output {
         }
         self.mask = mask;
         if !commands.is_empty() {
-            submit_paced_strips(&self.gpu, commands, MAX_SYNC_INFLIGHT);
+            submit_paced_strips(&gpu, commands, STRIPS_AHEAD);
             counters::record_aov_submit();
         }
-        Ok(DispatchReport { passes, strip_rays })
+        Ok(DispatchReport {
+            passes: work.len() as u64,
+            strip_rays,
+        })
     }
 }

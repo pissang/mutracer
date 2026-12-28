@@ -463,7 +463,7 @@ impl FrameProducer {
                     aborted = crate::gpu_schedule::submit_paced_strips(
                         gpu,
                         std::mem::take(&mut commands),
-                        crate::gpu_schedule::MAX_PREVIEW_INFLIGHT,
+                        crate::gpu_schedule::STRIPS_AHEAD,
                     );
                 }
                 if !aborted {
@@ -493,7 +493,6 @@ impl FrameProducer {
                 &metadata,
                 previous.map(|p| &p.metadata),
                 &resources,
-                scene.preview,
             )
         } else {
             commands.push(resolve.finish());
@@ -732,11 +731,6 @@ impl FrameProducer {
         // Complete each sweep before queuing the next one. All pixels use their
         // full-raster coordinates and the same sample sequence and accumulation.
         // On Metal, bounded dispatches and paced submits avoid queue saturation.
-        let max_inflight = if scene.preview {
-            crate::gpu_schedule::MAX_PREVIEW_INFLIGHT
-        } else {
-            crate::gpu_schedule::MAX_SYNC_INFLIGHT
-        };
         for _ in 0..samples {
             for (group, grid) in tiles {
                 let mut encoder =
@@ -758,7 +752,7 @@ impl FrameProducer {
                 if crate::gpu_schedule::submit_paced_strips(
                     gpu,
                     std::mem::take(commands),
-                    max_inflight,
+                    crate::gpu_schedule::STRIPS_AHEAD,
                 ) {
                     return true;
                 }

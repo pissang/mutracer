@@ -317,9 +317,12 @@ pub(super) fn finish_denoise(
         render.completion.include(reconstruction);
         return Ok(true);
     }
-    if render.viewport_direct {
+    if render.viewport_direct || render.denoise.oidn3.is_some() {
+        let direct = render.viewport_direct;
         let is_sequence = render.sequence.is_some();
-        let stage = if is_sequence {
+        let stage = if !direct {
+            "OIDN 3 guides"
+        } else if is_sequence {
             "OIDN 3 frame"
         } else {
             "OIDN 3 preview"
@@ -339,7 +342,7 @@ pub(super) fn finish_denoise(
                 if let Some(temporal) = render.temporal.as_mut() {
                     temporal.observe_completed(&state.gpu, beauty_ms, aov_ms);
                 }
-                if !is_sequence {
+                if direct && !is_sequence {
                     state.sample_events.push((id, complete(render)?));
                 }
                 return Ok(true);
@@ -348,61 +351,37 @@ pub(super) fn finish_denoise(
                 if let Some(temporal) = render.temporal.as_mut() {
                     temporal.record_hang_and_reset(&state.gpu);
                 }
-                cancel_denoise(render);
+                if direct {
+                    cancel_denoise(render);
+                } else if let Some(status) = render.denoise.frame_status.take() {
+                    status.reject();
+                }
                 render.denoise.retrying = true;
-                if is_sequence {
-                    temporal_backend::capture_viewport_frame(state, id, samples, false)?;
-                } else if !matches!(prepare_refinement(state, id, true)?, Refinement::Filter) {
-                    return Err(error(
-                        Status::ContextFailed,
-                        "Preview inputs changed during GPU recovery",
-                    ));
+                if direct {
+                    if is_sequence {
+                        temporal_backend::capture_viewport_frame(state, id, samples, false)?;
+                    } else if !matches!(prepare_refinement(state, id, true)?, Refinement::Filter) {
+                        return Err(error(
+                            Status::ContextFailed,
+                            "Preview inputs changed during GPU recovery",
+                        ));
+                    }
                 }
                 start_denoise(state, id, options)?;
                 return Ok(false);
             }
             Err(err) => {
-                cancel_denoise(render);
-                return context_result(Err(err));
-            }
-        }
-    }
-    if render.denoise.oidn3.is_some() {
-        let allow_retry = reconstruction.is_some() && !render.denoise.retrying;
-        let verified = std::mem::take(&mut render.completion).verify_independent(
-            &state.gpu,
-            "OIDN 3 guides",
-            reconstruction,
-            "OIDN 3 reconstruction",
-            allow_retry,
-        );
-        match verified {
-            Ok(Some((beauty_ms, aov_ms))) => {
-                render.denoise.retrying = false;
-                if let Some(temporal) = render.temporal.as_mut() {
-                    temporal.observe_completed(&state.gpu, beauty_ms, aov_ms);
+                if direct {
+                    cancel_denoise(render);
+                } else {
+                    if let Some(temporal) = render.temporal.as_mut() {
+                        temporal.reject();
+                    }
+                    if let Some(status) = render.denoise.frame_status.take() {
+                        status.reject();
+                    }
+                    render.denoise.retrying = false;
                 }
-                return Ok(true);
-            }
-            Ok(None) => {
-                if let Some(temporal) = render.temporal.as_mut() {
-                    temporal.record_hang_and_reset(&state.gpu);
-                }
-                if let Some(status) = render.denoise.frame_status.take() {
-                    status.reject();
-                }
-                render.denoise.retrying = true;
-                start_denoise(state, id, options)?;
-                return Ok(false);
-            }
-            Err(err) => {
-                if let Some(temporal) = render.temporal.as_mut() {
-                    temporal.reject();
-                }
-                if let Some(status) = render.denoise.frame_status.take() {
-                    status.reject();
-                }
-                render.denoise.retrying = false;
                 return context_result(Err(err));
             }
         }

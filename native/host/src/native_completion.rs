@@ -157,7 +157,7 @@ impl Drop for Recording {
 }
 
 /// If a `Recording` is active on this thread, wait on the oldest unretired
-/// compute buffer whenever more than `max_in_flight` compute buffers are queued.
+/// compute buffer whenever `max_in_flight` or more compute buffers are queued.
 /// Returns true if an earlier command buffer in this recording already failed.
 pub(crate) fn pace_current_recording(_max_in_flight: usize) -> bool {
     #[cfg(target_os = "macos")]
@@ -165,7 +165,7 @@ pub(crate) fn pace_current_recording(_max_in_flight: usize) -> bool {
         RECORDINGS.with_borrow(|stack| {
             stack
                 .last()
-                .is_some_and(|batch| batch.pace_in_flight(_max_in_flight))
+                .is_some_and(|batch| batch.pace_compute(Some(_max_in_flight)))
         })
     }
     #[cfg(not(target_os = "macos"))]
@@ -174,12 +174,14 @@ pub(crate) fn pace_current_recording(_max_in_flight: usize) -> bool {
 
 /// Wait for all compute command buffers submitted so far in the active
 /// `Recording` to complete. Returns true if any observed buffer errored.
-/// Prevents subsequent lazy texture zero-init (`PendingWrites`) or display
-/// copies from being queued behind an in-flight ray-tracing strip that hangs.
 pub(crate) fn drain_current_recording() -> bool {
     #[cfg(target_os = "macos")]
     {
-        RECORDINGS.with_borrow(|stack| stack.last().is_some_and(Batch::drain_compute))
+        RECORDINGS.with_borrow(|stack| {
+            stack
+                .last()
+                .is_some_and(|batch| batch.pace_compute(Some(0)))
+        })
     }
     #[cfg(not(target_os = "macos"))]
     false
@@ -190,7 +192,7 @@ pub(crate) fn drain_current_recording() -> bool {
 pub(crate) fn current_recording_has_error() -> bool {
     #[cfg(target_os = "macos")]
     {
-        RECORDINGS.with_borrow(|stack| stack.last().is_some_and(Batch::has_error))
+        RECORDINGS.with_borrow(|stack| stack.last().is_some_and(|batch| batch.pace_compute(None)))
     }
     #[cfg(not(target_os = "macos"))]
     false

@@ -28,13 +28,8 @@ pub(crate) const GROWTH_MS: f64 = FLIGHT_MS * 0.75;
 /// interactivity and watchdog limits while avoiding excessive strip overhead.
 const STRIP_BACKOFF_MS: f64 = 16.0;
 const STRIP_GROWTH_MS: f64 = 10.0;
-/// Maximum compute command buffers queued ahead for interactive multi-strip feeds.
+/// Maximum compute command buffers kept in flight concurrently on Metal.
 pub(crate) const STRIPS_AHEAD: usize = 2;
-/// Maximum compute command buffers kept in flight during synchronous multi-strip
-/// producer/AOV bursts before pacing on the oldest submitted buffer.
-pub(crate) const MAX_SYNC_INFLIGHT: usize = 2;
-/// Maximum compute command buffers kept in flight during preview producer bursts.
-pub(crate) const MAX_PREVIEW_INFLIGHT: usize = 2;
 
 const MAX_PROFILES: usize = 32;
 
@@ -208,14 +203,14 @@ impl Governor {
         self.profile_copy(kind, scene_id).effective_rays(recovering)
     }
 
-    /// Returns the strip sweep for a raster dispatch on this device.
+    /// Returns the strip sweep for a non-preview raster dispatch on this device.
     pub(crate) fn sweep(
         &self,
         kind: WorkloadKind,
         scene_id: u64,
         recovering: bool,
     ) -> sampling_batch::dispatch::Sweep {
-        sampling_batch::dispatch::Sweep::Rays(self.ray_budget(kind, scene_id, recovering))
+        self.raster_sweep(kind, scene_id, recovering, false)
     }
 
     /// Returns the strip sweep for a raster dispatch, capping interactive

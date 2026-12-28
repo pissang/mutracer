@@ -29,214 +29,135 @@ pub(crate) enum VerifyError {
 }
 
 impl Batch {
+    /// Visit each completed compute command buffer's `(label, gpu_ms)`.
+    /// Returns `false` if any compute buffer is uncompleted or lacks valid timestamps.
+    #[cfg(target_os = "macos")]
+    fn for_each_compute_ms(
+        &self,
+        sampling_only: bool,
+        mut visit: impl FnMut(Option<&str>, f64),
+    ) -> bool {
+        use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
+        let mut inspect = |index: usize| -> bool {
+            let (cb, compute) = &self.buffers[index];
+            if !*compute {
+                return true;
+            }
+            let start = cb.GPUStartTime();
+            let end = cb.GPUEndTime();
+            if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start) {
+                return false;
+            }
+            let label = cb.label().map(|l| l.to_string());
+            visit(label.as_deref(), (end - start) * 1000.0);
+            true
+        };
+        if sampling_only {
+            self.sampling.iter().copied().all(&mut inspect)
+        } else {
+            (0..self.buffers.len()).all(&mut inspect)
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn for_each_compute_ms(
+        &self,
+        _sampling_only: bool,
+        _visit: impl FnMut(Option<&str>, f64),
+    ) -> bool {
+        false
+    }
+
     /// Separate Metal GPU execution time for caustic photon emission vs camera
-    /// gather passes so photon chunking adapts to actual emission cost.
-    pub(crate) fn caustic_gpu_ms(&self) -> (Option<f64>, Option<f64>) {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            let mut emission = 0.0;
-            let mut gather = 0.0;
-            let mut has_emission = false;
-            let mut has_gather = false;
-            for &i in &self.sampling {
-                let (cb, compute) = &self.buffers[i];
-                if !*compute {
-                    continue;
-                }
-                let start = cb.GPUStartTime();
-                let end = cb.GPUEndTime();
-                if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start)
-                {
-                    return (None, None);
-                }
-                let ms = (end - start) * 1000.0;
-                let label = cb.label().map(|l| l.to_string());
-                if label.as_deref() == Some(crate::caustics::EMISSION_LABEL) {
-                    emission += ms;
-                    has_emission = true;
+    /// gather passes. When `peak` is true, returns the slowest single strip per
+    /// class; otherwise returns the total per class.
+    fn sampling_split_ms(&self, peak: bool) -> (Option<f64>, Option<f64>) {
+        let mut emission = 0.0_f64;
+        let mut trace = 0.0_f64;
+        let mut has_emission = false;
+        let mut has_trace = false;
+        let ok = self.for_each_compute_ms(true, |label, ms| {
+            if label == Some(crate::caustics::EMISSION_LABEL) {
+                emission = if peak {
+                    emission.max(ms)
                 } else {
-                    gather += ms;
-                    has_gather = true;
-                }
-            }
-            (
-                has_emission.then_some(emission),
-                has_gather.then_some(gather),
-            )
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            (None, None)
-        }
-    }
-
-    /// Peak single-command-buffer Metal GPU execution time across sampling
-    /// passes, split by caustic photon emission vs camera gather/beauty strips.
-    pub(crate) fn sampling_peak_gpu_ms(&self) -> (Option<f64>, Option<f64>) {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            let mut emission = 0.0_f64;
-            let mut trace = 0.0_f64;
-            let mut has_emission = false;
-            let mut has_trace = false;
-            for &i in &self.sampling {
-                let (cb, compute) = &self.buffers[i];
-                if !*compute {
-                    continue;
-                }
-                let start = cb.GPUStartTime();
-                let end = cb.GPUEndTime();
-                if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start)
-                {
-                    return (None, None);
-                }
-                let ms = (end - start) * 1000.0;
-                let label = cb.label().map(|l| l.to_string());
-                if label.as_deref() == Some(crate::caustics::EMISSION_LABEL) {
-                    emission = emission.max(ms);
-                    has_emission = true;
-                } else {
-                    trace = trace.max(ms);
-                    has_trace = true;
-                }
-            }
-            (has_emission.then_some(emission), has_trace.then_some(trace))
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            (None, None)
-        }
-    }
-
-    /// Peak single-command-buffer Metal GPU execution time for temporal beauty
-    /// vs temporal AOV strips so hot raster regions govern strip sizing instead
-    /// of being diluted by fast sky/wall strips.
-    pub(crate) fn producer_peak_gpu_ms(&self) -> (Option<f64>, Option<f64>) {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            let mut beauty = 0.0_f64;
-            let mut aov = 0.0_f64;
-            let mut other = 0.0_f64;
-            let mut has_beauty = false;
-            let mut has_aov = false;
-            let mut has_other = false;
-            for (cb, compute) in &self.buffers {
-                if !*compute {
-                    continue;
-                }
-                let start = cb.GPUStartTime();
-                let end = cb.GPUEndTime();
-                if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start)
-                {
-                    return (None, None);
-                }
-                let ms = (end - start) * 1000.0;
-                let label = cb.label().map(|l| l.to_string());
-                match label.as_deref() {
-                    Some("MuTracer temporal beauty sample") => {
-                        beauty = beauty.max(ms);
-                        has_beauty = true;
-                    }
-                    Some("MuTracer temporal AOV") => {
-                        aov = aov.max(ms);
-                        has_aov = true;
-                    }
-                    _ => {
-                        other = other.max(ms);
-                        has_other = true;
-                    }
-                }
-            }
-            let beauty_ms = if has_beauty {
-                Some(beauty)
-            } else if !has_aov && has_other {
-                Some(other)
+                    emission + ms
+                };
+                has_emission = true;
             } else {
-                None
-            };
-            let aov_ms = has_aov.then_some(aov);
-            (beauty_ms, aov_ms)
+                trace = if peak { trace.max(ms) } else { trace + ms };
+                has_trace = true;
+            }
+        });
+        if !ok {
+            return (None, None);
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            (None, None)
-        }
+        (has_emission.then_some(emission), has_trace.then_some(trace))
     }
 
-    /// Peak single-command-buffer GPU execution time across all compute command
-    /// buffers in this batch.
-    pub(crate) fn max_compute_gpu_ms(&self) -> Option<f64> {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
-            let mut peak = 0.0_f64;
-            let mut count = 0usize;
-            for (cb, compute) in &self.buffers {
-                if !*compute {
-                    continue;
-                }
-                let start = cb.GPUStartTime();
-                let end = cb.GPUEndTime();
-                if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start)
-                {
-                    return None;
-                }
-                peak = peak.max((end - start) * 1000.);
-                count += 1;
+    /// Total Metal GPU time split into `(caustic_emission_ms, camera_gather_ms)`.
+    pub(crate) fn caustic_gpu_ms(&self) -> (Option<f64>, Option<f64>) {
+        self.sampling_split_ms(false)
+    }
+
+    /// Peak single-strip Metal GPU time split into `(caustic_emission_ms, trace_ms)`.
+    pub(crate) fn sampling_peak_gpu_ms(&self) -> (Option<f64>, Option<f64>) {
+        self.sampling_split_ms(true)
+    }
+
+    /// Peak single-strip Metal GPU time for temporal beauty vs temporal AOV
+    /// passes so hot raster regions govern strip sizing.
+    pub(crate) fn producer_peak_gpu_ms(&self) -> (Option<f64>, Option<f64>) {
+        let mut beauty = 0.0_f64;
+        let mut aov = 0.0_f64;
+        let mut other = 0.0_f64;
+        let mut has_beauty = false;
+        let mut has_aov = false;
+        let mut has_other = false;
+        let ok = self.for_each_compute_ms(false, |label, ms| match label {
+            Some("MuTracer temporal beauty sample") => {
+                beauty = beauty.max(ms);
+                has_beauty = true;
             }
-            (count > 0 && peak > 0.).then_some(peak)
+            Some("MuTracer temporal AOV") => {
+                aov = aov.max(ms);
+                has_aov = true;
+            }
+            _ => {
+                other = other.max(ms);
+                has_other = true;
+            }
+        });
+        if !ok {
+            return (None, None);
         }
-        #[cfg(not(target_os = "macos"))]
-        {
+        let beauty_ms = if has_beauty {
+            Some(beauty)
+        } else if !has_aov && has_other {
+            Some(other)
+        } else {
             None
-        }
+        };
+        (beauty_ms, has_aov.then_some(aov))
     }
 
-    /// Returns true if any recorded Metal command buffer already entered Error.
-    pub(super) fn has_error(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
-            self.buffers
-                .iter()
-                .any(|(cb, _)| cb.status() == Status::Error)
-        }
-        #[cfg(not(target_os = "macos"))]
-        false
+    /// Peak single-command-buffer GPU execution time across all compute buffers.
+    pub(crate) fn max_compute_gpu_ms(&self) -> Option<f64> {
+        let mut peak = 0.0_f64;
+        let mut count = 0usize;
+        let ok = self.for_each_compute_ms(false, |_, ms| {
+            peak = peak.max(ms);
+            count += 1;
+        });
+        (ok && count > 0 && peak > 0.).then_some(peak)
     }
 
-    /// Wait for all recorded compute command buffers to retire. Returns true if
-    /// any command buffer entered `MTLCommandBufferStatus::Error`.
-    pub(super) fn drain_compute(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
-            for (cb, compute) in &self.buffers {
-                match cb.status() {
-                    Status::Error => return true,
-                    Status::Completed => (),
-                    _ if *compute => {
-                        cb.waitUntilCompleted();
-                        if cb.status() == Status::Error {
-                            return true;
-                        }
-                    }
-                    _ => (),
-                }
-            }
-            false
-        }
-        #[cfg(not(target_os = "macos"))]
-        false
-    }
-
-    /// Wait on the oldest unretired compute command buffer while more than
-    /// `max_in_flight` compute command buffers are still executing. Returns true
-    /// if any observed command buffer in this batch has already failed.
-    pub(super) fn pace_in_flight(&self, _max_in_flight: usize) -> bool {
+    /// Inspect and optionally pace/drain unretired Metal compute command buffers.
+    /// - `None`: check whether any recorded buffer has already errored without waiting.
+    /// - `Some(0)`: wait for every compute command buffer to retire (drain).
+    /// - `Some(max_in_flight)`: wait on oldest compute buffers until `< max_in_flight` remain.
+    /// Returns `true` if any observed command buffer entered `MTLCommandBufferStatus::Error`.
+    pub(super) fn pace_compute(&self, _limit: Option<usize>) -> bool {
         #[cfg(target_os = "macos")]
         {
             use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
@@ -249,13 +170,20 @@ impl Batch {
                     _ => (),
                 }
             }
-            if unretired.len() >= _max_in_flight {
-                let to_wait = unretired.len() - _max_in_flight + 1;
-                for cb in unretired.into_iter().take(to_wait) {
-                    cb.waitUntilCompleted();
-                    if cb.status() == Status::Error {
-                        return true;
-                    }
+            let Some(limit) = _limit else {
+                return false;
+            };
+            let to_wait = if limit == 0 {
+                unretired.len()
+            } else if unretired.len() >= limit {
+                unretired.len() - limit + 1
+            } else {
+                0
+            };
+            for cb in unretired.into_iter().take(to_wait) {
+                cb.waitUntilCompleted();
+                if cb.status() == Status::Error {
+                    return true;
                 }
             }
             false
@@ -407,14 +335,41 @@ pub(crate) fn retry_stage<T>(
 }
 
 impl Stages {
-    /// Verify all staged batches (e.g. independent producer + reconstruction).
-    /// Checks every stage before deciding whether replay is permitted: any fatal
-    /// error (device loss, shared upload failure, non-hang error) wins over a
-    /// recoverable hang on another stage.
-    ///
-    /// Returns `Ok(Some(gpu_ms))` when all stages succeed, `Ok(None)` when a
-    /// recoverable hang occurred and `allow_retry` is true, or `Err` on fatal /
+    /// Verify every staged batch so any fatal error wins over a recoverable
+    /// hang on another stage. Returns `Ok(true)` when all batches succeed,
+    /// `Ok(false)` when a recoverable hang may be replayed, or `Err` on fatal /
     /// exhausted failure.
+    fn verify_batches(
+        gpu: &GpuDevice,
+        batches: impl IntoIterator<Item = (Batch, &'static str, ReplayScope, bool)>,
+        allow_retry: bool,
+        mut on_ok: impl FnMut(&Batch, bool),
+        replay_message: impl FnOnce(Box<dyn std::error::Error>),
+    ) -> crate::Result<bool> {
+        let mut interrupted = None;
+        for (mut batch, stage, scope, is_producer) in batches {
+            match batch.verify_stage_with_scope(gpu, stage, scope) {
+                Ok(()) => on_ok(&batch, is_producer),
+                Err(VerifyError::Fatal(error)) => return Err(error),
+                Err(VerifyError::RecoverableHang(err)) => {
+                    let error = err.unwrap_err();
+                    if !allow_retry {
+                        return Err(error);
+                    }
+                    interrupted = Some(error);
+                }
+            }
+        }
+        if let Some(error) = interrupted {
+            replay_message(error);
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Verify independent producer + optional reconstruction batches.
+    /// Returns `Ok(Some((beauty_peak_ms, aov_peak_ms)))` on success, `Ok(None)`
+    /// on recoverable hang when `allow_retry` is true, or `Err` on fatal failure.
     pub(crate) fn verify_independent(
         self,
         gpu: &GpuDevice,
@@ -423,7 +378,6 @@ impl Stages {
         reconstruction_stage: &'static str,
         allow_retry: bool,
     ) -> crate::Result<Option<(Option<f64>, Option<f64>)>> {
-        let mut interrupted = None;
         let mut beauty_ms = 0.0_f64;
         let mut aov_ms = 0.0_f64;
         let mut has_beauty = false;
@@ -435,69 +389,46 @@ impl Stages {
             .chain(
                 reconstruction.map(|b| (b, reconstruction_stage, ReplayScope::ComputeOnly, false)),
             );
-        for (mut batch, stage, scope, is_producer) in work {
-            match batch.verify_stage_with_scope(gpu, stage, scope) {
-                Ok(()) => {
-                    if is_producer {
-                        let (b, a) = batch.producer_peak_gpu_ms();
-                        if let Some(ms) = b {
-                            beauty_ms = beauty_ms.max(ms);
-                            has_beauty = true;
-                        }
-                        if let Some(ms) = a {
-                            aov_ms = aov_ms.max(ms);
-                            has_aov = true;
-                        }
+        let ok = Self::verify_batches(
+            gpu,
+            work,
+            allow_retry,
+            |batch, is_producer| {
+                if is_producer {
+                    let (b, a) = batch.producer_peak_gpu_ms();
+                    if let Some(ms) = b {
+                        beauty_ms = beauty_ms.max(ms);
+                        has_beauty = true;
+                    }
+                    if let Some(ms) = a {
+                        aov_ms = aov_ms.max(ms);
+                        has_aov = true;
                     }
                 }
-                Err(VerifyError::Fatal(error)) => return Err(error),
-                Err(VerifyError::RecoverableHang(err)) => {
-                    let error = err.unwrap_err();
-                    if !allow_retry {
-                        return Err(error);
-                    }
-                    interrupted = Some(error);
-                }
-            }
-        }
-        if let Some(error) = interrupted {
-            native_log!("{error}; replaying {producer_stage} with smaller strips");
-            return Ok(None);
-        }
-        Ok(Some((
-            has_beauty.then_some(beauty_ms),
-            has_aov.then_some(aov_ms),
-        )))
+            },
+            |error| native_log!("{error}; replaying {producer_stage} with smaller strips"),
+        )?;
+        Ok(ok.then_some((has_beauty.then_some(beauty_ms), has_aov.then_some(aov_ms))))
     }
 
     /// Verify compute-only stages (e.g. spatial OIDN or interactive filter).
-    /// Returns `Ok(true)` on success, `Ok(false)` when a recoverable hang
-    /// occurred and `allow_retry` is true, or `Err` on fatal/exhausted error.
     pub(crate) fn verify_compute(
         self,
         gpu: &GpuDevice,
         stage: &'static str,
         allow_retry: bool,
     ) -> crate::Result<bool> {
-        let mut interrupted = None;
-        for mut batch in self.0 {
-            match batch.verify_stage_with_scope(gpu, stage, ReplayScope::ComputeOnly) {
-                Ok(()) => {}
-                Err(VerifyError::Fatal(error)) => return Err(error),
-                Err(VerifyError::RecoverableHang(err)) => {
-                    let error = err.unwrap_err();
-                    if !allow_retry {
-                        return Err(error);
-                    }
-                    interrupted = Some(error);
-                }
-            }
-        }
-        if let Some(error) = interrupted {
-            native_log!("{error}; replaying {stage}");
-            return Ok(false);
-        }
-        Ok(true)
+        let work = self
+            .0
+            .into_iter()
+            .map(|b| (b, stage, ReplayScope::ComputeOnly, false));
+        Self::verify_batches(
+            gpu,
+            work,
+            allow_retry,
+            |_, _| {},
+            |error| native_log!("{error}; replaying {stage}"),
+        )
     }
 }
 
