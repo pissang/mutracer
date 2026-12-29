@@ -829,6 +829,75 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.ok(report.warnings.some(w=>w.code==='PREVIEW_BUDGET_EXCEEDED'));
   });
 
+test('a neighbouring bake reorients direct base and coat normals only on a new UV layout',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.scale.x=1
+p.data.clear_geometry()
+p.data.from_pydata([(x,y,0) for x in (-.5,0,.5) for y in (-.45,.45)],[],
+                   [(0,2,3,1),(2,4,5,3)])
+uv=p.data.uv_layers.new()
+for loop in p.data.loops:
+    x,y,z=p.data.vertices[loop.vertex_index].co
+    uv.uv[loop.index].vector=(.5+x,.5+y)
+other=m.copy()
+p.data.materials.append(other)
+p.data.polygons[1].material_index=1
+tree=other.node_tree
+tree.links.new(tree.nodes.new("ShaderNodeTexNoise").outputs[0],
+               tree.nodes["Principled BSDF"].inputs["Roughness"])
+n.inputs["Coat Weight"].default_value=.4
+for name,r,g,strength in [("Normal",.8,.5,.5),("Coat Normal",.5,.8,.75)]:
+    img=bpy.data.images.new(name,4,4,is_data=True)
+    img.pixels[:]=[r,g,.9,1]*16
+    img.pack()
+    node=t.nodes.new("ShaderNodeTexImage")
+    node.image=img
+    normal=t.nodes.new("ShaderNodeNormalMap")
+    normal.inputs["Strength"].default_value=strength
+    t.links.new(node.outputs[0],normal.inputs["Color"])
+    t.links.new(normal.outputs[0],n.inputs[name])
+t.links.new(node.outputs[0],n.inputs["Base Color"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const kept = await exportScene(cwd,'--keep-uv');
+    const direct = kept.data.materials[0];
+    assert.equal(direct.tier,1);
+    assert.equal(kept.report.stats.bakedChannels,1);
+    assert.deepEqual(direct.openPbr.normalScale,[.5,.5]);
+    assert.deepEqual(direct.openPbr.coatNormalScale,[.75,.75]);
+
+    const {data,report} = await exportScene(cwd,'--bake-preview');
+    const {maps,openPbr,tier} = data.materials[0];
+    assert.equal(tier,3);
+    assert.equal(maps.map.file,direct.maps.map.file);
+    assert.equal(maps.map.uvChannel,1);
+    assert.deepEqual(openPbr.normalScale,[1,1]);
+    assert.deepEqual(openPbr.coatNormalScale,[1,1]);
+    assert.equal(report.stats.bakeBytes,64*64*(16+16+4));
+    assert.equal(report.warnings.filter(w=>w.code==='NORMAL_UV_REBAKE').length,2);
+
+    // Recover Blender XY from the exported tangent to check orientation
+    // independently of the layout chosen by Smart UV Project.
+    const geo = data.geometries[0];
+    const bytes = await readFile(join(cwd,'exported',geo.file));
+    const {uv,tangent} = geo.attributes;
+    const center = axis => Math.floor([0,1,2,3].reduce((sum,i)=>
+      sum+bytes.readFloatLE(uv.offset+i*8+axis*4),0)*64/4);
+    const offset = (64*center(1)+center(0))*16;
+    const tx = bytes.readFloatLE(tangent.offset), ty = -bytes.readFloatLE(tangent.offset+8);
+    const sign = bytes.readFloatLE(tangent.offset+12);
+    for (const [map,x,y] of [[maps.normalMap,.316,0],[maps.coatNormalMap,0,.467]]) {
+      assert.equal(map.uvChannel ?? 0,0);
+      const pixels = await readFile(join(cwd,'exported',map.file));
+      const u = pixels.readFloatLE(offset)*2-1, v = (pixels.readFloatLE(offset+4)*2-1)*sign;
+      assert.ok(Math.abs(tx*u-ty*v-x)<.02);
+      assert.ok(Math.abs(ty*u+tx*v-y)<.02);
+    }
+  });
+
 test('worker decodes distinct opacity and tangent normals from shared bake targets',
   {skip:!blender || !native}, async t => {
     const cwd = await project(t);

@@ -13,7 +13,8 @@ import surfaces
 from surfaces import FIELDS, output, pixels, source
 
 MAX_MARGIN = 8
-FLOAT_MAPS = {"normalMap", "emissiveMap", "displacementMap"}
+NORMAL_MAPS = {name: FIELDS[name][1] for name in ("Normal", "Coat Normal")}
+FLOAT_MAPS = {*NORMAL_MAPS.values(), "emissiveMap", "displacementMap"}
 
 # A closure mixture cannot generally be represented by one PBR lobe. Bake
 # independently weighted parameters, retaining the original closure for normals.
@@ -232,7 +233,11 @@ def bake_channels(mat, item, export, kept):
         yield "Height", "displacementMap"
     if "Normal" not in kept and any(source(n.inputs.get("Normal")) for n in leaves):
         item["openPbr"].pop("bevelSize", None)
-        yield "Normal", "normalMap"
+        yield "Normal", NORMAL_MAPS["Normal"]
+    if ("Coat Normal" not in kept and root.type == "BSDF_PRINCIPLED"
+            and source(root.inputs.get("Coat Normal"))):
+        kept.add("Coat Normal")
+        yield "Coat Normal", NORMAL_MAPS["Coat Normal"]
     for n in leaves:
         for socket in n.inputs:
             if (socket.is_linked and socket.name not in kept
@@ -346,7 +351,13 @@ def target_image(mat, name, img):
     image_node.image = img
     opacity = []
     try:
-        if name == "Normal":
+        if (name in NORMAL_MAPS and original.node.type == "BSDF_PRINCIPLED"
+                and source(original.node.inputs.get("Coat Normal"))):
+            # Isolate the requested lobe so Cycles cannot blend the two normals.
+            diffuse = tree.nodes.new("ShaderNodeBsdfDiffuse")
+            tree.links.new(original.node.inputs[name].links[0].from_socket, diffuse.inputs["Normal"])
+            tree.links.new(diffuse.outputs[0], surface)
+        elif name == "Normal":
             # Cycles weights the normal by opacity. A transparent texel can
             # otherwise encode a zero vector even on a smooth surface.
             for node in shader_nodes(original.node):
@@ -383,7 +394,7 @@ def bake_pass(mesh, uv, export, size, border, name, slot, group):
         with ExitStack() as stack:
             for mat in mats:
                 stack.enter_context(target_image(mat, name, img))
-            result = bpy.ops.object.bake(type="NORMAL" if name == "Normal" else "EMIT", margin=border,
+            result = bpy.ops.object.bake(type="NORMAL" if name in NORMAL_MAPS else "EMIT", margin=border,
                                          normal_space="TANGENT", uv_layer=uv, use_clear=True,
                                          use_selected_to_active=False, target="IMAGE_TEXTURES")
             if "FINISHED" not in result:
@@ -409,24 +420,48 @@ def apply_map(items, export, size, spec, name, slot, group):
             item["openPbr"][field] = [1, 1, 1] if name.endswith("Color") else 1
         if slot == "emissiveMap":
             item["openPbr"]["emissionLuminance"] = 1
-        if name == "Normal":
-            item["openPbr"]["normalScale"] = [1, 1]
+        if name in NORMAL_MAPS:
+            item["openPbr"][slot.replace("Map", "Scale")] = [1, 1]
         export.warn("BAKED_COMPLEX_MATERIAL", item["name"], "Baked on this mesh. View-dependent effects are fixed.",
                     "Check details and seams. Increase --bake-res if needed.")
 
 
-def unwrap(obj, keep, export, key):
-    mesh = obj.data
+def plan_uv(mesh, materials, items, export, key):
+    """Plan tangent-space bakes before reserving the preview pixel budget."""
     current = next((u for u in mesh.uv_layers if u.active_render), None)
-    if keep and current:
+    if not current:
+        return None
+    if export.args.keep_uv:
         coords = geometry.read(current.uv, "vector", 2)
         if np.isfinite(coords).all() and coords.min() >= 0 and coords.max() <= 1:
-            export.warn("REUSED_UV", obj.name, "Overlapping UVs can overwrite baked pixels.")
+            export.warn("REUSED_UV", key, "Overlapping UVs can overwrite baked pixels.")
             return current.name
-        export.warn("UV_OUT_OF_RANGE", obj.name, "Unwrapping a copy because UVs extend outside the bake image.")
+        export.warn("UV_OUT_OF_RANGE", key, "UVs extend outside the bake image.")
     if len(mesh.uv_layers) >= 8:
-        export.warn("REUSED_UV", obj.name, "No free UV layer. Check for overlapping islands.")
+        export.warn("REUSED_UV", key, "No free UV layer. Check for overlapping islands.")
         return current.name
+    for mat, item in zip(materials, items):
+        if item["tier"] == 2 and item["document"].find("normalmap") is not None:
+            export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Rebaking normals in the new UV frame.")
+            item.pop("document")
+            item["tier"] = 3
+            item["bakes"] = list(bake_channels(mat, item, export, set()))
+        # Moving the texture coordinates to UV1 cannot move the UV0 tangent frame.
+        for name, slot in NORMAL_MAPS.items():
+            if item["maps"].pop(slot, None) is None:
+                continue
+            jobs = item.setdefault("bakes", [])
+            if (name, slot) not in jobs:
+                jobs.append((name, slot))
+                item["tier"] = 3
+                export.warn("NORMAL_UV_REBAKE", item["name"], f"Rebaking {name} for the new UV layout.",
+                            "Use --keep-uv only for non-overlapping UVs in the unit square.")
+        for spec in item["maps"].values():
+            spec["uvChannel"] = 1
+    return None
+
+
+def unwrap(mesh, export, key):
     uv = mesh.uv_layers.new(name="MuTracerBakeUV")
     mesh.uv_layers.active = uv
     # A fresh unwrap on each frame would turn a simple bend into changing UV topology.
@@ -479,20 +514,8 @@ def prepare_targets(mesh, placeholder):
         nodes.active = image
 
 
-def bake_maps(mesh, obj, items, key, export, placeholder):
-    layers = len(mesh.uv_layers)
-    uv = unwrap(obj, export.args.keep_uv, export, key)
-    for index, item in enumerate(items):
-        if (item["tier"] == 2 and not mesh.uv_layers[uv].active_render
-                and item["document"].find("normalmap") is not None):
-            # The renderer only has a tangent frame for UV0.
-            export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Rebaking normals in the new UV frame.")
-            item.pop("document")
-            item["tier"] = 3
-            item["bakes"] = list(bake_channels(mesh.materials[index], item, export, set()))
-        if not mesh.uv_layers[uv].active_render:
-            for spec in item["maps"].values():
-                spec["uvChannel"] = 1
+def bake_maps(mesh, obj, items, key, export, placeholder, retained_uv):
+    uv = retained_uv or unwrap(mesh, export, key)
     area = coverage(mesh, uv)
     size = export.args.bake_res
     if export.preview:
@@ -501,7 +524,7 @@ def bake_maps(mesh, obj, items, key, export, placeholder):
             export.warn("PREVIEW_RESOLUTION", key, f"Reduced bake resolution to {size}.",
                         "Omit --bake-preview for full detail.")
     border = margin(size, area, len(mesh.loop_triangles), key, export)
-    jobs = list(passes(mesh, items, uv, size, border, len(mesh.uv_layers) > layers))
+    jobs = list(passes(mesh, items, uv, size, border, retained_uv is None))
     if export.preview:
         cost = sum(pixel_bytes(slot) for _, slot, _ in jobs) * size**2
         export.preview.budget.charge(cost)
@@ -515,7 +538,7 @@ def bake_maps(mesh, obj, items, key, export, placeholder):
 
 
 def finish(export, task):
-    mesh, original, matrix, items, target = task
+    mesh, original, matrix, items, retained_uv, target = task
     obj = bpy.data.objects.new("Bake", mesh)
     obj.matrix_world = matrix
     export.scene.collection.objects.link(obj)
@@ -531,7 +554,7 @@ def finish(export, task):
         obj.select_set(True)
         with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj],
                                        selected_editable_objects=[obj]):
-            uv, mesh_key = bake_maps(mesh, obj, items, target["key"], export, placeholder)
+            uv, mesh_key = bake_maps(mesh, obj, items, target["key"], export, placeholder, retained_uv)
             export.commit_mesh(mesh, items, target, uv, mesh_key)
     finally:
         original.hide_render = hidden

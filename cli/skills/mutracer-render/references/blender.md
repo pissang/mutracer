@@ -88,7 +88,9 @@ editable even when another channel needs baking.
    be flat PNG or JPEG images with linear filtering and no UDIM tiles.
 3. **Tier 3** uses Cycles for channels such as Noise, Voronoi, Bump, ambient
    occlusion and varying emission. Independent maps and supported graph
-   inputs can still use the original UVs.
+   inputs can still use the original UVs. If baking another slot changes
+   the mesh's UV layout, Cycles rebakes base and coat normal maps to keep
+   their original shading directions.
 
 Use `--mtlx-mode off` to skip graph export. Force Cycles for selected materials
 with `--force-bake-materials "Paint,Trim"` or for all node materials with
@@ -121,8 +123,9 @@ It requires baking, so remove `--bake-mode never` after checking framing.
   On newly unwrapped UVs, slots with enough space between them can
   share a map for the same channel. `bakedChannels` counts new Cycles passes.
   `atlasSavings` counts passes saved by sharing maps, including reused maps.
-  Use `--keep-uv` only for non-overlapping UVs. It disables sharing across
-  slots when the original UVs are used.
+  Use `--keep-uv` only for non-overlapping UVs within the unit square.
+  Keeping the original UVs avoids rebaking direct normal maps for a new
+  layout and disables map sharing across slots.
 - Raise `--bake-res` above its default of 1024 for close-ups or dark seams on
   small islands. Doubling the edge quadruples the pixels per map. Baked normal,
   emission and displacement maps cost 16 bytes per pixel. Other baked maps
@@ -130,8 +133,8 @@ It requires baking, so remove `--bake-mode never` after checking framing.
 - Baking uses the project's Cycles device by default. Try `--bake-device cpu`
   for small maps or long GPU startup times. Compare repeated bakes before
   switching for larger maps.
-- Scene descriptors can be up to 1,536 MiB. Older workers may limit them to
-  512 MiB. UDIMs can require memory for 100 tiles at the largest tile resolution.
+- Scene descriptors can be up to 1,536 MiB, including geometry and decoded
+  textures. UDIMs can require memory for 100 tiles at the largest tile resolution.
 - `--world-size` sets panorama width (default 2048). Use a larger width for small bright
   sources. Separate camera and lighting backgrounds can double memory.
 - Fixed-topology deformation costs 12 bytes per exported vertex per changed

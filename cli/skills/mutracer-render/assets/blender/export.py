@@ -380,6 +380,7 @@ class Export:
             items = [bake.plan(mat, mesh, obj.is_shadow_catcher, self) for mat in mats]
             target = {"key": obj.name_full}
             if any(item["tier"] == 3 for item in items):
+                retained_uv = bake.plan_uv(mesh, mats, items, self, obj.name_full)
                 if self.preview:
                     self.preview.budget.reserve(obj.name_full, bake.slot_bytes(items))
                     if prototype:
@@ -393,7 +394,7 @@ class Export:
                 # Clearing mesh.materials resets every polygon's material_index to zero.
                 for index, mat in enumerate(mats):
                     copy.materials[index] = mat.original.copy() if mat else bpy.data.materials.new("Empty slot")
-                self.pending.append((copy, obj.original, obj.matrix_world.copy(), items, target))
+                self.pending.append((copy, obj.original, obj.matrix_world.copy(), items, retained_uv, target))
             else:
                 self.commit_mesh(mesh, items, target)
             return target
