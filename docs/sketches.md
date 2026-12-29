@@ -116,6 +116,42 @@ export function frame({ scene, t, state }) {
   For other viewer-only libraries, await `load.module('./lib.mjs')` in
   `behavior`. The file must be a single module without imports.
 
+## Model with Sculta in the web viewer
+
+In `setup`, call `load.sculta` to build parts locally with
+[Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/v0.6.0).
+The first call loads a WebAssembly module (2.6 MiB uncompressed).
+For the CLI or native viewer, [export a GLB](../cli/README.md#model-with-sculta-and-render-in-node).
+
+```js
+const meshes = await load.sculta([{ id: 0, script: 'units("mm")\npiece = box(10,20,30)' }])
+const [{ p, n, i }] = meshes.get(0).parts
+const geometry = new THREE.BufferGeometry()
+geometry.setAttribute('position', new THREE.BufferAttribute(p, 3))
+geometry.setAttribute('normal', new THREE.BufferAttribute(n, 3))
+geometry.setIndex(new THREE.BufferAttribute(i, 1))
+```
+
+Each job needs a unique nonnegative safe integer `id`. Its script runs
+independently and returns the last modified part, split by material `group`.
+Positions use Y-up millimetres. Each group has positions `p`, normals `n`,
+optional UV pairs `u` and local triangle indices `i`. Jobs can rotate the
+result by `rz` then `rx` in radians and translate by `x`, `y`, `z` in
+millimetres. All transforms default to zero.
+
+Pass options as a second argument. To display parts as they finish, supply
+`onBatch(items, elapsedMs, last)`. Each item contains `id` and `parts`.
+The first and last batches arrive immediately. Intermediate batches are spaced by
+`interval` milliseconds (default 65, range 0–5000). Set `size` to 1–4 workers.
+The default is one less than the reported core count, clamped to that range.
+Each worker can use up to 128 MiB of WebAssembly memory.
+
+A call accepts 1–256 scripts, up to 65,536 UTF-16 code units each and
+1,048,576 total, with at most 4,096 groups per job and 64 MiB of mesh data
+per call. Invalid geometry, approximate booleans, cancellation and timeouts
+reject the promise. Switching sketches or aborting `signal` cancels the call.
+The default and maximum `timeout` is 30,000 ms.
+
 ## Limits
 
 Both viewers download sketches from the catalog. Links, local files and drops

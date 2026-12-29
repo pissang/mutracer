@@ -1,3 +1,5 @@
+import type { Job } from '../../sculta/mesh';
+import type { BuildOptions } from '../../sculta';
 import { fetchWithMirror } from './fetchWithProgress';
 import { createSketchLibraries, type SketchLibraries } from './sketchLibraries';
 import { disposeScene } from './disposeScene';
@@ -157,6 +159,11 @@ export function loaders(base: string, signal: AbortSignal, report?: AssetProgres
     return withBlob(blob, url => loader.loadAsync(url));
   }
   return {
+    sculta: track(async (jobs: Job[], options?: BuildOptions) => {
+      if (import.meta.env.MODE === 'native') throw Error('Sculta sketches require the web viewer');
+      const { buildSculta } = await import('../../sculta');
+      return buildSculta(jobs, signal, options);
+    }),
     usdBrep: track(async () => {
       const { usdBrep } = await import('./usdBrep');
       signal.throwIfAborted();

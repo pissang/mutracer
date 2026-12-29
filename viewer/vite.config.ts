@@ -8,6 +8,17 @@ import { shaderFormattingPlugin } from '../scripts/shader-formatting.mjs';
 const repoRoot = path.resolve(__dirname, '..');
 const weightsDir = path.join(repoRoot, 'oidn/weights');
 
+function scultaNotices(): Plugin {
+  return {
+    name: 'mutracer-sculta-notices',
+    generateBundle() {
+      const source = ['Sculta-MIT.txt', 'Sculta-dependencies.md']
+        .map(name => readFileSync(path.join(__dirname, 'LICENSES', name), 'utf8')).join('\n');
+      this.emitFile({ type: 'asset', fileName: 'licenses/Sculta.txt', source });
+    }
+  };
+}
+
 /**
  * Serves the repository's OIDN weights at `/oidn/weights/` and copies them
  * into the build. The CDN copy only exists for published versions.
@@ -70,7 +81,7 @@ export function createViewerConfig(native = false): UserConfig {
   root: __dirname,
   publicDir: native ? false : path.join(repoRoot, 'site/public'),
   base: './',
-  plugins: [gpuOpenDevProxy(), react(), shaderFormattingPlugin(), ...(native ? [] : [oidnWeights()]), thumbnailWriter()],
+  plugins: [gpuOpenDevProxy(), react(), shaderFormattingPlugin(), ...(native ? [] : [oidnWeights(), scultaNotices()]), thumbnailWriter()],
   resolve: {
     alias: [
       ...(viewportBuild ? [{find: './oidn3Runtime', replacement: viewportBuild}] : []),
