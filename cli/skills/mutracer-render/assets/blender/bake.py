@@ -147,6 +147,9 @@ def plan(mat, mesh, shadow, export):
             export.warn("UNSUPPORTED_SURFACE", item["name"], "No active surface.")
             item["tier"] = 1
         return item
+    covered = surfaces.transparent_mix(root)
+    if covered:
+        root = covered
     forced = export.args.bake_mode == "always" or item["name"] in export.args.force_bake_materials
     if forced:
         item.update(tier=3, maps={})
@@ -156,7 +159,7 @@ def plan(mat, mesh, shadow, export):
     if not forced:
         if vertex_input(mesh, root, item, export):
             kept.add("Base Color")
-        if export.args.mtlx_mode == "auto":
+        if not covered and export.args.mtlx_mode == "auto":
             kept.update(mtlx.translate(mat, item, export, kept))
             if item["tier"] == 2:
                 return item
@@ -173,6 +176,10 @@ def plan(mat, mesh, shadow, export):
     if channels and export.args.bake_mode == "never" and not forced:
         export.warn("UNSUPPORTED_SURFACE", item["name"], "Baking disabled. Using available inputs and preview colors.")
         for name, _ in channels:
+            if covered and name == "Roughness":
+                roughness = preview_scalar(covered.inputs[name])
+                if roughness is not None:
+                    item["openPbr"]["specularRoughness"] = min(1, max(0, roughness))
             if name == "Emission Color" or (name == "Base Color" and root.type == "MIX_SHADER"):
                 item["openPbr"][FIELDS[name][0]] = list(mat.diffuse_color[:3])
         channels = []
@@ -183,9 +190,54 @@ def plan(mat, mesh, shadow, export):
     return item
 
 
+def preview_scalar(socket, depth=0):
+    """Nominal camera-ray value for previews only. Never emit a noise graph."""
+    node = source(socket)
+    if not node:
+        return socket.default_value
+    if node.mute or depth >= 8:
+        return None
+    port = socket.links[0].from_socket
+    if node.type == "VALUE":
+        return port.default_value
+    if node.type == "LIGHT_PATH" and port.name == "Is Shadow Ray":
+        return 0
+    if node.type == "TEX_NOISE" and port.type == "VALUE" and getattr(node, "normalize", True):
+        return .5
+    if node.type == "VALTORGB":
+        fac = preview_scalar(node.inputs[0], depth+1)
+        if fac is not None:
+            r, g, b, a = node.color_ramp.evaluate(fac)
+            return a if port.type == "VALUE" else .2126*r + .7152*g + .0722*b
+    if node.type == "MATH" and node.operation in ("MAXIMUM", "MINIMUM"):
+        a, b = (preview_scalar(s, depth+1) for s in node.inputs[:2])
+        if a is not None and b is not None:
+            value = max(a, b) if node.operation == "MAXIMUM" else min(a, b)
+            return min(1, max(0, value)) if node.use_clamp else value
+
+
+def coverage_inputs(root, bsdf, item, export):
+    factor = root.inputs[0]
+    alpha = bsdf.inputs["Alpha"]
+    varying = factor.is_linked or alpha.is_linked
+    if varying:
+        export.warn("TRANSPARENT_MIX_APPROXIMATION", item["name"],
+                    "Coverage is fixed across ray types. Without baking, linked masks use nominal values.")
+        if export.args.bake_mode != "never":
+            return True
+    weight = preview_scalar(factor)
+    weight = .5 if weight is None else min(1, max(0, weight))
+    if source(root.inputs[1]) == bsdf:
+        weight = 1-weight
+    opacity = preview_scalar(alpha)
+    item["openPbr"]["geometryOpacity"] = weight * (1 if opacity is None else min(1, max(0, opacity)))
+    return varying
+
+
 def bake_channels(mat, item, export, kept):
     root = source(output(mat).inputs["Surface"])
-    leaves = list(shader_nodes(root))
+    covered = surfaces.transparent_mix(root)
+    leaves = [covered] if covered else list(shader_nodes(root))
     mixed = len(leaves) > 1
     if root.type == "BSDF_DIFFUSE":
         item["openPbr"]["specularWeight"] = 0
@@ -200,6 +252,10 @@ def bake_channels(mat, item, export, kept):
         factor = min(1, max(0, root.inputs[0].default_value))
     coats = [n.inputs.get("Coat Weight") for n in leaves]
     for name in DEFAULTS:
+        if covered and name == "Alpha":
+            if coverage_inputs(root, covered, item, export):
+                yield name, "alphaMap"
+            continue
         if name in kept or (name == "Coat Roughness" and not any(
                 s and (s.is_linked or s.default_value) for s in coats)):
             continue
@@ -234,8 +290,9 @@ def bake_channels(mat, item, export, kept):
     if "Normal" not in kept and any(source(n.inputs.get("Normal")) for n in leaves):
         item["openPbr"].pop("bevelSize", None)
         yield "Normal", NORMAL_MAPS["Normal"]
-    if ("Coat Normal" not in kept and root.type == "BSDF_PRINCIPLED"
-            and source(root.inputs.get("Coat Normal"))):
+    shader = covered or root
+    if ("Coat Normal" not in kept and shader.type == "BSDF_PRINCIPLED"
+            and source(shader.inputs.get("Coat Normal"))):
         kept.add("Coat Normal")
         yield "Coat Normal", NORMAL_MAPS["Coat Normal"]
     for n in leaves:
@@ -346,21 +403,28 @@ def target_image(mat, name, img):
     tree = mat.node_tree
     surface = output(mat).inputs["Surface"]
     original = surface.links[0].from_socket
+    # Mix coverage once in Alpha. Averaging the other inputs with defaults
+    # would attenuate transmission twice and corrupt tangent-space normals.
+    shader = original.node
+    if name != "Alpha":
+        shader = surfaces.transparent_mix(shader) or shader
     image_node = tree.nodes.active
     placeholder = image_node.image
     image_node.image = img
     opacity = []
     try:
-        if (name in NORMAL_MAPS and original.node.type == "BSDF_PRINCIPLED"
-                and source(original.node.inputs.get("Coat Normal"))):
+        if (name in NORMAL_MAPS and shader.type == "BSDF_PRINCIPLED"
+                and source(shader.inputs.get("Coat Normal"))):
             # Isolate the requested lobe so Cycles cannot blend the two normals.
             diffuse = tree.nodes.new("ShaderNodeBsdfDiffuse")
-            tree.links.new(original.node.inputs[name].links[0].from_socket, diffuse.inputs["Normal"])
+            tree.links.new(shader.inputs[name].links[0].from_socket, diffuse.inputs["Normal"])
             tree.links.new(diffuse.outputs[0], surface)
         elif name == "Normal":
             # Cycles weights the normal by opacity. A transparent texel can
             # otherwise encode a zero vector even on a smooth surface.
-            for node in shader_nodes(original.node):
+            if shader != original.node:
+                tree.links.new(shader.outputs[0], surface)
+            for node in shader_nodes(shader):
                 alpha = node.inputs.get("Alpha")
                 if node.type == "BSDF_PRINCIPLED" and alpha:
                     link = alpha.links[0] if alpha.is_linked else None
@@ -374,7 +438,7 @@ def target_image(mat, name, img):
             link_value(tree, disp.inputs["Height"], emit.inputs[0], 0)
             tree.links.new(emit.outputs[0], surface)
         else:
-            tree.links.new(emission(tree, original.node, name), surface)
+            tree.links.new(emission(tree, shader, name), surface)
         yield
     finally:
         for alpha, value, socket in reversed(opacity):
@@ -580,10 +644,10 @@ def sample_volume(export, material, matrix, bounds, volume):
         obj.matrix_world = matrix
         # A stack of grids lets Cycles evaluate the original shader in its
         # original coordinate system without tracing the rest of the scene.
-        n = 8
-        grid = np.indices((2*n, n, n)).reshape(3, -1).T[:, ::-1]
+        n, levels = 32, 16
+        grid = np.indices((levels, n, n)).reshape(3, -1).T[:, ::-1]
         lo, hi = bounds.min(axis=0), bounds.max(axis=0)
-        points = lo + (grid + .5) / [n, n, 2*n] * (hi-lo)
+        points = lo + (grid + .5) / [n, n, levels] * (hi-lo)
         faces = [[i, i+1, i+n+1, i+n] for i, (x, y, _) in enumerate(grid) if x < n-1 and y < n-1]
         mesh.from_pydata(points.tolist(), [], faces)
         mesh.materials.append(mat)
@@ -610,8 +674,18 @@ def sample_volume(export, material, matrix, bounds, volume):
         if not np.isfinite(samples).all():
             raise ValueError("Non-finite volume density")
         world = (points @ np.asarray(matrix)[:3, :3].T + np.array(matrix.translation))*export.scale
-        volume.update(fit_density(world, samples, 2*n))
-        export.warn("VOLUME_APPROXIMATION", material.name, "Sampled density reduced to a vertical profile.")
+        regions = fog_regions(volume, world, samples.reshape(levels, n, n))
+        volumes = export.frame["volumes"]
+        if len(volumes) + len(regions) - 1 > surfaces.MAX_VOLUMES:
+            export.warn("VOLUME_LIMIT", material.name, "No room for a clearing. Using one fog profile.")
+            regions = []
+        if regions:
+            volume.update(regions[0])
+            volumes.extend(regions[1:])
+        else:
+            volume.update(fit_density(world, samples, levels))
+        export.warn("VOLUME_APPROXIMATION", material.name,
+                    f"Vertical fog profiles: {len(regions) or 1}. Local density and boundaries are approximate.")
     except (RuntimeError, ValueError) as error:
         export.warn("UNSUPPORTED_VOLUME", material.name, f"Density sampling failed. Volume disabled: {error}")
     finally:
@@ -621,10 +695,53 @@ def sample_volume(export, material, matrix, bounds, volume):
         bpy.data.materials.remove(mat)
 
 
+def fog_regions(volume, world, samples):
+    """Keep one predominantly clear opening through an upright box."""
+    levels, rows, cols = samples.shape
+    points = world.reshape(*samples.shape, 3)
+    if volume["shape"] != "box" or np.ptp(points[0, :, :, 2]) > 1e-6*np.ptp(world[:, 2]):
+        return []
+    depth = samples.sum(axis=0, dtype=float)
+    if depth.min() > 0 or depth.max() == 0:
+        return []
+    # Count the thin fringe up to half the typical column optical depth.
+    # Preserve its area when approximating a curved opening by a rectangle.
+    clear = depth < .5*np.median(depth[depth > 0])
+    ys, xs = np.nonzero(clear)
+    x0, x1 = int(xs.min()), int(xs.max())+1
+    y0, y1 = int(ys.min()), int(ys.max())+1
+    # Scattered empty cells must not punch a hole in a mostly dense field.
+    fraction = clear[y0:y1, x0:x1].mean()
+    if fraction <= .5:
+        return []
+    inset = (1-np.sqrt(fraction))/2
+    dx, dy = round((x1-x0)*inset), round((y1-y0)*inset)
+    x0, x1 = x0+dx, x1-dx
+    y0, y1 = y0+dy, y1-dy
+    # An isolated fog bank can be surrounded by clear air. Never cut
+    # through its core or discard most of the sampled medium.
+    if depth[(y0+y1)//2, (x0+x1)//2] > 0 or depth[y0:y1, x0:x1].sum() > depth.sum()/2:
+        return []
+    lo, hi = (np.array(volume["bounds"][k]) for k in ("min", "max"))
+    size = hi-lo
+    regions = []
+    for left, right, bottom, top in ((0, cols, 0, y0), (0, cols, y1, rows),
+                                     (0, x0, y0, y1), (x1, cols, y0, y1)):
+        if left == right or bottom == top:
+            continue
+        # Blender (x,y,z) becomes (x,z,-y). Keep the original object transform.
+        bounds = dict(min=(lo + size*[left/cols, 0, 1-top/rows]).tolist(),
+                      max=(lo + size*[right/cols, 1, 1-bottom/rows]).tolist())
+        xyz = points[:, bottom:top, left:right].reshape(-1, 3)
+        density = samples[:, bottom:top, left:right].ravel()
+        regions.append(dict(volume, bounds=bounds, **fit_density(xyz, density, levels)))
+    return regions
+
+
 def fit_density(world, samples, levels):
     # Average transmittance over a half-width, since simply averaging
     # density spreads opaque pockets across clear sight lines.
-    distance = np.ptp(world[:, :2], axis=0).max()/2
+    distance = np.ptp(world[:, :2], axis=0).max()/2 or 1
     z = world[:, 2]
     bins = np.rint((z-z.min())/np.ptp(z)*(levels-1)).astype(int)
     heights, densities = [], []
@@ -636,7 +753,11 @@ def fit_density(world, samples, levels):
     # Include a uniform medium. Fit the nonnegative amplitude analytically.
     rates = np.linspace(0, 12, 49)/np.ptp(heights)
     profiles = np.exp(-rates[:, None]*(np.array(heights)-heights[0]))
-    amplitudes = (profiles @ densities)/(profiles**2).sum(axis=1)
-    best = np.argmin(((amplitudes[:, None]*profiles-densities)**2).mean(axis=1))
+    # Weight by the sensitivity of transmittance to density. Otherwise
+    # opaque layers dominate the fit and spread a veil over clear heights.
+    weights = np.exp(-distance*(np.array(densities)-min(densities)))
+    amplitudes = (profiles @ (weights*densities))/(profiles**2 @ weights)
+    amplitudes = np.minimum(amplitudes, samples.max())
+    best = np.argmin((amplitudes[:, None]*profiles-densities)**2 @ weights)
     return dict(density=float(amplitudes[best]), heightFalloff=float(rates[best]),
                 baseHeight=float(heights[0]))

@@ -9,6 +9,8 @@ import numpy as np
 
 import geometry
 
+MAX_VOLUMES = 8
+
 FIELDS = {
     "Base Color": ("baseColor", "map"),
     "Roughness": ("specularRoughness", "roughnessMap"),
@@ -156,6 +158,20 @@ def direct(socket, export, params, slot):
         return dict(image, wrapS=wrap, wrapT=wrap, **options)
 
 
+def transparent_mix(node):
+    """Only white transparency is equivalent to reducing surface coverage."""
+    if not node or node.type != "MIX_SHADER" or node.mute:
+        return
+    first, second = (source(s) for s in list(node.inputs)[-2:])
+    if not first or not second or first.mute or second.mute:
+        return
+    bsdf, clear = (first, second) if first.type == "BSDF_PRINCIPLED" else (second, first)
+    if bsdf.type == "BSDF_PRINCIPLED" and clear.type == "BSDF_TRANSPARENT":
+        color = clear.inputs["Color"]
+        if not color.is_linked and all(c == 1 for c in color.default_value[:3]):
+            return bsdf
+
+
 def material(mat, shadow, export):
     name = mat.name_full if mat else "Default"
     p = dict(doubleSided=True, shadowCatcher=shadow)
@@ -169,6 +185,11 @@ def material(mat, shadow, export):
         return result
     extensions(out, result, export)
     node = source(out.inputs["Surface"])
+    covered = transparent_mix(node)
+    if covered:
+        node = covered
+        p["alphaMode"] = "blend"
+        result["tier"] = 3  # Resolve coverage together with any linked Alpha.
     if not node or node.type not in ("BSDF_PRINCIPLED", "EMISSION"):
         result["tier"] = 3
         return result
@@ -231,7 +252,7 @@ def volume_only(obj, matrix, export, volumes):
     node = source(out.inputs["Volume"])
     if not node:
         return False
-    if len(volumes) >= 8:
+    if len(volumes) >= MAX_VOLUMES:
         export.warn("VOLUME_LIMIT", obj.name, "More than eight volumes. Skipped this volume.")
         return True
     values = medium(node, export)

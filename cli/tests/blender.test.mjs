@@ -1030,3 +1030,147 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.deepEqual(fallback.data,moved);
     assert.ok(fallback.report.warnings.some(w=>w.code==='CACHE_UNAVAILABLE'));
   });
+
+test('white transparency controls coverage without diluting the Principled surface',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+n.inputs["Alpha"].default_value=.8
+n.inputs["IOR"].default_value=1.4
+n.inputs["Transmission Weight"].default_value=.9
+n.inputs["Roughness"].default_value=.12
+mix=t.nodes.new("ShaderNodeMixShader")
+mix.inputs[0].default_value=.25
+clear=t.nodes.new("ShaderNodeBsdfTransparent")
+t.links.new(n.outputs[0],mix.inputs[1])
+t.links.new(clear.outputs[0],mix.inputs[2])
+t.links.new(mix.outputs[0],t.get_output_node("CYCLES").inputs["Surface"])
+q=p.copy()
+q.data=p.data.copy()
+q.location.x=2
+s.collection.objects.link(q)
+other=m.copy()
+q.data.materials[0]=other
+tree=other.node_tree
+swap=tree.nodes[mix.name]
+tree.links.new(tree.nodes[clear.name].outputs[0],swap.inputs[1])
+tree.links.new(tree.nodes[n.name].outputs[0],swap.inputs[2])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.equal(report.stats.bakedChannels,0);
+    assert.equal(data.materials.length,2);
+    for (const {name,openPbr:p} of data.materials) {
+      assert.equal(p.alphaMode,'blend');
+      assert.ok(Math.abs(p.geometryOpacity-(name==='Panel' ? .6 : .2))<1e-6);
+      assert.ok(Math.abs(p.specularIor-1.4)<1e-6);
+      assert.ok(Math.abs(p.transmissionWeight-.9)<1e-6);
+      assert.ok(Math.abs(p.specularRoughness-.12)<1e-6);
+    }
+  });
+
+test('linked transparent masks preserve transmission in preview and bake only varying channels',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+n.inputs["Transmission Weight"].default_value=.85
+n.inputs["Alpha"].default_value=.8
+mix=t.nodes.new("ShaderNodeMixShader")
+fac=t.nodes.new("ShaderNodeMath")
+fac.operation="MAXIMUM"
+t.links.new(t.nodes.new("ShaderNodeLightPath").outputs["Is Shadow Ray"],fac.inputs[0])
+fac.inputs[1].default_value=.25
+t.links.new(fac.outputs[0],mix.inputs[0])
+t.links.new(n.outputs[0],mix.inputs[1])
+t.links.new(t.nodes.new("ShaderNodeBsdfTransparent").outputs[0],mix.inputs[2])
+t.links.new(mix.outputs[0],t.get_output_node("CYCLES").inputs["Surface"])
+noise=t.nodes.new("ShaderNodeTexNoise")
+ramp=t.nodes.new("ShaderNodeValToRGB")
+ramp.color_ramp.elements[1].color=(.2,.2,.2,1)
+t.links.new(noise.outputs[0],ramp.inputs[0])
+t.links.new(ramp.outputs[0],n.inputs["Roughness"])
+bump=t.nodes.new("ShaderNodeBump")
+t.links.new(noise.outputs[0],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+t.links.new(bump.outputs[0],n.inputs["Coat Normal"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const preview = await exportScene(cwd,'--bake-mode','never');
+    assert.ok(preview.report.warnings.some(w=>w.code==='TRANSPARENT_MIX_APPROXIMATION'));
+    const p = preview.data.materials[0].openPbr;
+    assert.ok(Math.abs(p.geometryOpacity-.6)<1e-6);
+    assert.ok(Math.abs(p.specularRoughness-.1)<1e-6);
+    assert.ok(Math.abs(p.transmissionWeight-.85)<1e-6);
+    const {data} = await exportScene(cwd,'--keep-uv');
+    const {maps,openPbr} = data.materials[0];
+    assert.deepEqual(Object.keys(maps).sort(),['alphaMap','coatNormalMap','normalMap','roughnessMap']);
+    assert.equal(openPbr.geometryOpacity,1);
+    assert.ok(Math.abs(openPbr.transmissionWeight-.85)<1e-6);
+    if (native) {
+      const worker = await Worker.open({quiet:true});
+      t.after(()=>worker.close());
+      const {bytes} = await worker.request('decode',{format:'image'},await readFile(join(cwd,'exported',maps.alphaMap.file)));
+      assert.ok(Math.abs(bytes[(32*64+32)*4+1]/255-.6)<.01);
+    }
+  });
+
+test('off-center fog opening uses local bounds and never displaces other volumes',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    const fog = `
+bpy.ops.mesh.primitive_cube_add(size=2,location=(4,5,6))
+box=bpy.context.object
+box.rotation_euler.z=.7
+mat=bpy.data.materials.new("Fog")
+mat.use_nodes=True
+box.data.materials.append(mat)
+tree=mat.node_tree
+tree.nodes.remove(tree.nodes["Principled BSDF"])
+vol=tree.nodes.new("ShaderNodeVolumeScatter")
+tree.links.new(vol.outputs[0],tree.get_output_node("CYCLES").inputs["Volume"])
+xyz=tree.nodes.new("ShaderNodeSeparateXYZ")
+tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["Object"],xyz.inputs[0])
+outside=tree.nodes.new("ShaderNodeMath")
+outside.operation="MAXIMUM"
+for i,center in enumerate([-.25,.5]):
+    cmp=tree.nodes.new("ShaderNodeMath")
+    cmp.operation="COMPARE"
+    cmp.inputs[1].default_value=center
+    cmp.inputs[2].default_value=.25
+    tree.links.new(xyz.outputs[i],cmp.inputs[0])
+    inv=tree.nodes.new("ShaderNodeMath")
+    inv.operation="SUBTRACT"
+    inv.inputs[0].default_value=1
+    tree.links.new(cmp.outputs[0],inv.inputs[1])
+    tree.links.new(inv.outputs[0],outside.inputs[i])
+tree.links.new(outside.outputs[0],vol.inputs["Density"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`;
+    await generate(cwd,fog);
+    const {data} = await exportScene(cwd);
+    assert.equal(data.volumes.length,4);
+    const count = (x,z)=>data.volumes.filter(({bounds:b})=>
+      b.min[0]<x && x<b.max[0] && b.min[2]<z && z<b.max[2]).length;
+    assert.equal(count(-.25,-.5),0);
+    for (const [x,z] of [[.5,-.5],[-.75,-.5],[-.25,.5],[-.25,-.9]]) assert.equal(count(x,z),1);
+    for (const v of data.volumes) {
+      assert.deepEqual(v.transform.slice(12,15),[4,6,-5]);
+      assert.ok(Math.abs(v.density-1)<1e-6);
+    }
+    await generate(cwd,fog+`
+other=mat.copy()
+tree=other.node_tree
+tree.links.remove(tree.nodes[vol.name].inputs["Density"].links[0])
+tree.nodes[vol.name].inputs["Density"].default_value=.05
+for i in range(7):
+    bpy.ops.mesh.primitive_cube_add(location=(10+i*3,0,0))
+    bpy.context.object.data.materials.append(other)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const limited = await exportScene(cwd);
+    assert.equal(limited.data.volumes.length,8);
+    assert.equal(limited.data.volumes.filter(v=>Math.abs(v.density-.05)<1e-6).length,7);
+    assert.ok(limited.report.warnings.some(w=>w.code==='VOLUME_LIMIT'));
+  });

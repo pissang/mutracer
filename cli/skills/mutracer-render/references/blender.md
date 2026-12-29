@@ -79,9 +79,11 @@ editable even when another channel needs baking.
 
 1. **Tier 1** uses values, maps and vertex colors. Unmodified packed PNG
    and JPEG textures in sRGB or Non-Color keep their original bytes.
-   Constant shader mixtures use weighted parameters. A two-color mix driven
-   by Random Per Island keeps one color per connected component, but the
-   random colors can differ from Cycles.
+   Mixing Principled BSDF with white Transparent BSDF changes opacity
+   while preserving refraction and transmission. Other constant shader
+   mixtures use weighted parameters. A two-color mix driven by Random Per
+   Island keeps one color per connected component, but the random colors
+   can differ from Cycles.
 2. **Tier 2** adds an editable `.mtlx` graph without baking. Supported inputs
    include split ORM channels, rotated UVs, color adjustments, texture mixes
    and two to four linear or constant RGB ramp stops. Graph textures must
@@ -95,7 +97,8 @@ editable even when another channel needs baking.
 Use `--mtlx-mode off` to skip graph export. Force Cycles for selected materials
 with `--force-bake-materials "Paint,Trim"` or for all node materials with
 `--bake-mode always`. For a quick framing check on a large scene, use
-`--bake-mode never`. Missing details and preview colors can change the image.
+`--bake-mode never`. This skips bump detail and estimates linked transparency
+masks. Even with baking, a single mask applies to both camera and shadow rays.
 
 ## Preview with baked materials
 
@@ -145,8 +148,10 @@ It requires baking, so remove `--bake-mode never` after checking framing.
 ## Limits
 
 World lighting, bounded volumes and display settings use the first frame.
-Procedural density in a volume-only object is sampled as a vertical fog
-profile. Local clearings and volume emission are lost.
+Procedural fog uses vertical density profiles. An upright box can preserve
+one clearing as a rectangular opening if the scene has enough room within
+the eight-volume limit. Other shapes and crowded scenes use one profile
+per object. Fine variations and volume emission are lost.
 
 At least one renderable surface mesh is required. Fractional fps is rounded.
 Perspective shift, compositing, shutter integration, hair curves, VDB smoke
