@@ -123,16 +123,22 @@ Use `--bake-mode auto --bake-preview` with the default `--mtlx-mode auto`.
 MuTracer can evaluate more inputs at render time, including inputs inside
 node groups, layered Bump from procedural heights, Brick, 3D Voronoi F1
 and edge distance at zero Detail, distorted 3D fBM and RGB ramps with up
-to eight stops. Meshes without UVs can also use
-Random Per Island and a scalar or vector attribute. Vector attributes
-need both UV sets free of textures and bakes.
+to eight stops. Meshes without UVs can also use Random Per Island and
+a scalar or vector attribute. Vector attributes need both UV sets free
+of textures and bakes.
 
 Check `PREVIEW_MATERIAL` warnings against Cycles. Noise, brick colors,
 cell boundaries, island colors and bump slopes can differ. Fine detail
-can shift or alias, especially on glossy surfaces. Large graphs can add
-minutes to the first frame of each render and slow later frames.
-Omit `--bake-preview` for stricter matching, or force baking
-on individual materials. Preview cannot be combined with `--bake-mode never`.
+can shift or alias, especially on glossy surfaces. Omit `--bake-preview`
+for stricter matching, or force baking on individual materials.
+Preview cannot be combined with `--bake-mode never`.
+
+Large graphs can add minutes to the first frame of each render and slow
+later frames. On Metal, a long render can also fail with a GPU hang.
+A smaller output size can speed up later frames, but the initial delay
+and GPU errors can persist. If retries fail, re-export with
+`--force-bake-materials` for complex surfaces or omit `--bake-preview`
+and allow more space for baked maps.
 
 For channels that still need baking, fewer maps can leave room for higher
 resolutions. Check `bakeBytes` before assuming memory use has dropped.
