@@ -56,10 +56,11 @@ to Blender, baked inputs or the frame range.
   `--bake-mode never` uses available direct inputs and can lose detail.
   Both `--mtlx-mode auto` and `off` leave MaterialX export disabled.
 - Raise `--bake-res` above its default of 1024 for close-ups. Doubling the
-  edge quadruples the pixels per map. Baking runs per mesh and sampled frame. Use `--keep-uv`
-  only for non-overlapping UVs. Otherwise the exporter unwraps a copy.
-  Float normal and emission maps cost 16 bytes per pixel. UDIMs can require
-  memory for 100 tiles at the largest tile resolution.
+  edge quadruples the pixels per map. Baking runs per mesh and sampled frame.
+  Use `--keep-uv` only for non-overlapping UVs. Otherwise the exporter unwraps
+  a copy.
+  Baked normal, emission and displacement maps cost 16 bytes per pixel.
+  UDIMs can require memory for 100 tiles at the largest tile resolution.
 - `--world-size` sets panorama width (default 2048). Use a larger width for small bright
   sources. Separate camera and lighting backgrounds can double memory.
 - Fixed-topology deformation costs 12 bytes per exported vertex per changed

@@ -348,13 +348,10 @@ class Export:
             target = {"key": obj.name_full}
             if any(item["tier"] == 3 for item in items):
                 copy = bpy.data.meshes.new_from_object(obj, preserve_all_data_layers=True, depsgraph=graph)
-                copy.materials.clear()
-                for mat in mats:
-                    duplicate = mat.original.copy() if mat else None
-                    if surfaces.output(duplicate):
-                        duplicate.node_tree.nodes.active = None
-                    copy.materials.append(duplicate)
-                self.pending.append((copy, obj.matrix_world.copy(), items, target))
+                # Clearing mesh.materials resets every polygon's material_index to zero.
+                for index, mat in enumerate(mats):
+                    copy.materials[index] = mat.original.copy() if mat else bpy.data.materials.new("Empty slot")
+                self.pending.append((copy, obj.original, obj.matrix_world.copy(), items, target))
             else:
                 self.commit_mesh(mesh, items, target)
             return target
@@ -388,6 +385,8 @@ class Export:
     def run(self):
         start = time.monotonic()
         scene = self.scene
+        if bpy.context.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
         if not scene.camera:
             raise ValueError("Assign a render camera before exporting.")
         r = scene.render

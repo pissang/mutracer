@@ -234,3 +234,122 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.equal(await pixel(data.world.environment),0);
     assert.ok(Math.abs(await pixel(data.world.background)-.5)<.001);
   });
+
+test('packed sRGB and data images retain their source bytes and encoding without external files',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+from pathlib import Path
+for filename,space,socket,fmt in [("color.png","sRGB","Base Color","PNG"),
+                                 ("data.jpg","Non-Color","Roughness","JPEG")]:
+    img=bpy.data.images.new(filename,16,16,alpha=False)
+    img.pixels[:]=[.5,.25,.75,1]*256
+    path=Path(filename).resolve()
+    img.filepath_raw=str(path)
+    img.file_format=fmt
+    img.save()
+    image=bpy.data.images.load(str(path))
+    image.colorspace_settings.name=space
+    image.pack()
+    path.rename("original-"+filename)
+    tex=t.nodes.new("ShaderNodeTexImage")
+    tex.image=image
+    t.links.new(tex.outputs["Color"],n.inputs[socket])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.ok(!report.warnings.some(w=>w.code==='MISSING_IMAGE_FILE'));
+    const {maps} = data.materials[0];
+    for (const [slot,filename,encoding] of [['map','color.png','srgb'],['roughnessMap','data.jpg','linear']]) {
+      const spec = maps[slot];
+      assert.equal(spec.colorSpace,encoding);
+      assert.equal(spec.flipY,true);
+      assert.deepEqual(await readFile(join(cwd,'exported',spec.file)),await readFile(join(cwd,'original-'+filename)));
+    }
+  });
+
+test('AO baking ignores the saved edit selection and retains occlusion by nearby objects',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.scale.x=1
+ao=t.nodes.new("ShaderNodeAmbientOcclusion")
+ao.inputs["Distance"].default_value=.2
+t.links.new(ao.outputs["AO"],n.inputs["Emission Color"])
+n.inputs["Emission Strength"].default_value=1
+bpy.ops.mesh.primitive_cube_add(size=.4, location=(-.25,0,.21))
+p.select_set(True)
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data} = await exportScene(cwd,'--keep-uv');
+    const panel = data.materials.find(mat=>mat.name==='Panel');
+    const bytes = await readFile(join(cwd,'exported',panel.maps.emissiveMap.file));
+    const sample = x => bytes.readFloatLE((32*64+x)*16);
+    assert.ok(sample(16)<.15, 'covered side should be dark');
+    assert.ok(sample(48)>.95, 'exposed side should be bright');
+  });
+
+test('mixed direct and baked slots retain face assignments and independent image targets',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.data.clear_geometry()
+p.data.from_pydata([(x,y,0) for x in range(4) for y in range(2)],[],
+                   [(i,i+2,i+3,i+1) for i in (0,2,4)])
+for i in (1,2):
+    mat=m.copy()
+    graph=mat.node_tree
+    value=graph.nodes.new("ShaderNodeValue")
+    value.outputs[0].default_value=i*2
+    graph.links.new(value.outputs[0],graph.nodes["Principled BSDF"].inputs["Emission Strength"])
+    p.data.materials.append(mat)
+    p.data.polygons[i].material_index=i
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data} = await exportScene(cwd);
+    const mesh = data.meshes[0];
+    const mats = mesh.materials.map(id=>data.materials[id]);
+    assert.deepEqual(mats.map(m=>m.tier),[1,3,3]);
+    const geo = data.geometries[mesh.geometry];
+    const bytes = await readFile(join(cwd,'exported',geo.file));
+    const {indices,materialIndex} = geo.attributes;
+    const slots = Array.from({length:indices.length}, (_,i) =>
+      bytes.readInt32LE(materialIndex.offset+4*bytes.readUInt32LE(indices.offset+4*i)));
+    assert.deepEqual(slots,[0,1,2].flatMap(index=>Array(6).fill(index)));
+    for (const index of [1,2]) {
+      const pixels = await readFile(join(cwd,'exported',mats[index].maps.emissiveMap.file));
+      let peak = 0;
+      for (let offset=0;offset<pixels.length;offset+=16) peak = Math.max(peak,pixels.readFloatLE(offset));
+      assert.ok(Math.abs(peak-index*2)<.001);
+    }
+  });
+
+test('baked displacement retains signed heights and values above one', {skip:!blender}, async t => {
+  const cwd = await project(t);
+  await generate(cwd,`
+uv=t.nodes.new("ShaderNodeTexCoord")
+sep=t.nodes.new("ShaderNodeSeparateXYZ")
+height=t.nodes.new("ShaderNodeMath")
+height.operation="MULTIPLY_ADD"
+height.inputs[1].default_value=2
+height.inputs[2].default_value=-.25
+disp=t.nodes.new("ShaderNodeDisplacement")
+t.links.new(uv.outputs["UV"],sep.inputs[0])
+t.links.new(sep.outputs["X"],height.inputs[0])
+t.links.new(height.outputs[0],disp.inputs["Height"])
+t.links.new(disp.outputs[0],t.get_output_node("CYCLES").inputs["Displacement"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+  const {data} = await exportScene(cwd,'--keep-uv');
+  const map = data.materials[0].maps.displacementMap;
+  assert.equal(map.colorSpace,'linear');
+  const pixels = await readFile(join(cwd,'exported',map.file));
+  assert.equal(pixels.length,64*64*16);
+  for (const x of [2,32,60]) {
+    const sample = pixels.readFloatLE((32*64+x)*16);
+    assert.ok(Math.abs(sample-((x+.5)/32-.25))<.001, `height at ${x} was ${sample}`);
+  }
+});

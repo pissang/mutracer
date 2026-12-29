@@ -55,8 +55,10 @@ def pixels(image, export):
     w, h = image.size
     data = np.empty(w * h * 4, np.float32)
     image.pixels.foreach_get(data)
+    # Byte-backed images expose encoded samples even through the float pixels API.
+    srgb = not image.is_float and image.colorspace_settings.name == "sRGB"
     return dict(file=export.asset("tex", data.tobytes(), ".f32rgba"), width=w, height=h,
-                colorSpace="linear")
+                colorSpace="srgb" if srgb else "linear")
 
 
 def image_map(node, export):
@@ -89,11 +91,16 @@ def image_map(node, export):
     elif img.source in ("MOVIE", "SEQUENCE"):
         export.warn("IMAGE_SEQUENCE", img.name, "Image sequence sampled by Cycles at each exported frame.")
         return
-    elif not img.packed_file and not img.is_dirty and path.is_file() and path.suffix.lower() in (
-            ".jpg", ".jpeg", ".png") and img.colorspace_settings.name in ("sRGB", "Non-Color"):
-        return dict(file=relative(path), **settings)
-    elif img.size[0]:
-        return pixels(img, export)
+    else:
+        suffix = path.suffix.lower()
+        if (not img.is_dirty and suffix in (".jpg", ".jpeg", ".png")
+                and img.colorspace_settings.name in ("sRGB", "Non-Color")):
+            if img.packed_file:
+                return dict(file=export.asset("tex", img.packed_file.data, suffix), **settings)
+            if path.is_file():
+                return dict(file=relative(path), **settings)
+        if img.size[0]:
+            return pixels(img, export)
     export.warn("MISSING_IMAGE_FILE", img.name, f"Cannot load {path}.", "Relink the original image.")
 
 

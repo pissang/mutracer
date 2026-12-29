@@ -8,6 +8,8 @@ import numpy as np
 import geometry
 from surfaces import FIELDS, output, pixels, source
 
+FLOAT_MAPS = {"normalMap", "emissiveMap", "displacementMap"}
+
 # A closure mixture cannot generally be represented by one PBR lobe. Bake
 # independently weighted parameters, retaining the original closure for normals.
 DEFAULTS = {"Base Color": .8, "Roughness": .5, "Metallic": 0, "Alpha": 1,
@@ -125,7 +127,7 @@ def bake_channels(mat, item, export):
 
 
 def save_image(img, slot, export):
-    if slot in ("normalMap", "emissiveMap"):
+    if slot in FLOAT_MAPS:
         return pixels(img, export)
     color = slot == "map"
     with tempfile.TemporaryDirectory() as temp:
@@ -147,10 +149,10 @@ def bake_material(mat, item, uv, export):
     original = surface.links[0].from_socket
     size = export.args.bake_res
     export.scene.cycles.samples = 16 if any(n.type in ("AMBIENT_OCCLUSION", "BEVEL") for n in tree.nodes) else 1
-    image_node = tree.nodes.new("ShaderNodeTexImage")
-    tree.nodes.active = image_node
+    image_node = tree.nodes.active
+    placeholder = image_node.image
     for name, slot in list(bake_channels(mat, item, export)):
-        img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in ("normalMap", "emissiveMap"),
+        img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in FLOAT_MAPS,
                                   is_data=slot != "map", alpha=False)
         image_node.image = img
         try:
@@ -177,6 +179,7 @@ def bake_material(mat, item, uv, export):
                 item["openPbr"]["normalScale"] = [1, 1]
         finally:
             tree.links.new(original, surface)
+            image_node.image = placeholder
             bpy.data.images.remove(img)
     export.warn("BAKED_COMPLEX_MATERIAL", item["name"], "Baked on this mesh. View-dependent effects are fixed.",
                 "Check details and seams. Increase --bake-res if needed.")
@@ -214,16 +217,33 @@ def unwrap(obj, keep, export, key):
     return layer.name
 
 
+def prepare_targets(mesh, placeholder):
+    # Cycles checks the active image on every material, including idle slots.
+    for mat in mesh.materials:
+        if not mat.use_nodes:
+            mat.use_nodes = True
+        nodes = mat.node_tree.nodes
+        image = nodes.new("ShaderNodeTexImage")
+        image.image = placeholder
+        nodes.active = image
+
+
 def finish(export, task):
-    mesh, matrix, items, target = task
+    mesh, original, matrix, items, target = task
     obj = bpy.data.objects.new("Bake", mesh)
     obj.matrix_world = matrix
     export.scene.collection.objects.link(obj)
     layer = bpy.context.view_layer
-    layer.update()
-    layer.objects.active = obj
-    obj.select_set(True)
+    hidden = original.hide_render
+    placeholder = bpy.data.images.new("Unused bake target", 1, 1)
     try:
+        # Keep other occluders for AO, but never trace against the coincident source.
+        original.hide_render = True
+        layer.update()
+        bpy.ops.object.select_all(action="DESELECT")
+        layer.objects.active = obj
+        obj.select_set(True)
+        prepare_targets(mesh, placeholder)
         with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj],
                                        selected_editable_objects=[obj]):
             uv = unwrap(obj, export.args.keep_uv, export, target["key"])
@@ -235,6 +255,8 @@ def finish(export, task):
                         spec["uvChannel"] = 1
             export.commit_mesh(mesh, items, target, uv)
     finally:
+        original.hide_render = hidden
+        bpy.data.images.remove(placeholder)
         materials = list(mesh.materials)
         bpy.data.objects.remove(obj, do_unlink=True)
         bpy.data.meshes.remove(mesh)
