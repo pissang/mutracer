@@ -6,7 +6,7 @@
 
 **A physically based path tracer for browsers and native applications.**
 
-The same API and consistent output on WebGPU, Metal, Vulkan and DirectX 12<br />
+WebGPU · Metal · Vulkan · DirectX 12<br />
 OpenPBR 1.1 materials · MaterialX node graphs · OIDN denoising
 
 [![npm version](https://img.shields.io/npm/v/@meimu/mutracer)](https://www.npmjs.com/package/@meimu/mutracer)
@@ -31,8 +31,8 @@ OpenPBR 1.1 materials · MaterialX node graphs · OIDN denoising
 npm install @meimu/mutracer three
 ```
 
-Keep building your scene with Three.js; `THREESync` converts it once and follows
-transform, material and light edits on every frame.
+For a lit Three.js scene, pass its camera and optional controls to `THREESync`.
+It tracks changes to the scene as you edit it.
 
 ```ts
 import { Engine, RenderLoop } from '@meimu/mutracer';
@@ -40,69 +40,51 @@ import { THREESync } from '@meimu/mutracer/three';
 
 const engine = new Engine({ canvas });
 const sync = new THREESync(engine, { scene, camera, controls });
-const loop = new RenderLoop(engine, { sync });
+const loop = new RenderLoop(engine, { sync, final: { denoiser: { type: 'oidn' } } });
 loop.start();
-
-loop.final.setDenoiser({ type: 'oidn' }); // denoise the converged frame (WebGPU)
 ```
 
-The [getting started guide](./docs/getting-started.md) covers the scene model, render loop,
-lights and export; the [Three.js guide](./docs/threejs.md) covers loading glTF.
+See [Getting started](./docs/getting-started.md) for cameras, lighting and stills,
+[Three.js](./docs/threejs.md) for glTF import and [Animation](./docs/animation.md)
+for MP4 and PNG sequences.
 
-For animation, [export from a Web editor](./docs/animation.md#web-editor),
-[render Three.js objects in Node](./docs/animation.md#node) or
-[run a shot from the command line](./docs/animation.md#command-line).
-The Web video helpers require a local build.
-
-On a local GPU, [render the Crema lever espresso machine](./cli/README.md#first-render)
-as a PNG or a two-second MP4. Use `mutracer-node init my-scene` for a
-[minimal Three.js scene and shared material library](./cli/README.md#create-an-editable-project).
+To [render a local model](./cli/README.md#render-a-glb-in-node) with Node 22+ and a GPU, run
+`npx @meimu/mutracer-node still model.glb -o image.png`.
+For an [editable Three.js project](./cli/README.md#create-an-editable-project),
+run `npx @meimu/mutracer-node init my-scene`. For a coding agent, see
+[the MuTracer render skill](./cli/README.md#agent-skill).
 
 ## Platforms
-
-MuTracer has one renderer implementation, used in the browser and in native
-applications.
-
-- **Same API.** The native Rust and C API follows the browser library's object
-  model (`Engine`, `Render`, `Display`, `RenderLoop`) with the same render option
-  defaults. The native viewer runs the web viewer's interface, and
-  `mutracer-node` renders Three.js scene modules written for the browser.
-- **Consistent output.** Both run the same renderer and shaders, so materials,
-  sampling, denoising and tone mapping match. Native renders are validated
-  against browser reference images.
 
 | Runtime | Platforms | Get it |
 | --- | --- | --- |
 | Browser library | WebGPU | `npm install @meimu/mutracer` |
-| [Node SDK and CLI](./docs/animation.md#node) | Node 22+ on macOS 14+ arm64, Linux x64 (glibc) or Windows x64 | [Install the Node package](./docs/animation.md#node) |
+| [Node SDK and CLI](./cli/README.md) | Node 22+ on macOS 14+ arm64, Linux x64 (glibc, Vulkan) or Windows x64 | `npm install @meimu/mutracer-node` |
 | [Native viewer](./native/webview-viewer/README.md) | macOS arm64 (Metal), Linux x64 (Vulkan), Windows x64 (DirectX 12) | [Native releases](https://github.com/pissang/mutracer/releases) |
 | [Video CLI](./native/cli/README.md) | macOS, Linux, Windows, [GPU container](./native/cli/README.md#run-in-a-linux-gpu-container) | Native releases, `ghcr.io/pissang/mutracer-cli` |
 | [Native SDK](./native/README.md) (Rust, C) | Metal, Vulkan, DirectX 12 | Native releases |
 
-The native SDK is experimental and implements a subset of the browser API. See
-[platform status](./native/README.md#platforms).
+The experimental native SDK exposes `Engine`, `Render` and `Display` in Rust and C. See [API differences](./native/docs/engine.md#differences-from-the-browser-library)
+and [platform support](./native/README.md#platforms).
 
 ## Highlights
 
-- **Light transport.** Progressive unidirectional path tracing with next-event estimation and MIS over rect, disk, cylinder, sphere, IES spot, directional and HDR environment lights. Continuous-wavelength dispersion. [Caustics](./docs/caustics.md) on WebGPU.
+- **Light transport.** Progressive unidirectional path tracing with next-event estimation and MIS over rect, disk, cylinder, sphere, IES spot, directional and HDR environment lights. Continuous-wavelength dispersion. [Caustics](./docs/caustics.md) on WebGPU and native GPUs.
 - **Materials.** The [OpenPBR 1.1](./docs/materials.md) surface: F82 metals, anisotropic specular and coat, fuzz, thin film, dispersive transmission with volume scattering, subsurface scattering and displacement. Drive any input from [material graphs](./docs/material-graphs.md) or [MaterialX documents](./docs/materialx.md).
 - **Large scenes.** Two-level BVH with binned-SAH BLASes built in parallel Workers (JavaScript or TinyBVH WebAssembly). Moving instances only refits the TLAS; new meshes upload only their geometry. See [performance](#performance).
 - **Clean images.** Owen-scrambled Sobol or blue-noise ZSobol samples, variance-driven adaptive sampling, and albedo- and normal-guided [denoising](./docs/denoising.md) with Intel OIDN or JNLM.
-- **Temporal denoising.** [Stabilize WebGPU animation](./docs/temporal-denoising.md) with offline history.
 - **Output.** Deterministic `converge()`, AgX, ACES and other tone mappers, bloom, thin-lens depth of field, shadow catchers, transparent backgrounds, AOVs, HDR output and PNG export.
 - **Integration.** Incremental [Three.js sync](./docs/threejs.md), your own `GPUDevice`, OffscreenCanvas workers and display [post-processing passes](./docs/post-processing.md). The [native SDK](./native/README.md) brings the renderer to Rust and C apps.
 
 ## New in 0.5
 
-- **Native viewer and video CLI** for macOS arm64, Linux x64 and Windows x64. See [platforms](#platforms).
-- **Temporal denoising**: [`TemporalDenoiser`](./docs/temporal-denoising.md) from
-  `@meimu/mutracer/temporal` stabilizes offline WebGPU animations and supports
-  OIDN 3 Temporal reconstruction and custom past-only GPU filters.
-- **Scene volumes**: bounded [fog and smoke](./docs/api.md#scenevolume) on WebGPU, converted from Three.js volume meshes.
-- `agxContrast`, fixed-frame render regions, `directLightCandidates: 'auto'` and
-  [`createOIDNFilter()`](./docs/denoising.md) for your own GPU buffers.
+- **Animation.** [Export MP4 or PNG frames](./docs/animation.md) from Three.js. Use [temporal denoising](./docs/temporal-denoising.md) to reduce flicker and [vector motion blur](./docs/temporal-denoising.md#vector-motion-blur) for camera and object motion.
+- **Viewer.** Explore scenes in [Fly or Walk mode](./docs/viewer.md#camera-navigation), try [interactive sketches](./docs/sketches.md) or [export an animation](./viewer/README.md#animation).
+- **Rendering.** Add [fog and smoke](./docs/api.md#scenevolume), enable [automatic exposure](./docs/api.md#automatic-exposure) or [render a region](./docs/progressive-rendering.md#render-a-region) of a larger image.
+- **Native tools.** Render on a local GPU with the [desktop viewer](./native/webview-viewer/README.md), [Node SDK](./docs/animation.md#node) or [video CLI](./native/cli/README.md).
 
-See the [changelog](./CHANGELOG.md) for the full list.
+The browser library now requires WebGPU. See the [changelog](./CHANGELOG.md)
+for changes that affect upgrades from 0.4.
 
 ## Gallery
 
@@ -215,7 +197,9 @@ default settings (6 bounces), BVH builds on CPU threads excluding worker startup
 | `@meimu/mutracer/three` | `THREESync` and Three.js scene conversion; needs `three` (and `@types/three` for TypeScript) |
 | `@meimu/mutracer/materialx` | `parseMaterialX` |
 | `@meimu/mutracer/oidn` | OIDN weight helpers and `createOIDNFilter` |
-| `@meimu/mutracer/temporal` | `TemporalDenoiser` (WebGPU) |
+| `@meimu/mutracer/temporal` | `TemporalDenoiser` for previews and offline animation |
+| `@meimu/mutracer/video` | `renderVideo` for H.264 MP4 with Three.js, WebCodecs and `mp4box` |
+| `@meimu/mutracer/video/frames` | `renderFrames` for PNG sequences with Three.js |
 
 The package is ESM with TypeScript declarations. A UMD build with a `MuTracer`
 global is at `dist/mutracer.umd.js`; deploy its `dist/assets/` alongside it. See
@@ -236,15 +220,16 @@ The first frame compiles large shaders, which can take several seconds.
 | [MaterialX](./docs/materialx.md) | Parsing `.mtlx` documents |
 | [Three.js](./docs/threejs.md) | `THREESync`, supported materials and lights, `userData` keys |
 | [Progressive rendering](./docs/progressive-rendering.md) | Independent renders, sample batching, fallbacks |
-| [Caustics](./docs/caustics.md) | Light tracing and photon mapping (WebGPU) |
+| [Caustics](./docs/caustics.md) | Light tracing and photon mapping on WebGPU and native GPUs |
 | [Denoising](./docs/denoising.md) | JNLM and OIDN denoisers, OIDN weights hosting |
-| [Temporal denoising](./docs/temporal-denoising.md) | Offline animation denoising (WebGPU) |
+| [Animation](./docs/animation.md) | Three.js video export, presets, timing and cuts |
+| [Temporal denoising](./docs/temporal-denoising.md) | OIDN 3 Temporal, custom filters, offline quality and memory costs |
 | [Post-processing](./docs/post-processing.md) | Display passes, GPU output textures, upscaling |
 | [Sampling](./docs/sampling.md) | Patterns, dimensions and progressive budgets |
 | [BVH](./docs/bvh.md) | BVH builders, TinyBVH layouts, worker preparation |
 | [Performance](./docs/performance.md) | Tuning checklist |
 | [Viewer](./docs/viewer.md) | Using the online viewer, MaterialX import, shareable links |
-| [Node projects](./cli/README.md#create-an-editable-project) | Offline guides for materials, lighting, camera moves, simulation and Sculta |
+| [Node projects](./cli/README.md#create-an-editable-project) | [Offline guides](./cli/README.md#offline-guides) for materials, lighting, camera moves, simulation and Sculta |
 | [Sketches](./docs/sketches.md) | Scene modules for the viewers and `mutracer-node` |
 | [`llms.txt`](./llms.txt) | Compact usage guide for coding agents |
 

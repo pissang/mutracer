@@ -1,4 +1,4 @@
 interface:
   display_name: "MuTracer Render"
-  short_description: "Render Three.js, GLB and Rapier shots to PNG or MP4"
-  default_prompt: "Use $mutracer-render to render a product still and a four-second turntable animation from my model."
+  short_description: "Render a subject, model or Three.js scene with MuTracer"
+  default_prompt: "Use $mutracer-render to render a studio still of a brushed metal desk lamp."

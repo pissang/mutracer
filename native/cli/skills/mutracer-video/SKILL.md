@@ -1,13 +1,13 @@
 ---
 name: mutracer-video
-description: Author, review and render local MuTracer animations from Three.js scenes, shot modules or JSON. Use for editable animations, platform export, turntables and material studies.
+description: Use for MuTracer video export in a browser or Node app, native JSON shots, and animation timing, cuts or encoding issues. For local renders from a subject or model, start with mutracer-render when available.
 ---
 
 ## Choose the input
 
-- For an existing Web editor, use the local Web package's `/video` entry.
-  Pause playback, save the pose and restore the editor in `finally`.
-  Use `/video/frames` for an existing encoder.
+- For a WebGPU editor, use `renderVideo` from `@meimu/mutracer/video` with
+  `mp4box` and WebCodecs H.264. For PNGs, import `renderFrames` from
+  `@meimu/mutracer/video/frames`. Pause playback and restore the pose in `finally`.
 - For live Three.js objects in Node 22+, call `validateVideo` and
   `renderVideo` from `@meimu/mutracer-node`. For a still, call `renderImage`.
   Check `npm ls @meimu/mutracer-node three` in the project. Install a published
@@ -29,7 +29,10 @@ description: Author, review and render local MuTracer animations from Three.js s
 Use procedural geometry or the user's local assets. Name the objects, set
 the requested size, frame rate and duration, and assign absolute poses at
 time `t`. Use `mixer.setTime(t)` for glTF. Mark hard cuts in
-`output.temporal.cuts` with zero-based indices.
+`output.temporal.cuts` with zero-based indices. For vector motion blur in
+a shot module or JSON, set `output.temporal.motionBlur` to `{"shutterAngle":120}`
+and render with `--preset balanced`, `high` or `final`. Review the result at
+that preset because `draft` skips blur.
 
 1. Run `npx --no-install mutracer-node validate shot.mjs --preset draft`. Check the frame
    count, sample cost, model and warnings. Fix invalid inputs at the reported

@@ -1,7 +1,12 @@
 # MuTracer for Node
 
-- With Node 22+ and a GPU, [render the Crema lever espresso machine](README.md#first-render) with `npx @meimu/mutracer-node demo -o demo.png` or `npx @meimu/mutracer-node demo --preset draft -o demo.mp4`.
-- Use `doctor --json` for [diagnostics](README.md#check-the-environment) and `init my-scene` for a [minimal scene and shared material library](README.md#create-an-editable-project).
-- Read [`guide materials`](skills/mutracer-render/references/materials.md), [`guide lighting`](skills/mutracer-render/references/lighting.md) or [`guide motion`](skills/mutracer-render/references/motion.md) offline while editing `scene.mjs`.
-- Use [`guide simulation`](skills/mutracer-render/references/simulation.md) for physics and [`guide skill`](skills/mutracer-render/SKILL.md) for [Sculta](README.md#model-with-sculta-and-render-in-node) and [GLB rendering](README.md#render-a-glb-in-node).
-- For an existing Three.js scene, call `renderImage` for a still or `validateVideo` and `renderVideo` for animation. For an editable timeline, use a [shot module](README.md#shot-modules).
+Use Node 22+ and a local GPU. Linux MP4 export needs ffmpeg. Run commands below with `npx @meimu/mutracer-node` or the installed `mutracer-node` binary.
+
+- [MuTracer render skill](skills/mutracer-render/SKILL.md) — Run `guide skill` to choose a workflow from a description, model or existing scene. [Enable discovery in Codex](README.md#agent-skill).
+- [Check setup](README.md#check-the-environment) — `doctor --json` tests rendering and encoding. `demo -o demo.png` renders a bundled scene.
+- [GLB or glTF](README.md#render-a-glb-in-node) — `still model.glb -o image.png` or `render model.glb --preset draft -o orbit.mp4` uses studio lights and automatic framing.
+- [Editable project](README.md#create-an-editable-project) — Run `init my-scene`, then `cd my-scene` and `npm install`. Edit `scene.mjs`, then run `npm run still` or `npm run draft`.
+- [Shot module](README.md#shot-modules) — Run `validate scene.mjs --preset draft` before `render scene.mjs --preset draft -o draft.mp4`. Use only trusted modules. Set absolute poses in `frame({t})`.
+- [Existing Three.js objects](README.md#node-sdk) — Import `renderImage`, `validateVideo` and `renderVideo` from `@meimu/mutracer-node`. Use Three.js 0.185.x.
+- [Region capture](README.md#capture-a-region) — Save part of the first animation frame with `capture scene.mjs --frames 0 --region 0,0,128,128 -o detail`. Choose a new or empty directory.
+- [Offline guides](README.md#offline-guides) — Read one topic with `guide materials`, `guide lighting`, `guide motion` or `guide simulation`.

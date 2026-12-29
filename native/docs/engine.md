@@ -25,6 +25,18 @@ function in the header and the Rust source.
 
 The [quick start](../README.md#quick-start) shows the complete sequence.
 
+### Render a region
+
+Use a fixed frame size, render-resolution AOVs and disabled caustics.
+In Rust, assign `Some(RenderRegion { x, y, width, height })`
+to [`settings.region`](../host/src/api/render.rs). In C, call
+[`mt_render_set_region`](../include/mutracer-engine.h). Measure the rectangle
+in pixels from the top left of the full frame.
+
+Display and readback use only the rectangle. The camera and sample sequence
+stay the same as for the full frame. OIDN and temporal stabilization can
+produce different results because they have less context around the region.
+
 ## Reuse settings
 
 In Rust, start with `RenderSettings::fixed(width, height)` for fixed-size output.

@@ -1,12 +1,17 @@
 # Using the viewer
 
-Open **Examples → MuTracer collection** for models curated for this viewer, or
-**Examples → glTF Research Scenes** for the independently maintained
-[glTF Research Scenes](https://github.com/ErfanMo77/gltf-research-scenes) collection.
+Drop a GLB or a glTF folder into the [web viewer](https://mutracer.meimu-studio.com/viewer/)
+or open a scene from **Examples**. For the desktop app, see
+[MuTracer Viewer](../native/webview-viewer/README.md).
+
+## Examples
+
+The **MuTracer collection** includes models and [sketches](sketches.md) with
+custom controls, camera views and animations. Choose **glTF Research Scenes**
+to browse the [research collection](https://github.com/ErfanMo77/gltf-research-scenes).
 Research scenes download on demand from GitHub. Their cards show approximate
 download sizes and link to the author credit, glTF conversion and license.
-Large scenes need more memory.
-glTF Research Scenes load with **Ground shadow** off; you can enable it in Lighting.
+Research scenes open with **Ground shadow** off. Enable it in **Lighting**.
 
 On desktop, choose **Pin to right panel** in Examples to keep the collection
 open while loading models. **Unpin examples** returns it to the popover.
@@ -66,46 +71,37 @@ Clear the site's browser storage to remove the cache.
 
 ## Viewport
 
-On WebGPU, moving the camera, editing the scene or playing animation starts an
-interactive preview automatically. With Final output selected and Denoise enabled,
-OIDN 3 Temporal reconstructs the preview. Increase **Render → Viewport → Preview frame budget**
-for more detail or lower it for faster feedback. The range is 16–500 ms and the
-default is 100 ms (10 FPS). **Preview bounces** sets the interactive path depth
-(default 4).
+With **Final** output and **Denoise** enabled, OIDN 3 Temporal reconstructs
+the preview as you move the camera, edit the scene or play an animation.
+Turning off **Denoise** shows raw previews.
 
-The viewer balances tracing and reconstruction resolutions as the workload
-changes. For example, when reconstruction takes most of the frame, the viewer
-can trace more pixels and reconstruct a smaller image. Smaller images are
-upscaled to the viewport and can lose fine detail. Brief slowdowns usually leave
-a settled preview unchanged. Frames can exceed the budget while the viewer
-adjusts or when lowering resolution saves too little time.
+Under **Render → Viewport**, choose how the viewer responds to motion.
 
-On WebGPU and Native, OIDN 3 keeps preview history when you edit lights or
-materials, show or hide objects, zoom or take over a scene camera with orbit
-controls. Sudden changes can leave brief outlines or take several frames to
-reach the new brightness. Loading another model, switching cameras or changing
-the tracing or output resolution starts fresh.
+| Control | Default | Effect |
+| --- | --- | --- |
+| Preview frame budget | 100 ms | Raise it for detail or lower it for faster feedback. The viewer adjusts resolution toward this target (16–500 ms). |
+| Preview bounces | 4 | Raise it to see more indirect light during interaction. |
+| Final handoff samples | 4 | After motion stops, keep the preview visible until the final render reaches this sample count or the sample limit, whichever is lower. Live denoising also waits for a filtered image. |
+| Keep temporal preview | Off | Stay at preview quality after motion stops. Each new frame adds one sample per pixel until **Max samples**. This replaces the handoff to the final render. |
 
-On WebGPU, OIDN 3 downloads about 1.8 MB of weights on first use. The regular
-preview takes over while weights load or if OIDN 3 cannot run, for example
-when GPU memory is insufficient. Final renders and image exports use their
-own resolution and denoiser settings.
+New renders in **Export** use their own quality settings.
+Reduced resolution can hide fine detail. Sudden changes in lighting,
+materials or visibility can leave brief trails. Loading another model,
+switching cameras or changing the tracing or output resolution clears history.
 
-After motion stops, WebGPU holds the last temporal image while the final render
-accumulates. Set **Render → Viewport → Final handoff samples** to choose how
-many samples per pixel the final image needs before taking over. The default is
-4, or the configured sample limit if lower. With live denoising enabled, the
-viewer also waits for a denoised image at or above that sample count. Camera
-inertia and the in-flight preview frame finish before final accumulation starts.
-Scene edits need 150 ms without changes. Opaque SDR views briefly fade into the
-final image when reduced motion is off. Previews include ground shadows when enabled.
+- The web viewer downloads about 1.8 MB of OIDN 3 weights on first use. It uses the regular preview while loading or if reconstruction fails.
+- The desktop viewer bundles the weights. Its OIDN 3 preview requires depth of field to be off. Active DLSS Ray Reconstruction takes precedence.
 
-The Native Viewer uses bundled OIDN 3 Temporal weights for full-frame
-views. It adjusts tracing and reconstruction resolutions to the same frame
-budget using the time between displayed previews. Reconstruction ranges from
-1× to 3× and can fall below viewport resolution. The same preview bounces and
-handoff controls apply. Active DLSS Ray Reconstruction takes precedence when
-denoising is enabled. Disabling Denoise uses raw previews on both backends.
+## Export
+
+Use **Export → Still** for a PNG or scene-linear OpenEXR. For animation,
+choose **Turntable** to orbit the current pose or **Scene clip** to play a
+selected glTF clip. Choose MP4 or WebM for video, PNG ZIP for transparent
+frames or EXR ZIP for HDR. See [export settings and limits](../viewer/README.md#export).
+
+To render a sketch timeline, run its trusted `.mjs` file as a
+[Node shot module](../cli/README.md#shot-modules). The viewer's **Scene clip**
+option is unavailable for sketches.
 
 ## MaterialX
 
@@ -190,16 +186,20 @@ Parameter names match the viewer settings and are case-sensitive:
 
 | Group | Parameters |
 | --- | --- |
-| Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution` |
+| Lighting | `lighting`, `studioPreset`, `studioIntensity`, `studioRotation`, `studioSize`, `studioAmbient`, `studioAmbientColor`, `envId`, `envIntensity`, `envRotation`, `envResolution`, `skyTime` |
 | Background and ground | `background`, `backgroundColor`, `groundedHeight`, `groundedRadius`, `groundShadow`, `groundOpacity` |
-| Quality | `maxSamples`, `bounces`, `resolutionScale`, `samplingPattern`, `bvhBuilder`, `clamping`, `previewHandoffSamples`, `previewFrameBudgetMs`, `previewBounces` |
+| Quality | `maxSamples`, `bounces`, `resolutionScale`, `resolutionHeight`, `outputAspect`, `samplingPattern`, `bvhBuilder`, `clamping` |
+| Caustics | `caustics`, `causticLightTracing`, `causticPhotonMapping` |
+| Preview | `keepTemporalPreview`, `previewHandoffSamples`, `previewFrameBudgetMs`, `previewBounces` |
 | Denoising | `denoise`, `denoiseModel`, `denoiseWhileConverging`, `jnlmStrength`, `jnlmSearchRadius`, `jnlmPatchRadius`, `jnlmAlbedoBandwidth`, `jnlmNormalBandwidth`, `jnlmIterations`, `oidnModel`, `oidnMaxTileSize` |
 | Display | `hdrOutputEnabled`, `toneMapping`, [`agxContrast`](./api.md#agx-contrast), `exposure`, `contrast`, `saturation`, `temperature`, `tint`, `bloomIntensity`, `bloomThreshold`, `bloomRadius`, `vignette`, `output` |
+| AOV visualization | `aovDepthFar`, `aovPositionScale`, `aovMotionScale`, `aovIdComponent` |
 
 Booleans accept `true`/`false` or `1`/`0`. Numbers must be finite and within
 the setting's supported range. Colors use URL-encoded hex, for example
 `backgroundColor=%232a2b30`. Use `null` for automatic `groundedHeight` or
-`groundedRadius`. Choices use the setting's value, for example
+`groundedRadius`, or to clear `resolutionHeight` or `outputAspect`.
+Choices use the setting's value, for example
 `toneMapping=agx`, `envResolution=2k` or `denoiseModel=jnlm`.
 
 With HDR output off, select **AgX** under **Render → Color** and adjust

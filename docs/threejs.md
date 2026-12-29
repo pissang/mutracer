@@ -22,6 +22,9 @@ const loop = new RenderLoop(engine, {sync});
 loop.start();
 ```
 
+To export MP4 or PNG frames, pass the Three.js scene and camera directly to
+[`renderVideo` or `renderFrames`](./animation.md#web-editor).
+
 ## Keeping scenes in sync
 
 Edit Three.js transforms, membership, lights, backgrounds and materials directly.
@@ -184,7 +187,7 @@ is the batch transform. Each world matrix remains `source.matrixWorld * instance
 
 - **Matrices**: set `instanceMatrix.needsUpdate = true` after edits. The converter
   checks values and notifies changed batches; unchanged batches retain their
-  matrix arrays and versions. Both backends refit the instance hierarchy.
+  matrix arrays and versions. MuTracer refits the instance hierarchy.
 - **Count**: the surviving source prefix retains its transforms and batch
   identities. Shrinking removes the tail; increasing reads it again from the
   source buffer. Membership changes rebuild the top-level BVH and reuse vertices
@@ -251,7 +254,7 @@ Conversion throws for `shape`, `bounds` or `transform` in a material override, f
 `mutracerShadowCatcher`. `engine.update()` rejects out-of-range values.
 Conversion warns once and skips a `VolumeNodeMaterial` without
 `mutracerVolume`, a volume mesh with a material array, instancing, skinning,
-batching, other geometry or a partial sphere, and `scene.fogNode`. The [native CLI](../cli/README.md) treats
+batching, other geometry or a partial sphere, and `scene.fogNode`. The [Node CLI](../cli/README.md#fog-and-smoke) treats
 these warnings as errors.
 
 ## `userData` keys

@@ -1,127 +1,100 @@
 ---
 name: mutracer-render
-description: Render PNG stills and MP4 animations with @meimu/mutracer-node from Three.js scenes, GLB models or editable shot modules. Use for natural materials, interiors, product finishes, studio, window and outdoor lighting, camera moves, depth of field, turntables, assembly animations, revisions, Rapier rigid collisions, gravity, friction, bounce, water ripples, cloth, soft-body and smoke previews.
+description: Use when asked to render something with MuTracer or mutracer-node, even if the user names only a subject. Create or revise local stills, turntables and animations from a description, GLB/glTF, Three.js scene or shot module.
 ---
 
 # MuTracer Render
 
-Start with the user's scene, assets and preferred modeling tools. Keep the shot
-editable and reuse unchanged geometry when revising a render.
-
-## Check the tools
-
-Use Node 22+ and a local GPU. Start with `npx @meimu/mutracer-node doctor --json`.
-Check the exit code, warnings and unknowns. Use `npx @meimu/mutracer-node guide`
-for the packaged instructions. To render the Crema lever espresso machine, run
-`npx @meimu/mutracer-node demo -o demo.png` or
-`npx @meimu/mutracer-node demo --preset draft -o demo.mp4`.
-
-For an editable shot run `npx @meimu/mutracer-node init my-scene`.
-Enter the new directory and run `npm install`, then `npm run still` or
-`npm run draft`.
-
-In a writable project directory, check
-`npm ls @meimu/mutracer-node three`. Install the published package with
-`npm install @meimu/mutracer-node` and keep optional dependencies enabled.
-Use Three.js 0.185.x. For an unpublished build, install the matching wrapper
-and platform tarballs together. A matching standalone executable can be
-selected with `MUTRACER_BIN`. Linux MP4 export needs ffmpeg on PATH.
-
-## Edit the shot
-
-Replace the sphere and its height adjustment in [scene.mjs](assets/studio/scene.mjs)
-with your geometry or `const subject = (await load.gltf('./model.glb')).scene;`.
-Fit the camera to the subject. Preview the first, middle and last frames.
-
-Read just the guide you need with `npx --no-install mutracer-node guide TOPIC`.
-
-- [materials](references/materials.md) covers the shared library in `materials.mjs` and `materials/`, plus [local PBR scans](references/materials.md#poly-haven-pbr-materials).
-- [lighting](references/lighting.md) covers studio, window, outdoor and practical lights.
-- [motion](references/motion.md) covers camera moves, focus pulls and exploded views.
-- [simulation](references/simulation.md) covers physics. See [Sculta](#optional-sculta-camera-example) below for modeling.
+Start with the user's assets and preferred modeling tools. For a request like
+“render this chair with MuTracer”, make a PNG unless the request or existing
+project calls for motion. Reuse the source when revising a shot.
 
 ## Choose the input
 
-- **Physics shots** — Copy the [assets](assets) folder and follow the [simulation guide](references/simulation.md).
-  Use Rapier for dominoes, GLB drops, cloth contact or soft impacts.
-  Simulate on demand by default. For frequent backward seeks, consider
-  `--bake` if all poses fit in memory. Water, smoke and simple cloth
-  previews work without Rapier.
-- **Three.js scene** — Pass the existing `scene` and `camera` to `renderImage`
-  or `validateVideo` and `renderVideo`. For a new procedural scene, build the
-  geometry directly in Three.js.
-- **Shot module** — Run only trusted code. Check the shot with
-  `npx --no-install mutracer-node validate shot.mjs --preset draft`, then use
-  `still shot.mjs --t 0 -o still.png` or `render shot.mjs --preset draft -o draft.mp4`
-  with the same command prefix.
-- **GLB model** — Keep local textures and buffers at their relative paths.
-  Use a shot module for embedded animation or custom lighting. For automatic
-  framing, exposure and a studio floor, use these commands.
+For a **GLB or glTF product**, choose a still or a camera orbit. Both include
+automatic framing, studio lights and a floor. Keep external textures and
+buffers at their relative paths.
 
 ```sh
 npx @meimu/mutracer-node still model.glb -o image.png
 npx @meimu/mutracer-node render model.glb --motion turntable --duration 5 --preset balanced -o video.mp4
 ```
 
-## Optional Sculta camera example
+- **Embedded clip, interior or custom lighting** — Load the model in an
+  [editable shot](#edit-the-shot). The turntable command ignores embedded clips.
+- **Collisions, cloth, water or smoke** — Start with the [simulation examples](references/simulation.md)
+  or run `npx @meimu/mutracer-node guide simulation`.
+- **Subject only** — [Create a shot](#edit-the-shot) and build the subject in
+  Three.js or import a model.
+- **Existing shot module** — Run only trusted modules. Use
+  `npx @meimu/mutracer-node still scene.mjs --t 0 -o still.png` for a pose
+  or [validate and render](#animation) for video.
+- **Existing Three.js scene in Node** — Pass `scene` and `camera` directly to
+  `renderImage({scene, camera, output: 'still.png'})` from `@meimu/mutracer-node`.
+  For video, call `validateVideo` and `renderVideo` with the same shot settings.
 
-Copy [camera.sculta](assets/camera.sculta) from
-`node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/` into the
-project. With the [Sculta native CLI](https://github.com/wrong-nebula/sculta/releases)
-on PATH, run `sculta eval --strict --scene --out model.glb camera.sculta`.
-After a successful export, run `npx --no-install mutracer-node still model.glb -o camera.png`
-or load the GLB in `scene.mjs`.
-Sculta converts the Z-up millimetre model to Y-up metres.
+## Check the tools
 
-- Use the installed CLI's `spec` for current syntax. Declare units, block out
-  proportions, then refine silhouettes, joints and edge bevels at the visible scale.
-  Keep cutters and helpers local with an underscore prefix.
-- Give each moving or separately shaded piece a stable, unique name. Group
-  related pieces in one script and export with `--scene` to include all named
-  parts. For very large assemblies, split at independent subassemblies.
-- On a failed boolean, inspect the reported part. Extend cutters through the
-  solid and avoid coincident faces. Fix the geometry and rerun strict export.
-- Keep the GLB while iterating. Regenerate after edits to geometry, baked
-  materials, imported assets or export settings. For rigid animation, build
-  once and animate transforms in Three.js.
+Use Node 22+ and a local GPU. Linux MP4 export needs ffmpeg.
+Check an unfamiliar machine with `npx @meimu/mutracer-node doctor --json`.
+Report hardware ray tracing only when the render's `traversal` is `"hardware"`.
 
-## Compose and review
+For an existing Node project, check `npm ls @meimu/mutracer-node three`.
+Install missing dependencies with `npm install @meimu/mutracer-node three@0.185`
+and keep optional dependencies enabled. The package includes this skill and
+its assets under `node_modules/@meimu/mutracer-node/skills/mutracer-render/`.
 
-- Preserve the node hierarchy and transforms, including scaled instances. Look up names
-  after loading. Reparent with world transforms preserved if a hinge needs
-  its own pivot. Clone shared materials or geometry before changing one instance.
-- Preserve authored material groups. Check a low-sample preview for contact
-  shadows, reflections and readable silhouettes.
-- Set `size`, `duration`, `fps` and the shot's motion in `scene.mjs`. Match the
-  user's framing and resolution. Recheck cropping at the extremes of motion,
-  especially in portrait layouts. Keep MP4 dimensions even.
+## Edit the shot
 
-### Stills
+For a new project, run `npx @meimu/mutracer-node init my-scene`, then
+`cd my-scene` and `npm install`. In [scene.mjs](assets/studio/scene.mjs),
+replace the sphere and its height adjustment with your geometry or
+`const subject = (await load.gltf('./model.glb')).scene;`. Fit the camera
+in `frame`. For embedded animation, keep the loaded clips, play the selected
+action and call `mixer.setTime(t)` in `frame`. See
+`node_modules/@meimu/mutracer-node/examples/gltf-animation.js`.
 
-For a pose at 1.5 seconds run
-`npx --no-install mutracer-node still scene.mjs --spp 8 --t 1.5 -o pose.png`.
-With the SDK use `renderImage` with an explicit sample count.
-Check the PNG for clipping, floating parts, lost highlights and noisy shadows.
-Adjust the scene before increasing samples. A still cannot show temporal ghosting.
+Keep the model hierarchy and world transforms. Clone shared materials before
+editing one instance. Preview with `npm run still` and check framing, contact
+shadows and highlights before raising samples.
 
-### Animation
+Read the relevant guide here or run `npx --no-install mutracer-node guide TOPIC`
+in the project.
 
-Use absolute poses from `t` in seconds. Validation and retries can revisit the
-same frame. Seek by time or play back cached poses. Use `temporal.cuts` at hard cuts. Run
-`validateVideo` with the same settings passed to `renderVideo`. Check its
-estimated work and warnings. Allow disk space for temporary frames.
+- [materials](references/materials.md) — Finishes, procedural textures, MaterialX and local PBR scans.
+- [lighting](references/lighting.md) — Studio reflections, windows, outdoor light and practicals.
+- [motion](references/motion.md) — Camera paths, focus pulls, exploded views and motion blur.
 
-Use the requested quality. For motion review start with `draft` at full size
-and frame rate. For a finished shot try `balanced`, then increase samples if
-reflections or shadows need it. Stop after a draft when that is the request.
+## Animation
+
+Set `output.duration` in seconds, `output.fps` and even dimensions in `output.size`.
+Set absolute poses from `t` in seconds because retries can revisit frames.
+Mark hard cuts in `output.temporal.cuts`. Check the frame count, cost,
+warnings and available disk space before rendering.
+
+```sh
+npx --no-install mutracer-node validate scene.mjs --preset draft
+npx --no-install mutracer-node render scene.mjs --preset draft -o draft.mp4
+```
+
+Review framing at the extremes of motion, cuts and moving reflections.
+Use `balanced` or higher to check [vector motion blur](references/motion.md#vector-motion-blur).
+Choose a fresh output path after edits.
 
 | Video preset | Samples per pixel | Denoising |
 | --- | ---: | --- |
 | draft / fast | 1 / 2 | OIDN 3 Temporal |
 | balanced / high / final | 4 / 8 / 16 | Bidirectional temporal |
 
-Review the first and last frames, motion, cuts and reflections. Verify the
-decoded frame count against `ceil(duration * fps)`, dimensions and playback
-rate. Check the report's `traversal` and warnings before claiming hardware
-ray tracing. Keep the deliverables, editable sources and reusable model.
-Remove only this run's throwaway frames and temporary files after verification.
+Verify the decoded dimensions, frame rate and `ceil(duration * fps)` frames.
+Keep the deliverables, editable sources and reusable model. Remove only this
+run's temporary files after verification.
+
+## Optional Sculta camera example
+
+For a parametric model, copy [camera.sculta](assets/camera.sculta) into the
+project. Check `sculta spec` with the installed [Sculta CLI](https://github.com/wrong-nebula/sculta/releases).
+Give moving parts unique names and keep cutters local with an underscore prefix.
+Run `sculta eval --strict --scene --out model.glb camera.sculta` after modeling
+changes. Only use the GLB after a successful export. Sculta converts Z-up
+millimetres to Y-up metres. Reuse the GLB for lighting and camera changes.

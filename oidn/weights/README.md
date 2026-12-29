@@ -11,7 +11,7 @@ stored in OIDN's `.tza` format and released under the Apache License 2.0
 | `rt_hdr_alb_nrm_small.tza` | `model: 'small'`: fastest, for denoising while converging |
 | `rt_hdr_calb_cnrm_large.tza` | `model: 'cleanAuxLarge'`: highest quality, with prefiltered guides |
 | `rt_alb_large.tza`, `rt_nrm_large.tza` | Albedo / normal prefilters for `cleanAuxLarge` |
-| `rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza` | Native OIDN 3 Temporal |
+| `rtvtdu_col_dsalb_nrm_rgh_z_mvzb_i8.tza` | OIDN 3 Temporal on WebGPU and native GPUs |
 
 The five OIDN 2 files come from [RenderKit/oidn-weights](https://github.com/RenderKit/oidn-weights/tree/28883d1769d5930e13cf7f1676dd852bd81ed9e7)
 at commit `28883d1769d5930e13cf7f1676dd852bd81ed9e7` (OIDN 2.3). The Temporal network is from [OIDN 3 weights](https://github.com/RenderKit/oidn-weights/tree/8dbb37d77409ddc85afe581898600b2d6e175358).
@@ -40,6 +40,9 @@ https://cdn.jsdelivr.net/npm/oidn-weights@2.3.0-1/<filename>.tza
 
 To self-host, install `oidn-weights@2.3.0-1`, copy `node_modules/oidn-weights/*.tza`
 to static assets, then pass `weightsBaseUrl: '/assets/oidn/weights/'` to
-`renderer.setDenoiser()`. When using only standard/small, copy the two `.tza`
-files from `node_modules/@meimu/mutracer/oidn/weights/` instead. This repository retains
-all five OIDN 2 files for examples and viewer builds, and the Temporal network for Native.
+`render.setDenoiser()`. For standard and small, copy just the two `.tza`
+files in `node_modules/@meimu/mutracer/oidn/weights/`.
+
+For WebGPU video export with `draft` or `fast`, host the OIDN 3 Temporal
+file separately and set `temporalWeightsUrl` to its URL. The OIDN 2 package
+does not include this file.

@@ -1,26 +1,22 @@
 # Export a Three.js animation
 
-For a browser editor, use the [WebGPU package](#web-editor). For a local
-script, use the experimental Node SDK with a GPU.
+| Input | Entry point | Output |
+| --- | --- | --- |
+| Three.js scene in a browser | [Web editor](#web-editor) | MP4 Blob or PNG stream |
+| Three.js scene in Node | [Node SDK](#node) | PNG or MP4 file |
+| Local GLB or glTF | [Node CLI](../cli/README.md#render-a-glb-in-node) | Studio still or turntable |
+| Shot module or JSON | [Command line](#command-line) | Still, video or frame sequence |
+| Rust or C application | [Native hosts](#native-hosts) | Frames for your encoder |
 
 ## Node
 
-Use Node 22+ on macOS 14+ arm64, Linux x64 with glibc and Vulkan, or
-Windows x64. Install the published package with optional dependencies
-enabled so npm can select the matching native executable.
+The experimental SDK requires Node 22+ and a GPU on macOS 14+ arm64,
+Linux x64 with glibc and Vulkan, or Windows x64. Keep npm's optional
+dependencies enabled for the native executable.
 
 ```sh
-npm install @meimu/mutracer-node
+npm install @meimu/mutracer-node three@0.185
 ```
-
-Use Three.js 0.185.x. For a version unavailable on npm, install the
-[local build](../native/CONTRIBUTING.md#video-cli-packages) and its matching
-platform archive together. To use a separate executable of the same version,
-set `MUTRACER_BIN` to its path.
-
-For an existing GLB, see [Render a GLB in Node](../cli/README.md#render-a-glb-in-node).
-The [MuTracer Render skill](../cli/skills/mutracer-render/SKILL.md) also
-includes an optional Sculta camera example.
 
 Save this as `render.mjs` and run `node render.mjs` in a writable directory.
 
@@ -47,41 +43,39 @@ const report = await renderVideo({...shot, preset: 'draft', output: 'draft.mp4'}
 console.log(report.traversal, report.encoded, report.elapsedMs)
 ```
 
-`validateVideo` checks inputs and estimates work. It can evaluate the frame
-callback several times. Inspect `report.traversal` after rendering to confirm
-hardware ray tracing. After reviewing playback, repeat the video call with
-`balanced` and a new path. The SDK refuses existing files unless you pass `overwrite: true`.
-It writes the destination only after success. Use `onFrame({frame,t,bytes})`
-for a copy of each PNG before encoding. The renderer awaits the callback.
-Temporary PNGs need disk space for the entire clip. On Linux, install
-`ffmpeg` for MP4 or use the CLI to keep the PNG sequence.
+`validateVideo` estimates the work and can call `frame` several times.
+Check `report.traversal` to see whether the render used hardware ray tracing.
+For a cleaner export, switch to `balanced` and choose a new output path.
+To render a range, pass `frames: [12, 35]` for frames 12 through 35 inclusive.
+
+- The SDK writes the destination only on success. Pass `overwrite: true` to replace an existing file.
+- Allow disk space for all temporary PNGs. To process them before encoding, pass `onFrame({frame, t, bytes})`. Rendering waits for the callback.
+- Linux needs ffmpeg for MP4. Use the CLI to keep the PNG sequence.
 
 ## Command line
 
-Use [shot modules](../cli/README.md) for editable animation and
-[shot JSON](../native/cli/schema/shot.md) for data-only input. Modules run
-with your Node permissions. Run only trusted code.
+Use [`mutracer-node`](../cli/README.md#shot-modules) for trusted `.mjs` modules.
+They run with your Node permissions. For data-only input, use the native
+`mutracer` CLI with [shot JSON](../native/cli/schema/shot.md).
 
 ```sh
-npx --no-install mutracer-node validate node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft
-npx --no-install mutracer-node render node_modules/@meimu/mutracer-node/examples/assembly.mjs --preset draft -o assembly.mp4
+npx @meimu/mutracer-node validate scene.mjs --preset draft
+npx @meimu/mutracer-node render scene.mjs --preset draft -o draft.mp4
 ```
 
-For JSON use `mutracer validate shot.json --preset draft` and
-`mutracer render shot.json --preset draft -o draft.mp4`. Both CLIs keep
-their existing defaults when no preset is given. `preview` samples every
-other frame at reduced size by default. Use `render` for a full draft.
+For JSON, run `mutracer validate shot.json --preset draft` and
+`mutracer render shot.json --preset draft -o draft.mp4`.
 
-Set `output.preset` for shot defaults. Explicit shot settings take priority.
-A command-line preset resets sample count and filter settings while retaining
-cuts, size and frame rate. Command-line overrides such as `--spp 32` win.
-Use a new frame directory after edits. Temporal ranges can replay earlier
-frames from the start and read beyond the last requested frame.
+- `preview` skips every other frame and reduces resolution by default. Use `render --preset draft` to check timing at full size.
+- `output.preset` supplies defaults for the shot. Explicit shot fields override them. With no preset or overrides, modules and JSON use 32 samples per pixel and spatial OIDN.
+- `--preset` replaces the shot's sampling and filter settings but keeps size, frame rate, cuts and compatible motion blur. Explicit flags such as `--spp 32` take priority.
+- Use a new frame directory after edits. Temporal filtering can replay earlier frames and read beyond the selected range. See [cost and resume](../native/cli/guide.md#cost-progress-and-resume).
 
 ## Web editor
 
-Install the local Web package with `three` and `mp4box@^2.6.0`. Call this
-from an export action with the editor's scene, camera and time function.
+Install `@meimu/mutracer` and `three`. For MP4, also install `mp4box@^2.6.0`.
+Call `renderVideo` from your editor's export action with its scene, camera
+and animation mixer.
 
 ```js
 const {renderVideo} = await import('@meimu/mutracer/video')
@@ -99,18 +93,29 @@ Revoke each object URL after use. The
 [editor](../examples/three.ts) and [shared shot](../examples/video.js)
 show cancellation and playback.
 
-Web export needs WebGPU in a secure context. If you pass a `device`, request
-the [recommended limits](getting-started.md#using-your-own-gpudevice).
-MP4 also needs WebCodecs H.264
-and keeps the encoded movie in memory. To stream PNGs to your own encoder
-without installing `mp4box`, import `renderFrames` from
-`@meimu/mutracer/video/frames` and consume each Blob with `for await`.
-Use a bundler that serves module workers and WASM assets, such as Vite.
+Use WebGPU in a secure context and a bundler that serves module workers
+and WASM assets. If you supply a `device`, request the
+[recommended limits](../docs/getting-started.md#using-your-own-gpudevice).
 
-For offline use, serve the [model files](../oidn/weights/README.md) locally.
-Set `temporalWeightsUrl` to the OIDN 3 file and `weightsBaseUrl` to the
-directory containing all three Large files. Otherwise the browser fetches
-the selected weights remotely. Cache the files under versioned URLs.
+MP4 requires WebCodecs H.264 support and keeps the encoded movie in memory.
+To send each PNG Blob to your own `saveFrame` function,
+import `renderFrames` directly from `@meimu/mutracer/video/frames`.
+This entry point works without `mp4box` or a video encoder.
+
+```js
+import {renderFrames} from '@meimu/mutracer/video/frames'
+
+const frames = renderFrames({scene, camera, duration: 2, preset: 'draft',
+  frame({t}) { mixer.setTime(t) }
+})
+let index = 0
+for await (const png of frames) await saveFrame(index++, png)
+```
+
+The browser downloads the selected [model files](../oidn/weights/README.md)
+by default. To work offline, set `temporalWeightsUrl` to a local OIDN 3 URL
+for `draft` and `fast`. For the other presets, set `weightsBaseUrl` to the
+directory containing all three Large files.
 
 ## Quality and timing
 
@@ -122,33 +127,25 @@ the selected weights remotely. Cache the files under versioned URLs.
 | `high` | 8 | Bidirectional | Fine highlights or dark interiors |
 | `final` | 16 | Bidirectional | Demanding shots |
 
-All five trace at the requested size and preserve frame rate. MP4 requires
-even dimensions. Set `spp` explicitly for other budgets, including 32.
-Only `draft` and `fast` accept `upscale` above 1 or `temporal.warmupFrames`.
-They trace eight extra frames at the initial pose by default. Check moving
-caustics and sudden material changes against a bidirectional clip.
+The Web and Node video SDKs default to `balanced`, 1280 × 720, 24 fps and six bounces.
+MP4 dimensions must be even. Set `spp` to override the sample count.
 
-Bidirectional filtering buffers future frames and uses more GPU memory.
-For Web exports, check how [strength and reflection tracking](temporal-denoising.md#strength)
-affect the first output and memory budget.
-Node reports the selected window during rendering.
-If Large weights are unavailable, Node warns and uses Standard. Pass
-`strict: true` to reject this fallback. Check automatic reflection tracking
-when comparing devices. Match exposure, bounce count and seed explicitly
-for comparisons. Web video and Node default to six bounces. Use
-`seedValue: 0` in Node to match the initial Web seed.
+- With `draft` or `fast`, `upscale: 2` traces at half width and height and reconstructs the requested size. The range is 1–3, with a default of 1. The first frame costs eight extra renders by default. Set `temporal.warmupFrames` to 0–64.
+- `balanced`, `high` and `final` use future frames, delaying output and using more GPU memory. Check [strength and reflection tracking](../docs/temporal-denoising.md#strength) for memory estimates.
+- In Node, pass `temporal: {motionBlur: {shutterAngle: 120}}` with a bidirectional preset for [vector motion blur](../docs/temporal-denoising.md#vector-motion-blur). In the browser, use `TemporalDenoiser` directly for this effect.
+- Node falls back from Large to Standard weights with a warning. Pass `strict: true` to reject the fallback. Use `seedValue: 0` in Node to match the initial Web seed.
 
-Frame `i` samples `t = i / fps` for `ceil(duration * fps)` frames. Set an
-absolute pose every time, including on repeat visits during validation or
-retry. For stateful simulations, seek to the requested time or replay baked
-poses. The caller owns the scene and camera and must restore any edits
-made by the callback. Mark cuts with
-`temporal: {cuts: [24, {time: 2}]}` for a shot longer than two seconds.
-A reset can reduce ghosting and temporarily increase noise.
+### Frame timing and cuts
 
-Use `onProgress` to distinguish submitted inputs, readable frames and
-completed encoding. Cancel with an `AbortController`. Each Node SDK call
-starts a fresh job.
+Frame `i` samples `t = i / fps` for `ceil(duration * fps)` frames. Assign
+absolute poses in `frame` because validation and retries can revisit a time.
+For simulations, seek to `t` or replay saved poses. Restore any changes you
+make to the caller's scene and camera.
+
+Mark cuts by frame index or time, for example `temporal: {cuts: [24, {time: 2}]}`
+for a clip longer than two seconds at 24 fps. Resetting history limits trails
+but can briefly increase noise. Use `onProgress` to track submitted inputs,
+completed frames and encoding. Pass an `AbortSignal` to cancel.
 
 ## Native hosts
 

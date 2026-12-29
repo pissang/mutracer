@@ -1,89 +1,57 @@
 # MuTracer
 
-> MuTracer is a progressive, physically based path tracer for the browser. npm package `@meimu/mutracer`. WebGPU, OpenPBR 1.1 materials, BVH acceleration (JavaScript or TinyBVH WebAssembly), and denoising with a built-in JNLM filter or Intel Open Image Denoise (OIDN). MIT licensed.
+MuTracer is a physically based path tracer for WebGPU and native GPUs.
 
-A native build of the same renderer (Metal, Vulkan, DirectX 12) ships as an experimental Rust/C SDK, desktop viewer and video CLI; see [native/llms.txt](native/llms.txt).
+## Choose a workflow
 
-- For Node and Agent rendering, run `npx @meimu/mutracer-node demo -o demo.png`. See [GLB input, video and diagnostics](cli/llms.txt).
+- [Browser](docs/threejs.md) — Install `@meimu/mutracer` and `three`. Use `GLTFLoader` for glTF and `THREESync` for an existing Three.js scene. WebGPU is required.
+- [Local PNG or MP4](cli/llms.txt) — With Node 22+ and a GPU, run `npx @meimu/mutracer-node still model.glb -o image.png`. For a subject description or custom scene, use [mutracer-render](cli/skills/mutracer-render/SKILL.md) or `npx @meimu/mutracer-node guide skill`.
+- [Three.js animation](docs/animation.md) — Use `renderVideo` from `@meimu/mutracer/video` in a browser or `@meimu/mutracer-node` in Node. Set an absolute pose at each `t` in seconds.
+- [Viewer](docs/viewer.md) — Open a model, edit materials and export images or video. [Sketches](docs/sketches.md) add controls and scripted interaction to catalog scenes.
+- [Native](native/llms.txt) — Rust/C SDK, desktop viewer, JSON video CLI and Python on Metal, Vulkan or DirectX 12.
 
-## Essentials
+## Browser quick start
 
-- Interactive loop: `new RenderLoop(engine, {sync, preview?, final?}).start()`; manual `tick()` is an alternative. Preview events/counts are excluded; [loop policy](docs/progressive-rendering.md#loop-policy).
-- Custom integrations: extend Sync(engine), write inputs in update, report activity through active; [API](docs/api.md#renderloop-and-sync).
+This example assumes a canvas, a lit Three.js scene and a camera.
 
-- Install: `npm install @meimu/mutracer`. Import Three.js adapters from `@meimu/mutracer/three` with `three` and matching `@types/three` for TypeScript; [quick start](docs/getting-started.md).
-- First layer: `new Engine({canvas})`, set `engine.scene` / `engine.camera`, then create `new Render(engine, options?)`; [independent renders](docs/progressive-rendering.md).
-- Frame: update controls/source adapters, call `engine.update()` once, `current.refine()`, then `engine.display.present(current)`. Only update detects/commits external edits; rendering compares revisions.
-- Sample batching: `batchSamples` (default false) lets one refine submit several samples; with `final: {batchSamples: true}`, RenderLoop also refines between display frames. Custom loops use `render.refineUntil(deadline, {signal})` before `present()`. [Two levels](docs/progressive-rendering.md#sample-batching).
-- Caustics: `render.caustics = {lightTracing:true, photonMapping:true}`; off by default and WebGPU only. [Guide](docs/caustics.md), [options](docs/api.md#caustics).
-- Batch settings: `Object.assign(render, settings)` / `Object.assign(engine.display, settings)` with `RenderSettings` / `DisplaySettings`; constructor options configure Render. [Defaults](docs/api.md).
-- Ownership: Engine owns shared scene/device/BVH/atlas; Display owns tone mapping, bloom, HDR and channel; Render owns resolution, quality, samples, fallback and denoiser. `transmissiveOutputAlphaMin` is a Render option; [API](docs/api.md).
-- Initialization: optional `await engine.init()` gives backend, adapter and limits; WebGPU is required; initialization rejects if unavailable.
-- Material editors: `new Engine({shaderPrefetch:'editing'})`; call `engine.init()` to start eligible WebGPU prefetch while models load. Ready kernels serve material/graph edits across compatible scenes; [capacities and costs](docs/updates.md#editing-prefetch).
-- Texture bindings: `new Engine({textureBinding:'auto'})` tries experimental WebGPU bindless textures with atlas fallback; default `'atlas'`. [Requirements and budget](docs/api.md#texture-bindings).
-- Material graphs: discover nodes with `materialGraphCategories` / `describeMaterialGraphNode`, build a `MaterialGraph`, `validate()`, set `material.graph`, `engine.update()`, then optionally `await engine.waitForMaterialGraphs()`; [guide](docs/material-graphs.md), [API](docs/api.md#materialgraph), [edit costs](docs/updates.md#material-graph-edits).
-- UDIM: create `UdimTexture` from loaded RGBA tiles; missing cells are transparent black and Three.js/glTF do not expand `<UDIM>` paths. [Behavior and cost](docs/materials.md#udim-textures).
-- Status: each render exposes `status`, `samples` and `converged`; statuses are preparing, compiling, converging, denoising, finished and error. The first layer leaves frame selection/UI status to the application.
-- Scene: plain `{meshes, lights, background?}`; meshes use world `transform`. `engine.update()` detects assignments, materials and lights; in-place array/pixel edits need `markUpdated()` or dedicated geometry/instance notifications; [updates](docs/updates.md).
-- Hide a mesh with `mesh.visible = false` instead of removing it; it stays resident and toggling only rebuilds instances; [visibility](docs/updates.md#visibility).
-- Conversion hooks: `convertMaterial` / `convertLight` on `FromTHREESceneOptions` and `THREESyncOptions`; undefined uses defaults, null skips; sync caches by source identity/version. [Ownership and light revisions](docs/threejs.md#custom-conversion).
-- Three.js: use `new THREESync(engine, {scene?, camera?, controls?})` with RenderLoop; use GLTFLoader for glTF. [Three.js](docs/threejs.md).
-- Export Three.js animation from a [Web editor](docs/animation.md#web-editor), [Node objects with `@meimu/mutracer-node`](docs/animation.md#node) or a [CLI shot](docs/animation.md#command-line). Review a full Draft before increasing samples.
-- [Render Crema](cli/README.md#first-render), a lever espresso machine, with `mutracer-node demo -o demo.png` or `mutracer-node demo --preset draft -o demo.mp4`.
-- [Start editing](cli/README.md#create-an-editable-project) with `mutracer-node init my-scene` for a minimal scene and shared materials. Offline topics include `guide materials`, `guide lighting`, `guide motion`, `guide simulation` and [`guide skill` for Sculta](cli/skills/mutracer-render/SKILL.md).
-- [Viewer sketches](docs/sketches.md): `.mjs` scene modules with camera choices, controls and click scripts; `mutracer-node` renders the same file.
-- Preview: explicit `new Render(engine, {resolutionScale:.5, adaptiveResolution:{targetFrameMs:20,minScale:.25},bounces:2,bevel:false,dispersionWavelengths:1,directLightCandidates:2})`. Give the final render `fallback: preview`; [fallback rules](docs/progressive-rendering.md#caveats).
-- Denoising: required `type`, frozen `render.denoiser` getter; `await render.setDenoiser({type:'jnlm'})` or `{type:'oidn',model:'standard'}`. Schedules: converged (default), progressive, every-sample; [denoising](docs/denoising.md).
-- [WebGPU temporal denoising](docs/temporal-denoising.md) uses `temporal.begin(render)`, then `await sequence.push()` after each convergence. Iterate `sequence.flush()` for delayed builtin frames.
-- Sampling: `render.samplingPattern` is sobol (default), zsobol or random; [sampling](docs/sampling.md).
-- GPU output/overlays: `render.getOutputTexture('hdr'|'display')` and `display.addPostProcess(pass)` are WebGPU-only; present/export run display passes, raw readbacks do not. [Formats and lifetime](docs/post-processing.md).
-- Export: `await final.converge({samples:64,sampleSequenceOffset:0,camera?})`, `await final.readPixels('hdr')`, `await engine.display.toBlob(final)`. Fixed width/height are constructor-only; Blob uses render dimensions and leaves canvas unchanged.
-- Region: create a fixed-size Render with full dimensions and top-left `region: {x,y,width,height}`. [Render a region](docs/progressive-rendering.md#render-a-region).
-- Concurrency: converge blocks refine only on that render, copies its camera override, and rejects when engine input revisions change. readPixels and present always select the requested result.
-- BVH: automatic CPU preparation; optional `await engine.prepare(nextScene,{onProgress?,signal?})` leaves current GPU scene unchanged. Engine BVH options rebuild at the next update; [BVH](docs/bvh.md).
-- Events: `engine.on('progress'|'error'|'devicelost',listener)` returns unsubscribe; per-render samples/status are polled. Async errors use error events; [API](docs/api.md).
-- AOVs: `Render.aovs` + `aovSamples` (16); jittered surface outputs plus pixel-center `centerNormal`/`centerDepth`/`centerPosition`, IDs and motion; [formats and costs](docs/api.md#surface-outputs). Custom filters request `aovs` separately. `Display.channel` visualizes explicitly enabled kinds with [display-only mappings](docs/api.md#aov-visualization).
-- Depth: `await engine.readDepthSamples({x,y,size})` uses the committed engine camera; [depth sampling](docs/api.md#depth-sampling).
-- Procedural sky: `new ProceduralSky({resolution:[2048,1024],time:15})` for `EnvironmentLight.map` or backgrounds; Three.js uses the sync's `environment` option. [Options and limits](docs/api.md#proceduralsky).
-- Volumes (WebGPU): `scene.volumes` holds up to eight box or ellipsoid media with optional noise; Three.js meshes become volumes through `material.userData.mutracerVolume`. [SceneVolume](docs/api.md#scenevolume), [Three.js](docs/threejs.md#volumes).
-- Materials, lights, geometry: OpenPBR parameters, rigid transforms, UsdLux-shaped disk/cylinder lights and itemSize=1 raw materialIndex; [materials](docs/materials.md), [lights](docs/getting-started.md#lights).
-- Release resources with `render.dispose()` or `engine.dispose()` for everything; `sync.dispose()` releases adapter caches.
+```js
+import { Engine, RenderLoop } from '@meimu/mutracer'
+import { THREESync } from '@meimu/mutracer/three'
 
-## Common pitfalls
+const engine = new Engine({ canvas })
+const sync = new THREESync(engine, { scene, camera })
+const loop = new RenderLoop(engine, { sync })
+loop.start()
+```
 
-- Texture pixel and geometry array edits need a notification; material parameters do not. See [updates](./docs/updates.md#what-to-do-after-a-change).
-- Use `geometry.markVerticesUpdated()`, not `markUpdated()`, for vertex animation; neither recomputes normals.
-- `createPlaneGeometry()` defaults to 2×2 in XZ. `createCubeGeometry()` spans −0.5 to 0.5 and `createSphereGeometry()` spans −1 to 1. Scale with `transform`.
-- Rect lights are one-sided; rotate them to face the scene.
-- Custom denoisers: `{type:'custom',denoiser}` on WebGPU; caller owns disposal; tightly packed native HDR RGBA32F input/output before display composition, linear albedo and 0–1 normal guides; [lifecycle and buffers](docs/denoising.md#custom-denoisers).
-- OIDN (WebGPU): choose packaged `model` or custom `weightsUrl` with `render.setDenoiser()` or `createOIDNFilter(engine, options)` from `@meimu/mutracer/oidn` for [caller-owned GPU buffers](docs/denoising.md#oidn-on-gpu-buffers).
-- Call `engine.display.setSize` with drawing-buffer pixels ; camera aspect is automatic unless explicitly set.
-- Changing `bvhBuilder`, `bvhLayout` or `bvhSpatialSplits` automatically rebuilds existing static BVHs on the next engine.update().
-- In Vite development, add `optimizeDeps: { exclude: ['@meimu/mutracer'] }` so bundled assets load.
+- [Controls and resize](docs/getting-started.md#a-minimal-render-loop) — Pass `controls` to `THREESync`. Call `engine.display.setSize(width, height)` in drawing-buffer pixels.
+- [Manual rendering](docs/progressive-rendering.md#explicit-frame-control) — For a MuTracer scene, assign `engine.scene` and `engine.camera` and create a `Render` on the engine. Each frame, call `engine.update()`, `render.refine()`, then `engine.display.present(render)`.
+- [Settings and defaults](docs/api.md) — `Engine` owns the scene and device, `Render` owns resolution, sampling and denoising, and `engine.display` controls presentation and export.
+- [Scene edits](docs/updates.md#what-to-do-after-a-change) — RenderLoop commits edits. Flag [Three.js buffer changes](docs/threejs.md#keeping-scenes-in-sync) with `needsUpdate`. For MuTracer geometry, call `markVerticesUpdated()` after deformation.
+- [Cleanup](docs/progressive-rendering.md#options-and-ownership) — Dispose the loop, sync, controls and engine when done.
 
-## Host integration
+## Scene and lighting
 
-- Caller-owned GPUDevice: pass `device` to Engine; obtain a descriptor with `getRecommendedDeviceDescriptor(adapter)`. Ownership and limits: [API](docs/api.md#device-requirements).
-- Device loss: shared WebGPU devices recover lazily; caller-owned devices require `await engine.setDevice(replacement)` then update. Active convergence rejects. [API](docs/api.md#device-loss).
-- OffscreenCanvas/Worker: Engine defaults to OffscreenCanvas without document; textures accept ImageBitmap/OffscreenCanvas. Forward visibility and controls; [worker guide](docs/getting-started.md#running-in-a-worker).
+- [Build a scene](docs/getting-started.md) — Use `{meshes, lights, background?, volumes?}`. Mesh transforms are world matrices. Aim one-sided area lights at the subject.
+- [Materials](docs/materials.md) — OpenPBR, glass, alpha, textures, UDIM and displacement. Use [material graphs](docs/material-graphs.md) for procedural inputs or [parseMaterialX](docs/materialx.md) for `.mtlx`.
+- [Fog and smoke](docs/api.md#scenevolume) — Set `scene.volumes` or [Three.js](docs/threejs.md#volumes) `material.userData.mutracerVolume`. For `scene.fog`, set `scene.userData.mutracerFogBounds`.
+- [Lighting](docs/getting-started.md#lights) — Use an environment map or [ProceduralSky](docs/api.md#proceduralsky) for outdoor lighting. [Caustics](docs/caustics.md) are opt-in.
+- [Exposure](docs/api.md#automatic-exposure) — Set `engine.display.autoExposure = {}` for automatic metering. `toneMappingExposure` is a linear multiplier.
 
-## Docs
+## Quality and export
 
-- [Getting started](docs/getting-started.md): scene model, render loop, geometry, cameras, lights, export, bundlers
-- [Scene updates](docs/updates.md): what to call after each kind of edit, animation, update costs
-- [API reference](docs/api.md): Engine, Display, Render, RenderLoop and Sync options and defaults, methods, statuses, scene types, helpers
-- [Materials](docs/materials.md): OpenPBR inputs, textures, alpha, bevel, displacement
-- [Material graphs](docs/material-graphs.md): node graphs, JSON exchange, supported nodes, terminals, compilation fallback
-- [MaterialX parsing](docs/materialx.md): import `parseMaterialX` from `@meimu/mutracer/materialx` to read `.mtlx` text and resolve its image references in your application.
-- [InstancedMesh](docs/updates.md#instanced-meshes): shared geometry/materials, active count, local Float32 transforms/colors; markUpdated notifies both arrays, markTransformsUpdated/markColorsUpdated avoids unrelated work; then engine.update.
-- [Three.js](docs/threejs.md): `THREESync`, conversions, skinning, instancing, `userData` keys
-- [Progressive rendering](docs/progressive-rendering.md): independent renders, sample batching, fallbacks, regions
-- [Denoising](docs/denoising.md): JNLM and OIDN, options, weight hosting, denoising while converging
-- [Temporal denoising](docs/temporal-denoising.md): builtin, OIDN and custom temporal denoising, options, memory
-- [Caustics](docs/caustics.md): light tracing and photon mapping (WebGPU)
-- [Post-processing](docs/post-processing.md): display passes, GPU output textures, upscaling
-- [Sampling](docs/sampling.md): choosing a sampling pattern
-- [BVH](docs/bvh.md): automatic and up-front preparation, builders, layouts
-- [Performance](docs/performance.md): tuning checklist; resident target dimensions/bytes and complete-image presentation diagnostics
-- [Viewer](docs/viewer.md) and [sketches](docs/sketches.md): the online viewer and scene modules it shares with `mutracer-node`
-- [Examples](https://github.com/pissang/mutracer/tree/main/examples): basic, Three.js, animation, advanced
+- [Still](docs/getting-started.md#exporting-an-image) — Await `loop.converge({samples: 64})`, then `await engine.display.toBlob(loop.final)` for PNG or `await loop.final.readPixels('hdr')` for linear RGBA.
+- [Fixed output](docs/progressive-rendering.md#reading-and-exporting) — Set `width` and `height` on a separate `Render`. Add `region: {x, y, width, height}` to crop in pixels from the top left.
+- [Denoising](docs/denoising.md) — Use `await loop.final.setDenoiser({type: 'oidn'})` or choose `'jnlm'` to avoid downloading weights. [Custom filters](docs/denoising.md#custom-denoisers) receive GPU buffers.
+- [Temporal denoising](docs/temporal-denoising.md) — Import `TemporalDenoiser` from `@meimu/mutracer/temporal`. Use `begin(render)`, then `await sequence.push()` after each convergence. Consume frames immediately and iterate `sequence.flush()` for delayed output.
+- [Motion blur](docs/temporal-denoising.md#vector-motion-blur) — Set `motionBlur: {shutterAngle: 120}` on the builtin `TemporalDenoiser`. Call `sequence.reset()` before cuts.
+- [Surface outputs](docs/api.md#surface-outputs) — Enable depth, motion or IDs in `render.aovs` before rendering. Use [display passes](docs/post-processing.md) for overlays and upscaling.
+- [Sampling](docs/sampling.md) — Use Sobol with a denoiser or try ZSobol for low sample counts without one. [`directLightCandidates: 'auto'`](docs/api.md#render) adjusts to scene lighting.
+- [Performance](docs/performance.md) — See [sample batching](docs/progressive-rendering.md#sample-batching), [offline adaptive sampling](docs/api.md#convergeoptions) and [BVH preparation](docs/bvh.md).
+
+## Integration
+
+- [Vite](docs/getting-started.md#bundler-notes) — Set `optimizeDeps: {exclude: ['@meimu/mutracer']}` in development. For TypeScript, install matching `@types/three`.
+- [Material editors](docs/updates.md#editing-prefetch) — Try `shaderPrefetch: 'editing'` to reduce compile delays. [Bindless textures](docs/api.md#texture-bindings) are experimental.
+- [Workers](docs/getting-started.md#running-in-a-worker) — Use OffscreenCanvas and forward controls from the main thread.
+- [Own GPUDevice](docs/api.md#device-requirements) — Use `await adapter.requestDevice(getRecommendedDeviceDescriptor(adapter))`. After [device loss](docs/api.md#device-loss), await `engine.setDevice(replacement)` and update.

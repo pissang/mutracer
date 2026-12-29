@@ -45,8 +45,8 @@ and engine.update. THREESync sends resource notifications for you. See
 
 ## Update costs
 
-What `engine.update()` and the next refine redo for each kind of edit. Detection visits every mesh and distinct material, even
-when only one object changed.
+`engine.update()` checks every mesh and distinct material, even when only one
+object changed. The cost of the next refinement depends on the edit.
 
 | Edit | Work |
 | --- | --- |
@@ -56,6 +56,7 @@ when only one object changed.
 | `mesh.visible` | Rebuild the top-level BVH and instance data; geometry, BLASes and materials stay on the GPU |
 | Add, remove or reorder single-material meshes without displacement or `materialIndex` | Same as visibility, plus the material table when the set of materials changes; new geometry builds and appends only its own BLAS and vertex data. See [adding and removing](#adding-removing-and-reassigning-meshes) |
 | Texture references, such as `material.map = other` | Rebuild the texture atlas, or with bindless bindings upload the newly referenced images; geometry and BVHs are untouched |
+| [Volume](./api.md#scenevolume) bounds, density or noise | Restarts accumulation. Enabling noise or edge fading for the first time can trigger shader compilation. |
 | Material graph values or structure | Parameter repack, or a background compile; see [material graph edits](#material-graph-edits) |
 | Displacement, array replacement, or incompatible geometry/material structure | [Full mesh update](#full-mesh-updates) |
 
@@ -292,7 +293,7 @@ geometry.markVerticesUpdated();
 - `markUpdated()` is valid for vertex edits too, but it can rebuild the BLAS
   unnecessarily.
 - Keep the attribute arrays, their lengths and item sizes. Then MuTracer
-  updates only the edited geometry's ranges and BLAS, and refit every instance
+  updates only the edited geometry's ranges and BLAS and refits every instance
   that shares it. Deforming geometry shared by many instances can therefore cost
   more than updating the same vertex count on a single mesh. Vertex, transform and
   material edits can be combined in one frame.

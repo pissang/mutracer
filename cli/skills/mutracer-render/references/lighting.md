@@ -36,7 +36,7 @@ camera moves. Replace them freely after inspecting the first frame.
 Leave an opening in the wall and aim the sun through it at the table.
 Animate the sun position in `frame` to move the window shadow. For focused
 highlights through glass, see the caustics settings in
-[indoor.js](../../../examples/indoor.js). Caustics increase render time.
+`node_modules/@meimu/mutracer-node/examples/indoor.js`. Caustics increase render time.
 Check small highlights in a still before committing to video.
 
 ```js

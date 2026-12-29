@@ -189,17 +189,16 @@ const png = await engine.display.toBlob(detail);
 
 The camera keeps its full-frame framing and depth of field. With the same
 render settings and sample sequence, raw HDR matches the corresponding
-full-frame pixels. Dimensions, pixel readback, presentation,
-export and WebGPU temporal frame output use the region. Display passes may
-resize the cropped image.
+full-frame pixels. Readback, presentation, export and builtin temporal output
+use the region dimensions. Display passes may resize the result.
 
-Regions require fixed dimensions and render-resolution AOVs. Offline adaptive
-sampling and caustic estimators are incompatible with a region. Regional render buffers are allocated.
+Regions require fixed dimensions and render-resolution AOVs. Disable adaptive
+sampling and caustics. OIDN 3 Temporal and custom temporal filters require
+full frames.
 
-Denoising, temporal accumulation and bloom can differ from a crop of a filtered
-full-frame render. OIDN results can depend on its input extent, and motion can
-take history outside the available region. Use a full-frame render when you need
-the exact filtered full-frame result.
+A smaller region can save memory and time, though filtering still needs
+surrounding pixels. Denoising, temporal history and bloom can differ near
+the edges. For an exact crop of a filtered image, render the full frame first.
 
 ## Options and ownership
 

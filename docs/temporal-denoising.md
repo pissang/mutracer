@@ -1,6 +1,8 @@
 # Temporal denoising
 
-`TemporalDenoiser` requires WebGPU and supports three implementations.
+For Three.js video export, see [Animation](./animation.md). Use
+`TemporalDenoiser` on WebGPU when you need individual frames, custom filters
+or [motion blur](#vector-motion-blur).
 
 | Type | Effect |
 | --- | --- |
@@ -102,15 +104,11 @@ try {
 }
 ```
 
-Use a full-frame render without a spatial denoiser. The first `push()` runs
-eight extra independently sampled inputs at the initial pose by default and
-returns one output at index zero. Set `begin(render, {warmupFrames: 0})` to
-disable this or choose an integer through 64. This increases first-frame
-render and inference time and advances automatic sample offsets. For interactive
-preview, disable frame warmup and optionally call `await sequence.prepare()`
-before the first frame to prepare GPU resources. Set `upscale` on
-`begin()` to a factor from 1 to 3 (default 1) or an exact output size in
-that range on each axis.
+Use a full-frame render without a spatial denoiser.
+
+- The first `push()` renders and filters the initial pose eight extra times by default. Warmup delays frame zero and advances automatic sample offsets. Set `warmupFrames` to an integer from 0 to 64 in `begin()`.
+- For interactive preview, set `warmupFrames: 0`. Optionally call `await sequence.prepare()` before the first frame to allocate GPU resources.
+- Set `upscale` in `begin()` to a factor from 1 to 3 (default 1) or an exact output size in that range on each axis.
 
 OIDN 3 keeps history across lighting, visibility, camera and scene changes.
 Sudden changes can leave trails or delay brightness changes. Use
@@ -150,7 +148,8 @@ to preserve their first-hit values.
 Pass a caller-owned `CustomTemporalFilter` as
 `new TemporalDenoiser(engine, {type: 'custom', denoiser: filter})`.
 Implement `denoise(inputs, context)` and `reset()`, and optionally `prepare(context)`.
-Custom filters use the same sequence, preview and upscaling methods as OIDN.
+Custom filters require a full frame without a spatial denoiser. They support
+`upscale`. Only OIDN accepts `warmupFrames`.
 The default `historyInvalidation: 'auto'` resets custom filters on scene
 replacement, changes to mesh membership, visibility, volumes, background or
 lights, and abrupt mesh emission changes. Use `'manual'` to mark those cuts
@@ -231,8 +230,7 @@ renderer and OIDN.
 
 Extra frames interpolate linearly between these values and round to whole
 frames. Above `0.5` only the extra window grows, so increasing strength has
-no effect when that window is unavailable. If you used `0.625` for four
-extra frames per side, use `0.5` now. With tracking, `0.625` requests six.
+no effect when that window is unavailable.
 
 At 1080p the WebGPU default needs about 5.69 GB with tracking or 3.43 GB without
 it. Large IDs or instance counts can raise the tracked estimate to about
@@ -248,10 +246,8 @@ if its rounded windows fit. When the default extra radius falls to 2, 1 or
 `plan.reduced` flags resource limits. An incompatible setting alone does not
 set it.
 
-The extra window uses less history where reflections move across stationary
-surfaces. This can leave more noise. Moving shadows and fine lines can still
-soften during camera motion. Changing the count, transforms or colors of an
-instanced mesh restarts this longer history for the whole batch.
+Changing the count, transforms or colors of an instanced mesh restarts
+the extra window for the whole batch.
 
 With a perspective camera and HDR input to OIDN, the extra window can reduce
 flicker on thin silhouettes. Its contribution to color on those edges

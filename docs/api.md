@@ -2,7 +2,9 @@
 
 Import the core API, including `MaterialGraph`, from `@meimu/mutracer`.
 The Three.js adapter uses `@meimu/mutracer/three` and OIDN weight helpers use `@meimu/mutracer/oidn`.
-The [temporal denoiser](./temporal-denoising.md) uses `@meimu/mutracer/temporal`.
+For [Three.js animation export](./animation.md#web-editor), import `renderVideo` from
+`@meimu/mutracer/video` or `renderFrames` from `@meimu/mutracer/video/frames`.
+For frame-by-frame [temporal denoising](./temporal-denoising.md), use `@meimu/mutracer/temporal`.
 To read a `.mtlx` document, import `parseMaterialX` from `@meimu/mutracer/materialx`. See [MaterialX parsing](materialx.md).
 See [progressive rendering](./progressive-rendering.md) for complete examples.
 
@@ -258,8 +260,8 @@ in `samples` and the average in `averageSamplesPerPixel`.
 On WebGPU, sampling starts once the committed material graphs are ready.
 A cold first frame can therefore take longer. Graph runtime loading or shader
 compilation failures reject convergence, as do changes to committed engine
-inputs. For a temporal sequence, pass the completed accumulation to `push()` or
-`denoise()` before restarting it or adding preview samples.
+inputs. In a [temporal sequence](#temporaldenoiser), call `await sequence.push()`
+before restarting the render or adding preview samples.
 
 ### Caustics
 
@@ -282,10 +284,14 @@ rendering cost and image-quality limitations.
 
 ## TemporalDenoiser
 
-`temporal.begin(render, options?)` starts a [temporal sequence](./temporal-denoising.md).
-After each convergence, `await sequence.push()` returns a borrowed frame for
-`Display.present()` or `Display.toBlob()`. Builtin can delay output.
-Iterate `sequence.flush()` to finish or call `sequence.dispose()` to cancel.
+Start a sequence with `const sequence = temporal.begin(render)` before the first
+`converge()`. After each convergence, `await sequence.push()` returns a
+borrowed frame or `undefined` while the builtin filter waits for future frames.
+Use the frame with `engine.display.present(frame)` or `await engine.display.toBlob(frame)`
+on the final channel before advancing. Call `sequence.reset()` before a cut.
+
+Iterate `sequence.flush()` to collect delayed frames and close the sequence.
+Use `sequence.dispose()` to discard pending output. See [filter options and examples](./temporal-denoising.md).
 
 ## RenderLoop and Sync
 
@@ -402,17 +408,20 @@ Metering leaves scene-linear HDR samples and history intact.
 | `speedUp`, `speedDown` | `3`, `1.5` | Maximum EV/s to darken as the scene brightens and to brighten as it darkens. Adaptation slows near the target. |
 | `highlightProtection` | `0.5` | Higher values in [0, 1] reduce exposure for broad highlights. Small bright areas can still clip. |
 | `locked` | `false` | Hold the first or current automatic offset independently of focus. |
-| `time` | elapsed seconds, or frame index / 24 for offline temporal output | Supply timeline seconds before each temporal push for other frame rates. |
+| `time` | Elapsed seconds for `present()`, frame index / 24 for builtin temporal output | For other frame rates, supply timeline seconds before each builtin `push()`. |
 
 Repeated `present()` calls apply the latest completed reading. For same-frame
 offline output, await `display.updateExposure(render, index / fps)` before
-presenting or exporting each render. Call `display.resetExposure()` at a cut
-or to resume real-time metering. Temporal frames carry their own `exposureEV`
-through the output delay. Use the temporal denoiser’s `reset()` between shots.
+presenting or exporting. Call `display.resetExposure()` at a cut or to resume
+real-time metering.
+
+Builtin temporal frames carry their own `exposureEV` through the output delay.
+Call `sequence.reset()` between shots. OIDN 3 and custom temporal frames use
+the current display exposure.
 
 Metering uses scene-linear HDR, preferring filtered color where available.
-Focus with a depth AOV can require
-full image readback. Temporal output uses screen weighting without depth.
+Focus with a depth AOV can require a full image readback. The builtin temporal
+filter uses screen weighting without depth.
 Prefer HDR denoising because display-space filters can retain an earlier exposure.
 
 ### AgX contrast
@@ -442,22 +451,21 @@ Highly saturated colors can differ from Blender even at Base contrast.
 
 `readPixels(kind = 'hdr')` returns `{ width, height, data }`. `data` is a
 `Uint32Array` for `id` and a `Float32Array` for every other kind.
-Pixels are RGBA with the top row first. Dimensions describe the internal render
-texture, which WebGPU rounds up to multiples of 16. Before a pipeline exists,
-beauty and OIDN-guide reads return an empty image; AOV reads reject.
+Pixels are RGBA with the top row first. Fixed-size renders return the requested
+dimensions or the [region](./progressive-rendering.md#render-a-region) dimensions.
+Scale-based renders can include padding to multiples of 16. Before a pipeline
+exists, beauty and OIDN-guide reads return an empty image and AOV reads reject.
 
 | Kind | Values |
 | --- | --- |
 | `hdr` | Original linear HDR samples, unchanged by denoising |
-| `denoised` | Completed output: custom WebGPU filters return native resolved HDR ray color before display background/catcher composition; built-in WebGPU filters normally return display-linear after composition/tone mapping |
+| `denoised` | With built-in filters, `readPixels` normally returns display-linear color after tone mapping. The included [OIDN models](./denoising.md) filter scene-linear HDR before tone mapping. Custom filters return linear HDR before background and shadow catcher composition. |
 | `albedo` | Native linear albedo guide and coverage alpha |
 | `normal` | Native normal guide: RGB encoded as `normal * 0.5 + 0.5`, alpha indicates valid surface data |
 
-On WebGPU, the optional OIDN alpha postfilter operates on display colors;
-its final native output is also display encoded. Readback preserves these
-existing pipeline semantics. If no denoiser is attached or denoising has not
-completed, `denoised` returns `hdr` and warns once per render. The method
-makes a CPU copy and can be costly; avoid calling it every animation frame.
+If the denoiser is off or its first result is pending, `denoised` returns
+`hdr` and warns once per render. Readback copies pixels to the CPU. For
+per-frame GPU access, use [output textures](#gpu-output-and-display-passes).
 
 ### Surface outputs
 

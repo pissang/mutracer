@@ -52,8 +52,9 @@ Light tracing follows surfaces with no diffuse, subsurface, fuzz or coat
 contribution and specular roughness at most 0.1. It supports emissive triangles,
 rectangles, spheres, spotlights, directional lights and environment lighting,
 perspective and orthographic cameras, depth of field and dispersion. Photon
-mapping adds caustics throughout the allowed camera path. Volume scattering
-events and shadow catchers remain with ordinary path tracing.
+mapping adds caustics throughout the allowed camera path. Both estimators
+account for attenuation through [fog and smoke](./api.md#scenevolume).
+Ordinary path tracing handles volume scattering and shadows on shadow catchers.
 
 Materials whose [graphs](./material-graphs.md) evaluate base
 weight, color or metalness, specular, transmission, coat, fuzz, subsurface, thin

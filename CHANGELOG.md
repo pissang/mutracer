@@ -5,31 +5,36 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## 0.5.0 - Unreleased
 
-Temporal denoising for animations and interactive previews, scene volumes and adjustable AgX contrast.
+MuTracer 0.5 adds animation export, temporal denoising and bounded fog.
+The browser library now requires WebGPU.
 
 ### Added
 
-- [WebGPU temporal denoising](docs/temporal-denoising.md) uses `begin()` and explicit `push()` for builtin, OIDN 3 and custom filters. Use `flush()` to collect delayed builtin frames.
-- Native Rust/C SDK and CLI support OIDN 3 Temporal with 1–3× reconstruction for full-frame pinhole views. The Native Viewer has an adjustable preview frame budget (default 100 ms), preview bounces and final handoff samples. See [native denoising](native/docs/denoising.md#oidn-3-temporal).
-- `scene.volumes` adds bounded fog and smoke media on WebGPU, with optional noise and edge fade; caustics account for them. `MAX_VOLUMES` gives the limit. `THREESync` converts Three.js volume meshes and fog; see `THREEVolumeOverride` in [Three.js integration](docs/threejs.md). See [SceneVolume](docs/api.md#scenevolume).
-- `createOIDNFilter()` from `@meimu/mutracer/oidn` runs OIDN on caller-owned GPU buffers. See [denoising](docs/denoising.md).
-- `agxContrast` display setting adjusts the Blender-style AgX transform.
-- `region` render option renders a sub-window of a fixed-size frame. See [render a region](docs/progressive-rendering.md#render-a-region).
-- `directLightCandidates: 'auto'` selects WebGPU light candidates from scene lighting.
+- [Three.js video export](docs/animation.md) produces an MP4 with `renderVideo` or a sequence of PNGs with `renderFrames`. The [Node SDK](cli/README.md#node-sdk) renders stills and videos on a local GPU.
+- The [Node CLI](cli/README.md) renders GLB and glTF files directly. Use `init` for an editable scene, `demo` for a sample render and `doctor` to check the installation.
+- The [native SDK](native/README.md), [desktop viewer](native/webview-viewer/README.md) and [video CLI](native/cli/README.md) support macOS arm64, Linux x64 and Windows x64.
+- [WebGPU temporal denoising](docs/temporal-denoising.md) supports bidirectional filtering, OIDN 3 Temporal and custom GPU filters. [Native OIDN 3 Temporal](native/docs/denoising.md#oidn-3-temporal) supports full frames, perspective depth of field and 1–3× reconstruction.
+- [Vector motion blur](docs/temporal-denoising.md#vector-motion-blur) uses camera and object motion in bidirectionally filtered animations.
+- The viewer adds [Fly and Walk](docs/viewer.md#camera-navigation), [interactive sketches](docs/sketches.md) and [video and frame sequence export](viewer/README.md#animation).
+- [Scene volumes](docs/api.md#scenevolume) add fog and smoke with optional noise and edge fading. [Three.js](docs/threejs.md#volumes) supports volume meshes and bounded fog.
+- [Automatic exposure](docs/api.md#automatic-exposure) adapts to scene brightness. [`agxContrast`](docs/api.md#agx-contrast) adjusts AgX contrast.
+- [Render regions](docs/progressive-rendering.md#render-a-region) let you capture part of a fixed-size frame.
+- [Offline sampling](docs/api.md#convergeoptions) adds fixed-budget adaptive sampling and optional square-root roulette. [`pathCompaction`](docs/api.md#engine) can speed up long paths at extra memory cost.
+- [`directLightCandidates: 'auto'`](docs/api.md#render) chooses a candidate count from the scene lighting. `volumeLightSamples` controls direct lighting samples in fog.
+- [`createOIDNFilter()`](docs/denoising.md#oidn-on-gpu-buffers) runs OIDN on caller-owned buffers. Custom spatial filters can request [OIDN guides](docs/denoising.md#custom-denoisers) with `oidnGuides: true`.
 
 ### Changed
 
-- Offline temporal OIDN reduces clusters of bright noise on moving surfaces.
-- The WebGPU Viewer uses OIDN 3 Temporal during interaction. It adjusts tracing and reconstruction resolutions toward a frame budget (default 100 ms). Brief slowdowns usually leave the resolution unchanged. You can adjust [preview bounces and final handoff samples](docs/viewer.md#viewport).
-- OIDN filters scene-linear HDR before exposure, tone mapping and display composition.
-- OIDN integration moves to `oidn-webgpu` 0.8.0-alpha.1. Set `priority` to choose between responsive and throughput scheduling. `maxTileSize` and `dynamicTile` are deprecated. Only `dynamicTile.targetTileTimeMs` still applies, and only when `targetSubmitMs` is unset.
-- **Types:** `RenderSettings.directLightCandidates` and `render.directLightCandidates` include `'auto'`. For arithmetic, narrow the setting or read `render.effectiveDirectLightCandidates` after rendering. The latter is `undefined` when no current value is available.
-- The `motion` AOV tracks deforming meshes and reports the previous-frame camera depth in `z`, which was 0. See [surface outputs](docs/api.md#surface-outputs).
-- OIDN guides follow separate paths through clear and rough glass, so denoised glass keeps more detail.
+- The [viewer](docs/viewer.md#viewport) adjusts OIDN 3 preview resolution to a frame budget. You can keep the preview running after motion stops or choose when the final render replaces it.
+- [Light sampling](docs/api.md#engine) switches to spatial selection at 32 active analytic lights by default. Direct lighting can pass through [smooth thin glass](docs/materials.md#inputs).
+- **Types.** `directLightCandidates` now accepts `'auto'`. Before doing arithmetic, narrow the type or read `render.effectiveDirectLightCandidates` after rendering and check for `undefined`.
+- The [motion AOV](docs/api.md#surface-outputs) tracks deforming meshes. Its `z` component now holds previous-frame camera depth instead of zero.
+- Built-in spatial OIDN filters scene-linear HDR before display effects. [Reflection and transmission guides](docs/denoising.md#reflection-and-transmission-guides) preserve more detail in glass.
+- [OIDN scheduling](docs/denoising.md#options) adds `priority` and `targetSubmitMs`. `maxTileSize` and `dynamicTile` are deprecated. Only `dynamicTile.targetTileTimeMs` still applies when `targetSubmitMs` is unset.
 
 ### Removed
 
-- **Breaking:** Removed the WebGL 2 backend, `backend: "webgl"`, and `webgpuFallbackReason` from `EngineInfo` and `EngineDiagnostics`. The browser library requires WebGPU.
+- **Breaking change.** WebGL 2 support has ended. Remove `backend: "webgl"` and any reads of `webgpuFallbackReason` on `EngineInfo` or `EngineDiagnostics`. Handle WebGPU initialization failures in `engine.init()`.
 
 ### Fixed
 
@@ -39,7 +44,7 @@ Temporal denoising for animations and interactive previews, scene volumes and ad
 - Web renderers sample the full unit interval.
 - OIDN filters recover after a failed reload.
 - MaterialX graphs keep the last ranked interpretation when helpers exceed the budget.
-- Offline sampling waits for material graphs.
+- [Offline rendering](docs/api.md#convergeoptions) waits for material graphs to compile before sampling.
 
 ## 0.4.0 - 2026-11-18
 

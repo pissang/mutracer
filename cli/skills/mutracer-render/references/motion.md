@@ -68,6 +68,16 @@ export function frame({scene, camera, t}) {
 }
 ```
 
+## Vector motion blur
+
+In `scene.mjs`, set `output.denoise` to `'temporal'` and add
+`motionBlur: {shutterAngle: 120}` to `output.temporal`. Keep any existing
+`cuts`. Render with `--preset balanced`, `high` or `final`.
+The `draft` and `fast` presets skip motion blur.
+
+The angle ranges from 0° (off) to 360° (one frame). At 24 fps, 120° gives
+1/72 s. Lower it if fast rotations or overlapping objects leave streaks.
+
 ## Preview moves
 
 | move | Use |
@@ -95,7 +105,7 @@ The `follow` move always tracks the current center. Check the first, middle
 and last poses after changing the subject or aspect ratio.
 
 The helper writes `camera.userData.mutracerLens`. Start in metres.
-Use a nonnegative fStop. The default 0 disables blur. Try 5.6 for a small
+Use a nonnegative fStop. The default 0 disables depth of field. Try 5.6 for a small
 product and increase it if the label softens. Focus defaults to the subject center along the
 view axis. Pass a mesh or a unique visible name like `focus:'Optic'` for
 tracking. Inspect names after loading a GLB. Spaces and punctuation may

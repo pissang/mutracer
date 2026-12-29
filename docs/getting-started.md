@@ -6,9 +6,10 @@ MuTracer renders a plain **scene description** with a **camera**:
 
 ```ts
 interface Scene {
-  meshes: Mesh[];          // geometry + one OpenPBRMaterial per group
-  lights: SceneLight[];    // analytic lights, environment and ambient light
-  background?: ColorRGBA | Texture | GroundedSkyboxBackground;
+  meshes: (Mesh | InstancedMesh)[];
+  lights: SceneLight[];
+  background?: SceneBackground;
+  volumes?: readonly SceneVolume[];
 }
 ```
 
@@ -17,6 +18,7 @@ interface Scene {
 - `Geometry` holds indexed or non-indexed triangle attributes. Use the helpers
   `createPlaneGeometry`, `createCubeGeometry`, `createSphereGeometry` or build
   one from arrays (see below).
+- Use [volumes](./api.md#scenevolume) for bounded fog or smoke.
 - Materials are `OpenPBRMaterial` instances. See [materials](./materials.md).
 - Units are arbitrary but consistent; light intensities are in radiometric
   units relative to them.
@@ -181,9 +183,11 @@ const blob = await engine.display.toBlob(loop.final);
 const hdr = await loop.final.readPixels('hdr');
 ```
 
-Readback returns RGBA Float32Array values, top row first. A separate fixed-size
-Render can export another resolution or a copied camera override without
-changing the canvas. See [exporting](./progressive-rendering.md#reading-and-exporting).
+`hdr.data` holds RGBA float32 values, top row first. Use a
+[fixed-size render](./progressive-rendering.md#reading-and-exporting) for
+another resolution or a [region](./progressive-rendering.md#render-a-region)
+without resizing the canvas. For MP4 or PNG sequences, see
+[Three.js animation export](./animation.md#web-editor).
 
 Call `loop.dispose()`, `sync.dispose()`, `controls.dispose()` and `engine.dispose()`
 when finished. See [ownership](./progressive-rendering.md#options-and-ownership).
@@ -254,7 +258,7 @@ remain on the main thread and their interaction/camera changes must be forwarded
 BVH preparation creates nested workers when Worker is available. If startup or
 transport fails, it falls back to building in the calling thread (the render
 worker here). Asset URLs stay relative to the library/module, as on the main
-thread. Browser support for OffscreenCanvas and each GPU backend is required.
+thread. The worker needs OffscreenCanvas and WebGPU.
 
 ## Loading and deployment
 
