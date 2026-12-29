@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {copyFile, mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {createFile} from 'mp4box';
 
 const native = process.env.MUTRACER_BIN;
 const file = name => fileURLToPath(new URL(name,import.meta.url));
@@ -24,6 +25,31 @@ test('old render failures keep the command, exit code and JSON summary', async (
     assert.match(summary.error.message,/Frame/);
     return true;
   });
+});
+
+test('Windows MP4 duration matches the frame count for short clips and preview strides', {
+  skip: !native || process.platform !== 'win32',
+}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'mutracer-timing-'));
+  t.after(() => rm(dir, {recursive:true, force:true}));
+  const still = join(dir, 'frame0.png');
+  await cli('still', '--t', '0', '-o', still);
+  const output = join(dir, 'clip.mp4');
+  const rates = [[24,1], [24,1], [24,2], [25,1], [60,1]];
+  for (const [index, [fps, stride]] of rates.entries()) {
+    if (index) await copyFile(still, join(dir, `frame${index}.png`));
+    const count = index + 1;
+    await promisify(execFile)(native, ['encode', dir, '--fps', String(fps), '--stride', String(stride), '-o', output]);
+    const data = Uint8Array.from(await readFile(output)).buffer;
+    data.fileStart = 0;
+    const mp4 = createFile();
+    let track;
+    mp4.onReady = info => { [track] = info.videoTracks; };
+    mp4.appendBuffer(data);
+    mp4.flush();
+    assert.equal(track.nb_samples, count);
+    assert.equal(track.duration * fps, count * stride * track.timescale, `${count} frames at ${fps}/${stride} fps`);
+  }
 });
 
 test('legacy shot, still, preview, inclusive range and verified resume', {skip:!native}, async t => {

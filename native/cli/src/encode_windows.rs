@@ -79,14 +79,33 @@ fn nv12(frame: &RgbaImage, dest: &mut [u8]) {
     }
 }
 
+fn frame_boundaries(rate: Rate, count: usize) -> impl Fn(usize) -> i64 {
+    // Media Foundation uses 100 ns units. Its H.264 sink derives the track end
+    // from the last timestamp plus one truncated frame period. Work backwards
+    // from the first representable time at or after the exact end, so converting
+    // to MP4 ticks cannot shorten the track. Keep earlier timestamps absolute.
+    let period = 10_000_000 * u64::from(rate.stride);
+    let fps = u64::from(rate.fps);
+    let end = (count as u64 * period).div_ceil(fps);
+    move |index| {
+        let time = if index == count {
+            end
+        } else if index + 1 == count {
+            end - period / fps
+        } else {
+            index as u64 * period / fps
+        };
+        time as i64
+    }
+}
+
 pub fn encode(frames: &[PathBuf], path: &Path, size: [u32; 2], rate: Rate) -> Result<()> {
     let [width, height] = size;
     let bytes = u64::from(width) * u64::from(height) * 3 / 2;
     let bytes = u32::try_from(bytes)
         .map_err(|_| failure("Video frame exceeds the Media Foundation buffer limit"))?;
     let name: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let stamp =
-        |frame: usize| (frame as i64 * 10_000_000 * i64::from(rate.stride)) / i64::from(rate.fps);
+    let stamp = frame_boundaries(rate, frames.len());
     // All COM interfaces remain on the initialized encoding thread.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED)
