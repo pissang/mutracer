@@ -145,7 +145,12 @@ ${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : coord}) + .5;
       (material.bevel > 0.0) | (material.thinFilmWeight > 0.0) |
       (material.transmissionDispersionScale > 0.0)${display ? ' | (AOV_DISPLAY && material.transmissionWeight > 0.0)' : ''};
   ${pixel}.depthRoughness += vec4f(depth, material.specularRoughness, material.baseMetalness, select(0.0,1.0,unsupported));
-  ${display?.color ?? ''}if (${display ? '!AOV_DISPLAY && ' : ''}AOV_REFLECTANCE && (aovParameters.w & 24u) != 0u && !unsupported) {
+  ${display?.color ?? ''}${viewportGuides ? /* wgsl */ `if (AOV_REFLECTANCE && aovViewportEnabled()) {
+    let reflectance = aovViewportReflectance(material, clamp(abs(dot(ray.d, si.normal)), 0.0, 1.0));
+    ${pixel}.depthRoughness.y += reflectance.roughness - material.specularRoughness;
+    if ((aovParameters.w & 8u) != 0u) { ${pixel}.diffuse += vec4f(reflectance.diffuse, 1.0); }
+    if ((aovParameters.w & 16u) != 0u) { ${pixel}.specular += vec4f(reflectance.specular, 1.0); }
+  } else ` : ''}if (${display ? '!AOV_DISPLAY && ' : ''}AOV_REFLECTANCE && (aovParameters.w & 24u) != 0u && !unsupported) {
     var normal=si.normal; var face=si.faceNormal;
     var cosine=-dot(normal,ray.d); var faceCosine=-dot(face,ray.d);
     if (material.thinWalled && (material.transmissionWeight>0.0 || material.subsurfaceWeight>0.0)) {
@@ -161,12 +166,7 @@ ${previewJitter ? `  let px = vec2f(${cameraWindow ? 'rayPixel' : coord}) + .5;
 ${display ? `    if ((aovParameters.w & 8u) != 0u) { pixel.diffuse+=vec4f(reflectance.diffuse,1.0); }
     if ((aovParameters.w & 16u) != 0u) { pixel.specular+=vec4f(reflectance.specular,1.0); }` : `    aovAccum[index].diffuse+=vec4f(reflectance.diffuse,1.0);
     aovAccum[index].specular+=vec4f(reflectance.specular,1.0);`}
-  }${viewportGuides ? /* wgsl */ ` else if (AOV_REFLECTANCE && unsupported && aovViewportEnabled()) {
-    let reflectance = aovViewportReflectance(material, clamp(abs(dot(ray.d, si.normal)), 0.0, 1.0));
-    ${pixel}.depthRoughness.y += reflectance.roughness - material.specularRoughness;
-    if ((aovParameters.w & 8u) != 0u) { ${pixel}.diffuse += vec4f(reflectance.diffuse, 1.0); }
-    if ((aovParameters.w & 16u) != 0u) { ${pixel}.specular += vec4f(reflectance.specular, 1.0); }
-  }` : ''}
+  }
   ${pixel}.position += vec4f(si.position, 1.0);${display ? ' aovStore(index,pixel);' : ''}
 }
 ${reflections ? aovReflectionWgsl(coatNormals, endpointEligibility) : ''}@compute @workgroup_size(8, 8)

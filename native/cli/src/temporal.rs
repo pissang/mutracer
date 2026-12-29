@@ -257,6 +257,9 @@ impl Config {
 
 pub(crate) struct Oidn3Export {
     sequence: api::Oidn3Sequence,
+    // Keep a single active history resident across camera updates. Alternating
+    // two large scenes every frame can stall even an eight-row dispatch.
+    _permit: Option<std::fs::File>,
     warmup_frames: u32,
     published: bool,
 }
@@ -377,6 +380,7 @@ fn watched<T>(timeout: Duration, stage: &str, operation: impl FnOnce() -> T) -> 
 const TEMPORAL_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub fn push(filter: &mut api::TemporalSequence) -> Result<Option<api::OfflineFrame>> {
+    let _permit = crate::run::gpu_permit()?;
     watched_gpu("temporal input", || filter.push())
 }
 
@@ -389,6 +393,7 @@ pub fn watched_gpu<T, E: std::fmt::Display>(
 }
 
 pub fn flush(filter: &mut api::TemporalSequence) -> Result<Option<api::OfflineFrame>> {
+    let _permit = crate::run::gpu_permit()?;
     watched(TEMPORAL_TIMEOUT, "temporal flush", || filter.flush()).map_err(gpu)
 }
 
@@ -463,7 +468,9 @@ impl crate::run::Renderer {
                     api::Oidn3Upscale::Input
                 },
             };
+            let permit = crate::run::gpu_permit()?;
             self.oidn3 = Some(Oidn3Export {
+                _permit: permit,
                 sequence: options
                     .begin_with_warmup(&self.render, warmup_frames)
                     .map_err(gpu)?,

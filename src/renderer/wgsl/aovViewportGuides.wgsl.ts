@@ -6,7 +6,7 @@ fn aovViewportEnabled() -> bool { return (aovParameters.w & ${AOV_VIEWPORT_GUIDE
 
 struct ViewportReflectance { diffuse: vec3f, specular: vec3f, roughness: f32 }
 
-// Bounded directional-albedo guide for surfaces outside the exact unlayered quadrature.
+// Bounded directional albedo for viewport first hits and specular continuations.
 fn aovViewportReflectance(material: OpenPbrResolvedMaterial, cosine: f32) -> ViewportReflectance {
   if (material.materialType == UNLIT) {
     return ViewportReflectance(material.baseColor * material.baseWeight, vec3f(0.0), 1.0);

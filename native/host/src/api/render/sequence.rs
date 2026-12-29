@@ -403,7 +403,9 @@ impl Oidn3Sequence {
         self.render_frame_mode(options, false)
     }
 
-    /// Render one frame, queue its display readback and encode PNG asynchronously.
+    /// Render one frame and encode PNG asynchronously. On Metal this waits
+    /// for GPU execution and readback before returning. CPU compression can
+    /// overlap the next frame.
     /// Returns the zero-based frame index and an owned job. Wait on the job for
     /// execution or encoding errors. Submit subsequent frames in order and bound
     /// the number of outstanding jobs. Uses the supplied lossless compression.
@@ -412,6 +414,12 @@ impl Oidn3Sequence {
         options: ConvergeOptions,
         compression: super::super::PngCompression,
     ) -> Result<(u32, super::super::PngEncoding)> {
+        if self.render.engine.inner.gpu.info.backend == wgpu::Backend::Metal {
+            let frame = self.render_frame(options)?;
+            let (width, height, rgba) = self.render.engine().display().read_rgba8(&self.render)?;
+            let job = super::super::PngEncoding::from_rgba8(width, height, rgba, compression)?;
+            return Ok((frame, job));
+        }
         let frame = self.render_frame_mode(options, true)?;
         let completion = self.render.take_completion()?;
         let job = self.render.engine().display().encode_png_with_completion(

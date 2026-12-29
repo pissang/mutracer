@@ -5,7 +5,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 
-typedef void (*MuTracerRecord)(void *buffer, bool sampling, bool compute);
+typedef void (*MuTracerRecord)(void *buffer, const char *stage, bool compute);
 
 // objc2 checks Objective-C method signatures in debug builds before dispatch.
 // Register forwarding signatures from the public Metal protocols on our own
@@ -30,7 +30,8 @@ static void registerForwarders(Class cls, Protocol *protocol) {
 @interface MuTracerObservedCommandBuffer : NSObject {
     id<MTLCommandBuffer> _buffer;
     MuTracerRecord _record;
-    BOOL _sampling, _compute;
+    NSString *_stage;
+    BOOL _compute;
 }
 - (instancetype)initWithBuffer:(id<MTLCommandBuffer>)buffer record:(MuTracerRecord)record;
 @end
@@ -49,8 +50,8 @@ static void registerForwarders(Class cls, Protocol *protocol) {
     return [_buffer conformsToProtocol:protocol] || [super conformsToProtocol:protocol];
 }
 - (void)setLabel:(NSString *)label {
-    if ([label isEqualToString:@"MuTracer batched path trace"] || [label hasPrefix:@"MuTracer path trace"])
-        _sampling = YES;
+    // The HAL can rename the last pass to "(wgpu internal) Signal".
+    if (!_stage && [label hasPrefix:@"MuTracer "]) _stage = [label copy];
     _buffer.label = label;
 }
 // wgpu can relabel the final pass for signalling. Record compute encoding
@@ -63,7 +64,7 @@ static void registerForwarders(Class cls, Protocol *protocol) {
     _compute = YES;
     return [_buffer computeCommandEncoderWithDescriptor:descriptor];
 }
-- (void)commit { _record((__bridge void *)_buffer, _sampling != NO, _compute != NO); [_buffer commit]; }
+- (void)commit { _record((__bridge void *)_buffer, _stage.UTF8String, _compute != NO); [_buffer commit]; }
 @end
 
 @interface MuTracerObservedQueue : NSObject {

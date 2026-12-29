@@ -1,4 +1,5 @@
 use super::*;
+use std::io;
 
 pub(super) fn verify_manifest(
     directory: &Path,

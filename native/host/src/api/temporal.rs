@@ -99,7 +99,7 @@ pub(crate) struct State {
     sequence: u32,
     next_sample: u32,
     last_start: (u32, u32),
-    last_dispatch: Option<(u64, u32, u32, bool)>,
+    last_dispatch: Option<(u64, frame::Dispatch)>,
     last: Option<Instant>,
     projection: Option<(Camera, [u32; 2], glam::Mat4)>,
 }
@@ -127,51 +127,13 @@ impl State {
         beauty_peak_ms: Option<f64>,
         aov_peak_ms: Option<f64>,
     ) {
-        let Some((scene_id, beauty_strip_rays, aov_strip_rays, paired_beauty)) = self.last_dispatch
-        else {
-            return;
-        };
-        if !paired_beauty
-            && beauty_strip_rays > 0
-            && let Some(ms) = beauty_peak_ms
-        {
-            gpu.schedule.observe(
-                crate::gpu_schedule::WorkloadKind::Beauty,
-                scene_id,
-                u64::from(beauty_strip_rays),
-                Some(ms),
-            );
-        }
-        if self.viewport
-            && aov_strip_rays > 0
-            && let Some(ms) = aov_peak_ms
-        {
-            gpu.schedule.observe(
-                crate::gpu_schedule::WorkloadKind::SurfaceAov,
-                scene_id,
-                u64::from(aov_strip_rays),
-                Some(ms),
-            );
+        if let Some((scene, dispatch)) = self.last_dispatch {
+            dispatch.observe(gpu, scene, beauty_peak_ms, aov_peak_ms);
         }
     }
     pub(super) fn record_hang_and_reset(&mut self, gpu: &crate::GpuDevice) {
-        if let Some((scene_id, beauty_strip_rays, aov_strip_rays, paired_beauty)) =
-            self.last_dispatch
-        {
-            if !paired_beauty && beauty_strip_rays > 0 {
-                gpu.schedule.record_hang(
-                    crate::gpu_schedule::WorkloadKind::Beauty,
-                    scene_id,
-                    beauty_strip_rays,
-                );
-            }
-            if self.viewport && aov_strip_rays > 0 {
-                gpu.schedule.record_hang(
-                    crate::gpu_schedule::WorkloadKind::SurfaceAov,
-                    scene_id,
-                    aov_strip_rays,
-                );
-            }
+        if let Some((scene, dispatch)) = self.last_dispatch {
+            dispatch.record_hang(gpu, scene);
         }
         // The producer advanced both the jitter and the path sequence when it
         // submitted the frame. Replay that exact input with fresh GPU storage.
@@ -261,7 +223,6 @@ impl State {
             if matches!(mode, Preview::Warm(_)) {
                 return Ok(None);
             }
-            snapshot.preview = true;
         } else if compile {
             self.producer = Some(frame::FrameProducer::new_snapshot(
                 &snapshot,
@@ -391,7 +352,7 @@ impl State {
             aov_words: words,
             ..Default::default()
         };
-        let (frame, dependency) = self.producer.as_ref().unwrap().produce_snapshot(
+        let (frame, dependency, dispatch) = self.producer.as_ref().unwrap().produce_snapshot(
             &snapshot,
             &mut self.history,
             metadata,
@@ -409,30 +370,8 @@ impl State {
                     consumer: vec![],
                 })
             })?;
-        let raster = crate::sampling_batch::dispatch::Raster::new(
-            snapshot.gpu.info.backend,
-            request.size,
-            crate::layout::continuation::EDGE as u32,
-        );
-        let beauty_sweep = snapshot.gpu.schedule.raster_sweep(
-            crate::gpu_schedule::WorkloadKind::Beauty,
-            snapshot.scene_id,
-            snapshot.recovering,
-            snapshot.preview,
-        );
-        let aov_sweep = snapshot.gpu.schedule.raster_sweep(
-            crate::gpu_schedule::WorkloadKind::SurfaceAov,
-            snapshot.scene_id,
-            snapshot.recovering,
-            snapshot.preview,
-        );
         self.last_start = (self.sequence, self.next_sample);
-        self.last_dispatch = Some((
-            snapshot.scene_id,
-            raster.max_strip_rays(beauty_sweep),
-            raster.max_strip_rays(aov_sweep),
-            snapshot.beauty.is_some(),
-        ));
+        self.last_dispatch = Some((snapshot.scene_id, dispatch));
         self.continuation
             .submitted(plan, snapshot.continuation.take());
         self.pending = Some(receipt);

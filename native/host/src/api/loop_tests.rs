@@ -2334,3 +2334,76 @@ fn sdk_spatial_oidn_and_paired_caustic_guides_recover_once_without_black_frames(
     assert_eq!(err.status, Status::ContextFailed);
     assert!(gpu.completion_test.lock().unwrap().hangs.is_empty());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires OIDN 3 weights and Metal"]
+fn sdk_oidn3_png_observes_both_stages_and_replays_before_encoding() {
+    use crate::gpu_schedule::WorkloadKind::{Beauty, SurfaceAov};
+    let _guard = crate::abi_test_lock();
+    let engine = software_engine(Backend::Hardware).expect("GPU");
+    engine.display().set_size(384, 240).unwrap();
+    engine.set_scene(&lit_scene()).unwrap();
+    let mut camera = Camera::default();
+    camera.world_matrix[14] = 4.;
+    engine.set_camera(Some(camera)).unwrap();
+    engine.update().unwrap();
+    let render = Render::new(&engine, RenderSettings::fixed(384, 240)).unwrap();
+    let mut seq = Oidn3TemporalOptions::default()
+        .begin_with_warmup(&render, 0)
+        .unwrap();
+    let gpu = &engine.inner.gpu;
+    let mut jobs = Vec::new();
+    let mut first = None;
+    for i in 0..2 {
+        let (index, job) = seq
+            .render_frame_png(ConvergeOptions::new(1), PngCompression::Fast)
+            .unwrap();
+        assert_eq!(index, i);
+        jobs.push(job);
+        let context = engine.lock().shared.context().unwrap();
+        let id = crate::context::temporal_query(context, true)
+            .unwrap()
+            .0
+            .scene_id;
+        let observations = [Beauty, SurfaceAov].map(|kind| {
+            gpu.schedule
+                .observed_budget(kind, id)
+                .expect("missing strip measurement")
+        });
+        for (cost, budget) in observations {
+            assert!(cost > 0.);
+            assert!(budget >= crate::gpu_schedule::MIN_RAYS);
+        }
+        if let Some((scene, prior)) = first {
+            assert_eq!(scene, id);
+            for ((cost, new), (old_cost, old)) in observations.into_iter().zip(prior) {
+                // Both frames fast enough to grow, even with the EMA.
+                if f64::max(cost, old_cost) * (f64::from(old) + 1.)
+                    < crate::gpu_schedule::STRIP_GROWTH_MS * 1e6
+                {
+                    assert!(new > old, "budget did not grow after two fast frames");
+                }
+            }
+        } else {
+            first = Some((id, observations));
+        }
+    }
+    let (id, _) = first.unwrap();
+    gpu.completion_test
+        .lock()
+        .unwrap()
+        .hangs
+        .push_back("producer drain");
+    let (index, job) = seq
+        .render_frame_png(ConvergeOptions::new(1), PngCompression::Fast)
+        .unwrap();
+    assert_eq!(index, 2);
+    assert!(gpu.schedule.has_hang(Beauty, id));
+    jobs.push(job);
+    for job in jobs {
+        let image = job.wait_with_timing().unwrap();
+        assert_eq!(image.gpu_wait_ms, 0.);
+        assert!(image.bytes.starts_with(b"\x89PNG"));
+    }
+}

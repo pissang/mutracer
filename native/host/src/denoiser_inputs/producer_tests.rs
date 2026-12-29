@@ -649,11 +649,30 @@ fn metal_first_surface_splits_independent_trace_without_losing_tail_rows() {
     let batch = recording.finish();
     GpuDevice::wait(&gpu.device).unwrap();
     batch.require_success("independent first surface").unwrap();
-    assert_eq!(
-        batch.compute_commands(),
-        5,
-        "four conservative cold-start trace strips and one resolve"
+    // A live Metal queue can trigger backoff mid-sweep. Require exactly
+    // four cold strips without a signal, and only allow extra strips after
+    // measured pressure, bounded by the smallest legal step. One resolve ends it.
+    use crate::gpu_schedule::{FINE_RAYS, MIN_RAYS, TEMPORAL_BEAUTY};
+    let commands = batch.compute_timings().collect::<Vec<_>>();
+    let (resolve, traces) = commands.split_last().unwrap();
+    assert_ne!(resolve.0, Some(TEMPORAL_BEAUTY));
+    let raster = sampling_batch::dispatch::Raster::new(
+        gpu.info.backend,
+        size,
+        layout::continuation::EDGE as u32,
     );
+    let (mut y, mut rays) = (0, FINE_RAYS);
+    for &(stage, timing) in traces {
+        assert_eq!(stage, Some(TEMPORAL_BEAUTY));
+        assert!(
+            raster.next_strip(&mut y, rays).is_some(),
+            "extra trace after the last row"
+        );
+        if timing.may_reduce_budget() {
+            rays = MIN_RAYS;
+        }
+    }
+    assert!(traces.len() >= 4);
     let read = |guide| {
         values(&read_texture(
             &gpu,

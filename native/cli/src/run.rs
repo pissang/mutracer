@@ -1,3 +1,4 @@
+mod locks;
 mod manifest;
 mod png_frames;
 mod worker;
@@ -13,6 +14,8 @@ use crate::{
     warnings::{self, Warning},
 };
 use clap::{Args, ValueEnum};
+pub(crate) use locks::gpu_permit;
+use locks::lock;
 use manifest::{verify_manifest, verify_window};
 use mutracer_native::api;
 use serde::{Deserialize, Serialize};
@@ -20,7 +23,7 @@ use serde_json::json;
 use std::{
     collections::HashSet,
     fs::{self, File},
-    io::{self, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -499,6 +502,7 @@ fn converge_pixels(
         .offset(frame, "/output")?
         .checked_add(extra)
         .ok_or_else(|| Error::validation("/output", "Sample sequence offset overflows", ""))?;
+    let _permit = gpu_permit()?;
     temporal
         .experimental_converge_pixels(render, converge, settings.spp, targets, compact)
         .map_err(|e| Error::gpu(e.to_string()))?;
@@ -582,23 +586,6 @@ fn cache_dir(args: &Sequence) -> PathBuf {
         name.push(".frames");
         args.output.with_file_name(name)
     })
-}
-
-fn lock(path: &Path, wait: bool) -> Result<File> {
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .map_err(|e| encode::failure(e.to_string()))?;
-    let locked = if wait {
-        file.lock()
-    } else {
-        file.try_lock().map_err(io::Error::from)
-    };
-    locked.map_err(|e| encode::failure(format!("Cannot lock {}: {e}", path.display())))?;
-    Ok(file)
 }
 
 fn frame_path(directory: &Path, index: u32) -> PathBuf {

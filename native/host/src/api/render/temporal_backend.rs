@@ -137,17 +137,41 @@ pub(super) fn capture_viewport_frame(
     let gpu = &state.gpu;
     let render = state.renders.get_mut(&id).unwrap();
     let size = context_size(render.context)?;
-    let recording = crate::native_completion::Recording::new();
-    let Some(frame) = try_input(
-        render,
-        gpu,
-        size,
-        true,
-        samples,
-        preview.then_some(Preview::Capture(state.display.size)),
-    )?
-    else {
-        return Ok(false);
+    let (frame, recording) = loop {
+        let recording = crate::native_completion::Recording::new();
+        let Some(frame) = try_input(
+            render,
+            gpu,
+            size,
+            true,
+            samples,
+            preview.then_some(Preview::Capture(state.display.size)),
+        )?
+        else {
+            return Ok(false);
+        };
+        // A drained producer can fail before there is any reconstruction.
+        // Never submit its partial guides to the temporal filter.
+        if !recording.producer_failed(gpu) {
+            break (frame, recording);
+        }
+        let mut stages = crate::native_completion::Stages::default();
+        stages.finish(recording);
+        let temporal = render.temporal.as_mut().unwrap();
+        temporal.reject();
+        context_result(stages.verify_independent(
+            gpu,
+            if preview {
+                "OIDN 3 preview"
+            } else {
+                "OIDN 3 frame"
+            },
+            None,
+            "OIDN 3 reconstruction",
+            !render.denoise.retrying,
+        ))?;
+        temporal.record_hang_and_reset(gpu);
+        render.denoise.retrying = true;
     };
     if render
         .capture
@@ -161,9 +185,7 @@ pub(super) fn capture_viewport_frame(
     let display = render.capture.as_mut().unwrap();
     display.set_jnlm(None);
     display.set_window(None);
-    if !crate::native_completion::current_recording_has_error() {
-        frame.capture_display(display);
-    }
+    frame.capture_display(display);
     render.completion.finish(recording);
     render.temporal.as_mut().unwrap().prepared = Some(frame);
     render.viewport_direct = true;

@@ -1,9 +1,7 @@
 //! One path-tracing dispatch, shared by ordinary, batched, AOV and temporal
 //! sampling. Scheduling and submission belong to the caller. A continuation
 //! must resume before another tile or sample can reuse its scratch.
-use crate::gpu_schedule::{
-    BEAUTY_RAYS, FINE_RAYS, GUIDE_STRIPS, MIN_RAYS, REPLAY_RAYS, REPLAY_STRIPS,
-};
+use crate::gpu_schedule::{BEAUTY_RAYS, FINE_RAYS, GUIDE_STRIPS, MIN_RAYS, REPLAY_STRIPS};
 use crate::{GpuScene, Target, continuation, layout};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,6 +61,32 @@ impl Raster {
         self.rows(sweep, false)
     }
 
+    // Streaming producers never preallocate every encoder, so the batch
+    // encoder-count floor must not inflate their adaptive ray budget.
+    pub(crate) fn next_strip(self, y: &mut u32, rays: u32) -> Option<(u32, Grid, u32)> {
+        let [width, height] = self.size;
+        let start = *y;
+        if start >= height {
+            return None;
+        }
+        let step = if self.backend == wgpu::Backend::Metal {
+            self.aligned_rows(rays)
+        } else {
+            height
+        };
+        let rows = step.min(height - start);
+        *y += rows;
+        Some((
+            start,
+            Grid::full([width, rows], self.edge),
+            width.saturating_mul(rows),
+        ))
+    }
+
+    fn aligned_rows(self, pixels: u32) -> u32 {
+        (pixels / self.size[0].max(1) / self.edge).max(1) * self.edge
+    }
+
     /// Maximum pixels dispatched in any single strip for `sweep`.
     pub(crate) fn max_strip_rays(self, sweep: Sweep) -> u32 {
         self.strips(sweep)
@@ -83,7 +107,7 @@ impl Raster {
         // Keep strip boundaries on whole workgroups. Every Metal workload
         // honors its ray budget without silently collapsing to full frame.
         let [width, height] = size;
-        let rows = |pixels: u32| (pixels / width.max(1) / edge).max(1) * edge;
+        let rows = |pixels| self.aligned_rows(pixels);
         let beauty = rows(BEAUTY_RAYS);
         // Limit the number of encoders built before a single queue submit.
         // Very tall targets still need at least the ordinary beauty strips.
@@ -185,6 +209,7 @@ impl<'a> Trace<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu_schedule::REPLAY_RAYS;
 
     #[test]
     fn photon_chunks_cover_uneven_tails_and_bound_replay_work() {

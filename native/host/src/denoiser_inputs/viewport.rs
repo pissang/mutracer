@@ -1,5 +1,7 @@
 //! The same spatial guide capture and viewport AOV passes used by WebGPU.
+use super::strips::FrameStrips;
 use super::*;
+use crate::gpu_schedule::{TEMPORAL_AOV, TEMPORAL_CENTER, WorkloadKind};
 use crate::{CachedPipeline, GpuDevice, layout::viewport as layout};
 use wgpu::util::DeviceExt;
 
@@ -59,7 +61,7 @@ impl Capture {
         resolve: wgpu::CommandEncoder,
         commands: &mut Vec<wgpu::CommandBuffer>,
         scene_groups: [&wgpu::BindGroup; 2],
-        tiles: &[(wgpu::BindGroup, crate::sampling_batch::dispatch::Grid)],
+        strips: &mut FrameStrips,
         [color, normal, albedo]: [&wgpu::Buffer; 3],
         beauty: Option<&crate::api::DenoiseBuffers>,
         flat_background: [f32; 4],
@@ -111,17 +113,13 @@ impl Capture {
             bytemuck::cast_slice(&scene_words),
             wgpu::BufferUsages::STORAGE,
         );
-        // Keep center and material passes on the same guide grid. Beauty uses
-        // its own grid and completes before these passes consume the sums.
-        let tiled = tiles.len() > 1;
+        // Streaming guide strips need their inputs committed first. Other
+        // backends keep the copies, guide passes and resolve in one encoder.
+        let streaming = strips.streaming();
         let mut aborted = false;
-        if tiled {
+        if streaming {
             commands.push(resolve.finish());
-            aborted = crate::gpu_schedule::submit_paced_strips(
-                gpu,
-                std::mem::take(commands),
-                crate::gpu_schedule::STRIPS_AHEAD,
-            );
+            gpu.queue.submit(std::mem::take(commands));
             resolve = gpu
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -132,9 +130,6 @@ impl Capture {
         // WebGPU's capped independent AOV sampling for pixels needing a fallback.
         let mut parameters = Vec::new();
         'samples: for sample in 0..metadata.sample_count.min(aov_samples).max(1) {
-            if aborted {
-                break;
-            }
             let words = [size[0], size[1], sample, layout::AOV_MASK as u32];
             let params = initialize(
                 "Viewport AOV parameters",
@@ -154,55 +149,44 @@ impl Capture {
                     })
                     .collect::<Vec<_>>(),
             });
-            let center = (sample == 0).then_some(&self.aov.center);
-            for pipeline in center.into_iter().chain([&self.aov.trace]) {
-                for (frame_group, grid) in tiles {
-                    let mut tile_encoder = tiled.then(|| {
-                        gpu.device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("MuTracer temporal AOV"),
-                            })
-                    });
-                    let encoder = tile_encoder.as_mut().unwrap_or(&mut resolve);
-                    let mut pass = crate::profiling::viewer::named_pass(
-                        encoder,
-                        crate::profiling::viewer::Stage::Temporal,
-                        Some("MuTracer temporal AOV"),
-                    );
-                    pass.set_pipeline(pipeline);
-                    for (i, group) in scene_groups
-                        .into_iter()
-                        .chain([frame_group, &group])
-                        .enumerate()
-                    {
-                        pass.set_bind_group(i as u32, group, &[]);
-                    }
-                    grid.dispatch(&mut pass);
-                    drop(pass);
-                    if let Some(encoder) = tile_encoder {
-                        commands.push(encoder.finish());
-                    }
-                }
-                if tiled {
-                    if crate::gpu_schedule::submit_paced_strips(
-                        gpu,
-                        std::mem::take(commands),
-                        crate::gpu_schedule::STRIPS_AHEAD,
-                    ) {
-                        aborted = true;
-                        parameters.push(params);
-                        break 'samples;
-                    }
+            let center = (sample == 0).then_some((&self.aov.center, TEMPORAL_CENTER));
+            for (pipeline, label) in center.into_iter().chain([(&self.aov.trace, TEMPORAL_AOV)]) {
+                aborted = strips.sweep(
+                    WorkloadKind::SurfaceAov,
+                    |frame_group, grid| {
+                        let mut encoder = streaming.then(|| {
+                            gpu.device
+                                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                    label: Some(label),
+                                })
+                        });
+                        let mut pass = crate::profiling::viewer::named_pass(
+                            encoder.as_mut().unwrap_or(&mut resolve),
+                            crate::profiling::viewer::Stage::Temporal,
+                            Some(label),
+                        );
+                        pass.set_pipeline(pipeline);
+                        for (i, group) in scene_groups
+                            .into_iter()
+                            .chain([frame_group, &group])
+                            .enumerate()
+                        {
+                            pass.set_bind_group(i as u32, group, &[]);
+                        }
+                        grid.dispatch(&mut pass);
+                        drop(pass);
+                        encoder.map(wgpu::CommandEncoder::finish)
+                    },
+                    commands,
+                );
+                if aborted {
+                    parameters.push(params);
+                    break 'samples;
                 }
             }
             parameters.push(params);
         }
-        if !aborted && tiled && gpu.info.backend == wgpu::Backend::Metal {
-            // Drain AOV strips before submitting the resolve pass, which
-            // references the fresh guide textures and triggers wgpu's lazy
-            // zero-init PendingWrites command buffer.
-            aborted = crate::native_completion::drain_current_recording();
-        }
+        aborted = aborted || strips.drain();
         if aborted {
             commands.clear();
             parameters.extend([material, receivers, center, scene]);

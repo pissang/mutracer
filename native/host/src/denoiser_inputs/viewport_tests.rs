@@ -117,7 +117,7 @@ fn viewport_depth_of_field_keeps_center_correspondence_and_samples_aperture() {
                 )
                 .unwrap()
             });
-            let (frame, dependency) = producer
+            let (frame, dependency, _) = producer
                 .produce_snapshot(
                     &snapshot,
                     &mut history,
@@ -362,7 +362,7 @@ fn viewport_guides_reproject_coated_surface_and_flat_mirror_receiver() {
                     aov_words: words,
                     ..Default::default()
                 };
-                let (frame, dependency) = producer
+                let (frame, dependency, _) = producer
                     .as_ref()
                     .unwrap()
                     .produce_snapshot(

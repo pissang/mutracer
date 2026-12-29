@@ -83,6 +83,13 @@ times and an estimate after the second rendered frame. For temporal renders,
 each frame time includes work since the last new frame was saved. The first
 includes the initial history, so use the summary average to estimate cost.
 
+On macOS, CLI jobs under the same user take turns rendering on Metal.
+OIDN 3 Temporal holds the lock for the whole sequence. Other CLI jobs
+may wait until you flush the sequence or close the worker. CPU PNG compression
+can overlap the next frame. Set `MUTRACER_METAL_LOCK=0` for a job to bypass
+the lock. Concurrent GPU work can stall the desktop or reset the GPU,
+including WebGPU sessions in a browser.
+
 Rerun with the same shot, assets, effective settings and frame directory to
 resume after an interruption, including a `--max-minutes` timeout.
 Temporal presets rebuild history from frame zero. OIDN 3 renders the entire
@@ -105,10 +112,12 @@ compaction on a long still, set `MUTRACER_NATIVE_VOLUME_CONTINUATION=on`
 Automatic mode can use up to 512 MiB of extra queue memory per target.
 Set `MUTRACER_NATIVE_CONTINUATION_MIB=64` to limit it to 64 MiB.
 
-Use `--tracer software` when repeatable frames matter. Apple hardware ray
-queries occasionally miss a complete sample, especially while other work
-uses the GPU. Software traversal can be slower on large scenes. Changing
-the tracer requires a separate frame directory.
+Hardware traversal is the default. On macOS, hardware ray queries can
+miss samples or trigger a GPU reset even with one render job. Use
+`--tracer software` when sharing the GPU with a browser or when repeatable
+frames matter. Software traversal still uses the GPU and can take much
+longer and use more memory on large scenes. Change the frame directory
+when switching tracers.
 
 Video frames are encoded as lossless PNGs asynchronously.
 Use `--png-compression fast|balanced|high|none` (default `fast`).

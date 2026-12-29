@@ -1,8 +1,10 @@
 //! Independent first-surface and viewport frame producer. Optical branch
 //! records remain unverified.
+use super::strips::FrameStrips;
 use super::*;
 use crate::api::RenderWindow;
-use crate::sampling_batch::dispatch::{Grid, Raster, Sweep, Trace};
+use crate::gpu_schedule::{TEMPORAL_BEAUTY, WorkloadKind};
+use crate::sampling_batch::dispatch::{Raster, Trace};
 use crate::{CachedPipeline, GpuScene, Result, compile_pipeline, layout, storage_layout};
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
@@ -16,7 +18,6 @@ pub use crate::layout::FramePixelRecord;
 /// Immutable scene bindings captured before releasing the context registry.
 pub(crate) struct ProducerScene {
     pub scene_id: u64,
-    pub preview: bool,
     pub recovering: bool,
     pub continuation: Option<crate::continuation::Queue>,
     pub can_queue: bool,
@@ -32,7 +33,6 @@ impl ProducerScene {
     pub fn snapshot(scene: &GpuScene) -> Self {
         Self {
             scene_id: scene.id,
-            preview: false,
             recovering: false,
             beauty: None,
             continuation: None,
@@ -189,6 +189,7 @@ impl FrameProducer {
             None,
             1,
         )
+        .map(|(frame, dependency, _)| (frame, dependency))
     }
     pub fn produce_snapshot(
         &self,
@@ -200,7 +201,7 @@ impl FrameProducer {
         trace: &[u8],
         window: Option<RenderWindow>,
         aov_samples: u32,
-    ) -> Result<(Arc<GpuFrame>, ProducerDependency)> {
+    ) -> Result<(Arc<GpuFrame>, ProducerDependency, Dispatch)> {
         metadata.validate()?;
         if self.viewport.is_none() && metadata.sample_count != 1 {
             return Err("First-surface frame inputs require exactly one sample".into());
@@ -409,29 +410,9 @@ impl FrameProducer {
                 })
                 .clone()
         };
-        let mut tiles = |sweep: Sweep| {
-            raster
-                .strips(sweep)
-                .map(|(y, grid)| (group_for_row(y), grid))
-                .collect::<Vec<_>>()
-        };
-
-        let beauty_sweep = gpu.schedule.raster_sweep(
-            crate::gpu_schedule::WorkloadKind::Beauty,
-            scene.scene_id,
-            scene.recovering,
-            scene.preview,
-        );
-        let guide_sweep = gpu.schedule.raster_sweep(
-            crate::gpu_schedule::WorkloadKind::SurfaceAov,
-            scene.scene_id,
-            scene.recovering,
-            scene.preview,
-        );
-        let beauty_tiles = paired.is_none().then(|| tiles(beauty_sweep));
-        let guide_tiles = viewport.then(|| tiles(guide_sweep));
+        let mut strips = FrameStrips::new(scene, raster, viewport, &mut group_for_row);
         // independent_sums expects the two uniforms before the trace outputs.
-        resources.producer_buffers.extend([camera, trace]);
+        resources.producer_buffers.extend([camera.clone(), trace]);
         let mut commands = Vec::new();
         let mut resolve = gpu
             .device
@@ -439,7 +420,7 @@ impl FrameProducer {
                 label: Some("MuTracer temporal guide resolve"),
             });
         let mut aborted = false;
-        if let Some(tiles) = beauty_tiles {
+        if paired.is_none() {
             aborted = self.encode_independent(
                 scene,
                 &mut resources,
@@ -447,29 +428,13 @@ impl FrameProducer {
                 previous.filter(|p| p.resources.pixel_records.is_some()),
                 stable,
                 &metadata_words,
-                &tiles,
+                &mut strips,
                 &mut commands,
                 &mut resolve,
                 &bindings,
             );
-            // Wait for independent beauty strips to retire on Metal before
-            // submitting downstream viewport AOVs or resolve (which triggers
-            // wgpu's lazy zero-init PendingWrites on newly allocated guide
-            // textures). Downstream stages already depend on beauty sums on
-            // the GPU, so draining here prevents a beauty hang from cascading
-            // into InnocentVictim PendingWrites discards that block replay.
-            if !aborted && gpu.info.backend == wgpu::Backend::Metal {
-                if !commands.is_empty() {
-                    aborted = crate::gpu_schedule::submit_paced_strips(
-                        gpu,
-                        std::mem::take(&mut commands),
-                        crate::gpu_schedule::STRIPS_AHEAD,
-                    );
-                }
-                if !aborted {
-                    aborted = crate::native_completion::drain_current_recording();
-                }
-            }
+            // Retire strips before lazy initialization of downstream textures.
+            aborted = aborted || strips.drain();
         }
         let viewport_buffers = if aborted {
             commands.clear();
@@ -484,7 +449,7 @@ impl FrameProducer {
                 resolve,
                 &mut commands,
                 [&scene.groups[0], &scene.groups[1]],
-                guide_tiles.as_deref().unwrap(),
+                &mut strips,
                 guides,
                 scene.beauty.as_ref(),
                 flat_background,
@@ -498,6 +463,7 @@ impl FrameProducer {
             commands.push(resolve.finish());
             Vec::new()
         };
+        let dispatch = strips.dispatch;
         resources.producer_buffers.extend(viewport_buffers);
         resources.producer_buffers.extend(tile_uniforms);
         resources.gpu_bytes += resources
@@ -522,7 +488,7 @@ impl FrameProducer {
                 return Err(error);
             }
         };
-        Ok((frame, dependency))
+        Ok((frame, dependency, dispatch))
     }
 
     fn encode_independent(
@@ -533,7 +499,7 @@ impl FrameProducer {
         previous: Option<&Arc<Snapshot<GpuFrameResources>>>,
         stable: bool,
         metadata_words: &[u32],
-        tiles: &[(wgpu::BindGroup, Grid)],
+        strips: &mut FrameStrips,
         commands: &mut Vec<wgpu::CommandBuffer>,
         resolve: &mut wgpu::CommandEncoder,
         bindings: &FrameBindings,
@@ -568,7 +534,7 @@ impl FrameProducer {
             let aborted = self.encode_sweeps(
                 scene,
                 &group,
-                tiles,
+                strips,
                 metadata.sample_count,
                 commands,
                 resolve,
@@ -629,7 +595,7 @@ impl FrameProducer {
         let aborted = self.encode_sweeps(
             scene,
             &output_group,
-            tiles,
+            strips,
             metadata.sample_count,
             commands,
             resolve,
@@ -715,7 +681,7 @@ impl FrameProducer {
         &self,
         scene: &ProducerScene,
         output_group: &wgpu::BindGroup,
-        tiles: &[(wgpu::BindGroup, Grid)],
+        strips: &mut FrameStrips,
         samples: u32,
         commands: &mut Vec<wgpu::CommandBuffer>,
         resolve: &mut wgpu::CommandEncoder,
@@ -732,30 +698,30 @@ impl FrameProducer {
         // full-raster coordinates and the same sample sequence and accumulation.
         // On Metal, bounded dispatches and paced submits avoid queue saturation.
         for _ in 0..samples {
-            for (group, grid) in tiles {
-                let mut encoder =
-                    gpu.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("MuTracer temporal beauty sample"),
-                        });
-                {
-                    let mut pass = crate::profiling::viewer::named_pass(
-                        &mut encoder,
-                        crate::profiling::viewer::Stage::Trace,
-                        Some("MuTracer temporal beauty sample"),
-                    );
-                    trace.encode(&mut pass, *grid, std::slice::from_ref(group));
-                }
-                commands.push(encoder.finish());
+            if strips.sweep(
+                WorkloadKind::Beauty,
+                |group, grid| {
+                    let mut encoder =
+                        gpu.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some(TEMPORAL_BEAUTY),
+                            });
+                    {
+                        let mut pass = crate::profiling::viewer::named_pass(
+                            &mut encoder,
+                            crate::profiling::viewer::Stage::Trace,
+                            Some(TEMPORAL_BEAUTY),
+                        );
+                        trace.encode(&mut pass, grid, std::slice::from_ref(group));
+                    }
+                    Some(encoder.finish())
+                },
+                commands,
+            ) {
+                return true;
             }
-            if tiles.len() > 1 || samples > 1 {
-                if crate::gpu_schedule::submit_paced_strips(
-                    gpu,
-                    std::mem::take(commands),
-                    crate::gpu_schedule::STRIPS_AHEAD,
-                ) {
-                    return true;
-                }
+            if samples > 1 && !commands.is_empty() {
+                gpu.queue.submit(std::mem::take(commands));
             }
         }
         if let Some(queue) = &scene.continuation {

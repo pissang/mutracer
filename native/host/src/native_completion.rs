@@ -1,7 +1,11 @@
 //! wgpu's queue callback also fires for failed Metal command buffers. Retain
 //! each buffer submitted while recording a batch, then check execution
 //! before credit. Metal queue forwarding avoids mixing wgpu and raw encoding.
+mod pacing;
 mod replay;
+#[cfg(target_os = "macos")]
+use pacing::Compute;
+pub(crate) use pacing::{StripTiming, current_recording_has_error, pace_current_recording};
 pub(crate) use replay::{ReplayScope, retry_stage};
 
 /// Wake the blocking convergence loop at completion while ordinary SDK polls
@@ -55,7 +59,9 @@ pub(crate) struct Batch {
     #[cfg(all(test, target_os = "macos"))]
     injected_hangs: Vec<usize>,
     #[cfg(target_os = "macos")]
-    buffers: Vec<(MetalBuffer, bool)>,
+    buffers: Vec<(MetalBuffer, Option<Compute>)>,
+    #[cfg(target_os = "macos")]
+    paced: usize,
     #[cfg(test)]
     pub(crate) injected_error: Option<String>,
     pub(crate) deadline: Option<std::time::Instant>,
@@ -64,8 +70,11 @@ pub(crate) struct Batch {
 
 impl Batch {
     #[cfg(all(test, target_os = "macos"))]
-    pub(crate) fn compute_commands(&self) -> usize {
-        self.buffers.iter().filter(|(_, compute)| *compute).count()
+    pub(crate) fn compute_timings(&self) -> impl Iterator<Item = (Option<&str>, StripTiming)> {
+        self.buffers.iter().filter_map(|(buffer, compute)| {
+            let compute = compute.as_ref()?;
+            Some((compute.label.as_deref(), compute.timing(buffer)))
+        })
     }
 
     pub(crate) fn sampling_gpu_ms(&self) -> Option<f64> {
@@ -76,7 +85,7 @@ impl Batch {
             // A replayable sampling copy is not a second timed trace.
             let traces = self.sampling.iter().filter_map(|&i| {
                 let (buffer, compute) = &self.buffers[i];
-                compute.then_some(buffer)
+                compute.as_ref().map(|_| buffer)
             });
             let mut ms = 0.;
             for cb in traces {
@@ -156,48 +165,6 @@ impl Drop for Recording {
     }
 }
 
-/// If a `Recording` is active on this thread, wait on the oldest unretired
-/// compute buffer whenever `max_in_flight` or more compute buffers are queued.
-/// Returns true if an earlier command buffer in this recording already failed.
-pub(crate) fn pace_current_recording(_max_in_flight: usize) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        RECORDINGS.with_borrow(|stack| {
-            stack
-                .last()
-                .is_some_and(|batch| batch.pace_compute(Some(_max_in_flight)))
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
-/// Wait for all compute command buffers submitted so far in the active
-/// `Recording` to complete. Returns true if any observed buffer errored.
-pub(crate) fn drain_current_recording() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        RECORDINGS.with_borrow(|stack| {
-            stack
-                .last()
-                .is_some_and(|batch| batch.pace_compute(Some(0)))
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
-/// Returns true if any Metal command buffer recorded so far in the active
-/// `Recording` has entered `MTLCommandBufferStatus::Error`.
-pub(crate) fn current_recording_has_error() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        RECORDINGS.with_borrow(|stack| stack.last().is_some_and(|batch| batch.pace_compute(None)))
-    }
-    #[cfg(not(target_os = "macos"))]
-    false
-}
-
 // wgpu-hal 30's Metal encoder uses this budget for not-yet-submitted
 // command buffers. Imported devices use the same multi-pass encoder budget.
 #[cfg(target_os = "macos")]
@@ -217,13 +184,21 @@ pub(crate) fn observe_queue(queue: MetalQueue) -> MetalQueue {
     unsafe extern "C" {
         fn mt_native_observe_metal_queue(
             queue: *mut c_void,
-            record: extern "C" fn(*mut c_void, bool, bool),
+            record: extern "C" fn(*mut c_void, *const std::ffi::c_char, bool),
         ) -> *mut c_void;
     }
-    extern "C" fn record(buffer: *mut c_void, sampling: bool, compute: bool) {
+    extern "C" fn record(buffer: *mut c_void, stage: *const std::ffi::c_char, compute: bool) {
         RECORDINGS.with_borrow_mut(|stack| {
             if let Some(batch) = stack.last_mut() {
-                if sampling && compute {
+                // The proxy owns the UTF-8 storage through this synchronous callback.
+                let label = (!stage.is_null())
+                    .then(|| unsafe { std::ffi::CStr::from_ptr(stage) })
+                    .and_then(|s| s.to_str().ok());
+                let sampling = label.is_some_and(|s| {
+                    s == "MuTracer batched path trace" || s.starts_with("MuTracer path trace")
+                });
+                let compute = compute.then(|| Compute::new(buffer, label));
+                if sampling && compute.is_some() {
                     type Signal = (
                         std::sync::Arc<std::sync::atomic::AtomicBool>,
                         Option<std::sync::Arc<Wake>>,
@@ -382,9 +357,10 @@ impl Batch {
             // A collateral discard that includes a shared write takes
             // precedence over an otherwise recoverable compute failure.
             let named = |name: &str| {
-                self.buffers
-                    .iter()
-                    .position(|(buffer, _)| buffer.label().is_some_and(|l| l.to_string() == name))
+                self.buffers.iter().position(|(buffer, meta)| {
+                    meta.as_ref().and_then(|c| c.label.as_deref()) == Some(name)
+                        || buffer.label().is_some_and(|l| l.to_string() == name)
+                })
             };
             let failed = hook
                 .discard_pending_writes
@@ -397,24 +373,25 @@ impl Batch {
                         .iter()
                         .copied()
                         .filter(|&i| {
-                            let (buffer, compute) = &self.buffers[i];
-                            *compute
-                                && buffer.label().is_some_and(|l| {
-                                    let label = l.to_string();
-                                    if fault == "second emission" {
-                                        label == crate::caustics::EMISSION_LABEL
-                                    } else {
-                                        matches!(
-                                            label.as_str(),
-                                            "MuTracer batched path trace"
-                                                | "MuTracer path trace"
-                                                | "(wgpu internal) Signal"
-                                        )
-                                    }
-                                })
+                            let Some(label) =
+                                self.buffers[i].1.as_ref().and_then(|c| c.label.as_deref())
+                            else {
+                                return false;
+                            };
+                            if fault == "second emission" {
+                                label == crate::caustics::EMISSION_LABEL
+                            } else {
+                                matches!(
+                                    label,
+                                    "MuTracer batched path trace" | "MuTracer path trace"
+                                )
+                            }
                         })
                         .nth(1),
-                    None => self.buffers.iter().position(|(_, compute)| *compute),
+                    None => self
+                        .buffers
+                        .iter()
+                        .position(|(_, compute)| compute.is_some()),
                 })
                 .unwrap_or_else(|| panic!("no command for {fault}"));
             self.injected_hangs.push(failed);
@@ -434,7 +411,11 @@ impl Batch {
             }
             if fault == "trace and mirror" {
                 let mirror = named("(wgpu internal) Signal").expect("missing sample mirror");
-                assert!(self.buffers[failed].1 && !self.buffers[mirror].1 && mirror > failed);
+                assert!(
+                    self.buffers[failed].1.is_some()
+                        && self.buffers[mirror].1.is_none()
+                        && mirror > failed
+                );
                 self.injected_hangs.push(mirror);
             }
         }
@@ -463,7 +444,7 @@ impl Batch {
                 match buffer.status() {
                     Status::Error => return None,
                     Status::Completed => (),
-                    _ => pending += usize::from(*compute),
+                    _ => pending += usize::from(compute.is_some()),
                 }
             }
             Some(pending)
@@ -534,14 +515,20 @@ impl Batch {
                         "NATIVE_COMMAND_STATUS {}",
                         serde_json::json!({
                             "flight": identity, "buffer": index, "status": status.0,
-                            "error": error, "compute": compute, "label": buffer.label().map(|label| label.to_string()),
+                            "error": error, "compute": compute.is_some(),
+                            "stage": compute.as_ref().and_then(|c| c.label.as_deref()),
+                            "gpuMs": compute.as_ref().and_then(|_| pacing::gpu_ms(buffer)),
+                            "wallMs": compute.as_ref().and_then(Compute::wall_ms),
+                            "label": buffer.label().map(|label| label.to_string()),
                         })
                     );
                 }
                 if status == MTLCommandBufferStatus::Error {
                     failures.push(format!(
-                        "Metal buffer {index} status={} compute={compute} label={:?} error={error:?}",
-                        status.0, buffer.label().map(|label| label.to_string())
+                        "Metal buffer {index} status={} compute={} label={:?} error={error:?}",
+                        status.0,
+                        compute.is_some(),
+                        buffer.label().map(|label| label.to_string())
                     ));
                 } else if status != MTLCommandBufferStatus::Completed {
                     complete = false;
@@ -583,7 +570,9 @@ impl Batch {
         #[cfg(test)]
         {
             let mut hook = gpu.completion_test.lock().unwrap();
-            self.inject_hang(&mut hook, stage);
+            if self.injected_error.is_none() {
+                self.inject_hang(&mut hook, stage);
+            }
             if hook.failed_stage == Some(stage) {
                 hook.failed_stage = None;
                 self.injected_error = Some("controlled Metal execution failure".into());
@@ -660,7 +649,7 @@ mod tests {
         let hal = unsafe { gpu.queue.as_hal::<wgpu::hal::api::Metal>() }.unwrap();
         let buffer = hal.as_raw().commandBuffer().unwrap();
         let batch = Batch {
-            buffers: vec![(buffer.clone(), false)],
+            buffers: vec![(buffer.clone(), None)],
             ..Default::default()
         };
         assert!(!batch.is_retired());

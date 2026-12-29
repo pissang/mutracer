@@ -37,19 +37,13 @@ impl Batch {
         sampling_only: bool,
         mut visit: impl FnMut(Option<&str>, f64),
     ) -> bool {
-        use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus};
         let mut inspect = |index: usize| -> bool {
             let (cb, compute) = &self.buffers[index];
-            if !*compute {
-                return true;
-            }
-            let start = cb.GPUStartTime();
-            let end = cb.GPUEndTime();
-            if cb.status() != MTLCommandBufferStatus::Completed || !(start > 0. && end > start) {
+            let Some(compute) = compute else { return true };
+            let Some(ms) = super::pacing::gpu_ms(cb) else {
                 return false;
-            }
-            let label = cb.label().map(|l| l.to_string());
-            visit(label.as_deref(), (end - start) * 1000.0);
+            };
+            visit(compute.label.as_deref(), ms);
             true
         };
         if sampling_only {
@@ -108,37 +102,18 @@ impl Batch {
     /// Peak single-strip Metal GPU time for temporal beauty vs temporal AOV
     /// passes so hot raster regions govern strip sizing.
     pub(crate) fn producer_peak_gpu_ms(&self) -> (Option<f64>, Option<f64>) {
+        use crate::gpu_schedule::{TEMPORAL_AOV, TEMPORAL_BEAUTY, TEMPORAL_CENTER};
         let mut beauty = 0.0_f64;
         let mut aov = 0.0_f64;
-        let mut other = 0.0_f64;
-        let mut has_beauty = false;
-        let mut has_aov = false;
-        let mut has_other = false;
         let ok = self.for_each_compute_ms(false, |label, ms| match label {
-            Some("MuTracer temporal beauty sample") => {
-                beauty = beauty.max(ms);
-                has_beauty = true;
-            }
-            Some("MuTracer temporal AOV") => {
-                aov = aov.max(ms);
-                has_aov = true;
-            }
-            _ => {
-                other = other.max(ms);
-                has_other = true;
-            }
+            Some(TEMPORAL_BEAUTY) => beauty = beauty.max(ms),
+            Some(TEMPORAL_AOV | TEMPORAL_CENTER) => aov = aov.max(ms),
+            _ => (),
         });
-        if !ok {
-            return (None, None);
-        }
-        let beauty_ms = if has_beauty {
-            Some(beauty)
-        } else if !has_aov && has_other {
-            Some(other)
-        } else {
-            None
-        };
-        (beauty_ms, has_aov.then_some(aov))
+        (
+            (ok && beauty > 0.).then_some(beauty),
+            (ok && aov > 0.).then_some(aov),
+        )
     }
 
     /// Peak single-command-buffer GPU execution time across all compute buffers.
@@ -150,46 +125,6 @@ impl Batch {
             count += 1;
         });
         (ok && count > 0 && peak > 0.).then_some(peak)
-    }
-
-    /// Inspect and optionally pace/drain unretired Metal compute command buffers.
-    /// - `None`: check whether any recorded buffer has already errored without waiting.
-    /// - `Some(0)`: wait for every compute command buffer to retire (drain).
-    /// - `Some(max_in_flight)`: wait on oldest compute buffers until `< max_in_flight` remain.
-    /// Returns `true` if any observed command buffer entered `MTLCommandBufferStatus::Error`.
-    pub(super) fn pace_compute(&self, _limit: Option<usize>) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            use objc2_metal::{MTLCommandBuffer, MTLCommandBufferStatus as Status};
-            let mut unretired = Vec::new();
-            for (cb, compute) in &self.buffers {
-                match cb.status() {
-                    Status::Error => return true,
-                    Status::Completed => (),
-                    _ if *compute => unretired.push(cb),
-                    _ => (),
-                }
-            }
-            let Some(limit) = _limit else {
-                return false;
-            };
-            let to_wait = if limit == 0 {
-                unretired.len()
-            } else if unretired.len() >= limit {
-                unretired.len() - limit + 1
-            } else {
-                0
-            };
-            for cb in unretired.into_iter().take(to_wait) {
-                cb.waitUntilCompleted();
-                if cb.status() == Status::Error {
-                    return true;
-                }
-            }
-            false
-        }
-        #[cfg(not(target_os = "macos"))]
-        false
     }
 
     // A failed shared upload or history copy leaves inputs untrustworthy.
@@ -205,7 +140,7 @@ impl Batch {
     fn replayable_command(&self, index: usize, scope: ReplayScope) -> bool {
         use objc2_metal::MTLCommandBuffer;
         let (buffer, compute) = &self.buffers[index];
-        if *compute {
+        if compute.is_some() {
             return true;
         }
         match scope {

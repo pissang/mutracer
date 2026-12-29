@@ -8,9 +8,7 @@ use mutracer_native::api::{self, PngCompression, PngEncoding};
 use serde_json::{Value, json};
 use std::time::Instant;
 
-// On macOS Metal, keeping at most two frames in flight still overlaps CPU PNG
-// encoding with GPU rendering while avoiding multi-frame queue saturation and
-// transient allocation peaks that trigger Impacting Interactivity.
+// Metal readback retires before the OIDN 3 job returns. Keep CPU encoding bounded.
 #[cfg(target_os = "macos")]
 pub(crate) const MAX_PENDING_PNG_FRAMES: usize = 2;
 #[cfg(not(target_os = "macos"))]
@@ -26,6 +24,15 @@ pub enum Capture {
 }
 
 impl Renderer {
+    fn frame_permit(&self) -> Result<Option<std::fs::File>> {
+        if self.oidn3.is_some() {
+            // OIDN 3 owns admission from the first input through flush.
+            Ok(None)
+        } else {
+            crate::run::gpu_permit()
+        }
+    }
+
     pub fn converge(&mut self, settings: Settings, frame: u32) -> Result<()> {
         self.converge_with_tiles(settings, frame, None)
     }
@@ -36,6 +43,7 @@ impl Renderer {
         tiles: Option<Vec<u32>>,
     ) -> Result<()> {
         let converge = self.convergence_options(settings, frame)?;
+        let _permit = self.frame_permit()?;
         match (&mut self.oidn3, tiles) {
             (Some(sequence), None) => {
                 crate::temporal::watched_gpu("OIDN 3 input", || sequence.render_frame(converge))?;
@@ -102,6 +110,7 @@ impl Renderer {
         compression: PngCompression,
     ) -> Result<PngEncoding> {
         let options = self.convergence_options(settings, frame)?;
+        let _permit = self.frame_permit()?;
         let job = match &mut self.oidn3 {
             Some(sequence) => crate::temporal::watched_gpu("OIDN 3 input", || {
                 sequence.render_frame_png(options, compression)
@@ -110,6 +119,17 @@ impl Renderer {
                 self.render
                     .converge(options)
                     .map_err(crate::temporal::gpu)?;
+                #[cfg(target_os = "macos")]
+                {
+                    let (w, h, rgba) = self
+                        .engine
+                        .display()
+                        .read_rgba8(&self.render)
+                        .map_err(crate::temporal::gpu)?;
+                    PngEncoding::from_rgba8(w, h, rgba, compression)
+                        .map_err(crate::temporal::gpu)?
+                }
+                #[cfg(not(target_os = "macos"))]
                 self.engine
                     .display()
                     .encode_png_async(&self.render, compression)

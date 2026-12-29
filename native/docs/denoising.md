@@ -76,12 +76,12 @@ for i in 0..frame_count {
 }
 ```
 
-Use `render_frame_png` with a `PngCompression` choice to queue rendering,
-display readback and PNG encoding together. Limit the number of outstanding
-jobs to control memory and CPU usage. Wait on each returned `PngEncoding`
-to retrieve the image and detect an execution or encoding failure. If an
-execution fails, start a fresh sequence and replay from the initial pose
-before publishing more frames.
+Use `render_frame_png` with a `PngCompression` choice to encode frames
+asynchronously. On Metal the call waits for rendering and display readback.
+CPU compression can overlap the next frame. Limit outstanding jobs to
+control memory and CPU usage. Wait on each returned `PngEncoding` to retrieve
+the image and check for errors. If GPU execution fails, start a fresh
+sequence and replay from the initial pose before publishing more frames.
 
 In C, call `mt_render_begin_oidn3_temporal`, then `mt_render_push_oidn3_temporal`
 after each convergence. Finish with `mt_render_end_oidn3_temporal`.

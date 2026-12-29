@@ -10,6 +10,7 @@ mod glass;
 mod gpu;
 mod history;
 mod producer;
+mod strips;
 mod viewport;
 
 pub use glass::*;
@@ -18,6 +19,7 @@ pub(crate) use gpu::*;
 pub(crate) use history::*;
 pub use producer::FramePixelRecord;
 pub(crate) use producer::*;
+pub(crate) use strips::Dispatch;
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

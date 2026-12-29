@@ -161,7 +161,7 @@ describe('code structure rules (AGENTS.md)', () => {
     'src/util/fromTHREE.ts': 1259,
     'src/renderer/wgsl/rayTrace.compute.ts': 1255,
     'native/cli/src/stdio.rs': 1098,
-    'native/cli/src/run.rs': 881,
+    'native/cli/src/run.rs': 868,
     'native/host/src/display.rs': 1090,
     'native/cli/src/shot.rs': 942,
     'src/Render.ts': 1042,
