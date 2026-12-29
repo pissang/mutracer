@@ -177,8 +177,8 @@ def tracked(values):
     return dict(poses[0], **({"tracks": tracks} if tracks else {}))
 
 
-def combine(frames):
-    result = dict(camera=tracked([f["camera"] for f in frames]), meshes=[], lights=[],
+def combine(frames, cameras=None):
+    result = dict(camera=tracked(cameras or [f["camera"] for f in frames]), meshes=[], lights=[],
                   volumes=frames[0]["volumes"])
     batches = {}
     for group in ("meshes", "lights"):

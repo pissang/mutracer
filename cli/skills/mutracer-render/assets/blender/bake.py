@@ -7,6 +7,7 @@ import bpy
 import numpy as np
 
 import geometry
+import preview
 import reuse
 import mtlx
 import surfaces
@@ -479,25 +480,68 @@ def target_image(mat, name, img):
         image_node.image = placeholder
 
 
-def bake_pass(mesh, uv, export, size, border, name, slot, group):
-    mats = [mesh.materials[i] for i in group]
-    export.scene.cycles.samples = 16 if any(needs_samples(m.node_tree) for m in mats) else 1
-    img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in FLOAT_MAPS,
-                              is_data=slot != "map", alpha=False)
+@contextmanager
+def bake_scene(export, obj, local):
+    # Avoid rebuilding the entire BVH for every local texture on large previews.
+    # Occlusion and unknown shaders still see the original scene.
+    source = export.scene
+    if not local:
+        yield source
+        return
+    scene = bpy.data.scenes.new("MuTracer local bake")
     try:
-        with ExitStack() as stack:
-            for mat in mats:
-                stack.enter_context(target_image(mat, name, img))
-            result = bpy.ops.object.bake(type="NORMAL" if name in NORMAL_MAPS else "EMIT", margin=border,
-                                         normal_space="TANGENT", uv_layer=uv, use_clear=True,
-                                         use_selected_to_active=False, target="IMAGE_TEXTURES")
-            if "FINISHED" not in result:
-                raise RuntimeError(f"Cycles cancelled {name} bake")
-            spec = save_image(img, slot, export)
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = source.cycles.device
+        scene.unit_settings.scale_length = source.unit_settings.scale_length
+        for axis in ("normal_r", "normal_g", "normal_b"):
+            setattr(scene.render.bake, axis, getattr(source.render.bake, axis))
+        scene.collection.objects.link(obj)
+        layer = scene.view_layers[0]
+        layer.update()
+        layer.objects.active = obj
+        obj.select_set(True, view_layer=layer)
+        with bpy.context.temp_override(scene=scene, view_layer=layer, active_object=obj, object=obj,
+                                       selected_objects=[obj], selected_editable_objects=[obj]):
+            yield scene
     finally:
-        bpy.data.images.remove(img)
-    export.baked += 1
-    return spec
+        bpy.data.scenes.remove(scene)
+
+
+def batches(mesh, keys, jobs, expanded, size):
+    # Cycles can write several active images in one call. Each slot must
+    # have a single target. Bound extra image buffers to one 1024² map.
+    channels = {}
+    limit = max(1, 1024**2 // size**2) if expanded else 1
+    for key, (name, slot, group) in zip(keys, jobs):
+        mats = [mesh.materials[i] for i in group]
+        samples = 16 if any(needs_samples(m.node_tree) for m in mats) else 1
+        local = expanded and all(preview.fixed_shader(m.node_tree, local=True) for m in mats)
+        channels.setdefault((local, name, slot, samples), []).append((key, group))
+    for settings, entries in channels.items():
+        for start in range(0, len(entries), limit):
+            keys, groups = zip(*entries[start:start+limit])
+            yield (settings, keys) if all(keys) else None, groups, settings
+
+
+def bake_pass(mesh, uv, export, size, border, scene, groups, name, slot, samples):
+    with ExitStack() as stack:
+        scene.cycles.samples = samples
+        images = []
+        for group in groups:
+            img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in FLOAT_MAPS,
+                                      is_data=slot != "map", alpha=False)
+            stack.callback(bpy.data.images.remove, img, do_unlink=False)
+            images.append(img)
+            for i in group:
+                stack.enter_context(target_image(mesh.materials[i], name, img))
+        result = bpy.ops.object.bake(type="NORMAL" if name in NORMAL_MAPS else "EMIT", margin=border,
+                                     normal_space="TANGENT", uv_layer=uv, use_clear=True,
+                                     use_selected_to_active=False, target="IMAGE_TEXTURES")
+        if "FINISHED" not in result:
+            raise RuntimeError(f"Cycles cancelled {name} bake")
+        export.bake_passes += 1
+        export.baked += len(images)
+        return [save_image(img, slot, export) for img in images]
 
 
 def apply_map(items, export, size, spec, name, slot, group):
@@ -647,10 +691,20 @@ def bake_maps(mesh, obj, items, key, export, placeholder, retained_uv):
         export.preview.budget.charge(cost)
     mesh_key = reuse.mesh_digest(mesh, bake=True) if export.cache.enabled else None
     keys = export.cache.passes(obj, mesh_key, jobs, uv, size, border)
+    expanded = (export.preview and export.preview.expanded and export.scene.render.bake.view_from == "ABOVE_SURFACE"
+                and not bpy.context.view_layer.material_override and not export.scene.cycles.shading_system)
+    work = list(batches(mesh, keys, jobs, bool(expanded), size))
     prepare_targets(mesh, placeholder)
-    for inputs, args in zip(keys, jobs):
-        spec = export.cache.compute("bake", inputs, lambda: bake_pass(mesh, uv, export, size, border, *args))
-        apply_map(items, export, size, spec, *args)
+    for local in (False, True):
+        tasks = [(key, groups, settings) for key, groups, settings in work if settings[0] == local]
+        if not tasks:
+            continue
+        with bake_scene(export, obj, local) as scene:
+            for inputs, groups, (_, name, slot, samples) in tasks:
+                specs = export.cache.compute("bake", inputs, lambda: bake_pass(
+                    mesh, uv, export, size, border, scene, groups, name, slot, samples))
+                for spec, group in zip(specs, groups):
+                    apply_map(items, export, size, spec, name, slot, group)
     return uv, mesh_key
 
 
@@ -683,7 +737,10 @@ def bake_corners(mesh, items, export):
 
 
 def finish(export, task):
-    mesh, original, matrix, items, retained_uv, target = task
+    mesh, original, matrix, bindings, items, retained_uv, target = task
+    # Clearing mesh.materials resets every polygon's material_index to zero.
+    for index, mat in enumerate(bindings):
+        mesh.materials[index] = mat.copy() if mat else bpy.data.materials.new("Empty slot")
     obj = bpy.data.objects.new("Bake", mesh)
     obj.matrix_world = matrix
     export.scene.collection.objects.link(obj)
@@ -707,12 +764,12 @@ def finish(export, task):
     finally:
         original.hide_render = hidden
         bpy.data.images.remove(placeholder)
-        materials = list(mesh.materials)
         bpy.data.objects.remove(obj, do_unlink=True)
-        bpy.data.meshes.remove(mesh)
+        materials = list(mesh.materials)
+        bpy.data.meshes.remove(mesh, do_unlink=False)
         for mat in materials:
             if mat and not mat.users:
-                bpy.data.materials.remove(mat)
+                bpy.data.materials.remove(mat, do_unlink=False)
 
 
 def sample_volume(export, material, matrix, bounds, volume):

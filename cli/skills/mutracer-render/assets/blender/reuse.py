@@ -183,6 +183,8 @@ def bake_inputs(scene, mesh, obj):
 
 
 def output_files(result):
+    if isinstance(result, list):
+        return [spec["file"] for spec in result]
     if "file" in result:
         return [result["file"]]
     return [result[k]["file"] for k in ("environment", "background") if result[k]]

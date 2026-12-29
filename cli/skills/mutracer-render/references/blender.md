@@ -124,17 +124,20 @@ It requires baking, so remove `--bake-mode never` after checking framing.
 
 - Preview chooses map sizes from 128, 256, 512 and 1024 using projected
   size and UV coverage. `--bake-res` sets the upper limit and is also a
-  selectable size. With `--frames`, preview evaluates the range twice to
-  keep one size per object based on its largest projection.
-- For stills, four or more small static copies of the same mesh can share
-  a bake. World-space patterns and normals may repeat. Check `prototypeHits`
-  for the number of copies that reused a bake and `PREVIEW_PROTOTYPE`
-  warnings for affected materials.
-  Omit `--bake-preview` for independent bakes at a fixed resolution.
+  selectable size. With `--frames`, preview measures the whole shot first
+  and keeps one size per object based on its largest projection.
 - `--bake-budget-mb` limits raw bake data per frame (default 512 MiB).
-  The export stops if the per-slot reservation exceeds the budget, even
-  when sharing maps might save space. Lower `--bake-res` or raise the
-  budget if there is room for geometry, environments and other textures.
+  For stills, four or more small static copies of the same mesh can share
+  a bake. If the smallest sizes exceed the budget, preview also tries
+  sharing across larger or stretched copies. This retry also applies to
+  static scenes with camera motion, where one set of bakes can serve the
+  whole shot. If the per-slot reservation still exceeds the budget, export
+  stops before baking those maps. Reduce `--bake-res` below 128 or raise
+  the budget if there is room for geometry, environments and other textures.
+- Shared patterns and bump detail can repeat or stretch, especially in
+  close-ups. Check `PREVIEW_PROTOTYPE` for affected materials, `prototypeHits`
+  for copies reusing a bake and `staticPreviewFrames` for frames sharing
+  one static scene. Omit `--bake-preview` for independent, fixed-size bakes.
 
 ## Quality and cost
 
@@ -143,17 +146,21 @@ It requires baking, so remove `--bake-mode never` after checking framing.
   Only material slots assigned to faces need bakes. Changing `--bake-res`
   can change generated UVs and invalidate cached geometry.
   On newly unwrapped UVs, slots with enough space between them can
-  share a map for the same channel. `bakedChannels` counts new texture bakes.
+  share a map for the same channel. `bakedChannels` counts new maps and
+  `bakePasses` counts the Cycles texture passes that produced them.
+  A preview pass can write several maps. If one changes, the whole batch
+  may need to be baked again.
   `cornerBakes` counts vertex color passes. These add geometry data outside
   the texture budget and run again on each export. `atlasSavings` counts
-  passes saved by sharing maps, including reused maps.
+  maps saved by sharing across slots, including cached maps.
   Use `--keep-uv` only for non-overlapping UVs within the unit square.
   Keeping the original UVs avoids rebaking direct normal maps for a new
   layout and disables map sharing across slots.
 - Raise `--bake-res` above its default of 1024 for close-ups or dark seams on
   small islands. Doubling the edge quadruples the pixels per map. Baked normal,
   emission and displacement maps cost 16 bytes per pixel. Other baked maps
-  cost 4. `bakeBytes` includes reused maps across frames before deduplication.
+  cost 4. `bakeBytes` counts raw map data before file deduplication,
+  including cache hits. A shared static scene counts once for the shot.
 - Baking uses the project's Cycles device by default. Try `--bake-device cpu`
   for small maps or long GPU startup times. Compare repeated bakes before
   switching for larger maps.

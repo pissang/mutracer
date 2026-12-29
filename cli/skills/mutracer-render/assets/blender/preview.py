@@ -1,7 +1,10 @@
-"""Projected bake sizes and conservative still-frame reuse for previews."""
+"""Projected bake sizes and static mesh reuse for previews."""
 from collections import defaultdict
 
+import bpy
 import numpy as np
+
+import reuse
 
 MIN_COPIES = 4
 MIN_SIZE = 128
@@ -22,15 +25,17 @@ def static_mesh(obj):
             and all(slot.link == "DATA" for slot in obj.material_slots))
 
 
-def eligible(obj, matrix):
+def eligible(obj, matrix, expanded=False):
     if (not static_mesh(obj) or obj.animation_data or obj.data.animation_data or obj.parent
             or obj.constraints or obj.is_shadow_catcher):
         return False
-    # Exclude reflections, shear and anisotropic scale, including Bump on
-    # differently stretched copies.
+    # Never share across reflections or shear. Under budget pressure allow
+    # stretched copies, even though the same tangent normals can look different.
     linear = np.asarray(matrix)[:3, :3]
     gram = linear.T @ linear
-    if np.linalg.det(linear) <= 0 or not np.allclose(gram, np.eye(3)*gram[0, 0], atol=1e-6*gram[0, 0]):
+    axes = gram.diagonal()
+    expected = np.diag(axes) if expanded else np.eye(3)*axes[0]
+    if np.linalg.det(linear) <= 0 or not np.allclose(gram, expected, atol=1e-6*axes.min()):
         return False
     for slot in obj.material_slots:
         mat = slot.material
@@ -42,12 +47,65 @@ def eligible(obj, matrix):
         if not tree:
             continue
         for node in tree.nodes:
+            if (expanded and node.type == "ATTRIBUTE" and node.attribute_type == "GEOMETRY"
+                    and obj.data.attributes.get(node.attribute_name)):
+                continue
             if node.type not in NODES:
                 return False
             if node.type == "NEW_GEOMETRY" and any(
                     s.is_linked and s.name not in ("Position", "Normal", "Random Per Island") for s in node.outputs):
                 return False
     return True
+
+
+def fixed_shader(tree, *, local):
+    """Above-surface bakes, independent of the camera or (locally) other objects."""
+    if not tree or tree.animation_data:
+        return False
+    for node in tree.nodes:
+        if node.type == "GROUP":
+            if not fixed_shader(node.node_tree, local=local):
+                return False
+        elif node.type == "ATTRIBUTE":
+            if node.attribute_type != "GEOMETRY":
+                return False
+        elif node.type == "TEX_COORD":
+            if node.object or node.from_instancer or any(
+                    s.is_linked and s.name != "Object" for s in node.outputs):
+                return False
+        elif node.type == "NEW_GEOMETRY":
+            if any(s.is_linked and s.name not in ("Position", "Normal", "Random Per Island")
+                   for s in node.outputs):
+                return False
+        elif node.type in ("AMBIENT_OCCLUSION", "PRINCIPLED_VOLUME", "OUTPUT_LIGHT") and not local:
+            continue
+        elif node.type not in reuse.LOCAL and node.type not in ("LIGHT_PATH", "LAYER_WEIGHT", "NORMAL_MAP"):
+            return False
+    return True
+
+
+def camera_only(scene):
+    # Whitelist static dependencies. Frame handlers, simulation, drivers,
+    # external references or a moving parent may change apparently static data.
+    if (scene.animation_data or scene.rigidbody_world or scene.background_set
+            or bpy.app.handlers.frame_change_pre or bpy.app.handlers.frame_change_post
+            or scene.cycles.use_animated_seed or scene.cycles.use_camera_cull or scene.cycles.use_distance_cull
+            or scene.render.bake.view_from != "ABOVE_SURFACE" or bpy.context.view_layer.material_override):
+        return False
+    for obj in scene.objects:
+        if obj.type == "CAMERA":
+            continue
+        if (obj.type not in ("MESH", "LIGHT", "EMPTY") or obj.animation_data or obj.constraints
+                or obj.parent and obj.parent.type == "CAMERA" or obj.instance_type != "NONE"
+                or any(m.type != "BEVEL" for m in obj.modifiers)
+                or obj.data and obj.data.animation_data):
+            return False
+        if obj.type == "MESH" and obj.data.shape_keys:
+            return False
+        if obj.type == "LIGHT" and obj.data.node_tree and not fixed_shader(obj.data.node_tree, local=False):
+            return False
+    return all(not mat.animation_data and (not mat.node_tree or fixed_shader(mat.node_tree, local=False))
+               for mat in bpy.data.materials)
 
 
 def projected_span(obj, clip, size):
@@ -68,9 +126,12 @@ class Preview:
         self.sizes = sorted({size for size in (MIN_SIZE, 256, 512, 1024) if size < args.bake_res} | {args.bake_res})
         self.fixed = {}
         self.animation = bool(args.frames)
+        self.expanded = False
 
     def begin_frame(self, graph):
-        if not self.animation:
+        self.targets.clear()
+        self.prototypes.clear()
+        if not self.animation or self.expanded:
             self.observe(graph)
         self.budget = Budget(self.sizes, self.limit, self.fixed)
 
@@ -91,11 +152,12 @@ class Preview:
             key = obj.name_full
             span = projected_span(obj, np.asarray(camera @ inst.matrix_world), size)
             self.spans[key] = max(span, self.spans.get(key, 0))
-            if self.animation:
+            if self.animation and not self.expanded:
                 continue
             if inst.is_instance:
                 instanced.add(key)
-            elif span <= threshold and cam.data.type in ("PERSP", "ORTHO") and eligible(obj, inst.matrix_world):
+            elif ((self.expanded or span <= threshold) and cam.data.type in ("PERSP", "ORTHO")
+                  and eligible(obj, inst.matrix_world, self.expanded)):
                 groups[obj.data.as_pointer()].append(key)
         for data, keys in groups.items():
             keys = [k for k in keys if k not in instanced]

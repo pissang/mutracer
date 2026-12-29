@@ -964,7 +964,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.notEqual(kept.data.materials[0].maps.emissiveMap.file,kept.data.materials[1].maps.emissiveMap.file);
   });
 
-test('only distant static copies share preview bakes and the largest copy sets the tier',
+test('within budget only distant static copies share preview bakes at the largest tier',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -1006,6 +1006,112 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     const limited = await bake('--bake-preview','--bake-res','512','--bake-budget-mb','1');
     assert.ok(limited.report.stats.bakeBytes<=1024**2);
     assert.ok(limited.report.warnings.some(w=>w.code==='PREVIEW_RESOLUTION'));
+  });
+
+test('tight previews reuse static stretched copies, preserving bump maps and measured camera motion',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    const copies = `
+p.hide_viewport=False
+p.scale=(1,.75,1)
+attr=p.data.attributes.new("Gain","FLOAT","POINT")
+for v in attr.data:
+    v.value=4
+value=t.nodes.new("ShaderNodeAttribute")
+value.attribute_name=attr.name
+noise=t.nodes.new("ShaderNodeTexNoise")
+t.links.new(value.outputs["Fac"],noise.inputs["Scale"])
+t.links.new(t.nodes.new("ShaderNodeNewGeometry").outputs["Position"],noise.inputs["Vector"])
+t.links.new(noise.outputs["Color"],n.inputs["Base Color"])
+bump=t.nodes.new("ShaderNodeBump")
+bump.inputs["Distance"].default_value=.2
+t.links.new(noise.outputs[0],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+for i in range(1,5):
+    q=p.copy()
+    q.scale.y+=.1*i
+    q.location.x=i
+    s.collection.objects.link(q)
+for frame,z in [(1,3),(2,1),(3,5)]:
+    s.camera.location.z=z
+    s.camera.keyframe_insert("location",frame=frame)
+`;
+    const save = '\nbpy.ops.wm.save_as_mainfile(filepath="panel.blend")\n';
+    const flags = ['--bake-preview','--bake-res','128','--no-cache'];
+    await generate(cwd,copies+save);
+    const full = await exportScene(cwd,...flags);
+    assert.equal(full.report.stats.bakedChannels,10);
+    assert.equal(full.report.stats.prototypeHits,0);
+    const limited = [...flags,'--bake-budget-mb','1'];
+    for (const animation of [false,true]) {
+      const {data,report:{stats,warnings}} = await exportScene(cwd,...limited,...(animation?['--frames','1-3']:[]));
+      assert.equal(stats.prototypeHits,4);
+      assert.equal(stats.bakeBytes,128*128*20);
+      assert.equal(stats.bakedChannels,2);
+      assert.equal(stats.staticPreviewFrames,animation?3:0);
+      assert.ok(warnings.some(w=>w.code==='PREVIEW_PROTOTYPE'));
+      assert.equal(data.meshes[0].instances.length,5);
+      const {map,normalMap} = data.materials[data.meshes[0].materials[0]].maps;
+      assert.ok(full.data.materials.some(m=>m.maps.map.file===map.file && m.maps.normalMap.file===normalMap.file));
+      const pixels = await readFile(join(cwd,'exported',normalMap.file));
+      assert.ok(new Float32Array(pixels.buffer,pixels.byteOffset,pixels.length/4)
+        .some((x,i)=>i%4===0 && x>.53));
+      if (animation) assert.deepEqual(data.camera.tracks.transform.map(x=>x[13]),[3,1,5]);
+    }
+    await generate(cwd,copies+'l.keyframe_insert("energy",frame=2)'+save);
+    await assert.rejects(exportScene(cwd,...limited,'--frames','1-3'),/--bake-budget-mb/);
+    await generate(cwd,copies+'value.attribute_type="OBJECT"'+save);
+    await assert.rejects(exportScene(cwd,...limited),/--bake-budget-mb/);
+  });
+
+test('preview batches keep distinct slot images and invalidate damaged batches',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.scale.x=1
+p.data.clear_geometry()
+p.data.from_pydata([(x,y,0) for x in (-.5,0,.5) for y in (-.45,.45)],[],
+                   [(0,2,3,1),(2,4,5,3)])
+uv=p.data.uv_layers.new()
+for loop in p.data.loops:
+    x,y,z=p.data.vertices[loop.vertex_index].co
+    uv.uv[loop.index].vector=(.5+x,.5+y)
+noise=t.nodes.new("ShaderNodeTexNoise")
+bump=t.nodes.new("ShaderNodeBump")
+bump.inputs["Distance"].default_value=.1
+t.links.new(noise.outputs[0],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+t.links.new(noise.outputs["Color"],n.inputs["Base Color"])
+other=m.copy()
+other.node_tree.nodes[noise.name].inputs["Scale"].default_value=13
+p.data.materials.append(other)
+p.data.polygons[1].material_index=1
+for i in range(1,4):
+    q=p.copy()
+    q.location.x=i
+    s.collection.objects.link(q)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const flags = ['--keep-uv','--bake-preview','--bake-res','128'];
+    const limited = [...flags,'--bake-budget-mb','1'];
+    const {data,report:{stats}} = await exportScene(cwd,...limited);
+    assert.equal(stats.bakePasses,2);
+    assert.equal(stats.bakedChannels,4);
+    assert.equal(stats.atlasSavings,0);
+    const [a,b] = data.meshes[0].materials.map(i=>data.materials[i].maps);
+    assert.notEqual(a.map.file,b.map.file);
+    assert.notEqual(a.normalMap.file,b.normalMap.file);
+    const full = await exportScene(cwd,...flags);
+    assert.equal(full.report.stats.bakePasses,16);
+    assert.ok(full.data.meshes.some(m=>m.materials.every((id,i)=>
+      full.data.materials[id].maps.map.file===[a,b][i].map.file)));
+    assert.equal((await exportScene(cwd,...limited)).report.stats.bakePasses,0);
+    await writeFile(join(cwd,'exported',b.normalMap.file),'broken');
+    const repaired = await exportScene(cwd,...limited);
+    assert.equal(repaired.report.stats.bakePasses,1);
+    assert.equal(repaired.report.stats.bakedChannels,2);
+    assert.deepEqual(repaired.data,data);
   });
 
 test('preview rejects an over-budget set before baking or reusing object inputs',
@@ -1156,7 +1262,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.ok(normals[0].some((v,i)=>Math.abs(v-normals[1][i])>.4));
   });
 
-test('animation uses the largest projection across the shot without sharing preview bakes',
+test('within budget animation keeps independent bakes at the largest projection',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`

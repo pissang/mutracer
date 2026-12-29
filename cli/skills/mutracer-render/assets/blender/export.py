@@ -259,6 +259,8 @@ class Capture(bpy.types.RenderEngine):
                 raise RuntimeError("Expected a render dependency graph")
             if job.measuring:
                 job.preview.observe(depsgraph)
+                if job.cameras is not None:
+                    job.cameras.append(camera(depsgraph.scene_eval, job))
             else:
                 job.capture(depsgraph)
             self.end_result(self.begin_result(0, 0, 1, 1))
@@ -287,6 +289,7 @@ class Export:
         self.sampled_volumes = False
         self.reused = 0
         self.baked = 0
+        self.bake_passes = 0
         self.corner_bakes = 0
         self.prototype_hits = 0
         self.resolutions = {}
@@ -295,6 +298,7 @@ class Export:
             mat.node_tree and any(n.type == "TEX_NOISE" for n in mat.node_tree.nodes)
             for mat in bpy.data.materials))
         self.measuring = False
+        self.cameras = None
         self.atlas_savings = self.bake_bytes = 0
         self.deformations = geometry.Deformations(self)
 
@@ -322,11 +326,29 @@ class Export:
         return self.ids[key]
 
     def capture(self, graph):
+        self.extents = geometry.world_extents(graph) if self.check_noise else {}
+        before = len(self.warnings)
+        try:
+            self.capture_objects(graph)
+        except preview.BudgetExceeded:
+            if self.args.frames and self.cameras is None:
+                raise
+            # No Cycles passes have started. Retry with a single representative
+            # per eligible group, keeping the same budget and minimum size.
+            for mesh, *_ in self.pending:
+                bpy.data.meshes.remove(mesh, do_unlink=False)
+            self.pending.clear()
+            self.volume_samples.clear()
+            del self.warnings[before:]
+            self.reused = self.prototype_hits = 0
+            self.preview.expanded = True
+            self.capture_objects(graph)
+
+    def capture_objects(self, graph):
         scene = graph.scene_eval
         meshes, lights, volumes = [], [], []
         self.frame = dict(camera=camera(scene, self), meshes=meshes, lights=lights, volumes=volumes)
         cache, shared = {}, {}
-        self.extents = geometry.world_extents(graph) if self.check_noise else {}
         if self.preview:
             self.preview.begin_frame(graph)
         for instance in graph.object_instances:
@@ -400,13 +422,13 @@ class Export:
                         names = ", ".join(i["name"] for i in items if "bakes" in i or i.get("bakeCorners"))
                         self.warn("PREVIEW_PROTOTYPE", obj.name,
                                   f"{prototype[1]} copies share baked shading for {names}. "
-                                  "World-space patterns and normals may repeat.",
+                                  "World-space patterns and normals may repeat or stretch.",
                                   "Omit --bake-preview for independent bakes.")
                 copy = bpy.data.meshes.new_from_object(obj, preserve_all_data_layers=True, depsgraph=graph)
-                # Clearing mesh.materials resets every polygon's material_index to zero.
-                for index, mat in enumerate(mats):
-                    copy.materials[index] = mat.original.copy() if mat else bpy.data.materials.new("Empty slot")
-                self.pending.append((copy, obj.original, obj.matrix_world.copy(), items, retained_uv, target))
+                # Snapshot slot bindings now. Avoid creating thousands of material
+                # copies before the budget and sharing decisions are final.
+                bindings = [mat.original if mat else None for mat in mats]
+                self.pending.append((copy, obj.original, obj.matrix_world.copy(), bindings, items, retained_uv, target))
             else:
                 self.commit_mesh(mesh, items, target)
             return target
@@ -442,14 +464,16 @@ class Export:
     def evaluate(self, number):
         scene = self.scene
         scene.frame_set(number)
-        scene.render.engine = Capture.bl_idname
+        if scene.render.engine != Capture.bl_idname:
+            scene.render.engine = Capture.bl_idname
         self.frame = None
         bpy.ops.render.render(scene=scene.name, layer=bpy.context.view_layer.name)
         if self.error:
             raise self.error
         if not self.measuring and self.frame is None:
             raise RuntimeError(f"No render graph for frame {number}")
-        scene.render.engine = "CYCLES"
+        if not self.measuring:
+            scene.render.engine = "CYCLES"
 
     def sample(self, number):
         self.evaluate(number)
@@ -526,11 +550,16 @@ class Export:
         try:
             if self.preview and self.args.frames:
                 # Observe the entire camera move before locking each bake size.
+                if preview.camera_only(scene):
+                    self.cameras = []
                 self.measuring = True
                 for f in range(first, last+1):
                     self.evaluate(f)
                 self.measuring = False
-            frames = [self.sample(f) for f in range(first, last+1)]
+            frames = [self.sample(first)]
+            shared = self.cameras is not None and self.preview.expanded
+            if not shared:
+                frames.extend(self.sample(f) for f in range(first+1, last+1))
         except preview.BudgetExceeded as error:
             self.warn("PREVIEW_BUDGET_EXCEEDED", scene.name, str(error), "Export stopped. Do not render stale files.")
             self.report(dict(incomplete=True, bakedChannels=self.baked, bakeBytes=self.bake_bytes))
@@ -540,7 +569,7 @@ class Export:
             bpy.utils.unregister_class(Capture)
         if last > first:
             self.warn("STATIC_SETTINGS", scene.name, "World, volumes and display settings use the first frame.")
-        combined = geometry.combine(frames)
+        combined = geometry.combine(frames, self.cameras if shared else None)
         data = dict(version=1, source=source, output=output, world=world, materials=self.materials,
                     geometries=self.geometries, **combined)
         meshes = data["meshes"]
@@ -549,6 +578,8 @@ class Export:
                       "Check render visibility and the active view layer.")
         stats = dict(meshCount=len(meshes), instanceCount=len(frames[0]["meshes"]),
                      sharedMeshHits=self.reused, bakedChannels=self.baked, cornerBakes=self.corner_bakes,
+                     bakePasses=self.bake_passes,
+                     staticPreviewFrames=len(self.cameras) if shared else 0,
                      prototypeHits=self.prototype_hits, atlasSavings=self.atlas_savings,
                      bakeBytes=self.bake_bytes, bakeResolutions=self.resolutions,
                      deformBytes=self.deformations.used, lightCount=len(data["lights"]),
