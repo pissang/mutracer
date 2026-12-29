@@ -6,6 +6,20 @@ import {loaders} from '../src/engine/sketchModule';
 const wasm = new WebAssembly.Module(readFileSync(new URL('../sculta/sculta.wasm', import.meta.url)));
 const box = {id: 7, script: 'units("mm")\npiece = box(10,20,30)'};
 
+it('reuses the previous buffer space for modeling before growing WASM memory', () => {
+  const {input, build, memory} = new WebAssembly.Instance(wasm).exports;
+  if (typeof input !== 'function' || typeof build !== 'function' || !(memory instanceof WebAssembly.Memory))
+    throw Error('Missing Sculta kernel exports');
+  // Reserve space like a large previous result without constructing a huge mesh.
+  input(8 * 1024 * 1024);
+  const reserved = memory.buffer.byteLength;
+  const script = new TextEncoder().encode(box.script + ' | subsurf(4)');
+  const ptr = input(script.length);
+  new Uint8Array(memory.buffer, ptr, script.length).set(script);
+  expect(build()).toBeGreaterThan(0);
+  expect(memory.buffer.byteLength).toBe(reserved);
+});
+
 it('exports the last part as Y-up millimetres and places positions and normals in Z then X order', () => {
   const model = createModeler(wasm);
   const {parts: [base]} = model(box);

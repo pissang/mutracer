@@ -11,6 +11,8 @@ thread_local! {
 #[no_mangle]
 pub extern "C" fn input(size: usize) -> *mut u8 {
     BUFFER.with_borrow_mut(|bytes| {
+        // Return the previous mesh to the WASM allocator before allocating the next script.
+        *bytes = Vec::new();
         bytes.resize(size, 0);
         bytes.as_mut_ptr()
     })

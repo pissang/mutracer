@@ -35,10 +35,19 @@ function snapshot(jobs: Job[]) {
   });
 }
 
+async function loadModule() {
+  const response = await fetch(wasm);
+  if (!response.ok) throw Error(`Sculta WASM download failed (HTTP ${response.status})`);
+  if (response.headers.get('Content-Type')?.toLowerCase() === 'application/wasm'
+      && typeof WebAssembly.compileStreaming === 'function')
+    return WebAssembly.compileStreaming(response);
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+
 // Concurrent sketches can share compilation, never a mutable instance or a cancellation signal.
 let compilation: Promise<WebAssembly.Module> | undefined;
 function compile() {
-  return compilation ??= WebAssembly.compileStreaming(fetch(wasm)).catch(error => {
+  return compilation ??= loadModule().catch(error => {
     compilation = undefined;
     throw error;
   });
