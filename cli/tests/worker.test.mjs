@@ -1,26 +1,27 @@
-import {mkdtemp, chmod, rm, writeFile} from 'node:fs/promises';
+import {spawn} from 'node:child_process';
+import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {afterEach, test} from 'node:test';
+import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Worker} from '../src/worker.mjs';
 
 const originalBinary = process.env.MUTRACER_BIN;
-afterEach(() => {
-  if (originalBinary === undefined) delete process.env.MUTRACER_BIN;
-  else process.env.MUTRACER_BIN = originalBinary;
-});
+
+function openScriptWorker(source) {
+  return Worker.open({
+    launch: (args, stdio) => spawn(process.execPath, ['--input-type=module', '--eval', source, '--', ...args], {stdio}),
+  });
+}
 
 test('forwards each structured native warning once', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mutracer-worker-'));
-  const executable = join(directory, 'worker.mjs');
   const warning = {
     code: 'unsupported-transport',
     pointer: '',
     message: 'A graph material falls back under caustic transport.',
     hint: 'Disable lightTracing and photonMapping.',
   };
-  await writeFile(executable, `#!/usr/bin/env node
+  const nativeWorker = await openScriptWorker(`
 import readline from 'node:readline';
 const input = readline.createInterface({input: process.stdin});
 input.on('line', line => {
@@ -36,9 +37,6 @@ input.on('line', line => {
   }
 });
 `);
-  await chmod(executable, 0o755);
-  process.env.MUTRACER_BIN = executable;
-  const nativeWorker = await Worker.open();
   const warnings = [];
   const errors = [];
   const originalError = console.error;
@@ -51,15 +49,13 @@ input.on('line', line => {
   } finally {
     console.error = originalError;
     await nativeWorker.close();
-    await rm(directory, {recursive: true, force: true});
   }
 });
 
 test('sends only the camera record when nothing else in the descriptor changes', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mutracer-worker-'));
-  const executable = join(directory, 'worker.mjs');
   const log = join(directory, 'requests.jsonl');
-  await writeFile(executable, `#!/usr/bin/env node
+  const nativeWorker = await openScriptWorker(`
 import {appendFileSync} from 'node:fs';
 let pending = Buffer.alloc(0), header;
 process.stdin.on('data', chunk => {
@@ -81,9 +77,6 @@ process.stdin.on('data', chunk => {
   }
 });
 `);
-  await chmod(executable, 0o755);
-  process.env.MUTRACER_BIN = executable;
-  const nativeWorker = await Worker.open();
   try {
     const base = new Uint8Array(1024);
     const moved = base.slice();
@@ -214,9 +207,8 @@ test('asynchronous PNG replies preserve frame order through flush', {skip: !orig
 test('prepared scene transport preserves camera overrides and reconnects from a complete packet', async () => {
   const {rawDescriptorUpdate} = await import('../../native/src/descriptor-transport.ts');
   const directory = await mkdtemp(join(tmpdir(),'mutracer-scene-'));
-  const executable = join(directory,'worker.mjs');
   const log = join(directory,'requests.jsonl');
-  await writeFile(executable, `#!/usr/bin/env node
+  const worker = await openScriptWorker(`
 import {appendFileSync} from 'node:fs';
 let pending=Buffer.alloc(0),header;
 process.stdin.on('data',chunk=>{
@@ -238,9 +230,6 @@ process.stdin.on('data',chunk=>{
   }
 });
 `);
-  await chmod(executable,0o755);
-  process.env.MUTRACER_BIN=executable;
-  const worker=await Worker.open();
   const camera=[8,40];
   let previous,revision;
   const frame=words=>{

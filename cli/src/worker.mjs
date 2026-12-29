@@ -111,10 +111,10 @@ export class Worker {
     }
   }
 
-  constructor({signal, quiet = false} = {}) {
+  constructor({signal, quiet = false, launch = spawnNative} = {}) {
     signal?.throwIfAborted();
     this.quiet = quiet;
-    this.child = spawnNative(['serve', '--stdio'], ['pipe', 'pipe', quiet ? 'ignore' : 'inherit']);
+    this.child = launch(['serve', '--stdio'], ['pipe', 'pipe', quiet ? 'ignore' : 'inherit']);
     const abort = () => this.child.kill('SIGKILL');
     signal?.addEventListener('abort', abort, {once:true});
     this.child.once('close', () => signal?.removeEventListener('abort',abort));
