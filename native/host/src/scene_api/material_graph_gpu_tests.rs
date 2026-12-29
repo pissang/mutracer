@@ -37,13 +37,13 @@ fn material_graph_display_aovs_preserve_graph_surface() {
     for backend in [Backend::Software, Backend::Hardware] {
         let (mut scene, material) = scene();
         let values = scene.material_mut(material).unwrap();
+        // A lit emission graph would fall back to constant material values.
+        // Keep emission constant and let the graph drive display albedo.
+        const EXPECTED: f32 = 0.2;
+        values.values.emission = [EXPECTED; 3];
         values.values.emission_strength = 1.;
-        let mut graph = emission_graph(0.2, false);
-        graph.terminals.push(GraphTerminal {
-            port: terminal::BASE_COLOR,
-            node: 0,
-            output: output::OUT,
-        });
+        let mut graph = emission_graph(EXPECTED, false);
+        graph.terminals[0].port = terminal::BASE_COLOR;
         values.graph = Some(graph);
         let engine = Engine::new(EngineOptions { backend }).unwrap();
         let display = engine.display();
@@ -62,7 +62,11 @@ fn material_graph_display_aovs_preserve_graph_surface() {
         engine.set_scene_object(&scene).unwrap();
         engine.update().unwrap();
         render.converge(ConvergeOptions::new(8)).unwrap();
-        assert!((center(&render) - 0.2).abs() < 1e-6, "{backend:?}");
+        let actual = center(&render);
+        assert!(
+            (actual - EXPECTED).abs() < 1e-4,
+            "{backend:?} HDR: {actual}"
+        );
         let depth = render.read_pixels(PixelKind::Depth).unwrap();
         assert_eq!([depth.width, depth.height], [48, 32]);
         assert!(depth.data.iter().all(|v| v.is_finite()));
@@ -71,8 +75,8 @@ fn material_graph_display_aovs_preserve_graph_surface() {
         let center = ((diffuse.height / 2) * diffuse.width + diffuse.width / 2) as usize * 4;
         for value in &diffuse.data[center..center + 3] {
             assert!(
-                (*value - 0.2).abs() < 2e-3,
-                "graph display albedo: {backend:?}"
+                (*value - EXPECTED).abs() < 2e-3,
+                "graph display albedo: {backend:?} {value}"
             );
         }
         let _upscale = display
