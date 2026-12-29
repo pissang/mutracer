@@ -94,7 +94,7 @@ export class Worker {
   #descriptor;
   #sceneRevision;
   #cameraOverride = false;
-  #descriptorLimit = maxPayload;
+  #descriptorLimit;
 
   static async open(options) {
     const worker = new Worker(options);
@@ -104,9 +104,12 @@ export class Worker {
           !header.capabilities.includes('image-decode')) {
         throw new NativeError('The native executable lacks a required protocol 1 capability.', 2);
       }
+      const limit = header.maxDescriptorBytes;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 0xffffffff) {
+        throw new NativeError('Missing or invalid maxDescriptorBytes. Install the matching native worker or rebuild MUTRACER_BIN.', 2);
+      }
       worker.info = header;
-      const limit = header.maxDescriptorBytes ?? header.maxPayloadBytes;
-      if (Number.isSafeInteger(limit) && limit > 0) worker.#descriptorLimit = limit;
+      worker.#descriptorLimit = limit;
       return worker;
     } catch (error) {
       await worker.close();
