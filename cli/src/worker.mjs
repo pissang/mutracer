@@ -94,6 +94,7 @@ export class Worker {
   #descriptor;
   #sceneRevision;
   #cameraOverride = false;
+  #descriptorLimit = maxPayload;
 
   static async open(options) {
     const worker = new Worker(options);
@@ -104,6 +105,8 @@ export class Worker {
         throw new NativeError('The native executable lacks a required protocol 1 capability.', 2);
       }
       worker.info = header;
+      const limit = header.maxDescriptorBytes ?? header.maxPayloadBytes;
+      if (Number.isSafeInteger(limit) && limit > 0) worker.#descriptorLimit = limit;
       return worker;
     } catch (error) {
       await worker.close();
@@ -165,7 +168,7 @@ export class Worker {
         await this.#sendDescriptor('descriptor-delta', joinDescriptorParts(parts));
       } else {
         const full = input.fullParts();
-        if (payloadLength(full) <= maxPayload) await this.#sendDescriptor('descriptor-delta', full);
+        if (payloadLength(full) <= this.#descriptorLimit) await this.#sendDescriptor('descriptor-delta', full);
         else await this.#sendDescriptor('descriptor-v9', input.descriptor);
       }
     } else {
@@ -197,7 +200,11 @@ export class Worker {
     const parts = bytes ? (Array.isArray(bytes) ? bytes : [bytes]) : [];
     if (bytes) {
       const length = payloadLength(parts);
-      if (length > maxPayload) throw new NativeError('Request payload exceeds 512 MiB.', 4);
+      const descriptor = type === 'scene' && ['descriptor-v9','descriptor-delta'].includes(header.format);
+      const limit = descriptor ? this.#descriptorLimit : maxPayload;
+      if (length > limit) {
+        throw new NativeError(`Request payload (${length} bytes) exceeds worker limit (${limit} bytes).`, 4);
+      }
       header.bytes = length;
     }
     const line = Buffer.from(JSON.stringify(header) + '\n');

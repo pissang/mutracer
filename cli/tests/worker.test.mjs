@@ -225,7 +225,7 @@ process.stdin.on('data',chunk=>{
     const payload=size?Array.from({length:header.bytes/4},(_,i)=>pending.readUInt32LE(4+i*4)):[];
     appendFileSync(${JSON.stringify(log)},JSON.stringify({type:header.type,format:header.format,payload})+'\\n');
     pending=pending.subarray(size);
-    process.stdout.write(JSON.stringify({type:'ok',id:header.id,protocol:1,capabilities:['descriptor-v9','image-decode','descriptor-camera','descriptor-delta']})+'\\n');
+    process.stdout.write(JSON.stringify({type:'ok',id:header.id,protocol:1,maxPayloadBytes:128,maxDescriptorBytes:512,capabilities:['descriptor-v9','image-decode','descriptor-camera','descriptor-delta']})+'\\n');
     header=undefined;
   }
 });
@@ -241,6 +241,9 @@ process.stdin.on('data',chunk=>{
     };
   };
   try {
+    for (const format of ['descriptor-v9','descriptor-delta']) {
+      await assert.rejects(worker.request('scene',{format},Buffer.alloc(513)),/worker limit .*512 bytes/);
+    }
     const first=new Uint32Array(64);
     await worker.scene(frame(first));
     const moved=first.slice(); moved[10]=5;
