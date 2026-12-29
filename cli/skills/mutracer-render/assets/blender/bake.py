@@ -7,6 +7,8 @@ import bpy
 import numpy as np
 
 import geometry
+import mtlx
+import surfaces
 from surfaces import FIELDS, output, pixels, source
 
 FLOAT_MAPS = {"normalMap", "emissiveMap", "displacementMap"}
@@ -81,7 +83,104 @@ def emission(tree, node, name):
     return emit.outputs[0]
 
 
-def bake_channels(mat, item, export):
+def vertex_input(mesh, root, item, export):
+    leaves = [root]
+    if root.type == "MIX_SHADER":
+        leaves = [source(s) for s in list(root.inputs)[-2:]]
+    if not all(n and n.type in ("BSDF_PRINCIPLED", "BSDF_DIFFUSE", "BSDF_TRANSLUCENT") for n in leaves):
+        return False
+    sockets = [channel(n, "Base Color") for n in leaves]
+    if not all(s and s.is_linked for s in sockets):
+        return False
+    out = sockets[0].links[0].from_socket
+    if any(s.links[0].from_socket != out for s in sockets):
+        return False
+    node = out.node
+    if node.mute:
+        return False
+    if node.type == "VERTEX_COLOR" and out.name == "Color":
+        layer = mesh.color_attributes.get(node.layer_name) if node.layer_name else mesh.color_attributes.active_color
+        if not layer:
+            export.warn("MISSING_VERTEX_COLOR", mesh.name, f"Missing color attribute {node.layer_name}.")
+            return False
+        item["vertexColor"] = node.layer_name
+    elif node.type == "ATTRIBUTE" and node.attribute_type == "GEOMETRY":
+        layer = mesh.attributes.get(node.attribute_name)
+        if not layer or layer.domain not in ("POINT", "CORNER"):
+            return False
+        if not (layer.data_type == "FLOAT" and out.type in ("RGBA", "VALUE")
+                or layer.data_type in ("FLOAT_COLOR", "BYTE_COLOR") and out.type == "RGBA"):
+            return False
+        item["attribute"] = layer.name
+    elif node.type in ("MIX_RGB", "MIX") and out.type == "RGBA" and node.blend_type == "MIX":
+        inputs = [i for i in node.inputs if i.enabled]
+        if len(inputs) != 3:
+            return False
+        factor, low, high = inputs
+        if (low.is_linked or high.is_linked or getattr(node, "use_alpha", False)
+                or not factor.is_linked or source(factor).type != "NEW_GEOMETRY"
+                or factor.links[0].from_socket.name != "Random Per Island"):
+            return False
+        colors = np.array([low.default_value[:3], high.default_value[:3]])
+        if getattr(node, "use_clamp", False) or getattr(node, "clamp_result", False):
+            if np.any((colors < 0) | (colors > 1)):
+                return False
+        item["islandMix"] = colors.tolist()
+        export.warn("ISLAND_COLOR_APPROXIMATION", item["name"],
+                    "Connected islands use stable random colors. Cycles seeds differ.",
+                    "Force baking to use Cycles colors.")
+    else:
+        return False
+    item["openPbr"]["baseColor"] = [1, 1, 1]
+    return True
+
+
+def plan(mat, mesh, shadow, export):
+    item = surfaces.material(mat, shadow, export)
+    out = output(mat)
+    root = source(out.inputs["Surface"]) if out else None
+    if not root:
+        if item["tier"] == 3:
+            export.warn("UNSUPPORTED_SURFACE", item["name"], "No active surface.")
+            item["tier"] = 1
+        return item
+    forced = export.args.bake_mode == "always" or item["name"] in export.args.force_bake_materials
+    if forced:
+        item.update(tier=3, maps={})
+    elif item["tier"] == 1:
+        return item
+    kept = set()
+    if not forced:
+        if vertex_input(mesh, root, item, export):
+            kept.add("Base Color")
+        if export.args.mtlx_mode == "auto":
+            kept.update(mtlx.translate(mat, item, export, kept))
+            if item["tier"] == 2:
+                return item
+        # A coupled emission bake includes both color and strength.
+        strength = root.inputs.get("Strength" if root.type == "EMISSION" else "Emission Strength")
+        if strength and strength.is_linked:
+            item["maps"].pop("emissiveMap", None)
+        for name, (_, slot) in FIELDS.items():
+            if slot in item["maps"] and name != "Normal":
+                kept.add(name)
+        if "bevelSize" in item["openPbr"]:
+            kept.add("Normal")
+    channels = list(bake_channels(mat, item, export, kept))
+    if channels and export.args.bake_mode == "never" and not forced:
+        export.warn("UNSUPPORTED_SURFACE", item["name"], "Baking disabled. Using available inputs and preview colors.")
+        for name, _ in channels:
+            if name == "Emission Color" or (name == "Base Color" and root.type == "MIX_SHADER"):
+                item["openPbr"][FIELDS[name][0]] = list(mat.diffuse_color[:3])
+        channels = []
+    if channels:
+        item["bakes"] = channels
+    else:
+        item["tier"] = 2 if "document" in item else 1
+    return item
+
+
+def bake_channels(mat, item, export, kept):
     root = source(output(mat).inputs["Surface"])
     leaves = list(shader_nodes(root))
     mixed = len(leaves) > 1
@@ -92,7 +191,15 @@ def bake_channels(mat, item, export):
         export.warn("UNSUPPORTED_CLOSURE", item["name"], "Unknown shader inputs use PBR defaults.")
     if mixed:
         export.warn("MIX_APPROXIMATION", item["name"], "Weighted inputs approximate multiple BSDF lobes.")
+    factor = None
+    if (root.type == "MIX_SHADER" and not root.inputs[0].is_linked and len(leaves) == 2
+            and all(source(s) in leaves for s in list(root.inputs)[-2:])):
+        factor = min(1, max(0, root.inputs[0].default_value))
+    coats = [n.inputs.get("Coat Weight") for n in leaves]
     for name in DEFAULTS:
+        if name in kept or (name == "Coat Roughness" and not any(
+                s and (s.is_linked or s.default_value) for s in coats)):
+            continue
         values = []
         for node in leaves:
             socket = channel(node, name)
@@ -108,6 +215,9 @@ def bake_channels(mat, item, export):
                 continue
             if mixed or any(s and s.is_linked for s in strengths):
                 values.append(None)
+        if factor is not None and len(values) == 2 and None not in values:
+            a, b = values
+            values = [((1-factor)*np.asarray(a) + factor*np.asarray(b)).tolist()]
         if None in values or mixed and any(v != values[0] for v in values):
             yield name, slot
         elif values:
@@ -116,14 +226,15 @@ def bake_channels(mat, item, export):
                 v = [v]*3
             item["openPbr"][field] = v
     disp = source(output(mat).inputs["Displacement"])
-    if disp and disp.type == "DISPLACEMENT":
+    if disp and disp.type == "DISPLACEMENT" and "displacementMap" not in item["maps"]:
         yield "Height", "displacementMap"
-    if any(source(n.inputs.get("Normal")) for n in leaves):
+    if "Normal" not in kept and any(source(n.inputs.get("Normal")) for n in leaves):
         item["openPbr"].pop("bevelSize", None)
         yield "Normal", "normalMap"
     for n in leaves:
         for socket in n.inputs:
-            if socket.is_linked and socket.name not in (*DEFAULTS, "Normal", "Emission Strength", "Color", "Strength"):
+            if (socket.is_linked and socket.name not in kept
+                    and socket.name not in (*DEFAULTS, "Normal", "Emission Strength", "Color", "Strength")):
                 export.warn("UNBAKED_INPUT", item["name"], f"{socket.name} uses its constant value.")
 
 
@@ -152,7 +263,7 @@ def bake_material(mat, item, uv, export):
     export.scene.cycles.samples = 16 if any(n.type in ("AMBIENT_OCCLUSION", "BEVEL") for n in tree.nodes) else 1
     image_node = tree.nodes.active
     placeholder = image_node.image
-    for name, slot in list(bake_channels(mat, item, export)):
+    for name, slot in item.pop("bakes"):
         img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in FLOAT_MAPS,
                                   is_data=slot != "map", alpha=False)
         image_node.image = img
@@ -171,6 +282,7 @@ def bake_material(mat, item, uv, export):
             if "FINISHED" not in result:
                 raise RuntimeError(f"Cycles cancelled {name} bake")
             item["maps"][slot] = save_image(img, slot, export)
+            export.baked += 1
             field = FIELDS.get(name, (None,))[0]
             if field:
                 item["openPbr"][field] = [1, 1, 1] if name.endswith("Color") else 1
@@ -276,11 +388,12 @@ def finish(export, task):
                     export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Rebaking normals in the new UV frame.")
                     item.pop("document")
                     item["tier"] = 3
-                if item["tier"] == 3:
-                    bake_material(mesh.materials[index], item, uv, export)
-                elif not mesh.uv_layers[uv].active_render:
+                    item["bakes"] = list(bake_channels(mesh.materials[index], item, export, set()))
+                if not mesh.uv_layers[uv].active_render:
                     for spec in item["maps"].values():
                         spec["uvChannel"] = 1
+                if item["tier"] == 3:
+                    bake_material(mesh.materials[index], item, uv, export)
             export.commit_mesh(mesh, items, target, uv)
     finally:
         original.hide_render = hidden
@@ -291,3 +404,78 @@ def finish(export, task):
         for mat in materials:
             if mat and not mat.users:
                 bpy.data.materials.remove(mat)
+
+
+def sample_volume(export, material, matrix, bounds, volume):
+    """Sample a linked density in Cycles, then fit the native world-height fog."""
+    scene = bpy.data.scenes.new("MuTracer density")
+    mesh = bpy.data.meshes.new("Samples")
+    obj = bpy.data.objects.new("Samples", mesh)
+    mat = material.copy()
+    try:
+        scene.render.engine = "CYCLES"
+        scene.cycles.samples = 1
+        scene.collection.objects.link(obj)
+        obj.matrix_world = matrix
+        # A stack of grids lets Cycles evaluate the original shader in its
+        # original coordinate system without tracing the rest of the scene.
+        n = 8
+        grid = np.indices((2*n, n, n)).reshape(3, -1).T[:, ::-1]
+        lo, hi = bounds.min(axis=0), bounds.max(axis=0)
+        points = lo + (grid + .5) / [n, n, 2*n] * (hi-lo)
+        faces = [[i, i+1, i+n+1, i+n] for i, (x, y, _) in enumerate(grid) if x < n-1 and y < n-1]
+        mesh.from_pydata(points.tolist(), [], faces)
+        mesh.materials.append(mat)
+        mesh.color_attributes.new(name="Density", type="FLOAT_COLOR", domain="POINT")
+        tree = mat.node_tree
+        out = output(mat)
+        density = source(out.inputs["Volume"]).inputs["Density"]
+        emit = tree.nodes.new("ShaderNodeEmission")
+        emit.inputs["Color"].default_value = (1, 1, 1, 1)
+        tree.links.new(density.links[0].from_socket, emit.inputs["Strength"])
+        tree.links.remove(out.inputs["Volume"].links[0])
+        tree.links.new(emit.outputs[0], out.inputs["Surface"])
+        layer = scene.view_layers[0]
+        layer.update()
+        layer.objects.active = obj
+        obj.select_set(True, view_layer=layer)
+        with bpy.context.temp_override(scene=scene, view_layer=layer, active_object=obj, object=obj,
+                                       selected_objects=[obj], selected_editable_objects=[obj]):
+            result = bpy.ops.object.bake(type="EMIT", target="VERTEX_COLORS")
+        if "FINISHED" not in result:
+            raise RuntimeError("Density sampling cancelled")
+        samples = geometry.read(mesh.color_attributes["Density"].data, "color", 4)[:, 0]
+        samples = np.maximum(0, samples)/export.scale
+        if not np.isfinite(samples).all():
+            raise ValueError("Non-finite volume density")
+        world = (points @ np.asarray(matrix)[:3, :3].T + np.array(matrix.translation))*export.scale
+        volume.update(fit_density(world, samples, 2*n))
+        export.warn("VOLUME_APPROXIMATION", material.name, "Sampled density reduced to a vertical profile.")
+    except (RuntimeError, ValueError) as error:
+        export.warn("UNSUPPORTED_VOLUME", material.name, f"Density sampling failed. Volume disabled: {error}")
+    finally:
+        bpy.data.scenes.remove(scene)
+        bpy.data.objects.remove(obj)
+        bpy.data.meshes.remove(mesh)
+        bpy.data.materials.remove(mat)
+
+
+def fit_density(world, samples, levels):
+    # Average transmittance over a half-width, since simply averaging
+    # density spreads opaque pockets across clear sight lines.
+    distance = np.ptp(world[:, :2], axis=0).max()/2
+    z = world[:, 2]
+    bins = np.rint((z-z.min())/np.ptp(z)*(levels-1)).astype(int)
+    heights, densities = [], []
+    for index in np.unique(bins):
+        layer = samples[bins == index]
+        log_mean = np.logaddexp.reduce(-distance*layer) - np.log(len(layer))
+        heights.append(z[bins == index].mean())
+        densities.append(max(0, -log_mean/distance))
+    # Include a uniform medium. Fit the nonnegative amplitude analytically.
+    rates = np.linspace(0, 12, 49)/np.ptp(heights)
+    profiles = np.exp(-rates[:, None]*(np.array(heights)-heights[0]))
+    amplitudes = (profiles @ densities)/(profiles**2).sum(axis=1)
+    best = np.argmin(((amplitudes[:, None]*profiles-densities)**2).mean(axis=1))
+    return dict(density=float(amplitudes[best]), heightFalloff=float(rates[best]),
+                baseHeight=float(heights[0]))

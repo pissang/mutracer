@@ -293,36 +293,26 @@ class Graph:
             return self.node("max", "color3", in1=self.node("add", "color3", in1=adjusted, in2=bright), in2=0)
         raise Unsupported(node.name)
 
-    def surface(self, mat, params):
-        out = surfaces.output(mat)
-        shader = surfaces.source(out.inputs["Surface"])
-        if not shader or shader.mute or shader.type not in ("BSDF_PRINCIPLED", "EMISSION"):
-            raise Unsupported("Surface shader")
-        if any(s.is_linked and s.name != "Surface" for s in out.inputs):
-            raise Unsupported("Additional material outputs")
-        ports = {}
-        emission = shader.inputs.get("Emission Strength")
-        for socket in shader.inputs:
-            if not socket.is_linked:
-                continue
-            key = {"Color": "Emission Color", "Strength": "Emission Strength"}.get(socket.name, socket.name)
-            field = surfaces.FIELDS.get(key, (None,))[0]
-            if key == "Normal" and surfaces.source(socket).type == "NORMAL_MAP":
-                field = "geometryNormal"
-            if not field or field.startswith("subsurface") or field in ("thinWalled", "specularAnisotropyRotation"):
-                raise Unsupported(key)
-            value = self.read(socket)
-            if field == "geometryOpacity" and value.dependencies.intersection(("normal", "normalmap")):
-                raise Unsupported("Shading frame in opacity")
-            # Native light sampling cannot evaluate varying graph emission or
-            # coat absorption. Uniform expressions fold in load.materialX.
-            lit_coat = field in ("coatColor", "coatWeight") and emission and (
-                emission.is_linked or emission.default_value > 0)
-            if value.dependencies and (field.startswith("emission") or lit_coat):
-                raise Unsupported("Varying emission or emissive coat")
-            if field in ("specularWeight", "thinFilmThickness"):
-                value = self.node("multiply", in1=value, in2=2 if field == "specularWeight" else .001)
-            ports[re.sub("[A-Z]", lambda m: "_"+m.group().lower(), field)] = value
+    def terminal(self, key, socket, emission):
+        field = surfaces.FIELDS.get(key, (None,))[0]
+        if key == "Normal" and surfaces.source(socket).type == "NORMAL_MAP":
+            field = "geometryNormal"
+        if not field or field.startswith("subsurface") or field in ("thinWalled", "specularAnisotropyRotation"):
+            raise Unsupported(key)
+        value = self.read(socket)
+        if field == "geometryOpacity" and value.dependencies.intersection(("normal", "normalmap")):
+            raise Unsupported("Shading frame in opacity")
+        # Native light sampling cannot evaluate varying graph emission or
+        # coat absorption. Uniform expressions fold in load.materialX.
+        lit_coat = field in ("coatColor", "coatWeight") and emission and (
+            emission.is_linked or emission.default_value > 0)
+        if value.dependencies and (field.startswith("emission") or lit_coat):
+            raise Unsupported("Varying emission or emissive coat")
+        if field in ("specularWeight", "thinFilmThickness"):
+            value = self.node("multiply", in1=value, in2=2 if field == "specularWeight" else .001)
+        return re.sub("[A-Z]", lambda m: "_"+m.group().lower(), field), value
+
+    def surface(self, ports, params):
         if "geometry_opacity" in ports:
             params["alphaMode"] = "blend"
         if "thin_film_thickness" in ports:
@@ -335,14 +325,39 @@ class Graph:
         return self.xml
 
 
-def translate(mat, item, export):
-    try:
-        document = Graph(export).surface(mat, item["openPbr"])
-    except Unsupported as error:
+def translate(mat, item, export, kept):
+    out = surfaces.output(mat)
+    shader = surfaces.source(out.inputs["Surface"]) if out else None
+    if not shader or shader.mute or shader.type not in ("BSDF_PRINCIPLED", "EMISSION"):
+        return set()
+    emission = shader.inputs.get("Emission Strength")
+    aliases = {"Color": "Emission Color", "Strength": "Emission Strength"}
+    inputs = {aliases.get(s.name, s.name): s for s in shader.inputs if s.is_linked and s.name not in kept}
+    if not inputs:
+        return set()
+    graph = Graph(export)
+    ports, rejected = {}, []
+    if any(s.is_linked and s.name != "Surface" for s in out.inputs):
+        rejected.append("additional material outputs")
+    for key, socket in inputs.items():
+        try:
+            ports[key] = graph.terminal(key, socket, emission)
+        except Unsupported:
+            rejected.append(key)
+    if not rejected:
+        item.update(tier=2, maps={})
+    else:
         if export.args.bake_mode != "never":
-            export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], f"Using Cycles for {error}.")
-        return
-    item.update(tier=2, maps={}, document=document)
+            export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Unsupported inputs: " + ", ".join(rejected))
+        # Rebuild only independent terminals. Failed attempts may have already
+        # emitted nodes. Bake normals in the new UV frame and emission as a unit.
+        graph = Graph(export)
+        ports = {k: graph.terminal(k, inputs[k], emission) for k in ports
+                 if k not in ("Normal", "Coat Normal", "Emission Strength", "Emission Color")
+                 and surfaces.FIELDS[k][1] not in item["maps"]}
+    if ports:
+        item["document"] = graph.surface(dict(ports.values()), item["openPbr"])
+    return set(ports)
 
 
 def save(item, export, uv_channel):

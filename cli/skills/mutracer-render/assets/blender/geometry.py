@@ -25,6 +25,19 @@ def rotate(values):
     return out
 
 
+def island_factors(mesh):
+    # Connected components before normal, UV and material seams split vertices.
+    a, b = read(mesh.edges, "vertices", 2, np.int32).T
+    roots = np.arange(len(mesh.vertices), dtype=np.int32)
+    while True:
+        left, right = roots[a], roots[b]
+        if np.array_equal(left, right):
+            break
+        np.minimum.at(roots, np.maximum(left, right), np.minimum(left, right))
+        roots = roots[roots]
+    return np.random.default_rng(0).random(len(roots), dtype=np.float32)[roots]
+
+
 def attributes(mesh, scale, items, warn, bake_uv=None):
     slots = len(items)
     mesh.calc_loop_triangles()
@@ -54,20 +67,28 @@ def attributes(mesh, scale, items, warn, bake_uv=None):
         material = np.zeros((len(vertex), 1), np.int32)
         material[loops.ravel()] = np.repeat(read(triangles, "material_index", 1, np.int32), 3, axis=0)
         data["materialIndex"] = material.clip(0, slots - 1)
+    islands = None
     for index, item in enumerate(items):
-        if "vertexColor" not in item:
+        if not any(k in item for k in ("vertexColor", "islandMix", "attribute")):
             continue
-        name = item["vertexColor"]
-        layer = mesh.color_attributes.get(name) if name else mesh.color_attributes.active_color
-        if not layer:
-            continue
-        colors = read(layer.data, "color", 4)[:, :3]
-        if layer.domain == "POINT":
-            colors = colors[vertex]
         if "color" not in data:
             data["color"] = np.ones((len(vertex), 3), np.float32)
         mask = data["materialIndex"].ravel() == index if slots > 1 else slice(None)
-        data["color"][mask] = colors[mask]
+        if "islandMix" in item:
+            if islands is None:
+                islands = island_factors(mesh)
+            low, high = np.asarray(item.pop("islandMix"), np.float32)
+            colors = low + (high-low)*islands[vertex[mask], None]
+        else:
+            if "attribute" in item:
+                layer = mesh.attributes[item.pop("attribute")]
+            else:
+                name = item["vertexColor"]
+                layer = mesh.color_attributes.get(name) if name else mesh.color_attributes.active_color
+            values = (read(layer.data, "value", 1) if layer.data_type == "FLOAT"
+                      else read(layer.data, "color", 4)[:, :3])
+            colors = values[vertex[mask]] if layer.domain == "POINT" else values[mask]
+        data["color"][mask] = colors
     # Use first-corner order so moving vertices don't change the index order.
     keys = np.column_stack([vertex, *(v.view(np.int32) for v in data.values())])
     _, first, inverse = np.unique(keys, axis=0, return_index=True, return_inverse=True)

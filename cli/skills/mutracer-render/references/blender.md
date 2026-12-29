@@ -50,28 +50,34 @@ to Blender, baked inputs or the frame range.
 
 ## Material choices
 
-Check the tier counts and warnings in `exported/report.json`. With the default
-`--mtlx-mode auto`, each material takes the first route it supports.
+Check the tier counts, `bakedChannels` and warnings in `exported/report.json`.
+With the default `--mtlx-mode auto`, the exporter keeps supported inputs
+editable even when another channel needs baking.
 
-1. **Tier 1** uses native values and maps for simple Principled and Emission
-   inputs. Unmodified packed PNG and JPEG textures in sRGB or Non-Color keep
-   their original bytes.
-2. **Tier 2** keeps the original UVs and exports an editable `.mtlx` graph
-   when every connected input is supported. Examples include splitting ORM
-   channels, rotating UVs, adjusting colors, mixing textures and using RGB
-   ramps with two to four linear or constant stops. Graph textures must be
-   flat PNG or JPEG images with linear filtering and no UDIM tiles.
-3. **Tier 3** bakes the material with Cycles when any input falls outside
-   that subset. Noise, Voronoi, Bump, ambient occlusion, shader mixtures and
-   spatially varying emission graphs take this route.
+1. **Tier 1** uses values, maps and vertex colors. Unmodified packed PNG
+   and JPEG textures in sRGB or Non-Color keep their original bytes.
+   Constant shader mixtures use weighted parameters. A two-color mix driven
+   by Random Per Island keeps one color per connected component, but the
+   random colors can differ from Cycles.
+2. **Tier 2** adds an editable `.mtlx` graph without baking. Supported inputs
+   include split ORM channels, rotated UVs, color adjustments, texture mixes
+   and two to four linear or constant RGB ramp stops. Graph textures must
+   be flat PNG or JPEG images with linear filtering and no UDIM tiles.
+3. **Tier 3** uses Cycles for channels such as Noise, Voronoi, Bump, ambient
+   occlusion and varying emission. Independent maps and supported graph
+   inputs can still use the original UVs.
 
-Use `--mtlx-mode off` to skip Tier 2. Use `--force-bake-materials "Paint,Trim"`
-to retry selected materials or `--bake-mode always` for all node materials.
-With `--bake-mode never`, unsupported materials keep only the available direct
-inputs and can lose detail.
+Use `--mtlx-mode off` to skip graph export. Force Cycles for selected materials
+with `--force-bake-materials "Paint,Trim"` or for all node materials with
+`--bake-mode always`. For a quick framing check on a large scene, use
+`--bake-mode never`. Missing details and preview colors can change the image.
 
 ## Quality and cost
 
+- Static objects can share geometry. World-space shading can still require
+  separate bakes per object. Check `sharedMeshHits` for reused mesh exports.
+  Scene descriptors can be up to 1,536 MiB. Older workers may limit them
+  to 512 MiB. Reduce bake resolution if the scene exceeds the worker limit.
 - Raise `--bake-res` above its default of 1024 for close-ups. Doubling the
   edge quadruples the pixels per map. Baking runs per mesh and sampled frame.
   Use `--keep-uv` only for non-overlapping UVs. Otherwise the exporter unwraps
@@ -87,9 +93,12 @@ inputs and can lose detail.
 ## Limits
 
 World lighting, bounded volumes and display settings use the first frame.
-Fractional fps is rounded. Perspective shift, compositing, shutter integration,
-hair curves, VDB smoke and light linking do not carry over. Sun shadows are
-sharp. Depth of field uses a circular perspective aperture and can produce
-narrower defocused edges than Cycles. Narrow area lights, mixed shaders, view-dependent materials, displacement,
-volume boundaries and AgX are approximations. Check the report before accepting
-a preview. At least one renderable surface mesh is required.
+Procedural density in a volume-only object is sampled as a vertical fog
+profile. Local clearings and volume emission are lost.
+
+At least one renderable surface mesh is required. Fractional fps is rounded.
+Perspective shift, compositing, shutter integration, hair curves, VDB smoke
+and light linking do not carry over. Sun shadows are sharp. Depth of field
+uses a circular perspective aperture and can produce narrower defocused
+edges than Cycles. Narrow area lights, mixed shaders, view-dependent
+materials, displacement, volume boundaries and AgX are approximations.

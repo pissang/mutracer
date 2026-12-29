@@ -265,6 +265,10 @@ class Export:
         self.ids = {}
         self.pending = []
         self.bake_uv = {}
+        self.volume_samples = []
+        self.sampled_volumes = False
+        self.reused = 0
+        self.baked = 0
         self.deformations = geometry.Deformations(self)
 
     def warn(self, code, target, message, hint="Compare with a Cycles reference."):
@@ -291,7 +295,7 @@ class Export:
         scene = graph.scene_eval
         meshes, lights, volumes = [], [], []
         self.frame = dict(camera=camera(scene, self), meshes=meshes, lights=lights, volumes=volumes)
-        cache = {}
+        cache, shared = {}, {}
         for instance in graph.object_instances:
             obj = instance.object
             if not instance.show_self or obj.hide_render:
@@ -317,7 +321,18 @@ class Export:
                     continue
                 key = obj.as_pointer()
                 if key not in cache:
-                    cache[key] = self.mesh(obj, graph)
+                    # Only directly exported, identical data slots are independent of
+                    # placement. Never share a pending world-space bake or animation.
+                    reusable = (not self.args.frames and obj.type == "MESH" and not obj.modifiers
+                                and not obj.data.shape_keys and all(s.link == "DATA" for s in obj.material_slots))
+                    data = (obj.data.as_pointer(), obj.is_shadow_catcher)
+                    if reusable and data in shared:
+                        cache[key] = shared[data]
+                        self.reused += 1
+                    else:
+                        target = cache[key] = self.mesh(obj, graph)
+                        if reusable and target and "materials" in target:
+                            shared[data] = target
                 if cache[key]:
                     meshes.append(dict(target=cache[key], key=identity, name=obj.name_full, visible=True,
                                        transform=geometry.transform(matrix, self.scale)))
@@ -329,23 +344,7 @@ class Export:
                 self.warn("EMPTY_MESH", obj.name, "No renderable faces in the evaluated geometry.")
                 return
             mats = [slot.material for slot in obj.material_slots] or [None]
-            items = [surfaces.material(m, obj.is_shadow_catcher, self) for m in mats]
-            for mat, item in zip(mats, items):
-                if "vertexColor" in item and item["tier"] == 1:
-                    name = item["vertexColor"]
-                    layer = mesh.color_attributes.get(name) if name else mesh.color_attributes.active_color
-                    if not layer:
-                        self.warn("MISSING_VERTEX_COLOR", obj.name, f"Missing color attribute {name}.")
-                        item["tier"] = 3
-                forced = self.args.bake_mode == "always" or item["name"] in self.args.force_bake_materials
-                if item["tier"] == 3 and self.args.mtlx_mode == "auto" and not forced:
-                    mtlx.translate(mat, item, self)
-                if item["tier"] == 3 and self.args.bake_mode == "never" and not forced:
-                    self.warn("UNSUPPORTED_SURFACE", item["name"], "Baking disabled. Using available inputs.")
-                    item["tier"] = 1
-                elif surfaces.output(mat) and (forced or item["tier"] == 3):
-                    item.pop("vertexColor", None)
-                    item.update(tier=3, maps={})
+            items = [bake.plan(mat, mesh, obj.is_shadow_catcher, self) for mat in mats]
             target = {"key": obj.name_full}
             if any(item["tier"] == 3 for item in items):
                 copy = bpy.data.meshes.new_from_object(obj, preserve_all_data_layers=True, depsgraph=graph)
@@ -361,7 +360,7 @@ class Export:
 
     def commit_mesh(self, mesh, items, target, uv=None):
         for item in items:
-            if item["tier"] == 2:
+            if "document" in item:
                 mtlx.save(item, self, int(bool(uv and not mesh.uv_layers[uv].active_render)))
         attributes = geometry.attributes(mesh, self.scale, items, self.warn, uv)
         key = target.pop("key")
@@ -379,6 +378,11 @@ class Export:
         if self.frame is None:
             raise RuntimeError(f"No render graph for frame {number}")
         scene.render.engine = "CYCLES"
+        if not self.sampled_volumes:
+            for task in self.volume_samples:
+                bake.sample_volume(self, *task)
+            self.sampled_volumes = True
+        self.volume_samples.clear()
         for task in self.pending:
             bake.finish(self, task)
         self.pending.clear()
@@ -450,6 +454,7 @@ class Export:
             self.warn("NO_RENDERABLE_MESH", scene.name, "The native worker requires at least one surface mesh.",
                       "Check render visibility and the active view layer.")
         stats = dict(meshCount=len(meshes), instanceCount=len(frames[0]["meshes"]),
+                     sharedMeshHits=self.reused, bakedChannels=self.baked,
                      deformBytes=self.deformations.used, lightCount=len(data["lights"]),
                      triangles=sum(self.geometries[m["geometry"]]["indexCount"]//3 for m in frames[0]["meshes"]),
                      tier1Count=sum(m["tier"] == 1 for m in self.materials),

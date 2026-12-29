@@ -184,11 +184,6 @@ def material(mat, shadow, export):
             p[field] = list(value[:3]) if hasattr(value, "__len__") else value * factors.get(field, 1)
         if socket.is_linked:
             upstream = source(socket)
-            if (key == "Base Color" and upstream.type == "VERTEX_COLOR"
-                    and socket.links[0].from_socket.name == "Color"):
-                result["vertexColor"] = upstream.layer_name
-                p[field] = [1, 1, 1]
-                continue
             if key == "Normal" and upstream.type == "BEVEL" and not any(i.is_linked for i in upstream.inputs):
                 p["bevelSize"] = upstream.inputs["Radius"].default_value * export.scale
                 export.warn("BEVEL_APPROXIMATION", name, "Native edge rounding replaces Cycles bevel shading.")
@@ -213,10 +208,15 @@ def medium(node, export):
     if node.type not in ("PRINCIPLED_VOLUME", "VOLUME_SCATTER", "VOLUME_ABSORPTION"):
         export.warn("UNSUPPORTED_VOLUME", node.name, "Unsupported volume closure omitted.")
         return
-    if any(socket.is_linked for socket in node.inputs):
-        export.warn("VOLUME_APPROXIMATION", node.name, "Using uniform density and color.")
+    if any(socket.is_linked and socket.name != "Density" for socket in node.inputs):
+        export.warn("VOLUME_APPROXIMATION", node.name, "Only density supports linked inputs.")
     color = list(node.inputs["Color"].default_value[:3])
-    density = max(0, node.inputs["Density"].default_value / export.scale)
+    socket = node.inputs["Density"]
+    linked = source(socket)
+    if linked and linked.type != "VALUE":
+        density = None
+    else:
+        density = max(0, (linked.outputs[0] if linked else socket).default_value / export.scale)
     anisotropy = node.inputs.get("Anisotropy")
     return dict(color=[min(1, max(0, x)) for x in color], density=density,
                 anisotropy=max(-.999, min(.999, anisotropy.default_value)) if anisotropy else 0)
@@ -250,9 +250,14 @@ def volume_only(obj, matrix, export, volumes):
             shape = "ellipsoid"
     if node.type == "VOLUME_ABSORPTION":
         values["color"] = [0, 0, 0]
-    export.warn("VOLUME_APPROXIMATION", obj.name, f"Using a uniform {shape} without volume emission.")
-    volumes.append(dict(values, shape=shape, bounds=dict(min=lo.tolist(), max=hi.tolist()),
-                        transform=geometry.transform(matrix, export.scale)))
+    export.warn("VOLUME_APPROXIMATION", obj.name, f"Using a {shape} without volume emission.")
+    volume = dict(values, shape=shape, bounds=dict(min=lo.tolist(), max=hi.tolist()),
+                  transform=geometry.transform(matrix, export.scale))
+    if values["density"] is None:
+        volume["density"] = 0
+        export.volume_samples.append((obj.material_slots[0].material.original, matrix,
+                                      np.array(obj.bound_box), volume))
+    volumes.append(volume)
     return True
 
 
@@ -261,6 +266,8 @@ def extensions(out, result, export):
     volume = source(out.inputs["Volume"])
     if volume:
         values = medium(volume, export)
+        if values and values["density"] is None:
+            export.warn("UNSUPPORTED_VOLUME", result["name"], "Linked surface medium density omitted.")
         if values and values["density"]:
             p["transmissionDepth"] = 1 / values["density"]
             p["transmissionColor"] = [math.exp(c-1) for c in values["color"]]

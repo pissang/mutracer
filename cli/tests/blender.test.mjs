@@ -549,7 +549,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
-test('a single unsupported input sends the whole material to Cycles',
+test('unsupported inputs bake independently of editable roughness and neighbouring UVs',
   {skip:!blender}, async t => {
     const cwd = await project(t);
     await generate(cwd,`
@@ -590,7 +590,129 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,1);
     for (const mat of data.materials.filter(m=>m!==panel)) {
       assert.equal(mat.tier,3,mat.name);
-      assert.equal(mat.mtlx,undefined);
+      const partial = await load.materialX(new URL('exported/'+mat.mtlx,url));
+      assert.equal(partial.values.specularRoughness,0);
+      assert.equal(mat.maps.roughnessMap,undefined);
+      assert.equal(Object.keys(mat.maps).length,1);
       assert.ok(report.warnings.some(w=>w.target===mat.name && w.code==='MTLX_FALLBACK_TO_BAKE'));
     }
+  });
+
+test('island colors and constant mixtures keep shared geometry without unwrapping',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+mesh=bpy.data.meshes.new("Leaves")
+mesh.from_pydata([(0,0,0),(1,0,0),(0,1,0),(2,0,0),(3,0,0),(2,1,0)],[],[(0,1,2),(3,4,5)])
+p.data=mesh
+mesh.materials.append(m)
+mix=t.nodes.new("ShaderNodeMixRGB")
+mix.inputs[1].default_value=(.1,0,0,1)
+mix.inputs[2].default_value=(.9,0,0,1)
+t.links.new(t.nodes.new("ShaderNodeNewGeometry").outputs["Random Per Island"],mix.inputs[0])
+trans=t.nodes.new("ShaderNodeBsdfTranslucent")
+t.links.new(mix.outputs[0],trans.inputs["Color"])
+t.links.new(mix.outputs[0],n.inputs["Base Color"])
+n.inputs["Roughness"].default_value=.1
+t.links.new(t.nodes.new("ShaderNodeTexNoise").outputs[0],n.inputs["Coat Roughness"])
+shader=t.nodes.new("ShaderNodeMixShader")
+shader.inputs[0].default_value=.25
+t.links.new(n.outputs[0],shader.inputs[1])
+t.links.new(trans.outputs[0],shader.inputs[2])
+t.links.new(shader.outputs[0],t.get_output_node("CYCLES").inputs["Surface"])
+q=p.copy()
+q.location.x=4
+s.collection.objects.link(q)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.equal(report.stats.sharedMeshHits,1);
+    assert.equal(report.stats.bakedChannels,0);
+    assert.equal(data.meshes[0].instances.length,2);
+    assert.ok(report.warnings.some(w=>w.code==='ISLAND_COLOR_APPROXIMATION'));
+    assert.ok(Math.abs(data.materials[0].openPbr.specularRoughness-.2)<1e-6);
+    const geo = data.geometries[0];
+    assert.equal(geo.attributes.uv,undefined);
+    const bytes = await readFile(join(cwd,'exported',geo.file));
+    const red = Array.from({length:6},(_,i)=>bytes.readFloatLE(geo.attributes.color.offset+12*i));
+    assert.equal(new Set(red.slice(0,3)).size,1);
+    assert.equal(new Set(red.slice(3)).size,1);
+    assert.notEqual(red[0],red[3]);
+    assert.ok(red.every(v=>v>=.1 && v<=.9));
+  });
+
+test('point attributes survive a normal bake and linked volume density uses the shader',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+attr=p.data.attributes.new(name="height",type="FLOAT",domain="POINT")
+attr.data.foreach_set("value",[.25,.5,.75,1])
+node=t.nodes.new("ShaderNodeAttribute")
+node.attribute_name="height"
+t.links.new(node.outputs["Fac"],n.inputs["Base Color"])
+bump=t.nodes.new("ShaderNodeBump")
+t.links.new(node.outputs["Fac"],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+bpy.ops.mesh.primitive_cube_add(size=2)
+fog=bpy.data.materials.new("Fog")
+fog.use_nodes=True
+tree=fog.node_tree
+tree.nodes.remove(tree.nodes["Principled BSDF"])
+vol=tree.nodes.new("ShaderNodeVolumeScatter")
+tree.links.new(vol.outputs[0],tree.get_output_node("CYCLES").inputs["Volume"])
+mul=tree.nodes.new("ShaderNodeMath")
+mul.operation="MULTIPLY"
+mul.inputs[0].default_value=.3
+mul.inputs[1].default_value=.1
+tree.links.new(mul.outputs[0],vol.inputs["Density"])
+bpy.context.object.data.materials.append(fog)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.equal(report.stats.bakedChannels,1);
+    assert.deepEqual(Object.keys(data.materials[0].maps),['normalMap']);
+    const geo = data.geometries[0];
+    const bytes = await readFile(join(cwd,'exported',geo.file));
+    const color = geo.attributes.color;
+    const values = Array.from({length:color.length},(_,i)=>bytes.readFloatLE(color.offset+4*i));
+    assert.deepEqual([...new Set(values)].sort(),[.25,.5,.75,1]);
+    assert.ok(Math.abs(data.volumes[0].density-.03)<1e-5,JSON.stringify(data.volumes));
+    assert.equal(data.volumes[0].heightFalloff,0);
+  });
+
+test('a baked channel leaves the original texture and editable graph on UV1',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+from pathlib import Path
+img=bpy.data.images.new("Base",16,16,alpha=False)
+img.pixels[:]=[.4,.2,.3,1]*256
+img.filepath_raw=str(Path("base.png").resolve())
+img.file_format="PNG"
+img.save()
+tex=t.nodes.new("ShaderNodeTexImage")
+tex.image=bpy.data.images.load(img.filepath_raw)
+tex.image.pack()
+t.links.new(tex.outputs["Color"],n.inputs["Base Color"])
+sep=t.nodes.new("ShaderNodeSeparateXYZ")
+t.links.new(t.nodes.new("ShaderNodeTexCoord").outputs["UV"],sep.inputs[0])
+t.links.new(sep.outputs[1],n.inputs["Roughness"])
+t.links.new(t.nodes.new("ShaderNodeTexNoise").outputs[0],n.inputs["Metallic"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    const mat = data.materials[0];
+    assert.equal(mat.tier,3);
+    assert.equal(report.stats.bakedChannels,1);
+    assert.equal(mat.maps.map.uvChannel,1);
+    assert.equal(mat.maps.metalnessMap.uvChannel??0,0);
+    assert.ok(!mat.maps.roughnessMap);
+    const {loaders} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {graph} = await loaders(null,url,new Map()).materialX(new URL('exported/'+mat.mtlx,url));
+    assert.ok(graph.terminal.specularRoughness);
+    assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,1);
   });
