@@ -13,8 +13,10 @@ project calls for motion. Reuse the source when revising a shot.
 
 For an **existing Blender project** (`.blend`), follow the
 [Blender guide](references/blender.md) or run `npx @meimu/mutracer-node guide blender`.
-Check framing with `--bake-mode never` on large projects. Use `--bake-preview`
-for a material preview if repeated patterns are acceptable. Check `report.json`
+Use `--bake-mode never` only to check framing. For dense meshes and varying
+emission, try `--bake-mode colors`. Use the default `auto` for close-ups,
+fine textures and wet surfaces. Add `--bake-preview` to reduce texture size
+when repeated patterns are acceptable. Check `report.json`
 and compare the first frame with Cycles. For [revisions](references/blender.md#reuse-work-between-edits),
 keep the export directory and add `--cache-dir .renders` when rendering the
 [editable shot](assets/blender/scene.mjs).

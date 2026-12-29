@@ -173,21 +173,36 @@ def plan(mat, mesh, shadow, export):
         if "bevelSize" in item["openPbr"]:
             kept.add("Normal")
     channels = list(bake_channels(mat, item, export, kept))
-    if channels and export.args.bake_mode == "never" and not forced:
-        export.warn("UNSUPPORTED_SURFACE", item["name"], "Baking disabled. Using available inputs and preview colors.")
-        for name, _ in channels:
-            if covered and name == "Roughness":
-                roughness = preview_scalar(covered.inputs[name])
-                if roughness is not None:
-                    item["openPbr"]["specularRoughness"] = min(1, max(0, roughness))
-            if name == "Emission Color" or (name == "Base Color" and root.type == "MIX_SHADER"):
-                item["openPbr"][FIELDS[name][0]] = list(mat.diffuse_color[:3])
-        channels = []
+    if not forced and export.args.bake_mode in ("colors", "never"):
+        channels = preview_channels(root, covered, mat, item, channels, export)
     if channels:
         item["bakes"] = channels
-    else:
+    elif not item.get("bakeCorners"):
         item["tier"] = 2 if "document" in item else 1
     return item
+
+
+def preview_channels(root, covered, mat, item, channels, export):
+    colors = export.args.bake_mode == "colors"
+    maps, skipped = [], []
+    for name, slot in channels:
+        if colors and name == "Base Color":
+            item["bakeCorners"] = True
+            continue
+        if colors and name == "Emission Color":
+            maps.append((name, slot))
+            continue
+        skipped.append(name)
+        if covered and name == "Roughness":
+            roughness = preview_scalar(covered.inputs[name])
+            if roughness is not None:
+                item["openPbr"]["specularRoughness"] = min(1, max(0, roughness))
+        if name == "Emission Color" or (name == "Base Color" and root.type == "MIX_SHADER"):
+            item["openPbr"][FIELDS[name][0]] = list(mat.diffuse_color[:3])
+    if skipped:
+        export.warn("UNSUPPORTED_SURFACE", item["name"],
+                    "Preview uses fallback values for " + ", ".join(skipped) + ".")
+    return maps
 
 
 def preview_scalar(socket, depth=0):
@@ -223,7 +238,7 @@ def coverage_inputs(root, bsdf, item, export):
     if varying:
         export.warn("TRANSPARENT_MIX_APPROXIMATION", item["name"],
                     "Coverage is fixed across ray types. Without baking, linked masks use nominal values.")
-        if export.args.bake_mode != "never":
+        if export.args.bake_mode not in ("colors", "never"):
             return True
     weight = preview_scalar(factor)
     weight = .5 if weight is None else min(1, max(0, weight))
@@ -328,7 +343,8 @@ def coverage(mesh, uv):
     coords = geometry.read(mesh.uv_layers[uv].uv, "vector", 2)
     a, b, c = coords[loops].transpose(1, 0, 2)
     u, v = b-a, c-a
-    return float(np.abs(u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0]).sum()/2)
+    areas = np.abs(u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0])
+    return float(areas.sum()/2), np.count_nonzero(areas)
 
 
 def margin(size, area, triangles, key, export):
@@ -399,7 +415,7 @@ def passes(mesh, items, uv, size, border, generated):
 
 
 @contextmanager
-def target_image(mat, name, img):
+def target_channel(mat, name):
     tree = mat.node_tree
     surface = output(mat).inputs["Surface"]
     original = surface.links[0].from_socket
@@ -408,9 +424,6 @@ def target_image(mat, name, img):
     shader = original.node
     if name != "Alpha":
         shader = surfaces.transparent_mix(shader) or shader
-    image_node = tree.nodes.active
-    placeholder = image_node.image
-    image_node.image = img
     opacity = []
     try:
         if (name in NORMAL_MAPS and shader.type == "BSDF_PRINCIPLED"
@@ -446,6 +459,17 @@ def target_image(mat, name, img):
             if socket:
                 tree.links.new(socket, alpha)
         tree.links.new(original, surface)
+
+
+@contextmanager
+def target_image(mat, name, img):
+    image_node = mat.node_tree.nodes.active
+    placeholder = image_node.image
+    image_node.image = img
+    try:
+        with target_channel(mat, name):
+            yield
+    finally:
         image_node.image = placeholder
 
 
@@ -525,7 +549,7 @@ def plan_uv(mesh, materials, items, export, key):
     return None
 
 
-def unwrap(mesh, export, key):
+def unwrap(mesh, export, key, items):
     uv = mesh.uv_layers.new(name="MuTracerBakeUV")
     mesh.uv_layers.active = uv
     # A fresh unwrap on each frame would turn a simple bend into changing UV topology.
@@ -534,10 +558,33 @@ def unwrap(mesh, export, key):
     if previous and np.array_equal(previous[0], corners):
         uv.uv.foreach_set("vector", previous[1].ravel())
         return uv.name
+    # Keep a single layout over an animation, even when slots change.
+    slots = {i for i, item in enumerate(items) if item.get("bakes")}
+    partial = False
+    if not export.args.frames and len(slots) < len(items):
+        # Preserve continuous islands unless unused faces consume most of the atlas.
+        indices = geometry.read(mesh.polygons, "material_index", 1, np.int32).ravel()
+        area = geometry.read(mesh.polygons, "area", 1).ravel()
+        partial = area[np.isin(indices, list(slots))].sum() < area.sum()/2
+    if partial:
+        # A newly created layer can contain full-size overlapping UVs.
+        uv.uv.foreach_set("vector", np.zeros(len(mesh.loops)*2, np.float32))
     bpy.ops.object.mode_set(mode="EDIT")
     try:
-        bpy.ops.mesh.select_all(action="SELECT")
-        bpy.ops.uv.smart_project(angle_limit=1.15, island_margin=.01)
+        if partial:
+            import bmesh
+            bpy.ops.mesh.select_all(action="DESELECT")
+            edit = bmesh.from_edit_mesh(mesh)
+            for face in edit.faces:
+                if face.material_index in slots:
+                    face.select_set(True)
+            bmesh.update_edit_mesh(mesh, loop_triangles=False, destructive=False)
+        else:
+            bpy.ops.mesh.select_all(action="SELECT")
+        # SCALED margins grow with island count and can leave almost no
+        # usable texels. Reserve one pixel per side at the target resolution.
+        gap = min(.01, 1/export.args.bake_res)
+        bpy.ops.uv.smart_project(angle_limit=1.15, margin_method="FRACTION", island_margin=gap)
     finally:
         bpy.ops.object.mode_set(mode="OBJECT")
     layer = mesh.uv_layers.active
@@ -579,15 +626,15 @@ def prepare_targets(mesh, placeholder):
 
 
 def bake_maps(mesh, obj, items, key, export, placeholder, retained_uv):
-    uv = retained_uv or unwrap(mesh, export, key)
-    area = coverage(mesh, uv)
+    uv = retained_uv or unwrap(mesh, export, key, items)
+    area, triangles = coverage(mesh, uv)
     size = export.args.bake_res
     if export.preview:
         size = export.preview.budget.allocate(key, export.preview.spans[key], area, slot_bytes(items))
         if size < export.args.bake_res:
             export.warn("PREVIEW_RESOLUTION", key, f"Reduced bake resolution to {size}.",
                         "Omit --bake-preview for full detail.")
-    border = margin(size, area, len(mesh.loop_triangles), key, export)
+    border = margin(size, area, triangles, key, export)
     jobs = list(passes(mesh, items, uv, size, border, retained_uv is None))
     if export.preview:
         cost = sum(pixel_bytes(slot) for _, slot, _ in jobs) * size**2
@@ -599,6 +646,34 @@ def bake_maps(mesh, obj, items, key, export, placeholder, retained_uv):
         spec = export.cache.compute("bake", inputs, lambda: bake_pass(mesh, uv, export, size, border, *args))
         apply_map(items, export, size, spec, *args)
     return uv, mesh_key
+
+
+def bake_corners(mesh, items, export):
+    """Evaluate all requested base colors in one pass without a UV atlas."""
+    indices = [i for i, item in enumerate(items) if item.pop("bakeCorners", False)]
+    if not indices:
+        return
+    attrs = mesh.color_attributes
+    previous = attrs.active_color.name if attrs.active_color else None
+    layer = attrs.new(name="MuTracer color", type="FLOAT_COLOR", domain="CORNER")
+    attrs.active_color = layer
+    mats = [mesh.materials[i] for i in indices]
+    export.scene.cycles.samples = 16 if any(needs_samples(m.node_tree) for m in mats) else 1
+    with ExitStack() as stack:
+        for mat in mats:
+            stack.enter_context(target_channel(mat, "Base Color"))
+        result = bpy.ops.object.bake(type="EMIT", target="VERTEX_COLORS", use_selected_to_active=False)
+        if "FINISHED" not in result:
+            raise RuntimeError("Cycles cancelled vertex color bake")
+    if previous is not None:
+        attrs.active_color = attrs[previous]
+    export.corner_bakes += 1
+    for i in indices:
+        items[i]["vertexColor"] = layer.name
+        items[i]["openPbr"]["baseColor"] = [1, 1, 1]
+        export.warn("VERTEX_COLOR_APPROXIMATION", items[i]["name"],
+                    "Base color is interpolated between face corners. Fine detail can be lost.",
+                    "Use a texture bake for close-ups or large faces.")
 
 
 def finish(export, task):
@@ -618,7 +693,10 @@ def finish(export, task):
         obj.select_set(True)
         with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj],
                                        selected_editable_objects=[obj]):
-            uv, mesh_key = bake_maps(mesh, obj, items, target["key"], export, placeholder, retained_uv)
+            bake_corners(mesh, items, export)
+            uv, mesh_key = None, None
+            if any(item.get("bakes") for item in items):
+                uv, mesh_key = bake_maps(mesh, obj, items, target["key"], export, placeholder, retained_uv)
             export.commit_mesh(mesh, items, target, uv, mesh_key)
     finally:
         original.hide_render = hidden

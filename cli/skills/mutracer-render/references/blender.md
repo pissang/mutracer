@@ -95,10 +95,17 @@ editable even when another channel needs baking.
    their original shading directions.
 
 Use `--mtlx-mode off` to skip graph export. Force Cycles for selected materials
-with `--force-bake-materials "Paint,Trim"` or for all node materials with
+with `--force-bake-materials "Paint,Trim"` or for all used node materials with
 `--bake-mode always`. For a quick framing check on a large scene, use
 `--bake-mode never`. This skips bump detail and estimates linked transparency
 masks. Even with baking, a single mask applies to both camera and shadow rays.
+
+Use `--bake-mode colors` to preview procedural colors and glowing surfaces.
+Cycles samples complex base colors at face corners and bakes varying emission
+to HDR maps. Other unsupported channels use preview values. Fine patterns
+on large faces and wet reflections need full texture bakes. Use the default
+`--bake-mode auto` or add `--force-bake-materials "Paving,Water"` for
+selected materials.
 
 ## Preview with baked materials
 
@@ -123,9 +130,13 @@ It requires baking, so remove `--bake-mode never` after checking framing.
 
 - Static meshes can share geometry even when their shading differs.
   Check `sharedMeshHits` for copies sharing geometry in one export.
+  Only material slots assigned to faces need bakes. Changing `--bake-res`
+  can change generated UVs and invalidate cached geometry.
   On newly unwrapped UVs, slots with enough space between them can
-  share a map for the same channel. `bakedChannels` counts new Cycles passes.
-  `atlasSavings` counts passes saved by sharing maps, including reused maps.
+  share a map for the same channel. `bakedChannels` counts new texture bakes.
+  `cornerBakes` counts vertex color passes. These add geometry data outside
+  the texture budget and run again on each export. `atlasSavings` counts
+  passes saved by sharing maps, including reused maps.
   Use `--keep-uv` only for non-overlapping UVs within the unit square.
   Keeping the original UVs avoids rebaking direct normal maps for a new
   layout and disables map sharing across slots.

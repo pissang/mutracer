@@ -32,7 +32,7 @@ def options():
     frames = parser.add_mutually_exclusive_group()
     frames.add_argument("--still-frame", default="auto")
     frames.add_argument("--frames")
-    parser.add_argument("--bake-mode", choices=["auto", "always", "never"], default="auto")
+    parser.add_argument("--bake-mode", choices=["auto", "always", "colors", "never"], default="auto")
     parser.add_argument("--mtlx-mode", choices=["auto", "off"], default="auto")
     parser.add_argument("--force-bake-materials", default="")
     parser.add_argument("--keep-uv", action="store_true")
@@ -287,6 +287,7 @@ class Export:
         self.sampled_volumes = False
         self.reused = 0
         self.baked = 0
+        self.corner_bakes = 0
         self.prototype_hits = 0
         self.resolutions = {}
         self.preview = preview.Preview(args) if args.bake_preview else None
@@ -377,15 +378,21 @@ class Export:
                 self.warn("EMPTY_MESH", obj.name, "No renderable faces in the evaluated geometry.")
                 return
             mats = [slot.material for slot in obj.material_slots] or [None]
-            items = [bake.plan(mat, mesh, obj.is_shadow_catcher, self) for mat in mats]
+            # Keep slot indices stable, but never allocate a bake for an empty slot.
+            used = {0} if len(mats) == 1 else set(geometry.read(
+                mesh.polygons, "material_index", 1, np.int32).ravel().clip(0, len(mats)-1))
+            items = [bake.plan(mat if i in used else None, mesh, obj.is_shadow_catcher, self)
+                     for i, mat in enumerate(mats)]
             target = {"key": obj.name_full}
             if any(item["tier"] == 3 for item in items):
-                retained_uv = bake.plan_uv(mesh, mats, items, self, obj.name_full)
+                retained_uv = None
+                if any(item.get("bakes") for item in items):
+                    retained_uv = bake.plan_uv(mesh, mats, items, self, obj.name_full)
                 if self.preview:
                     self.preview.budget.reserve(obj.name_full, bake.slot_bytes(items))
                     if prototype:
                         self.preview.targets[prototype] = target
-                        names = ", ".join(i["name"] for i in items if "bakes" in i)
+                        names = ", ".join(i["name"] for i in items if "bakes" in i or i.get("bakeCorners"))
                         self.warn("PREVIEW_PROTOTYPE", obj.name,
                                   f"{prototype[1]} copies share baked shading for {names}. "
                                   "World-space patterns and normals may repeat.",
@@ -536,7 +543,7 @@ class Export:
             self.warn("NO_RENDERABLE_MESH", scene.name, "The native worker requires at least one surface mesh.",
                       "Check render visibility and the active view layer.")
         stats = dict(meshCount=len(meshes), instanceCount=len(frames[0]["meshes"]),
-                     sharedMeshHits=self.reused, bakedChannels=self.baked,
+                     sharedMeshHits=self.reused, bakedChannels=self.baked, cornerBakes=self.corner_bakes,
                      prototypeHits=self.prototype_hits, atlasSavings=self.atlas_savings,
                      bakeBytes=self.bake_bytes, bakeResolutions=self.resolutions,
                      deformBytes=self.deformations.used, lightCount=len(data["lights"]),

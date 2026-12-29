@@ -468,6 +468,17 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
+// The exporter plans only slots referenced by evaluated faces.
+const useAllSlots = `
+count=len(p.data.materials)
+p.data.clear_geometry()
+p.data.from_pydata([(x,y,0) for x in range(count+1) for y in range(2)],[],
+                   [(i,i+2,i+3,i+1) for i in range(0,2*count,2)])
+p.data.uv_layers.new()
+for i,face in enumerate(p.data.polygons):
+    face.material_index=i
+`;
+
 test('MaterialX loads supported socket types and folds constant emission',
   {skip:!blender}, async t => {
     const cwd = await project(t);
@@ -534,6 +545,7 @@ value.outputs[0].default_value=3
 tree.links.new(value.outputs[0],emission.inputs["Strength"])
 tree.links.new(tree.nodes.new("ShaderNodeRGB").outputs[0],emission.inputs["Color"])
 tree.links.new(emission.outputs[0],tree.get_output_node("CYCLES").inputs["Surface"])
+${useAllSlots}
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd,'--bake-mode','never');
@@ -575,6 +587,7 @@ p.data.materials.append(m)
 sep=t.nodes.new("ShaderNodeSeparateXYZ")
 t.links.new(t.nodes.new("ShaderNodeTexCoord").outputs["UV"],sep.inputs[0])
 t.links.new(sep.outputs[0],n.inputs["Base Color"])
+${useAllSlots}
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
@@ -1023,7 +1036,13 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.deepEqual(await check(0,0,0),moved);
     assert.deepEqual(await check(0,0,0,'--refresh-cache'),moved);
     assert.deepEqual(await check(0,0,0,'--no-cache'),moved);
-    await check(1,0,1,'--bake-res','128');
+    // Below the margin cap only the image changes. A smaller relative
+    // gutter at higher resolution also changes the generated UVs.
+    const sameLayout = await check(1,0,1,'--bake-res','96');
+    assert.equal(sameLayout.geometries[0].file,moved.geometries[0].file);
+    const tighter = await check(0,0,1,'--bake-res','128');
+    assert.notEqual(tighter.geometries[0].file,moved.geometries[0].file);
+    assert.deepEqual(await check(1,1,1,'--bake-res','128'),tighter);
     await rm(cache,{recursive:true});
     await writeFile(cache,'invalid');
     const fallback = await exportScene(cwd);
@@ -1173,4 +1192,134 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.equal(limited.data.volumes.length,8);
     assert.equal(limited.data.volumes.filter(v=>Math.abs(v.density-.05)<1e-6).length,7);
     assert.ok(limited.report.warnings.some(w=>w.code==='VOLUME_LIMIT'));
+  });
+
+test('color previews sample several base colors in one pass without UVs or texture maps',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.data.clear_geometry()
+p.data.from_pydata([(0,0,0),(1,0,0),(2,0,0),(0,1,0),(1,1,0),(2,1,0)],[],
+                   [(0,1,4,3),(1,2,5,4)])
+for layer in list(p.data.uv_layers):
+    p.data.uv_layers.remove(layer)
+p.data.materials.append(m.copy())
+p.data.polygons[1].material_index=1
+for i,mat in enumerate(p.data.materials):
+    mat.name=["Slate","Lime"][i]
+    tree=mat.node_tree
+    shader=tree.nodes["Principled BSDF"]
+    color=tree.nodes.new("ShaderNodeRGB")
+    color.outputs[0].default_value=(.25+i*.5,.2,.1,1)
+    tree.links.new(color.outputs[0],shader.inputs["Base Color"])
+    tree.links.new(tree.nodes.new("ShaderNodeTexNoise").outputs[0],shader.inputs["Roughness"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd,'--mtlx-mode','off','--bake-mode','colors');
+    assert.equal(report.stats.cornerBakes,1);
+    assert.equal(report.stats.bakedChannels,0);
+    assert.ok(report.warnings.some(w=>w.code==='VERTEX_COLOR_APPROXIMATION'));
+    assert.ok(report.warnings.some(w=>w.code==='UNSUPPORTED_SURFACE' && w.message.includes('Roughness')));
+    const geo = data.geometries[0];
+    assert.equal(geo.attributes.uv,undefined);
+    const bytes = await readFile(join(cwd,'exported',geo.file));
+    const {color,materialIndex} = geo.attributes;
+    const seen = new Set();
+    for (let i=0;i<geo.vertexCount;i++) {
+      const index = bytes.readInt32LE(materialIndex.offset+4*i);
+      seen.add(index);
+      assert.ok(Math.abs(bytes.readFloatLE(color.offset+12*i)-(.25+index*.5))<1e-5);
+    }
+    assert.equal(seen.size,2);
+    assert.ok(data.materials.every(m=>Object.keys(m.maps).length===0));
+  });
+
+test('small emissive slots keep HDR patterns and get the bake UV space beside large unbaked faces',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.scale.x=1
+p.data.clear_geometry()
+p.data.from_pydata([(0,0,0),(100,0,0),(100,100,0),(0,100,0),
+                    (0,0,1),(1,0,1),(1,1,1),(0,1,1)],[],[(0,1,2,3),(4,5,6,7)])
+glow=m.copy()
+glow.name="Lamp"
+p.data.materials.append(glow)
+p.data.polygons[1].material_index=1
+tree=glow.node_tree
+shader=tree.nodes["Principled BSDF"]
+noise=tree.nodes.new("ShaderNodeTexNoise")
+tree.links.new(noise.outputs[0],shader.inputs["Base Color"])
+split=tree.nodes.new("ShaderNodeSeparateXYZ")
+tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Position"],split.inputs[0])
+tree.links.new(split.outputs[0],shader.inputs["Emission Color"])
+shader.inputs["Emission Strength"].default_value=6
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd,'--bake-mode','colors');
+    assert.equal(report.stats.cornerBakes,1);
+    assert.equal(report.stats.bakedChannels,1);
+    const lamp = data.materials.find(m=>m.name==='Lamp');
+    assert.equal(lamp.openPbr.emissionLuminance,1);
+    assert.deepEqual(lamp.openPbr.emissionColor,[1,1,1]);
+    assert.deepEqual(Object.keys(lamp.maps),['emissiveMap']);
+    const map = lamp.maps.emissiveMap;
+    const bytes = await readFile(join(cwd,'exported',map.file));
+    const red = Array.from({length:map.width*map.height},(_,i)=>bytes.readFloatLE(i*16));
+    assert.ok(red.filter(v=>v>4).length>red.length*.1);
+    assert.ok(red.filter(v=>v>.2 && v<2).length>red.length*.1);
+    const geo = data.geometries[0];
+    const blob = await readFile(join(cwd,'exported',geo.file));
+    for (let i=0;i<geo.vertexCount;i++) {
+      if (blob.readInt32LE(geo.attributes.materialIndex.offset+4*i)!==0) continue;
+      assert.equal(blob.readFloatLE(geo.attributes.color.offset+12*i),1);
+      assert.equal(blob.readFloatLE(geo.attributes.uv.offset+8*i),0);
+    }
+  });
+
+test('fragmented paving retains UV area and unused slots cost no bakes',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.scale.x=1
+p.data.clear_geometry()
+verts=[]
+faces=[]
+for x in range(48):
+    for y in range(48):
+        faces.append(tuple(range(len(verts),len(verts)+4)))
+        verts.extend((x+u,y+v,0) for u,v in [(0,0),(.9,0),(.9,.9),(0,.9)])
+p.data.from_pydata(verts,[],faces)
+t.links.new(t.nodes.new("ShaderNodeTexNoise").outputs[0],n.inputs["Base Color"])
+p.data.materials.append(m.copy())
+for f in p.data.polygons:
+    f.material_index=1
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd,'--bake-res','512');
+    assert.equal(report.stats.bakedChannels,1);
+    assert.equal(report.stats.bakeBytes,512*512*4);
+    const mesh = data.meshes[0];
+    assert.ok(data.materials[mesh.materials[1]].maps.map);
+    assert.deepEqual(data.materials[mesh.materials[0]].maps,{});
+    const geo = data.geometries[mesh.geometry];
+    const {indices,uv,materialIndex} = geo.attributes;
+    const bytes = await readFile(join(cwd,'exported',geo.file));
+    function point(i) {
+      const v = bytes.readUInt32LE(indices.offset+i*4);
+      assert.equal(bytes.readInt32LE(materialIndex.offset+v*4),1);
+      const pos = uv.offset+v*8;
+      return [bytes.readFloatLE(pos),bytes.readFloatLE(pos+4)];
+    }
+    let area = 0;
+    for (let i=0;i<indices.length;i+=3) {
+      const [x,y] = point(i);
+      const [u,v] = point(i+1);
+      const [a,b] = point(i+2);
+      area += Math.abs((u-x)*(b-y)-(v-y)*(a-x))/2;
+    }
+    assert.ok(area>.5 && area<=1, 'UV coverage '+area);
   });
