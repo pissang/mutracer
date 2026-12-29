@@ -144,7 +144,7 @@ def vertex_input(mesh, socket, item, export):
     return True
 
 
-def plan(mat, mesh, shadow, export, extent):
+def plan(mat, mesh, shadow, export, extent, *, attributes=True):
     item = surfaces.material(mat, shadow, export)
     out = output(mat)
     root = source(out.inputs["Surface"]) if out else None
@@ -171,7 +171,7 @@ def plan(mat, mesh, shadow, export, extent):
         if color and vertex_input(mesh, color, item, export):
             kept.add("Base Color")
         if export.args.mtlx_mode == "auto":
-            kept.update(mtlx.translate(mat, item, export, kept, extent, color))
+            kept.update(mtlx.translate(mat, item, export, kept, extent, color, mesh if attributes else None))
             if item["tier"] == 2:
                 return item
         # A coupled emission bake includes both color and strength.
@@ -298,7 +298,14 @@ def bake_channels(mat, item, export, kept):
             strengths = [n.inputs.get("Strength" if n.type == "EMISSION" else "Emission Strength") for n in leaves]
             if not any(s and (s.is_linked or s.default_value) for s in strengths):
                 continue
-            if mixed or any(s and s.is_linked for s in strengths):
+            if (factor is not None and None not in values and not any(s and s.is_linked for s in strengths)
+                    and export.preview and export.args.mtlx_mode == "auto" and export.args.bake_mode == "auto"
+                    and mat.name_full not in export.args.force_bake_materials):
+                # Mix radiance, not color and intensity independently.
+                values = [(np.asarray(color)*(strength.default_value if strength else 0)).tolist()
+                          for color, strength in zip(values, strengths)]
+                item["openPbr"]["emissionLuminance"] = 1
+            elif mixed or any(s and s.is_linked for s in strengths):
                 values.append(None)
         if factor is not None and len(values) == 2 and None not in values:
             a, b = values
@@ -511,15 +518,15 @@ def bake_scene(export, obj, local):
         bpy.data.scenes.remove(scene)
 
 
-def batches(mesh, keys, jobs, expanded, size):
+def batches(mesh, keys, jobs, local_preview, size):
     # Cycles can write several active images in one call. Each slot must
     # have a single target. Bound extra image buffers to one 1024² map.
     channels = {}
-    limit = max(1, 1024**2 // size**2) if expanded else 1
+    limit = max(1, 1024**2 // size**2) if local_preview else 1
     for key, (name, slot, group) in zip(keys, jobs):
         mats = [mesh.materials[i] for i in group]
         samples = 16 if any(needs_samples(m.node_tree) for m in mats) else 1
-        local = expanded and all(preview.fixed_shader(m.node_tree, local=True) for m in mats)
+        local = local_preview and all(preview.fixed_shader(m.node_tree, local=True) for m in mats)
         channels.setdefault((local, name, slot, samples), []).append((key, group))
     for settings, entries in channels.items():
         for start in range(0, len(entries), limit):
@@ -586,7 +593,7 @@ def plan_uv(mesh, materials, items, export, key, extent):
         if item["tier"] == 2 and item["document"].find("normalmap") is not None:
             item.pop("document")
             item["tier"] = 3
-            kept = mtlx.translate(mat, item, export, set(), extent, None, rebake_normals=True)
+            kept = mtlx.translate(mat, item, export, set(), extent, None, mesh, rebake_normals=True)
             item["bakes"] = list(bake_channels(mat, item, export, kept))
         # Moving the texture coordinates to UV1 cannot move the UV0 tangent frame.
         for name, slot in NORMAL_MAPS.items():
@@ -695,9 +702,9 @@ def bake_maps(mesh, obj, items, key, export, placeholder, retained_uv):
         export.preview.budget.charge(cost)
     mesh_key = reuse.mesh_digest(mesh, bake=True) if export.cache.enabled else None
     keys = export.cache.passes(obj, mesh_key, jobs, uv, size, border)
-    expanded = (export.preview and export.preview.expanded and export.scene.render.bake.view_from == "ABOVE_SURFACE"
-                and not bpy.context.view_layer.material_override and not export.scene.cycles.shading_system)
-    work = list(batches(mesh, keys, jobs, bool(expanded), size))
+    local_preview = (export.preview and export.scene.render.bake.view_from == "ABOVE_SURFACE"
+                     and not bpy.context.view_layer.material_override and not export.scene.cycles.shading_system)
+    work = list(batches(mesh, keys, jobs, bool(local_preview), size))
     prepare_targets(mesh, placeholder)
     for local in (False, True):
         tasks = [(key, groups, settings) for key, groups, settings in work if settings[0] == local]
@@ -811,6 +818,7 @@ def sample_volume(export, material, matrix, bounds, volume):
         obj.select_set(True, view_layer=layer)
         with bpy.context.temp_override(scene=scene, view_layer=layer, active_object=obj, object=obj,
                                        selected_objects=[obj], selected_editable_objects=[obj]):
+            export.volume_bakes += 1
             result = bpy.ops.object.bake(type="EMIT", target="VERTEX_COLORS")
         if "FINISHED" not in result:
             raise RuntimeError("Density sampling cancelled")

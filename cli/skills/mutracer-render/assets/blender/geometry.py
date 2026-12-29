@@ -55,12 +55,31 @@ def island_factors(mesh):
     return np.random.default_rng(0).random(len(roots), dtype=np.float32)[roots]
 
 
+def vector_coordinates(mesh, items, vertex):
+    # The evaluated temporary mesh has no authored UVs. Give the tangent
+    # calculation the same attribute chart used by the material.
+    if not any("graphVector" in item for item in items):
+        return
+    slots = read(mesh.polygons, "material_index", 1, np.int32).ravel().clip(0, len(items)-1)
+    corners = np.repeat(slots, read(mesh.polygons, "loop_total", 1, np.int32).ravel())
+    xy = np.zeros((len(vertex), 2), np.float32)
+    for index, item in enumerate(items):
+        if "graphVector" in item:
+            layer = mesh.attributes[item["graphVector"]]
+            values = read(layer.data, "vector", 3)
+            mask = corners == index
+            xy[mask] = values[vertex[mask] if layer.domain == "POINT" else mask, :2]
+    layer = mesh.uv_layers.new()
+    layer.uv.foreach_set("vector", xy.ravel())
+
+
 def attributes(mesh, scale, items, warn, bake_uv=None):
     slots = len(items)
     mesh.calc_loop_triangles()
     triangles = mesh.loop_triangles
     loops = read(triangles, "loops", 3, np.int32)
     vertex = read(mesh.loops, "vertex_index", 1, np.int32).ravel()
+    vector_coordinates(mesh, items, vertex)
     uv = sorted(mesh.uv_layers, key=lambda u: (u.name != bake_uv, not u.active_render))
     tangents = bool(uv)
     if uv:
@@ -86,6 +105,23 @@ def attributes(mesh, scale, items, warn, bake_uv=None):
         data["materialIndex"] = material.clip(0, slots - 1)
     islands = None
     for index, item in enumerate(items):
+        if "graphInputs" in item:
+            # On UV-less meshes an optional bake occupies UV0. UV1 is free
+            # for two scalar inputs, interpolated across the original corners.
+            if "uv1" not in data:
+                data["uv1"] = np.zeros((len(vertex), 2), np.float32)
+            mask = data["materialIndex"].ravel() == index if slots > 1 else slice(None)
+            for component, name in item["graphInputs"].items():
+                if name is None:
+                    if islands is None:
+                        islands = island_factors(mesh)
+                    values = islands[vertex[mask]]
+                else:
+                    layer = mesh.attributes[name]
+                    values = (read(layer.data, "vector", 3)[:, 2] if layer.data_type == "FLOAT_VECTOR"
+                              else read(layer.data, "value", 1).ravel())
+                    values = values[vertex[mask]] if layer.domain == "POINT" else values[mask]
+                data["uv1"][mask, component] = values
         if not any(k in item for k in ("vertexColor", "islandMix", "attribute")):
             continue
         if "color" not in data:

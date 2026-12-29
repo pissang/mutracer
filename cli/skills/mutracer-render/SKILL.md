@@ -15,9 +15,9 @@ For an **existing Blender project** (`.blend`), follow the
 [Blender guide](references/blender.md) or run `npx @meimu/mutracer-node guide blender`.
 Use `--bake-mode never` only to check framing. For dense meshes and varying
 emission, try `--bake-mode colors`. Use the default `auto` for close-ups,
-fine textures and wet surfaces. Add `--bake-preview` to reduce texture size
-when repeated patterns are acceptable. Check `report.json`
-and compare the first frame with Cycles. For [revisions](references/blender.md#reuse-work-between-edits),
+fine textures and wet surfaces. Add `--bake-preview` to bake fewer
+maps when approximate patterns and bump detail are acceptable. Check
+`report.json` and compare the first frame with Cycles. For [revisions](references/blender.md#reuse-work-between-edits),
 keep the export directory and add `--cache-dir .renders` when rendering the
 [editable shot](assets/blender/scene.mjs).
 

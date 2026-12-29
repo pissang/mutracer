@@ -290,6 +290,7 @@ class Export:
         self.reused = 0
         self.baked = 0
         self.bake_passes = 0
+        self.volume_bakes = 0
         self.corner_bakes = 0
         self.prototype_hits = 0
         self.resolutions = {}
@@ -382,7 +383,7 @@ class Export:
                                        transform=geometry.transform(matrix, self.scale)))
 
     def mesh_target(self, obj, graph, shared):
-        reusable = not self.args.frames and preview.static_mesh(obj)
+        reusable = (not self.args.frames or self.cameras is not None) and preview.static_mesh(obj)
         data = obj.data.as_pointer(), obj.is_shadow_catcher
         if reusable and data in shared:
             self.reused += 1
@@ -410,6 +411,12 @@ class Export:
             extent = self.extents.get(obj.data.as_pointer(), math.inf)
             items = [bake.plan(mat if i in used else None, mesh, obj.is_shadow_catcher, self, extent)
                      for i, mat in enumerate(mats)]
+            # Vector attributes consume both free UV channels. Replan them
+            # without that option when a neighbouring slot needs an unwrap.
+            if any(item.get("bakes") or item["maps"] for item in items):
+                for i, item in enumerate(items):
+                    if "graphVector" in item:
+                        items[i] = bake.plan(mats[i], mesh, obj.is_shadow_catcher, self, extent, attributes=False)
             target = {"key": obj.name_full}
             if any(item["tier"] == 3 for item in items):
                 retained_uv = None
@@ -449,7 +456,7 @@ class Export:
         else:
             inputs = None
             if self.cache.enabled and not any(
-                    k in item for item in items for k in ("attribute", "vertexColor")):
+                    k in item for item in items for k in ("attribute", "vertexColor", "graphInputs")):
                 mixes = [item.get("islandMix") for item in items]
                 mesh_key = mesh_key or reuse.mesh_digest(mesh, islands=any(mixes))
                 if mesh_key:
@@ -459,6 +466,8 @@ class Export:
         for item in items:
             item.pop("islandMix", None)
             item.pop("attribute", None)
+            item.pop("graphInputs", None)
+            item.pop("graphVector", None)
         target["materials"] = [self.register(self.materials, item) for item in items]
 
     def evaluate(self, number):
@@ -557,7 +566,7 @@ class Export:
                     self.evaluate(f)
                 self.measuring = False
             frames = [self.sample(first)]
-            shared = self.cameras is not None and self.preview.expanded
+            shared = self.cameras is not None
             if not shared:
                 frames.extend(self.sample(f) for f in range(first+1, last+1))
         except preview.BudgetExceeded as error:
@@ -578,7 +587,7 @@ class Export:
                       "Check render visibility and the active view layer.")
         stats = dict(meshCount=len(meshes), instanceCount=len(frames[0]["meshes"]),
                      sharedMeshHits=self.reused, bakedChannels=self.baked, cornerBakes=self.corner_bakes,
-                     bakePasses=self.bake_passes,
+                     bakePasses=self.bake_passes, volumeBakes=self.volume_bakes,
                      staticPreviewFrames=len(self.cameras) if shared else 0,
                      prototypeHits=self.prototype_hits, atlasSavings=self.atlas_savings,
                      bakeBytes=self.bake_bytes, bakeResolutions=self.resolutions,

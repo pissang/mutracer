@@ -9,7 +9,7 @@ import surfaces
 # Keep float32 spacing below 0.001 lattice cells, well below
 # the range where Cycles changes its noise coordinates.
 NOISE_COORD_LIMIT = 8192
-# Bound even a linear graph by the native MaterialX dependency depth.
+# Keep the default translation small.
 MAX_GRAPH_NODES = 64
 TYPES = {"VALUE": "float", "VECTOR": "vector3", "RGBA": "color3"}
 UNARY = {"ABSOLUTE": "abs", "FLOOR": "floor", "CEIL": "ceil", "SINE": "sin", "COSINE": "cos"}
@@ -41,6 +41,10 @@ def connect(parent, name, value):
 
 
 class Graph:
+    limit = MAX_GRAPH_NODES
+    ramp_limit = 4
+    ramps = ("LINEAR", "CONSTANT")
+
     def __init__(self, export, extent):
         self.extent = extent
         self.export = export
@@ -50,7 +54,7 @@ class Graph:
         self.uv = None
 
     def node(self, op, kind="float", **inputs):
-        if len(self.xml) >= MAX_GRAPH_NODES:
+        if len(self.xml) >= self.limit:
             raise Unsupported("graph node limit")
         name = f"n{len(self.xml)}"
         element = ET.SubElement(self.xml, op, name=name, type=kind)
@@ -87,13 +91,16 @@ class Graph:
         if link.is_muted or not link.is_valid:
             raise Unsupported(socket.name)
         out = link.from_socket
-        key = out.as_pointer()
+        key = self.socket_key(out)
         if key not in self.cache:
             node = out.node
             if node.mute or not out.enabled or any(i.is_linked and not i.enabled for i in node.inputs):
                 raise Unsupported(node.name)
             self.cache[key] = self.translate(node, out)
         return self.convert(self.cache[key], kind)
+
+    def socket_key(self, out):
+        return out.as_pointer()
 
     def texcoord(self):
         if self.uv is None:
@@ -124,34 +131,41 @@ class Graph:
         return self.node("combine3", "vector3", in1=self.extract(v, 0),
                          in2=self.node("multiply", in1=self.extract(v, 2), in2=-1), in3=self.extract(v, 1))
 
-    def noise(self, node, out):
+    def noise_parameters(self, node):
         # Unconnected Vector uses Generated coordinates, not a constant or world position.
         vector = node.inputs["Vector"]
-        if (out.type != "VALUE" or out.identifier not in ("Fac", "Factor")
-                or node.noise_dimensions != "3D" or getattr(node, "noise_type", None) != "FBM"
+        if (node.noise_dimensions != "3D" or getattr(node, "noise_type", None) != "FBM"
                 or not hasattr(node, "normalize") or not vector.is_linked
                 or any(i.is_linked and i != vector for i in node.inputs)):
+            raise Unsupported(node.name)
+        scale, detail, roughness, lacunarity, distortion = (
+            node.inputs[k].default_value for k in ("Scale", "Detail", "Roughness", "Lacunarity", "Distortion"))
+        if (not 0 <= detail <= 15 or not 0 <= roughness <= 1
+                or not 0 < lacunarity <= 16 or not math.isfinite(scale)):
+            raise Unsupported("Noise parameters")
+        return vector, scale, detail, roughness, lacunarity, distortion
+
+    def noise(self, node, out):
+        vector, scale, detail, roughness, lacunarity, distortion = self.noise_parameters(node)
+        if out.type != "VALUE" or out.identifier not in ("Fac", "Factor") or distortion:
             raise Unsupported(node.name)
         link = vector.links[0]
         if (link.is_muted or not link.is_valid or link.from_node.mute or link.from_node.type != "NEW_GEOMETRY"
                 or link.from_socket.name != "Position"):
             raise Unsupported("Noise requires Geometry Position")
-        scale, detail, roughness, lacunarity, distortion = (
-            node.inputs[k].default_value for k in ("Scale", "Detail", "Roughness", "Lacunarity", "Distortion"))
-        if (distortion != 0 or not 0 <= detail <= 15 or not 0 <= roughness <= 1
-                or not 0 < lacunarity <= 16 or not math.isfinite(scale)):
-            raise Unsupported("Noise parameters")
         frequency = abs(scale) * max(1, lacunarity) ** math.ceil(detail)
         if not self.extent * frequency < NOISE_COORD_LIMIT:
             raise Unsupported("Noise coordinate range")
 
         position = self.node("multiply", "vector3", in1=self.position("world"), in2=scale)
+        return self.fractal(node, position, detail, roughness, lacunarity)
 
+    def fractal(self, node, position, detail, roughness, lacunarity, kind="float"):
         def fbm(count):
             amplitude = 1
             if node.normalize:
                 amplitude = .5 / sum(roughness ** i for i in range(count))
-            return self.node("fractal3d", position=position, octaves=literal(count, "integer"),
+            return self.node("fractal3d", kind, position=position, octaves=literal(count, "integer"),
                              lacunarity=lacunarity, diminish=roughness, amplitude=amplitude)
 
         count = int(detail) + 1
@@ -159,8 +173,8 @@ class Graph:
         fraction = detail % 1
         if fraction:
             # Each endpoint has its own normalization before interpolation.
-            result = self.node("mix", bg=result, fg=fbm(count + 1), mix=fraction)
-        return self.node("add", in1=result, in2=.5) if node.normalize else result
+            result = self.node("mix", kind, bg=result, fg=fbm(count + 1), mix=fraction)
+        return self.node("add", kind, in1=result, in2=.5) if node.normalize else result
 
     def mapping(self, node):
         vector, location, rotation, scale = node.inputs
@@ -186,7 +200,7 @@ class Graph:
         return self.node("combine3", "vector3", in1=self.extract(xy, 0), in2=self.extract(xy, 1), in3=height)
 
     def image(self, node, out):
-        key = node.as_pointer()
+        key = self.socket_key(node)
         if key not in self.images:
             wrap = {"REPEAT": "periodic", "MIRROR": "mirror", "EXTEND": "clamp"}.get(node.extension)
             if (not wrap or node.projection != "FLAT" or node.interpolation != "Linear"
@@ -239,8 +253,8 @@ class Graph:
     def ramp(self, node, out, factor):
         ramp = node.color_ramp
         stops = list(ramp.elements)
-        if (ramp.color_mode != "RGB" or ramp.interpolation not in ("LINEAR", "CONSTANT")
-                or not 2 <= len(stops) <= 4):
+        if (ramp.color_mode != "RGB" or ramp.interpolation not in self.ramps
+                or not 2 <= len(stops) <= self.ramp_limit):
             raise Unsupported(node.name)
 
         def color(stop):
@@ -255,7 +269,8 @@ class Graph:
                                    in1=result, in2=color(right))
             else:
                 t = self.node("remap", in_=factor, inlow=left.position, inhigh=right.position)
-                result = self.node("mix", result.kind, bg=result, fg=color(right), mix=self.node("clamp", in_=t))
+                t = self.node("smoothstep" if ramp.interpolation == "EASE" else "clamp", in_=t)
+                result = self.node("mix", result.kind, bg=result, fg=color(right), mix=t)
         return result
 
     def mix(self, node, factor, a, b):
@@ -384,27 +399,50 @@ class Graph:
         return self.xml
 
 
-def translate(mat, item, export, kept, extent, color, *, rebake_normals=False):
+def translate(mat, item, export, kept, extent, color, mesh, *, rebake_normals=False):
     out = surfaces.output(mat)
     shader = surfaces.source(out.inputs["Surface"]) if out else None
     if not shader or shader.mute:
         return set()
     if surfaces.source(out.inputs["Displacement"]):
         extent = math.inf
-    graph = Graph(export, extent)
+
+    preview = export.preview and export.args.bake_mode == "auto"
+
+    def new_graph():
+        if preview:
+            from procedural import PreviewGraph
+            return PreviewGraph(export, extent, mesh, normal_weight)
+        return Graph(export, extent)
+
+    normal_weight = None
     emission = shader.inputs.get("Emission Strength")
     partial = shader.type not in ("BSDF_PRINCIPLED", "EMISSION")
-    if partial:
-        # A shared color is independent of the Mix Shader weight. Leave
-        # coverage, normals and all other closure inputs to the bake planner.
-        if not color or "Base Color" in kept or "map" in item["maps"]:
+    covered = surfaces.transparent_mix(shader) if preview else None
+    if covered:
+        inputs = {s.name: s for s in covered.inputs
+                  if s.is_linked and s.name not in kept and s.name != "Alpha"}
+        emission = covered.inputs.get("Emission Strength")
+    elif partial:
+        # A shared color is independent of the Mix Shader weight. For a
+        # constant mix, one perturbed lobe can also blend with the smooth one.
+        if not color:
             return set()
-        inputs = {"Base Color": color}
+        inputs = {} if "Base Color" in kept or "map" in item["maps"] else {"Base Color": color}
+        if preview and shader.type == "MIX_SHADER" and not shader.inputs[0].is_linked:
+            normals = [surfaces.source(i).inputs.get("Normal") for i in shader.inputs[1:]]
+            linked = [s for s in normals if s and s.is_linked]
+            if linked and all(s.links[0].from_socket == linked[0].links[0].from_socket for s in linked):
+                inputs["Normal"] = linked[0]
+                if len(linked) == 1:
+                    factor = min(1, max(0, shader.inputs[0].default_value))
+                    normal_weight = factor if normals[1] == linked[0] else 1-factor
     else:
         aliases = {"Color": "Emission Color", "Strength": "Emission Strength"}
         inputs = {aliases.get(s.name, s.name): s for s in shader.inputs if s.is_linked and s.name not in kept}
     if not inputs:
         return set()
+    graph = new_graph()
     ports, rejected = {}, []
     if rebake_normals:
         rejected.append("normals in the new UV frame")
@@ -416,7 +454,7 @@ def translate(mat, item, export, kept, extent, color, *, rebake_normals=False):
         except (Unsupported, RecursionError) as error:
             rejected.append(f"{key} ({error})")
             # An incomplete branch must not consume the budget of later ports.
-            graph = Graph(export, extent)
+            graph = new_graph()
             ports = {k: graph.terminal(k, inputs[k], emission) for k in ports}
     if not rejected:
         if not partial:
@@ -425,12 +463,16 @@ def translate(mat, item, export, kept, extent, color, *, rebake_normals=False):
         if export.args.bake_mode != "never":
             export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Unsupported inputs: " + ", ".join(rejected))
         # Bake normals in the new UV frame and emission as a unit.
-        independent = [k for k in ports if k not in ("Normal", "Coat Normal", "Emission Strength", "Emission Color")
+        independent = [k for k in ports if k not in ("Coat Normal", "Emission Strength", "Emission Color")
+                       and (k != "Normal" or preview and not rebake_normals
+                            and not ports[k][1].dependencies.intersection(("normalmap", "image")))
                        and surfaces.FIELDS[k][1] not in item["maps"]]
         if len(independent) != len(ports):
-            graph = Graph(export, extent)
+            graph = new_graph()
             ports = {k: graph.terminal(k, inputs[k], emission) for k in independent}
     if ports:
+        if preview:
+            graph.report(item)
         item["document"] = graph.surface(dict(ports.values()), item["openPbr"])
     return set(ports)
 
@@ -439,6 +481,7 @@ def save(item, export, uv_channel):
     # A neighbouring baked material can move the original UV set to UV1.
     document = item.pop("document")
     for coord in document.findall("texcoord"):
-        connect(coord, "index", literal(uv_channel, "integer"))
+        if coord.find("input") is None:
+            connect(coord, "index", literal(uv_channel, "integer"))
     ET.indent(document)
     item["mtlx"] = export.asset("mtlx", ET.tostring(document, encoding="utf-8"), ".mtlx")

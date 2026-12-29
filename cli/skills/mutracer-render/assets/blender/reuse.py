@@ -199,7 +199,7 @@ class Cache:
         self.stats = {k: dict(hits=0, misses=0, skipped=0) for k in ("geometry", "bake", "world")}
         if self.enabled:
             scripts = [hashlib.sha256(Path(__file__).with_name(name + ".py").read_bytes()).hexdigest()
-                       for name in ("reuse", "export", "geometry", "bake", "surfaces", "mtlx", "preview")]
+                       for name in ("reuse", "export", "geometry", "bake", "surfaces", "mtlx", "procedural", "preview")]
             self.version = digest([scripts, bpy.app.version_string, str(bpy.app.build_hash),
                                    platform.system(), platform.machine(), platform.processor()])
 

@@ -88,8 +88,8 @@ editable even when another channel needs baking.
    include split ORM channels, rotated UVs, color adjustments, texture mixes
    and two to four linear or constant RGB ramp stops. Graph textures must
    be flat PNG or JPEG images with linear filtering and no UDIM tiles.
-3. **Tier 3** uses Cycles for Voronoi, Bump, ambient occlusion, varying
-   emission and other unsupported inputs. Independent maps and graphs can
+3. **Tier 3** uses Cycles for unsupported inputs such as ambient occlusion,
+   varying emission and coat normals. Independent maps and graphs can
    still use the original UVs. When baking changes the UV layout, Cycles
    rebakes normal maps to preserve shading directions.
 
@@ -99,10 +99,10 @@ set Distortion to zero. Both Normalize settings and fractional Detail are
 supported. A Mix Shader can keep a supported color shared by both BSDFs
 even when Bump needs a normal map.
 
-Noise Color, an unconnected Vector (Generated) and Noise mixed with Random
-Per Island still need baking. The exporter also falls back for graphs over
-64 nodes or when any instance reaches 8192 noise units on any axis at the
-highest frequency.
+An unconnected Vector (Generated) still needs baking. Outside preview,
+Noise Color and Noise mixed with Random Per Island also need baking.
+The default limits are 64 graph nodes and less than 8192 noise units on
+each axis at the highest frequency, including all instances.
 
 Use `--mtlx-mode off` to skip graph export. Force Cycles for selected materials
 with `--force-bake-materials "Paint,Trim"` or for all used node materials with
@@ -117,10 +117,25 @@ on large faces and wet reflections need full texture bakes. Use the default
 `--bake-mode auto` or add `--force-bake-materials "Paving,Water"` for
 selected materials.
 
-## Preview with baked materials
+## Preview with fewer baked maps
 
-Add `--bake-preview` to the export command to trade detail for smaller maps.
-It requires baking, so remove `--bake-mode never` after checking framing.
+Use `--bake-mode auto --bake-preview` with the default `--mtlx-mode auto`.
+MuTracer can evaluate more inputs at render time, including inputs inside
+node groups, layered Bump from procedural heights, Brick, 3D Voronoi F1
+and edge distance at zero Detail, distorted 3D fBM and RGB ramps with up
+to eight stops. Meshes without UVs can also use
+Random Per Island and a scalar or vector attribute. Vector attributes
+need both UV sets free of textures and bakes.
+
+Check `PREVIEW_MATERIAL` warnings against Cycles. Noise, brick colors,
+cell boundaries, island colors and bump slopes can differ. Fine detail
+can shift or alias, especially on glossy surfaces. Large graphs can add
+minutes to the first frame of each render and slow later frames.
+Omit `--bake-preview` for stricter matching, or force baking
+on individual materials. Preview cannot be combined with `--bake-mode never`.
+
+For channels that still need baking, fewer maps can leave room for higher
+resolutions. Check `bakeBytes` before assuming memory use has dropped.
 
 - In `--bake-mode auto`, a constant emissive Principled BSDF mixed with
   a white Transparent BSDF using **Is Shadow Ray** can preview as a clear,
@@ -130,13 +145,14 @@ It requires baking, so remove `--bake-mode never` after checking framing.
 - Preview chooses map sizes from 128, 256, 512 and 1024 using projected
   size and UV coverage. `--bake-res` sets the upper limit and is also a
   selectable size. With `--frames`, preview measures the whole shot first
-  and keeps one size per object based on its largest projection.
+  and keeps one size per object based on its largest projection. When
+  only the camera moves, eligible scenes share one set of assets across
+  the shot while keeping the camera samples for every frame.
 - `--bake-budget-mb` limits raw bake data per frame (default 512 MiB).
   For stills, four or more small static copies of the same mesh can share
   a bake. If the smallest sizes exceed the budget, preview also tries
-  sharing across larger or stretched copies. This retry also applies to
-  static scenes with camera motion, where one set of bakes can serve the
-  whole shot. If the per-slot reservation still exceeds the budget, export
+  sharing across larger or stretched copies, including in camera-only
+  animations. If the per-slot reservation still exceeds the budget, export
   stops before baking those maps. Reduce `--bake-res` below 128 or raise
   the budget if there is room for geometry, environments and other textures.
 - Shared patterns and bump detail can repeat or stretch, especially in
@@ -156,8 +172,9 @@ It requires baking, so remove `--bake-mode never` after checking framing.
   A preview pass can write several maps. If one changes, the whole batch
   may need to be baked again.
   `cornerBakes` counts vertex color passes. These add geometry data outside
-  the texture budget and run again on each export. `atlasSavings` counts
-  maps saved by sharing across slots, including cached maps.
+  the texture budget and run again on each export. `volumeBakes` counts
+  temporary fog density passes separately from surface maps.
+  `atlasSavings` counts maps saved by sharing across slots, including cached maps.
   Use `--keep-uv` only for non-overlapping UVs within the unit square.
   Keeping the original UVs avoids rebaking direct normal maps for a new
   layout and disables map sharing across slots.

@@ -607,6 +607,212 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
+test('preview evaluates nested Bump and procedural color per hit, even beside a baked coat',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    const setup = worldNoise+`
+tex.inputs["Distortion"].default_value=.2
+ramp.color_ramp.interpolation="EASE"
+for x in (.2,.3,.4,.7): ramp.color_ramp.elements.new(x)
+split=t.nodes.new("ShaderNodeSeparateXYZ")
+t.links.new(geo.outputs["Position"],split.inputs[0])
+group=bpy.data.node_groups.new("Bump layer","ShaderNodeTree")
+group.interface.new_socket(name="H",in_out="INPUT",socket_type="NodeSocketFloat")
+group.interface.new_socket(name="Amount",in_out="INPUT",socket_type="NodeSocketFloat")
+group.interface.new_socket(name="Result",in_out="OUTPUT",socket_type="NodeSocketFloat")
+a=group.nodes.new("NodeGroupInput")
+b=group.nodes.new("NodeGroupOutput")
+mul=group.nodes.new("ShaderNodeMath")
+mul.operation="MULTIPLY"
+group.links.new(a.outputs[0],mul.inputs[0])
+group.links.new(a.outputs[1],mul.inputs[1])
+group.links.new(mul.outputs[0],b.inputs[0])
+prev=None
+for i in range(2):
+    instance=t.nodes.new("ShaderNodeGroup")
+    instance.node_tree=group
+    instance.inputs[1].default_value=i+1
+    t.links.new(split.outputs[i],instance.inputs[0])
+    bump=t.nodes.new("ShaderNodeBump")
+    bump.inputs["Distance"].default_value=.2
+    bump.inputs["Strength"].default_value=.5
+    bump.invert=i==1
+    t.links.new(instance.outputs[0],bump.inputs["Height"])
+    if prev: t.links.new(prev,bump.inputs["Normal"])
+    prev=bump.outputs[0]
+t.links.new(prev,n.inputs["Normal"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`;
+    const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const load = loaders(null,url,new Map());
+    for (const coat of [false,true]) {
+      await generate(cwd,setup+(coat?`
+n.inputs["Coat Weight"].default_value=.5
+t.links.new(prev,n.inputs["Coat Normal"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`:''));
+      const {data,report} = await exportScene(cwd,'--bake-preview');
+      const item = data.materials[0];
+      assert.equal(report.stats.bakedChannels,Number(coat));
+      assert.deepEqual(Object.keys(item.maps),coat?['coatNormalMap']:[]);
+      assert.ok(report.warnings.some(w=>w.code==='PREVIEW_MATERIAL'));
+      const {graph} = await load.materialX(new URL('exported/'+item.mtlx,url));
+      const sample = x=>evaluateGraph(normalizeGraph(graph),{position:[x,0,0],normal:[0,1,0]});
+      const {normal,baseColor} = sample(.012);
+      assert.ok(Math.abs(normal[0]/normal[1]+.1)<.001);
+      assert.ok(Math.abs(normal[2]/normal[1]+.2)<.003);
+      assert.notDeepEqual(sample(.052).baseColor,baseColor);
+    }
+  });
+
+test('preview keeps image coordinates distinct between instances of one node group',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+from pathlib import Path
+img=bpy.data.images.new("Pattern",4,4)
+img.filepath_raw=str(Path("pattern.png").resolve())
+img.file_format="PNG"
+img.save()
+group=bpy.data.node_groups.new("Sample","ShaderNodeTree")
+group.interface.new_socket(name="UV",in_out="INPUT",socket_type="NodeSocketVector")
+group.interface.new_socket(name="Color",in_out="OUTPUT",socket_type="NodeSocketColor")
+a=group.nodes.new("NodeGroupInput")
+b=group.nodes.new("NodeGroupOutput")
+tex=group.nodes.new("ShaderNodeTexImage")
+tex.image=bpy.data.images.load(img.filepath_raw)
+group.links.new(a.outputs[0],tex.inputs[0])
+group.links.new(tex.outputs[0],b.inputs[0])
+mix=t.nodes.new("ShaderNodeMixRGB")
+mix.inputs[0].default_value=.5
+for i,x in enumerate((.25,.75)):
+    instance=t.nodes.new("ShaderNodeGroup")
+    instance.node_tree=group
+    instance.inputs[0].default_value=(x,.5,0)
+    t.links.new(instance.outputs[0],mix.inputs[i+1])
+t.links.new(mix.outputs[0],n.inputs["Base Color"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd,'--bake-preview');
+    assert.equal(report.stats.bakePasses,0);
+    const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const loader = loaders({request:async () => ({header:{width:1,height:1},bytes:Buffer.alloc(4)})},url,new Map());
+    const {graph} = await loader.materialX(new URL('exported/'+data.materials[0].mtlx,url));
+    const {baseColor} = evaluateGraph(normalizeGraph(graph),{sample:(_,uv)=>[uv[0],0,0,1]});
+    assert.equal(baseColor[0],.5);
+  });
+
+test('preview preserves the island and attribute inputs of a shared translucent color and a bump',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.data.uv_layers.remove(p.data.uv_layers.active)
+layer=p.data.attributes.new("pattern","FLOAT_VECTOR","POINT")
+for i,v in enumerate(p.data.vertices):
+    layer.data[i].vector=(v.co.x,v.co.y,.25)
+a=t.nodes.new("ShaderNodeAttribute")
+a.attribute_name=layer.name
+geo=t.nodes.new("ShaderNodeNewGeometry")
+mix=t.nodes.new("ShaderNodeMixRGB")
+t.links.new(geo.outputs["Random Per Island"],mix.inputs[0])
+t.links.new(a.outputs["Vector"],mix.inputs[1])
+t.links.new(mix.outputs[0],n.inputs["Base Color"])
+split=t.nodes.new("ShaderNodeSeparateXYZ")
+t.links.new(a.outputs["Vector"],split.inputs[0])
+bump=t.nodes.new("ShaderNodeBump")
+bump.inputs["Distance"].default_value=.2
+t.links.new(split.outputs[0],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+leaf=t.nodes.new("ShaderNodeBsdfTranslucent")
+t.links.new(mix.outputs[0],leaf.inputs["Color"])
+bsdf=t.nodes.new("ShaderNodeMixShader")
+t.links.new(n.outputs[0],bsdf.inputs[1])
+t.links.new(leaf.outputs[0],bsdf.inputs[2])
+t.links.new(bsdf.outputs[0],t.nodes["Material Output"].inputs["Surface"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {report} = await exportScene(cwd,'--bake-preview');
+    assert.equal(report.stats.bakeBytes,0);
+    assert.equal(report.stats.bakePasses,0);
+    const {mutracer,loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {scene} = await (await import(url)).setup({mutracer,load:loaders(null,url,new Map())});
+    const {materials,geometry} = scene.meshes[0];
+    const uv1 = geometry.uv1.array;
+    assert.ok(uv1[0]>0 && uv1[0]<1);
+    for (let i=0;i<uv1.length;i+=2) {
+      assert.equal(uv1[i],uv1[0]);
+      assert.equal(uv1[i+1],.25);
+    }
+    const evalAt = u=>evaluateGraph(normalizeGraph(materials[0].graph),{
+      uv:[u,0],uv1:[uv1[0],.25],normal:[0,0,1],tangent:[1,0,0],bitangent:[0,1,0]
+    });
+    assert.ok(Math.abs(evalAt(.4).normal[0]+.09854)<.001);
+    assert.ok(Math.abs(evalAt(.4).baseColor[0]-evalAt(.2).baseColor[0]-.2*(1-uv1[0]))<1e-5);
+    for (const flags of [['--mtlx-mode','off'],['--force-bake-materials','Panel'],['--bake-mode','always']]) {
+      const baked = await exportScene(cwd,'--bake-preview',...flags);
+      assert.equal(baked.report.stats.bakedChannels,2);
+      assert.equal(baked.data.materials[0].mtlx,undefined);
+    }
+  });
+
+test('preview evaluates brick, Voronoi and constant mixed emission without flattening the surface',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+geo=t.nodes.new("ShaderNodeNewGeometry")
+brick=t.nodes.new("ShaderNodeTexBrick")
+brick.inputs["Scale"].default_value=1
+brick.inputs["Mortar Size"].default_value=.02
+brick.inputs["Mortar Smooth"].default_value=.2
+brick.inputs["Brick Width"].default_value=.5
+brick.inputs["Row Height"].default_value=.3
+brick.inputs["Mortar"].default_value=(0,0,0,1)
+brick.inputs["Color1"].default_value=(.8,.9,1,1)
+brick.inputs["Color2"].default_value=(1,.9,.8,1)
+brick.offset=0
+t.links.new(geo.outputs["Position"],brick.inputs["Vector"])
+t.links.new(brick.outputs["Color"],n.inputs["Base Color"])
+v=t.nodes.new("ShaderNodeTexVoronoi")
+v.feature="DISTANCE_TO_EDGE"
+v.inputs["Detail"].default_value=0
+t.links.new(geo.outputs["Position"],v.inputs["Vector"])
+t.links.new(v.outputs["Distance"],n.inputs["Roughness"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd,'--bake-preview');
+    assert.equal(report.stats.bakeBytes,0);
+    const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {graph} = await loaders(null,url,new Map()).materialX(new URL('exported/'+data.materials[0].mtlx,url));
+    const at=x=>evaluateGraph(normalizeGraph(graph),{position:[x,0,-.1]});
+    assert.ok(at(-.25).baseColor[0]>.7);
+    assert.ok(at(-.5).baseColor[0]<.01);
+    assert.notDeepEqual(at(.25).specularRoughness,at(.5).specularRoughness);
+    await generate(cwd,`
+n.inputs["Emission Color"].default_value=(.5,.25,0,1)
+n.inputs["Emission Strength"].default_value=4
+emitter=t.nodes.new("ShaderNodeEmission")
+emitter.inputs["Strength"].default_value=2
+emitter.inputs["Color"].default_value=(0,0,1,1)
+mix=t.nodes.new("ShaderNodeMixShader")
+mix.inputs[0].default_value=.25
+t.links.new(n.outputs[0],mix.inputs[1])
+t.links.new(emitter.outputs[0],mix.inputs[2])
+t.links.new(mix.outputs[0],t.nodes["Material Output"].inputs["Surface"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const result = await exportScene(cwd,'--bake-preview');
+    assert.equal(result.report.stats.bakeBytes,0);
+    const {openPbr} = result.data.materials[0];
+    assert.equal(openPbr.emissionLuminance,1);
+    assert.deepEqual(openPbr.emissionColor,[1.5,.75,.5]);
+  });
+
 test('ambiguous noise, large graphs and Color outputs fall back per channel',
   {skip:!blender}, async t => {
     const cwd = await project(t);
@@ -1103,7 +1309,11 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.notEqual(a.map.file,b.map.file);
     assert.notEqual(a.normalMap.file,b.normalMap.file);
     const full = await exportScene(cwd,...flags);
-    assert.equal(full.report.stats.bakePasses,16);
+    // The first copy reuses both cached batches. Each other copy
+    // writes two slot images in each of its two channel passes.
+    assert.equal(full.report.stats.bakePasses,6);
+    assert.equal(full.report.stats.bakedChannels,12);
+    assert.equal(full.report.stats.cache.bake.hits,2);
     assert.ok(full.data.meshes.some(m=>m.materials.every((id,i)=>
       full.data.materials[id].maps.map.file===[a,b][i].map.file)));
     assert.equal((await exportScene(cwd,...limited)).report.stats.bakePasses,0);
@@ -1282,8 +1492,9 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     const {report} = await exportScene(cwd,'--frames','1-3','--bake-preview',
       '--bake-budget-mb','1','--bake-res','512');
     assert.equal(report.stats.prototypeHits,0);
-    assert.deepEqual(report.stats.bakeResolutions,{256:12});
-    assert.equal(report.stats.bakeBytes,3*1024**2);
+    assert.equal(report.stats.staticPreviewFrames,3);
+    assert.deepEqual(report.stats.bakeResolutions,{256:4});
+    assert.equal(report.stats.bakeBytes,1024**2);
   });
 
 test('export verifies local bake, geometry and world independently across edits and damage',
@@ -1534,7 +1745,9 @@ tree.links.new(outside.outputs[0],vol.inputs["Density"])
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `;
     await generate(cwd,fog);
-    const {data} = await exportScene(cwd);
+    const {data,report} = await exportScene(cwd);
+    assert.equal(report.stats.volumeBakes,1);
+    assert.equal(report.stats.bakePasses,0);
     assert.equal(data.volumes.length,4);
     const count = (x,z)=>data.volumes.filter(({bounds:b})=>
       b.min[0]<x && x<b.max[0] && b.min[2]<z && z<b.max[2]).length;
