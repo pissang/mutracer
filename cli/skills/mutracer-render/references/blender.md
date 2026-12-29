@@ -88,11 +88,21 @@ editable even when another channel needs baking.
    include split ORM channels, rotated UVs, color adjustments, texture mixes
    and two to four linear or constant RGB ramp stops. Graph textures must
    be flat PNG or JPEG images with linear filtering and no UDIM tiles.
-3. **Tier 3** uses Cycles for channels such as Noise, Voronoi, Bump, ambient
-   occlusion and varying emission. Independent maps and supported graph
-   inputs can still use the original UVs. If baking another slot changes
-   the mesh's UV layout, Cycles rebakes base and coat normal maps to keep
-   their original shading directions.
+3. **Tier 3** uses Cycles for Voronoi, Bump, ambient occlusion, varying
+   emission and other unsupported inputs. Independent maps and graphs can
+   still use the original UVs. When baking changes the UV layout, Cycles
+   rebakes normal maps to preserve shading directions.
+
+For **Noise Texture**, connect Geometry → Position directly to Vector and
+use the **Factor** output of 3D fBM. Leave the numeric inputs unlinked and
+set Distortion to zero. Both Normalize settings and fractional Detail are
+supported. A Mix Shader can keep a supported color shared by both BSDFs
+even when Bump needs a normal map.
+
+Noise Color, an unconnected Vector (Generated) and Noise mixed with Random
+Per Island still need baking. The exporter also falls back for graphs over
+64 nodes or when any instance reaches 8192 noise units on any axis at the
+highest frequency.
 
 Use `--mtlx-mode off` to skip graph export. Force Cycles for selected materials
 with `--force-bake-materials "Paint,Trim"` or for all used node materials with

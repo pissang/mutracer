@@ -27,7 +27,10 @@ async function project(t) {
 async function runtimeFor(cwd) {
   // Bundle the same TS entry points as the CLI, without opening a worker.
   const runtime = join(cwd,'runtime.mjs');
-  await build({stdin:{contents:"export * as mutracer from '../../src/main.ts'; export {loaders} from './load.mjs';",
+  await build({stdin:{contents:`export * as mutracer from '../../src/main.ts';
+    export {loaders} from './load.mjs';
+    export {normalizeGraph} from '../../src/renderer/materialGraph/normalize.ts';
+    export {evaluateGraph} from '../../src/renderer/materialGraph/evaluate.ts';`,
     resolveDir:file('../src')}, outfile:runtime, bundle:true, platform:'node', format:'esm',
     define:{'import.meta.url':JSON.stringify(new URL('../src/load.mjs', import.meta.url).href)}});
   return import(pathToFileURL(runtime));
@@ -479,6 +482,186 @@ for i,face in enumerate(p.data.polygons):
     face.material_index=i
 `;
 
+const python = ['python3','python'].find(cmd => spawnSync(cmd,['-V']).status===0);
+
+test('Noise Factor graphs match Cycles samples without Blender or a GPU', {skip:!python}, async t => {
+  const cwd = await project(t);
+  const {loaders,normalizeGraph,evaluateGraph} = await runtimeFor(cwd);
+  const load = loaders(null,pathToFileURL(join(cwd,'scene.mjs')),new Map());
+  const {stdout} = await run(python,['-B','-c',`
+import sys, json, xml.etree.ElementTree as ET
+from types import SimpleNamespace as Record
+sys.path.insert(0,sys.argv[1])
+sys.modules["surfaces"]=Record()  # The socket graph needs no bpy image or material services.
+from mtlx import Graph
+class Inputs(dict):
+    def __iter__(self):
+        return iter(self.values())
+link=Record(from_node=Record(type="NEW_GEOMETRY",mute=False),from_socket=Record(name="Position"),
+            is_muted=False,is_valid=True)
+def document(detail,roughness,scale,lacunarity,normalize):
+    sockets=Inputs(Vector=Record(is_linked=True,links=[link]))
+    for k,v in zip(("Scale","Detail","Roughness","Lacunarity","Distortion"),
+                   (scale,detail,roughness,lacunarity,0)):
+        sockets[k]=Record(is_linked=False,default_value=v)
+    node=Record(inputs=sockets,noise_dimensions="3D",noise_type="FBM",normalize=normalize,type="TEX_NOISE")
+    graph=Graph(Record(scale=.25),12)
+    factor=graph.translate(node,Record(type="VALUE",identifier="Fac"))
+    return ET.tostring(graph.surface({"specular_roughness":factor},{}),encoding="unicode")
+print(json.dumps([document(2,.56,1,2,True),document(3,.69,1,2,True),
+                  document(2.5,.56,-1.1,1.75,True),document(2.5,.56,-1.1,1.75,False),
+                  document(3,1,1,2,True)]))
+`,assets],{cwd});
+  // Cycles EMIT at this Blender XYZ point, with the exported Y-up scene in metres.
+  const [x,y,z] = [3.316688060760498,11.795034408569336,-9.67849349975586];
+  const expected = [.59449810,.57534295,.51148331,.04296140,.56222713];
+  for (const [i,source] of JSON.parse(stdout).entries()) {
+    const {graph,warnings} = await load.materialX({source});
+    assert.deepEqual(warnings,[]);
+    const values = evaluateGraph(normalizeGraph(graph),{position:[x/4,z/4,-y/4],objectPosition:[0,0,0]});
+    assert.ok(Math.abs(values.specularRoughness[0]-expected[i])<1e-5,JSON.stringify(values));
+  }
+});
+
+const worldNoise = `
+s.unit_settings.scale_length=.25
+p.hide_viewport=False
+tex=t.nodes.new("ShaderNodeTexNoise")
+tex.inputs["Scale"].default_value=3
+tex.inputs["Detail"].default_value=2.5
+tex.inputs["Roughness"].default_value=.56
+geo=t.nodes.new("ShaderNodeNewGeometry")
+t.links.new(geo.outputs["Position"],tex.inputs["Vector"])
+ramp=t.nodes.new("ShaderNodeValToRGB")
+ramp.color_ramp.elements[0].color=(.1,.23,.35,1)
+ramp.color_ramp.elements[1].color=(.8,.64,.1,1)
+t.links.new(tex.outputs[0],ramp.inputs[0])
+t.links.new(ramp.outputs[0],n.inputs["Base Color"])
+`;
+
+test('world Noise survives shared transforms and matches Cycles with non-unit scale',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,worldNoise+`
+l.type="SUN"
+l.energy=3.14159265
+p.location=(.08,-.04,.12)
+p.rotation_euler.z=.25
+copy=p.copy()
+copy.location.x=2
+s.collection.objects.link(copy)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.equal(report.stats.bakedChannels,0);
+    assert.equal(report.stats.instanceCount,2);
+    assert.equal(data.materials[0].tier,2,JSON.stringify(report.warnings));
+    const {loaders} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const parsed = await loaders(null,url,new Map()).materialX(new URL('exported/'+data.materials[0].mtlx,url));
+    assert.deepEqual(parsed.warnings,[]);
+    assert.deepEqual(parsed.graph.nodes.filter(n=>n.category==='fractal3d').map(n=>n.inputs.octaves.value).sort(),[3,4]);
+    if (native) await compareCycles(t,cwd);
+    await generate(cwd,worldNoise+`
+copy=p.copy()
+copy.location.x=100000
+s.collection.objects.link(copy)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const far = await exportScene(cwd);
+    assert.ok(far.data.materials.every(m=>m.maps.map && !m.mtlx));
+    assert.ok(far.report.warnings.some(w=>w.message.includes('Noise coordinate range')));
+  });
+
+test('a shared Mix Shader color keeps its Noise ramp while Cycles bakes Bump',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,worldNoise+`
+bump=t.nodes.new("ShaderNodeBump")
+t.links.new(tex.outputs[0],bump.inputs["Height"])
+t.links.new(bump.outputs[0],n.inputs["Normal"])
+leaf=t.nodes.new("ShaderNodeBsdfTranslucent")
+t.links.new(ramp.outputs[0],leaf.inputs["Color"])
+mix=t.nodes.new("ShaderNodeMixShader")
+t.links.new(n.outputs[0],mix.inputs[1])
+t.links.new(leaf.outputs[0],mix.inputs[2])
+t.links.new(mix.outputs[0],t.nodes["Material Output"].inputs["Surface"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    const item = data.materials[0];
+    assert.equal(item.tier,3);
+    assert.deepEqual(Object.keys(item.maps),['normalMap']);
+    assert.equal(report.stats.bakedChannels,1);
+    assert.ok(report.warnings.some(w=>w.code==='MIX_APPROXIMATION'));
+    const {loaders,mutracer} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {scene} = await (await import(url)).setup({mutracer,load:loaders(null,url,new Map())});
+    const mat = scene.meshes[0].materials[0];
+    assert.ok(mat.graph.terminal.baseColor && mat.normalMap);
+    for (const flags of [['--mtlx-mode','off'],['--force-bake-materials','Panel'],['--bake-mode','always']]) {
+      const baked = await exportScene(cwd,'--no-cache',...flags);
+      assert.equal(baked.data.materials[0].mtlx,undefined);
+      assert.equal(baked.report.stats.bakedChannels,2);
+      assert.equal(baked.report.stats.bakeBytes-report.stats.bakeBytes,64*64*4);
+    }
+  });
+
+test('ambiguous noise, large graphs and Color outputs fall back per channel',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,worldNoise+`
+p.data.materials.clear()
+for kind in ("distortion","color","dimensions","linked","generated","fractal","limit","islands","bump","tangent"):
+    mat=m.copy()
+    mat.name=kind
+    p.data.materials.append(mat)
+    tree=mat.node_tree
+    bsdf=tree.nodes["Principled BSDF"]
+    noise=next(i for i in tree.nodes if i.type=="TEX_NOISE")
+    if kind=="distortion": noise.inputs["Distortion"].default_value=.1
+    if kind=="dimensions": noise.noise_dimensions="4D"
+    if kind=="fractal": noise.noise_type="RIDGED_MULTIFRACTAL"
+    if kind=="linked": tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0],noise.inputs["Scale"])
+    if kind=="generated": tree.links.remove(noise.inputs["Vector"].links[0])
+    if kind=="color": tree.links.new(noise.outputs["Color"],bsdf.inputs["Base Color"])
+    if kind=="islands":
+        mix=tree.nodes.new("ShaderNodeMixRGB")
+        tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Random Per Island"],mix.inputs[0])
+        tree.links.new(noise.outputs[0],mix.inputs[1])
+        tree.links.new(mix.outputs[0],bsdf.inputs["Base Color"])
+    if kind=="tangent":
+        normal=tree.nodes.new("ShaderNodeNormalMap")
+        tree.links.new(normal.outputs[0],bsdf.inputs["Normal"])
+    if kind=="limit":
+        value=noise.outputs[0]
+        for i in range(70):
+            add=tree.nodes.new("ShaderNodeMath")
+            tree.links.new(value,add.inputs[0])
+            value=add.outputs[0]
+        tree.links.new(value,bsdf.inputs["Base Color"])
+    if kind=="bump":
+        bump=tree.nodes.new("ShaderNodeBump")
+        tree.links.new(noise.outputs[0],bump.inputs["Height"])
+        tree.links.new(bump.outputs[0],bsdf.inputs["Normal"])
+    tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0],bsdf.inputs["Roughness"])
+${useAllSlots}
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    const {loaders} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const load = loaders(null,url,new Map());
+    for (const item of data.materials) {
+      const {graph,values} = await load.materialX(new URL('exported/'+item.mtlx,url));
+      assert.equal(values.specularRoughness,0);
+      assert.ok(report.warnings.some(w=>w.target===item.name && w.code==='MTLX_FALLBACK_TO_BAKE'));
+      const keepsColor = ['bump','tangent'].includes(item.name);
+      assert.deepEqual(Object.keys(item.maps),[keepsColor?'normalMap':'map'],item.name);
+      assert.equal(Boolean(graph?.terminal.baseColor),keepsColor,item.name);
+    }
+  });
+
 test('MaterialX loads supported socket types and folds constant emission',
   {skip:!blender}, async t => {
     const cwd = await project(t);
@@ -805,16 +988,22 @@ for i in range(1,6):
     s.collection.objects.link(q)
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const regular = await exportScene(cwd);
+    const direct = await exportScene(cwd,'--bake-preview');
+    assert.equal(direct.report.stats.bakedChannels,0);
+    assert.equal(direct.report.stats.instanceCount,6);
+    assert.ok(direct.data.materials.every(m=>m.tier===2 && m.mtlx));
+    // Exercise the same preview budget and sharing rules with the graph disabled.
+    const bake = (...args) => exportScene(cwd,'--mtlx-mode','off',...args);
+    const regular = await bake();
     assert.equal(regular.report.stats.bakedChannels,6);
     assert.equal(regular.report.stats.prototypeHits,0);
-    const {data,report} = await exportScene(cwd,'--bake-preview','--bake-res','512');
+    const {data,report} = await bake('--bake-preview','--bake-res','512');
     assert.equal(report.stats.bakedChannels,3);
     assert.equal(report.stats.prototypeHits,3);
     assert.equal(data.meshes.find(m=>m.instances).instances.length,4);
     assert.deepEqual(report.stats.bakeResolutions,{128:1,256:1,512:1});
     assert.ok(report.warnings.some(w=>w.code==='PREVIEW_PROTOTYPE' && /4 copies.*Panel/.test(w.message)));
-    const limited = await exportScene(cwd,'--bake-preview','--bake-res','512','--bake-budget-mb','1');
+    const limited = await bake('--bake-preview','--bake-res','512','--bake-budget-mb','1');
     assert.ok(limited.report.stats.bakeBytes<=1024**2);
     assert.ok(limited.report.warnings.some(w=>w.code==='PREVIEW_RESOLUTION'));
   });

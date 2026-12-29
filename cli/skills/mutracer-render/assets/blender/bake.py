@@ -86,18 +86,23 @@ def emission(tree, node, name):
     return emit.outputs[0]
 
 
-def vertex_input(mesh, root, item, export):
+def shared_color(root):
     leaves = [root]
     if root.type == "MIX_SHADER":
         leaves = [source(s) for s in list(root.inputs)[-2:]]
-    if not all(n and n.type in ("BSDF_PRINCIPLED", "BSDF_DIFFUSE", "BSDF_TRANSLUCENT") for n in leaves):
-        return False
+    if not all(n and not n.mute and n.type in ("BSDF_PRINCIPLED", "BSDF_DIFFUSE", "BSDF_TRANSLUCENT") for n in leaves):
+        return None
     sockets = [channel(n, "Base Color") for n in leaves]
-    if not all(s and s.is_linked for s in sockets):
-        return False
+    if not all(s and s.is_linked and not s.links[0].is_muted and s.links[0].is_valid for s in sockets):
+        return None
     out = sockets[0].links[0].from_socket
     if any(s.links[0].from_socket != out for s in sockets):
-        return False
+        return None
+    return sockets[0]
+
+
+def vertex_input(mesh, socket, item, export):
+    out = socket.links[0].from_socket
     node = out.node
     if node.mute:
         return False
@@ -138,7 +143,7 @@ def vertex_input(mesh, root, item, export):
     return True
 
 
-def plan(mat, mesh, shadow, export):
+def plan(mat, mesh, shadow, export, extent):
     item = surfaces.material(mat, shadow, export)
     out = output(mat)
     root = source(out.inputs["Surface"]) if out else None
@@ -157,10 +162,11 @@ def plan(mat, mesh, shadow, export):
         return item
     kept = set()
     if not forced:
-        if vertex_input(mesh, root, item, export):
+        color = shared_color(root)
+        if color and vertex_input(mesh, color, item, export):
             kept.add("Base Color")
-        if not covered and export.args.mtlx_mode == "auto":
-            kept.update(mtlx.translate(mat, item, export, kept))
+        if export.args.mtlx_mode == "auto":
+            kept.update(mtlx.translate(mat, item, export, kept, extent, color))
             if item["tier"] == 2:
                 return item
         # A coupled emission bake includes both color and strength.
@@ -206,7 +212,7 @@ def preview_channels(root, covered, mat, item, channels, export):
 
 
 def preview_scalar(socket, depth=0):
-    """Nominal camera-ray value for previews only. Never emit a noise graph."""
+    """Nominal camera-ray value for preview fallbacks only."""
     node = source(socket)
     if not node:
         return socket.default_value
@@ -514,7 +520,7 @@ def apply_map(items, export, size, spec, name, slot, group):
                     "Check details and seams. Increase --bake-res if needed.")
 
 
-def plan_uv(mesh, materials, items, export, key):
+def plan_uv(mesh, materials, items, export, key, extent):
     """Plan tangent-space bakes before reserving the preview pixel budget."""
     current = next((u for u in mesh.uv_layers if u.active_render), None)
     if not current:
@@ -530,10 +536,10 @@ def plan_uv(mesh, materials, items, export, key):
         return current.name
     for mat, item in zip(materials, items):
         if item["tier"] == 2 and item["document"].find("normalmap") is not None:
-            export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Rebaking normals in the new UV frame.")
             item.pop("document")
             item["tier"] = 3
-            item["bakes"] = list(bake_channels(mat, item, export, set()))
+            kept = mtlx.translate(mat, item, export, set(), extent, None, rebake_normals=True)
+            item["bakes"] = list(bake_channels(mat, item, export, kept))
         # Moving the texture coordinates to UV1 cannot move the UV0 tangent frame.
         for name, slot in NORMAL_MAPS.items():
             if item["maps"].pop(slot, None) is None:

@@ -291,6 +291,9 @@ class Export:
         self.prototype_hits = 0
         self.resolutions = {}
         self.preview = preview.Preview(args) if args.bake_preview else None
+        self.check_noise = (args.mtlx_mode == "auto" and args.bake_mode != "always" and any(
+            mat.node_tree and any(n.type == "TEX_NOISE" for n in mat.node_tree.nodes)
+            for mat in bpy.data.materials))
         self.measuring = False
         self.atlas_savings = self.bake_bytes = 0
         self.deformations = geometry.Deformations(self)
@@ -323,6 +326,7 @@ class Export:
         meshes, lights, volumes = [], [], []
         self.frame = dict(camera=camera(scene, self), meshes=meshes, lights=lights, volumes=volumes)
         cache, shared = {}, {}
+        self.extents = geometry.world_extents(graph) if self.check_noise else {}
         if self.preview:
             self.preview.begin_frame(graph)
         for instance in graph.object_instances:
@@ -381,13 +385,14 @@ class Export:
             # Keep slot indices stable, but never allocate a bake for an empty slot.
             used = {0} if len(mats) == 1 else set(geometry.read(
                 mesh.polygons, "material_index", 1, np.int32).ravel().clip(0, len(mats)-1))
-            items = [bake.plan(mat if i in used else None, mesh, obj.is_shadow_catcher, self)
+            extent = self.extents.get(obj.data.as_pointer(), math.inf)
+            items = [bake.plan(mat if i in used else None, mesh, obj.is_shadow_catcher, self, extent)
                      for i, mat in enumerate(mats)]
             target = {"key": obj.name_full}
             if any(item["tier"] == 3 for item in items):
                 retained_uv = None
                 if any(item.get("bakes") for item in items):
-                    retained_uv = bake.plan_uv(mesh, mats, items, self, obj.name_full)
+                    retained_uv = bake.plan_uv(mesh, mats, items, self, obj.name_full, extent)
                 if self.preview:
                     self.preview.budget.reserve(obj.name_full, bake.slot_bytes(items))
                     if prototype:

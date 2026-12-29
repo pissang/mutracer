@@ -25,6 +25,23 @@ def rotate(values):
     return out
 
 
+def world_extents(graph):
+    """Bound world positions in Blender units, including all copies of shared mesh data."""
+    extents = {}
+    for inst in graph.object_instances:
+        obj = inst.object
+        if obj.type != "MESH" or not inst.show_self or obj.hide_render:
+            continue
+        key = obj.data.as_pointer()
+        matrix = np.asarray(inst.matrix_world)[:3]
+        corners = np.asarray(obj.bound_box)
+        extent = np.max(np.abs(corners @ matrix[:, :3].T + matrix[:, 3]))
+        if not np.isfinite(extent) or np.all(corners == -1):
+            extent = float("inf")
+        extents[key] = max(extents.get(key, 0), float(extent))
+    return extents
+
+
 def island_factors(mesh):
     # Connected components before normal, UV and material seams split vertices.
     a, b = read(mesh.edges, "vertices", 2, np.int32).T
