@@ -1,5 +1,5 @@
 """Bake evaluated mesh copies after the render dependency graph has been released."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import tempfile
 from pathlib import Path
 
@@ -11,6 +11,7 @@ import mtlx
 import surfaces
 from surfaces import FIELDS, output, pixels, source
 
+MAX_MARGIN = 8
 FLOAT_MAPS = {"normalMap", "emissiveMap", "displacementMap"}
 
 # A closure mixture cannot generally be represented by one PBR lobe. Bake
@@ -251,51 +252,162 @@ def save_image(img, slot, export):
                     flipY=True, colorSpace="srgb" if color else "linear")
 
 
-def bake_material(mat, item, uv, export):
+def pixel_bytes(slot):
+    return 16 if slot in FLOAT_MAPS else 4
+
+
+def slot_bytes(items):
+    return sum(pixel_bytes(slot) for item in items for _, slot in item.get("bakes", []))
+
+
+def coverage(mesh, uv):
+    loops = geometry.read(mesh.loop_triangles, "loops", 3, np.int32)
+    coords = geometry.read(mesh.uv_layers[uv].uv, "vector", 2)
+    a, b, c = coords[loops].transpose(1, 0, 2)
+    u, v = b-a, c-a
+    return float(np.abs(u[:, 0]*v[:, 1] - u[:, 1]*v[:, 0]).sum()/2)
+
+
+def margin(size, area, triangles, key, export):
+    # A subpixel triangle can miss all sample centers. Keep the original
+    # dilation on fragmented meshes to avoid opening holes in thin features.
+    if area * size**2 < triangles:
+        export.warn("LOW_BAKE_DENSITY", key, "Small UV islands can lose detail or go dark.",
+                    "Increase --bake-res and check thin features.")
+        return MAX_MARGIN
+    return max(2, min(MAX_MARGIN, size // 64))
+
+
+def needs_samples(tree):
+    return any(node.type in ("AMBIENT_OCCLUSION", "BEVEL")
+               or node.type == "GROUP" and node.node_tree and needs_samples(node.node_tree)
+               for node in tree.nodes)
+
+
+def footprints(mesh, uv, size, border, indices):
+    # Conservative triangle rectangles. Keep a dilation and a bilinear tap
+    # between slots. Rounding out on a coarser grid can only split more passes.
+    grid = min(size, 1024)
+    triangles = mesh.loop_triangles
+    coords = geometry.read(mesh.uv_layers[uv].uv, "vector", 2)
+    if not np.isfinite(coords).all() or coords.min() < 0 or coords.max() > 1:
+        return
+    loops = geometry.read(triangles, "loops", 3, np.int32)
+    slots = geometry.read(triangles, "material_index", 1, np.int32).ravel()
+    padding = (border + 1) / (2 * size)
+    points = coords[loops]
+    low = np.floor((points.min(axis=1)-padding)*grid).astype(np.int32).clip(0, grid)
+    high = np.ceil((points.max(axis=1)+padding)*grid).astype(np.int32).clip(0, grid)
+    for index in indices:
+        mask = slots == index
+        if not mask.any():
+            continue
+        x, y = low[mask].T
+        right, top = high[mask].T
+        # A 2D prefix sum fills every rectangle without walking individual pixels.
+        area = np.zeros((grid+1, grid+1), np.int32)
+        for a, b, sign in ((x, y, 1), (right, top, 1), (x, top, -1), (right, y, -1)):
+            np.add.at(area, (a, b), sign)
+        area.cumsum(0, out=area)
+        area.cumsum(1, out=area)
+        yield index, np.packbits(area > 0)
+
+
+def passes(mesh, items, uv, size, border, generated):
+    channels = {}
+    for i, item in enumerate(items):
+        for channel in item.pop("bakes", []):
+            channels.setdefault(channel, []).append(i)
+    candidates = {i for indices in channels.values() if len(indices) > 1 for i in indices}
+    masks = dict(footprints(mesh, uv, size, border, sorted(candidates))) if generated and candidates else {}
+    for (name, slot), indices in channels.items():
+        groups = []
+        for index in indices:
+            mask = masks.get(index)
+            for group, occupied in groups:
+                if mask is not None and occupied is not None and not (occupied & mask).any():
+                    group.append(index)
+                    occupied |= mask
+                    break
+            else:
+                groups.append(([index], None if mask is None else mask.copy()))
+        for group, _ in groups:
+            yield name, slot, group
+
+
+@contextmanager
+def target_image(mat, name, img):
     tree = mat.node_tree
     surface = output(mat).inputs["Surface"]
-    root = source(surface)
-    if not root:
-        export.warn("UNSUPPORTED_SURFACE", item["name"], "No active surface.")
-        return
     original = surface.links[0].from_socket
-    size = export.args.bake_res
-    export.scene.cycles.samples = 16 if any(n.type in ("AMBIENT_OCCLUSION", "BEVEL") for n in tree.nodes) else 1
     image_node = tree.nodes.active
     placeholder = image_node.image
-    for name, slot in item.pop("bakes"):
-        img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in FLOAT_MAPS,
-                                  is_data=slot != "map", alpha=False)
-        image_node.image = img
-        try:
-            normal = name == "Normal"
-            if name == "Height":
-                disp = source(output(mat).inputs["Displacement"])
-                emit = tree.nodes.new("ShaderNodeEmission")
-                link_value(tree, disp.inputs["Height"], emit.inputs[0], 0)
-                tree.links.new(emit.outputs[0], surface)
-            elif not normal:
-                tree.links.new(emission(tree, root, name), surface)
-            result = bpy.ops.object.bake(type="NORMAL" if normal else "EMIT", margin=8,
+    image_node.image = img
+    opacity = []
+    try:
+        if name == "Normal":
+            # Cycles weights the normal by opacity. A transparent texel can
+            # otherwise encode a zero vector even on a smooth surface.
+            for node in shader_nodes(original.node):
+                alpha = node.inputs.get("Alpha")
+                if node.type == "BSDF_PRINCIPLED" and alpha:
+                    link = alpha.links[0] if alpha.is_linked else None
+                    opacity.append((alpha, alpha.default_value, link.from_socket if link else None))
+                    if link:
+                        tree.links.remove(link)
+                    alpha.default_value = 1
+        elif name == "Height":
+            disp = source(output(mat).inputs["Displacement"])
+            emit = tree.nodes.new("ShaderNodeEmission")
+            link_value(tree, disp.inputs["Height"], emit.inputs[0], 0)
+            tree.links.new(emit.outputs[0], surface)
+        else:
+            tree.links.new(emission(tree, original.node, name), surface)
+        yield
+    finally:
+        for alpha, value, socket in reversed(opacity):
+            alpha.default_value = value
+            if socket:
+                tree.links.new(socket, alpha)
+        tree.links.new(original, surface)
+        image_node.image = placeholder
+
+
+def bake_pass(mesh, items, uv, export, size, border, name, slot, group):
+    mats = [mesh.materials[i] for i in group]
+    export.scene.cycles.samples = 16 if any(needs_samples(m.node_tree) for m in mats) else 1
+    img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in FLOAT_MAPS,
+                              is_data=slot != "map", alpha=False)
+    try:
+        with ExitStack() as stack:
+            for mat in mats:
+                stack.enter_context(target_image(mat, name, img))
+            result = bpy.ops.object.bake(type="NORMAL" if name == "Normal" else "EMIT", margin=border,
                                          normal_space="TANGENT", uv_layer=uv, use_clear=True,
                                          use_selected_to_active=False, target="IMAGE_TEXTURES")
             if "FINISHED" not in result:
                 raise RuntimeError(f"Cycles cancelled {name} bake")
-            item["maps"][slot] = save_image(img, slot, export)
-            export.baked += 1
-            field = FIELDS.get(name, (None,))[0]
-            if field:
-                item["openPbr"][field] = [1, 1, 1] if name.endswith("Color") else 1
-            if slot == "emissiveMap":
-                item["openPbr"]["emissionLuminance"] = 1
-            if normal:
-                item["openPbr"]["normalScale"] = [1, 1]
-        finally:
-            tree.links.new(original, surface)
-            image_node.image = placeholder
-            bpy.data.images.remove(img)
-    export.warn("BAKED_COMPLEX_MATERIAL", item["name"], "Baked on this mesh. View-dependent effects are fixed.",
-                "Check details and seams. Increase --bake-res if needed.")
+            spec = save_image(img, slot, export)
+    finally:
+        bpy.data.images.remove(img)
+    export.baked += 1
+    export.atlas_savings += len(group)-1
+    export.bake_bytes += size*size*pixel_bytes(slot)
+    export.resolutions[size] = export.resolutions.get(size, 0)+1
+    if len(group) > 1:
+        spec.update(wrapS="clamp-to-edge", wrapT="clamp-to-edge")
+    for i in group:
+        item = items[i]
+        item["maps"][slot] = spec
+        field = FIELDS.get(name, (None,))[0]
+        if field:
+            item["openPbr"][field] = [1, 1, 1] if name.endswith("Color") else 1
+        if slot == "emissiveMap":
+            item["openPbr"]["emissionLuminance"] = 1
+        if name == "Normal":
+            item["openPbr"]["normalScale"] = [1, 1]
+        export.warn("BAKED_COMPLEX_MATERIAL", item["name"], "Baked on this mesh. View-dependent effects are fixed.",
+                    "Check details and seams. Increase --bake-res if needed.")
 
 
 def unwrap(obj, keep, export, key):
@@ -362,6 +474,37 @@ def prepare_targets(mesh, placeholder):
         nodes.active = image
 
 
+def bake_maps(mesh, obj, items, key, export):
+    layers = len(mesh.uv_layers)
+    uv = unwrap(obj, export.args.keep_uv, export, key)
+    for index, item in enumerate(items):
+        if (item["tier"] == 2 and not mesh.uv_layers[uv].active_render
+                and item["document"].find("normalmap") is not None):
+            # The renderer only has a tangent frame for UV0.
+            export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Rebaking normals in the new UV frame.")
+            item.pop("document")
+            item["tier"] = 3
+            item["bakes"] = list(bake_channels(mesh.materials[index], item, export, set()))
+        if not mesh.uv_layers[uv].active_render:
+            for spec in item["maps"].values():
+                spec["uvChannel"] = 1
+    area = coverage(mesh, uv)
+    size = export.args.bake_res
+    if export.preview:
+        size = export.preview.budget.allocate(key, export.preview.spans[key], area, slot_bytes(items))
+        if size < export.args.bake_res:
+            export.warn("PREVIEW_RESOLUTION", key, f"Reduced bake resolution to {size}.",
+                        "Omit --bake-preview for full detail.")
+    border = margin(size, area, len(mesh.loop_triangles), key, export)
+    jobs = list(passes(mesh, items, uv, size, border, len(mesh.uv_layers) > layers))
+    if export.preview:
+        cost = sum(pixel_bytes(slot) for _, slot, _ in jobs) * size**2
+        export.preview.budget.charge(cost)
+    for args in jobs:
+        bake_pass(mesh, items, uv, export, size, border, *args)
+    return uv
+
+
 def finish(export, task):
     mesh, original, matrix, items, target = task
     obj = bpy.data.objects.new("Bake", mesh)
@@ -380,20 +523,7 @@ def finish(export, task):
         prepare_targets(mesh, placeholder)
         with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj],
                                        selected_editable_objects=[obj]):
-            uv = unwrap(obj, export.args.keep_uv, export, target["key"])
-            for index, item in enumerate(items):
-                if (item["tier"] == 2 and not mesh.uv_layers[uv].active_render
-                        and item["document"].find("normalmap") is not None):
-                    # The renderer only has a tangent frame for UV0.
-                    export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Rebaking normals in the new UV frame.")
-                    item.pop("document")
-                    item["tier"] = 3
-                    item["bakes"] = list(bake_channels(mesh.materials[index], item, export, set()))
-                if not mesh.uv_layers[uv].active_render:
-                    for spec in item["maps"].values():
-                        spec["uvChannel"] = 1
-                if item["tier"] == 3:
-                    bake_material(mesh.materials[index], item, uv, export)
+            uv = bake_maps(mesh, obj, items, target["key"], export)
             export.commit_mesh(mesh, items, target, uv)
     finally:
         original.hide_render = hidden

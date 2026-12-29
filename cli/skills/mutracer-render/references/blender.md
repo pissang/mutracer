@@ -12,15 +12,16 @@ to a full export. Substitute the executable path below if needed.
 
 From a project with [MuTracer installed](../SKILL.md#check-the-tools), copy
 [the Blender folder](../assets/blender) once. Keep your edited `scene.mjs`
-when exporting again. These shell commands use the saved frame.
+when exporting again. These commands use the saved frame and disable
+automatic script execution. Check any animation that depends on Python drivers.
 
 ```sh
 cp -R node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/blender ./blender
 cd blender
-blender -b ../project.blend --python-exit-code 1 -P export.py -- --out exported
+blender -b --disable-autoexec ../project.blend --python-exit-code 1 -P export.py -- --out exported
 cat exported/report.json
 npx --no-install mutracer-node still scene.mjs --t 0 --spp 16 -o check_mutracer.png
-blender -b ../project.blend --python-exit-code 1 -P render_cycles_ref.py -- --frame auto --spp 16 -o check_cycles.png
+blender -b --disable-autoexec ../project.blend --python-exit-code 1 -P render_cycles_ref.py -- --frame auto --spp 16 -o check_cycles.png
 ```
 
 Stop on export failure. Check counts and warnings for missing assets, skipped
@@ -37,7 +38,7 @@ For video, export an inclusive range and compare the reference at its first
 frame with the shot at zero seconds. Check the last frame and any camera cuts.
 
 ```sh
-blender -b ../project.blend --python-exit-code 1 -P export.py -- --out exported --frames 42-89
+blender -b --disable-autoexec ../project.blend --python-exit-code 1 -P export.py -- --out exported --frames 42-89
 cat exported/report.json
 npx --no-install mutracer-node validate scene.mjs --preset draft
 npx --no-install mutracer-node render scene.mjs --preset draft -o draft.mp4
@@ -72,17 +73,43 @@ with `--force-bake-materials "Paint,Trim"` or for all node materials with
 `--bake-mode always`. For a quick framing check on a large scene, use
 `--bake-mode never`. Missing details and preview colors can change the image.
 
+## Preview with baked materials
+
+Add `--bake-preview` to the export command to trade detail for smaller maps.
+It requires baking, so remove `--bake-mode never` after checking framing.
+
+- Preview chooses map sizes from 128, 256, 512 and 1024 using projected
+  size and UV coverage. `--bake-res` sets the upper limit and is also a
+  selectable size. With `--frames`, preview evaluates the range twice to
+  keep one size per object based on its largest projection.
+- For stills, four or more small static copies of the same mesh can share
+  a bake. World-space patterns and normals may repeat. Check `prototypeHits`
+  for the number of copies that reused a bake and `PREVIEW_PROTOTYPE`
+  warnings for affected materials.
+  Omit `--bake-preview` for independent bakes at a fixed resolution.
+- `--bake-budget-mb` limits raw bake data per frame (default 512 MiB).
+  The export stops if the per-slot reservation exceeds the budget, even
+  when sharing maps might save space. Lower `--bake-res` or raise the
+  budget if there is room for geometry, environments and other textures.
+
 ## Quality and cost
 
-- Static objects can share geometry. World-space shading can still require
-  separate bakes per object. Check `sharedMeshHits` for reused mesh exports.
-  Scene descriptors can be up to 1,536 MiB. Older workers may limit them
-  to 512 MiB. Reduce bake resolution if the scene exceeds the worker limit.
-- Raise `--bake-res` above its default of 1024 for close-ups. Doubling the
-  edge quadruples the pixels per map. Baking runs per mesh and sampled frame.
-  Use `--keep-uv` only for non-overlapping UVs. Otherwise the exporter unwraps
-  a copy. Baked normal, emission and displacement maps cost 16 bytes per pixel.
-  UDIMs can require memory for 100 tiles at the largest tile resolution.
+- Static meshes can share geometry even when their shading differs.
+  Check `sharedMeshHits` for reused exports. Baking runs per mesh and sampled
+  frame. On newly unwrapped UVs, slots with enough space between them can
+  share a map for the same channel. `bakedChannels` counts
+  Cycles passes and `atlasSavings` counts passes saved by sharing maps.
+  Use `--keep-uv` only for non-overlapping UVs. It disables sharing across
+  slots when the original UVs are used.
+- Raise `--bake-res` above its default of 1024 for close-ups or dark seams on
+  small islands. Doubling the edge quadruples the pixels per map. Baked normal,
+  emission and displacement maps cost 16 bytes per pixel. Other baked maps
+  cost 4. `bakeBytes` totals these costs across frames before deduplication.
+- Baking uses the project's Cycles device by default. Try `--bake-device cpu`
+  for small maps or long GPU startup times. Compare repeated bakes before
+  switching for larger maps.
+- Scene descriptors can be up to 1,536 MiB. Older workers may limit them to
+  512 MiB. UDIMs can require memory for 100 tiles at the largest tile resolution.
 - `--world-size` sets panorama width (default 2048). Use a larger width for small bright
   sources. Separate camera and lighting backgrounds can double memory.
 - Fixed-topology deformation costs 12 bytes per exported vertex per changed

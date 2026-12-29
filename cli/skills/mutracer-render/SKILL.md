@@ -13,8 +13,10 @@ project calls for motion. Reuse the source when revising a shot.
 
 For an **existing Blender project** (`.blend`), follow the
 [Blender guide](references/blender.md) or run `npx @meimu/mutracer-node guide blender`.
-Export with local Blender, check `report.json` and compare the first frame with
-Cycles before rendering the [editable shot](assets/blender/scene.mjs).
+Check framing with `--bake-mode never` on large projects. Use `--bake-preview`
+for a material preview if repeated patterns are acceptable. Check `report.json`
+and compare the first frame with Cycles before rendering the
+[editable shot](assets/blender/scene.mjs).
 
 For a **GLB or glTF product**, choose a still or a camera orbit. Both include
 automatic framing, studio lights and a floor. Keep external textures and

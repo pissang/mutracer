@@ -129,7 +129,7 @@ async function generate(cwd, extra='') {
 
 async function exportScene(cwd, ...options) {
   const state = 'from bpy import context as c; print("Selection",c.mode,c.object,sorted(o.name for o in c.selected_objects))';
-  const {stdout} = await run(blender,['-b','panel.blend','--python-exit-code','1',
+  const {stdout} = await run(blender,['-b','--disable-autoexec','panel.blend','--python-exit-code','1',
     '--python-expr',state,'-P',join(assets,'export.py'),'--python-expr',state,
     '--','--out','exported','--world-size','64','--bake-res','64',...options],{cwd});
   const selection = stdout.match(/^Selection .*/gm);
@@ -176,7 +176,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
   });
 
 async function compareCycles(t, cwd, points=[[48,48]]) {
-  await run(blender,['-b','panel.blend','--python-exit-code','1','-P',join(assets,'render_cycles_ref.py'),
+  await run(blender,['-b','--disable-autoexec','panel.blend','--python-exit-code','1','-P',join(assets,'render_cycles_ref.py'),
     '--','--frame','auto','--spp','32','-o','cycles.png'],{cwd});
   const worker = await Worker.open({quiet:true});
   t.after(()=>worker.close());
@@ -715,4 +715,190 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     const {graph} = await loaders(null,url,new Map()).materialX(new URL('exported/'+mat.mtlx,url));
     assert.ok(graph.terminal.specularRoughness);
     assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,1);
+  });
+
+test('generated UVs isolate HDR slots in a shared texture and reused UVs stay independent',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.data.clear_geometry()
+p.data.from_pydata([(x,y,0) for x in range(4) for y in range(2)],[],[(0,2,3,1),(2,4,5,3),(4,6,7,5)])
+uv=p.data.uv_layers.new()
+for i,v in enumerate(uv.uv):
+    v.vector=[(0,0),(1,0),(1,1),(0,1)][i%4]
+p.data.materials.append(m.copy())
+p.data.materials.append(m.copy())
+p.data.polygons[1].material_index=2
+p.data.polygons[2].material_index=1
+for i,mat in enumerate(list(p.data.materials)[:2]):
+    graph=mat.node_tree
+    value=graph.nodes.new("ShaderNodeValue")
+    value.outputs[0].default_value=2+i*3
+    graph.links.new(value.outputs[0],graph.nodes["Principled BSDF"].inputs["Emission Strength"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const flags = ['--mtlx-mode','off','--bake-device','cpu'];
+    const {data,report} = await exportScene(cwd,...flags);
+    assert.equal(report.stats.bakedChannels,1);
+    assert.equal(report.stats.atlasSavings,1);
+    assert.equal(report.stats.bakeBytes,64**2*16);
+    const [a,b] = data.materials.map(item=>item.maps.emissiveMap);
+    assert.deepEqual(a,b);
+    const {loaders,mutracer} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {scene} = await (await import(url)).setup({mutracer,load:loaders(null,url,new Map())});
+    const mesh = scene.meshes[0];
+    assert.equal(mesh.materials[0].emissiveMap,mesh.materials[1].emissiveMap);
+    const pixels = mesh.materials[0].emissiveMap.image.data;
+    const {uv,materialIndex} = mesh.geometry;
+    for (const i of [0,1]) {
+      const vertices = Array.from(materialIndex.array.keys()).filter(v=>materialIndex.array[v]===i);
+      const center = k => Math.floor(vertices.reduce((sum,v)=>sum+uv.array[2*v+k],0)*64/vertices.length);
+      assert.ok(Math.abs(pixels[(center(1)*64+center(0))*4]-(2+i*3))<.001);
+    }
+    const kept = await exportScene(cwd,...flags,'--keep-uv');
+    assert.equal(kept.report.stats.bakedChannels,2);
+    assert.equal(kept.report.stats.atlasSavings,0);
+    assert.ok(kept.report.warnings.some(w=>w.code==='REUSED_UV'));
+    assert.notEqual(kept.data.materials[0].maps.emissiveMap.file,kept.data.materials[1].maps.emissiveMap.file);
+  });
+
+test('only distant static copies share preview bakes and the largest copy sets the tier',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+s.render.resolution_x=s.render.resolution_y=1920
+p.hide_viewport=False
+noise=t.nodes.new("ShaderNodeTexNoise")
+t.links.new(t.nodes.new("ShaderNodeNewGeometry").outputs["Position"],noise.inputs["Vector"])
+t.links.new(noise.outputs[0],n.inputs["Base Color"])
+for vertex in p.data.vertices:
+    vertex.co.y*=.5
+p.scale=(.02,)*3
+for i in range(1,6):
+    q=p.copy()
+    q.location.x=.1*i
+    if i==3:
+        q.scale=(.09,)*3
+    if i==4:
+        q.scale=(.3,)*3
+    if i==5:
+        q.scale.x*=2
+    s.collection.objects.link(q)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const regular = await exportScene(cwd);
+    assert.equal(regular.report.stats.bakedChannels,6);
+    assert.equal(regular.report.stats.prototypeHits,0);
+    const {data,report} = await exportScene(cwd,'--bake-preview','--bake-res','512');
+    assert.equal(report.stats.bakedChannels,3);
+    assert.equal(report.stats.prototypeHits,3);
+    assert.equal(data.meshes.find(m=>m.instances).instances.length,4);
+    assert.deepEqual(report.stats.bakeResolutions,{128:1,256:1,512:1});
+    assert.ok(report.warnings.some(w=>w.code==='PREVIEW_PROTOTYPE' && /4 copies.*Panel/.test(w.message)));
+    const limited = await exportScene(cwd,'--bake-preview','--bake-res','512','--bake-budget-mb','1');
+    assert.ok(limited.report.stats.bakeBytes<=1024**2);
+    assert.ok(limited.report.warnings.some(w=>w.code==='PREVIEW_RESOLUTION'));
+  });
+
+test('preview rejects an over-budget set before baking or reusing object inputs',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.scale=(.05,)*3
+t.links.new(t.nodes.new("ShaderNodeObjectInfo").outputs["Random"],n.inputs["Emission Strength"])
+for i in range(4):
+    q=p.copy()
+    q.location.x=.1*(i+1)
+    s.collection.objects.link(q)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    await assert.rejects(exportScene(cwd,'--bake-preview','--bake-res','256','--bake-budget-mb','1'),
+      /--bake-budget-mb/);
+    const report = JSON.parse(await readFile(join(cwd,'exported/report.json')));
+    assert.ok(report.stats.incomplete);
+    assert.equal(report.stats.bakedChannels,0);
+    assert.ok(report.warnings.some(w=>w.code==='PREVIEW_BUDGET_EXCEEDED'));
+  });
+
+test('worker decodes distinct opacity and tangent normals from shared bake targets',
+  {skip:!blender || !native}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.scale.x=1
+p.data.clear_geometry()
+p.data.from_pydata([(x,y,0) for x in range(4) for y in range(2)],[],
+                   [(i,i+2,i+3,i+1) for i in (0,2,4)])
+for i in (0,2):
+    mat=m.copy()
+    tree=mat.node_tree
+    shader=tree.nodes["Principled BSDF"]
+    alpha=tree.nodes.new("ShaderNodeValue")
+    alpha.outputs[0].default_value=.25+i*.25
+    tree.links.new(alpha.outputs[0],shader.inputs["Alpha"])
+    xyz=tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(tree.nodes.new("ShaderNodeNewGeometry").outputs["Position"],xyz.inputs[0])
+    bump=tree.nodes.new("ShaderNodeBump")
+    bump.invert=i==2
+    bump.inputs["Distance"].default_value=.5
+    tree.links.new(xyz.outputs[0],bump.inputs["Height"])
+    tree.links.new(bump.outputs[0],shader.inputs["Normal"])
+    p.data.materials.append(mat)
+    p.data.polygons[i].material_index=len(p.data.materials)-1
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {report} = await exportScene(cwd,'--mtlx-mode','off');
+    assert.equal(report.stats.bakedChannels,2);
+    assert.equal(report.stats.atlasSavings,2);
+    const worker = await Worker.open({quiet:true});
+    t.after(()=>worker.close());
+    const {loaders,mutracer} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const {scene} = await (await import(url)).setup({mutracer,load:loaders(worker,url,new Map())});
+    const mesh = scene.meshes[0];
+    const [a,b] = mesh.materials.slice(1);
+    assert.equal(a.alphaMap,b.alphaMap);
+    assert.equal(a.normalMap,b.normalMap);
+    const {uv,materialIndex} = mesh.geometry;
+    const centers = [1,2].map(index=>{
+      const vertices = Array.from(materialIndex.array.keys()).filter(v=>materialIndex.array[v]===index);
+      const axis = k=>Math.floor(vertices.reduce((sum,v)=>sum+uv.array[2*v+k],0)*64/vertices.length);
+      return [axis(0),axis(1)];
+    });
+    const normals = centers.map(([x,y],i)=>{
+      const alpha = a.alphaMap.image.data[((63-y)*64+x)*4+1]/255;
+      assert.ok(Math.abs(alpha-(.25+i*.5))<.01);
+      const offset = (64*y+x)*4;
+      return a.normalMap.image.data.slice(offset,offset+3);
+    });
+    t.diagnostic(JSON.stringify({centers,normals}));
+    assert.ok(normals.every(n=>n[2]>.8));
+    assert.ok(normals[0].some((v,i)=>Math.abs(v-normals[1][i])>.4));
+  });
+
+test('animation uses the largest projection across the shot without sharing preview bakes',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+s.render.resolution_x=s.render.resolution_y=1920
+p.hide_viewport=False
+p.scale=(.1,)*3
+t.links.new(t.nodes.new("ShaderNodeTexNoise").outputs[0],n.inputs["Base Color"])
+for i in range(3):
+    q=p.copy()
+    q.location.x=(i+1)*.2
+    s.collection.objects.link(q)
+for frame,distance in [(1,8),(2,1.5),(3,8)]:
+    s.camera.location.z=distance
+    s.camera.keyframe_insert("location",frame=frame)
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {report} = await exportScene(cwd,'--frames','1-3','--bake-preview',
+      '--bake-budget-mb','1','--bake-res','512');
+    assert.equal(report.stats.prototypeHits,0);
+    assert.deepEqual(report.stats.bakeResolutions,{256:12});
+    assert.equal(report.stats.bakeBytes,3*1024**2);
   });

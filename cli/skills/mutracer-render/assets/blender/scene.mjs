@@ -35,7 +35,7 @@ function textures(load, m) {
     if (!images.has(spec.file)) images.set(spec.file, decode(spec));
     return images.get(spec.file);
   }
-  return async spec => {
+  async function create(spec) {
     const texture = spec.tiles
       ? new m.UdimTexture(await Promise.all(spec.tiles.map(async tile =>
         ({udim:tile.udim, image:await image(tile)}))))
@@ -44,6 +44,12 @@ function textures(load, m) {
       if (spec[key] !== undefined) texture[key] = spec[key];
     }
     return texture;
+  }
+  const cache = new Map();
+  return spec => {
+    const key = JSON.stringify(spec);
+    if (!cache.has(key)) cache.set(key, create(spec));
+    return cache.get(key);
   };
 }
 

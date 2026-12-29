@@ -18,6 +18,7 @@ import geometry
 import surfaces
 import bake
 import mtlx
+import preview
 
 
 def options():
@@ -31,9 +32,18 @@ def options():
     parser.add_argument("--mtlx-mode", choices=["auto", "off"], default="auto")
     parser.add_argument("--force-bake-materials", default="")
     parser.add_argument("--keep-uv", action="store_true")
+    parser.add_argument("--bake-preview", action="store_true")
+    parser.add_argument("--bake-budget-mb", type=int)
+    parser.add_argument("--bake-device", choices=["project", "cpu"], default="project")
     parser.add_argument("--bake-res", type=int, default=1024)
     parser.add_argument("--max-deform-mb", type=float, default=512)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1:])
+    if args.bake_preview and args.bake_mode == "never":
+        parser.error("--bake-preview requires baking to be enabled")
+    if args.bake_budget_mb is not None and (not args.bake_preview or args.bake_budget_mb < 1):
+        parser.error("--bake-budget-mb requires --bake-preview and a positive size")
+    if args.bake_budget_mb is None:
+        args.bake_budget_mb = 512
     args.force_bake_materials = {name.strip() for name in args.force_bake_materials.split(",") if name.strip()}
     if (not 8 <= args.world_size <= 16384 or not 16 <= args.bake_res <= 16384
             or not math.isfinite(args.max_deform_mb) or args.max_deform_mb < 0):
@@ -243,7 +253,10 @@ class Capture(bpy.types.RenderEngine):
         try:
             if depsgraph.mode != "RENDER":
                 raise RuntimeError("Expected a render dependency graph")
-            job.capture(depsgraph)
+            if job.measuring:
+                job.preview.observe(depsgraph)
+            else:
+                job.capture(depsgraph)
             self.end_result(self.begin_result(0, 0, 1, 1))
         except Exception as error:
             job.error = error
@@ -269,6 +282,11 @@ class Export:
         self.sampled_volumes = False
         self.reused = 0
         self.baked = 0
+        self.prototype_hits = 0
+        self.resolutions = {}
+        self.preview = preview.Preview(args) if args.bake_preview else None
+        self.measuring = False
+        self.atlas_savings = self.bake_bytes = 0
         self.deformations = geometry.Deformations(self)
 
     def warn(self, code, target, message, hint="Compare with a Cycles reference."):
@@ -296,6 +314,8 @@ class Export:
         meshes, lights, volumes = [], [], []
         self.frame = dict(camera=camera(scene, self), meshes=meshes, lights=lights, volumes=volumes)
         cache, shared = {}, {}
+        if self.preview:
+            self.preview.begin_frame(graph)
         for instance in graph.object_instances:
             obj = instance.object
             if not instance.show_self or obj.hide_render:
@@ -321,23 +341,28 @@ class Export:
                     continue
                 key = obj.as_pointer()
                 if key not in cache:
-                    # Only directly exported, identical data slots are independent of
-                    # placement. Never share a pending world-space bake or animation.
-                    reusable = (not self.args.frames and obj.type == "MESH" and not obj.modifiers
-                                and not obj.data.shape_keys and all(s.link == "DATA" for s in obj.material_slots))
-                    data = (obj.data.as_pointer(), obj.is_shadow_catcher)
-                    if reusable and data in shared:
-                        cache[key] = shared[data]
-                        self.reused += 1
-                    else:
-                        target = cache[key] = self.mesh(obj, graph)
-                        if reusable and target and "materials" in target:
-                            shared[data] = target
+                    cache[key] = self.mesh_target(obj, graph, shared)
                 if cache[key]:
                     meshes.append(dict(target=cache[key], key=identity, name=obj.name_full, visible=True,
                                        transform=geometry.transform(matrix, self.scale)))
 
-    def mesh(self, obj, graph):
+    def mesh_target(self, obj, graph, shared):
+        reusable = not self.args.frames and preview.static_mesh(obj)
+        data = obj.data.as_pointer(), obj.is_shadow_catcher
+        if reusable and data in shared:
+            self.reused += 1
+            return shared[data]
+        plan = self.preview
+        prototype = plan.prototypes.get(obj.name_full) if plan else None
+        if prototype and prototype in plan.targets:
+            self.prototype_hits += 1
+            return plan.targets[prototype]
+        target = self.mesh(obj, graph, prototype)
+        if reusable and target and "materials" in target:
+            shared[data] = target
+        return target
+
+    def mesh(self, obj, graph, prototype):
         mesh = obj.to_mesh(preserve_all_data_layers=True, depsgraph=graph)
         try:
             if not mesh or not mesh.polygons:
@@ -347,6 +372,15 @@ class Export:
             items = [bake.plan(mat, mesh, obj.is_shadow_catcher, self) for mat in mats]
             target = {"key": obj.name_full}
             if any(item["tier"] == 3 for item in items):
+                if self.preview:
+                    self.preview.budget.reserve(obj.name_full, bake.slot_bytes(items))
+                    if prototype:
+                        self.preview.targets[prototype] = target
+                        names = ", ".join(i["name"] for i in items if "bakes" in i)
+                        self.warn("PREVIEW_PROTOTYPE", obj.name,
+                                  f"{prototype[1]} copies share baked shading for {names}. "
+                                  "World-space patterns and normals may repeat.",
+                                  "Omit --bake-preview for independent bakes.")
                 copy = bpy.data.meshes.new_from_object(obj, preserve_all_data_layers=True, depsgraph=graph)
                 # Clearing mesh.materials resets every polygon's material_index to zero.
                 for index, mat in enumerate(mats):
@@ -367,7 +401,7 @@ class Export:
         target.update(self.deformations.store(key, attributes))
         target["materials"] = [self.register(self.materials, item) for item in items]
 
-    def sample(self, number):
+    def evaluate(self, number):
         scene = self.scene
         scene.frame_set(number)
         scene.render.engine = Capture.bl_idname
@@ -375,16 +409,28 @@ class Export:
         bpy.ops.render.render(scene=scene.name, layer=bpy.context.view_layer.name)
         if self.error:
             raise self.error
-        if self.frame is None:
+        if not self.measuring and self.frame is None:
             raise RuntimeError(f"No render graph for frame {number}")
         scene.render.engine = "CYCLES"
+
+    def sample(self, number):
+        self.evaluate(number)
+        scene = self.scene
         if not self.sampled_volumes:
             for task in self.volume_samples:
                 bake.sample_volume(self, *task)
             self.sampled_volumes = True
         self.volume_samples.clear()
-        for task in self.pending:
-            bake.finish(self, task)
+        if self.preview:
+            self.pending.sort(key=lambda task: -self.preview.spans[task[-1]["key"]])
+        device, samples = scene.cycles.device, scene.cycles.samples
+        try:
+            if self.args.bake_device == "cpu":
+                scene.cycles.device = "CPU"
+            for task in self.pending:
+                bake.finish(self, task)
+        finally:
+            scene.cycles.device, scene.cycles.samples = device, samples
         self.pending.clear()
         for mesh in self.frame["meshes"]:
             mesh.update(mesh.pop("target"))
@@ -440,7 +486,17 @@ class Export:
         r.use_sequencer = r.use_compositing = False
         r.use_border = False
         try:
+            if self.preview and self.args.frames:
+                # Observe the entire camera move before locking each bake size.
+                self.measuring = True
+                for f in range(first, last+1):
+                    self.evaluate(f)
+                self.measuring = False
             frames = [self.sample(f) for f in range(first, last+1)]
+        except preview.BudgetExceeded as error:
+            self.warn("PREVIEW_BUDGET_EXCEEDED", scene.name, str(error), "Export stopped. Do not render stale files.")
+            self.report(dict(incomplete=True, bakedChannels=self.baked, bakeBytes=self.bake_bytes))
+            raise
         finally:
             r.engine = "CYCLES"
             bpy.utils.unregister_class(Capture)
@@ -455,6 +511,8 @@ class Export:
                       "Check render visibility and the active view layer.")
         stats = dict(meshCount=len(meshes), instanceCount=len(frames[0]["meshes"]),
                      sharedMeshHits=self.reused, bakedChannels=self.baked,
+                     prototypeHits=self.prototype_hits, atlasSavings=self.atlas_savings,
+                     bakeBytes=self.bake_bytes, bakeResolutions=self.resolutions,
                      deformBytes=self.deformations.used, lightCount=len(data["lights"]),
                      triangles=sum(self.geometries[m["geometry"]]["indexCount"]//3 for m in frames[0]["meshes"]),
                      tier1Count=sum(m["tier"] == 1 for m in self.materials),
@@ -463,8 +521,11 @@ class Export:
         manifest = json.dumps(data, indent=2, allow_nan=False).encode()
         (self.root / "blender-scene.json").write_bytes(manifest)
         stats.update(bytes=len(manifest)+sum(self.assets.values()), seconds=time.monotonic()-start)
-        (self.root / "report.json").write_text(json.dumps(dict(stats=stats, warnings=self.warnings), indent=2))
+        self.report(stats)
         print("MuTracer", stats)
+
+    def report(self, stats):
+        (self.root / "report.json").write_text(json.dumps(dict(stats=stats, warnings=self.warnings), indent=2))
 
 
 job = Export(options())
