@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 curl -fsSL https://codeload.github.com/wrong-nebula/sculta/tar.gz/refs/tags/v0.6.0 -o "$work/source.tar.gz"
 echo "77f10ae81955782c2370e7de2007881a4d4cb2b45cc4396a05c9fd40d9a56342  $work/source.tar.gz" | shasum -a 256 -c -
 tar -xzf "$work/source.tar.gz" --strip-components=1 -C "$work"
-cmp "$work/LICENSE" ../../LICENSES/Sculta-MIT.txt
+cmp "$work/LICENSE" ../LICENSES/Sculta-MIT.txt
 # Access the private GLB packer in its own module without exposing upstream internals.
 cat vertices.rs >> "$work/crates/sculta-core/src/export.rs"
 cp kernel.rs "$work/crates/sculta-wasm/src/lib.rs"

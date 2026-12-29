@@ -1,6 +1,7 @@
 // Structural guards for the code structure rules in AGENTS.md. They read file
 // structure (call sites, sizes, counts), not behavior, and every list below may
 // only shrink.
+import {execFileSync} from 'node:child_process';
 import {readdirSync, readFileSync} from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -214,6 +215,24 @@ describe('code structure rules (AGENTS.md)', () => {
       expect(read(file)).not.toMatch(/encoder\.encode\(/);
     }
   });
+
+  it('ships only the license files linked from the Web SDK notices', () => {
+    // npm can implicitly include files such as a nested README even with an explicit files list.
+    const output = execFileSync('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], {
+      cwd: root, encoding: 'utf8', shell: process.platform === 'win32', stdio: ['ignore', 'pipe', 'pipe']
+    });
+    const [{files}] = JSON.parse(output) as {files: {path: string}[]}[];
+    const paths = files.map(file => file.path);
+    const links = read('THIRD_PARTY_NOTICES.md').matchAll(/\]\((?:\.\/)?(LICENSES\/[^)]+)\)/g);
+    const licenses = new Set(Array.from(links, match => match[1]));
+    expect(paths.filter(file => file.startsWith('LICENSES/')).sort()).toEqual([...licenses].sort());
+    for (const file of licenses) expect(read(file).trim()).not.toBe('');
+    // The SDK already ships these texts alongside the weights and WASM.
+    expect(paths).toEqual(expect.arrayContaining(['LICENSE', 'oidn/weights/LICENSE.txt', 'THIRD_PARTY_NOTICES.md']));
+    if (paths.includes('lib/tinybvh/tinybvh.wasm')) expect(paths).toContain('lib/tinybvh/LICENSE');
+    expect(read('oidn/weights/LICENSE.txt')).toBe(read('LICENSES/Apache-2.0.txt'));
+    expect(read('src/tinybvh/LICENSE')).toBe(read('LICENSES/TinyBVH-MIT.txt'));
+  }, 20_000);
 
   it('keeps GPL code and the legacy sketch service out of MuTracer', () => {
     const sources = ['.ts', '.tsx', '.js', '.mjs', '.rs', '.json', '.html', '.toml', '.c', '.h', '.py']

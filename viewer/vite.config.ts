@@ -13,7 +13,7 @@ function scultaNotices(): Plugin {
     name: 'mutracer-sculta-notices',
     generateBundle() {
       const source = ['Sculta-MIT.txt', 'Sculta-dependencies.md']
-        .map(name => readFileSync(path.join(repoRoot, 'LICENSES', name), 'utf8')).join('\n');
+        .map(name => readFileSync(path.join(__dirname, 'LICENSES', name), 'utf8')).join('\n');
       this.emitFile({ type: 'asset', fileName: 'licenses/Sculta.txt', source });
     }
   };

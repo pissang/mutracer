@@ -41,6 +41,20 @@ it('keeps UMD exports without external runtime imports', () => {
   expect(Object.keys(main.modules).some(id => /oidn-webgpu/.test(id))).toBe(true);
 });
 
+it('accounts for the licenses of dependencies included in the UMD bundle', () => {
+  const license = (file: string) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
+  const {files} = JSON.parse(readFileSync('package.json', 'utf8')) as {files: string[]};
+  const notices = new Set(files.filter(file => file.startsWith('LICENSES/')).map(license));
+  const bundled = new Set<string>();
+  for (const [id, module] of Object.entries(main.modules)) {
+    const match = id.replaceAll('\\', '/').match(/^(.+\/node_modules\/(?:@[^/]+\/)?[^/]+)\//);
+    if (match && module.renderedLength) bundled.add(match[1]);
+  }
+  expect(bundled.size).toBeGreaterThan(0);
+  for (const directory of bundled)
+    expect(notices, `Check the bundled license for ${directory}`).toContain(license(`${directory}/LICENSE`));
+});
+
 it('embeds the exact WASM bytes in both the library and worker', () => {
   expect(main.code).toContain(wasmUrl);
   expect(String(worker.source)).toContain(wasmUrl);

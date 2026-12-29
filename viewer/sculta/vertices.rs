@@ -1,4 +1,4 @@
-// Compiled inside Sculta 0.6.0's export module (MIT, see LICENSES/Sculta-MIT.txt).
+// Compiled inside Sculta 0.6.0's export module (MIT, see viewer/LICENSES/Sculta-MIT.txt).
 // Reuse its Y-up packing and material slots without serializing a glTF container.
 pub fn sketch_vertices(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>, String> {
     let primitives = pack_glb_primitives(mesh, true, unit.meters_per_unit());

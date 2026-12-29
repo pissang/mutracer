@@ -1,5 +1,8 @@
 # Viewer dependencies
 
+See the [additional notices](../LICENSES/Additional-notices.md) for Mediabunny,
+GitHub Octicons and the PBRT importer.
+
 ## NVIDIA USD BRep
 
 The optional CAD sketch runtime uses SMLib and SM_API from
@@ -9,6 +12,8 @@ The [Apache License 2.0](./usd-brep/LICENSE.txt) applies to these components.
 
 ## Sculta
 
-The web viewer builds sketch geometry with [Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/v0.6.0).
+The web viewer includes [Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/b7079ac750f59270f8466f65af9dbf2e28db71de)
+with a MuTracer vertex exporter.
 Copyright (c) 2026 wrong-nebula and Sculta contributors.
-See the [MIT license](../LICENSES/Sculta-MIT.txt) and [Rust dependency notices](../LICENSES/Sculta-dependencies.md).
+The web viewer includes the MIT license and Rust dependency notices in
+`licenses/Sculta.txt`.
