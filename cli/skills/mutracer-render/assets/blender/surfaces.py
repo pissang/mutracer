@@ -1,0 +1,289 @@
+"""Blender surface inputs and native OpenPBR texture slots."""
+from pathlib import Path
+from urllib.parse import quote
+import math
+import os
+
+import bpy
+import numpy as np
+
+import geometry
+
+FIELDS = {
+    "Base Color": ("baseColor", "map"),
+    "Roughness": ("specularRoughness", "roughnessMap"),
+    "Metallic": ("baseMetalness", "metalnessMap"),
+    "Diffuse Roughness": ("baseDiffuseRoughness", None),
+    "IOR": ("specularIor", None),
+    "Specular IOR Level": ("specularWeight", None),
+    "Specular Tint": ("specularColor", "specularColorMap"),
+    "Anisotropic": ("specularAnisotropy", None),
+    "Anisotropic Rotation": ("specularAnisotropyRotation", None),
+    "Coat Weight": ("coatWeight", "coatWeightMap"),
+    "Coat Roughness": ("coatRoughness", "coatRoughnessMap"),
+    "Coat IOR": ("coatIor", None),
+    "Coat Tint": ("coatColor", None),
+    "Transmission Weight": ("transmissionWeight", "transmissionMap"),
+    "Subsurface Weight": ("subsurfaceWeight", None),
+    "Subsurface Scale": ("subsurfaceRadius", None),
+    "Subsurface Radius": ("subsurfaceRadiusScale", None),
+    "Subsurface Anisotropy": ("subsurfaceAnisotropy", None),
+    "Sheen Weight": ("fuzzWeight", None),
+    "Sheen Roughness": ("fuzzRoughness", None),
+    "Sheen Tint": ("fuzzColor", "fuzzColorMap"),
+    "Emission Color": ("emissionColor", "emissiveMap"),
+    "Emission Strength": ("emissionLuminance", None),
+    "Alpha": ("geometryOpacity", "alphaMap"),
+    "Normal": (None, "normalMap"),
+    "Coat Normal": (None, "coatNormalMap"),
+    "Thin Wall": ("thinWalled", None),
+    "Thin Film IOR": ("thinFilmIor", None),
+    "Thin Film Thickness": ("thinFilmThickness", None),
+}
+
+
+def source(socket):
+    return socket.links[0].from_node if socket and socket.is_linked else None
+
+
+def output(mat):
+    if mat and mat.use_nodes and mat.node_tree:
+        return mat.node_tree.get_output_node("CYCLES")
+
+
+def pixels(image, export):
+    w, h = image.size
+    data = np.empty(w * h * 4, np.float32)
+    image.pixels.foreach_get(data)
+    return dict(file=export.asset("tex", data.tobytes(), ".f32rgba"), width=w, height=h,
+                colorSpace="linear")
+
+
+def image_map(node, export):
+    img = node.image
+    if not img:
+        export.warn("MISSING_IMAGE_FILE", node.name, "No image assigned.")
+        return
+    path = Path(bpy.path.abspath(img.filepath, library=img.library))
+    settings = dict(colorSpace="srgb" if img.colorspace_settings.name == "sRGB" else "linear", flipY=True)
+
+    def relative(p):
+        try:
+            return quote(Path(os.path.relpath(p, export.root)).as_posix())
+        except ValueError:
+            return p.as_uri()
+
+    if img.source == "TILED":
+        if img.packed_file or "<UDIM>" not in str(path) or path.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+            export.warn("UDIM_BAKE", img.name, "Using Cycles for packed or non-PNG/JPEG UDIM tiles.")
+            return
+        tiles = []
+        for tile in img.tiles:
+            p = Path(str(path).replace("<UDIM>", str(tile.number)))
+            if p.is_file() and 1001 <= tile.number <= 1100:
+                tiles.append(dict(udim=tile.number, file=relative(p)))
+            else:
+                export.warn("MISSING_IMAGE_FILE", img.name, f"Missing or unsupported tile {tile.number}.")
+        if tiles:
+            return dict(tiles=tiles, **settings)
+    elif img.source in ("MOVIE", "SEQUENCE"):
+        export.warn("IMAGE_SEQUENCE", img.name, "Image sequence sampled by Cycles at each exported frame.")
+        return
+    elif not img.packed_file and not img.is_dirty and path.is_file() and path.suffix.lower() in (
+            ".jpg", ".jpeg", ".png") and img.colorspace_settings.name in ("sRGB", "Non-Color"):
+        return dict(file=relative(path), **settings)
+    elif img.size[0]:
+        return pixels(img, export)
+    export.warn("MISSING_IMAGE_FILE", img.name, f"Cannot load {path}.", "Relink the original image.")
+
+
+def direct(socket, export, params, slot):
+    node = source(socket)
+    if not node or not slot:
+        return
+    if node.type == "NORMAL_MAP" and slot in ("normalMap", "coatNormalMap"):
+        if node.space != "TANGENT" or node.inputs["Strength"].is_linked or node.uv_map:
+            return
+        params[slot.replace("Map", "Scale")] = [node.inputs["Strength"].default_value] * 2
+        socket = node.inputs["Color"]
+        node = source(socket)
+    if not node or node.type != "TEX_IMAGE" or node.projection != "FLAT" or node.extension == "CLIP":
+        return
+    if socket.links[0].from_socket.name != "Color":
+        return
+    if node.interpolation != "Linear":
+        return
+    vector = node.inputs["Vector"]
+    coords = source(vector)
+    options = {}
+    if coords and coords.type == "MAPPING" and coords.vector_type == "POINT":
+        if any(i.is_linked for i in list(coords.inputs)[1:]) or any(coords.inputs["Rotation"].default_value):
+            return
+        options.update(uvScale=list(coords.inputs["Scale"].default_value[:2]),
+                       uvOffset=list(coords.inputs["Location"].default_value[:2]))
+        vector = coords.inputs["Vector"]
+        coords = source(vector)
+        if not coords:
+            return
+    if coords and (coords.type != "TEX_COORD" or vector.links[0].from_socket.name != "UV"):
+        return
+    if node.image and slot not in ("map", "emissiveMap", "specularColorMap", "fuzzColorMap") and (
+            node.image.colorspace_settings.name == "sRGB" or slot in ("alphaMap", "fuzzRoughnessMap")):
+        return
+    image = image_map(node, export)
+    if image:
+        wrap = {"EXTEND": "clamp-to-edge", "MIRROR": "mirrored-repeat"}.get(node.extension, "repeat")
+        if slot in ("metalnessMap", "roughnessMap", "transmissionMap", "coatWeightMap", "coatRoughnessMap"):
+            export.warn("SCALAR_IMAGE_CHANNEL", node.name, "Scalar maps assume grayscale RGB.",
+                        "Force baking for non-grayscale input.")
+        return dict(image, wrapS=wrap, wrapT=wrap, **options)
+
+
+def material(mat, shadow, export):
+    name = mat.name_full if mat else "Default"
+    p = dict(doubleSided=True, shadowCatcher=shadow)
+    maps = {}
+    result = dict(name=name, tier=1, openPbr=p, maps=maps)
+    out = output(mat)
+    if not out:
+        if mat:
+            p.update(baseColor=list(mat.diffuse_color[:3]), specularRoughness=mat.roughness,
+                     baseMetalness=mat.metallic)
+        return result
+    extensions(out, result, export)
+    node = source(out.inputs["Surface"])
+    if not node or node.type not in ("BSDF_PRINCIPLED", "EMISSION"):
+        result["tier"] = 3
+        return result
+    if node.type == "EMISSION":
+        p.update(baseWeight=0, specularWeight=0)
+    factors = {"specularWeight": 2, "specularAnisotropyRotation": math.tau,
+               "subsurfaceRadius": export.scale, "thinFilmThickness": .001}
+    for socket in node.inputs:
+        key = {"Color": "Emission Color", "Strength": "Emission Strength"}.get(socket.name, socket.name)
+        field, slot = FIELDS.get(key, (None, None))
+        if field:
+            value = socket.default_value
+            p[field] = list(value[:3]) if hasattr(value, "__len__") else value * factors.get(field, 1)
+        if socket.is_linked:
+            upstream = source(socket)
+            if (key == "Base Color" and upstream.type == "VERTEX_COLOR"
+                    and socket.links[0].from_socket.name == "Color"):
+                result["vertexColor"] = upstream.layer_name
+                p[field] = [1, 1, 1]
+                continue
+            if key == "Normal" and upstream.type == "BEVEL" and not any(i.is_linked for i in upstream.inputs):
+                p["bevelSize"] = upstream.inputs["Radius"].default_value * export.scale
+                export.warn("BEVEL_APPROXIMATION", name, "Native edge rounding replaces Cycles bevel shading.")
+                continue
+            image = direct(socket, export, p, slot)
+            if image:
+                maps[slot] = image
+                if field:
+                    p[field] = [1, 1, 1] if isinstance(p[field], list) else 1
+            else:
+                result["tier"] = 3
+    if "thinWalled" in p:
+        p["thinWalled"] = bool(p["thinWalled"])
+    if p.get("thinFilmThickness"):
+        p["thinFilmWeight"] = 1
+    if p.get("subsurfaceWeight"):
+        p["subsurfaceColor"] = p["baseColor"]
+    return result
+
+
+def medium(node, export):
+    if node.type not in ("PRINCIPLED_VOLUME", "VOLUME_SCATTER", "VOLUME_ABSORPTION"):
+        export.warn("UNSUPPORTED_VOLUME", node.name, "Unsupported volume closure omitted.")
+        return
+    if any(socket.is_linked for socket in node.inputs):
+        export.warn("VOLUME_APPROXIMATION", node.name, "Using uniform density and color.")
+    color = list(node.inputs["Color"].default_value[:3])
+    density = max(0, node.inputs["Density"].default_value / export.scale)
+    anisotropy = node.inputs.get("Anisotropy")
+    return dict(color=[min(1, max(0, x)) for x in color], density=density,
+                anisotropy=max(-.999, min(.999, anisotropy.default_value)) if anisotropy else 0)
+
+
+def volume_only(obj, matrix, export, volumes):
+    if len(obj.material_slots) != 1:
+        return False
+    out = output(obj.material_slots[0].material)
+    if not out or source(out.inputs["Surface"]):
+        return False
+    node = source(out.inputs["Volume"])
+    if not node:
+        return False
+    if len(volumes) >= 8:
+        export.warn("VOLUME_LIMIT", obj.name, "More than eight volumes. Skipped this volume.")
+        return True
+    values = medium(node, export)
+    if not values:
+        return True
+    bounds = geometry.rotate(np.array(obj.bound_box)) * export.scale
+    lo, hi = bounds.min(axis=0), bounds.max(axis=0)
+    if np.any(lo >= hi) or matrix.determinant() == 0:
+        export.warn("EMPTY_VOLUME", obj.name, "Skipped volume with degenerate bounds.")
+        return True
+    shape = "box"
+    if obj.type == "MESH" and len(obj.data.vertices) > 8:
+        points = geometry.rotate(geometry.read(obj.data.vertices, "co", 3)) * export.scale
+        radii = np.linalg.norm((2*points-lo-hi)/(hi-lo), axis=1)
+        if np.allclose(radii, 1, atol=.03):
+            shape = "ellipsoid"
+    if node.type == "VOLUME_ABSORPTION":
+        values["color"] = [0, 0, 0]
+    export.warn("VOLUME_APPROXIMATION", obj.name, f"Using a uniform {shape} without volume emission.")
+    volumes.append(dict(values, shape=shape, bounds=dict(min=lo.tolist(), max=hi.tolist()),
+                        transform=geometry.transform(matrix, export.scale)))
+    return True
+
+
+def extensions(out, result, export):
+    p = result["openPbr"]
+    volume = source(out.inputs["Volume"])
+    if volume:
+        values = medium(volume, export)
+        if values and values["density"]:
+            p["transmissionDepth"] = 1 / values["density"]
+            p["transmissionColor"] = [math.exp(c-1) for c in values["color"]]
+            if volume.type != "VOLUME_ABSORPTION":
+                p["transmissionScatter"] = values["color"]
+                p["transmissionScatterAnisotropy"] = values["anisotropy"]
+            export.warn("VOLUME_APPROXIMATION", result["name"], "Surface volume uses a uniform transmission medium.")
+    disp = source(out.inputs["Displacement"])
+    if disp:
+        if disp.type == "DISPLACEMENT":
+            gain = disp.inputs["Scale"].default_value * export.scale
+            p.update(displacementScale=gain, displacementBias=-gain * disp.inputs["Midlevel"].default_value)
+            spec = direct(disp.inputs["Height"], export, p, "displacementMap")
+            if spec:
+                result["maps"]["displacementMap"] = spec
+            else:
+                result["tier"] = 3
+            export.warn("DISPLACEMENT_APPROXIMATION", result["name"],
+                        "Scalar object-space displacement uses existing vertices and constant scale and midlevel.")
+        else:
+            export.warn("UNSUPPORTED_DISPLACEMENT", result["name"], "Only scalar Displacement is supported.")
+
+
+def profile(data, result, export):
+    if not getattr(data, "use_nodes", True) or not data.node_tree:
+        return
+    tree = data.node_tree
+    if all(n.type in ("OUTPUT_LIGHT", "EMISSION") for n in tree.nodes):
+        emit = next((n for n in tree.nodes if n.type == "EMISSION"), None)
+        if emit:
+            result["color"] = [c*k for c, k in zip(result["color"], emit.inputs["Color"].default_value)]
+            result["intensity"] *= emit.inputs["Strength"].default_value
+            return
+    ies = next((n for n in tree.nodes if n.type == "TEX_IES" and n.outputs[0].is_linked), None)
+    if ies and result["type"] == "spot":
+        try:
+            content = (ies.ies.as_string().encode() if ies.ies else
+                       Path(bpy.path.abspath(ies.filepath, library=data.library)).read_bytes())
+            result["iesFile"] = export.asset("ies", content, ".ies")
+        except OSError as error:
+            export.warn("MISSING_IES_FILE", data.name, str(error), "Relink the IES profile.")
+    export.warn("LIGHT_NODES_APPROXIMATION", data.name,
+                "Using lamp power and color. Only spot lights retain an IES profile.")

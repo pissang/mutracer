@@ -8,7 +8,7 @@ import {NativeError} from './worker.mjs';
 const pkg = createRequire(import.meta.url)('../package.json');
 const root = new URL('../',import.meta.url);
 const skill = 'skills/mutracer-render/';
-const references = ['simulation','materials','lighting','motion'];
+const references = ['simulation','materials','lighting','motion','blender'];
 export const demo = fileURLToPath(new URL('examples/crema.mjs',root));
 
 export const help = `Usage: mutracer-node COMMAND [options]

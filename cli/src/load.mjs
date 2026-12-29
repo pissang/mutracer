@@ -160,6 +160,7 @@ export function loaders(worker, moduleUrl, dependencies) {
   }
 
   return {
+    bytes: path => read(path, moduleUrl, dependencies),
     pixels,
     materialX,
     texture: async path => image(await read(path, moduleUrl, dependencies), false),

@@ -1,0 +1,164 @@
+"""Pack Blender corner attributes in MuTracer's right-handed Y-up basis."""
+from hashlib import sha256
+
+import numpy as np
+from mathutils import Matrix
+
+BASIS = Matrix(((1, 0, 0, 0), (0, 0, 1, 0), (0, -1, 0, 0), (0, 0, 0, 1)))
+
+
+def transform(matrix, scale, rigid=False):
+    m = matrix.to_quaternion().to_matrix().to_4x4() if rigid else matrix @ BASIS.transposed()
+    m.translation = matrix.translation * scale
+    return [v for col in (BASIS @ m).col for v in col]
+
+
+def read(items, name, size, dtype=np.float32):
+    values = np.empty(len(items) * size, dtype)
+    items.foreach_get(name, values)
+    return values.reshape(-1, size)
+
+
+def rotate(values):
+    out = values[:, [0, 2, 1]]
+    out[:, 2] *= -1
+    return out
+
+
+def attributes(mesh, scale, items, warn, bake_uv=None):
+    slots = len(items)
+    mesh.calc_loop_triangles()
+    triangles = mesh.loop_triangles
+    loops = read(triangles, "loops", 3, np.int32)
+    vertex = read(mesh.loops, "vertex_index", 1, np.int32).ravel()
+    uv = sorted(mesh.uv_layers, key=lambda u: (u.name != bake_uv, not u.active_render))
+    tangents = bool(uv)
+    if uv:
+        try:
+            mesh.calc_tangents(uvmap=uv[0].name)
+        except RuntimeError as error:
+            tangents = False
+            warn("MISSING_TANGENTS", mesh.name, str(error))
+    if hasattr(mesh, "corner_normals"):
+        normals = read(mesh.corner_normals, "vector", 3)
+    else:
+        mesh.calc_normals_split()
+        normals = read(mesh.loops, "normal", 3)
+    data = {"normal": rotate(normals)}
+    for name, layer in zip(("uv", "uv1"), uv):
+        data[name] = read(layer.uv, "vector", 2)
+    if tangents:
+        data["tangent"] = np.column_stack((rotate(read(mesh.loops, "tangent", 3)),
+                                           read(mesh.loops, "bitangent_sign", 1)))
+    if slots > 1:
+        material = np.zeros((len(vertex), 1), np.int32)
+        material[loops.ravel()] = np.repeat(read(triangles, "material_index", 1, np.int32), 3, axis=0)
+        data["materialIndex"] = material.clip(0, slots - 1)
+    for index, item in enumerate(items):
+        if "vertexColor" not in item:
+            continue
+        name = item["vertexColor"]
+        layer = mesh.color_attributes.get(name) if name else mesh.color_attributes.active_color
+        if not layer:
+            continue
+        colors = read(layer.data, "color", 4)[:, :3]
+        if layer.domain == "POINT":
+            colors = colors[vertex]
+        if "color" not in data:
+            data["color"] = np.ones((len(vertex), 3), np.float32)
+        mask = data["materialIndex"].ravel() == index if slots > 1 else slice(None)
+        data["color"][mask] = colors[mask]
+    # Use first-corner order so moving vertices don't change the index order.
+    keys = np.column_stack([vertex, *(v.view(np.int32) for v in data.values())])
+    _, first, inverse = np.unique(keys, axis=0, return_index=True, return_inverse=True)
+    order = first.argsort()
+    selected = first[order]
+    positions = read(mesh.vertices, "co", 3)[vertex[selected]]
+    return dict(position=rotate(positions) * scale,
+                **{name: values[selected] for name, values in data.items()},
+                indices=order.argsort()[inverse.ravel()[loops]].astype(np.uint32).reshape(-1, 1))
+
+
+def pack(data, asset):
+    blob = bytearray()
+    attrs = {}
+    for name, values in data.items():
+        attrs[name] = dict(offset=len(blob), size=values.shape[1], length=values.size)
+        blob.extend(values.tobytes())
+    return dict(file=asset("geo", blob, ".bin"), vertexCount=len(data["position"]),
+                indexCount=len(data["indices"]), attributes=attrs)
+
+
+class Deformations:
+    def __init__(self, export):
+        self.export = export
+        self.base = {}
+        self.used = 0
+        self.files = {}
+
+    def store(self, key, data):
+        export = self.export
+        static = sha256()
+        for name, values in data.items():
+            if name not in ("position", "normal", "tangent"):
+                static.update(name.encode())
+                static.update(values.tobytes())
+        topology = (static.digest(), len(data["position"]))
+        positions = data["position"].tobytes()
+        digest = sha256(positions).digest()
+        if key not in self.base:
+            index = export.register(export.geometries, pack(data, export.asset))
+            self.base[key] = topology, digest, index
+            return dict(geometry=index)
+        previous, initial, index = self.base[key]
+        if previous != topology:
+            export.warn("CHANGING_TOPOLOGY", key, "Topology or attributes changed. Using full mesh files.")
+            return dict(geometry=export.register(export.geometries, pack(data, export.asset)))
+        if digest == initial:
+            return dict(geometry=index)
+        if digest in self.files:
+            return dict(geometry=index, deform=self.files[digest])
+        if self.used + len(positions) > export.args.max_deform_mb * 1024**2:
+            export.warn("LARGE_DEFORM_CACHE", key, "Budget exceeded. Using initial positions for excess samples.",
+                        "Shorten --frames or increase --max-deform-mb and re-export.")
+            return dict(geometry=index)
+        self.used += len(positions)
+        self.files[digest] = export.asset("anim", positions, ".pos.bin")
+        return dict(geometry=index, deform=self.files[digest])
+
+
+def tracked(values):
+    base = next(v for v in values if v is not None)
+    poses = [v if v is not None else dict(base, visible=False) for v in values]
+    keys = set().union(*(v.keys() for v in poses))
+    tracks = {}
+    for key in sorted(keys):
+        samples = [v.get(key) for v in poses]
+        if any(v != samples[0] for v in samples[1:]):
+            tracks[key] = samples
+    return dict(poses[0], **({"tracks": tracks} if tracks else {}))
+
+
+def combine(frames):
+    result = dict(camera=tracked([f["camera"] for f in frames]), meshes=[], lights=[],
+                  volumes=frames[0]["volumes"])
+    batches = {}
+    for group in ("meshes", "lights"):
+        samples = {}
+        for i, frame in enumerate(frames):
+            for item in frame[group]:
+                key = item.pop("key")
+                samples.setdefault(key, [None] * len(frames))[i] = item
+        for poses in samples.values():
+            item = tracked(poses)
+            if group == "meshes" and "tracks" not in item:
+                key = item["geometry"], tuple(item["materials"])
+                if key in batches:
+                    first = batches[key]
+                    if "instances" not in first:
+                        first["instances"] = [first.pop("transform")]
+                    first["instances"].append(item["transform"])
+                    continue
+                batches[key] = item
+            result[group].append(item)
+    return result
