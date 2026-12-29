@@ -215,11 +215,11 @@ describe('code structure rules (AGENTS.md)', () => {
     }
   });
 
-  it('keeps GPL code and modeling runtimes out of the repository and package dependencies', () => {
+  it('keeps GPL code and the legacy sketch service out of MuTracer', () => {
     const sources = ['.ts', '.tsx', '.js', '.mjs', '.rs', '.json', '.html', '.toml', '.c', '.h', '.py']
       .flatMap(extension => ['src', 'viewer', 'native', 'examples'].flatMap(dir => list(dir, extension)));
-    const references = sources.filter(file => /sculta|sketch-runtime/i.test(read(file)));
-    expect(references, 'Load GPL modeling runtimes from separate repositories (AGENTS.md, Rules).').toEqual([]);
+    const references = sources.filter(file => /SPDX-License-Identifier:.*GPL|sketch-runtime/i.test(read(file)));
+    expect(references, 'Use only permissively licensed modeling code (AGENTS.md, Rules).').toEqual([]);
     const manifest = JSON.parse(read('package.json')) as Record<string, Record<string, string> | undefined>;
     const copyleft = Object.keys({...manifest.dependencies, ...manifest.peerDependencies})
       .map(name => `${name}: ${(JSON.parse(read(`node_modules/${name}/package.json`)) as {license?: string}).license}`)

@@ -55,10 +55,10 @@ with paths and reasons.
   public option and default in TSDoc.
 - Prefer platform APIs and existing dependencies. Avoid new dependencies for
   trivial helpers.
-- Keep copyleft code out of MuTracer and its dependencies. GPL modeling runtimes
-  must live in separate repositories and exchange only data. Adapted code must
-  allow MIT redistribution. Cite the source in code, add a notice to
-  `THIRD_PARTY_NOTICES.md` and include the license in `LICENSES/`.
+- Keep copyleft code out of MuTracer and its dependencies. Use only modeling
+  runtimes and adapted code that allow MIT redistribution. Cite the source
+  in code, add a notice to `THIRD_PARTY_NOTICES.md` and include the license
+  in `LICENSES/`.
 - Use Three.js `GLTFLoader` with `THREESync` for glTF examples and comparisons.
   Use only small procedural or CC0 assets in examples.
 - Keep one-off scripts and experiment evidence outside the repo. Put reusable

@@ -4,6 +4,14 @@ MuTracer is released under the MIT License (see [`LICENSE`](./LICENSE)). It
 includes or adapts the following third-party work. License texts are in
 [`LICENSES/`](./LICENSES) unless noted otherwise.
 
+## Web viewer modeling
+
+The web viewer includes a WebAssembly build of
+[Sculta 0.6.0](https://github.com/wrong-nebula/sculta/tree/b7079ac750f59270f8466f65af9dbf2e28db71de)
+with a MuTracer vertex exporter. Copyright (c) 2026 wrong-nebula and Sculta contributors.
+See the [MIT license](LICENSES/Sculta-MIT.txt) and
+[licenses of the linked Rust crates](LICENSES/Sculta-dependencies.md).
+
 ## Node espresso machine demo
 
 `cli/examples/crema.mjs` adapts [Crema by Yi Shen](https://github.com/pissang/mutracer-assets/tree/42297c0c75ecee1f3bbe3f3f9c93f6c633b75f49/sources/crema)
