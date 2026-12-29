@@ -154,9 +154,13 @@ def plan(mat, mesh, shadow, export, extent):
             item["tier"] = 1
         return item
     covered = surfaces.transparent_mix(root)
-    if covered:
-        root = covered
     forced = export.args.bake_mode == "always" or item["name"] in export.args.force_bake_materials
+    if covered:
+        if (not forced and export.args.bake_preview and export.args.bake_mode == "auto"
+                and surfaces.preview_emitter(out, root, covered, item, export)):
+            item["tier"] = 1
+            return item
+        root = covered
     if forced:
         item.update(tier=3, maps={})
     elif item["tier"] == 1:

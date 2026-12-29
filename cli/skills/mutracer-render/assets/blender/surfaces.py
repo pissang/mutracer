@@ -172,6 +172,33 @@ def transparent_mix(node):
             return bsdf
 
 
+def preview_emitter(out, root, bsdf, item, export):
+    """Approximate a constant emitter explicitly made invisible to shadow rays."""
+    # The transparent branch must be selected only on shadow rays. Reject
+    # masks, reversed branches and additional surface/volume effects.
+    factor = root.inputs[0]
+    node = source(factor)
+    if (not node or node.type != "LIGHT_PATH" or node.mute
+            or factor.links[0].from_socket.name != "Is Shadow Ray" or source(root.inputs[1]) != bsdf
+            or any(link.is_muted or not link.is_valid for s in (*out.inputs, *root.inputs) for link in s.links)
+            or any(s.is_linked for s in bsdf.inputs)
+            or any(s.is_linked and s.name != "Surface" for s in out.inputs)):
+        return False
+    p = item["openPbr"]
+    if (p.get("geometryOpacity") != 1 or not p.get("emissionLuminance") or not any(p["emissionColor"])
+            or any(p.get(k) for k in ("shadowCatcher", "transmissionWeight", "subsurfaceWeight",
+                                      "coatWeight", "fuzzWeight", "thinFilmWeight"))):
+        return False
+    # A single coverage mask would either hide the emitter or block the
+    # enclosed light. A clear sheet retains emission but exposes its interior.
+    p.update(thinWalled=True, baseMetalness=0, specularWeight=0, specularIor=1,
+             specularRoughness=0, transmissionWeight=1, transmissionColor=[1, 1, 1])
+    export.warn("PREVIEW_SHADOW_TRANSMISSION", item["name"],
+                "A clear thin emitter passes light through. Reflections are lost and the interior may be visible.",
+                "Omit --bake-preview for a single coverage mask on all rays.")
+    return True
+
+
 def material(mat, shadow, export):
     name = mat.name_full if mat else "Default"
     p = dict(doubleSided=True, shadowCatcher=shadow)

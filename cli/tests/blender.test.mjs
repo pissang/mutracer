@@ -1384,6 +1384,77 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
+test('preview keeps an emitter lit while passing shadow rays through the shade',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    const light = `
+p.hide_viewport=False
+n.inputs["Emission Color"].default_value=(1,.5,.25,1)
+n.inputs["Emission Strength"].default_value=3
+path=t.nodes.new("ShaderNodeLightPath")
+clear=t.nodes.new("ShaderNodeBsdfTransparent")
+mix=t.nodes.new("ShaderNodeMixShader")
+t.links.new(path.outputs["Is Shadow Ray"],mix.inputs[0])
+t.links.new(n.outputs[0],mix.inputs[1])
+t.links.new(clear.outputs[0],mix.inputs[2])
+t.links.new(mix.outputs[0],t.get_output_node("CYCLES").inputs["Surface"])
+`;
+    const save = '\nbpy.ops.wm.save_as_mainfile(filepath="panel.blend")\n';
+    await generate(cwd,light+save);
+    {
+      const {data,report} = await exportScene(cwd,'--bake-preview');
+      const {openPbr:p,maps} = data.materials[0];
+      assert.equal(report.stats.bakePasses,0);
+      assert.equal(maps.alphaMap,undefined);
+      assert.equal(p.thinWalled,true);
+      assert.equal(p.transmissionWeight,1);
+      assert.equal(p.specularRoughness,0);
+      assert.deepEqual(p.emissionColor,[1,.5,.25]);
+      assert.equal(p.emissionLuminance,3);
+      assert.ok(report.warnings.some(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION'));
+    }
+    for (const flags of [[],['--bake-preview','--force-bake-materials','Panel'],
+      ['--bake-preview','--bake-mode','always']]) {
+      const {data,report} = await exportScene(cwd,...flags);
+      assert.ok(data.materials[0].maps.alphaMap);
+      assert.ok(!report.warnings.some(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION'));
+    }
+    for (const mode of ['never','colors']) {
+      const {data,report} = await exportScene(cwd,'--bake-mode',mode);
+      assert.equal(data.materials[0].openPbr.transmissionWeight,0);
+      assert.ok(!report.warnings.some(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION'));
+    }
+    await generate(cwd,light+`
+for case in ("Camera", "Reversed", "Dark", "Partial", "Tinted", "Coated", "Linked"):
+    other=m.copy()
+    other.name=case
+    p.data.materials.append(other)
+    tree=other.node_tree
+    shader=tree.nodes[n.name]
+    blend=tree.nodes[mix.name]
+    if case=="Camera":
+        tree.links.new(tree.nodes[path.name].outputs["Is Camera Ray"],blend.inputs[0])
+    elif case=="Reversed":
+        tree.links.new(shader.outputs[0],blend.inputs[2])
+        tree.links.new(tree.nodes[clear.name].outputs[0],blend.inputs[1])
+    elif case=="Dark":
+        shader.inputs["Emission Strength"].default_value=0
+    elif case=="Partial":
+        shader.inputs["Alpha"].default_value=.5
+    elif case=="Tinted":
+        tree.nodes[clear.name].inputs["Color"].default_value=(.5,1,1,1)
+    elif case=="Coated":
+        shader.inputs["Coat Weight"].default_value=1
+    else:
+        tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0],shader.inputs["Roughness"])
+${useAllSlots}
+`+save);
+    const {data,report} = await exportScene(cwd,'--bake-preview');
+    const warnings = report.warnings.filter(w=>w.code==='PREVIEW_SHADOW_TRANSMISSION');
+    assert.deepEqual(warnings.map(w=>w.target),['Panel']);
+    assert.deepEqual(data.materials.filter(m=>m.openPbr.transmissionWeight).map(m=>m.name),['Panel']);
+  });
+
 test('linked transparent masks preserve transmission in preview and bake only varying channels',
   {skip:!blender}, async t => {
     const cwd = await project(t);

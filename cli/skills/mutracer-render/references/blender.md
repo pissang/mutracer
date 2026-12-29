@@ -108,7 +108,7 @@ Use `--mtlx-mode off` to skip graph export. Force Cycles for selected materials
 with `--force-bake-materials "Paint,Trim"` or for all used node materials with
 `--bake-mode always`. For a quick framing check on a large scene, use
 `--bake-mode never`. This skips bump detail and estimates linked transparency
-masks. Even with baking, a single mask applies to both camera and shadow rays.
+masks. Baked masks affect camera and shadow rays equally.
 
 Use `--bake-mode colors` to preview procedural colors and glowing surfaces.
 Cycles samples complex base colors at face corners and bakes varying emission
@@ -122,6 +122,11 @@ selected materials.
 Add `--bake-preview` to the export command to trade detail for smaller maps.
 It requires baking, so remove `--bake-mode never` after checking framing.
 
+- In `--bake-mode auto`, a constant emissive Principled BSDF mixed with
+  a white Transparent BSDF using **Is Shadow Ray** can preview as a clear,
+  thin emitter. This lets light through but removes reflections and can
+  reveal the interior. Look for `PREVIEW_SHADOW_TRANSMISSION` in `report.json`.
+  Force baking for that material to use a single mask instead.
 - Preview chooses map sizes from 128, 256, 512 and 1024 using projected
   size and UV coverage. `--bake-res` sets the upper limit and is also a
   selectable size. With `--frames`, preview measures the whole shot first
