@@ -79,7 +79,7 @@ pub fn start(command: &'static str, shot: &Path, output: &Path) {
         .map(|(key, value)| (key, Value::String(value)))
         .collect();
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let version = env!("CARGO_PKG_VERSION");
+    let version = crate::CLI_VERSION;
     emit(
         json!({"event":"start","command":command,"version":version,"shot":shot,"output":output,
             "host":{"os":os,"arch":arch,"cpus":cpus},"env":env}),

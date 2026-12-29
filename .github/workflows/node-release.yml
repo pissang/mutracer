@@ -1,0 +1,209 @@
+name: Node Alpha
+
+on:
+  push:
+    branches: ['node-check/*']
+    tags: ['node-v*-alpha.*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Alpha version to rehearse (no upload)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      value: ${{ steps.check.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        env:
+          INPUT: ${{ inputs.version }}
+        run: |
+          version=${INPUT:-${GITHUB_REF_NAME#node-check/}}
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_EVENT_NAME" == push ]]; then
+            version=${GITHUB_REF_NAME#node-v}
+          fi
+          python3 -B native/cli/publish.py "$version"
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - run: python3 -B tests/scripts/test-node-release.py
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      VERSION: ${{ needs.version.outputs.value }}
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            native/toolchain/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ runner.os == 'Windows' && 'stable-x86_64-pc-windows-msvc' || 'stable' }}
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - uses: mlugg/setup-zig@v2
+        if: runner.os == 'Windows'
+        with:
+          version: 0.15.2
+      - run: |
+          npm ci
+          npm ci --prefix native/toolchain --include=optional
+          npm pkg set --prefix cli version="$VERSION"
+          echo "MUTRACER_SCRIPTC=$(node native/toolchain/compiler.mjs)" >> "$GITHUB_ENV"
+          echo "MUTRACER_NATIVE_OUTPUT=$RUNNER_TEMP/mutracer-native" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        run: node native/scripts/fetch-dxc.mjs >> "$GITHUB_PATH"
+      - id: inputs
+        run: |
+          node native/scripts/aot-cache.mjs --github >> "$GITHUB_OUTPUT"
+          echo "rust=$(rustc -V | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: .cache/native-aot
+          key: node-aot-${{ runner.os }}-${{ steps.inputs.outputs.key }}
+      - uses: actions/cache@v4
+        with:
+          path: .cache/tinybvh
+          key: tinybvh-${{ runner.os }}-${{ hashFiles('src/tinybvh/upstream.json') }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/mutracer-native/cli-target
+          key: node-cli-${{ runner.os }}-${{ steps.inputs.outputs.rust }}-${{ hashFiles('native/Cargo.lock') }}
+      - name: Build render core and CLI
+        run: |
+          for delay in 0 3 10 30; do
+            sleep "$delay"
+            if npm run fetch:tinybvh; then break; fi
+            if [[ "$delay" == 30 ]]; then exit 1; fi
+          done
+          node native/scripts/ci.mjs --only compiler-version,windows-msvc-runtime,aot-build
+          npm run native:cli:package -- --node-only
+      - name: Select one wrapper and one binary per platform
+        run: |
+          target=$(node -p "process.platform+'-'+process.arch")
+          mkdir selected
+          cp "$MUTRACER_NATIVE_OUTPUT/npm-candidates/meimu-mutracer-node-$target-$VERSION.tgz" selected/
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            cp "$MUTRACER_NATIVE_OUTPUT/npm-candidates/meimu-mutracer-node-$VERSION.tgz" selected/
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-${{ runner.os }}
+          path: selected/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+
+  check:
+    needs: [version, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          merge-multiple: true
+          path: candidates
+      - run: |
+          npm ci
+          npm pkg set --prefix cli version="$VERSION"
+          python -B tests/scripts/check-node-packages.py candidates --all
+      - if: runner.os == 'Linux'
+        run: |
+          npm install -g npm@11.21.3 --ignore-scripts
+          python -B native/cli/publish.py "$VERSION" candidates
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/node-v') && github.repository == 'pissang/mutracer'
+    needs: [version, check]
+    runs-on: ubuntu-24.04
+    environment: npm-node
+    concurrency: npm-node
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          merge-multiple: true
+          path: candidates
+      - run: npm install -g npm@11.21.3 --ignore-scripts
+      - name: Publish verified platform packages before the wrapper
+        env:
+          VERSION: ${{ needs.version.outputs.value }}
+        run: python3 -B native/cli/publish.py "$VERSION" candidates --publish
+
+  public-install:
+    needs: [version, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-*
+          merge-multiple: true
+          path: candidates
+      - env:
+          VERSION: ${{ needs.version.outputs.value }}
+        run: |
+          npm ci
+          npm pkg set --prefix cli version="$VERSION"
+          python -B tests/scripts/check-node-packages.py candidates --published all

@@ -229,6 +229,7 @@ def npm(out, binary, exe, wrapper, platform, os_name, arch, bundle, license_file
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--node-only", action="store_true")
     parser.add_argument("--windows-runtime", type=Path)
     parser.add_argument("--bundle", type=Path, default=ROOT / "cli" / "dist" / "main.mjs")
     parser.add_argument("-o", "--output", required=True, type=Path)
@@ -239,16 +240,18 @@ def main():
     exe = "mutracer.exe" if os_name == "win32" else "mutracer"
     license_files = licenses(target)
     license_files.update(runtime_notices(platform))
-    name = "mutracer"
-    version = tomllib.loads((ROOT / "native" / "python" / "pyproject.toml").read_text())["project"]["version"]
     wrapper = json.loads((ROOT / "cli" / "package.json").read_text())
-    if version != wrapper["version"]:
-        raise ValueError("Python and npm package versions differ.")
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
+    npm(out, binary, exe, wrapper, platform, os_name, arch, args.bundle, license_files, args.windows_runtime)
+    if args.node_only:
+        return
+    name = "mutracer"
+    version = tomllib.loads((ROOT / "native" / "python" / "pyproject.toml").read_text())["project"]["version"]
+    if version != wrapper["version"]:
+        raise ValueError("Python and npm package versions differ.")
     tag = f"py3-none-{wheel_platform}"
     wheel(out / f"{name}-{version}-{tag}.whl", binary, exe, version, tag, license_files)
-    npm(out, binary, exe, wrapper, platform, os_name, arch, args.bundle, license_files, args.windows_runtime)
     prefix=f"mutracer-cli-{version}-{platform}"
     files={f"{prefix}/{name}": (data, 0o644) for name,data in license_files.items()}
     files[f"{prefix}/{exe}"]=(binary,0o755)

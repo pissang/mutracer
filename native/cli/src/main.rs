@@ -25,10 +25,16 @@ use std::{
     process::ExitCode,
 };
 
+// Node releases version the worker and its wrapper together, independently of the SDK.
+const CLI_VERSION: &str = match option_env!("MUTRACER_CLI_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 #[derive(Parser)]
 #[command(
     name = "mutracer",
-    version,
+    version = CLI_VERSION,
     about = "Render MuTracer shots to PNG or EXR frames and MP4 on the native GPU."
 )]
 struct Cli {
