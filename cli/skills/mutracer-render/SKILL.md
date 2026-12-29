@@ -15,7 +15,8 @@ For an **existing Blender project** (`.blend`), follow the
 [Blender guide](references/blender.md) or run `npx @meimu/mutracer-node guide blender`.
 Check framing with `--bake-mode never` on large projects. Use `--bake-preview`
 for a material preview if repeated patterns are acceptable. Check `report.json`
-and compare the first frame with Cycles before rendering the
+and compare the first frame with Cycles. For [revisions](references/blender.md#reuse-work-between-edits),
+keep the export directory and add `--cache-dir .renders` when rendering the
 [editable shot](assets/blender/scene.mjs).
 
 For a **GLB or glTF product**, choose a still or a camera orbit. Both include

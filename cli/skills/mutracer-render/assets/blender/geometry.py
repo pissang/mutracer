@@ -77,11 +77,11 @@ def attributes(mesh, scale, items, warn, bake_uv=None):
         if "islandMix" in item:
             if islands is None:
                 islands = island_factors(mesh)
-            low, high = np.asarray(item.pop("islandMix"), np.float32)
+            low, high = np.asarray(item["islandMix"], np.float32)
             colors = low + (high-low)*islands[vertex[mask], None]
         else:
             if "attribute" in item:
-                layer = mesh.attributes[item.pop("attribute")]
+                layer = mesh.attributes[item["attribute"]]
             else:
                 name = item["vertexColor"]
                 layer = mesh.color_attributes.get(name) if name else mesh.color_attributes.active_color

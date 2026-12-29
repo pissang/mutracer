@@ -7,6 +7,7 @@ import bpy
 import numpy as np
 
 import geometry
+import reuse
 import mtlx
 import surfaces
 from surfaces import FIELDS, output, pixels, source
@@ -373,7 +374,7 @@ def target_image(mat, name, img):
         image_node.image = placeholder
 
 
-def bake_pass(mesh, items, uv, export, size, border, name, slot, group):
+def bake_pass(mesh, uv, export, size, border, name, slot, group):
     mats = [mesh.materials[i] for i in group]
     export.scene.cycles.samples = 16 if any(needs_samples(m.node_tree) for m in mats) else 1
     img = bpy.data.images.new("MuTracer", size, size, float_buffer=slot in FLOAT_MAPS,
@@ -391,6 +392,10 @@ def bake_pass(mesh, items, uv, export, size, border, name, slot, group):
     finally:
         bpy.data.images.remove(img)
     export.baked += 1
+    return spec
+
+
+def apply_map(items, export, size, spec, name, slot, group):
     export.atlas_savings += len(group)-1
     export.bake_bytes += size*size*pixel_bytes(slot)
     export.resolutions[size] = export.resolutions.get(size, 0)+1
@@ -474,7 +479,7 @@ def prepare_targets(mesh, placeholder):
         nodes.active = image
 
 
-def bake_maps(mesh, obj, items, key, export):
+def bake_maps(mesh, obj, items, key, export, placeholder):
     layers = len(mesh.uv_layers)
     uv = unwrap(obj, export.args.keep_uv, export, key)
     for index, item in enumerate(items):
@@ -500,9 +505,13 @@ def bake_maps(mesh, obj, items, key, export):
     if export.preview:
         cost = sum(pixel_bytes(slot) for _, slot, _ in jobs) * size**2
         export.preview.budget.charge(cost)
-    for args in jobs:
-        bake_pass(mesh, items, uv, export, size, border, *args)
-    return uv
+    mesh_key = reuse.mesh_digest(mesh, bake=True) if export.cache.enabled else None
+    keys = export.cache.passes(obj, mesh_key, jobs, uv, size, border)
+    prepare_targets(mesh, placeholder)
+    for inputs, args in zip(keys, jobs):
+        spec = export.cache.compute("bake", inputs, lambda: bake_pass(mesh, uv, export, size, border, *args))
+        apply_map(items, export, size, spec, *args)
+    return uv, mesh_key
 
 
 def finish(export, task):
@@ -520,11 +529,10 @@ def finish(export, task):
         bpy.ops.object.select_all(action="DESELECT")
         layer.objects.active = obj
         obj.select_set(True)
-        prepare_targets(mesh, placeholder)
         with bpy.context.temp_override(active_object=obj, object=obj, selected_objects=[obj],
                                        selected_editable_objects=[obj]):
-            uv = bake_maps(mesh, obj, items, target["key"], export)
-            export.commit_mesh(mesh, items, target, uv)
+            uv, mesh_key = bake_maps(mesh, obj, items, target["key"], export, placeholder)
+            export.commit_mesh(mesh, items, target, uv, mesh_key)
     finally:
         original.hide_render = hidden
         bpy.data.images.remove(placeholder)

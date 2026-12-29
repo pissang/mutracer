@@ -20,7 +20,7 @@ cp -R node_modules/@meimu/mutracer-node/skills/mutracer-render/assets/blender ./
 cd blender
 blender -b --disable-autoexec ../project.blend --python-exit-code 1 -P export.py -- --out exported
 cat exported/report.json
-npx --no-install mutracer-node still scene.mjs --t 0 --spp 16 -o check_mutracer.png
+npx --no-install mutracer-node still scene.mjs --t 0 --spp 16 --cache-dir .renders -o check_mutracer.png
 blender -b --disable-autoexec ../project.blend --python-exit-code 1 -P render_cycles_ref.py -- --frame auto --spp 16 -o check_cycles.png
 ```
 
@@ -31,7 +31,7 @@ background alpha. For a faster check, pass the same `--size 640x360` to both
 render commands if the camera uses 16:9. Use `--denoise none` on the MuTracer
 still for an unfiltered comparison.
 
-## Animation and revisions
+## Animation
 
 Use `--still-frame 42` and reference `--frame 42` for a specific pose.
 For video, export an inclusive range and compare the reference at its first
@@ -41,13 +41,35 @@ frame with the shot at zero seconds. Check the last frame and any camera cuts.
 blender -b --disable-autoexec ../project.blend --python-exit-code 1 -P export.py -- --out exported --frames 42-89
 cat exported/report.json
 npx --no-install mutracer-node validate scene.mjs --preset draft
-npx --no-install mutracer-node render scene.mjs --preset draft -o draft.mp4
+npx --no-install mutracer-node render scene.mjs --preset draft --cache-dir .renders -o draft.mp4
 ```
 
 Use even dimensions for video. After reviewing motion, validate and render
-again with the same `balanced`, `high` or `final` preset. Reuse the export
-for shot edits. Keep external image paths intact and re-export after changes
-to Blender, baked inputs or the frame range.
+again with the same `balanced`, `high` or `final` preset.
+
+## Reuse work between edits
+
+For changes to `scene.mjs` or render quality, skip Blender. After Blender edits,
+changes to baked inputs or a new frame range, export again to the same
+`--out` directory. Keep external images at their original paths. A failed
+export can leave the shot unavailable until you export successfully.
+
+- Export checks the scene again and reuses eligible still geometry, world
+  panoramas and baked maps by default. Camera or light edits can keep local
+  bakes unless preview sizes or shared copies change. Editing one material
+  can rebake an entire shared map. Animated shaders, image nodes and ambient
+  occlusion can require fresh bakes on every run.
+- In `report.json`, `stats.cache` shows how many items each stage reused
+  (`hits`), rebuilt (`misses`) or processed without caching (`skipped`). Use
+  `--refresh-cache` to rebuild entries for the current export or
+  `--no-cache` to export without reading or updating them.
+- Pass `--cache-dir .renders` to `still`, `preview` or `render` from the first
+  render. The summary counts rendered and reused frames. Temporal video
+  requires the whole range and its surrounding frames to match. MP4 encoding
+  runs again even on a full hit. Add `--refresh-cache` to force a new render.
+- Old revisions use disk space. Delete `.renders` to clear rendered frames.
+  To reclaim unused export assets, export to a clean directory and verify
+  the new shot before removing the old export.
 
 ## Material choices
 
@@ -95,16 +117,16 @@ It requires baking, so remove `--bake-mode never` after checking framing.
 ## Quality and cost
 
 - Static meshes can share geometry even when their shading differs.
-  Check `sharedMeshHits` for reused exports. Baking runs per mesh and sampled
-  frame. On newly unwrapped UVs, slots with enough space between them can
-  share a map for the same channel. `bakedChannels` counts
-  Cycles passes and `atlasSavings` counts passes saved by sharing maps.
+  Check `sharedMeshHits` for copies sharing geometry in one export.
+  On newly unwrapped UVs, slots with enough space between them can
+  share a map for the same channel. `bakedChannels` counts new Cycles passes.
+  `atlasSavings` counts passes saved by sharing maps, including reused maps.
   Use `--keep-uv` only for non-overlapping UVs. It disables sharing across
   slots when the original UVs are used.
 - Raise `--bake-res` above its default of 1024 for close-ups or dark seams on
   small islands. Doubling the edge quadruples the pixels per map. Baked normal,
   emission and displacement maps cost 16 bytes per pixel. Other baked maps
-  cost 4. `bakeBytes` totals these costs across frames before deduplication.
+  cost 4. `bakeBytes` includes reused maps across frames before deduplication.
 - Baking uses the project's Cycles device by default. Try `--bake-device cpu`
   for small maps or long GPU startup times. Compare repeated bakes before
   switching for larger maps.

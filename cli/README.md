@@ -256,7 +256,9 @@ animated graph inputs, edit the returned `graph` in `frame()`. Use a
 
 - For [OpenEXR](../native/cli/video-output.md), run `mutracer-node still scene.mjs --format exr -o frame.exr`. Use `--denoise none` for raw HDR. Bidirectional denoising produces display-linear output.
 - `preview` defaults to 384 × 216, 8 samples per pixel and every other frame. For video, set `output.pngCompression` or `--png-compression` to control frame size on disk.
-- Frames stay beside the video or under `--keep-frames`. Reuse the directory to resume an unchanged shot. Choose a fresh directory after edits.
+- Video frames stay beside the video by default. Use `--keep-frames DIR` to choose their location. You can resume an unchanged video with independent frames. Choose a fresh directory after edits.
+- For revisions, use `--cache-dir .renders` with `still`, `preview` or `render` instead of `--keep-frames`. Keep the same directory between runs. Add `--refresh-cache` to recompute and replace the current results. Delete the cache directory to free space.
+- A cache hit skips rendering. The CLI still loads the shot and re-encodes video. Independent frames can be reused individually. Temporal video requires a complete match including surrounding frames. Check `summary.frames` for rendered and reused counts.
 - Hardware traversal is the default. On macOS, use `--tracer software` when sharing the GPU with a browser to avoid hardware ray queries that can trigger a GPU reset. Large scenes can take longer and use more memory.
 - On macOS, CLI jobs under the same user take turns rendering on Metal. OIDN 3 Temporal can keep other jobs waiting for the whole sequence. Set `MUTRACER_METAL_LOCK=0` to opt out for a job at the risk of GPU stalls or resets.
 - For automated runs, see [cost, progress and resume](../native/cli/guide.md#cost-progress-and-resume). Frame timings can overlap.

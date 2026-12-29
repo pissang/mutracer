@@ -19,11 +19,15 @@ import surfaces
 import bake
 import mtlx
 import preview
+import reuse
 
 
 def options():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, required=True)
+    cache = parser.add_mutually_exclusive_group()
+    cache.add_argument("--no-cache", action="store_true")
+    cache.add_argument("--refresh-cache", action="store_true")
     parser.add_argument("--world-size", type=int, default=2048)
     frames = parser.add_mutually_exclusive_group()
     frames.add_argument("--still-frame", default="auto")
@@ -271,6 +275,7 @@ class Export:
         self.scale = self.scene.unit_settings.scale_length
         self.warnings = []
         self.assets = {}
+        self.cache = reuse.Cache(self)
         self.error = None
         self.frame = None
         self.materials = []
@@ -295,10 +300,13 @@ class Export:
             self.warnings.append(warning)
 
     def asset(self, folder, blob, suffix):
-        path = f"{folder}/{hashlib.sha256(blob).hexdigest()}{suffix}"
+        checksum = hashlib.sha256(blob).hexdigest()
+        path = f"{folder}/{checksum}{suffix}"
         if path not in self.assets:
-            (self.root / folder).mkdir(exist_ok=True)
-            (self.root / path).write_bytes(blob)
+            fingerprint = reuse.fingerprint(blob).hexdigest()
+            if not reuse.verified(self.root / path, fingerprint):
+                reuse.atomic(self.root / path, blob)
+            self.cache.checksums[path] = fingerprint
             self.assets[path] = len(blob)
         return path
 
@@ -392,13 +400,30 @@ class Export:
         finally:
             obj.to_mesh_clear()
 
-    def commit_mesh(self, mesh, items, target, uv=None):
+    def commit_mesh(self, mesh, items, target, uv=None, mesh_key=None):
         for item in items:
             if "document" in item:
                 mtlx.save(item, self, int(bool(uv and not mesh.uv_layers[uv].active_render)))
-        attributes = geometry.attributes(mesh, self.scale, items, self.warn, uv)
         key = target.pop("key")
-        target.update(self.deformations.store(key, attributes))
+
+        def attributes():
+            return geometry.attributes(mesh, self.scale, items, self.warn, uv)
+
+        if self.args.frames:
+            target.update(self.deformations.store(key, attributes()))
+        else:
+            inputs = None
+            if self.cache.enabled and not any(
+                    k in item for item in items for k in ("attribute", "vertexColor")):
+                mixes = [item.get("islandMix") for item in items]
+                mesh_key = mesh_key or reuse.mesh_digest(mesh, islands=any(mixes))
+                if mesh_key:
+                    inputs = (mesh_key, self.scale, uv, mixes)
+            packed = self.cache.compute("geometry", inputs, lambda: geometry.pack(attributes(), self.asset))
+            target["geometry"] = self.register(self.geometries, packed)
+        for item in items:
+            item.pop("islandMix", None)
+            item.pop("attribute", None)
         target["materials"] = [self.register(self.materials, item) for item in items]
 
     def evaluate(self, number):
@@ -481,7 +506,7 @@ class Export:
         output["display"] = display(scene, self)
         source = dict(file=bpy.data.filepath, blenderVersion=bpy.app.version_string,
                       unitScale=self.scale, frameStart=first, frameEnd=last, fps=fps, stillFrame=first)
-        world = panorama(scene, self)
+        world = self.cache.compute("world", self.cache.world(scene), lambda: panorama(scene, self))
         bpy.utils.register_class(Capture)
         r.use_sequencer = r.use_compositing = False
         r.use_border = False
@@ -519,15 +544,19 @@ class Export:
                      tier2Count=sum(m["tier"] == 2 for m in self.materials),
                      tier3BakedCount=sum(m["tier"] == 3 for m in self.materials))
         manifest = json.dumps(data, indent=2, allow_nan=False).encode()
-        (self.root / "blender-scene.json").write_bytes(manifest)
         stats.update(bytes=len(manifest)+sum(self.assets.values()), seconds=time.monotonic()-start)
         self.report(stats)
+        reuse.atomic(self.root / "blender-scene.json", manifest)
         print("MuTracer", stats)
 
     def report(self, stats):
-        (self.root / "report.json").write_text(json.dumps(dict(stats=stats, warnings=self.warnings), indent=2))
+        stats["cache"] = self.cache.stats
+        reuse.atomic(self.root / "report.json", json.dumps(dict(stats=stats, warnings=self.warnings), indent=2).encode())
 
 
 job = Export(options())
+# Publish a loadable scene last. An interrupted revision must not look complete.
+(job.root / "blender-scene.json").unlink(missing_ok=True)
+job.report(dict(incomplete=True))
 with bake.object_mode():
     job.run()

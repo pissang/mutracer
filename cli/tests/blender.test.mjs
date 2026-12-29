@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {execFile, spawnSync} from 'node:child_process';
-import {copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -628,6 +628,9 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
     assert.equal(report.stats.sharedMeshHits,1);
+    const again = await exportScene(cwd);
+    assert.equal(again.report.stats.cache.geometry.hits,1);
+    assert.deepEqual(again.data,data);
     assert.equal(report.stats.bakedChannels,0);
     assert.equal(data.meshes[0].instances.length,2);
     assert.ok(report.warnings.some(w=>w.code==='ISLAND_COLOR_APPROXIMATION'));
@@ -672,6 +675,7 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
     const {data,report} = await exportScene(cwd);
     assert.equal(report.stats.bakedChannels,1);
+    assert.equal(report.stats.cache.bake.skipped,1);
     assert.deepEqual(Object.keys(data.materials[0].maps),['normalMap']);
     const geo = data.geometries[0];
     const bytes = await readFile(join(cwd,'exported',geo.file));
@@ -815,8 +819,10 @@ for i in range(4):
     s.collection.objects.link(q)
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
+    await exportScene(cwd,'--bake-mode','never');
     await assert.rejects(exportScene(cwd,'--bake-preview','--bake-res','256','--bake-budget-mb','1'),
       /--bake-budget-mb/);
+    await assert.rejects(readFile(join(cwd,'exported/blender-scene.json')),{code:'ENOENT'});
     const report = JSON.parse(await readFile(join(cwd,'exported/report.json')));
     assert.ok(report.stats.incomplete);
     assert.equal(report.stats.bakedChannels,0);
@@ -901,4 +907,57 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.equal(report.stats.prototypeHits,0);
     assert.deepEqual(report.stats.bakeResolutions,{256:12});
     assert.equal(report.stats.bakeBytes,3*1024**2);
+  });
+
+test('export verifies local bake, geometry and world independently across edits and damage',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    const make = (scale=1, lens=50, strength=0, noise=5) => generate(cwd,`
+p.hide_viewport=False
+s.camera.data.lens=${lens}
+s.world.node_tree.nodes["Background"].inputs[1].default_value=${strength}
+p.scale.y=${scale}
+noise=t.nodes.new("ShaderNodeTexNoise")
+noise.inputs["Scale"].default_value=${noise}
+t.links.new(noise.outputs["Color"],n.inputs["Base Color"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const check = async (geometry,bake,world,...flags) => {
+      const {data,report:{stats}} = await exportScene(cwd,...flags);
+      assert.equal(stats.cache.geometry.hits,geometry);
+      assert.equal(stats.cache.bake.hits,bake);
+      assert.equal(stats.cache.world.hits,world);
+      assert.equal(stats.bakedChannels,1-bake);
+      return data;
+    };
+    await make();
+    const first = await check(0,0,0);
+    assert.deepEqual(await check(1,1,1),first);
+    await make(1,40,1);
+    const camera = await check(1,1,0);
+    assert.notEqual(first.camera.fov,camera.camera.fov);
+    assert.notEqual(first.world.environment.file,camera.world.environment.file);
+    await make(1,40,1,11);
+    const edited = await check(1,0,1);
+    assert.notEqual(edited.materials[0].maps.map.file,first.materials[0].maps.map.file);
+    await make(2,40,1,11);
+    const moved = await check(1,0,1);
+    const path = name => join(cwd,'exported',name);
+    await rm(path(moved.geometries[0].file));
+    const map = path(moved.materials[0].maps.map.file);
+    const bytes = await readFile(map);
+    await writeFile(map,Buffer.alloc(bytes.length));
+    assert.deepEqual(await check(0,0,1),moved);
+    assert.deepEqual(await readFile(map),bytes);
+    const cache = path('.mutracer-cache');
+    for (const name of await readdir(cache)) await writeFile(join(cache,name),'[');
+    assert.deepEqual(await check(0,0,0),moved);
+    assert.deepEqual(await check(0,0,0,'--refresh-cache'),moved);
+    assert.deepEqual(await check(0,0,0,'--no-cache'),moved);
+    await check(1,0,1,'--bake-res','128');
+    await rm(cache,{recursive:true});
+    await writeFile(cache,'invalid');
+    const fallback = await exportScene(cwd);
+    assert.deepEqual(fallback.data,moved);
+    assert.ok(fallback.report.warnings.some(w=>w.code==='CACHE_UNAVAILABLE'));
   });

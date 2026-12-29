@@ -23,6 +23,7 @@ export const help = `Usage: mutracer-node COMMAND [options]
 Use --size WxH, --spp N, --fps N or --frames N|A-B (zero-based, inclusive).
 Use --t SECONDS for a still. Use --preset draft|fast|balanced|high|final with
 validate, render or MP4 demo. render and preview accept --png-compression fast|balanced|high|none.
+Use --cache-dir DIR [--refresh-cache] with still, render or preview to reuse verified frames.
 capture --region x,y,width,height selects a top-left rectangle within --size.
 Exit 0 success, 2 input, 3 asset/output/dependency, 4 budget, 5 GPU/worker.`;
 
