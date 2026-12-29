@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geometry
 import surfaces
 import bake
+import mtlx
 
 
 def options():
@@ -337,12 +338,12 @@ class Export:
                         self.warn("MISSING_VERTEX_COLOR", obj.name, f"Missing color attribute {name}.")
                         item["tier"] = 3
                 forced = self.args.bake_mode == "always" or item["name"] in self.args.force_bake_materials
+                if item["tier"] == 3 and self.args.mtlx_mode == "auto" and not forced:
+                    mtlx.translate(mat, item, self)
                 if item["tier"] == 3 and self.args.bake_mode == "never" and not forced:
                     self.warn("UNSUPPORTED_SURFACE", item["name"], "Baking disabled. Using available inputs.")
                     item["tier"] = 1
                 elif surfaces.output(mat) and (forced or item["tier"] == 3):
-                    if self.args.mtlx_mode == "auto" and not forced:
-                        self.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Procedural graphs use Cycles for fidelity.")
                     item.pop("vertexColor", None)
                     item.update(tier=3, maps={})
             target = {"key": obj.name_full}
@@ -359,6 +360,9 @@ class Export:
             obj.to_mesh_clear()
 
     def commit_mesh(self, mesh, items, target, uv=None):
+        for item in items:
+            if item["tier"] == 2:
+                mtlx.save(item, self, int(bool(uv and not mesh.uv_layers[uv].active_render)))
         attributes = geometry.attributes(mesh, self.scale, items, self.warn, uv)
         key = target.pop("key")
         target.update(self.deformations.store(key, attributes))
@@ -385,8 +389,6 @@ class Export:
     def run(self):
         start = time.monotonic()
         scene = self.scene
-        if bpy.context.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
         if not scene.camera:
             raise ValueError("Assign a render camera before exporting.")
         r = scene.render
@@ -450,7 +452,8 @@ class Export:
         stats = dict(meshCount=len(meshes), instanceCount=len(frames[0]["meshes"]),
                      deformBytes=self.deformations.used, lightCount=len(data["lights"]),
                      triangles=sum(self.geometries[m["geometry"]]["indexCount"]//3 for m in frames[0]["meshes"]),
-                     tier1Count=sum(m["tier"] == 1 for m in self.materials), tier2Count=0,
+                     tier1Count=sum(m["tier"] == 1 for m in self.materials),
+                     tier2Count=sum(m["tier"] == 2 for m in self.materials),
                      tier3BakedCount=sum(m["tier"] == 3 for m in self.materials))
         manifest = json.dumps(data, indent=2, allow_nan=False).encode()
         (self.root / "blender-scene.json").write_bytes(manifest)
@@ -460,4 +463,5 @@ class Export:
 
 
 job = Export(options())
-job.run()
+with bake.object_mode():
+    job.run()

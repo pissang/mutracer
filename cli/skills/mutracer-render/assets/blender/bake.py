@@ -1,4 +1,5 @@
 """Bake evaluated mesh copies after the render dependency graph has been released."""
+from contextlib import contextmanager
 import tempfile
 from pathlib import Path
 
@@ -217,6 +218,27 @@ def unwrap(obj, keep, export, key):
     return layer.name
 
 
+@contextmanager
+def object_mode():
+    # Leave edit mode before capturing evaluated geometry. Restore multi-object
+    # selections only after all temporary objects have been unlinked.
+    layer = bpy.context.view_layer
+    active = layer.objects.active
+    mode = active.mode if active else "OBJECT"
+    selected = list(bpy.context.selected_objects)
+    if mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    try:
+        yield
+    finally:
+        bpy.ops.object.select_all(action="DESELECT")
+        for obj in selected:
+            obj.select_set(True)
+        layer.objects.active = active
+        if mode != "OBJECT":
+            bpy.ops.object.mode_set(mode=mode)
+
+
 def prepare_targets(mesh, placeholder):
     # Cycles checks the active image on every material, including idle slots.
     for mat in mesh.materials:
@@ -248,6 +270,12 @@ def finish(export, task):
                                        selected_editable_objects=[obj]):
             uv = unwrap(obj, export.args.keep_uv, export, target["key"])
             for index, item in enumerate(items):
+                if (item["tier"] == 2 and not mesh.uv_layers[uv].active_render
+                        and item["document"].find("normalmap") is not None):
+                    # The renderer only has a tangent frame for UV0.
+                    export.warn("MTLX_FALLBACK_TO_BAKE", item["name"], "Rebaking normals in the new UV frame.")
+                    item.pop("document")
+                    item["tier"] = 3
                 if item["tier"] == 3:
                     bake_material(mesh.materials[index], item, uv, export)
                 elif not mesh.uv_layers[uv].active_render:

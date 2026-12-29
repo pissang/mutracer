@@ -61,7 +61,7 @@ def pixels(image, export):
                 colorSpace="srgb" if srgb else "linear")
 
 
-def image_map(node, export):
+def image_map(node, export, *, encoded_only=False):
     img = node.image
     if not img:
         export.warn("MISSING_IMAGE_FILE", node.name, "No image assigned.")
@@ -93,12 +93,22 @@ def image_map(node, export):
         return
     else:
         suffix = path.suffix.lower()
-        if (not img.is_dirty and suffix in (".jpg", ".jpeg", ".png")
-                and img.colorspace_settings.name in ("sRGB", "Non-Color")):
+        if not img.is_dirty and img.colorspace_settings.name in ("sRGB", "Non-Color"):
             if img.packed_file:
-                return dict(file=export.asset("tex", img.packed_file.data, suffix), **settings)
-            if path.is_file():
+                # Packed files can be renamed or lose their original extension.
+                data = bytes(img.packed_file.data)
+                if data.startswith(bytes.fromhex("89504e470d0a1a0a")):
+                    suffix = ".png"
+                elif data.startswith(bytes.fromhex("ffd8ff")):
+                    suffix = ".jpg"
+                else:
+                    suffix = None
+                if suffix:
+                    return dict(file=export.asset("tex", data, suffix), **settings)
+            elif suffix in (".jpg", ".jpeg", ".png") and path.is_file():
                 return dict(file=relative(path), **settings)
+        if encoded_only:
+            return
         if img.size[0]:
             return pixels(img, export)
     export.warn("MISSING_IMAGE_FILE", img.name, f"Cannot load {path}.", "Relink the original image.")

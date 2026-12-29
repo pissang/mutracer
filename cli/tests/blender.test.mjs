@@ -24,17 +24,32 @@ async function project(t) {
   return cwd;
 }
 
-test('native shot tracks binary dependencies and replays deformations at absolute times', async t => {
-  const cwd = await project(t);
+async function runtimeFor(cwd) {
   // Bundle the same TS entry points as the CLI, without opening a worker.
   const runtime = join(cwd,'runtime.mjs');
   await build({stdin:{contents:"export * as mutracer from '../../src/main.ts'; export {loaders} from './load.mjs';",
     resolveDir:file('../src')}, outfile:runtime, bundle:true, platform:'node', format:'esm',
     define:{'import.meta.url':JSON.stringify(new URL('../src/load.mjs', import.meta.url).href)}});
-  const {loaders,mutracer} = await import(pathToFileURL(runtime));
+  return import(pathToFileURL(runtime));
+}
+
+test('native shot tracks binary dependencies and replays deformations at absolute times', async t => {
+  const cwd = await project(t);
+  const {loaders,mutracer} = await runtimeFor(cwd);
   const path = join(cwd, 'exported');
   await mkdir(path);
   const url = pathToFileURL(join(cwd,'scene.mjs'));
+  await writeFile(join(path,'surface.mtlx'),`<materialx version="1.39">
+    <texcoord name="uv" type="vector2" />
+    <extract name="x" type="float"><input name="in" type="vector2" nodename="uv" /></extract>
+    <open_pbr_surface name="p" type="surfaceshader">
+      <input name="base_metalness" type="float" value="1" />
+      <input name="specular_roughness" type="float" nodename="x" />
+    </open_pbr_surface>
+    <surfacematerial name="m" type="material">
+      <input name="surfaceshader" type="surfaceshader" nodename="p" />
+    </surfacematerial>
+  </materialx>`);
   const tri = new Float32Array([0,0,0,1,0,0,0,1,0]);
   await writeFile(join(path,'base.bin'),tri);
   tri[8] = 1;
@@ -44,7 +59,8 @@ test('native shot tracks binary dependencies and replays deformations at absolut
   const data = {version:1, source:{frameStart:3,frameEnd:5}, output:{fps:24},
     world:{filmTransparent:true}, camera:{projection:'perspective', tracks:{fov:[35,40,45]}},
     lights:[{type:'directional',transform,visible:true,intensity:1,tracks:{intensity:[1,2,3]}}],
-    materials:[{maps:{},openPbr:{baseMetalness:0}}, {maps:{},openPbr:{baseMetalness:1}}],
+    materials:[{maps:{},openPbr:{baseMetalness:0}}, {maps:{},mtlx:'surface.mtlx',
+      openPbr:{baseMetalness:0,shadowCatcher:true,bevelSize:.02}}],
     geometries:[{file:'base.bin',attributes:{position:{offset:0,size:3,length:9}}}],
     meshes:[{...mesh,tracks:{deform:[null,'pose.bin',null],visible:[true,true,false],materials:[[0],[1],[0]]}},
       {...mesh,instances:[transform,transform]}]};
@@ -55,7 +71,8 @@ test('native shot tracks binary dependencies and replays deformations at absolut
   const {scene,camera} = await shot.setup({mutracer,load});
   assert.deepEqual(scene.background,[0,0,0,0]);
   assert.ok(scene.meshes[1] instanceof mutracer.InstancedMesh);
-  assert.equal(deps.size,3);
+  assert.equal(deps.size,4);
+  assert.ok(deps.has(await realpath(join(path,'surface.mtlx'))));
   assert.equal(deps.get(await realpath(join(path,'pose.bin'))),createHash('sha256').update(tri).digest('hex'));
   await assert.rejects(load.bytes('https://example.com/x'),/Only local/);
   for (const index of [1,2,0,1]) {
@@ -63,6 +80,11 @@ test('native shot tracks binary dependencies and replays deformations at absolut
     const [a,b] = scene.meshes;
     assert.equal(a.geometry.position.array[8], Number(index===1));
     assert.equal(a.materials[0].baseMetalness, Number(index===1));
+    if (index===1) {
+      assert.ok(a.materials[0].graph.terminal.specularRoughness);
+      assert.equal(a.materials[0].shadowCatcher,true);
+      assert.equal(a.materials[0].bevelSize,.02);
+    }
     assert.equal(a.visible,index!==2);
     assert.equal(b.geometry.position.array[8],0);
     assert.equal(camera.fov,35+5*index);
@@ -106,8 +128,13 @@ async function generate(cwd, extra='') {
 }
 
 async function exportScene(cwd, ...options) {
-  await run(blender,['-b','panel.blend','--python-exit-code','1','-P',join(assets,'export.py'),
+  const state = 'from bpy import context as c; print("Selection",c.mode,c.object,sorted(o.name for o in c.selected_objects))';
+  const {stdout} = await run(blender,['-b','panel.blend','--python-exit-code','1',
+    '--python-expr',state,'-P',join(assets,'export.py'),'--python-expr',state,
     '--','--out','exported','--world-size','64','--bake-res','64',...options],{cwd});
+  const selection = stdout.match(/^Selection .*/gm);
+  assert.equal(selection?.length,2);
+  assert.equal(selection[0],selection[1]);
   const json = async name => JSON.parse(await readFile(join(cwd,'exported',name+'.json')));
   return {data:await json('blender-scene'),report:await json('report')};
 }
@@ -148,6 +175,37 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     }
   });
 
+async function compareCycles(t, cwd, points=[[48,48]]) {
+  await run(blender,['-b','panel.blend','--python-exit-code','1','-P',join(assets,'render_cycles_ref.py'),
+    '--','--frame','auto','--spp','32','-o','cycles.png'],{cwd});
+  const worker = await Worker.open({quiet:true});
+  t.after(()=>worker.close());
+  async function samples(name) {
+    const {bytes,header} = await worker.request('decode',{format:'image'},await readFile(join(cwd,name)));
+    assert.equal(header.width,96);
+    const linear = c => c<=.04045 ? c/12.92 : ((c+.055)/1.055)**2.4;
+    return points.map(([cx,cy]) => {
+      let sum = 0;
+      for (let y=cy-6;y<cy+6;y++) for (let x=cx-6;x<cx+6;x++) {
+        const i = (96*y+x)*4;
+        sum += .2126*linear(bytes[i]/255)+.7152*linear(bytes[i+1]/255)+.0722*linear(bytes[i+2]/255);
+      }
+      return sum/144;
+    });
+  }
+  const reference = await samples('cycles.png');
+  assert.ok(reference.every(v=>v>.05));
+  if (points.length>1) assert.equal(new Set(reference.map(v=>v.toFixed(1))).size,points.length);
+  for (const tracer of ['hardware','software']) {
+    await run(process.execPath,[file('../dist/main.mjs'),'still','scene.mjs','--denoise','none',
+      '--spp','32','--tracer',tracer,'-o','actual.png'],{cwd});
+    const actual = await samples('actual.png');
+    t.diagnostic(JSON.stringify({tracer,reference,actual}));
+    actual.forEach((value,i)=>assert.ok(Math.abs(value/reference[i]-1)<=.05,
+      `${tracer} at ${points[i]}: ${value} vs ${reference[i]}`));
+  }
+}
+
 test('mirrored 60-degree area-lit panel matches the Cycles linear center within 5%',
   {skip:!blender || !native}, async t => {
     const cwd = await project(t);
@@ -155,28 +213,7 @@ test('mirrored 60-degree area-lit panel matches the Cycles linear center within 
     const {data} = await exportScene(cwd);
     assert.equal(data.meshes.length,1);
     assert.equal(data.geometries[0].indexCount,6);
-    await run(blender,['-b','panel.blend','--python-exit-code','1','-P',join(assets,'render_cycles_ref.py'),
-      '--','--frame','auto','--spp','32','-o','cycles.png'],{cwd});
-    const worker = await Worker.open({quiet:true});
-    t.after(()=>worker.close());
-    async function center(name) {
-      const {bytes,header} = await worker.request('decode',{format:'image'},await readFile(join(cwd,name)));
-      assert.equal(header.width,96);
-      let sum = 0;
-      for (let y=42;y<54;y++) for (let x=42;x<54;x++) {
-        const color = bytes[(96*y+x)*4]/255;
-        sum += ((color+.055)/1.055)**2.4;
-      }
-      return sum/144;
-    }
-    const reference = await center('cycles.png');
-    assert.ok(reference>.1);
-    for (const tracer of ['hardware','software']) {
-      await run(process.execPath,[file('../dist/main.mjs'),'still','scene.mjs','--denoise','none',
-        '--spp','32','--tracer',tracer,'-o','actual.png'],{cwd});
-      const actual = await center('actual.png');
-      assert.ok(Math.abs(actual/reference-1)<=.05, `${tracer}: ${actual} vs ${reference}`);
-    }
+    await compareCycles(t,cwd);
   });
 
 test('static instances, volume bounds, camera-ray world separation and orthographic framing',
@@ -240,7 +277,10 @@ test('packed sRGB and data images retain their source bytes and encoding without
     const cwd = await project(t);
     await generate(cwd,`
 from pathlib import Path
+l.type="SUN"
+l.energy=3.14159265
 for filename,space,socket,fmt in [("color.png","sRGB","Base Color","PNG"),
+                                 ("tint.jpg","sRGB","Specular Tint","JPEG"),
                                  ("data.jpg","Non-Color","Roughness","JPEG")]:
     img=bpy.data.images.new(filename,16,16,alpha=False)
     img.pixels[:]=[.5,.25,.75,1]*256
@@ -251,6 +291,7 @@ for filename,space,socket,fmt in [("color.png","sRGB","Base Color","PNG"),
     image=bpy.data.images.load(str(path))
     image.colorspace_settings.name=space
     image.pack()
+    image.filepath="//no-extension"
     path.rename("original-"+filename)
     tex=t.nodes.new("ShaderNodeTexImage")
     tex.image=image
@@ -260,12 +301,16 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     const {data,report} = await exportScene(cwd);
     assert.ok(!report.warnings.some(w=>w.code==='MISSING_IMAGE_FILE'));
     const {maps} = data.materials[0];
-    for (const [slot,filename,encoding] of [['map','color.png','srgb'],['roughnessMap','data.jpg','linear']]) {
+    for (const [slot,filename,encoding] of [
+      ['map','color.png','srgb'],['specularColorMap','tint.jpg','srgb'],['roughnessMap','data.jpg','linear'],
+    ]) {
       const spec = maps[slot];
       assert.equal(spec.colorSpace,encoding);
       assert.equal(spec.flipY,true);
+      assert.match(spec.file,/\.(png|jpg)$/);
       assert.deepEqual(await readFile(join(cwd,'exported',spec.file)),await readFile(join(cwd,'original-'+filename)));
     }
+    if (native) await compareCycles(t,cwd);
   });
 
 test('AO baking ignores the saved edit selection and retains occlusion by nearby objects',
@@ -309,7 +354,7 @@ for i in (1,2):
     p.data.polygons[i].material_index=i
 bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
 `);
-    const {data} = await exportScene(cwd);
+    const {data} = await exportScene(cwd,'--mtlx-mode','off');
     const mesh = data.meshes[0];
     const mats = mesh.materials.map(id=>data.materials[id]);
     assert.deepEqual(mats.map(m=>m.tier),[1,3,3]);
@@ -353,3 +398,199 @@ bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
     assert.ok(Math.abs(sample-((x+.5)/32-.25))<.001, `height at ${x} was ${sample}`);
   }
 });
+
+test('MaterialX keeps rotated UVs, packed ORM channels and Mix Color aligned with Cycles',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+from pathlib import Path
+l.type="SUN"
+l.energy=3.14159265
+img=bpy.data.images.new("ORM",32,32,alpha=False,is_data=True)
+img.pixels[:]=[v for y in range(32) for x in range(32)
+              for v in (.1+.2*(x>=16)+.5*(y>=16), .25+.5*(x>=16), 0, 1)]
+img.filepath_raw=str(Path("orm.png").resolve())
+img.file_format="PNG"
+img.save()
+tex=t.nodes.new("ShaderNodeTexImage")
+tex.image=bpy.data.images.load(img.filepath_raw)
+tex.image.colorspace_settings.name="Non-Color"
+tex.image.pack()
+uv=t.nodes.new("ShaderNodeTexCoord")
+mapping=t.nodes.new("ShaderNodeMapping")
+mapping.inputs["Location"].default_value=(1,0,0)
+mapping.inputs["Rotation"].default_value[2]=1.570796327
+sep=t.nodes.new("ShaderNodeSeparateColor")
+remap=t.nodes.new("ShaderNodeMapRange")
+remap.inputs[3].default_value=.08
+mix=t.nodes.new("ShaderNodeMix")
+mix.data_type="RGBA"
+mix.inputs[0].default_value=.2
+mix.inputs[7].default_value=(.3,.25,.1,1)
+t.links.new(uv.outputs["UV"],mapping.inputs[0])
+t.links.new(mapping.outputs[0],tex.inputs[0])
+t.links.new(tex.outputs["Color"],sep.inputs[0])
+t.links.new(sep.outputs[0],remap.inputs[0])
+t.links.new(remap.outputs[0],mix.inputs[6])
+t.links.new(mix.outputs[2],n.inputs["Base Color"])
+t.links.new(sep.outputs[1],n.inputs["Roughness"])
+t.links.new(sep.outputs[2],n.inputs["Metallic"])
+t.links.new(tex.outputs["Alpha"],n.inputs["Alpha"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    const item = data.materials[0];
+    assert.equal(item.tier,2,JSON.stringify(report.warnings));
+    assert.equal(report.stats.tier2Count,1);
+    assert.match(item.mtlx,/^mtlx\/[a-f0-9]{64}\.mtlx$/);
+    assert.equal(data.geometries[0].attributes.uv1,undefined);
+    const {loaders,mutracer} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const worker = native ? await Worker.open({quiet:true}) : {
+      request:async () => ({header:{width:1,height:1},bytes:Buffer.alloc(4)})};
+    if (native) t.after(()=>worker.close());
+    const deps = new Map();
+    const load = loaders(worker,url,deps);
+    const parsed = await load.materialX(new URL('exported/'+item.mtlx,url));
+    assert.deepEqual(parsed.warnings,[]);
+    assert.equal(parsed.images.size,1);
+    const {scene} = await (await import(url)).setup({mutracer,load});
+    const material = scene.meshes[0].materials[0];
+    assert.ok(material.graph.terminal.opacity);
+    assert.equal(material.alphaMode,'blend');
+    assert.equal(material.doubleSided,true);
+    assert.equal(material.specularWeight,0);
+    if (native) await compareCycles(t,cwd,[[32,32],[64,32],[32,64],[64,64]]);
+    for (const flags of [['--mtlx-mode','off'],['--force-bake-materials','Panel']]) {
+      const baked = await exportScene(cwd,...flags);
+      assert.equal(baked.data.materials[0].tier,3);
+      assert.equal(baked.report.stats.tier2Count,0);
+    }
+  });
+
+test('MaterialX loads supported socket types and folds constant emission',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.data.materials.clear()
+def graph(name):
+    mat=m.copy()
+    mat.name=name
+    p.data.materials.append(mat)
+    tree=mat.node_tree
+    coord=tree.nodes.new("ShaderNodeTexCoord")
+    sep=tree.nodes.new("ShaderNodeSeparateXYZ")
+    tree.links.new(coord.outputs["UV"],sep.inputs[0])
+    return tree, tree.nodes["Principled BSDF"], coord, sep.outputs[0]
+
+for op in ("ADD","SUBTRACT","MULTIPLY","DIVIDE","POWER","MINIMUM","MAXIMUM","ABSOLUTE",
+           "FLOOR","CEIL","ROUND","SQRT","SINE","COSINE","MODULO"):
+    tree,bsdf,coord,x=graph(op)
+    math=tree.nodes.new("ShaderNodeMath")
+    math.operation=op
+    math.use_clamp=True
+    tree.links.new(x,math.inputs[0])
+    tree.links.new(math.outputs[0],bsdf.inputs["Roughness"])
+for op in ("MIX","MULTIPLY","ADD","SUBTRACT","SCREEN","OVERLAY","DIFFERENCE","DODGE","BURN"):
+    tree,bsdf,coord,x=graph(op+" Color")
+    mix=tree.nodes.new("ShaderNodeMixRGB")
+    mix.blend_type=op
+    tree.links.new(x,mix.inputs[0])
+    tree.links.new(mix.outputs[0],bsdf.inputs["Base Color"])
+for interp in ("CONSTANT","LINEAR"):
+    tree,bsdf,coord,x=graph(interp)
+    ramp=tree.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.interpolation=interp
+    ramp.color_ramp.elements.new(.25)
+    ramp.color_ramp.elements.new(.75)
+    tree.links.new(x,ramp.inputs[0])
+    tree.links.new(ramp.outputs["Alpha"],bsdf.inputs["Alpha"])
+    prev=ramp.outputs["Color"]
+    for kind in ("Invert","HueSaturation","BrightContrast","RGBToBW"):
+        node=tree.nodes.new("ShaderNode"+kind)
+        tree.links.new(prev,node.inputs["Color"])
+        prev=node.outputs[0]
+    tree.links.new(prev,bsdf.inputs["Base Color"])
+tree,bsdf,coord,x=graph("Surface")
+combine=tree.nodes.new("ShaderNodeCombineColor")
+vector=tree.nodes.new("ShaderNodeCombineXYZ")
+for i,output in enumerate([coord.outputs["Normal"],coord.outputs["Object"],x]):
+    tree.links.new(output,combine.inputs[i])
+    tree.links.new(output,vector.inputs[i])
+tree.links.new(combine.outputs[0],bsdf.inputs["Base Color"])
+remap=tree.nodes.new("ShaderNodeMapRange")
+remap.interpolation_type="SMOOTHSTEP"
+clamp=tree.nodes.new("ShaderNodeClamp")
+tree.links.new(x,remap.inputs[0])
+tree.links.new(remap.outputs[0],clamp.inputs[0])
+tree.links.new(clamp.outputs[0],bsdf.inputs["Roughness"])
+normal=tree.nodes.new("ShaderNodeNormalMap")
+tree.links.new(vector.outputs[0],normal.inputs["Color"])
+tree.links.new(normal.outputs[0],bsdf.inputs["Normal"])
+tree,bsdf,coord,x=graph("Uniform")
+emission=tree.nodes.new("ShaderNodeEmission")
+value=tree.nodes.new("ShaderNodeValue")
+value.outputs[0].default_value=3
+tree.links.new(value.outputs[0],emission.inputs["Strength"])
+tree.links.new(tree.nodes.new("ShaderNodeRGB").outputs[0],emission.inputs["Color"])
+tree.links.new(emission.outputs[0],tree.get_output_node("CYCLES").inputs["Surface"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd,'--bake-mode','never');
+    assert.equal(report.stats.tier2Count,28,JSON.stringify(report.warnings));
+    const {loaders} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const load = loaders(null,url,new Map());
+    for (const mat of data.materials) {
+      const parsed = await load.materialX(new URL('exported/'+mat.mtlx,url));
+      assert.deepEqual(parsed.warnings,[]);
+      if (mat.name==='Uniform') assert.equal(parsed.values.emissionLuminance,3);
+      else assert.ok(parsed.graph,mat.name);
+    }
+  });
+
+test('a single unsupported input sends the whole material to Cycles',
+  {skip:!blender}, async t => {
+    const cwd = await project(t);
+    await generate(cwd,`
+p.hide_viewport=False
+p.data.materials.clear()
+for kind in ("TexNoise","TexVoronoi","Bump","ValToRGB","TexCoord","SeparateXYZ"):
+    mat=m.copy()
+    mat.name=kind
+    p.data.materials.append(mat)
+    tree=mat.node_tree
+    bsdf=tree.nodes["Principled BSDF"]
+    tree.links.new(tree.nodes.new("ShaderNodeValue").outputs[0],bsdf.inputs["Roughness"])
+    node=tree.nodes.new("ShaderNode"+kind)
+    if kind=="ValToRGB":
+        node.color_ramp.interpolation="B_SPLINE"
+    if kind=="SeparateXYZ":
+        bsdf.inputs["Emission Strength"].default_value=1
+        tree.links.new(tree.nodes.new("ShaderNodeTexCoord").outputs["UV"],node.inputs[0])
+    output=node.outputs["Normal"] if kind=="TexCoord" else node.outputs[0]
+    target={"Bump":"Normal","TexCoord":"Alpha","SeparateXYZ":"Emission Color"}.get(kind,"Base Color")
+    tree.links.new(output,bsdf.inputs[target])
+p.data.materials.append(m)
+sep=t.nodes.new("ShaderNodeSeparateXYZ")
+t.links.new(t.nodes.new("ShaderNodeTexCoord").outputs["UV"],sep.inputs[0])
+t.links.new(sep.outputs[0],n.inputs["Base Color"])
+bpy.ops.wm.save_as_mainfile(filepath="panel.blend")
+`);
+    const {data,report} = await exportScene(cwd);
+    assert.equal(report.stats.tier3BakedCount,6);
+    assert.equal(report.stats.tier2Count,1);
+    // A baked neighbour takes UV0, leaving the original coordinates on UV1.
+    assert.ok(data.geometries[0].attributes.uv1);
+    const {loaders} = await runtimeFor(cwd);
+    const url = pathToFileURL(join(cwd,'scene.mjs'));
+    const load = loaders(null,url,new Map());
+    const panel = data.materials.find(mat=>mat.name==='Panel');
+    const {graph} = await load.materialX(new URL('exported/'+panel.mtlx,url));
+    assert.equal(graph.nodes.find(node=>node.category==='texcoord').inputs.index.value,1);
+    for (const mat of data.materials.filter(m=>m!==panel)) {
+      assert.equal(mat.tier,3,mat.name);
+      assert.equal(mat.mtlx,undefined);
+      assert.ok(report.warnings.some(w=>w.target===mat.name && w.code==='MTLX_FALLBACK_TO_BAKE'));
+    }
+  });

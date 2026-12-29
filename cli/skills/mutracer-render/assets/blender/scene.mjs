@@ -95,6 +95,10 @@ export async function setup({load, mutracer:m}) {
   const materials = await Promise.all(data.materials.map(async item => {
     const params = {...item.openPbr};
     for (const [slot, map] of Object.entries(item.maps)) params[slot] = await texture(map);
+    if (item.mtlx) {
+      const parsed = await load.materialX(new URL(item.mtlx, base));
+      Object.assign(params, parsed.values, {graph:parsed.graph});
+    }
     return Object.assign(new m.OpenPBRMaterial(params), {name:item.name});
   }));
   const geometries = await Promise.all(data.geometries.map(async spec =>
