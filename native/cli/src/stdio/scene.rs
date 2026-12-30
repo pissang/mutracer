@@ -70,7 +70,7 @@ impl Session {
                     ValidatedDescriptor::from_shared(base, std::sync::Arc::new(payload))
                 }
                 .map_err(|e| invalid("/format", e.to_string()))?;
-                if descriptor.len() > MAX_PAYLOAD
+                if descriptor.len() > MAX_DESCRIPTOR
                     || !descriptor.starts_with(&SCENE_ABI.to_le_bytes())
                 {
                     return Err(invalid("/format", "Expected descriptor v9"));

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
-import {copyFile, mkdtemp, readFile, rm} from 'node:fs/promises';
+import {copyFile, mkdtemp, readFile, readdir, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -71,4 +71,84 @@ test('legacy shot, still, preview, inclusive range and verified resume', {skip:!
   assert.deepEqual(events.filter(x=>x.event==='frame').map(x=>x.t),[1/24,2/24,3/24]);
   assert.equal(events.at(-2).frames,3);
   assert.deepEqual((await render()).at(-1).frames,{total:3,rendered:0,reused:3});
+});
+
+test('still cache verifies output bytes and separates poses, settings and refresh', {skip:!native}, async t => {
+  const dir = await mkdtemp(join(tmpdir(),'mutracer-stills-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const output = join(dir,'image.png');
+  const render = async (...flags) => (await cli('still','--cache-dir',dir,'-o',output,...flags)).at(-1).frames;
+  const miss = {total:1,rendered:1,reused:0};
+  const hit = {total:1,rendered:0,reused:1};
+  assert.deepEqual(await render(),miss);
+  const original = await readFile(output);
+  await rm(output);
+  assert.deepEqual(await render(),hit);
+  assert.deepEqual(await readFile(output),original);
+  const folder = join(dir,'stills');
+  const png = join(folder,(await readdir(folder)).find(name=>name.endsWith('.png')));
+  await writeFile(png,Buffer.alloc(original.length));
+  assert.deepEqual(await render(),miss);
+  assert.deepEqual(await readFile(output),original);
+  await writeFile(png+'.json','{');
+  assert.deepEqual(await render(),miss);
+  assert.deepEqual(await render('--spp','2'),miss);
+  assert.deepEqual(await render('--t','0.125'),miss);
+  assert.deepEqual(await render(),hit);
+  assert.deepEqual(await render('--refresh-cache'),miss);
+});
+
+test('temporal cache verifies every input including context and requires all frames', {skip:!native}, async t => {
+  const dir = await mkdtemp(join(tmpdir(),'mutracer-sequence-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const input = join(dir,'context.mjs');
+  // Change only a context pose, without changing module bytes or the first requested frame.
+  await writeFile(input,`
+    export const output = {duration:0.14,fps:24,size:[96,64]};
+    export function setup({THREE}) {
+      const scene = new THREE.Scene();
+      scene.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()));
+      return {scene,camera:new THREE.PerspectiveCamera()};
+    }
+    export function frame({camera,frame}) { camera.position.z = frame === 0 ? Number(process.env.POSE) : 3; }
+  `);
+  const render = async pose => lines((await promisify(execFile)(process.execPath,[
+    file('../dist/main.mjs'),'render',input,'--cache-dir',dir,'--preset','draft','--frames','1-2','-o',join(dir,'clip.mp4'),
+  ],{env:{...process.env,POSE:String(pose)}})).stdout);
+  const first = await render(2);
+  const miss = {total:2,rendered:2,reused:0};
+  const hit = {total:2,rendered:0,reused:2};
+  assert.deepEqual(first.at(-1).frames,miss);
+  assert.deepEqual((await render(2)).at(-1).frames,hit);
+  assert.deepEqual((await render(4)).at(-1).frames,miss);
+  assert.deepEqual((await render(4)).at(-1).frames,hit);
+  await rm(first.find(r=>r.event==='frame').path);
+  assert.deepEqual((await render(4)).at(-1).frames,miss);
+});
+
+test('independent frames survive a local edit and recover a partial sidecar', {skip:!native}, async t => {
+  const dir = await mkdtemp(join(tmpdir(),'mutracer-edits-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const input = join(dir,'edit.mjs');
+  const render = async position => {
+    await writeFile(input,`
+      export const output = {duration:.1,fps:24,size:[96,64],spp:1,denoise:'none'};
+      export function setup({THREE}) {
+        const scene = new THREE.Scene();
+        scene.add(new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial()));
+        return {scene,camera:new THREE.PerspectiveCamera()};
+      }
+      export function frame({camera,frame}) { camera.position.z = frame === 0 ? ${position} : 3; }
+    `);
+    return lines((await promisify(execFile)(process.execPath,[
+      file('../dist/main.mjs'),'render',input,'--cache-dir',dir,'-o',join(dir,'clip.mp4'),
+    ])).stdout);
+  };
+  const first = await render(2);
+  assert.equal(first.at(-1).frames.rendered,3);
+  const changed = await render(4);
+  assert.deepEqual(changed.filter(r=>r.event==='frame').map(r=>r.frame),[0]);
+  assert.equal(changed.at(-1).frames.reused,2);
+  await writeFile(first.find(r=>r.event==='frame' && r.frame===2).path+'.json','{');
+  assert.deepEqual((await render(4)).at(-1).frames,{total:3,rendered:1,reused:2});
 });

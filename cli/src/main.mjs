@@ -22,6 +22,7 @@ function args() {
       size: {type: 'string'}, spp: {type: 'string'}, upscale: {type:'string'}, 'warmup-frames': {type:'string'}, fps: {type: 'string'}, frames: {type: 'string'},
       t: {type: 'string'}, set: {type: 'string', multiple: true}, seed: {type: 'string'}, denoise: {type: 'string'}, tracer: {type: 'string'},
       bounces: {type: 'string'}, format: {type: 'string'}, 'png-compression': {type:'string'}, 'sample-sequence': {type: 'string'},
+      'cache-dir': {type:'string'}, 'refresh-cache': {type:'boolean'},
       'keep-frames': {type: 'string'}, 'contact-sheet': {type: 'string'},
       'seed-value': {type: 'string'}, 'sample-stride': {type: 'string'},
       'reflection-motion': {type: 'string'}, 'history-radius': {type: 'string'},
@@ -53,6 +54,9 @@ function args() {
   } else if (positionals.length !== 2 || !['validate','still','preview','render','capture'].includes(command)) {
     throw Error(help);
   }
+  if (values['cache-dir'] !== undefined && (!values['cache-dir'] || !['still','render','preview'].includes(command)
+      || values['keep-frames'] !== undefined)) throw Error('Use --cache-dir DIR with still, render or preview without --keep-frames.');
+  if (values['refresh-cache'] && !values['cache-dir']) throw Error('Use --refresh-cache with --cache-dir DIR.');
   if (command !== 'validate' && !values.output) throw new Error('Specify -o FILE.');
   return {command, file: resolve(file), values};
 }
