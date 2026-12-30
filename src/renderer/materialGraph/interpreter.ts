@@ -1,4 +1,4 @@
-import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, TYPE_SHIFT, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
+import {LANES, PREFIX, OP_BITS, SUB_BITS, DEST_SHIFT, TYPE_SHIFT, RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
 import {varyingCategory} from './fold.js';
 import {width} from './types.js';
@@ -102,6 +102,8 @@ export interface GraphProgram {
     emission: GraphProgramEntry;
     /** All operands read whole parameter slots or canonical registers. */
     directOperands: boolean;
+    /** Width of each live parameter slot, including folded terminal values. */
+    parameterWidths: number[];
     /** Highest register count over the three entries. */
     registers: number;
 }
@@ -131,6 +133,13 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         terminals.push({name: graphTerminals[graph.terminal[i]], node: graph.terminal[i + 1], output: graphOutputs[graph.terminal[i + 2]]});
     // Inspect the operands that survive folding, including terminal stores.
     let directOperands = true;
+    const parameterWidths = new Array<number>(base + foldedCount).fill(0);
+    const parameter = (slot: number, component: number, w: number) => {
+        // A shared slot with multiple views must be decoded at the read site.
+        if (parameterWidths[slot] && parameterWidths[slot] !== w) directOperands = false;
+        parameterWidths[slot] = w;
+        return operandCode(OperandKind.Parameter, slot, component, w);
+    };
     const entry = (names: (name: string) => boolean): GraphProgramEntry | string => {
         const roots = terminals.filter(t => names(t.name));
         const reachable = new Array<boolean>(count).fill(false);
@@ -157,7 +166,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         const source = (n: number, output: string, w: number) => {
             if (output !== 'out') directOperands = false;
             return folded[n] >= 0
-                ? operandCode(OperandKind.Parameter, folded[n], selector(output), output === 'out' ? nodeWidth(n) : w)
+                ? parameter(folded[n], selector(output), output === 'out' ? nodeWidth(n) : w)
                 : operandCode(OperandKind.Register, registerOf[n], selector(output), output === 'out' ? nodeWidth(n) : w);
         };
         const store = (t: typeof terminals[number]) => {
@@ -179,7 +188,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
                 if (j === undefined) continue;
                 const w = width(graphTypes[graph.inputs[j * 5 + 1]]), kind = graph.inputs[j * 5 + 2], index = graph.inputs[j * 5 + 3];
                 if (kind === GraphSource.Geometry) directOperands = false;
-                record[4 + k] = kind === GraphSource.Parameter ? operandCode(OperandKind.Parameter, index, 0, w)
+                record[4 + k] = kind === GraphSource.Parameter ? parameter(index, 0, w)
                     : kind === GraphSource.Geometry ? operandCode(OperandKind.Geometry, index, 0, geometryWidth(graphGeometry[index]))
                     : source(index, graphOutputs[graph.inputs[j * 5 + 4]], w);
             }
@@ -210,7 +219,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         for (let i = 0; i < p.instructions.length; i += GRAPH_INSTRUCTION_FLOATS) if (p.instructions[i] !== GraphOp.Store) r.push(p.instructions[i + 2] + 1);
         return r;
     }));
-    return {program: {surface: programs[0], opacity: programs[1], emission: programs[2], directOperands, registers}};
+    return {program: {surface: programs[0], opacity: programs[1], emission: programs[2], directOperands, parameterWidths, registers}};
 }
 
 /** Terminal presence mask, split into two exactly representable floats. */
@@ -270,8 +279,8 @@ interface DecoderOptions {
  * shadow rays), where every inlined copy of the full surface loop costs compile time.
  * `operandLoop` (default false) shares one decoder in D3D12 browser kernels;
  * `geometryRegisters` uses extra slots beyond the logical register budget.
- * With `directOperands`, registers already have the requested width and only
- * parameters need canonicalization. All decoder options default to false. */
+ * With `directOperands`, registers and packed parameters already have
+ * the requested width. All decoder options default to false. */
 export function graphInterpreterShader(fields: readonly string[], salt = 0, families?: ReadonlySet<GraphOp>,
     runners: Readonly<Record<string, GraphInterpreterRunner>> = {}, options: DecoderOptions = {}) {
     const {operandLoop, sharedOpacity, indexedResults, directOperands} = options;
@@ -340,6 +349,7 @@ ${kase(GraphOp.Remap, `    case ${GraphOp.Remap}: {
       if(sub == 1) { v = sign(v) * pow(abs(v), vec4f(1.0) / ${a(5)}); }
       v = lo + v * (hi - lo);
       if(sub >= ${RAMP_LINEAR}) {
+        if(sub == ${RAMP_SHARED}) { return mix(${a(5)}, ${a(6)}, vec4f(clamp(v.x, lo.x, hi.x))); }
         let l = ${a(5)}; let h = ${a(6)};
         if(sub == ${RAMP_EASE}) { v = select(select(smoothstep(l, h, v), vec4f(0.0), v <= l), vec4f(1.0), v >= h); }
         else { v = clamp(v, l, h); }
@@ -519,7 +529,7 @@ fn mx_operand(code: i32, base: i32, ${geometryRegisters ? '' : 'ctx: MXContext, 
   if(code < 0) { return vec4f(0.0); }
   let index = code >> 8u;
   ${directOperands ? `if((code & ${operandCode(OperandKind.Register, 0, 0, 0)}) != 0) { return (*regs)[index]; }
-  return mx_canon(mx_parameter(base, index), code & 7);` : `let kind = (code >> 6u) & 3; let selector = (code >> 3u) & 7;
+  return mx_parameter(base, index);` : `let kind = (code >> 6u) & 3; let selector = (code >> 3u) & 7;
   var v: vec4f;
   if(kind == 0) { v = mx_parameter(base, index); } else ${geometryRegisters ? '{ v = (*regs)[index]; }' : 'if(kind == 1) { v = (*regs)[index]; } else { v = mx_geometry(index, ctx); }'}
   if(selector == 0) { return mx_canon(v, code & 7); }

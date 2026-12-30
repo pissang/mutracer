@@ -1,6 +1,6 @@
 import {GraphOp as Op, GRAPH_INSTRUCTION_FLOATS as stride, OperandKind, operandCode, operandKind} from './interpreter.js';
 import {graphTerminals} from './ir.js';
-import {SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
+import {RAMP_SHARED, SWIZZLE, RAMP_LINEAR, RAMP_EASE, SCALE_CHAIN, SLOPE} from './bytecode.js';
 
 const reg = (code: number) => code >= 0 && operandKind(code) === OperandKind.Register;
 const param = (code: number) => code >= 0 && operandKind(code) === OperandKind.Parameter;
@@ -83,7 +83,10 @@ function rewrite(r: number[], rows: number[][], slots: Slots, bases: number[], s
         const t = source(c[4]);
         if (t && t[0] === Op.Remap && t[1] === 0 && (t[3] & 15) === 1) {
             r[0] = Op.Remap;
-            replace(c[0] === Op.Clamp ? RAMP_LINEAR : RAMP_EASE, [t[4], t[5], t[6], t[7], t[8], c[5], c[6], x, y]);
+            // Canonical operands agree for every instance of this program.
+            if (c[0] === Op.Clamp && t[7] === c[5] && t[8] === c[6])
+                replace(RAMP_SHARED, [t[4], t[5], t[6], t[7], t[8], x, y]);
+            else replace(c[0] === Op.Clamp ? RAMP_LINEAR : RAMP_EASE, [t[4], t[5], t[6], t[7], t[8], c[5], c[6], x, y]);
         }
     }
     if (op === Op.Binary && sub === 2) {

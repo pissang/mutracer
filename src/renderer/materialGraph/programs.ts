@@ -88,6 +88,16 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
         headers.set(key, base + chunks.length);
         const bases = parameters.get(key) ?? [];
         const {packed, capacity, shadowCount} = packedEntries(program, chunks, bases);
+        // Match mx_canon once per slot instead of at every parameter read.
+        // Replace only the upload copy. Web chunks may alias authored arrays.
+        if (program.directOperands) for (const start of bases) {
+            for (let i = 0; i < program.parameterWidths.length; i++) {
+                const w = program.parameterWidths[i];
+                if (!w || w === 4) continue;
+                const v = chunks[start + i];
+                chunks[start + i] = w === 1 ? [v[0], v[0], v[0], v[0]] : [v[0], v[1], w === 3 ? v[2] : 0, 0];
+            }
+        }
         const header = new Float32Array(MATERIAL_FLOAT_COUNT);
         const [low, high] = graphTerminalMask(program.surface.terminals.concat(program.opacity.terminals));
         header.set([...packed.slice(0, 3).map(e => e.length / GRAPH_INSTRUCTION_FLOATS), low, high, shadowCount]);
