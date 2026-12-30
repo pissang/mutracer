@@ -43,6 +43,22 @@ export function materialGraphRequests() {
         const graph=flattenGraph(fixtures[0].graph);graph[table][offset]=0xffffffff;
         requests.push({label:`invalid-${table}-${offset}`,input:new TextEncoder().encode(JSON.stringify({graph,validate:true}))});
     }
+    for (const rate of [2, 2.25]) {
+        const graph = flattenGraph(normalizeGraph(new MaterialGraph({nodes: [
+            {id: 'position', category: 'position', type: 'vector3'},
+            ...['a', 'b'].map((id, i): MaterialGraphNode => ({id, category: 'fractal3d', type: 'color3', inputs: {
+                position: {type: 'vector3', connection: {node: 'position'}},
+                octaves: {type: 'integer', value: 3 + i}, lacunarity: {type: 'float', value: i ? rate : 2},
+                amplitude: {type: 'float', value: i ? 0.6 : 0.7}
+            }})),
+            {id: 'blend', category: 'mix', type: 'color3', inputs: {
+                bg: {type: 'color3', connection: {node: 'a'}}, fg: {type: 'color3', connection: {node: 'b'}},
+                mix: {type: 'float', value: 0.25}
+            }}
+        ], terminal: {baseColor: {node: 'blend'}}})));
+        for (const pack of [true, false]) requests.push({label: `fractal-mix-${rate}-${pack}`,
+            input: new TextEncoder().encode(JSON.stringify({graph, pack}))});
+    }
     for(const compactVertices of [false,true]) {
         const options={hasDisplacement:false,hasAnisotropyDirections:true,hasCoatNormals:true,hasAlpha:true,hasSceneAlpha:true,compactVertices};
         for(const {label,graph} of fixtures.filter(f=>['noise2d-color3-varying','fractal3d-vector3-varying','gltf_colorimage-color4-varying','extract-float-varying','splitlr-color3-varying','hsvtorgb-color3-varying','rotate3d-vector3-varying','opacity-normal'].includes(f.label))) {

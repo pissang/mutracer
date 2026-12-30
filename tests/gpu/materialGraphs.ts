@@ -48,6 +48,16 @@ export function materialGraphCases() {
             }
         }
     }
+    for (const [name, rate] of [['prefix', 2], ['independent', 2.3]] as const) {
+        const graph = testGraph('mix', {bg: edge('low', 'vector3'), fg: edge('high', 'vector3'), mix: f(0.37)}, 'vector3');
+        graph.setNode({id: 'pos', category: 'convert', type: 'vector3', inputs: {in: edge('uv', 'vector2')}});
+        for (const [id, count, amplitude, lacunarity] of [['low', 3, 0.4, 2], ['high', 4, 0.3, rate]] as const)
+            graph.setNode({id, category: 'fractal3d', type: 'vector3', inputs: {
+                position: edge('pos', 'vector3'), octaves: {type: 'integer', value: count},
+                amplitude: f(amplitude), lacunarity: f(lacunarity), diminish: f(0.63)
+            }});
+        rows.push({name: 'fractal3d-' + name, graph});
+    }
     add('dot','dot',{in:dynamic,note:{type:'string',value:'annotation'}});
     add('extract','extract',{in:edge('uv','vector2'),index:{type:'integer',value:1}});
     add('invert','invert',{in:dynamic});

@@ -1,5 +1,5 @@
 import {buildGraphProgram,type GraphProgram} from '../../src/renderer/materialGraph/interpreter.js';
-import {appendGraphPrograms,graphInterpreterBytes,graphSourceEstimate,instructionCount,interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
+import {type GraphBinding,appendGraphPrograms,graphInterpreterBytes,graphSourceEstimate,instructionCount,interpreterConfig} from '../../src/renderer/materialGraph/programs.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL,DEFAULT_GRAPH_TIER_BUDGET,interpreterCompileMs,planGraphTiers} from '../../src/renderer/materialGraph/planner.js';
 import {graphEmissionProposal} from '../../src/renderer/materialEmission.js';
 import MaterialState from '../../src/scene/MaterialState.js';
@@ -143,7 +143,7 @@ const alpha=fields.find(f=>f.name==='alphaMode')!.offset/4,padding=fields.find(f
 /** Browser-compatible parameter records; no graph returns the original allocation. */
 export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],textures:TextureState[],caustics=false,plan=nativeGraphPlan(materials)):Float32Array {
     if(!plan.key)return buffer;
-    const keys=plan.specialized.map(graphStructureKey),chunks:(number[] | Float32Array)[]=[],interpreted:[number,string][]=[];
+    const keys=plan.specialized.map(graphStructureKey),chunks:(number[] | Float32Array)[]=[],interpreted:GraphBinding[]=[];
     for(let i=0;i<materials.length;i++) {
         const material=materials[i];
         if(!(material instanceof NativeMaterial)||!material.effectiveGraph?.ir.terminal.length)continue;
@@ -159,14 +159,14 @@ export function packNativeGraphs(buffer:Float32Array,materials:MaterialState[],t
         if(proposal)buffer.set(proposal,i*MATERIAL_FLOAT_COUNT+emissionOffset);
         if(nativeGraphOpacity(material)&&material.alphaMode==='auto'&&material.alphaCutoff<=0)buffer[i*MATERIAL_FLOAT_COUNT+alpha]=2;
         const key=graphStructureKey(ir);
-        if(plan.programs.has(key))interpreted.push([i,key]);
+        if(plan.programs.has(key))interpreted.push([i,key,chunks.length]);
         else buffer[i*MATERIAL_FLOAT_COUNT+padding]=keys.indexOf(key)+1;
         buffer[i*MATERIAL_FLOAT_COUNT+padding+1]=buffer.length/MATERIAL_FLOAT_COUNT+chunks.length;
         if(caustics&&nativeGraphAffectsCausticCaster(material))buffer[i*MATERIAL_FLOAT_COUNT+padding+1]+=0.5;
         chunks.push(material.emissionColor.slice(),[material.emissionLuminance]);
         for(let j=0;j<generated.parameters.length;j+=4)chunks.push(generated.parameters.slice(j,j+4));
     }
-    const headers=appendGraphPrograms(chunks,buffer.length/MATERIAL_FLOAT_COUNT,plan.programs);
+    const headers=appendGraphPrograms(chunks,buffer.length/MATERIAL_FLOAT_COUNT,plan.programs,interpreted);
     for(const [index,key] of interpreted)buffer[index*MATERIAL_FLOAT_COUNT+padding]=-headers.get(key)!;
     const result=new Float32Array(buffer.length+chunks.length*MATERIAL_FLOAT_COUNT);result.set(buffer);
     for(let i=0;i<chunks.length;i++)result.set(chunks[i],buffer.length+i*MATERIAL_FLOAT_COUNT);

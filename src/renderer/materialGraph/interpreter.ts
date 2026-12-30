@@ -1,4 +1,5 @@
 // MaterialX 1.39.4 stdlib semantics; see THIRD_PARTY_NOTICES.md and LICENSES/MaterialX-*.txt.
+import {fractalPair, type FractalMix} from './fractalMix.js';
 import {varyingCategory} from './fold.js';
 import {width} from './types.js';
 import {terminalTypes} from './nodes.js';
@@ -36,6 +37,8 @@ export const graphUnary = ['abs', 'acos', 'asin', 'ceil', 'cos', 'exp', 'floor',
 const binaryNames = ['add', 'subtract', 'multiply', 'divide', 'modulo', 'power', 'min', 'max', 'dotproduct', 'crossproduct', 'atan2'] as const;
 const blendNames = ['burn', 'dodge', 'screen', 'overlay', 'difference', 'plus', 'minus'] as const;
 const noiseNames = ['noise2d', 'noise3d', 'fractal3d', 'cellnoise2d', 'cellnoise3d', 'worleynoise2d', 'worleynoise3d'] as const;
+/** Packed noise sub-operation for a mix of two consecutive octave counts. */
+export const FRACTAL_MIX = noiseNames.length;
 const gltfPorts = ['file', 'default', 'texcoord', 'pivot', 'scale', 'rotate', 'offset', 'operationorder', 'color', 'geomcolor', 'factor'];
 /** Category → opcode family, sub-operation and operand port order. */
 export const graphInstructions: Readonly<Record<string, {op: GraphOp; sub: number; ports: Ports}>> = {
@@ -93,7 +96,12 @@ function selector(output: string) { return output === 'out' ? 0 : output === 'ou
 const geometryWidth = (name: string) => name === 'texcoord' ? 2 : 3;
 
 /** One entry point: instructions plus the terminals it writes. */
-export interface GraphProgramEntry { instructions: number[]; terminals: string[] }
+export interface GraphProgramEntry {
+    instructions: number[];
+    terminals: string[];
+    /** Offsets of adjacent fractals whose only remaining use is their mix. */
+    fractalMixes?: FractalMix[];
+}
 export interface GraphProgram {
     surface: GraphProgramEntry;
     opacity: GraphProgramEntry;
@@ -151,7 +159,7 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
         const nodeWidth = (n: number) => width(graphTypes[graph.nodes[n * 5 + 2]]);
         const registerOf = new Array<number>(count).fill(-1), free: number[] = [];
         let used = 0;
-        const instructions: number[] = [];
+        const instructions: number[] = [], fractalMixes: FractalMix[] = [];
         const source = (n: number, output: string, w: number) => {
             if (output !== 'out') directOperands = false;
             return folded[n] >= 0
@@ -192,12 +200,31 @@ export function buildGraphProgram(graph: GraphIR, maxRegisters = GRAPH_INTERPRET
             if (used > maxRegisters) return `needs more than ${maxRegisters} registers`;
             registerOf[n] = dest;
             record[0] = info.op; record[1] = info.sub; record[2] = dest; record[3] = typeId * 16 + width(graphTypes[typeId]);
+            // A terminal store would break adjacency. Both endpoints must
+            // die here, and only the original mix may consume their values.
+            if (info.op === GraphOp.Mix && n >= 2 && lastUse[n - 2] === n && lastUse[n - 1] === n
+                && !roots.some(t => t.node === n - 2 || t.node === n - 1)) {
+                const pair = fractalPair(graph, n - 2);
+                const output = (i: number) => operandCode(OperandKind.Register, registerOf[i], 0, nodeWidth(i));
+                if (pair && record[4] === output(n - 2) && record[5] === output(n - 1)
+                    && decodeOperand(record[6]).kind === OperandKind.Parameter) {
+                    const at = instructions.length - 2 * GRAPH_INSTRUCTION_FLOATS;
+                    const instruction = instructions.slice(at + GRAPH_INSTRUCTION_FLOATS);
+                    // The unused pivot and jitter slots carry the second amplitude and mix weight.
+                    instruction[1] = FRACTAL_MIX;
+                    instruction[2] = dest;
+                    instruction[6] = instruction[5];
+                    instruction[5] = instructions[at + 5];
+                    instruction[10] = record[6];
+                    fractalMixes.push({...pair, at, instruction});
+                }
+            }
             instructions.push(...record);
             for (const t of roots) if (t.node === n) store(t);
             // A value nobody reads (terminal only) frees its register immediately.
             if (lastUse[n] < 0) free.push(dest);
         }
-        return {instructions, terminals: roots.map(t => t.name)};
+        return {instructions, terminals: roots.map(t => t.name), fractalMixes};
     };
     const coverage = (name: string) => name === 'opacity' || name === 'shadowOpacity';
     const surface = entry(name => !coverage(name)), opacity = entry(coverage), emission = entry(name => emissionTerminals.includes(name));
@@ -386,9 +413,11 @@ ${kase(GraphOp.Noise, `    case ${GraphOp.Noise}: {
       let q = ${a(0)}; let p = select(q.xyz, vec3f(q.xy, 0.0), planar);
       switch sub {
         // Noise and fractal share one mx_noise_octaves call (one inlined lattice loop).
-        case 0, 1, 2: {
-          let fractal = sub == 2;
-          return mx_noise_octaves(p, dim, w, fractal, select(1, i32(${a(3)}.x), fractal), select(1.0, ${a(4)}.x, fractal), select(1.0, ${a(5)}.x, fractal)) * ${a(1)} + select(vec4f(${a(2)}.x), vec4f(0.0), fractal);
+        case 0, 1, 2, ${FRACTAL_MIX}: {
+          let fractal = sub == 2 || sub == ${FRACTAL_MIX};
+          let sums = mx_noise_octaves(p, dim, w, fractal, select(1, i32(${a(3)}.x), fractal), select(1.0, ${a(4)}.x, fractal), select(1.0, ${a(5)}.x, fractal));
+          if(sub == ${FRACTAL_MIX}) { return mix(sums.previous * ${a(1)}, sums.total * ${a(2)}, ${a(6)}); }
+          return sums.total * ${a(1)} + select(vec4f(${a(2)}.x), vec4f(0.0), fractal);
         }
         case 3, 4: { return vec4f(mx_cell(p, dim, -1)); }
         default: { return vec4f(mx_worley(p, dim, w, ${a(6)}.x, i32(${a(7)}.x)), 0.0); }

@@ -10,7 +10,7 @@ import {terminalTypes} from './nodes.js';
 import {DEFAULT_GRAPH_COMPILE_MODEL, DEFAULT_GRAPH_TIER_BUDGET, interpreterCompileMs, planGraphTiers, type GraphCompileModel, type GraphTierBudget, type GraphTierCandidate} from './planner.js';
 import {GRAPH_COMPILE_COEFFICIENTS, GRAPH_FREE_MS_PER_KB, GraphCompileCalibration, GraphUpgradeVerifier, graphCompileReferenceMs, graphCompilerBackend, graphUpgradeGain, graphUpgradeGate, type GraphCompileCoefficients, type GraphCompileObservation, type GraphCompileRole, type GraphCompilerBackend, type GraphUpgradeGate, type GraphVerifyDecision} from './tierPolicy.js';
 import {materialGraphConstants} from './features.js';
-import {type InterpreterConfig, appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
+import {type GraphBinding, type InterpreterConfig, appendGraphPrograms, graphInterpreterBytes, graphSourceEstimate, interpreterConfig, instructionCount} from './programs.js';
 import {graphProgramFamilies, GraphOp, buildGraphProgram, type GraphProgram, type GraphProgramResult} from './interpreter.js';
 import type OpenPBRMaterial from '../../scene/OpenPBRMaterial.js';
 import Texture from '../../scene/Texture.js';
@@ -770,7 +770,7 @@ export class MaterialGraphState {
         if (!this.active.key)
             return buffer;
         const chunks: (number[] | Float32Array)[] = [];
-        const interpreted: [number, string][] = [];
+        const interpreted: GraphBinding[] = [];
         const activeGraphs = new Map((this.active.materials ?? []).map((m,i) => [m,this.active.graphs[i]]));
         for (let i = 0; i < this.materials.length; i++) {
             if(this.constantFallback.has(this.materials[i]))continue;
@@ -785,7 +785,7 @@ export class MaterialGraphState {
                 unknown,
                 ...unknown[]
             ] = [this.materials[i].emissionColor, this.materials[i].emissionLuminance, ...generated.parameters];
-            if (this.active.programs?.has(graph.key)) interpreted.push([i, graph.key]);
+            if (this.active.programs?.has(graph.key)) interpreted.push([i, graph.key, chunks.length]);
             else buffer[i * MATERIAL_FLOAT_COUNT + padding] = (this.active.specialized ?? this.active.structures).findIndex(g => g.key === graph.key) + 1;
             buffer[i * MATERIAL_FLOAT_COUNT + padding + 1] = buffer.length / MATERIAL_FLOAT_COUNT + chunks.length;
             for (const param of params) {
@@ -793,7 +793,7 @@ export class MaterialGraphState {
                 chunks.push(values as number[]);
             }
         }
-        const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, this.active.programs ?? new Map(),
+        const headers = appendGraphPrograms(chunks, buffer.length / MATERIAL_FLOAT_COUNT, this.active.programs ?? new Map(), interpreted,
             !!this.active.shape?.universal && graphCompilerBackend() === 'd3d12');
         for (const [i, key] of interpreted) buffer[i * MATERIAL_FLOAT_COUNT + padding] = -headers.get(key)!;
         const packed = new Float32Array(buffer.length + chunks.length * MATERIAL_FLOAT_COUNT);

@@ -4,7 +4,8 @@ import {terminalTypes} from './nodes.js';
 import {generateGraphIR} from './generate.js';
 import type {GraphCompileModel} from './planner.js';
 import {graphMathShaderIR} from './specialize.js';
-import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram} from './interpreter.js';
+import {consecutiveOctaves} from './fractalMix.js';
+import {graphInterpreterHelpers, graphInterpreterShader, graphProgramFamilies, GraphOp, lowerBrowserGeometryOperands, graphTerminalMask, GRAPH_INSTRUCTION_FLOATS, type GraphProgram, type GraphProgramEntry} from './interpreter.js';
 
 /** Categories that pull shared helper libraries into specialized code. */
 const graphHelperCategories: Record<string, string[]> = {
@@ -57,22 +58,49 @@ export function graphInterpreterBytes(config: InterpreterConfig, operandLoop = f
     return graphInterpreterShader(config.terminals, 0, config.families, runners, {operandLoop, directOperands: config.directOperands}).length + graphMathShaderIR([], false, graphInterpreterHelpers(config.families)).length;
 }
 
+export type GraphBinding = [material: number, key: string, base: number];
+
+export function fuseFractalMixes(entry: GraphProgramEntry, chunks: (number[] | Float32Array)[], bases: number[]) {
+    const code = entry.instructions;
+    if (!entry.fractalMixes?.length) return code;
+    const packed: number[] = [];
+    let start = 0;
+    for (const mix of entry.fractalMixes) {
+        if (!consecutiveOctaves(mix, chunks, bases)) continue;
+        for (let i = start; i < mix.at; i++) packed.push(code[i]);
+        packed.push(...mix.instruction);
+        start = mix.at + 3 * GRAPH_INSTRUCTION_FLOATS;
+    }
+    if (!start) return code;
+    for (let i = start; i < code.length; i++) packed.push(code[i]);
+    return packed;
+}
+
 // Interpreter records: a header vec4 and three operand vec4 rows (the first four rows of a material record).
 const programRows = ['color', 'roughness', 'metallic', 'emission'].map(name => materialLayoutFields().find(field => field.name === name)!.offset / 4);
-export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, geometryRegisters = false) {
+export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: number, programs: ReadonlyMap<string, GraphProgram>, bindings: GraphBinding[], geometryRegisters = false) {
     // Programs follow the parameter records; materials address their structure's
     // header record with a negative topology ID.
-    const headers = new Map<string, number>();
+    const headers = new Map<string, number>(), parameters = new Map<string, number[]>();
+    // The first two slots hold emission color and luminance.
+    for (const [, key, start] of bindings) {
+        let slots = parameters.get(key);
+        if (!slots) parameters.set(key, slots = []);
+        slots.push(start + 2);
+    }
     for (const [key, program] of programs) {
         headers.set(key, base + chunks.length);
         const entries = [program.surface, program.opacity, program.emission];
+        const bases = parameters.get(key) ?? [];
+        const packed = entries.map(entry => fuseFractalMixes(entry, chunks, bases));
         const header = new Float32Array(MATERIAL_FLOAT_COUNT), [low, high] = graphTerminalMask(program.surface.terminals.concat(program.opacity.terminals));
-        header.set([...entries.map(e => e.instructions.length / GRAPH_INSTRUCTION_FLOATS), low], programRows[0]);
+        header.set([...packed.map(e => e.length / GRAPH_INSTRUCTION_FLOATS), low], programRows[0]);
         header[programRows[1]] = high;
         chunks.push(header);
-        for (const entry of entries) for (let at = 0; at < entry.instructions.length; at += GRAPH_INSTRUCTION_FLOATS) {
+        const end = chunks.length + instructionCount(program)!;
+        for (const instructions of packed) for (let at = 0; at < instructions.length; at += GRAPH_INSTRUCTION_FLOATS) {
             const record = new Float32Array(MATERIAL_FLOAT_COUNT);
-            const instruction = geometryRegisters ? entry.instructions.slice(at, at + GRAPH_INSTRUCTION_FLOATS) : entry.instructions;
+            const instruction = geometryRegisters ? instructions.slice(at, at + GRAPH_INSTRUCTION_FLOATS) : instructions;
             const offset = geometryRegisters ? 0 : at;
             // installShader stages this buffer with the installed shape. Keep
             // cached logical programs portable when switching back to lean.
@@ -80,6 +108,9 @@ export function appendGraphPrograms(chunks: (number[] | Float32Array)[], base: n
             programRows.forEach((row, r) => record.set(instruction.slice(offset + r * 4, offset + r * 4 + 4), row));
             chunks.push(record);
         }
+        // Keep buffer sizes and subsequent headers stable across edits. Only
+        // the compacted entry counts are visible to the interpreter.
+        while (chunks.length < end) chunks.push(new Float32Array(MATERIAL_FLOAT_COUNT));
     }
     return headers;
 }
