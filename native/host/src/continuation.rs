@@ -42,6 +42,8 @@ impl Config {
             Some("surface") => wire::SURFACE,
             Some("compact") => wire::COMPACT,
             Some("count") => wire::COUNT,
+            #[cfg(feature = "experimental-material-queue")]
+            Some("material") => wire::MATERIAL,
             None | Some("auto") => wire::PROBE,
             Some("on" | "fixed") => wire::ON,
             _ => return Err("unknown mode"),
@@ -239,6 +241,11 @@ fn plan(
     size: [u32; 2],
     camera: &[u8; 128],
 ) -> Request {
+    if config.mode == wire::MATERIAL
+        && (scene.gpu.fragment_target.is_none() || options.sample_tiles.is_some())
+    {
+        return Request::default();
+    }
     if config.mode == 0 || !eligible(scene, options, reflected) {
         return Request::default();
     }
@@ -264,7 +271,9 @@ fn plan(
 impl Cache {
     fn remember_controls(&mut self, queue: Option<&Queue>) {
         if self.controls.is_none()
-            && let Some(d) = queue.and_then(Queue::dispatch)
+            && let Some(d) = queue
+                .filter(|q| q.mode != wire::MATERIAL)
+                .and_then(Queue::dispatch)
         {
             self.controls = Some(Controls {
                 reset: d.reset.pipeline.clone(),
@@ -485,7 +494,7 @@ fn eligible(scene: &GpuScene, options: &context::TargetOptions<'_>, reflected: b
 pub(super) fn extend(scene: &mut Scene, volume: usize) {
     let queued = matches!(
         volume,
-        wire::COMPACT | wire::COUNT | wire::SURFACE | wire::PROBE | wire::ON
+        wire::COMPACT | wire::COUNT | wire::SURFACE | wire::PROBE | wire::ON | wire::MATERIAL
     );
     if queued {
         scene.bind_groups[layout::group::OUTPUT]
@@ -567,7 +576,10 @@ impl Queue {
     ) -> Self {
         let buffer = |label, bytes, extra| {
             let mut usage = wgpu::BufferUsages::STORAGE | extra;
-            if mode == wire::COUNT || (cfg!(test) && mode == wire::SURFACE) {
+            if mode == wire::COUNT
+                || mode == wire::MATERIAL
+                || (cfg!(test) && mode == wire::SURFACE)
+            {
                 usage |= wgpu::BufferUsages::COPY_SRC;
             }
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -588,9 +600,16 @@ impl Queue {
             argument_bytes(fragment),
             wgpu::BufferUsages::INDIRECT,
         );
+        let material = mode == wire::MATERIAL;
+        let slots = if material {
+            (size - wire::GRAPH_HEADER) / wire::GRAPH_STRIDE
+        } else {
+            (size - wire::HEADER) / wire::STRIDE
+        };
         let controls = controls
+            .filter(|_| !material)
             .cloned()
-            .unwrap_or_else(|| Controls::new(device, fragment));
+            .unwrap_or_else(|| Controls::new(device, fragment, material));
         let stage = |pipeline: wgpu::ComputePipeline, buffers: &[&wgpu::Buffer]| {
             let entries = buffers
                 .iter()
@@ -615,7 +634,7 @@ impl Queue {
             probe: None,
             dispatch: Some(Dispatch {
                 args,
-                height: ((size - wire::HEADER) / wire::STRIDE).div_ceil(wire::RESUME_WIDTH) as u32,
+                height: slots.div_ceil(wire::RESUME_WIDTH) as u32,
                 reset,
                 prepare,
             }),
@@ -633,10 +652,15 @@ fn argument_bytes(fragment: bool) -> usize {
 const _: () = assert!(wire::HEADER + wire::DRAW_ARGS < wire::STRIDE);
 
 impl Controls {
-    fn new(device: &wgpu::Device, fragment: bool) -> Self {
+    fn new(device: &wgpu::Device, fragment: bool, material: bool) -> Self {
+        let source = if material {
+            include_str!("material_dispatch.wgsl")
+        } else {
+            include_str!("continuation.wgsl")
+        };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Volume queue dispatch"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("continuation.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipeline = |name| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

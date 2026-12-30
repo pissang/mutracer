@@ -1,3 +1,4 @@
+import {deferGraph, deferredModule, deferredTrace, requestFunction} from './deferred.js';
 import {LANES} from './bytecode.js';
 import type {MaterialShaderHooks} from '../wgsl/materialShaderHooks.js';
 // MaterialX 1.39.4 operator semantics: https://github.com/AcademySoftwareFoundation/MaterialX/tree/v1.39.4/libraries/stdlib
@@ -36,7 +37,7 @@ export interface GraphInterpreterOptions { terminals: readonly string[]; /** Ine
  * candidates' emission in one loop at `mx_vertex`, its only graph call site;
  * `getMaterialPrecomputed` and light sampling read those results. Every extra
  * inlined evaluator otherwise costs about as much compile time as the first. */
-export function materialGraphShaderIR(structures: GraphIR[], frames = true, interpreter?: GraphInterpreterOptions, shared = false, litEmission = true, world: GraphIR[] = []): MaterialShaderHooks {
+export function materialGraphShaderIR(structures: GraphIR[], frames = true, interpreter?: GraphInterpreterOptions, shared = false, litEmission = true, world: GraphIR[] = [], split = false): MaterialShaderHooks {
     const environment = world.length ? worldShader(world) : undefined;
     if (!structures.length && !interpreter) return environment ? {environment: graphMathShaderIR(world) + environment} : {};
     const indexedResults = !!interpreter?.indexedResults && !structures.length;
@@ -58,14 +59,30 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
     const sharedOpacity = sharedSite && !!interpreter?.operandLoop && !!interpreter.opacity && used.includes('opacity');
     const members = used.map(name => {const type=terminalTypes[name];return `  ${name}: ${width(type) === 1 ? 'f32' : v(width(type))},`;}).join('\n');
     let declarations = indexedResults ? `struct MXResult { values:array<vec4f,${graphTerminals.length}>, };\n` : `struct MXResult {\n${members}\n};\n`;
-    declarations += `fn mx_parameter(base: i32, slot: i32) -> vec4f { let m = materialsBuffer[base + slot]; return vec4f(m.color, m.matType); }\n`;
+    const parameter = `fn mx_parameter(base: i32, slot: i32) -> vec4f { let m = materialsBuffer[base + slot]; return vec4f(m.color, m.matType); }\n`;
+    declarations += parameter;
     declarations += `fn mx_image(index: i32, uv: vec2f, fallback: vec4f, color: bool) -> vec4f {
   if(index < 0) { return fallback; } var texel = sampleMap(index, uv);
   if(color) { texel = vec4f(decodeMapColor(index,texel.rgb),texel.a); } return texel;
 }
 `;
     declarations += graphMathShaderIR(structures.concat(world), !!interpreter && !interpreter.families, interpreter?.families && graphInterpreterHelpers(interpreter.families), interpreter?.vectorCells, interpreter?.flatPerlin);
-    structures.forEach((g, index) => declarations += generateGraphIR(g, `mx_eval_${index + 1}`).source + '\n');
+    const deferredIds: number[] = [];
+    let functions = '';
+    structures.forEach((g, index) => {
+        const id = index + 1;
+        const source = generateGraphIR(g, `mx_eval_${id}`).source + '\n';
+        if (split && sharedSite && frames && deferGraph(g)) {
+            if (!deferredIds.length) declarations += deferredTrace;
+            deferredIds.push(id);
+            declarations += requestFunction(g, id);
+            functions += source;
+        } else declarations += source;
+    });
+    if (deferredIds.length) declarations += `fn isDeferred(id:i32) -> bool { return ${deferredIds.map(i=>`id == ${i}`).join(' || ')}; }\n`;
+    const evaluator = (i: number) => deferredIds.includes(i+1) ? `mx_request_${i+1}` : `mx_eval_${i+1}`;
+    const transform = (i: number, instance: string) => deferredIds.includes(i+1)
+        ? instance : `mx_w2l(${instance}), mx_l2w(${instance})`;
     const matrix = (inverse: boolean) => {
         const columns = Array.from({ length: 4 }, (_, c) => `instancesBuffer[index * ${INSTANCE_VEC4_STRIDE} + ${c + (inverse ? 1 : 5)}]`);
         return `fn mx_${inverse ? 'w2l' : 'l2w'}(index:i32) -> mat4x4f { if(index<0){return mat4x4f(vec4f(1,0,0,0),vec4f(0,1,0,0),vec4f(0,0,1,0),vec4f(0,0,0,1));} return mat4x4f(${columns.join(',')}); }\n`;
@@ -128,7 +145,7 @@ export function materialGraphShaderIR(structures: GraphIR[], frames = true, inte
         }
         structures.forEach((g, index) => {
             body += `    if(mx_id == ${index + 1}) {\n` + (pre ? terminalNames(g).filter(field => used.includes(field)).map(field => `      ${resultWrite('mx_result', field, resultRead('mx_pre', field))}\n`).join('')
-                : `      mx_result = mx_eval_${index + 1}(mx_base + 2, uv, uv1, ${si}.position, ${si}.vertexNormal, ${frames ? `normalize(${si}.geometryTangent), normalize(${si}.geometryBitangent)` : `${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)`}, mx_w2l(${si}.instanceIndex), mx_l2w(${si}.instanceIndex), mx_result);\n`);
+                : `      mx_result = ${evaluator(index)}(mx_base + 2, uv, uv1, ${si}.position, ${si}.vertexNormal, ${frames ? `normalize(${si}.geometryTangent), normalize(${si}.geometryBitangent)` : `${v(3)}(1.0,0.0,0.0), ${v(3)}(0.0,1.0,0.0)`}, ${transform(index, si+".instanceIndex")}, mx_result);\n`);
             for (const field of used)
                 if (surfaceField(field) && hasTerminal(g, field))
                     body += assignment(field);
@@ -181,7 +198,7 @@ ${init}
   }
 `;
         structures.forEach((g,i)=>{if(emission.some(field=>hasTerminal(g,field)))declarations+=`  if(id==${i+1}) {
-    result=mx_eval_${i+1}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),mx_w2l(instanceIndex),mx_l2w(instanceIndex),result);
+    result=${evaluator(i)}(base+2,uv,uv1,position,normal,vec3f(1,0,0),vec3f(0,1,0),${deferredIds.includes(i+1) ? 'instanceIndex' : 'mx_w2l(instanceIndex),mx_l2w(instanceIndex)'},result);
     var value=${resultRead('result','emissionColor')}*${resultRead('result','emissionLuminance')};
     if(data.matType==0.0) { value*=mix(vec3f(1),sqrt(max(${resultRead('result','coatColor')},vec3f(0))),clamp(${resultRead('result','coatWeight')},0.0,1.0)); }
     return value;
@@ -197,7 +214,7 @@ ${init}
     if(count > 0) { mx_run(start, count, base + 2, MXContext(uv, uv1, position, instanceIndex, normal, tangent, bitangent), ${sharedOpacity ? 'select(i32(mx_header.x), -1, emission), ' : ''}&result); *emits = emission; }
   }
 ` : '';
-        const specialized = structures.map((g, i) => `  if(id == ${i + 1}) { result = mx_eval_${i + 1}(base + 2, uv, uv1, position, normal, tangent, bitangent, mx_w2l(instanceIndex), mx_l2w(instanceIndex), result); *emits = ${emission.some(field => hasTerminal(g, field)) ? 'emission' : 'false'}; }\n`).join('');
+        const specialized = structures.map((g, i) => `  if(id == ${i + 1}) { result = ${evaluator(i)}(base + 2, uv, uv1, position, normal, tangent, bitangent, ${transform(i,'instanceIndex')}, result); *emits = ${emission.some(field => hasTerminal(g, field)) ? 'emission' : 'false'}; }\n`).join('');
         const frame = frames ? `normalize((*si).geometryTangent); var bitangent = normalize((*si).geometryBitangent);` : `${v(3)}(1.0,0.0,0.0); var bitangent = ${v(3)}(0.0,1.0,0.0);`;
         declarations += `const MX_NEE_MAX = 16u;
 var<private> mx_nee_emission: array<vec4f, 16>;
@@ -247,8 +264,8 @@ fn mx_vertex(query:bool,ma:ptr<function,OpenPbrResolvedMaterial>,si:ptr<function
       ${resultWrite('initial','coatWeight','coatWeight')} ${resultWrite('initial','coatColor','data.coatColor')}
     }
     var emits = false;
-    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
-    // The material load consumes the result in this iteration: no MXResult crosses
+${deferredIds.length ? '    graphLight = !surface; graphMiss = surface && !(*si).hit;\n' : ''}    let result = mx_evaluate(materialIndex, !surface, uv, uv1, position, instanceIndex, normal, tangent, bitangent, initial, &emits);
+${deferredIds.length ? '    graphLight = false; graphMiss = false;\n' : ''}    // The material load consumes the result in this iteration: no MXResult crosses
     // the loop in memory.
     if(surface) { (*si).normal = getMaterialPrecomputed(ma, materialIndex, uv, uv1, instanceIndex, (*si).vertexColor, ${coatNormal ? 'si' : '*si'}, result); }
     else if(emits) {
@@ -279,6 +296,8 @@ fn mx_nee_random(candidate:u32) -> vec3f {
         ...(sharedOpacity ? {precomputedOpacity: structures.some(g => hasTerminal(g, 'opacity')) ?
             `select(mx_opacity(materialIndex,uv,uv1,mx_si.position,instanceIndex,matData.alpha,false), clamp(${resultRead('mx_pre','opacity')},0.0,1.0), i32(matData._padding1) < 0)` :
             `clamp(${resultRead('mx_pre','opacity')},0.0,1.0)`} : {})}};
+    if (deferredIds.length) hooks.deferred = deferredModule(parameter + matrix(true) + matrix(false) +
+        graphMathShaderIR(structures.filter(deferGraph)), functions, deferredIds);
     return hooks;
 }
 

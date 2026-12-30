@@ -1128,8 +1128,8 @@ fn main(${guideEntry(workgroupSize, splitGuide)}`}
   // TODO if outputSize is not multiple of 8?
 ${pathDiagnostic ? `  if (globalId.y >= mtPathParameters.y) { return; }
   let pathId = vec2u(globalId.x, globalId.y + mtPathParameters.x);
-` : ''}${continuation ? tail.coordinates(workgroupSize, continuation, !!options.samplingEntry || !!inputHooks) : options.offlineSampling && !pathDiagnostic ? activeCoordinates(workgroupSize) : `  let coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);`}
-  if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
+` : ''}${continuation ? tail.coordinates(workgroupSize, continuation, !!options.samplingEntry || !!inputHooks) : options.offlineSampling && !pathDiagnostic ? activeCoordinates(workgroupSize) : `  ${materialHooks.deferred ? 'var' : 'let'} coord = ${pathDiagnostic ? 'pathId' : 'globalId.xy'} * vec2u(scaleOffset.xy) + vec2u(scaleOffset.zw);`}
+${materialHooks.deferred ? tail.graphCoordinates(workgroupSize) : ''}  if (coord.x >= u32(outputSize.x) || coord.y >= u32(outputSize.y)) {
     return;
   }
   let idx = coord.x + coord.y * u32(outputSize.x);
@@ -1181,7 +1181,7 @@ ${options.previewJitter ? `  if (hasPreviewJitter()) {
   resetMetalGuide(&outAux);
 ${radianceInstrumentation ? `  outAux.specularRadiance = vec3f(0.0);
 ` : ''}${pathDiagnostic ? '  mtPathBegin(coord);\n' : ''}${inputHooks?.begin ?? ''}  var liAndAlpha = integrator(uv + jitter, cam, &outAux);
-${tail.suspend(continuation, viewport)}${inputHooks?.unclampedColor ?? ''}
+${materialHooks.deferred ? '  if (graphSuspended) { return; }\n' : ''}${tail.suspend(continuation, viewport)}${inputHooks?.unclampedColor ?? ''}
 ${(enabled||lightTracing||photonMapping) && debugGroup >= 0 ? /* wgsl */ `  liAndAlpha=${debugGroup>=50?`vec4f(photonQueryStats,1.0)`:debugGroup>=30?`vec4f(causticHot[${debugGroup-30}],1.0)`:research?.debugOutput ?? 'liAndAlpha'};
 ` : ''}  // Clamp at Integration Level to reduce fireflies.
   // TODO Path level configuration?

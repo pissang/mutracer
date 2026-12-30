@@ -426,6 +426,10 @@ pub(crate) mod continuation {
     pub const SURFACE: usize = 512;
     pub const PROBE: usize = 1024;
     pub const ON: usize = 2048;
+    pub const MATERIAL: usize = 16384;
+    pub const GRAPH_HEADER: usize = 48;
+    pub const GRAPH_STRIDE: usize = 320;
+    pub const GRAPH_WAVES: usize = 8;
     pub const PROBE_GROUPS: usize = 2048;
     pub const PROBE_WORDS: usize = 4;
     pub const LIVE: usize = 0;

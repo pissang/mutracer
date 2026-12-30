@@ -201,6 +201,7 @@ pub(crate) enum RayPipeline {
 
 #[derive(Clone)]
 pub(crate) struct Fragment {
+    pub(super) graphs: Option<Box<Fragment>>,
     pipeline: wgpu::RenderPipeline,
     target: DummyTarget,
     device: wgpu::Device,
@@ -259,6 +260,7 @@ impl RayPipeline {
                 cache: gpu.pipeline_cache.as_ref(),
             });
         Self::Fragment(Fragment {
+            graphs: None,
             pipeline,
             target: gpu.fragment_target.clone().unwrap(),
             device: gpu.device.clone(),
@@ -370,19 +372,37 @@ impl Fragment {
             label,
             begin.filter(|w| w.beginning_of_pass_write_index.is_some()),
         );
-        control(encoder, false);
-        let resume = [
-            crate::layout::continuation::RESUME_WIDTH as u32,
-            dispatch.height,
-        ];
-        self.pass(
-            encoder,
-            groups,
-            resume,
-            auxiliary,
-            end.filter(|w| w.end_of_pass_write_index.is_some()),
-            Some(&dispatch.args),
-        );
+        let waves = if self.graphs.is_some() {
+            crate::layout::continuation::GRAPH_WAVES
+        } else {
+            1
+        };
+        for wave in 0..waves {
+            control(encoder, false);
+            let resume = [
+                crate::layout::continuation::RESUME_WIDTH as u32,
+                dispatch.height,
+            ];
+            if let Some(graphs) = &self.graphs {
+                graphs.pass(
+                    encoder,
+                    groups,
+                    resume,
+                    auxiliary,
+                    None,
+                    Some(&dispatch.args),
+                );
+            }
+            self.pass(
+                encoder,
+                groups,
+                resume,
+                auxiliary,
+                end.clone()
+                    .filter(|w| wave + 1 == waves && w.end_of_pass_write_index.is_some()),
+                Some(&dispatch.args),
+            );
+        }
     }
 
     fn pass(

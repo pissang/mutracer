@@ -69,6 +69,11 @@ fn automatic_default_overrides_and_device_limits() {
     assert_eq!(mode(Some("unknown")), 0);
     assert_eq!(mode(Some("surface")), wire::SURFACE);
     assert_eq!(mode(Some("compact")), wire::COMPACT);
+    assert_eq!(mode(Some("count")), wire::COUNT);
+    #[cfg(feature = "experimental-material-queue")]
+    assert_eq!(mode(Some("material")), wire::MATERIAL);
+    #[cfg(not(feature = "experimental-material-queue"))]
+    assert_eq!(mode(Some("material")), 0);
     let mut limits = wgpu::Limits::default();
     assert!(fits(
         &limits,

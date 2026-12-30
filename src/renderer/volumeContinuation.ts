@@ -1,7 +1,7 @@
 import {researchTransport} from './researchTransport.js';
 import {samplingPatternCode} from './sampling.js';
 
-import {supportsSurfaceDepth, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
+import {supportsSurfaceDepth, materialWaves, graphBytes, argsBytes, bufferBytes, continuationCapacity, continuationDispatch, type VolumeContinuation} from './continuationLayout.js';
 export {CONTINUATION_BINDING, CONTINUATION_HEADER_BYTES, CONTINUATION_BYTES, continuationCapacity, type VolumeContinuation} from './continuationLayout.js';
 
 export type TraceContinuation = VolumeContinuation | 'surface';
@@ -21,8 +21,8 @@ export function continuationMode(requested: TraceContinuation | undefined, limit
       limits.maxComputeWorkgroupsPerDimension * edge * edge >= continuationCapacity) return requested;
 }
 
-function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer) {
-  const module = device.createShaderModule({label: 'Volume continuation dispatch', code: continuationDispatch(edge)});
+function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: GPUBuffer, graph: boolean) {
+  const module = device.createShaderModule({label: 'Volume continuation dispatch', code: continuationDispatch(edge, false, graph)});
   function stage(entryPoint: string, buffers: GPUBuffer[]) {
     const pipeline = device.createComputePipeline({layout: 'auto', compute: {module, entryPoint}});
     const group = device.createBindGroup({
@@ -38,16 +38,17 @@ function createStages(device: GPUDevice, edge: number, buffer: GPUBuffer, args: 
   return {reset: stage('reset', [buffer]), prepare: stage('prepare', [buffer, args])};
 }
 
-function createContinuation(device: GPUDevice, edge: number, mode: TraceContinuation) {
-  const usage = GPUBufferUsage.STORAGE | (mode === 'count' ? GPUBufferUsage.COPY_SRC : 0);
-  const buffer = device.createBuffer({label: 'Volume continuation', size: bufferBytes, usage});
+function createContinuation(device: GPUDevice, edge: number, mode: TraceContinuation | 'material') {
+  const usage = GPUBufferUsage.STORAGE | (mode === 'count' || mode === 'material' ? GPUBufferUsage.COPY_SRC : 0);
+  const size = mode === 'material' ? graphBytes : bufferBytes;
+  const buffer = device.createBuffer({label: 'Volume continuation', size, usage});
   let indirect: GPUBuffer | undefined;
   try {
     const args = indirect = device.createBuffer({
       label: 'Volume continuation arguments', size: argsBytes, usage: usage | GPUBufferUsage.INDIRECT
     });
     return {
-      ...createStages(device, edge, buffer, args), buffer, args, bytes: bufferBytes + argsBytes,
+      ...createStages(device, edge, buffer, args, mode === 'material'), mode, buffer, args, bytes: size + argsBytes,
       dispose() { buffer.destroy(); args.destroy(); }
     };
   } catch (error) {
@@ -62,7 +63,8 @@ function createContinuation(device: GPUDevice, edge: number, mode: TraceContinua
 export class ContinuationResources {
   current?: ReturnType<typeof createContinuation>;
 
-  use(device: GPUDevice, edge: number, mode?: TraceContinuation) {
+  use(device: GPUDevice, edge: number, mode?: TraceContinuation | 'material') {
+    if (this.current?.mode !== mode) this.dispose();
     if (mode) this.current ??= createContinuation(device, edge, mode);
     else this.dispose();
   }
@@ -80,13 +82,17 @@ function bindTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline, gr
 
 export function dispatchTrace(pass: GPUComputePassEncoder, pipeline: GPUComputePipeline,
   groups: GPUBindGroup[], width: number, height: number, edge: number,
-  queue?: ReturnType<typeof createContinuation>, owner?: object) {
+  queue?: ReturnType<typeof createContinuation>, owner?: object, material?: GPUComputePipeline) {
   queue?.reset(pass);
   bindTrace(pass, pipeline, groups);
   if (owner) researchTransport()?.capture(owner);
   pass.dispatchWorkgroups(Math.ceil(width / edge), Math.ceil(height / edge), 1);
-  if (queue) {
+  if (queue) for (let i = 0; i < (material ? materialWaves : 1); i++) {
     queue.prepare(pass);
+    if (material) {
+      bindTrace(pass, material, groups);
+      pass.dispatchWorkgroupsIndirect(queue.args, 0);
+    }
     bindTrace(pass, pipeline, groups);
     pass.dispatchWorkgroupsIndirect(queue.args, 0);
   }

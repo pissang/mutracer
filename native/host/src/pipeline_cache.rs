@@ -6,6 +6,7 @@ use super::*;
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub(crate) struct PipelineKey {
     pub(crate) source: String,
+    material: Option<String>,
     pub(crate) entry: String,
     pub(crate) layout: Vec<Vec<wgpu::BindGroupLayoutEntry>>,
     pub(crate) hardware: bool,
@@ -183,6 +184,7 @@ impl PipelineKey {
     fn new(scene: &Scene, source: String, hardware: bool, checked: bool) -> Self {
         Self {
             source,
+            material: None,
             entry: if checked {
                 probe::ENTRY.into()
             } else {
@@ -318,7 +320,19 @@ impl GpuScene {
                 .push(storage_layout(REFLECTED_RADIANCE_BINDING, false));
         }
         continuation::extend(&mut target_scene, packet.volume);
-        let key = PipelineKey::new(&target_scene, source, self.hardware.is_some(), self.checked);
+        let material = if packet.volume == layout::continuation::MATERIAL {
+            let boundary = source
+                .find('\0')
+                .ok_or("Missing deferred material module")?;
+            let module = source.split_off(boundary + 1);
+            source.truncate(boundary);
+            Some(module)
+        } else {
+            None
+        };
+        let mut key =
+            PipelineKey::new(&target_scene, source, self.hardware.is_some(), self.checked);
+        key.material = material;
         match pending {
             Some(slot) => PendingPipeline::poll(&self.gpu, key, slot).map(Some),
             None => compile_key(&self.gpu, key).map(|(pipeline, _)| Some(pipeline)),
@@ -440,7 +454,7 @@ fn build_pipeline(
                     augmented.map_or_else(|| shader_source.into(), |(s, _)| s.into()),
                 ),
             });
-            let pipeline = RayPipeline::new(
+            let mut pipeline = RayPipeline::new(
                 gpu,
                 &layout,
                 &shader,
@@ -448,6 +462,26 @@ fn build_pipeline(
                 &[],
                 fragment,
             );
+            if let Some(extra) = &key.material {
+                let RayPipeline::Fragment(main) = &mut pipeline else {
+                    return Err("Deferred materials require a fragment target".into());
+                };
+                let (source, _) = fragment_hwrt::augment_wgsl(
+                    extra,
+                    &["graphPass"],
+                    fragment_hwrt::Launch::Raster { checked: false },
+                );
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Deferred materials"),
+                    source: wgpu::ShaderSource::Wgsl(source.into()),
+                });
+                let RayPipeline::Fragment(graphs) =
+                    RayPipeline::new(gpu, &layout, &module, "graphPass", &[], true)
+                else {
+                    return Err("Missing material fragment pipeline".into());
+                };
+                main.graphs = Some(Box::new(graphs));
+            }
             Ok(CachedPipeline {
                 aov_pipelines: aov::pipeline_cache(&key.source),
                 pipeline,

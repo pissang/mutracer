@@ -1,3 +1,7 @@
+import type {TraceContinuation} from './volumeContinuation.js';
+import type {GraphPlan} from './materialGraph/state.js';
+import type {SceneEnvironmentCache} from './sceneLightChanges.js';
+import type {ShaderCapabilities} from './shaderCapabilities.js';
 import {GraphCompileCalibration, GraphCompileClock, graphCompilerBackend} from './shaderCompilePolicy.js';
 import type {ShaderCompilationDiagnostics} from './RenderingPipeline.js';
 import type {WGPUShaderCache} from './WGPUShaderCache.js';
@@ -84,4 +88,34 @@ export function requestTracePipelines(cache: WGPUShaderCache, layout: GPUPipelin
       stage.durationMs = stage.endedAtMs - started;
     }
   }));
+}
+
+/** One compiled shader configuration. Its compilation task owns all of these fields. */
+export interface TraceVariant {
+  material?: GPUComputePipeline;
+  guidePipeline?: GPUComputePipeline;
+  continuation?: TraceContinuation;
+  graphKey: string;
+  graphRevision: number;
+  baseSignature: string;
+  status: 'pending' | 'ready' | 'failed';
+  settled: Promise<void>;
+  capabilities: ShaderCapabilities;
+  structureKey: string;
+  diagnostics: ShaderCompilationDiagnostics;
+  pipeline?: GPUComputePipeline;
+  depthCompute?: GPUProgrammableStage;
+  lightEmitter?: GPUComputePipeline;
+  photonEmitter?: GPUComputePipeline;
+  error?: unknown;
+}
+export interface TraceRequest {
+  world?: SceneEnvironmentCache['world']; worldKey?: string;
+  /** An accepted editing family may add scene bevel after calibration changes. */
+  editingFamily?: string;
+  constants: Record<string, boolean | number>; hasAlpha: boolean; hasSceneAlpha: boolean; defineCode: string;
+  pipelineConstantsKeys: string[]; structureKey: string; capabilities: ShaderCapabilities; baseSignature: string;
+  continuation?: TraceContinuation; lightTree: boolean;
+  signature: string; graphPlan: GraphPlan; fallbackSignature: string; blasLayoutMask: number;
+  captureReflections: boolean;
 }

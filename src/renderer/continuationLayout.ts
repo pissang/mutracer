@@ -15,6 +15,14 @@ export const queueHeaderFields = /* wgsl */ `
   medium: atomic<u32>, other: atomic<u32>, resumed: atomic<u32>,`;
 export const CONTINUATION_HEADER_BYTES = 32;
 export const CONTINUATION_BYTES = 128;
+// Deferred material hits retain the path and twelve more 16-byte blocks.
+export const graphHeader = CONTINUATION_HEADER_BYTES + 16;
+export const graphCounters = `first: u32, repeated: atomic<u32>, fast: atomic<u32>,
+      misses: atomic<u32>, lights: atomic<u32>, mismatch: atomic<u32>,`;
+export const graphStride = CONTINUATION_BYTES + 12 * 16;
+export const materialWaves = 8;
+export const graphCapacity = Math.floor((128 * 1024 * 1024 - graphHeader) / graphStride);
+export const graphBytes = graphHeader + graphCapacity * graphStride;
 export const argsBytes = 3 * Uint32Array.BYTES_PER_ELEMENT;
 export const defaultMiB = 64;
 const budget = defaultMiB * 1024 * 1024;
@@ -25,34 +33,43 @@ export const bufferBytes = CONTINUATION_HEADER_BYTES + CONTINUATION_BYTES * cont
 // Resume uses a packed raster independent of the original frame dimensions.
 export const resumeWidth = 1024;
 export const drawArgsBytes = 4 * Uint32Array.BYTES_PER_ELEMENT;
-export function continuationDispatch(edge: number, includeDraw = false) {
+export function continuationDispatch(edge: number, includeDraw = false, graph = false) {
   const lanes = edge * edge;
+  // Each wave appends to the same array. Only dispatch its newly written range.
+  const range = graph ? `q.first = q.attempted;
+      q.attempted = min(atomicLoad(&q.count), arrayLength(&q.records));
+      let valid = q.attempted - q.first;` : `q.attempted = atomicLoad(&q.count);
+      let valid = min(q.attempted, arrayLength(&q.records));
+      atomicStore(&q.count, valid);`;
   return /* wgsl */ `
     struct Header {${queueHeaderFields}
-      records: array<array<vec4u, ${CONTINUATION_BYTES / 16}>>
+      ${graph ? graphCounters + ' ' : ''}records: array<array<vec4u, ${(graph ? graphStride : CONTINUATION_BYTES) / 16}>>
     }
     @group(0) @binding(0) var<storage, read_write> q: Header;
     @group(0) @binding(1) var<storage, read_write> args: array<u32>;
     @compute @workgroup_size(1) fn reset() {
       atomicStore(&q.count, 0u);
-      q.resume = 0u;
+      q.resume = 0u;${graph ? `
+      q.first = 0u;
+      q.attempted = 0u;
+      atomicStore(&q.repeated, 0u);
+      atomicStore(&q.fast, 0u);
+      atomicStore(&q.misses, 0u);
+      atomicStore(&q.lights, 0u);
+      atomicStore(&q.mismatch, 0u);` : ''}
       atomicStore(&q.medium, 0u);
       atomicStore(&q.other, 0u);
       atomicStore(&q.resumed, 0u);
     }
     @compute @workgroup_size(1) fn prepare() {
-      q.attempted = atomicLoad(&q.count);
-      let valid = min(q.attempted, arrayLength(&q.records));
-      atomicStore(&q.count, valid);
+      ${range}
       q.resume = 1u;
       args[0] = (valid + ${lanes - 1}u) / ${lanes}u;
       args[1] = 1u; args[2] = 1;
     }${includeDraw ? /* wgsl */ `
     @compute @workgroup_size(1) fn prepareDraw() {
-      q.attempted = atomicLoad(&q.count);
+      ${range}
       let capacity = arrayLength(&q.records);
-      let valid = min(q.attempted, capacity);
-      atomicStore(&q.count, valid);
       q.resume = ${resumeWidth}u;
       let rows = (valid + q.resume - 1u) / q.resume;
       let height = (capacity + q.resume - 1u) / q.resume;

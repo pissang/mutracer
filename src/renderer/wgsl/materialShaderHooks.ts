@@ -1,6 +1,7 @@
 /** Internal shader-generation inputs shared by browser and native AOT.
  * Templates own the flag word and all material/shadow function boundaries. */
 export interface MaterialShaderHooks {
+  deferred?: string;
   environment?: string;
   graph?: {declarations: string; evaluate: string; opacity: boolean; coatNormal?: boolean; emission?: boolean; interpreter?: boolean;
     /** `getMaterialPrecomputed` body: graph results come from `mx_vertex`, the integrator's
